@@ -13,6 +13,7 @@ import {
   resolveProviderProbeTimeoutMs,
   parseGenericCliVersion,
   providerModelsFromSettings,
+  providerPluginList,
   spawnAndCollect,
 } from "./snapshotProbe.ts";
 
@@ -123,5 +124,25 @@ describe("resolveProviderProbeTimeoutMs", () => {
     expect(
       resolveProviderProbeTimeoutMs(provider, 25000, { T3CODE_OTHER_PROBE_TIMEOUT_MS: "60000" }),
     ).toBe(25000);
+  });
+});
+
+describe("providerPluginList", () => {
+  it("keeps one row per id, prefers the copy that is on, and orders rows by id", () => {
+    expect(
+      providerPluginList([
+        { id: "tools@beta", name: "tools", enabled: false },
+        { id: " shared@inline ", name: "shared", enabled: false },
+        { id: "tools@alpha", name: "tools", enabled: true },
+        { id: "shared@inline", name: "shared", enabled: true },
+        { id: "same", name: "same", enabled: true },
+        { id: "  ", enabled: true },
+      ]),
+    ).toEqual([
+      { id: "same", enabled: true },
+      { id: "shared@inline", name: "shared", enabled: true },
+      { id: "tools@alpha", name: "tools", enabled: true },
+      { id: "tools@beta", name: "tools", enabled: false },
+    ]);
   });
 });
