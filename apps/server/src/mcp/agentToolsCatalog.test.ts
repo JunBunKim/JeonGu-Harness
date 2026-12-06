@@ -328,11 +328,37 @@ describe("scanProjectSkillHeaders", () => {
         '---\nname: review\ndescription: "Check a diff"\n---\nbody',
       );
       yield* write(".agents/skills/ship/SKILL.md", "no header");
+      for (const family of ["codex", "cursor", "gemini", "agent"]) {
+        yield* write(`.${family}/skills/${family}-local/SKILL.md`, "no header");
+      }
       yield* write("docs/skills/elsewhere/SKILL.md", "---\nname: elsewhere\n---\n");
       const found = yield* scanProjectSkillHeaders(root);
       expect(found.map(({ name, description }) => ({ name, description }))).toEqual([
         { name: "review", description: "Check a diff" },
         { name: "ship", description: undefined },
+        { name: "codex-local", description: undefined },
+        { name: "cursor-local", description: undefined },
+        { name: "gemini-local", description: undefined },
+        { name: "agent-local", description: undefined },
+      ]);
+      const redirectedPaths = new Set([
+        path.join(root, ".agents", "skills"),
+        path.join(root, ".claude", "skills", "review", "SKILL.md"),
+      ]);
+      const withRedirects = yield* scanProjectSkillHeaders(root).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          realPath: (name) =>
+            redirectedPaths.has(name)
+              ? Effect.succeed(path.dirname(root))
+              : fileSystem.realPath(name),
+        }),
+      );
+      expect(withRedirects.map((skill) => skill.name)).toEqual([
+        "codex-local",
+        "cursor-local",
+        "gemini-local",
+        "agent-local",
       ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

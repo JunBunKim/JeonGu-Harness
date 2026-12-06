@@ -340,7 +340,7 @@ export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCata
     }
   }
 
-  // ── Local SKILL.md headers for projects with no provider report ──
+  // Include newly added files that a provider's cached report hasn't seen yet.
   for (const [projectId, skills] of input.localScans ?? []) {
     const project = projectsById.get(projectId);
     if (project === undefined) continue;
@@ -383,7 +383,14 @@ export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCata
 // ── Bounded local discovery ──────────────────────────────────────────
 
 /** Project skill folders the supported agents read, relative to a project root. */
-const PROJECT_SKILL_DIRECTORIES = [".claude/skills", ".agents/skills"] as const;
+const PROJECT_SKILL_DIRECTORIES = [
+  ".claude/skills",
+  ".agents/skills",
+  ".codex/skills",
+  ".cursor/skills",
+  ".gemini/skills",
+  ".agent/skills",
+] as const;
 export const LOCAL_SCAN_MAX_PROJECTS = 32;
 const LOCAL_SCAN_MAX_SKILLS_PER_DIRECTORY = 64;
 const LOCAL_SCAN_MAX_SKILL_BYTES = 64 * 1024;
@@ -418,18 +425,26 @@ export const scanProjectSkillHeaders = Effect.fn("scanProjectSkillHeaders")(func
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const found: LocalProjectSkill[] = [];
+  const canonicalRoot = yield* fileSystem.realPath(workspaceRoot).pipe(Effect.option);
+  if (canonicalRoot._tag === "None") return found;
+  const root = normalize(canonicalRoot.value);
   for (const relative of PROJECT_SKILL_DIRECTORIES) {
     const directory = path.join(workspaceRoot, ...relative.split("/"));
+    const canonicalDirectory = yield* fileSystem.realPath(directory).pipe(Effect.option);
+    if (canonicalDirectory._tag === "None" || !isUnder(normalize(canonicalDirectory.value), root))
+      continue;
     const names = yield* fileSystem
-      .readDirectory(directory)
+      .readDirectory(canonicalDirectory.value)
       .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
     for (const entry of [...names].sort().slice(0, LOCAL_SCAN_MAX_SKILLS_PER_DIRECTORY)) {
       const skillPath = path.join(directory, entry, "SKILL.md");
-      const info = yield* fileSystem.stat(skillPath).pipe(Effect.option);
+      const canonicalFile = yield* fileSystem.realPath(skillPath).pipe(Effect.option);
+      if (canonicalFile._tag === "None" || !isUnder(normalize(canonicalFile.value), root)) continue;
+      const info = yield* fileSystem.stat(canonicalFile.value).pipe(Effect.option);
       if (info._tag === "None" || info.value.type !== "File") continue;
       if (Number(info.value.size) > LOCAL_SCAN_MAX_SKILL_BYTES) continue;
       const contents = yield* fileSystem
-        .readFileString(skillPath)
+        .readFileString(canonicalFile.value)
         .pipe(Effect.orElseSucceed(() => undefined));
       if (contents === undefined) continue;
       const header = parseSkillHeader(contents);

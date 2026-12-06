@@ -4,7 +4,9 @@ Open a project thread in the local development app. Choose **Workspace prompts**
 
 **Audit this workspace** inserts an editable request. Sending it asks the selected provider to read the project's pickup, decisions and active work, cite conflicting guidance, duplicate helpers or obsolete paths, and trace any missed review to a specific recommendation. It asks for a read-only pass. The starter uses ordinary prompt text and leaves skill selection to the agent. Selecting a skill directly in **Browse skills, plugins and tools** adds its explicit invocation to the draft.
 
-The three starters are available across providers. The catalog follows the provider and workspace selected in the composer. Opening the picker checks the age of the workspace skill list. After adding a skill or plugin, open **Browse skills, plugins and tools** and select **Refresh catalog** to request a fresh list. A plugin can be identified when its provider reports an enabled skill with a known package. A provider may omit skills, package ownership or built-in tools from its reports.
+The development picker shows capabilities from the registered projects in this T3 environment. Each entry identifies where it came from and what the selected provider can do with it. A provider can report an installed plugin even when it has no skills. Provider-owned tools that T3 cannot inspect can remain unreported. The earlier staged Nightly candidate at `ac17afe3` has the active-project picker.
+
+After adding a skill or plugin, open **Browse skills, plugins and tools** and select **Refresh catalog**. Simply reopening can reuse a snapshot for up to five minutes. In an isolated two-provider trial of the original refresh path, a newly added project skill appeared at the eight-second observation after manual refresh for both Codex and Claude. Automatic refresh timing varied. [Timed observations and screenshots](../../../catalog-refresh-test/FINDINGS.md)
 
 ## Launch the local build
 

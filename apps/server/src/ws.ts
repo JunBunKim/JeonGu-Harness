@@ -1596,7 +1596,7 @@ export const layerWsRpc = (
       /**
        * Every registered project's capabilities from cached provider reports. Starts no provider
        * session and leaves the providers' workspace snapshots alone; `refresh` only reads
-       * SKILL.md headers in registered roots that some provider has not reported yet.
+       * SKILL.md headers in registered roots to find files added after a provider reported.
        */
       const agentToolsCatalog = Effect.fnUntraced(function* (request: {
         readonly settings: AgentToolsServerSettings;
@@ -1607,10 +1607,9 @@ export const layerWsRpc = (
         readonly pickerProvider: ProviderInstanceId | undefined;
         readonly refresh: boolean;
       }) {
-        const shells = yield* projectStore
-          .listShells()
-          .pipe(Effect.orElseSucceed((): ReadonlyArray<OrchestrationProjectShell> => []));
-        const projects = shells
+        const shells = yield* projectStore.listShells().pipe(Effect.option);
+        if (Option.isNone(shells)) return { entries: [], partial: true };
+        const projects = shells.value
           .filter((shell) => shell.archivedAt == null || shell.id === request.projectId)
           .map((shell) => ({
             id: shell.id,
@@ -1625,7 +1624,7 @@ export const layerWsRpc = (
             if (scan !== undefined && scan.root === project.workspaceRoot)
               localScans.set(project.id, scan.skills);
           }
-          return buildAgentToolsCatalog({
+          const catalog = buildAgentToolsCatalog({
             settings: request.settings,
             activeProjectId: request.projectId,
             threadOverrides: request.overrides,
@@ -1635,17 +1634,15 @@ export const layerWsRpc = (
             projects,
             localScans,
           });
+          return projects.length > LOCAL_SCAN_MAX_PROJECTS
+            ? { ...catalog, partial: true }
+            : catalog;
         };
-        const catalog = build();
-        if (!request.refresh) return catalog;
+        if (!request.refresh) return build();
         for (const projectId of catalogLocalScans.keys())
           if (!projects.some((project) => project.id === projectId))
             catalogLocalScans.delete(projectId);
-        const unreported = new Set(catalog.unreported?.map((gap) => gap.projectId));
-        const toScan = projects
-          .filter((project) => unreported.has(project.id))
-          .slice(0, LOCAL_SCAN_MAX_PROJECTS);
-        if (toScan.length === 0) return catalog;
+        const toScan = projects.slice(0, LOCAL_SCAN_MAX_PROJECTS);
         yield* Effect.forEach(
           toScan,
           (project) =>
