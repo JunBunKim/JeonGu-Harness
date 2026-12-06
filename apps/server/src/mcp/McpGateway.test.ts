@@ -227,6 +227,8 @@ const sessions = new Map<string, McpThreadInvocationScope>([
 const registry = Layer.succeed(
   McpSessionRegistry.McpSessionRegistry,
   McpSessionRegistry.McpSessionRegistry.of({
+    observeTools: () => Effect.void,
+    observedTools: () => Effect.undefined,
     issue: () => Effect.die("unused"),
     resolve: (token) => Effect.succeed(sessions.get(token)),
     touch: () => Effect.void,

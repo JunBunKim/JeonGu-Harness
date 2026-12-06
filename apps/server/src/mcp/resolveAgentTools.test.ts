@@ -45,6 +45,17 @@ const settings = {
 } satisfies ServerSettings;
 
 describe("listAgentTools", () => {
+  it("returns only the picker provider's cached skills and omits transport configuration", () => {
+    const inventory = listAgentTools({
+      settings,
+      projectId,
+      overrides: undefined,
+      pickerProvider: codex,
+      providers: [provider(claude, [skill("other")]), provider(codex, [skill("visible")])],
+    });
+    expect(inventory.skills.map((row) => row.name)).toEqual(["visible"]);
+    expect(inventory.mcpServers.map((row) => row.summary)).toEqual(["", "", ""]);
+  });
   it("shows the thread's switches next to what settings give", () => {
     const overrides = { mcpServers: { github: true, docs: false }, skills: { "grill-me": true } };
     const listed = listAgentTools({

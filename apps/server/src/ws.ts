@@ -140,6 +140,7 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
+import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -1576,6 +1577,7 @@ export const layerWsRpc = (
 
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
+      const pickerRegistry = yield* Effect.serviceOption(McpSessionRegistry.McpSessionRegistry);
       const mcpSignIn = yield* McpSignIn.McpSignIn;
       const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
       const analytics = yield* AnalyticsService.AnalyticsService;
@@ -3027,7 +3029,7 @@ export const layerWsRpc = (
                     (project) => project.workspaceRoot,
                   ),
                 ));
-          if (cwd !== undefined) {
+          if (cwd !== undefined && input.pickerProvider === undefined) {
             const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
             yield* Effect.forEach(
               (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
@@ -3040,13 +3042,24 @@ export const layerWsRpc = (
               { concurrency: "unbounded", discard: true },
             );
           }
-          return listAgentTools({
+          const inventory = listAgentTools({
             settings: yield* serverSettings.getSettings,
             projectId,
             overrides: thread?.toolOverrides,
             providers: yield* providerRegistry.getProviders,
+            pickerProvider: input.pickerProvider,
             cwd,
           });
+          if (
+            !input.pickerProvider ||
+            !input.threadId ||
+            thread?.modelSelection.instanceId !== input.pickerProvider
+          )
+            return inventory;
+          const observed = Option.isSome(pickerRegistry)
+            ? yield* pickerRegistry.value.observedTools(input.threadId, input.pickerProvider)
+            : undefined;
+          return observed ? { ...inventory, observedT3Tools: observed } : inventory;
         }),
         [WS_METHODS.threadHandoffOptions]: ({ threadId }) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
@@ -4072,6 +4085,7 @@ export const WS_RPC_SERVER_OPTIONS = {
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
+    const pickerRegistry = yield* McpSessionRegistry.McpSessionRegistry;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const npmRelease = yield* NpmRelease.NpmRelease;
@@ -4162,6 +4176,7 @@ export const layer = Layer.unwrap(
               readSettingsClient(url.value),
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
+              Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, pickerRegistry)),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),

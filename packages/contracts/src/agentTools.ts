@@ -184,6 +184,8 @@ export function mcpServerTransportSummary(transport: McpServerTransport): string
 // ── Listing ──────────────────────────────────────────────────────────
 
 export const AgentToolsListInput = Schema.Struct({
+  /** A composer lookup reads cached data for the selected provider. */
+  pickerProvider: Schema.optional(ProviderInstanceId),
   /** Report what this thread's sessions get, its overrides included. */
   threadId: Schema.optional(ThreadId),
   /** Without a thread: what a new thread in this project gets. */
@@ -213,7 +215,15 @@ export const AgentToolsSkill = Schema.Struct({
 });
 export type AgentToolsSkill = typeof AgentToolsSkill.Type;
 
+export const ObservedT3ToolList = Schema.Struct({
+  connection: Schema.Literals(["standard", "direct", "deferred", "deferred-proxy"]),
+  checkedAt: Schema.Number,
+  tools: Schema.Array(Schema.Struct({ name: Schema.String, description: Schema.String })),
+});
+export type ObservedT3ToolList = typeof ObservedT3ToolList.Type;
+
 export const AgentToolsList = Schema.Struct({
+  observedT3Tools: Schema.optionalKey(Schema.Array(ObservedT3ToolList)),
   mcpServers: Schema.Array(AgentToolsMcpServer),
   skills: Schema.Array(AgentToolsSkill),
 });
