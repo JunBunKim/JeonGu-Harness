@@ -190,6 +190,16 @@ export const AgentToolsListInput = Schema.Struct({
   threadId: Schema.optional(ThreadId),
   /** Without a thread: what a new thread in this project gets. */
   projectId: Schema.optional(ProjectId),
+  /**
+   * Also return `catalog`: what every registered project and provider on this environment has,
+   * read from cached provider reports. Rows outside the active project are reference only.
+   */
+  acrossProjects: Schema.optional(Schema.Boolean),
+  /**
+   * With `acrossProjects`: read SKILL.md headers in registered project roots that no provider
+   * has reported yet. Never starts an agent, model turn, MCP server or project hook.
+   */
+  refresh: Schema.optional(Schema.Boolean),
 });
 export type AgentToolsListInput = typeof AgentToolsListInput.Type;
 
@@ -222,8 +232,66 @@ export const ObservedT3ToolList = Schema.Struct({
 });
 export type ObservedT3ToolList = typeof ObservedT3ToolList.Type;
 
+export const AgentToolsCatalogEntryKind = Schema.Literals([
+  "skill",
+  "plugin",
+  "connection",
+  "script",
+]);
+export type AgentToolsCatalogEntryKind = typeof AgentToolsCatalogEntryKind.Type;
+
+/**
+ * One registered capability on this environment. Never carries a command line, URL, header,
+ * credential or another thread's observed tools; `path` is a skill's own file only.
+ */
+export const AgentToolsCatalogEntry = Schema.Struct({
+  kind: AgentToolsCatalogEntryKind,
+  /** Stable per source: two projects' same-named skills get different ids. */
+  id: Schema.String,
+  name: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+  path: Schema.optionalKey(Schema.String),
+  /** Set when the source belongs to one registered project; absent for user-level installs. */
+  projectId: Schema.optionalKey(ProjectId),
+  projectName: Schema.optionalKey(Schema.String),
+  /** The provider instance that reported it; absent for T3 connections and project scripts. */
+  providerId: Schema.optionalKey(ProviderInstanceId),
+  providerName: Schema.optionalKey(Schema.String),
+  /** After the owning project's (or, for user-level rows, the active project's) and thread's switches. */
+  enabled: Schema.Boolean,
+  /** Usable by the active thread or project with the selected provider as it stands. */
+  availableHere: Schema.Boolean,
+  userInvocationOnly: Schema.optionalKey(Schema.Boolean),
+  userInvocable: Schema.optionalKey(Schema.Boolean),
+  /**
+   * How it is known: a provider's report, or SKILL.md headers read from a registered project
+   * root on an explicit refresh (the provider has not confirmed it loads them).
+   */
+  source: Schema.optionalKey(Schema.Literals(["provider", "local-scan"])),
+});
+export type AgentToolsCatalogEntry = typeof AgentToolsCatalogEntry.Type;
+
+/** A registered project a provider has not reported on yet. */
+export const AgentToolsCatalogGap = Schema.Struct({
+  projectId: ProjectId,
+  projectName: Schema.String,
+  providerId: ProviderInstanceId,
+  providerName: Schema.optionalKey(Schema.String),
+});
+export type AgentToolsCatalogGap = typeof AgentToolsCatalogGap.Type;
+
+export const AgentToolsCatalog = Schema.Struct({
+  entries: Schema.Array(AgentToolsCatalogEntry),
+  /** True when some registered project or provider has not reported what it has. */
+  partial: Schema.Boolean,
+  unreported: Schema.optionalKey(Schema.Array(AgentToolsCatalogGap)),
+});
+export type AgentToolsCatalog = typeof AgentToolsCatalog.Type;
+
 export const AgentToolsList = Schema.Struct({
   observedT3Tools: Schema.optionalKey(Schema.Array(ObservedT3ToolList)),
+  /** Present only when the request set `acrossProjects`. */
+  catalog: Schema.optionalKey(AgentToolsCatalog),
   mcpServers: Schema.Array(AgentToolsMcpServer),
   skills: Schema.Array(AgentToolsSkill),
 });
