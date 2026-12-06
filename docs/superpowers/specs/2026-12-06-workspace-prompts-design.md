@@ -1,6 +1,6 @@
 # Workspace prompts in T3
 
-December 6, 2026. The owner chose the composer button. This design is ready for review.
+Approved for implementation on December 6, 2026. The owner selected the button and directed Codex to verify and then approve the written design. Codex checked revision `ded6816` against the installed app and server versions, the matching release source and Claude's acceptance of the revised design. The desktop and behavioral checks below apply to the implementation.
 
 ## Why this belongs in the composer
 
@@ -18,11 +18,11 @@ Success means the owner can start an accurate request from a fresh or resumed th
 
 The Windows desktop composer has a text-labelled **Workspace prompts** button near the attachment control. Opening it shows three jobs and a **Browse skills, plugins and tools** view. Search matches task words as well as resource names. The picker shows the active project and agent. Resource entries identify what each does, what the source says about availability, and how to ask for it. Each starter explains whether it only inspects the workspace or proposes edits.
 
-| Starter | Editable text inserted into the composer |
-| --- | --- |
-| Audit this workspace | Read the current project pickup, decisions and active work. Find conflicting guidance, duplicate helpers or outdated paths that could make a thread start from scratch. If a missed review is in scope, trace one concrete recommendation to its requirement and review evidence. Cite what you find and mark anything the record cannot establish. Keep this pass read-only. |
-| Clean up conflicting instructions | Find project instructions and handoffs that give different answers about the same task. Trace each to its source and check what a fresh thread encounters first. Propose the smallest correction. Have Claude and Codex independently assess the remedy, compare objections, and link the review before presenting it. Leave the edits for a separate request. |
-| Plan a file reorganization | Check the project pickup, active work and references to the files. Identify current, superseded and uncertain items. List each proposed move with its source, archive destination and affected links. Have Claude and Codex independently assess the plan and resolve objections before presenting it. Leave all files in place. |
+| Starter                           | Editable text inserted into the composer                                                                                                                                                                                                                                                                                                                                      |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Audit this workspace              | Read the current project pickup, decisions and active work. Find conflicting guidance, duplicate helpers or outdated paths that could make a thread start from scratch. If a missed review is in scope, trace one concrete recommendation to its requirement and review evidence. Cite what you find and mark anything the record cannot establish. Keep this pass read-only. |
+| Clean up conflicting instructions | Find project instructions and handoffs that give different answers about the same task. Trace each to its source and check what a fresh thread encounters first. Propose the smallest correction. Have Claude and Codex independently assess the remedy, compare objections, and link the review before presenting it. Leave the edits for a separate request.                |
+| Plan a file reorganization        | Check the project pickup, active work and references to the files. Identify current, superseded and uncertain items. List each proposed move with its source, archive destination and affected links. Have Claude and Codex independently assess the plan and resolve objections before presenting it. Leave all files in place.                                              |
 
 These three entries use ordinary T3 workflows. They work in a project without a matching code-audit skill or a Git branch. Whenever a read-only audit develops into a recommended remedy, the same review practice applies. A record without evidence of review is an unverified review. The person reading a recommendation should be able to follow the link to the actual critique. The separate standing-rules work owns enforcement across free-text requests.
 
