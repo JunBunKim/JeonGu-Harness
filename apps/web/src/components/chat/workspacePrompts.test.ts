@@ -1,5 +1,11 @@
+import {
+  ProjectId,
+  ProviderInstanceId,
+  type AgentToolsCatalogEntry,
+  type AgentToolsList,
+} from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
-import { resourceRows, workspacePromptParagraph } from "./workspacePrompts";
+import { matchesSearch, resourceRows, workspacePromptParagraph } from "./workspacePrompts";
 
 it("appends a separate paragraph while preserving existing line endings", () => {
   for (const [before, insertion] of [
@@ -170,4 +176,279 @@ it("groups plugins by the identity any provider reports, keeping unknowns ungrou
     ),
   ).toEqual([]);
   expect(resourceRows([], null)).toEqual([]);
+});
+
+// ── Environment-wide catalog ─────────────────────────────────────────
+
+type Entry = AgentToolsCatalogEntry;
+const projectA = ProjectId.make("project-a");
+const projectB = ProjectId.make("project-b");
+const codex = ProviderInstanceId.make("codex");
+const claude = ProviderInstanceId.make("claude");
+const here = { projectId: projectA, provider: codex };
+const entry = (fields: Partial<Entry> & Pick<Entry, "kind" | "id" | "name">): Entry => ({
+  enabled: true,
+  availableHere: false,
+  ...fields,
+});
+const listWith = (entries: Entry[], partial = false): AgentToolsList => ({
+  skills: [],
+  mcpServers: [],
+  catalog: { entries, partial },
+});
+const view = (rows: ReturnType<typeof resourceRows>) =>
+  rows.map((row) => [row.title, row.kind, row.route]);
+
+it("keeps the legacy rows unchanged when an older server sends no catalog", () => {
+  const skills = [{ name: "deslop", path: "/s/deslop/SKILL.md", enabled: true }];
+  const legacy = resourceRows(skills, { skills: [], mcpServers: [] });
+  expect(resourceRows(skills, { skills: [], mcpServers: [] }, undefined, here)).toEqual(legacy);
+  expect(legacy[0]).toMatchObject({ route: "direct", origin: "", prompt: "$deslop " });
+});
+
+it("runs only what the selected provider loads here and routes the rest by plain words", () => {
+  const userSkill = "C:\\Users\\u\\.claude\\skills\\librosa\\SKILL.md";
+  const thumbLab = "C:/work/shorts/.claude/skills/wnt-thumb-lab/SKILL.md";
+  const rows = resourceRows(
+    [{ name: "librosa", path: "C:/Users/u/.claude/skills/librosa/SKILL.md", enabled: true }],
+    listWith([
+      // The same file reported by two providers is one source with both labels.
+      entry({
+        kind: "skill",
+        id: `skill:codex:${userSkill}`,
+        name: "librosa",
+        description: "Audio and beat detection",
+        path: userSkill,
+        providerId: codex,
+        providerName: "Codex",
+        availableHere: true,
+      }),
+      entry({
+        kind: "skill",
+        id: `skill:claude:${userSkill}`,
+        name: "librosa",
+        path: userSkill,
+        providerId: claude,
+        providerName: "Claude",
+      }),
+      entry({
+        kind: "skill",
+        id: `skill:claude:${thumbLab}`,
+        name: "wnt-thumb-lab",
+        description: "Halved It thumb and finger contact lab",
+        path: thumbLab,
+        projectId: projectB,
+        projectName: "WNT 3D Shorts",
+        providerId: claude,
+        providerName: "Claude",
+      }),
+      entry({
+        kind: "skill",
+        id: "skill:local:/work/desk/.agents/skills/grill-with-docs/SKILL.md",
+        name: "grill-with-docs",
+        path: "/work/desk/.agents/skills/grill-with-docs/SKILL.md",
+        projectId: projectB,
+        projectName: "WNT 3D Shorts",
+        source: "local-scan",
+      }),
+    ]),
+    undefined,
+    here,
+  );
+  expect(view(rows)).toEqual([
+    ["librosa", "Skill", "direct"],
+    ["wnt-thumb-lab", "Skill", "routed"],
+    ["grill-with-docs", "Skill", "routed"],
+  ]);
+  expect(rows[0]).toMatchObject({ prompt: "$librosa ", origin: "User-level · Codex, Claude" });
+  expect(rows[1]?.origin).toBe("WNT 3D Shorts · Claude");
+  expect(rows[1]?.prompt).toBe(
+    "Hand this task to a Claude thread in the WNT 3D Shorts project, which has the wnt-thumb-lab skill.",
+  );
+  expect(rows[2]?.prompt).toContain("no provider has confirmed it loads");
+  // Paths stay keys: nothing shown or inserted points an agent at a skill file.
+  expect(JSON.stringify(rows.map(({ id: _id, ...shown }) => shown))).not.toMatch(
+    /SKILL\.md|\.claude/u,
+  );
+  for (const [search, title] of [
+    ["librosa", "librosa"],
+    ["WNT Thumb Lab", "wnt-thumb-lab"],
+    ["wnt-thumb lab", "wnt-thumb-lab"],
+    ["thumblab", "wnt-thumb-lab"],
+    ["grill with docs", "grill-with-docs"],
+  ] as const) {
+    expect(rows.filter((row) => matchesSearch(search, row.terms)).map((row) => row.title)).toEqual([
+      title,
+    ]);
+  }
+});
+
+it("shows disabled, agent-only, user-only and stale entries without a way around them", () => {
+  const rows = resourceRows(
+    [
+      { name: "advisor", path: "/u/advisor/SKILL.md", enabled: true, userInvocable: false },
+      { name: "muted", path: "/u/muted/SKILL.md", enabled: true },
+    ],
+    listWith([
+      entry({
+        kind: "skill",
+        id: "skill:codex:/u/advisor/SKILL.md",
+        name: "advisor",
+        path: "/u/advisor/SKILL.md",
+        providerId: codex,
+        availableHere: true,
+        userInvocable: false,
+      }),
+      // The catalog switch wins over a live list that still shows the skill.
+      entry({
+        kind: "skill",
+        id: "skill:codex:/u/muted/SKILL.md",
+        name: "muted",
+        path: "/u/muted/SKILL.md",
+        providerId: codex,
+        enabled: false,
+      }),
+      // Reported here earlier, gone from the live list now.
+      entry({
+        kind: "skill",
+        id: "skill:codex:/u/gone/SKILL.md",
+        name: "gone",
+        path: "/u/gone/SKILL.md",
+        providerId: codex,
+        availableHere: true,
+      }),
+      entry({
+        kind: "skill",
+        id: "skill:claude:/b/deslop/SKILL.md",
+        name: "deslop",
+        path: "/b/deslop/SKILL.md",
+        projectId: projectB,
+        projectName: "Beta",
+        providerId: claude,
+        providerName: "Claude",
+        userInvocationOnly: true,
+      }),
+      entry({
+        kind: "connection",
+        id: "connection:project:project-b:docs",
+        name: "docs",
+        projectId: projectB,
+        projectName: "Beta",
+        enabled: false,
+      }),
+    ]),
+    undefined,
+    here,
+  );
+  expect(view(rows)).toEqual([
+    ["advisor", "Skill", "direct"],
+    ["deslop", "Skill", "read-only"],
+    ["gone", "Skill", "read-only"],
+    ["muted", "Skill", "read-only"],
+    ["docs", "MCP connection", "read-only"],
+  ]);
+  expect(rows[0]?.prompt).toBe("Use the advisor skill for this task. ");
+  expect(rows.slice(1).every((row) => row.prompt === undefined)).toBe(true);
+  expect(rows.find((row) => row.title === "muted")?.detail).toContain("Disabled");
+  expect(rows.find((row) => row.title === "gone")?.detail).toContain("Refresh to check again");
+  expect(rows.find((row) => row.title === "deslop")?.detail).toContain("Invoke it yourself");
+});
+
+it("keeps same-named entries from different sources apart and never runs a project script", () => {
+  const plugin = { id: "kit@team", name: "kit" };
+  const rows = resourceRows(
+    [{ name: "kit:review", path: "/p/kit/skills/review/SKILL.md", enabled: true, plugin }],
+    listWith([
+      entry({
+        kind: "plugin",
+        id: "plugin:codex:kit@team",
+        name: "kit",
+        providerId: codex,
+        providerName: "Codex",
+        enabled: true,
+        availableHere: true,
+      }),
+      entry({
+        kind: "plugin",
+        id: "plugin:claude:kit@team",
+        name: "kit",
+        providerId: claude,
+        providerName: "Claude",
+      }),
+      // A hook-only plugin brings no skills but is loaded here.
+      entry({
+        kind: "plugin",
+        id: "plugin:codex:guard@team",
+        name: "guard",
+        providerId: codex,
+        providerName: "Codex",
+        availableHere: true,
+      }),
+      entry({
+        kind: "script",
+        id: "script:project-a:test",
+        name: "Run tests",
+        projectId: projectA,
+        projectName: "Alpha",
+        availableHere: true,
+      }),
+    ]),
+    undefined,
+    here,
+  );
+  expect(view(rows)).toEqual([
+    ["kit:review", "Skill", "direct"],
+    ["kit (Codex)", "Plugin", "direct"],
+    ["guard", "Plugin", "direct"],
+    ["kit (Claude)", "Plugin", "routed"],
+    ["Run tests", "Project script", "read-only"],
+  ]);
+  expect(rows.filter((row) => row.kind === "Plugin" && row.route === "direct")).toHaveLength(2);
+  expect(rows[2]?.prompt).toBe("Check what the guard plugin adds to this session for this task.");
+  expect(rows[3]?.prompt).toBe(
+    "Hand this task to a Claude thread in this project, which has the kit plugin.",
+  );
+  expect(rows[4]?.prompt).toBeUndefined();
+  expect(rows[4]?.origin).toBe("Alpha");
+  expect(rows[4]?.detail).toContain("Run it yourself");
+});
+
+it("gives each of two projects its own direct row and routes to the other", () => {
+  const skillIn = (projectId: ProjectId, projectName: string, active: boolean): Entry =>
+    entry({
+      kind: "skill",
+      id: `skill:codex:/${projectName}/review/SKILL.md`,
+      name: "review",
+      path: `/${projectName}/review/SKILL.md`,
+      projectId,
+      projectName,
+      providerId: codex,
+      providerName: "Codex",
+      availableHere: active,
+    });
+  for (const [active, other] of [
+    [
+      { id: projectA, name: "Alpha" },
+      { id: projectB, name: "Beta" },
+    ],
+    [
+      { id: projectB, name: "Beta" },
+      { id: projectA, name: "Alpha" },
+    ],
+  ] as const) {
+    const rows = resourceRows(
+      [{ name: "review", path: `/${active.name}/review/SKILL.md`, enabled: true }],
+      listWith([
+        skillIn(projectA, "Alpha", active.id === projectA),
+        skillIn(projectB, "Beta", active.id === projectB),
+      ]),
+      undefined,
+      { projectId: active.id, provider: codex },
+    );
+    expect(view(rows)).toEqual([
+      [`review (${active.name})`, "Skill", "direct"],
+      [`review (${other.name})`, "Skill", "routed"],
+    ]);
+    expect(rows[1]?.prompt).toContain(`in the ${other.name} project`);
+  }
 });

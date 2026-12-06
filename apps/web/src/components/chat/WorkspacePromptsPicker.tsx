@@ -13,13 +13,14 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
-import { resourceRows, workspaceStarters } from "./workspacePrompts";
+import { matchesSearch, resourceRows, workspaceStarters } from "./workspacePrompts";
 
 const resourceKinds = {
   Skill: msg("Skill"),
   Plugin: msg("Plugin"),
   "T3 tool": msg("T3 tool"),
   "MCP connection": msg("MCP connection"),
+  "Project script": msg("Project script"),
 };
 
 interface PickerProps {
@@ -85,54 +86,86 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
   const [browse, setBrowse] = useState(false);
   const [notice, setNotice] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  // Set by Refresh only: an ordinary open reads cached reports and starts nothing.
+  const [rereadRoots, setRereadRoots] = useState(false);
   const refreshProvider = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
+  const input = {
+    pickerProvider: props.provider,
+    ...(props.threadId ? { threadId: props.threadId } : { projectId: props.projectId }),
+    acrossProjects: true,
+  };
   const inventory = useEnvironmentQuery(
-    serverEnvironment.toolsList({
-      environmentId: props.environmentId,
-      input: {
-        pickerProvider: props.provider,
-        ...(props.threadId ? { threadId: props.threadId } : { projectId: props.projectId }),
-      },
-    }),
+    serverEnvironment.toolsList({ environmentId: props.environmentId, input }),
+    resolve,
+  );
+  const reread = useEnvironmentQuery(
+    rereadRoots
+      ? serverEnvironment.toolsList({
+          environmentId: props.environmentId,
+          input: { ...input, refresh: true },
+        })
+      : null,
     resolve,
   );
   const { refresh } = inventory;
   async function refreshCatalog() {
-    if (!props.cwd) return;
     setRefreshing(true);
     try {
-      const result = await refreshProvider({
-        environmentId: props.environmentId,
-        input: { instanceId: props.provider, cwd: props.cwd, fresh: true },
-      });
-      if (result._tag === "Success") {
-        setNotice("");
-        refresh();
-      } else {
-        setNotice(gt`Couldn't refresh this provider's catalog.`);
+      // The selected provider rescans this folder; no other provider starts.
+      if (props.cwd) {
+        const result = await refreshProvider({
+          environmentId: props.environmentId,
+          input: { instanceId: props.provider, cwd: props.cwd, fresh: true },
+        });
+        setNotice(result._tag === "Success" ? "" : gt`Couldn't refresh this provider's catalog.`);
       }
+      refresh();
+      if (rereadRoots) reread.refresh();
+      else setRereadRoots(true);
     } finally {
       setRefreshing(false);
     }
   }
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tool advertisements can change while this popover's RPC result is cached.
   useEffect(() => refresh(), [refresh]);
-  const query = search.trim().toLowerCase();
-  const words = query.split(/\s+/u);
-  const matching = (text: string) => words.every((word) => text.toLowerCase().includes(word));
+  const data = reread.data ?? inventory.data;
+  const catalog = data?.catalog;
+  const query = search.trim();
   const starters = workspaceStarters.filter((row) =>
-    matching([resolve(row.title), row.terms, resolve(row.detail), row.prompt].join(" ")),
+    matchesSearch(
+      query,
+      [resolve(row.title), row.terms, resolve(row.detail), row.prompt].join(" "),
+    ),
   );
   const resources =
-    (browse || query) && inventory.data && !inventory.error
-      ? resourceRows(props.skills, inventory.data, resolve).filter((row) =>
-          matching(row.kind + " " + row.title + " " + row.detail),
+    (browse || query) && data
+      ? resourceRows(props.skills, data, resolve, {
+          projectId: props.projectId,
+          provider: props.provider,
+        }).filter((row) =>
+          matchesSearch(
+            query,
+            [resolve(resourceKinds[row.kind]), row.title, row.origin, row.detail, row.terms].join(
+              " ",
+            ),
+          ),
         )
       : [];
+  const gaps = catalog?.unreported ?? [];
+  const gapText = [
+    ...gaps.slice(0, 3).map((gap) => `${gap.projectName} (${gap.providerName ?? gap.providerId})`),
+    ...(gaps.length > 3 ? [gt`${{ count: gaps.length - 3 }} more`] : []),
+  ].join(", ");
+  const firstElsewhere = resources.findIndex((row) => row.route !== "direct");
   const rowClass =
     "block w-full rounded-md px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-2";
+  const routes = {
+    direct: gt`Ready here`,
+    routed: gt`Reference · inserts a routing request`,
+    "read-only": gt`Reference · read-only`,
+  };
   function insert(text: string) {
     if (props.onInsert(text)) props.onClose();
     else setNotice(gt`The draft changed. Open Workspace prompts again.`);
@@ -177,45 +210,74 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
         )}
         {(browse || query) && (
           <>
-            {props.cwd && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={refreshing}
-                onClick={refreshCatalog}
-              >
-                {gt`Refresh catalog`}
-              </Button>
-            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={refreshing || reread.isPending}
+              onClick={refreshCatalog}
+            >
+              {gt`Refresh catalog`}
+            </Button>
             <p className="px-2 text-xs text-muted-foreground" role="status">
-              {(props.scanning || refreshing) && gt`Refreshing workspace skills. `}
-              {inventory.error
-                ? gt`Inventory unavailable. `
-                : inventory.data === null
-                  ? gt`Reading inventory. `
+              {props.scanning && gt`Refreshing workspace skills. `}
+              {refreshing && gt`Refreshing the selected provider. `}
+              {reread.isPending && gt`Re-reading registered project folders. `}
+              {reread.error && gt`Couldn't re-read registered project folders. `}
+              {data === null
+                ? inventory.error
+                  ? gt`Inventory unavailable. `
+                  : gt`Reading inventory. `
+                : inventory.isPending && !reread.isPending
+                  ? gt`Updating catalog. `
                   : ""}
-              {inventory.data?.observedT3Tools?.length
+              {data !== null &&
+                (catalog
+                  ? gt`Every registered project on this environment. Only entries marked Ready here run in this thread. `
+                  : gt`This server lists only this project's resources. `)}
+              {catalog?.partial &&
+                (gapText
+                  ? gt`Incomplete, not reported yet: ${{ gaps: gapText }}. `
+                  : gt`Incomplete: some providers haven't reported everything. `)}
+              {data?.observedT3Tools?.length
                 ? gt`T3 tools reflect the last lists advertised to this session. Deferred connections can expose more on request. `
                 : gt`Live T3 tool list pending. `}
               {gt`Other plugin and provider tool coverage is unreported.`}
             </p>
-            {inventory.data && !inventory.error && !resources.length && !starters.length && (
+            {data && !resources.length && !starters.length && (
               <p className="px-2 text-xs">{gt`No matching entries.`}</p>
             )}
-            {resources.map((row) => (
-              <button
-                key={row.kind + row.id}
-                type="button"
-                className={rowClass}
-                onClick={() => insert(row.prompt)}
-              >
-                <span className="block font-medium">{row.title}</span>{" "}
-                <span className="line-clamp-2 text-xs text-muted-foreground">
-                  {resolve(resourceKinds[row.kind])} · {row.detail}
-                </span>
-              </button>
-            ))}
+            {resources.map((row, index) => {
+              const prompt = row.prompt;
+              const label = (
+                <>
+                  <span className="block font-medium">{row.title}</span>{" "}
+                  <span className="block text-xs">
+                    {resolve(resourceKinds[row.kind])} · {routes[row.route]}
+                    {row.origin && ` · ${row.origin}`}
+                  </span>{" "}
+                  {row.detail && (
+                    <span className="line-clamp-2 text-xs text-muted-foreground">{row.detail}</span>
+                  )}
+                </>
+              );
+              return (
+                <div key={row.kind + row.id}>
+                  {index === firstElsewhere && (
+                    <p className="mt-2 px-2 text-xs font-medium text-muted-foreground">
+                      {gt`Elsewhere on this environment`}
+                    </p>
+                  )}
+                  {prompt === undefined ? (
+                    <div className={`${rowClass} opacity-75 hover:bg-transparent`}>{label}</div>
+                  ) : (
+                    <button type="button" className={rowClass} onClick={() => insert(prompt)}>
+                      {label}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </>
         )}
       </div>
