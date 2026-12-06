@@ -2,6 +2,10 @@
 
 Open a project thread in the local development app. Choose **Workspace prompts** next to the attachment button. Search for a job, skill, plugin or tool and select it to fill the draft. Edit and send it with the normal composer controls.
 
+**Audit this workspace** inserts an editable request. Sending it asks the selected provider to read the project's pickup, decisions and active work, cite conflicting guidance, duplicate helpers or obsolete paths, and trace any missed review to a specific recommendation. It asks for a read-only pass. The starter uses ordinary prompt text and leaves skill selection to the agent. Selecting a skill directly in **Browse skills, plugins and tools** adds its explicit invocation to the draft.
+
+The three starters are available across providers. The catalog follows the provider and workspace selected in the composer. Opening the picker checks the age of the workspace skill list. After adding a skill or plugin, open **Browse skills, plugins and tools** and select **Refresh catalog** to request a fresh list. A plugin can be identified when its provider reports an enabled skill with a known package. A provider may omit skills, package ownership or built-in tools from its reports.
+
 ## Launch the local build
 
 Double-click `scripts/workspace-prompts-desktop.cmd` in this checkout. It uses the sibling `bin` directory for the pinned Node 26.13.1 and pnpm 12.14.0 tools, the installed repository dependencies, and the sibling `desktop-profile` directory for T3 data. The underlying command is `vp run dev:desktop --home-dir "<absolute path to desktop-profile>" --no-seed`. A separate window is titled **T3 Code (Dev)**. The first launch can take several minutes.

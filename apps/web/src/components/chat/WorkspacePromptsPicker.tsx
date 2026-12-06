@@ -10,6 +10,7 @@ import { SearchIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { resourceRows, workspaceStarters } from "./workspacePrompts";
@@ -25,6 +26,8 @@ interface PickerProps {
   environmentId: EnvironmentId;
   projectId: ProjectId;
   projectName: string;
+  cwd: string | null;
+  checkWorkspaceSkills: () => void;
   provider: ProviderInstanceId;
   providerName: string;
   threadId: ThreadId | null;
@@ -41,7 +44,10 @@ export function WorkspacePromptsPicker(props: PickerProps) {
     <Popover
       open={open}
       onOpenChange={(next) => {
-        if (next) inserted.current = false;
+        if (next) {
+          inserted.current = false;
+          props.checkWorkspaceSkills();
+        }
         setOpen(next);
       }}
     >
@@ -78,6 +84,10 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
   const [search, setSearch] = useState("");
   const [browse, setBrowse] = useState(false);
   const [notice, setNotice] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshProvider = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
   const inventory = useEnvironmentQuery(
     serverEnvironment.toolsList({
       environmentId: props.environmentId,
@@ -89,6 +99,24 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
     resolve,
   );
   const { refresh } = inventory;
+  async function refreshCatalog() {
+    if (!props.cwd) return;
+    setRefreshing(true);
+    try {
+      const result = await refreshProvider({
+        environmentId: props.environmentId,
+        input: { instanceId: props.provider, cwd: props.cwd, fresh: true },
+      });
+      if (result._tag === "Success") {
+        setNotice("");
+        refresh();
+      } else {
+        setNotice(gt`Couldn't refresh this provider's catalog.`);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tool advertisements can change while this popover's RPC result is cached.
   useEffect(() => refresh(), [refresh]);
   const query = search.trim().toLowerCase();
@@ -149,8 +177,19 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
         )}
         {(browse || query) && (
           <>
+            {props.cwd && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={refreshing}
+                onClick={refreshCatalog}
+              >
+                {gt`Refresh catalog`}
+              </Button>
+            )}
             <p className="px-2 text-xs text-muted-foreground" role="status">
-              {props.scanning && gt`Refreshing workspace skills. `}
+              {(props.scanning || refreshing) && gt`Refreshing workspace skills. `}
               {inventory.error
                 ? gt`Inventory unavailable. `
                 : inventory.data === null

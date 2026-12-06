@@ -25,9 +25,11 @@ const query = vi.hoisted(() => ({
   } as AgentToolsList | null,
   error: null,
   refresh: vi.fn(),
+  rescan: vi.fn().mockResolvedValue({ _tag: "Success" }),
 }));
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => query }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { toolsList: () => null } }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => query.rescan }));
 
 it("opens by task, preserves the draft on Escape, and inserts only the chosen prompt", async () => {
   const onInsert = vi.fn((_text: string) => true);
@@ -38,6 +40,8 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
     projectId: ProjectId.make("test"),
     provider: ProviderInstanceId.make("codex"),
     projectName: "Fixture",
+    cwd: "/fixture",
+    checkWorkspaceSkills: vi.fn(),
     providerName: "Codex",
     threadId: null,
     scanning: false,
@@ -62,12 +66,20 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
   );
   const trigger = screen.getByRole("button", { name: "Workspace prompts" });
   await trigger.click();
+  expect(props.checkWorkspaceSkills).toHaveBeenCalledTimes(1);
   await page.getByRole("textbox").fill("archive");
   await userEvent.keyboard("{Escape}");
   expect(onInsert).not.toHaveBeenCalled();
   expect(cancelHeldSend).not.toHaveBeenCalled();
   await trigger.click();
   await page.getByRole("button", { name: "Browse skills, plugins and tools" }).click();
+  await page.getByRole("button", { name: "Refresh catalog" }).click();
+  expect(query.rescan).toHaveBeenCalledWith({
+    environmentId: props.environmentId,
+    input: { instanceId: props.provider, cwd: "/fixture", fresh: true },
+  });
+  expect(onInsert).not.toHaveBeenCalled();
+  expect(onSubmit).not.toHaveBeenCalled();
   await expect.element(page.getByRole("button", { name: /superpowers Plugin/ })).toBeVisible();
   await expect.element(page.getByRole("button", { name: /blender MCP connection/ })).toBeVisible();
   await page.getByRole("textbox").fill("reorganize files");
@@ -93,6 +105,8 @@ it("keeps starters usable while loading and appends a user-selected skill to an 
         environmentId={EnvironmentId.make("local")}
         projectId={ProjectId.make("fixture")}
         projectName="Fixture"
+        cwd={null}
+        checkWorkspaceSkills={() => {}}
         provider={ProviderInstanceId.make("claude")}
         providerName="Claude"
         threadId={null}

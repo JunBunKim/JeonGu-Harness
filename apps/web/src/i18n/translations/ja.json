@@ -21751,5 +21751,7 @@
   "c83692bc73c472ac": "T3 tools reflect the last lists advertised to this session. Deferred connections can expose more on request. ",
   "77111a5f6380672b": "Live T3 tool list pending. ",
   "ed2e791d77b2bbb6": "Other plugin and provider tool coverage is unreported.",
-  "a96b4c23adf7f71b": "No matching entries."
+  "a96b4c23adf7f71b": "No matching entries.",
+  "e071f0d9293cec7d": "Couldn't refresh this provider's catalog.",
+  "ab96849347c537a4": "Refresh catalog"
 }

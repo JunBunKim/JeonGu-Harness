@@ -4384,6 +4384,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       environmentId={environmentId}
                       projectId={activeProjectId}
                       projectName={projectName ?? gitCwd ?? activeProjectId}
+                      cwd={gitCwd}
+                      checkWorkspaceSkills={refreshWorkspaceSnapshotOnTyping}
                       provider={selectedProviderEntry.instanceId}
                       providerName={selectedProviderEntry.displayName}
                       threadId={routeKind === "server" ? activeThreadId : null}
