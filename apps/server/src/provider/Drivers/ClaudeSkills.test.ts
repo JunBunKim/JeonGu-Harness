@@ -5,13 +5,24 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { discoverClaudeSkills as discoverSkills } from "./ClaudeSkills.ts";
+import {
+  discoverClaudeSkillCatalog as discoverCatalog,
+  discoverClaudeSkills as discoverSkills,
+} from "./ClaudeSkills.ts";
 
 // Windows makes the managed directory fixture-controlled without reading host policy or skills.
 const discoverClaudeSkills = (
   ...[config, cwd, environment = {}]: Parameters<typeof discoverSkills>
 ) =>
   discoverSkills(config, cwd, environment).pipe(
+    Effect.provideService(HostProcess.Platform, "win32"),
+  );
+
+const discoverClaudePlugins = (
+  ...[config, cwd, environment = {}]: Parameters<typeof discoverCatalog>
+) =>
+  discoverCatalog(config, cwd, environment).pipe(
+    Effect.map(({ plugins }) => plugins),
     Effect.provideService(HostProcess.Platform, "win32"),
   );
 
@@ -141,6 +152,91 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
           plugin: { id: "plugin@shop", name: "manifest-plugin" },
         },
       ]);
+    }),
+  );
+
+  it.effect("lists installed plugins without skills, on or off, in this folder's scope", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-plugins-" });
+      const configDir = path.join(tempDir, "claude-home");
+      const workspace = path.join(tempDir, "workspace");
+      const otherProject = path.join(tempDir, "other");
+      yield* fs.makeDirectory(workspace, { recursive: true });
+      const install = Effect.fn(function* (marketplace: string, name: string, manifest?: string) {
+        const directory = path.join(configDir, "plugins", "cache", marketplace, name, "1.0.0");
+        // Hooks only: no skills folder and no SKILL.md.
+        yield* fs.makeDirectory(path.join(directory, "hooks"), { recursive: true });
+        yield* fs.writeFileString(path.join(directory, "hooks", "hooks.json"), "{}");
+        if (manifest !== undefined) {
+          yield* fs.makeDirectory(path.join(directory, ".claude-plugin"));
+          yield* fs.writeFileString(
+            path.join(directory, ".claude-plugin", "plugin.json"),
+            manifest,
+          );
+        }
+        return directory;
+      });
+      const hooks = yield* install("shop", "hooks", '{"name":"format-on-save"}');
+      const off = yield* install("shop", "off");
+      const unconfigured = yield* install("shop", "unconfigured");
+      const extended = yield* install("shop", "extended");
+      const toolsA = yield* install("alpha", "tools");
+      const toolsB = yield* install("beta", "tools");
+      const local = yield* install("shop", "local-only");
+      const elsewhere = yield* install("shop", "elsewhere");
+      yield* fs.writeFileString(
+        path.join(configDir, "plugins", "installed_plugins.json"),
+        JSON.stringify({
+          plugins: {
+            "hooks@shop": [{ scope: "user", installPath: hooks }],
+            "off@shop": [{ scope: "user", installPath: off }],
+            "unconfigured@shop": [{ scope: "user", installPath: unconfigured }],
+            "extended@shop": [{ scope: "user", installPath: extended }],
+            "tools@alpha": [{ scope: "user", installPath: toolsA }],
+            "tools@beta": [{ scope: "user", installPath: toolsB }],
+            "local-only@shop": [{ scope: "local", installPath: local, projectPath: workspace }],
+            "elsewhere@shop": [
+              { scope: "project", installPath: elsewhere, projectPath: otherProject },
+            ],
+            "gone@shop": [{ scope: "user", installPath: path.join(tempDir, "removed") }],
+          },
+        }),
+      );
+      yield* fs.writeFileString(
+        path.join(configDir, "settings.json"),
+        JSON.stringify({
+          enabledPlugins: {
+            "hooks@shop": true,
+            "off@shop": false,
+            "extended@shop": ["^1.0.0"],
+            "tools@alpha": true,
+            "tools@beta": false,
+            "local-only@shop": true,
+            "elsewhere@shop": true,
+            "gone@shop": true,
+          },
+        }),
+      );
+
+      // A plugin with no skills still owns nothing in skills, so only the list reports it.
+      assert.deepEqual(yield* discoverClaudeSkills({ homePath: configDir }, workspace), []);
+      assert.deepEqual(yield* discoverClaudePlugins({ homePath: configDir }, workspace), [
+        { id: "hooks@shop", name: "format-on-save", enabled: true },
+        { id: "local-only@shop", name: "local-only", enabled: true },
+        { id: "off@shop", name: "off", enabled: false },
+        // Same plugin name from two marketplaces: two rows, told apart by id.
+        { id: "tools@alpha", name: "tools", enabled: true },
+        { id: "tools@beta", name: "tools", enabled: false },
+        // Not enabled anywhere: installed, but Claude does not load it.
+        { id: "unconfigured@shop", name: "unconfigured", enabled: false },
+      ]);
+      // Without a folder, folder-scoped installs are out of scope.
+      assert.deepEqual(
+        (yield* discoverClaudePlugins({ homePath: configDir })).map(({ id }) => id),
+        ["hooks@shop", "off@shop", "tools@alpha", "tools@beta", "unconfigured@shop"],
+      );
     }),
   );
 
@@ -389,11 +485,17 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         ),
         ["design:design-critique"],
       );
+      // Switched off, a synced plugin is still installed; it just loads nothing.
+      assert.deepEqual(yield* discoverClaudePlugins({ homePath: configDir }, undefined, {}), [
+        { id: "design@synced", name: "design", enabled: true },
+        { id: "pstack@synced", name: "pstack", enabled: false },
+      ]);
       yield* fs.writeFileString(
         path.join(configDir, "settings.json"),
         '{"syncClaudeAiPlugins":false}',
       );
       assert.deepEqual(yield* discoverClaudeSkills({ homePath: configDir }, undefined, {}), []);
+      assert.deepEqual(yield* discoverClaudePlugins({ homePath: configDir }, undefined, {}), []);
     }),
   );
 
@@ -453,6 +555,15 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
             description: undefined,
             plugin: { id: "tools@inline", name: "tools" },
           },
+        ],
+      );
+      assert.deepEqual(
+        yield* discoverClaudePlugins({ homePath: configDir, launchArgs }, workspace),
+        [
+          { id: "acme@inline", name: "acme", enabled: true },
+          { id: "local@inline", name: "local", enabled: true },
+          { id: "muted@inline", name: "muted", enabled: false },
+          { id: "tools@inline", name: "tools", enabled: true },
         ],
       );
       // Without a cwd, a relative --plugin-dir has nothing to resolve against.

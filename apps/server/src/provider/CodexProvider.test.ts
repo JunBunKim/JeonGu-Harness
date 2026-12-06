@@ -9,6 +9,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
+import type { ServerProvider } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
@@ -17,14 +18,29 @@ import {
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
+  parseCodexPluginListResponse,
   parseCodexSkillsListResponse,
+  withWorkspaceCatalog,
 } from "./CodexProvider.ts";
 
-function makeFakeCodexAppServers() {
+const codexPluginSummary = (input: {
+  readonly id: string;
+  readonly name: string;
+  readonly installed: boolean;
+  readonly enabled: boolean;
+}) => ({
+  ...input,
+  authPolicy: "ON_USE" as const,
+  installPolicy: "AVAILABLE" as const,
+  source: { type: "local" as const, path: `/plugins/${input.name}` },
+});
+
+function makeFakeCodexAppServers(options: { readonly pluginList?: "answer" | "fail" } = {}) {
   const helpers: Array<{
     readonly codexHome: unknown;
     readonly crash: Effect.Effect<void>;
     readonly requests: Array<unknown>;
+    readonly pluginRequests: Array<unknown>;
     closed: boolean;
   }> = [];
   const spawner = ChildProcessSpawner.make((command) =>
@@ -39,12 +55,18 @@ function makeFakeCodexAppServers() {
         codexHome: command._tag === "StandardCommand" ? command.options.env?.CODEX_HOME : undefined,
         crash,
         requests: [] as Array<unknown>,
+        pluginRequests: [] as Array<unknown>,
         closed: false,
       };
       helpers.push(helper);
       yield* Effect.addFinalizer(() => Effect.sync(() => (helper.closed = true)));
       const respond = (id: unknown, result: unknown) =>
         Queue.offer(output, new TextEncoder().encode(`${JSON.stringify({ id, result })}\n`));
+      const respondError = (id: unknown, message: string) =>
+        Queue.offer(
+          output,
+          new TextEncoder().encode(`${JSON.stringify({ id, error: { code: -32601, message } })}\n`),
+        );
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(900_000_000 + helpers.length),
         exitCode: Deferred.await(exited),
@@ -70,6 +92,38 @@ function makeFakeCodexAppServers() {
                   platformFamily: "unix",
                   platformOs: "linux",
                   userAgent: "codex/0.0.0",
+                });
+              }
+              if (frame.method === "plugin/list") {
+                helper.pluginRequests.push(frame.params);
+                if (options.pluginList === "fail") {
+                  return respondError(frame.id, "Method not found");
+                }
+                const cwd = frame.params?.cwds?.[0];
+                return respond(frame.id, {
+                  marketplaces: [
+                    {
+                      name: "local",
+                      plugins: [
+                        codexPluginSummary({
+                          id: "hooks-only@local",
+                          name: "hooks-only",
+                          installed: true,
+                          enabled: true,
+                        }),
+                        ...(cwd
+                          ? [
+                              codexPluginSummary({
+                                id: `repo-tool@${cwd}`,
+                                name: "repo-tool",
+                                installed: true,
+                                enabled: false,
+                              }),
+                            ]
+                          : []),
+                      ],
+                    },
+                  ],
                 });
               }
               helper.requests.push(frame.params);
@@ -113,7 +167,7 @@ it.effect("reuses one Codex skills helper per launch until it idles out", () =>
     );
     const read = (cwd: string, homePath = "/home-a") =>
       probe({ binaryPath: "codex", homePath, cwd, environment: {} }).pipe(
-        Effect.map((skills) => skills.map((skill) => skill.name)),
+        Effect.map(({ skills }) => skills.map((skill) => skill.name)),
       );
 
     assert.deepStrictEqual(yield* read("/alpha"), ["skill-in-/alpha"]);
@@ -379,4 +433,102 @@ it("reports native quota only for an OpenAI login on a native route", () => {
   );
   assert.strictEqual(codexCustomEndpoint({ openai_base_url: "https://chatgpt.com/x" }), undefined);
   assert.strictEqual(codexCustomEndpoint({}), undefined);
+});
+
+it.effect("lists each folder's installed Codex plugins from local marketplaces only", () =>
+  Effect.gen(function* () {
+    const { helpers, spawner } = makeFakeCodexAppServers();
+    const probe = yield* makeCodexSkillsProbe().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const catalog = yield* probe({ binaryPath: "codex", cwd: "/alpha", environment: {} });
+
+    assert.deepStrictEqual(catalog.plugins, [
+      { id: "hooks-only@local", name: "hooks-only", enabled: true },
+      { id: "repo-tool@/alpha", name: "repo-tool", enabled: false },
+    ]);
+    // No remote catalog kinds and no refetch, so the read never asks the plugin service.
+    assert.deepStrictEqual(helpers[0]!.pluginRequests, [
+      { marketplaceKinds: ["local"], forceRefetch: false, cwds: ["/alpha"] },
+    ]);
+  }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.scoped),
+);
+
+it.effect("leaves Codex plugins unreported when Codex cannot list them", () =>
+  Effect.gen(function* () {
+    const { spawner } = makeFakeCodexAppServers({ pluginList: "fail" });
+    const probe = yield* makeCodexSkillsProbe().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const catalog = yield* probe({ binaryPath: "codex", cwd: "/alpha", environment: {} });
+
+    assert.deepStrictEqual(
+      catalog.skills.map((skill) => skill.name),
+      ["skill-in-/alpha"],
+    );
+    assert.isFalse("plugins" in catalog);
+  }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.scoped),
+);
+
+it("keeps installed Codex plugins with or without skills, on or off, by id", () => {
+  assert.deepStrictEqual(
+    parseCodexPluginListResponse({
+      marketplaces: [
+        {
+          name: "openai-curated",
+          plugins: [
+            codexPluginSummary({
+              id: "superpowers@openai-curated",
+              name: "superpowers",
+              installed: true,
+              enabled: true,
+            }),
+            // Listed in the marketplace but never installed.
+            codexPluginSummary({
+              id: "linear@openai-curated",
+              name: "linear",
+              installed: false,
+              enabled: false,
+            }),
+          ],
+        },
+        {
+          name: "team-market",
+          plugins: [
+            // Same registered name from another marketplace stays its own row.
+            codexPluginSummary({
+              id: "superpowers@team-market",
+              name: "superpowers",
+              installed: true,
+              enabled: false,
+            }),
+            // A hook-only plugin has no skills to own, and is still listed.
+            codexPluginSummary({
+              id: "format-on-save@team-market",
+              name: "format-on-save",
+              installed: true,
+              enabled: true,
+            }),
+          ],
+        },
+      ],
+    }),
+    [
+      { id: "format-on-save@team-market", name: "format-on-save", enabled: true },
+      { id: "superpowers@openai-curated", name: "superpowers", enabled: true },
+      { id: "superpowers@team-market", name: "superpowers", enabled: false },
+    ],
+  );
+});
+
+it("narrows a Codex machine snapshot to a folder without keeping its home-only plugin list", () => {
+  const machine: Pick<ServerProvider, "skills" | "plugins"> = {
+    skills: [],
+    plugins: [{ id: "home@local", enabled: true }],
+  };
+  assert.deepStrictEqual(withWorkspaceCatalog(machine, { skills: [] }), { skills: [] });
+  assert.deepStrictEqual(
+    withWorkspaceCatalog(machine, { skills: [], plugins: [{ id: "repo@x", enabled: false }] }),
+    { skills: [], plugins: [{ id: "repo@x", enabled: false }] },
+  );
 });
