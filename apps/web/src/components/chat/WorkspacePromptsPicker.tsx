@@ -30,7 +30,6 @@ interface PickerProps {
   threadId: ThreadId | null;
   skills: readonly ServerProviderSkill[];
   scanning: boolean;
-  hasDraft: boolean;
   onInsert: (text: string) => boolean;
 }
 
@@ -99,7 +98,7 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
     matching([resolve(row.title), row.terms, resolve(row.detail), row.prompt].join(" ")),
   );
   const resources =
-    browse || query
+    (browse || query) && inventory.data && !inventory.error
       ? resourceRows(props.skills, inventory.data, resolve).filter((row) =>
           matching(row.kind + " " + row.title + " " + row.detail),
         )
@@ -162,39 +161,22 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
                 : gt`Live T3 tool list pending. `}
               {gt`Other plugin and provider tool coverage is unreported.`}
             </p>
-            {!resources.length && !starters.length && (
+            {inventory.data && !inventory.error && !resources.length && !starters.length && (
               <p className="px-2 text-xs">{gt`No matching entries.`}</p>
             )}
-            {resources.map((row) => {
-              const copy = row.userOnly && props.hasDraft;
-              return (
-                <button
-                  key={row.kind + row.id}
-                  type="button"
-                  className={rowClass}
-                  onClick={() => {
-                    if (!copy) {
-                      insert(row.prompt);
-                      return;
-                    }
-                    if (!navigator.clipboard) {
-                      setNotice(row.prompt);
-                      return;
-                    }
-                    void navigator.clipboard.writeText(row.prompt).then(
-                      () => setNotice(gt`Invocation copied. Your draft is intact.`),
-                      () => setNotice(row.prompt),
-                    );
-                  }}
-                >
-                  <span className="block font-medium">{row.title}</span>{" "}
-                  <span className="line-clamp-2 text-xs text-muted-foreground">
-                    {resolve(resourceKinds[row.kind])} · {copy && gt`Copy invocation · `}
-                    {row.detail}
-                  </span>
-                </button>
-              );
-            })}
+            {resources.map((row) => (
+              <button
+                key={row.kind + row.id}
+                type="button"
+                className={rowClass}
+                onClick={() => insert(row.prompt)}
+              >
+                <span className="block font-medium">{row.title}</span>{" "}
+                <span className="line-clamp-2 text-xs text-muted-foreground">
+                  {resolve(resourceKinds[row.kind])} ? {row.detail}
+                </span>
+              </button>
+            ))}
           </>
         )}
       </div>

@@ -8,6 +8,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { WorkspacePromptsPicker } from "./WorkspacePromptsPicker";
+import { workspacePromptParagraph } from "./workspacePrompts";
 
 const query = vi.hoisted(() => ({
   data: {
@@ -31,6 +32,7 @@ vi.mock("../../state/server", () => ({ serverEnvironment: { toolsList: () => nul
 it("opens by task, preserves the draft on Escape, and inserts only the chosen prompt", async () => {
   const onInsert = vi.fn((_text: string) => true);
   const onSubmit = vi.fn((event: React.FormEvent) => event.preventDefault());
+  const cancelHeldSend = vi.fn();
   const props = {
     environmentId: EnvironmentId.make("local"),
     projectId: ProjectId.make("test"),
@@ -39,7 +41,6 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
     providerName: "Codex",
     threadId: null,
     scanning: false,
-    hasDraft: true,
     onInsert,
     skills: [
       {
@@ -50,7 +51,12 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
     ],
   };
   await using screen = await render(
-    <form onSubmit={onSubmit}>
+    <form
+      onSubmit={onSubmit}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) cancelHeldSend();
+      }}
+    >
       <WorkspacePromptsPicker {...props} />
     </form>,
   );
@@ -59,6 +65,7 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
   await page.getByRole("textbox").fill("archive");
   await userEvent.keyboard("{Escape}");
   expect(onInsert).not.toHaveBeenCalled();
+  expect(cancelHeldSend).not.toHaveBeenCalled();
   await trigger.click();
   await page.getByRole("button", { name: "Browse skills, plugins and tools" }).click();
   await expect.element(page.getByRole("button", { name: /superpowers Plugin/ })).toBeVisible();
@@ -72,13 +79,16 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
-it("keeps starters usable while loading and copies an explicit invocation if a draft is occupied", async () => {
+it("keeps starters usable while loading and appends a user-selected skill to an occupied draft", async () => {
   const cached = query.data;
-  const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-  const onInsert = vi.fn(() => true);
+  let draft = "Review this branch";
+  const onInsert = (text: string) => {
+    draft += workspacePromptParagraph(draft, text);
+    return true;
+  };
   try {
     query.data = null;
-    await using screen = await render(
+    const picker = (scanning: boolean) => (
       <WorkspacePromptsPicker
         environmentId={EnvironmentId.make("local")}
         projectId={ProjectId.make("fixture")}
@@ -86,8 +96,7 @@ it("keeps starters usable while loading and copies an explicit invocation if a d
         provider={ProviderInstanceId.make("claude")}
         providerName="Claude"
         threadId={null}
-        scanning
-        hasDraft
+        scanning={scanning}
         onInsert={onInsert}
         skills={[
           {
@@ -97,17 +106,19 @@ it("keeps starters usable while loading and copies an explicit invocation if a d
             userInvocationOnly: true,
           },
         ]}
-      />,
+      />
     );
+    await using screen = await render(picker(true));
     await screen.getByRole("button", { name: "Workspace prompts" }).click();
     await expect.element(page.getByRole("button", { name: /Audit this workspace/ })).toBeEnabled();
     await page.getByRole("button", { name: "Browse skills, plugins and tools" }).click();
     await expect.element(page.getByText(/Reading inventory/)).toBeVisible();
+    expect(page.getByRole("button", { name: /deslop Skill/ }).query()).toBeNull();
+    query.data = cached;
+    await screen.rerender(picker(false));
     await page.getByRole("button", { name: /deslop Skill/ }).click();
-    expect(writeText).toHaveBeenCalledWith("$deslop ");
-    expect(onInsert).not.toHaveBeenCalled();
+    expect(draft).toBe("Review this branch\n\n$deslop ");
   } finally {
     query.data = cached;
-    writeText.mockRestore();
   }
 });

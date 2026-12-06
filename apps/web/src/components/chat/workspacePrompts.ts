@@ -37,7 +37,6 @@ export interface WorkspaceResource {
   title: string;
   detail: string;
   prompt: string;
-  userOnly?: boolean;
 }
 
 export function resourceRows(
@@ -84,7 +83,6 @@ export function resourceRows(
         skill.userInvocable === false
           ? `Use the ${skill.name} skill for this task. `
           : `$${skill.name} `,
-      userOnly: skill.userInvocationOnly === true,
     });
   }
   for (const [id, pkg] of packages) {

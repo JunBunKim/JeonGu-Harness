@@ -4389,11 +4389,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       threadId={routeKind === "server" ? activeThreadId : null}
                       skills={selectedProviderSkills}
                       scanning={workspaceSkillsScanning}
-                      hasDraft={
-                        prompt.length > 0 ||
-                        composerOtherFiles.length > 0 ||
-                        composerImages.length > 0
-                      }
                       onInsert={(text) =>
                         insertComposerTextAtEndStable(
                           workspacePromptParagraph(promptRef.current, text),

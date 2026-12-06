@@ -784,6 +784,7 @@ it.effect(
 it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize fallback", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      let captured: readonly string[] = [];
       const token = "providerTokenWithoutDots";
       const scope: McpInvocationContext.McpInvocationScope = {
         environmentId,
@@ -814,7 +815,10 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            observeTools: () => Effect.void,
+            observeTools: (_session, _connection, tools) =>
+              Effect.sync(() => {
+                captured = tools.map((tool) => tool.name);
+              }),
             resolve: (presented) =>
               Effect.succeed(
                 presented === token
@@ -879,6 +883,7 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
         result: { tools: ReadonlyArray<{ name: string }> };
       };
       expect(tools.error).toBeUndefined();
+      expect(captured).toEqual(tools.result.tools.map((tool) => tool.name));
       expect(tools.result.tools).toEqual(
         expect.arrayContaining([expect.objectContaining({ name: "probe" })]),
       );
@@ -1922,6 +1927,7 @@ it.effect(
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      let deferredAdvertisement: readonly string[] = [];
       const scopeFor = (token: string): McpInvocationContext.McpThreadInvocationScope => ({
         environmentId,
         requestNamespace: token,
@@ -2032,7 +2038,11 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-proxy-test-" })),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            observeTools: () => Effect.void,
+            observeTools: (_session, connection, tools) =>
+              Effect.sync(() => {
+                if (connection === "deferred")
+                  deferredAdvertisement = tools.map((tool) => tool.name).toSorted();
+              }),
             resolve: (token) => Effect.succeed(scopes.get(token)),
           }),
         ),
@@ -2137,6 +2147,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         (yield* deferring.call("tool_search", { query: "browser" })).result?.structuredContent,
       ).toEqual({ tools: [{ name: "preview_open", description: "Opens a browser preview." }] });
       expect(yield* deferring.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
+      expect(deferredAdvertisement).toEqual(["delegate_task", "preview_open", "tool_search"]);
 
       // Proxy deferred mode (Antigravity): returns inputSchema, skips disabled tools and list_changed, keeps fixed list.
       const proxySearchRaw = yield* proxying.callRaw("tool_search", { query: "browser" });

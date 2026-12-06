@@ -44,7 +44,7 @@ it("distinguishes explicit invocations, disabled skills, connections and observe
     ["docs", "MCP connection"],
     ["t3_thread_list", "T3 tool"],
   ]);
-  expect(rows[0]).toMatchObject({ userOnly: true, prompt: "$deslop " });
+  expect(rows[0]).toMatchObject({ detail: "You invoke this skill", prompt: "$deslop " });
   expect(rows[1]?.prompt).toContain("Use the advisor skill");
   expect(rows[2]?.detail).toContain("Individual tools unreported");
   expect(JSON.stringify(rows)).not.toContain("transport details");
