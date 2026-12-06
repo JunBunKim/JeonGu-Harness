@@ -67,6 +67,7 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
   const trigger = screen.getByRole("button", { name: "Workspace prompts" });
   await trigger.click();
   expect(props.checkWorkspaceSkills).toHaveBeenCalledTimes(1);
+  await expect.element(page.getByText("Fixture · Provider: Codex")).toBeVisible();
   await page.getByRole("textbox").fill("archive");
   await userEvent.keyboard("{Escape}");
   expect(onInsert).not.toHaveBeenCalled();

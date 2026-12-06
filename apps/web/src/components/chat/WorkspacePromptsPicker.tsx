@@ -141,7 +141,7 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
     <div className="flex flex-col gap-2 p-2">
       <PopoverTitle>{gt`Workspace prompts`}</PopoverTitle>
       <div className="text-xs text-muted-foreground">
-        {props.projectName} · {props.providerName}
+        {props.projectName} · {gt`Provider`}: {props.providerName}
       </div>
       <input
         aria-label={gt`Search workspace prompts and resources`}
@@ -212,7 +212,7 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
               >
                 <span className="block font-medium">{row.title}</span>{" "}
                 <span className="line-clamp-2 text-xs text-muted-foreground">
-                  {resolve(resourceKinds[row.kind])} ? {row.detail}
+                  {resolve(resourceKinds[row.kind])} · {row.detail}
                 </span>
               </button>
             ))}
