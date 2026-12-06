@@ -120,6 +120,11 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
           "solo:solo-skill",
         ],
       );
+      // The plugin is the profile folder agy loads and keys in config.json, not the manifest name.
+      assert.deepEqual(
+        (yield* discoverAntigravitySkills(input)).map(({ plugin }) => plugin?.id),
+        ["demo", "demo", "demo", "demo", "solo", "solo"],
+      );
     }),
   );
 

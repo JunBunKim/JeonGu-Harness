@@ -17,6 +17,7 @@ import {
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
+  parseCodexSkillsListResponse,
 } from "./CodexProvider.ts";
 
 function makeFakeCodexAppServers() {
@@ -145,6 +146,70 @@ it.effect("reuses one Codex skills helper per launch until it idles out", () =>
     assert.strictEqual(helpers[3]!.closed, true);
   }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
 );
+
+it("passes Codex's owning pluginId through, named only where its cache folder agrees", () => {
+  const cache = "/Users/test/.codex/plugins/cache";
+  const skill = { description: "Skill.", enabled: true, scope: "user" as const };
+  const skills = parseCodexSkillsListResponse(
+    {
+      data: [
+        {
+          cwd: "/repo",
+          errors: [],
+          skills: [
+            {
+              ...skill,
+              name: "superpowers:brainstorm",
+              path: `${cache}/openai-curated/superpowers/1.2.0/skills/brainstorm/SKILL.md`,
+              pluginId: "superpowers@openai-curated",
+            },
+            {
+              ...skill,
+              name: "superpowers:plan",
+              path: `${cache}/team-market/superpowers/0.9.0/skills/plan/SKILL.md`,
+              pluginId: "superpowers@team-market",
+            },
+            // Elsewhere, or disagreeing with the folder, the id alone is reported.
+            {
+              ...skill,
+              name: "linear:triage",
+              path: String.raw`C:\plugins\linear\skills\triage\SKILL.md`,
+              pluginId: "linear@remote",
+            },
+            {
+              ...skill,
+              name: "moved:skill",
+              path: `${cache}/market-a/folder/1.0.0/skills/skill/SKILL.md`,
+              pluginId: "other@market-b",
+            },
+            // A namespaced name or a cache path without a pluginId is not attributed here.
+            { ...skill, name: "github:gh-fix-ci", path: "/Users/test/.codex/skills/x/SKILL.md" },
+            {
+              ...skill,
+              name: "legacy",
+              path: `${cache}/m/legacy/1.0.0/skills/legacy/SKILL.md`,
+              pluginId: null,
+            },
+            { ...skill, name: "blank", path: "/blank/SKILL.md", pluginId: "  " },
+          ],
+        },
+      ],
+    },
+    "/repo",
+  );
+  assert.deepStrictEqual(
+    skills.map((entry) => entry.plugin),
+    [
+      { id: "superpowers@openai-curated", name: "superpowers" },
+      { id: "superpowers@team-market", name: "superpowers" },
+      { id: "linear@remote" },
+      { id: "other@market-b" },
+      undefined,
+      undefined,
+      undefined,
+    ],
+  );
+});
 
 it("maps current Codex model capability fields", () => {
   const capabilities = mapCodexModelCapabilities({

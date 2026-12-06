@@ -22,6 +22,8 @@ type ClaudeSkillRoot = {
   readonly scope: ClaudeSkillScope;
   readonly prefix?: string;
   readonly synced?: boolean;
+  /** Claude's enabledPlugins key for the plugin that owns this root: `name@marketplace|inline|synced`. */
+  readonly pluginId?: string;
 };
 
 const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
@@ -445,6 +447,7 @@ const pluginSkillRoots = Effect.fn("pluginSkillRoots")(function* (
   installPath: string,
   scope: ClaudeSkillScope,
   prefix: string,
+  pluginId: string,
   manifest: typeof PluginManifest.Type | undefined,
   entrySkills?: ReadonlyArray<string>,
 ) {
@@ -459,25 +462,26 @@ const pluginSkillRoots = Effect.fn("pluginSkillRoots")(function* (
       directory: directory === installPath ? defaultDirectory : directory,
       scope,
       prefix,
+      pluginId,
     }));
   }
   const roots: Array<ClaudeSkillRoot> = [];
   const hasDefaultDirectory = yield* fileSystem
     .exists(defaultDirectory)
     .pipe(Effect.orElseSucceed(() => false));
-  if (hasDefaultDirectory) roots.push({ directory: defaultDirectory, scope, prefix });
+  if (hasDefaultDirectory) roots.push({ directory: defaultDirectory, scope, prefix, pluginId });
   const declared = manifest?.skills;
   if (declared === undefined && !hasDefaultDirectory) {
     const hasRootSkill = yield* fileSystem
       .exists(path.join(installPath, "SKILL.md"))
       .pipe(Effect.orElseSucceed(() => false));
-    if (hasRootSkill) roots.push({ directory: installPath, scope, prefix });
+    if (hasRootSkill) roots.push({ directory: installPath, scope, prefix, pluginId });
   }
   const declaredDirectories = yield* containedSkillDirectories(
     installPath,
     typeof declared === "string" ? [declared] : (declared ?? []),
   );
-  for (const directory of declaredDirectories) roots.push({ directory, scope, prefix });
+  for (const directory of declaredDirectories) roots.push({ directory, scope, prefix, pluginId });
   return roots;
 });
 
@@ -576,7 +580,9 @@ const discoverInlinePluginSkillRoots = Effect.fn("discoverInlinePluginSkillRoots
       // Managed enabledPlugins entries, true or false, lock the name against inline copies.
       if (managedPluginNames.has(pluginNameKey(prefix))) continue;
       names.add(pluginNameKey(prefix));
-      roots.push(...(yield* pluginSkillRoots(installPath, "user", prefix, manifest)));
+      roots.push(
+        ...(yield* pluginSkillRoots(installPath, "user", prefix, `${prefix}@inline`, manifest)),
+      );
     }
   }
   return { roots, names };
@@ -689,7 +695,9 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
       separator > 0
         ? yield* readRootEntrySkills(key.slice(separator + 1), key.slice(0, separator))
         : undefined;
-    roots.push(...(yield* pluginSkillRoots(installPath, scope, prefix, manifest, entrySkills)));
+    roots.push(
+      ...(yield* pluginSkillRoots(installPath, scope, prefix, key, manifest, entrySkills)),
+    );
   }
   if (syncedBucket === undefined) return roots;
 
@@ -725,7 +733,9 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
     const key = pluginNameKey(prefix);
     if (claimedPluginNames.has(key) || disabledSyncedPlugins.has(key)) continue;
     claimedPluginNames.add(key);
-    roots.push(...(yield* pluginSkillRoots(pluginPath, "user", prefix, manifest)));
+    roots.push(
+      ...(yield* pluginSkillRoots(pluginPath, "user", prefix, `${prefix}@synced`, manifest)),
+    );
   }
   return roots;
 });
@@ -1028,6 +1038,9 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         ...(userInvocationOnly ? { userInvocationOnly: true } : {}),
         ...(frontmatter.kind === "parsed" && frontmatter.userInvocable === false
           ? { userInvocable: false }
+          : {}),
+        ...(root.pluginId !== undefined && root.prefix !== undefined
+          ? { plugin: { id: root.pluginId, name: root.prefix } }
           : {}),
       });
     }

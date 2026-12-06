@@ -128,6 +128,7 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
           path: path.join(plugin, "skills", "plain", "SKILL.md"),
           enabled: true,
           scope: "user",
+          plugin: { id: "plugin@shop", name: "manifest-plugin" },
         },
         {
           name: "manifest-plugin:review-alias",
@@ -137,6 +138,7 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
           description: "Review changes.",
           userInvocationOnly: true,
           userInvocable: false,
+          plugin: { id: "plugin@shop", name: "manifest-plugin" },
         },
       ]);
     }),
@@ -335,6 +337,16 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         }),
       );
 
+      // The manifest names the namespace; the synced key is Claude's own enabledPlugins key.
+      assert.deepEqual(
+        (yield* discoverClaudeSkills({ homePath: configDir }, undefined, {})).map(
+          (skill) => skill.plugin,
+        ),
+        [
+          { id: "design@synced", name: "design" },
+          { id: "pstack@synced", name: "pstack" },
+        ],
+      );
       assert.deepEqual(
         (yield* discoverClaudeSkills({ homePath: configDir }, undefined, {})).map((skill) => [
           skill.name,
@@ -416,11 +428,31 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       const launchArgs = `--plugin-dir ${named} --plugin-dir=local --model sonnet --plugin-dir ${bundle} --plugin-dir muted`;
       const skills = yield* discoverClaudeSkills({ homePath: configDir, launchArgs }, workspace);
       assert.deepEqual(
-        skills.map(({ name, scope, description }) => ({ name, scope, description })),
+        skills.map(({ name, scope, description, plugin }) => ({
+          name,
+          scope,
+          description,
+          plugin,
+        })),
         [
-          { name: "acme:qa", scope: "user", description: "QA a ticket" },
-          { name: "local:lint", scope: "user", description: undefined },
-          { name: "tools:fmt", scope: "user", description: undefined },
+          {
+            name: "acme:qa",
+            scope: "user",
+            description: "QA a ticket",
+            plugin: { id: "acme@inline", name: "acme" },
+          },
+          {
+            name: "local:lint",
+            scope: "user",
+            description: undefined,
+            plugin: { id: "local@inline", name: "local" },
+          },
+          {
+            name: "tools:fmt",
+            scope: "user",
+            description: undefined,
+            plugin: { id: "tools@inline", name: "tools" },
+          },
         ],
       );
       // Without a cwd, a relative --plugin-dir has nothing to resolve against.

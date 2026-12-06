@@ -45,20 +45,30 @@ export function resourceRows(
   resolve: MessageResolver = m,
 ): WorkspaceResource[] {
   const rows: WorkspaceResource[] = [];
-  const packages = new Map<string, { title: string; skills: string[] }>();
+  const packages = new Map<string, { title: string; source: string; skills: string[] }>();
   const disabled = new Set(
     inventory?.skills.filter((skill) => !skill.enabled).map((skill) => skill.name.toLowerCase()),
   );
   for (const skill of skills) {
     if (!skill.enabled || disabled.has(skill.name.toLowerCase())) continue;
     const path = skill.path.replaceAll("\\", "/");
-    const pkg = /\/(?:\.codex|\.agents)\/plugins\/cache\/([^/]+)\/([^/]+)\/[^/]+\/skills\//iu.exec(
-      path,
-    );
+    // Providers report the owning plugin; older Codex servers only show it in the cache path.
+    const legacy = skill.plugin
+      ? null
+      : /\/(?:\.codex|\.agents)\/plugins\/cache\/([^/]+)\/([^/]+)\/[^/]+\/skills\//iu.exec(path);
+    const pkg = skill.plugin
+      ? {
+          key: `plugin:${skill.plugin.id}`,
+          title: skill.plugin.name ?? skill.plugin.id,
+          source: skill.plugin.id,
+        }
+      : legacy
+        ? { key: legacy[0], title: legacy[2]!, source: legacy[1]! }
+        : null;
     if (pkg) {
-      const entry = packages.get(pkg[0]) ?? { title: pkg[2]!, skills: [] };
+      const entry = packages.get(pkg.key) ?? { title: pkg.title, source: pkg.source, skills: [] };
       entry.skills.push(skill.name);
-      packages.set(pkg[0], entry);
+      packages.set(pkg.key, entry);
     }
     const access =
       skill.userInvocable === false
@@ -85,13 +95,23 @@ export function resourceRows(
           : `$${skill.name} `,
     });
   }
+  const titles = new Map<string, number>();
+  for (const pkg of packages.values()) {
+    const key = pkg.title.toLowerCase();
+    titles.set(key, (titles.get(key) ?? 0) + 1);
+  }
   for (const [id, pkg] of packages) {
+    // Same-named plugins from different sources keep their source in view.
+    const title =
+      (titles.get(pkg.title.toLowerCase()) ?? 0) > 1 && pkg.source !== pkg.title
+        ? `${pkg.title} (${pkg.source})`
+        : pkg.title;
     rows.push({
       kind: "Plugin",
       id,
-      title: pkg.title,
+      title,
       detail: pkg.skills.join(", "),
-      prompt: `Show me how to use ${pkg.title} for this task using its available skills: ${pkg.skills.join(", ")}.`,
+      prompt: `Show me how to use ${title} for this task using its available skills: ${pkg.skills.join(", ")}.`,
     });
   }
   for (const server of inventory?.mcpServers ?? []) {

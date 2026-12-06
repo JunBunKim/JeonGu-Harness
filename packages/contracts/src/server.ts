@@ -121,6 +121,18 @@ export const ServerProviderSlashCommand = Schema.Struct({
 });
 export type ServerProviderSlashCommand = typeof ServerProviderSlashCommand.Type;
 
+/**
+ * The installed plugin a skill came from, as the provider's own registration names it. Left out
+ * when the provider reports no owning plugin; never derived from a skill name or folder alone.
+ */
+export const ServerProviderSkillPlugin = Schema.Struct({
+  /** The provider's plugin key, unique per source (Codex `pluginId`, Claude `name@marketplace`). */
+  id: TrimmedNonEmptyString,
+  /** The plugin's registered name, when the provider reports one apart from its id. */
+  name: Schema.optional(TrimmedNonEmptyString),
+});
+export type ServerProviderSkillPlugin = typeof ServerProviderSkillPlugin.Type;
+
 export const ServerProviderSkill = Schema.Struct({
   name: TrimmedNonEmptyString,
   description: Schema.optional(TrimmedNonEmptyString),
@@ -133,6 +145,7 @@ export const ServerProviderSkill = Schema.Struct({
   userInvocationOnly: Schema.optional(Schema.Boolean),
   /** Claude user-invocable:false: only agents can invoke; composers must hide the slash command. */
   userInvocable: Schema.optional(Schema.Boolean),
+  plugin: Schema.optional(ServerProviderSkillPlugin),
 });
 export type ServerProviderSkill = typeof ServerProviderSkill.Type;
 

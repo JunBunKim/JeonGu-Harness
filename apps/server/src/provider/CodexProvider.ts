@@ -30,6 +30,7 @@ import type {
   ProviderOptionDescriptor,
   ServerProviderModel,
   ServerProviderSkill,
+  ServerProviderSkillPlugin,
 } from "@t3tools/contracts";
 import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
 
@@ -480,7 +481,23 @@ function appendCustomCodexModels(
   return providerModelsFromSettings(models, customModels, fallbackCapabilities);
 }
 
-function parseCodexSkillsListResponse(
+/**
+ * Codex's owning `pluginId`, named by its cache folder only when that folder and the id agree
+ * (`plugins/cache/<marketplace>/<plugin>/<version>/` holds `<plugin>@<marketplace>`).
+ */
+function codexSkillPlugin(
+  pluginId: string | null | undefined,
+  skillPath: string,
+): ServerProviderSkillPlugin | undefined {
+  const id = pluginId?.trim();
+  if (!id) return undefined;
+  const cache = /\/plugins\/cache\/([^/]+)\/([^/]+)\/[^/]+\//u.exec(
+    skillPath.replaceAll("\\", "/"),
+  );
+  return cache && id === `${cache[2]}@${cache[1]}` ? { id, name: cache[2]! } : { id };
+}
+
+export function parseCodexSkillsListResponse(
   response: CodexSchema.V2SkillsListResponse,
   cwd: string,
 ): ReadonlyArray<ServerProviderSkill> {
@@ -510,6 +527,10 @@ function parseCodexSkillsListResponse(
     }
     if (shortDescription) {
       parsedSkill.shortDescription = shortDescription;
+    }
+    const plugin = codexSkillPlugin(skill.pluginId, skill.path);
+    if (plugin) {
+      parsedSkill.plugin = plugin;
     }
 
     return parsedSkill;
