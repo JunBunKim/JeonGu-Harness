@@ -15,6 +15,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import type { PlatformError } from "effect/PlatformError";
 
 /**
  * The environment-wide catalog the workspace prompt picker browses: every registered project's
@@ -421,39 +422,59 @@ export function parseSkillHeader(contents: string): { name?: string; description
  */
 export const scanProjectSkillHeaders = Effect.fn("scanProjectSkillHeaders")(function* (
   workspaceRoot: string,
-): Effect.fn.Return<ReadonlyArray<LocalProjectSkill>, never, FileSystem.FileSystem | Path.Path> {
+): Effect.fn.Return<
+  { skills: ReadonlyArray<LocalProjectSkill>; partial: boolean },
+  never,
+  FileSystem.FileSystem | Path.Path
+> {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const found: LocalProjectSkill[] = [];
+  const skills: LocalProjectSkill[] = [];
+  let partial = false;
+  const read = <A>(operation: Effect.Effect<A, PlatformError>) =>
+    operation.pipe(
+      Effect.catch((error) => {
+        if (error.reason._tag !== "NotFound") partial = true;
+        return Effect.undefined;
+      }),
+    );
   const canonicalRoot = yield* fileSystem.realPath(workspaceRoot).pipe(Effect.option);
-  if (canonicalRoot._tag === "None") return found;
+  if (canonicalRoot._tag === "None") return { skills, partial: true };
   const root = normalize(canonicalRoot.value);
   for (const relative of PROJECT_SKILL_DIRECTORIES) {
     const directory = path.join(workspaceRoot, ...relative.split("/"));
-    const canonicalDirectory = yield* fileSystem.realPath(directory).pipe(Effect.option);
-    if (canonicalDirectory._tag === "None" || !isUnder(normalize(canonicalDirectory.value), root))
+    const canonicalDirectory = yield* read(fileSystem.realPath(directory));
+    if (!canonicalDirectory) continue;
+    if (!isUnder(normalize(canonicalDirectory), root)) {
+      partial = true;
       continue;
-    const names = yield* fileSystem
-      .readDirectory(canonicalDirectory.value)
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    }
+    const names = yield* read(fileSystem.readDirectory(canonicalDirectory));
+    if (!names) continue;
+    if (names.length > LOCAL_SCAN_MAX_SKILLS_PER_DIRECTORY) partial = true;
     for (const entry of [...names].sort().slice(0, LOCAL_SCAN_MAX_SKILLS_PER_DIRECTORY)) {
       const skillPath = path.join(directory, entry, "SKILL.md");
-      const canonicalFile = yield* fileSystem.realPath(skillPath).pipe(Effect.option);
-      if (canonicalFile._tag === "None" || !isUnder(normalize(canonicalFile.value), root)) continue;
-      const info = yield* fileSystem.stat(canonicalFile.value).pipe(Effect.option);
-      if (info._tag === "None" || info.value.type !== "File") continue;
-      if (Number(info.value.size) > LOCAL_SCAN_MAX_SKILL_BYTES) continue;
-      const contents = yield* fileSystem
-        .readFileString(canonicalFile.value)
-        .pipe(Effect.orElseSucceed(() => undefined));
+      const canonicalFile = yield* read(fileSystem.realPath(skillPath));
+      if (!canonicalFile) continue;
+      if (!isUnder(normalize(canonicalFile), root)) {
+        partial = true;
+        continue;
+      }
+      const info = yield* read(fileSystem.stat(canonicalFile));
+      if (!info || info.type !== "File") continue;
+      if (Number(info.size) > LOCAL_SCAN_MAX_SKILL_BYTES) {
+        partial = true;
+        continue;
+      }
+      const contents = yield* read(fileSystem.readFileString(canonicalFile));
       if (contents === undefined) continue;
       const header = parseSkillHeader(contents);
-      found.push({
+      skills.push({
         name: header.name ?? entry,
         ...(header.description === undefined ? {} : { description: header.description }),
         path: skillPath,
       });
     }
   }
-  return found;
+  return { skills, partial };
 });

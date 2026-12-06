@@ -21249,6 +21249,6 @@
   "f5fc59bc16dbd15f": "Every registered project on this environment. Only entries marked Ready here run in this thread. ",
   "545d68978b0018b2": "This server lists only this project's resources. ",
   "124183a824c748e8": ["Incomplete, not reported yet: ", ["gaps"], ". "],
-  "ef77990bbce72152": "Incomplete: some providers haven't reported everything. ",
+  "28f3512d4f83f302": "目录信息不完整。",
   "50eb8984a6890880": "Elsewhere on this environment"
 }

@@ -333,7 +333,8 @@ describe("scanProjectSkillHeaders", () => {
       }
       yield* write("docs/skills/elsewhere/SKILL.md", "---\nname: elsewhere\n---\n");
       const found = yield* scanProjectSkillHeaders(root);
-      expect(found.map(({ name, description }) => ({ name, description }))).toEqual([
+      expect(found.partial).toBe(false);
+      expect(found.skills.map(({ name, description }) => ({ name, description }))).toEqual([
         { name: "review", description: "Check a diff" },
         { name: "ship", description: undefined },
         { name: "codex-local", description: undefined },
@@ -354,12 +355,17 @@ describe("scanProjectSkillHeaders", () => {
               : fileSystem.realPath(name),
         }),
       );
-      expect(withRedirects.map((skill) => skill.name)).toEqual([
+      expect(withRedirects.partial).toBe(true);
+      expect(withRedirects.skills.map((skill) => skill.name)).toEqual([
         "codex-local",
         "cursor-local",
         "gemini-local",
         "agent-local",
       ]);
+      yield* write(".agents/skills/large/SKILL.md", "x".repeat(65537));
+      const limited = yield* scanProjectSkillHeaders(root);
+      expect(limited.partial).toBe(true);
+      expect(limited.skills.map((skill) => skill.name)).not.toContain("large");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

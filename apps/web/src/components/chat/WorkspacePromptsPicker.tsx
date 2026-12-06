@@ -238,7 +238,7 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
               {catalog?.partial &&
                 (gapText
                   ? gt`Incomplete, not reported yet: ${{ gaps: gapText }}. `
-                  : gt`Incomplete: some providers haven't reported everything. `)}
+                  : gt`Catalog coverage is incomplete. `)}
               {data?.observedT3Tools?.length
                 ? gt`T3 tools reflect the last lists advertised to this session. Deferred connections can expose more on request. `
                 : gt`Live T3 tool list pending. `}

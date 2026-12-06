@@ -1591,7 +1591,11 @@ export const layerWsRpc = (
       // SKILL.md headers read on an explicit catalog refresh, by project and root, for this session.
       const catalogLocalScans = new Map<
         ProjectId,
-        { readonly root: string; readonly skills: ReadonlyArray<LocalProjectSkill> }
+        {
+          readonly root: string;
+          readonly skills: ReadonlyArray<LocalProjectSkill>;
+          readonly partial: boolean;
+        }
       >();
       /**
        * Every registered project's capabilities from cached provider reports. Starts no provider
@@ -1619,10 +1623,13 @@ export const layerWsRpc = (
           }));
         const build = () => {
           const localScans = new Map<ProjectId, ReadonlyArray<LocalProjectSkill>>();
+          let partial = projects.length > LOCAL_SCAN_MAX_PROJECTS;
           for (const project of projects) {
             const scan = catalogLocalScans.get(project.id);
-            if (scan !== undefined && scan.root === project.workspaceRoot)
+            if (scan !== undefined && scan.root === project.workspaceRoot) {
               localScans.set(project.id, scan.skills);
+              partial ||= scan.partial;
+            }
           }
           const catalog = buildAgentToolsCatalog({
             settings: request.settings,
@@ -1634,9 +1641,7 @@ export const layerWsRpc = (
             projects,
             localScans,
           });
-          return projects.length > LOCAL_SCAN_MAX_PROJECTS
-            ? { ...catalog, partial: true }
-            : catalog;
+          return partial ? { ...catalog, partial: true } : catalog;
         };
         if (!request.refresh) return build();
         for (const projectId of catalogLocalScans.keys())
@@ -1647,8 +1652,8 @@ export const layerWsRpc = (
           toScan,
           (project) =>
             scanProjectSkillHeaders(project.workspaceRoot).pipe(
-              Effect.map((skills) =>
-                catalogLocalScans.set(project.id, { root: project.workspaceRoot, skills }),
+              Effect.map((scan) =>
+                catalogLocalScans.set(project.id, { root: project.workspaceRoot, ...scan }),
               ),
             ),
           { concurrency: 4, discard: true },
