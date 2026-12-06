@@ -110,7 +110,7 @@ export interface WorkspaceContext {
 const searchWords = (text: string) =>
   text
     .toLowerCase()
-    .replace(/[-_:/\\.,·()]+/gu, " ")
+    .replace(/[-_$:/\\.,·()]+/gu, " ")
     .split(/\s+/u)
     .filter(Boolean);
 

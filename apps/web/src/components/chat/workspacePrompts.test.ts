@@ -226,6 +226,12 @@ it("matches a hyphenated skill name without matching unrelated fragments in desc
   expect(matchesSearch("xp-d-new", "Export documents to a new location")).toBe(false);
 });
 
+it("finds a skill by its composer invocation", () => {
+  expect(matchesSearch("$improve", "Skill improve")).toBe(true);
+  expect(matchesSearch("/improve", "Skill improve")).toBe(true);
+  expect(matchesSearch("$improve", "Skill handoff")).toBe(false);
+});
+
 it("keeps the legacy rows unchanged when an older server sends no catalog", () => {
   const skills = [{ name: "deslop", path: "/s/deslop/SKILL.md", enabled: true }];
   const legacy = resourceRows(skills, { skills: [], mcpServers: [] });
