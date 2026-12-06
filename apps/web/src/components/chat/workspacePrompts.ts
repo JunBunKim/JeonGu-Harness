@@ -5,30 +5,74 @@ import type {
   ProviderInstanceId,
   ServerProviderSkill,
 } from "@t3tools/contracts";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 
-export const workspaceStarters = [
+const workspaceStarters = [
+  {
+    title: msg("Hand off this task to a fresh thread"),
+    terms:
+      "handoff handover hand off current task to next thread too much context context rot compact continue restart pickup",
+    detail: msg(
+      "Update the project pickup and continue in one fresh thread when the work is ready.",
+    ),
+    prompt:
+      "Use the shared handoff skill for this task. Check my requests against the thread record, including side requests. Update the owning project's existing pickup with the revision, uncommitted work, verified progress, pending jobs and exact next step. Keep this thread open while anything needs its result or my answer. When ready, follow the skill to release the claim and start one successor in the owning project and worktree. Link it, reusing it on retry. If launch is unavailable, give me the one-line restart prompt.",
+  },
+  {
+    title: msg("Use existing tools and prior work"),
+    terms:
+      "what can I reuse from scratch existing tools plugins skills stack what do we already have before starting",
+    detail: msg("Find the existing capability or thread, then continue the task."),
+    prompt:
+      "Before starting this task, check the current catalog descriptions, project pickup, decisions and active work for something we can reuse. Open only the relevant instructions. Identify the best match, where it works, and any access or catalog gap. Respect user-only skills and existing claims. Continue the authorized task using what fits. If an existing thread owns the same work, link it and explain what is already covered.",
+  },
+  {
+    title: msg("Check this was cross-reviewed"),
+    terms:
+      "missing review cross review second opinion independent Claude Codex critique proposal recommendation",
+    detail: msg("Find the review for this exact recommendation or obtain the missing critique."),
+    prompt:
+      "Check the review for this exact recommendation and revision. Link the independent Claude and Codex assessments and the exchange that tested the proposed remedy. State the strongest objection and what changed. If a required review is missing, obtain it before recommending the remedy, using the existing project review procedure. If a reviewer is unavailable, identify the gap. For routine work outside that rule, say why in one line.",
+  },
+  {
+    title: msg("Verify your last report"),
+    terms:
+      "is this really done proof verify claims receipts dont see it installed nightly dev provider works",
+    detail: msg("Recheck the consequential claims against the build or output I actually use."),
+    prompt:
+      "Check the consequential claims in your last report against evidence I can inspect. For each, give the result and the file, command or observation that establishes it. Identify the app, build, project or provider where that distinction matters. Inspect the actual output for a visual or audio claim. Rerun the smallest authorized check where evidence is missing, correct any overstatement and list what remains unverified.",
+  },
+  {
+    title: msg("Show open work and pending decisions"),
+    terms: "status whats waiting on me which decisions open work pending stuck thread claims",
+    detail: msg("List active work and decisions that still need me."),
+    prompt:
+      "Read this project's pickup, active claims, recent threads and decisions. Link each active task to its holder and next step. Check later replies before listing anything as waiting on me. Distinguish a pending result, a blocker and a decision only I can make. Flag incomplete sources and uncertain ownership. Leave threads and claims as they are.",
+  },
   {
     title: msg("Audit this workspace"),
-    terms: "audit inspect review workspace project inventory",
+    terms:
+      "audit inspect review workspace project inventory conflict stale outdated duplicate messy",
     detail: msg("Read-only · Trace conflicting guidance, duplicate helpers and missed reviews."),
     prompt:
-      "Read the current project pickup, decisions and active work. Find conflicting guidance, duplicate helpers or outdated paths that could make a thread start from scratch. If a missed review is in scope, trace one concrete recommendation to its requirement and review evidence. Cite what you find and mark anything the record cannot establish. Keep this pass read-only.",
+      "Audit the owning project as a fresh thread would encounter it. Read its instructions, pickup, decisions and active work. Look for conflicting guidance, duplicate helpers, unregistered skills and broken paths. Use the existing inventory verifier when skill organization is in scope. If a review is missing, identify the specific recommendation. Report the most consequential findings first, cite the evidence, and distinguish ongoing changes from stale records. Keep this pass read-only.",
   },
   {
     title: msg("Clean up conflicting instructions"),
-    terms: "clean cleanup tidy workspace project rules instructions handoff",
+    terms: "clean cleanup tidy rules instructions contradictions guidance conflicting instructions",
     detail: msg("Propose edits · Compare the guidance a fresh thread would find."),
     prompt:
-      "Find project instructions and handoffs that give different answers about the same task. Trace each to its source and check what a fresh thread encounters first. Propose the smallest correction. Have Claude and Codex independently assess the remedy, compare objections, and link the review before presenting it. Leave the edits for a separate request.",
+      "Find instructions that give different answers about the same task. Trace both to their sources, identify the current decision and show what a fresh thread sees first. Propose the smallest correction in the file that owns the guidance. Identify affected generated copies or active claims. Obtain the project's required independent review of the remedy and link the exchange. If a required reviewer is unavailable, name the missing review and mark the proposal provisional. Leave the edits for a separate request.",
   },
   {
     title: msg("Plan a file reorganization"),
-    terms: "organize reorganize reorganise tidy clean workspace files folders archive moves",
+    terms:
+      "reorganize reorganise organize tidy clean workspace files folders archive moves scattered loose documents",
     detail: msg("Plan only · Check active references before proposing archive moves."),
     prompt:
-      "Check the project pickup, active work and references to the files. Identify current, superseded and uncertain items. List each proposed move with its source, archive destination and affected links. Have Claude and Codex independently assess the plan and resolve objections before presenting it. Leave all files in place.",
+      "Plan how to organize this project's files and the loose files I named. Trace callers and links, including relevant skills, rules, scheduled tasks and project scripts. For each proposed move, list the source, destination, affected references, verification and undo step. Flag active or uncertain files and keep them in place. Have Claude and Codex challenge the proposed moves and link their exchange. If a required reviewer is unavailable, name the missing review and mark the plan provisional. Leave all files in place.",
   },
 ] as const;
 
@@ -71,15 +115,32 @@ const searchWords = (text: string) =>
     .filter(Boolean);
 
 /**
- * Plain-English search: every query word appears, with hyphens, underscores and colons read as
- * spaces, or the query without spaces appears in the text without spaces ("thumblab").
+ * Search word prefixes and joined names such as "thumblab".
  */
 export function matchesSearch(query: string, text: string): boolean {
   const words = searchWords(query);
   if (!words.length) return true;
   const haystack = searchWords(text);
-  const spaced = ` ${haystack.join(" ")} `;
-  return words.every((word) => spaced.includes(word)) || haystack.join("").includes(words.join(""));
+  return (
+    words.every((word) => haystack.some((candidate) => candidate.startsWith(word))) ||
+    haystack.join("").includes(words.join(""))
+  );
+}
+
+export function findWorkspaceStarters(query: string, resolve: MessageResolver = m) {
+  if (!query.trim()) return workspaceStarters;
+  return workspaceStarters
+    .filter((row) =>
+      matchesSearch(
+        query,
+        [resolve(row.title), row.terms, resolve(row.detail), row.prompt].join(" "),
+      ),
+    )
+    .sort(
+      (a, b) =>
+        Number(matchesSearch(query, resolve(b.title))) -
+        Number(matchesSearch(query, resolve(a.title))),
+    );
 }
 
 /**
@@ -216,8 +277,9 @@ function directRows(
   return rows;
 }
 
+/** As the server keys paths: Windows paths without case or separator differences, POSIX as is. */
 const normalizePath = (path: string) =>
-  path.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase();
+  normalizeProjectPathForComparison(path).replaceAll("\\", "/").replace(/\/+$/u, "");
 
 const kindOf = {
   skill: "Skill",
@@ -258,11 +320,14 @@ function liveKeyOf(entry: AgentToolsCatalogEntry, context: WorkspaceContext): st
 /**
  * One source: the same skill file, or the same plugin, connection or script entry, with the
  * same switches. Only a skill file is shared across providers; plugin keys are per provider.
+ * A skill's file is the one a refresh proved its registration points to, else its own path.
  */
 function sourceKey(entry: AgentToolsCatalogEntry): string {
   return [
     entry.kind,
-    entry.kind === "skill" && entry.path ? normalizePath(entry.path) : entry.id,
+    entry.kind === "skill" && entry.path
+      ? (entry.sourcePath ?? normalizePath(entry.path))
+      : entry.id,
     entry.projectId ?? "",
     entry.enabled,
     entry.userInvocationOnly ?? "",
@@ -372,8 +437,12 @@ function catalogRows(
       row.detail = resolve(msg("Loaded here; brings no skills of its own"));
       loadedPlugins.push(row);
       continue;
-    } else if (first.source === "local-scan" && !otherProject) {
-      notes.push(resolve(msg("Found in this project's files; no provider has confirmed it loads")));
+    } else if (first.source === "local-scan") {
+      notes.push(
+        otherProject
+          ? resolve(msg("Found in project files; no provider has confirmed it loads"))
+          : resolve(msg("Found in this project's files; no provider has confirmed it loads")),
+      );
     } else if (otherProject || (routeTo.length > 0 && first.kind !== "connection")) {
       const providers = providerNames(routeTo, context).join(" or ");
       const thread = providers ? `a ${providers} thread` : "a thread";
@@ -382,12 +451,7 @@ function catalogRows(
         : "in this project";
       const what = `the ${first.name} ${first.kind}`;
       row.route = "routed";
-      row.prompt =
-        first.source === "local-scan"
-          ? `Hand this task to ${thread} ${place}, whose files include ${what}; no provider has confirmed it loads there.`
-          : `Hand this task to ${thread} ${place}, which has ${what}.`;
-      if (first.source === "local-scan")
-        notes.push(resolve(msg("Found in project files; no provider has confirmed it loads")));
+      row.prompt = `Hand this task to ${thread} ${place}, which has ${what}.`;
     } else if (first.kind === "connection" && !first.availableHere) {
       notes.push(resolve(msg("Replaced here by this project's own connection")));
     } else {

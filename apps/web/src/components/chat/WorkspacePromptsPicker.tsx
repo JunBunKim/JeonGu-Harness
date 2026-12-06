@@ -13,7 +13,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
-import { matchesSearch, resourceRows, workspaceStarters } from "./workspacePrompts";
+import { findWorkspaceStarters, matchesSearch, resourceRows } from "./workspacePrompts";
 
 const resourceKinds = {
   Skill: msg("Skill"),
@@ -117,7 +117,12 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
       if (props.cwd) {
         const result = await refreshProvider({
           environmentId: props.environmentId,
-          input: { instanceId: props.provider, cwd: props.cwd, fresh: true },
+          input: {
+            instanceId: props.provider,
+            cwd: props.cwd,
+            fresh: true,
+            preservePeerSnapshots: true,
+          },
         });
         setNotice(result._tag === "Success" ? "" : gt`Couldn't refresh this provider's catalog.`);
       }
@@ -133,12 +138,7 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
   const data = reread.data ?? inventory.data;
   const catalog = data?.catalog;
   const query = search.trim();
-  const starters = workspaceStarters.filter((row) =>
-    matchesSearch(
-      query,
-      [resolve(row.title), row.terms, resolve(row.detail), row.prompt].join(" "),
-    ),
-  );
+  const starters = findWorkspaceStarters(query, resolve);
   const resources =
     (browse || query) && data
       ? resourceRows(props.skills, data, resolve, {
@@ -186,28 +186,29 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
           if (event.key === "Enter") event.preventDefault();
         }}
       />
+      {!query && (
+        <button
+          type="button"
+          className={rowClass}
+          aria-expanded={browse}
+          onClick={() => setBrowse(!browse)}
+        >
+          {gt`Browse skills, plugins and tools`}
+        </button>
+      )}
       <div className="max-h-[min(52vh,28rem)] overflow-y-auto text-sm">
-        {starters.map((row) => (
-          <button
-            key={row.title}
-            className={rowClass}
-            type="button"
-            onClick={() => insert(row.prompt)}
-          >
-            <span className="block font-medium">{resolve(row.title)}</span>{" "}
-            <span className="block text-xs text-muted-foreground">{resolve(row.detail)}</span>
-          </button>
-        ))}
-        {!query && (
-          <button
-            type="button"
-            className={rowClass}
-            aria-expanded={browse}
-            onClick={() => setBrowse(!browse)}
-          >
-            {gt`Browse skills, plugins and tools`}
-          </button>
-        )}
+        {(!browse || query) &&
+          starters.map((row) => (
+            <button
+              key={row.title}
+              className={rowClass}
+              type="button"
+              onClick={() => insert(row.prompt)}
+            >
+              <span className="block font-medium">{resolve(row.title)}</span>{" "}
+              <span className="block text-xs text-muted-foreground">{resolve(row.detail)}</span>
+            </button>
+          ))}
         {(browse || query) && (
           <>
             <Button

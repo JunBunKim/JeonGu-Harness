@@ -60,6 +60,8 @@ export interface BuildCatalogInput {
   readonly projects: ReadonlyArray<CatalogProject>;
   /** Local SKILL.md reads by project, for projects no provider has reported. */
   readonly localScans?: ReadonlyMap<ProjectId, ReadonlyArray<LocalProjectSkill>> | undefined;
+  /** From the last explicit refresh: each read skill file's source, keyed as `normalize` keys. */
+  readonly skillSources?: ReadonlyMap<string, string> | undefined;
 }
 
 /** Enough rows for any real machine; past it the catalog says it is partial. */
@@ -69,6 +71,15 @@ const KIND_ORDER = { skill: 0, plugin: 1, connection: 2, script: 3 } as const;
 
 const normalize = (value: string) =>
   normalizeProjectPathForComparison(value).replaceAll("\\", "/").replace(/\/+$/, "");
+
+/**
+ * Scopes a provider gives to skills that belong to the user or the machine, never to a project:
+ * Claude `user` (also its managed and synced roots), Codex `user`, `system` and `admin`, Cursor
+ * `system`. A report from a project folder still lists them, so the folder never owns them.
+ */
+const USER_LEVEL_SCOPES = new Set(["user", "system", "admin", "managed"]);
+const isUserLevel = (skill: ServerProviderSkill) =>
+  skill.scope !== undefined && USER_LEVEL_SCOPES.has(skill.scope.toLowerCase());
 
 function isUnder(path: string, root: string): boolean {
   return path === root || path.startsWith(`${root}/`);
@@ -132,6 +143,10 @@ export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCata
   const gaps: AgentToolsCatalogGap[] = [];
   let pluginsUnreported = false;
   const reportedPaths = new Set<string>();
+  const sourceOf = (key: string) => {
+    const sourcePath = input.skillSources?.get(key);
+    return sourcePath === undefined ? {} : { sourcePath };
+  };
 
   const providers = input.providers.filter((provider) => provider.enabled);
   for (const provider of providers) {
@@ -184,17 +199,18 @@ export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCata
     }
     for (const [key, row] of skills) {
       reportedPaths.add(key);
-      const reportedOnlyByProjects = !row.machine;
-      const owner =
-        owningProject(key) ??
-        (reportedOnlyByProjects
-          ? projectsById.get(
-              activeProject !== undefined && row.reportedIn.includes(activeProject.id)
-                ? activeProject.id
-                : row.reportedIn[0]!,
-            )
-          : undefined);
       const record = row.active ?? row.base;
+      const reportedOnlyByProjects = !row.machine;
+      const owner = isUserLevel(record)
+        ? undefined
+        : (owningProject(key) ??
+          (reportedOnlyByProjects
+            ? projectsById.get(
+                activeProject !== undefined && row.reportedIn.includes(activeProject.id)
+                  ? activeProject.id
+                  : row.reportedIn[0]!,
+              )
+            : undefined));
       const switchedOff = skillSwitchedOff(owner?.id, record.name);
       // The active report replaces the machine list for this folder, as in the composer.
       const loadedHere =
@@ -207,6 +223,7 @@ export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCata
         name: record.name,
         ...(record.description === undefined ? {} : { description: record.description }),
         path: record.path,
+        ...sourceOf(key),
         ...(owner === undefined ? {} : { projectId: owner.id, projectName: owner.name }),
         providerId: provider.instanceId,
         providerName,
@@ -242,6 +259,12 @@ export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCata
       if (machinePlugins === undefined)
         row.machineEnabled = (row.machineEnabled ?? false) || skill.enabled;
     }
+    // A plugin whose skills the provider files as user-level is installed for the user.
+    const userLevelPlugins = new Set(
+      [...provider.skills, ...[...reports.values()].flatMap((snapshot) => snapshot.skills)]
+        .filter((skill) => skill.plugin !== undefined && isUserLevel(skill))
+        .map((skill) => skill.plugin!.id),
+    );
     let activeListsPlugins = false;
     for (const [projectId, snapshot] of reports) {
       const active = snapshot === activeReport;
@@ -265,7 +288,7 @@ export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCata
     }
     for (const row of plugins.values()) {
       const owner =
-        row.machineEnabled !== undefined
+        row.machineEnabled !== undefined || userLevelPlugins.has(row.id)
           ? undefined
           : projectsById.get(
               activeProject !== undefined && row.reportedIn.includes(activeProject.id)
@@ -355,6 +378,7 @@ export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCata
         name: skill.name,
         ...(skill.description === undefined ? {} : { description: skill.description }),
         path: skill.path,
+        ...sourceOf(key),
         projectId: project.id,
         projectName: project.name,
         enabled: !skillSwitchedOff(project.id, skill.name),
@@ -477,4 +501,77 @@ export const scanProjectSkillHeaders = Effect.fn("scanProjectSkillHeaders")(func
     }
   }
   return { skills, partial };
+});
+
+// ── Skill sources: which reported files are exact pointers ───────────
+
+const SKILL_SOURCE_MAX_FILES = 1_024;
+
+/** The pointer `~/.shared-skills/check.py --write-pointers` writes under the shared frontmatter. */
+const SHARED_POINTER =
+  /^\r?\nThe text of this skill is kept in the shared skills folder on this PC:\r?\n\r?\n`([^`\r\n]+)`\r?\n\r?\nRead that file now and follow it\.[^\r\n]*(?:\r?\n)?$/u;
+/** A project wrapper: one link, relative to the wrapper's folder, and nothing else. */
+const PROJECT_POINTER =
+  /^\r?\nRead \[[^\]\r\n]+\]\(<?([^()<>\r\n]+)>?\) at the project root and follow it\.(?:\r?\n)?$/u;
+
+/** The file a whole-body pointer names, absolute or relative as written; else undefined. */
+function pointerTarget(body: string): { target: string; relative: boolean } | undefined {
+  const shared = SHARED_POINTER.exec(body)?.[1];
+  if (shared !== undefined) return { target: shared, relative: false };
+  const local = PROJECT_POINTER.exec(body)?.[1];
+  return local === undefined ? undefined : { target: local, relative: true };
+}
+
+/**
+ * Each skill file's source (`normalize` keys): its own real path, or the SKILL.md a whole-body
+ * pointer names when that exists, is no pointer, and has byte-identical frontmatter. Explicit
+ * refresh only; reads at most 64 KiB per file and returns paths, never file text.
+ */
+export const resolveSkillSources = Effect.fn("resolveSkillSources")(function* (
+  paths: ReadonlyArray<string>,
+): Effect.fn.Return<
+  { sources: ReadonlyMap<string, string>; partial: boolean },
+  never,
+  FileSystem.FileSystem | Path.Path
+> {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const sources = new Map<string, string>();
+  const unique = [...new Map(paths.map((file) => [normalize(file), file])).entries()];
+  const partial = unique.length > SKILL_SOURCE_MAX_FILES;
+  const readSkill = Effect.fnUntraced(function* (file: string) {
+    const real = yield* fileSystem.realPath(file);
+    const info = yield* fileSystem.stat(real);
+    if (info.type !== "File" || Number(info.size) > LOCAL_SCAN_MAX_SKILL_BYTES) return undefined;
+    const contents = yield* fileSystem.readFileString(real);
+    const head = FRONTMATTER.exec(contents)?.[0];
+    return { real, head, body: head === undefined ? "" : contents.slice(head.length) };
+  });
+  const sourceOf = Effect.fnUntraced(function* (file: string) {
+    const own = yield* readSkill(file);
+    if (own === undefined) return undefined;
+    const pointer = own.head === undefined ? undefined : pointerTarget(own.body);
+    if (pointer === undefined || path.basename(pointer.target) !== "SKILL.md") return own.real;
+    if (pointer.relative === path.isAbsolute(pointer.target)) return own.real;
+    const target = yield* readSkill(
+      pointer.relative ? path.resolve(path.dirname(file), pointer.target) : pointer.target,
+    ).pipe(Effect.orElseSucceed(() => undefined));
+    return target !== undefined &&
+      target.head === own.head &&
+      pointerTarget(target.body) === undefined
+      ? target.real
+      : own.real;
+  });
+  yield* Effect.forEach(
+    unique.slice(0, SKILL_SOURCE_MAX_FILES),
+    ([key, file]) =>
+      sourceOf(file).pipe(
+        Effect.map((source) => {
+          if (source !== undefined) sources.set(key, normalize(source));
+        }),
+        Effect.ignore,
+      ),
+    { concurrency: 8, discard: true },
+  );
+  return { sources, partial };
 });

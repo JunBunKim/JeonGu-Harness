@@ -2,11 +2,19 @@
 
 Open a project thread in the local development app. Choose **Workspace prompts** next to the attachment button. Search for a job, skill, plugin or tool and select it to fill the draft. Edit and send it with the normal composer controls.
 
-**Audit this workspace** inserts an editable request. Sending it asks the selected provider to read the project's pickup, decisions and active work, cite conflicting guidance, duplicate helpers or obsolete paths, and trace any missed review to a specific recommendation. It asks for a read-only pass. The starter uses ordinary prompt text and leaves skill selection to the agent. Selecting a skill directly in **Browse skills, plugins and tools** adds its explicit invocation to the draft.
+The [eight workspace starters](workspace-starter-prompts.md) include handing off a long thread, finding prior work, checking a cross-review and verifying a report. Choosing a skill directly in **Browse skills, plugins and tools** adds its explicit invocation to the draft where the provider supports it.
 
 The development picker shows capabilities from the registered projects in this T3 environment. Each entry identifies where it came from and what the selected provider can do with it. A provider can report an installed plugin even when it has no skills. Provider-owned tools that T3 cannot inspect can remain unreported. The earlier staged Nightly candidate at `ac17afe3` has the active-project picker.
 
 After adding a skill or plugin, open **Browse skills, plugins and tools** and select **Refresh catalog**. Simply reopening can reuse a snapshot for up to five minutes. In an isolated two-provider trial of the original refresh path, a newly added project skill appeared at the eight-second observation after manual refresh for both Codex and Claude. Automatic refresh timing varied. [Timed observations and screenshots](../../../catalog-refresh-test/FINDINGS.md)
+
+## Using the starters
+
+In the cross-project trial, a newly added skill in a never-opened project appeared within three seconds of selecting **Refresh catalog**. The trial also exposed two mistakes. A file-only discovery offered to route the task despite missing provider confirmation, and refreshing one provider discarded the other provider's report for that folder. In the development fix, file-only rows stay searchable and read-only, and a targeted refresh retains the other provider's last report. [Cross-project trial](../../../cross-project-catalog-test/FINDINGS.md) · [Two-provider regression test](../../../targeted-catalog-final.log)
+
+**Audit this workspace** fills the composer. You can edit it before sending. The draft asks the agent to read the owning project's pickup, decisions and active work, trace conflicting guidance, duplicate helpers and outdated paths, and cite a specific review if one was missed. For an audit of skill files and their pointers, the shared `verify-skill-inventory` skill provides a repeatable filesystem check. The general workspace audit also covers threads, decisions and instructions. Its evidence depends on what the agent actually opens and checks.
+
+**Hand off this task to a fresh thread** is searchable as “too much context.” Its draft asks for the existing shared `handoff` procedure. That procedure updates the project's pickup and checks outstanding work before starting a successor. The click itself only edits the draft.
 
 ## Launch the local build
 

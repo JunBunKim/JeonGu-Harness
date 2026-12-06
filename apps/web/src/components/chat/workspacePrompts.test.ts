@@ -5,7 +5,29 @@ import {
   type AgentToolsList,
 } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
-import { matchesSearch, resourceRows, workspacePromptParagraph } from "./workspacePrompts";
+import {
+  findWorkspaceStarters,
+  matchesSearch,
+  resourceRows,
+  workspacePromptParagraph,
+} from "./workspacePrompts";
+
+it("finds each starter by what the owner is trying to do", () => {
+  const rows = findWorkspaceStarters("");
+  for (const [query, index] of [
+    ["too much context", 0],
+    ["hand off current task to next thread", 0],
+    ["what can I reuse", 1],
+    ["missing review", 2],
+    ["verify claims", 3],
+    ["waiting on me", 4],
+    ["audit this workspace", 5],
+    ["conflicting instructions", 6],
+    ["scattered documents", 7],
+  ] as const) {
+    expect(findWorkspaceStarters(query)[0]).toBe(rows[index]);
+  }
+});
 
 it("appends a separate paragraph while preserving existing line endings", () => {
   for (const [before, insertion] of [
@@ -199,6 +221,11 @@ const listWith = (entries: Entry[], partial = false): AgentToolsList => ({
 const view = (rows: ReturnType<typeof resourceRows>) =>
   rows.map((row) => [row.title, row.kind, row.route]);
 
+it("matches a hyphenated skill name without matching unrelated fragments in descriptions", () => {
+  expect(matchesSearch("xp-d-new", "xp-d-new-manual")).toBe(true);
+  expect(matchesSearch("xp-d-new", "Export documents to a new location")).toBe(false);
+});
+
 it("keeps the legacy rows unchanged when an older server sends no catalog", () => {
   const skills = [{ name: "deslop", path: "/s/deslop/SKILL.md", enabled: true }];
   const legacy = resourceRows(skills, { skills: [], mcpServers: [] });
@@ -258,14 +285,15 @@ it("runs only what the selected provider loads here and routes the rest by plain
   expect(view(rows)).toEqual([
     ["librosa", "Skill", "direct"],
     ["wnt-thumb-lab", "Skill", "routed"],
-    ["grill-with-docs", "Skill", "routed"],
+    ["grill-with-docs", "Skill", "read-only"],
   ]);
   expect(rows[0]).toMatchObject({ prompt: "$librosa ", origin: "User-level · Codex, Claude" });
   expect(rows[1]?.origin).toBe("WNT 3D Shorts · Claude");
   expect(rows[1]?.prompt).toBe(
     "Hand this task to a Claude thread in the WNT 3D Shorts project, which has the wnt-thumb-lab skill.",
   );
-  expect(rows[2]?.prompt).toContain("no provider has confirmed it loads");
+  expect(rows[2]?.prompt).toBeUndefined();
+  expect(rows[2]?.detail).toContain("no provider has confirmed it loads");
   // Paths stay keys: nothing shown or inserted points an agent at a skill file.
   expect(JSON.stringify(rows.map(({ id: _id, ...shown }) => shown))).not.toMatch(
     /SKILL\.md|\.claude/u,
@@ -451,4 +479,142 @@ it("gives each of two projects its own direct row and routes to the other", () =
     ]);
     expect(rows[1]?.prompt).toContain(`in the ${other.name} project`);
   }
+});
+
+// ── Proved aliases of one canonical skill ────────────────────────────
+
+it("shows proved aliases of one shared skill as one choice with each provider's label", () => {
+  const shared = "c:/users/u/.shared-skills/skills/librosa/skill.md";
+  const claude2 = ProviderInstanceId.make("claude2");
+  const antigravity = ProviderInstanceId.make("antigravity");
+  const pointer = (
+    providerId: ProviderInstanceId,
+    providerName: string,
+    path: string,
+    sourcePath = shared,
+  ): Entry =>
+    entry({
+      kind: "skill",
+      id: `skill:${providerId}:${path}`,
+      name: "librosa",
+      description: "Audio and beat detection",
+      path,
+      sourcePath,
+      providerId,
+      providerName,
+      availableHere: providerId === codex,
+    });
+  const live = "C:/Users/u/.agents/skills/librosa/SKILL.md";
+  const rows = resourceRows(
+    [{ name: "librosa", path: live, enabled: true }],
+    listWith([
+      pointer(claude, "Claude", "C:/Users/u/.claude/skills/librosa/SKILL.md"),
+      pointer(claude2, "Claude 2", "C:/Users/u/.claude-account2/skills/librosa/SKILL.md"),
+      pointer(codex, "Codex", live),
+      pointer(antigravity, "Antigravity", "C:/Users/u/.shared-skills/skills/librosa/SKILL.md"),
+    ]),
+    undefined,
+    here,
+  );
+  expect(view(rows)).toEqual([["librosa", "Skill", "direct"]]);
+  // The live row keeps its own file and invocation; the labels come from every alias.
+  expect(rows[0]).toMatchObject({
+    id: live,
+    prompt: "$librosa ",
+    origin: "User-level · Codex, Claude, Claude 2, Antigravity",
+  });
+});
+
+it("keeps a shared skill's aliases apart when their invocation switches differ", () => {
+  const shared = "/home/u/.shared-skills/skills/grill-with-docs/SKILL.md";
+  const alias = (providerId: ProviderInstanceId, providerName: string, extra: Partial<Entry>) =>
+    entry({
+      kind: "skill",
+      id: `skill:${providerId}:grill-with-docs`,
+      name: "grill-with-docs",
+      path: `/home/u/.${providerName.toLowerCase()}/skills/grill-with-docs/SKILL.md`,
+      sourcePath: shared,
+      providerId,
+      providerName,
+      ...extra,
+    });
+  const rows = resourceRows(
+    [],
+    listWith([alias(claude, "Claude", { userInvocationOnly: true }), alias(codex, "Codex", {})]),
+    undefined,
+    here,
+  );
+  expect(rows.filter((row) => row.title.startsWith("grill-with-docs"))).toHaveLength(2);
+});
+
+it("keeps identical project wrappers apart when they lead to different projects' files", () => {
+  const projectFiles = (projectId: ProjectId, projectName: string, root: string): Entry[] => [
+    entry({
+      kind: "skill",
+      id: `skill:claude:${root}/.claude/skills/wnt-google/SKILL.md`,
+      name: "wnt-google",
+      path: `${root}/.claude/skills/wnt-google/SKILL.md`,
+      sourcePath: `${root}/.agents/skills/wnt-google/SKILL.md`,
+      projectId,
+      projectName,
+      providerId: claude,
+      providerName: "Claude",
+    }),
+    entry({
+      kind: "skill",
+      id: `skill:codex:${root}/.agents/skills/wnt-google/SKILL.md`,
+      name: "wnt-google",
+      path: `${root}/.agents/skills/wnt-google/SKILL.md`,
+      sourcePath: `${root}/.agents/skills/wnt-google/SKILL.md`,
+      projectId,
+      projectName,
+      providerId: codex,
+      providerName: "Codex",
+      availableHere: projectId === projectA,
+    }),
+  ];
+  const rows = resourceRows(
+    [
+      {
+        name: "wnt-google",
+        path: "/work/shorts/.agents/skills/wnt-google/SKILL.md",
+        enabled: true,
+      },
+    ],
+    listWith([
+      ...projectFiles(projectA, "WNT 3D Shorts", "/work/shorts"),
+      ...projectFiles(projectB, "WNT Instagram", "/work/instagram"),
+    ]),
+    undefined,
+    here,
+  );
+  expect(view(rows)).toEqual([
+    ["wnt-google (WNT 3D Shorts)", "Skill", "direct"],
+    ["wnt-google (WNT Instagram)", "Skill", "routed"],
+  ]);
+  expect(rows.map((row) => row.origin)).toEqual([
+    "WNT 3D Shorts · Codex, Claude",
+    // The selected provider's label leads.
+    "WNT Instagram · Codex, Claude",
+  ]);
+});
+
+it("keeps files with no proved source apart, comparing POSIX paths by case", () => {
+  const file = (path: string, providerId: ProviderInstanceId): Entry =>
+    entry({ kind: "skill", id: `skill:${providerId}:${path}`, name: "x", path, providerId });
+  const rows = resourceRows(
+    [],
+    listWith([
+      file("/home/u/Skills/x/SKILL.md", claude),
+      file("/home/u/skills/x/SKILL.md", claude),
+      // Windows paths still compare without case or separator differences.
+      file(String.raw`C:\Users\U\x\SKILL.md`, claude),
+      file("c:/users/u/x/SKILL.md", codex),
+      // Same name, different files and no proof they are one: still two rows.
+      file("/home/u/.agents/skills/x/SKILL.md", codex),
+    ]),
+    undefined,
+    here,
+  );
+  expect(rows.filter((row) => row.kind === "Skill")).toHaveLength(4);
 });

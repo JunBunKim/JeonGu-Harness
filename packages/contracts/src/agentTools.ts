@@ -251,6 +251,11 @@ export const AgentToolsCatalogEntry = Schema.Struct({
   name: Schema.String,
   description: Schema.optionalKey(Schema.String),
   path: Schema.optionalKey(Schema.String),
+  /**
+   * A skill's source file as a comparison key, set only after an explicit refresh read it: the
+   * file a confirmed exact pointer leads to, else the file's own resolved path. Absent until then.
+   */
+  sourcePath: Schema.optionalKey(Schema.String),
   /** Set when the source belongs to one registered project; absent for user-level installs. */
   projectId: Schema.optionalKey(ProjectId),
   projectName: Schema.optionalKey(Schema.String),

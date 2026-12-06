@@ -21625,5 +21625,15 @@
   "545d68978b0018b2": "This server lists only this project's resources. ",
   "124183a824c748e8": ["Incomplete, not reported yet: ", ["gaps"], ". "],
   "28f3512d4f83f302": "카탈로그에 일부 항목이 누락되어 있습니다. ",
-  "50eb8984a6890880": "Elsewhere on this environment"
+  "50eb8984a6890880": "Elsewhere on this environment",
+  "c83b71975f2f914e": "이 작업을 새 스레드로 인계",
+  "3ccb83c49ae58cdc": "프로젝트 인계 메모를 갱신하고 인계할 준비가 되면 새 스레드에서 작업을 이어갑니다.",
+  "160a882f41ca6aad": "Use existing tools and prior work",
+  "1436baa5c1d92a96": "Find the existing capability or thread, then continue the task.",
+  "a216fbc7010e7084": "Check this was cross-reviewed",
+  "fb543f769c905b0c": "Find the review for this exact recommendation or obtain the missing critique.",
+  "c7e97aba5dd5f81b": "Verify your last report",
+  "a05f7caf6bc59c18": "Recheck the consequential claims against the build or output I actually use.",
+  "af581e482b7d9951": "Show open work and pending decisions",
+  "6b9fe83c9b8bf556": "List active work and decisions that still need me."
 }

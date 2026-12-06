@@ -18,6 +18,7 @@ import {
   buildAgentToolsCatalog,
   type CatalogProject,
   parseSkillHeader,
+  resolveSkillSources,
   scanProjectSkillHeaders,
 } from "./agentToolsCatalog.ts";
 
@@ -302,6 +303,80 @@ describe("buildAgentToolsCatalog", () => {
     expect(stray.entries.filter((entry) => entry.kind === "skill")).toEqual([]);
   });
 
+  it("keeps provider-declared user-level skills and plugins off the project when no machine list exists", () => {
+    const synced = { id: "anthropic-skills@synced", name: "anthropic-skills" };
+    const noMachine = buildAgentToolsCatalog({
+      settings,
+      activeProjectId: alpha,
+      threadOverrides: undefined,
+      activeCwd: "/work/alpha",
+      providers: [
+        provider(claude, {
+          snapshots: [
+            {
+              cwd: "/work/alpha",
+              skills: [
+                skill("deslop", "/home/u/.claude/skills/deslop/SKILL.md", { scope: "user" }),
+                skill("muted", "/home/u/.claude/skills/muted/SKILL.md", {
+                  scope: "user",
+                  enabled: false,
+                }),
+                skill("anthropic-skills:pdf", "/home/u/.claude/skills/synced/b/pdf/SKILL.md", {
+                  scope: "user",
+                  plugin: synced,
+                }),
+                skill("review", "/work/alpha/.claude/skills/review/SKILL.md", { scope: "project" }),
+              ],
+            },
+          ],
+        }),
+      ],
+      pickerProvider: claude,
+      projects,
+    });
+    const at = (name: string) => noMachine.entries.find((entry) => entry.name === name)!;
+    expect(at("deslop")).toMatchObject({ enabled: true, availableHere: true });
+    expect(at("deslop").projectId).toBeUndefined();
+    expect(at("anthropic-skills:pdf").projectId).toBeUndefined();
+    const syncedPlugin = noMachine.entries.find(
+      (entry) => entry.id === "plugin:claudeAgent:anthropic-skills@synced",
+    )!;
+    expect(syncedPlugin).toMatchObject({ enabled: true, availableHere: true });
+    expect(syncedPlugin.projectId).toBeUndefined();
+    // The active report's own switch still holds.
+    expect(at("muted")).toMatchObject({ enabled: false, availableHere: false });
+    expect(at("muted").projectId).toBeUndefined();
+    expect(at("review")).toMatchObject({ projectId: alpha, availableHere: true });
+  });
+
+  it("carries a refresh's proved source onto each skill file, and nothing for the rest", () => {
+    const shared = "/home/u/.shared-skills/skills/handoff/SKILL.md";
+    const withSources = buildAgentToolsCatalog({
+      settings,
+      activeProjectId: alpha,
+      threadOverrides: undefined,
+      activeCwd: "/work/alpha",
+      providers,
+      pickerProvider: claude,
+      projects,
+      skillSources: new Map([
+        ["/home/u/.claude/skills/handoff/SKILL.md", shared],
+        ["/home/u/.agents/skills/handoff/SKILL.md", shared],
+      ]),
+    });
+    expect(
+      withSources.entries
+        .filter((entry) => entry.kind === "skill")
+        .map((entry) => [entry.name, entry.providerId, entry.path, entry.sourcePath]),
+    ).toEqual([
+      ["deploy", claude, "/work/beta/.claude/skills/deploy/SKILL.md", undefined],
+      ["handoff", claude, "/home/u/.claude/skills/handoff/SKILL.md", shared],
+      ["handoff", codex, "/home/u/.agents/skills/handoff/SKILL.md", shared],
+      ["review", claude, "/work/alpha/.claude/skills/review/SKILL.md", undefined],
+      ["review", claude, "/work/beta/.claude/skills/review/SKILL.md", undefined],
+    ]);
+  });
+
   it("round-trips through the list schema, and older inputs and lists still decode", () => {
     const encoded = encodeList({ mcpServers: [], skills: [], catalog });
     expect(decodeList(encoded).catalog?.entries.length).toBe(catalog.entries.length);
@@ -375,3 +450,110 @@ describe("scanProjectSkillHeaders", () => {
     });
   });
 });
+
+describe("resolveSkillSources", () => {
+  const head = (name: string, extra = "") =>
+    `---\nname: ${name}\ndescription: Shared ${name}\n${extra}---\n`;
+  /** The pointer ~/.shared-skills/check.py writes, byte for byte apart from the folder. */
+  const sharedPointer = (root: string, name: string, extra = "") => {
+    const folder = `${root}/skills/${name}`;
+    return `${head(name, extra)}
+The text of this skill is kept in the shared skills folder on this PC:
+
+\`${folder}/SKILL.md\`
+
+Read that file now and follow it. Its folder is the skill's folder: resolve \`<skill-dir>\` and every relative path in it against \`${folder}/\`, not against the folder of this file. To change the skill, change that file, not this one (see \`${root}/README.md\`).
+`;
+  };
+  const projectWrapper = (name: string) =>
+    `${head(name)}\nRead [.agents/skills/${name}/SKILL.md](../../../.agents/skills/${name}/SKILL.md) at the project root and follow it.\n`;
+
+  it.effect("merges only exact pointers to a file that exists with the same header", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "catalog-sources-" });
+      const write = Effect.fnUntraced(function* (relative: string, contents: string) {
+        const file = path.join(home, ...relative.split("/"));
+        yield* fileSystem.makeDirectory(path.dirname(file), { recursive: true });
+        yield* fileSystem.writeFileString(file, contents);
+        return file;
+      });
+      const root = (yield* fileSystem.realPath(home)).replaceAll("\\", "/") + "/.shared-skills";
+      const real = (file: string) =>
+        fileSystem.realPath(file).pipe(Effect.map((value) => normalizeForTest(value)));
+
+      const target = yield* write(
+        ".shared-skills/skills/librosa/SKILL.md",
+        `${head("librosa")}\nBody.\n`,
+      );
+      const claudePointer = yield* write(
+        ".claude/skills/librosa/SKILL.md",
+        sharedPointer(root, "librosa"),
+      );
+      const codexPointer = yield* write(
+        ".agents/skills/librosa/SKILL.md",
+        sharedPointer(root, "librosa"),
+      );
+      // A copy that says the same but is its own file, and a pointer whose header diverged.
+      const copy = yield* write(".cursor/skills/librosa/SKILL.md", `${head("librosa")}\nBody.\n`);
+      yield* write(".shared-skills/skills/grill/SKILL.md", `${head("grill")}\nBody.\n`);
+      const diverged = yield* write(
+        ".claude/skills/grill/SKILL.md",
+        sharedPointer(root, "grill", "disable-model-invocation: true\n"),
+      );
+      const missing = yield* write(".claude/skills/gone/SKILL.md", sharedPointer(root, "gone"));
+
+      // Two projects' wrappers with identical bytes lead to each project's own file.
+      const wrappers: string[] = [];
+      const canonical: string[] = [];
+      for (const project of ["shorts", "instagram"]) {
+        wrappers.push(
+          yield* write(
+            `${project}/.claude/skills/wnt-google/SKILL.md`,
+            projectWrapper("wnt-google"),
+          ),
+        );
+        canonical.push(
+          yield* write(
+            `${project}/.agents/skills/wnt-google/SKILL.md`,
+            `${head("wnt-google")}\n${project}\n`,
+          ),
+        );
+      }
+      expect(yield* fileSystem.readFileString(wrappers[0]!)).toBe(
+        yield* fileSystem.readFileString(wrappers[1]!),
+      );
+
+      const resolved = yield* resolveSkillSources([
+        claudePointer,
+        codexPointer,
+        target,
+        copy,
+        diverged,
+        missing,
+        ...wrappers,
+        ...canonical,
+      ]);
+      const sourceOf = (file: string) => resolved.sources.get(normalizeForTest(file));
+      const shared = yield* real(target);
+      expect(sourceOf(claudePointer)).toBe(shared);
+      expect(sourceOf(codexPointer)).toBe(shared);
+      expect(sourceOf(target)).toBe(shared);
+      expect(sourceOf(copy)).toBe(yield* real(copy));
+      expect(sourceOf(diverged)).toBe(yield* real(diverged));
+      expect(sourceOf(missing)).toBe(yield* real(missing));
+      expect(sourceOf(wrappers[0]!)).toBe(yield* real(canonical[0]!));
+      expect(sourceOf(wrappers[1]!)).toBe(yield* real(canonical[1]!));
+      expect(sourceOf(wrappers[0]!)).not.toBe(sourceOf(wrappers[1]!));
+      expect(resolved.partial).toBe(false);
+      // Only comparison keys come back: no file text.
+      expect(JSON.stringify([...resolved.sources])).not.toContain("Body.");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
+
+function normalizeForTest(value: string): string {
+  const slashed = value.replaceAll("\\", "/").replace(/\/+$/u, "");
+  return /^[a-zA-Z]:\//u.test(slashed) ? slashed.toLowerCase() : slashed;
+}

@@ -111,7 +111,12 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
   expect(query.rescan).toHaveBeenCalledTimes(1);
   expect(query.rescan).toHaveBeenCalledWith({
     environmentId: props.environmentId,
-    input: { instanceId: props.provider, cwd: "/fixture", fresh: true },
+    input: {
+      instanceId: props.provider,
+      cwd: "/fixture",
+      fresh: true,
+      preservePeerSnapshots: true,
+    },
   });
   await expect
     .poll(() => query.inputs.at(-1))
@@ -134,6 +139,12 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
   await userEvent.keyboard("{Enter}");
   expect(onInsert).toHaveBeenCalledTimes(1);
   expect(onInsert.mock.calls[0]?.[0]).toContain("Leave all files in place.");
+  expect(onSubmit).not.toHaveBeenCalled();
+  await trigger.click();
+  await page.getByRole("textbox").fill("too much context");
+  await page.getByRole("button", { name: /hand.?off|fresh thread/i }).click();
+  expect(onInsert).toHaveBeenCalledTimes(2);
+  expect(onInsert.mock.calls[1]?.[0]).toMatch(/handoff/i);
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
@@ -285,7 +296,12 @@ it("searches the environment's catalog, routes elsewhere, and keeps disabled ent
     await expect.element(page.getByRole("button", { name: "Refresh catalog" })).toBeDisabled();
     expect(query.rescan).toHaveBeenLastCalledWith({
       environmentId: EnvironmentId.make("local"),
-      input: { instanceId: ProviderInstanceId.make("codex"), cwd: "/fixture", fresh: true },
+      input: {
+        instanceId: ProviderInstanceId.make("codex"),
+        cwd: "/fixture",
+        fresh: true,
+        preservePeerSnapshots: true,
+      },
     });
     expect(onInsert).not.toHaveBeenCalled();
 

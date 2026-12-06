@@ -17,6 +17,7 @@ import {
   buildAgentToolsCatalog,
   LOCAL_SCAN_MAX_PROJECTS,
   type LocalProjectSkill,
+  resolveSkillSources,
   scanProjectSkillHeaders,
 } from "./mcp/agentToolsCatalog.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -1597,6 +1598,11 @@ export const layerWsRpc = (
           readonly partial: boolean;
         }
       >();
+      // Each skill file's source as the last explicit refresh read it; empty until one runs.
+      let catalogSkillSources: { sources: ReadonlyMap<string, string>; partial: boolean } = {
+        sources: new Map(),
+        partial: false,
+      };
       /**
        * Every registered project's capabilities from cached provider reports. Starts no provider
        * session and leaves the providers' workspace snapshots alone; `refresh` only reads
@@ -1640,8 +1646,9 @@ export const layerWsRpc = (
             pickerProvider: request.pickerProvider,
             projects,
             localScans,
+            skillSources: catalogSkillSources.sources,
           });
-          return partial ? { ...catalog, partial: true } : catalog;
+          return partial || catalogSkillSources.partial ? { ...catalog, partial: true } : catalog;
         };
         if (!request.refresh) return build();
         for (const projectId of catalogLocalScans.keys())
@@ -1658,6 +1665,22 @@ export const layerWsRpc = (
             ),
           { concurrency: 4, discard: true },
         );
+        // Which reported skill files are exact pointers; plugin skills are never aliases.
+        const skillPaths = [
+          ...request.providers
+            .flatMap((provider) =>
+              provider.enabled
+                ? [
+                    ...provider.skills,
+                    ...(provider.workspaceSnapshots ?? []).flatMap((snapshot) => snapshot.skills),
+                  ]
+                : [],
+            )
+            .filter((skill) => skill.plugin === undefined)
+            .map((skill) => skill.path),
+          ...[...catalogLocalScans.values()].flatMap((scan) => scan.skills.map((s) => s.path)),
+        ];
+        catalogSkillSources = yield* resolveSkillSources(skillPaths);
         return build();
       });
       const mcpSignIn = yield* McpSignIn.McpSignIn;
@@ -2849,6 +2872,7 @@ export const layerWsRpc = (
                   cwd: input.cwd,
                   scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
                   fresh: input.fresh === true,
+                  preservePeerSnapshots: input.preservePeerSnapshots === true,
                 })
               : input.reloadSecrets === true
                 ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)

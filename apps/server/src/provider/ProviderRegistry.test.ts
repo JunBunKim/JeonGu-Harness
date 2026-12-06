@@ -2392,95 +2392,129 @@ it.layer(
       }),
     );
 
-    it.effect("scans scanCwd and keys the workspace snapshot by cwd", () =>
-      Effect.gen(function* () {
-        const driver = ProviderDriverKind.make("codex");
-        const instanceId = ProviderInstanceId.make("codex");
-        const provider = {
-          instanceId,
-          driver,
-          status: "ready",
-          enabled: true,
-          installed: true,
-          auth: { status: "authenticated" },
-          checkedAt: "2026-06-10T00:00:00.000Z",
-          version: "1.0.0",
-          models: [],
-          slashCommands: [],
-          skills: [],
-        } as const satisfies ServerProvider;
-        const scannedDirectories = yield* Ref.make<ReadonlyArray<string>>([]);
-        const instance: ProviderInstance = {
-          instanceId,
-          driverKind: driver,
-          continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
-          displayName: undefined,
-          enabled: true,
-          snapshot: {
-            resolveMaintenance: () =>
-              Effect.succeed(
-                makeManualOnlyProviderMaintenanceCapabilities({
-                  provider: driver,
-                  packageName: null,
+    it.effect(
+      "scans scanCwd and keeps the other provider's report on a targeted catalog refresh",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("codex");
+          const instanceId = ProviderInstanceId.make("codex");
+          const provider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "1.0.0",
+            models: [],
+            slashCommands: [],
+            skills: [],
+          } as const satisfies ServerProvider;
+          const scannedDirectories = yield* Ref.make<ReadonlyArray<string>>([]);
+          const instance: ProviderInstance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Effect.succeed(provider),
+              refresh: Effect.succeed(provider),
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+            },
+            snapshotForCwd: (directory) =>
+              Ref.update(scannedDirectories, (directories) => [...directories, directory]).pipe(
+                Effect.as({
+                  ...provider,
+                  skills: [{ name: "finalize", path: `${directory}/finalize`, enabled: true }],
                 }),
               ),
-            getSnapshot: Effect.succeed(provider),
-            refresh: Effect.succeed(provider),
-            streamChanges: Stream.empty,
-            applyUsageLimits: () => Effect.void,
-          },
-          snapshotForCwd: (directory) =>
-            Ref.update(scannedDirectories, (directories) => [...directories, directory]).pipe(
-              Effect.as({
-                ...provider,
-                skills: [{ name: "finalize", path: `${directory}/finalize`, enabled: true }],
-              }),
-            ),
-          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-          textGeneration: {} as ProviderInstance["textGeneration"],
-        };
-        const layerInstanceRegistry = Layer.succeed(
-          ProviderInstanceRegistry.ProviderInstanceRegistry,
-          {
-            getInstance: (requestedId) =>
-              Effect.succeed(requestedId === instanceId ? instance : undefined),
-            listInstances: Effect.succeed([instance]),
-            listUnavailable: Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
-          },
-        );
-        const scope = yield* Scope.make();
-        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
-        const runtimeServices = yield* Layer.build(
-          ProviderRegistry.layer.pipe(
-            Layer.provide(layerUnusedMutator),
-            Layer.provideMerge(layerInstanceRegistry),
-            Layer.provideMerge(
-              ServerConfig.layerTest(process.cwd(), {
-                prefix: "t3-provider-registry-scan-cwd-",
-              }),
-            ),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          ),
-        ).pipe(Scope.provide(scope));
-
-        yield* Effect.gen(function* () {
-          const registry = yield* ProviderRegistry.ProviderRegistry;
-          const providers = yield* registry.refreshWorkspaceSnapshot({
-            instanceId,
-            cwd: "/worktree",
-            scanCwd: "/project",
-          });
-          assert.deepStrictEqual(yield* Ref.get(scannedDirectories), ["/project"]);
-          assert.deepStrictEqual(
-            providers[0]?.workspaceSnapshots
-              ?.find((snapshot) => snapshot.cwd === "/worktree")
-              ?.skills?.map((skill) => skill.path),
-            ["/project/finalize"],
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          };
+          const peerId = ProviderInstanceId.make("claudeCode");
+          const peerDriver = ProviderDriverKind.make("claudeCode");
+          const peerProvider = { ...provider, instanceId: peerId, driver: peerDriver };
+          const peer: ProviderInstance = {
+            ...instance,
+            instanceId: peerId,
+            driverKind: peerDriver,
+            continuationIdentity: {
+              driverKind: peerDriver,
+              continuationKey: "claude:instance:claudeCode",
+            },
+            snapshot: {
+              ...instance.snapshot,
+              getSnapshot: Effect.succeed(peerProvider),
+              refresh: Effect.succeed(peerProvider),
+            },
+          };
+          const layerInstanceRegistry = Layer.succeed(
+            ProviderInstanceRegistry.ProviderInstanceRegistry,
+            {
+              getInstance: (requestedId) =>
+                Effect.succeed([instance, peer].find((item) => item.instanceId === requestedId)),
+              listInstances: Effect.succeed([instance, peer]),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.empty,
+              subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+            },
           );
-        }).pipe(Effect.provide(runtimeServices));
-      }),
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const runtimeServices = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(
+                Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
+                  rebuild: () => Effect.void,
+                }),
+              ),
+              Layer.provideMerge(layerInstanceRegistry),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-scan-cwd-",
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const providers = yield* registry.refreshWorkspaceSnapshot({
+              instanceId,
+              cwd: "/worktree",
+              scanCwd: "/project",
+            });
+            const original = (reports: ReadonlyArray<ServerProvider>) =>
+              reports.find((item) => item.instanceId === instanceId)?.workspaceSnapshots;
+            assert.deepStrictEqual(yield* Ref.get(scannedDirectories), ["/project"]);
+            assert.deepStrictEqual(
+              original(providers)
+                ?.find((snapshot) => snapshot.cwd === "/worktree")
+                ?.skills?.map((skill) => skill.path),
+              ["/project/finalize"],
+            );
+            const peerRequest = { instanceId: peerId, cwd: "/worktree", fresh: true };
+            const afterPicker = yield* registry.refreshWorkspaceSnapshot({
+              ...peerRequest,
+              preservePeerSnapshots: true,
+            });
+            assert.deepStrictEqual(original(afterPicker), original(providers));
+            assert.deepStrictEqual(yield* Ref.get(scannedDirectories), ["/project", "/worktree"]);
+            const afterReload = yield* registry.refreshWorkspaceSnapshot(peerRequest);
+            assert.deepStrictEqual(original(afterReload), []);
+          }).pipe(Effect.provide(runtimeServices));
+        }),
     );
 
     it.effect("shares one in-flight pass between concurrent untargeted refreshes", () =>
