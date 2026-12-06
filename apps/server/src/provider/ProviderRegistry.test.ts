@@ -241,11 +241,10 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
   const nextScan = Effect.fnUntraced(function* (cwd: string) {
     const scan = yield* Queue.take(scans);
     assert.equal(scan.cwd, cwd);
-    return (name: string, workspaceModels?: ProviderWorkspaceSnapshot["workspaceModels"]) =>
-      Deferred.succeed(scan.result, {
-        ...snapshot(name),
-        ...(workspaceModels ? { workspaceModels } : {}),
-      });
+    return (
+      name: string,
+      fields: Pick<ProviderWorkspaceSnapshot, "workspaceModels" | "plugins"> = {},
+    ) => Deferred.succeed(scan.result, { ...snapshot(name), ...fields });
   });
   const refresh = (cwd: string, fresh = false) =>
     registry.refreshWorkspaceSnapshot({ instanceId, cwd, fresh });
@@ -815,6 +814,7 @@ it.layer(
         checkedAt: "2026-03-25T00:01:00.000Z",
         slashCommands: [{ name: "project" }],
         skills: [{ name: "project", path: "/project/SKILL.md", enabled: true }],
+        plugins: [{ id: "hooks-only@project", enabled: true }],
         workspaceModels: projectModels,
         optionDescriptors: [
           {
@@ -842,6 +842,7 @@ it.layer(
           checkedAt: scopedSnapshot.checkedAt,
           slashCommands: scopedSnapshot.slashCommands,
           skills: scopedSnapshot.skills,
+          plugins: scopedSnapshot.plugins,
           optionDescriptors: scopedSnapshot.optionDescriptors,
           models: projectModels,
         },
@@ -888,7 +889,18 @@ it.layer(
       );
       assert.strictEqual(withoutModels.workspaceSnapshots?.[0]?.models, undefined);
 
-      const { optionDescriptors, ...failedSnapshot } = scopedSnapshot;
+      const { optionDescriptors, plugins: _plugins, ...failedSnapshot } = scopedSnapshot;
+      const unreported = ProviderRegistry.upsertProviderWorkspaceSnapshot(
+        result,
+        "/project",
+        failedSnapshot,
+      );
+      assert.isFalse(Object.hasOwn(unreported.workspaceSnapshots![0]!, "plugins"));
+      const empty = ProviderRegistry.upsertProviderWorkspaceSnapshot(result, "/project", {
+        ...scopedSnapshot,
+        plugins: [],
+      });
+      assert.deepEqual(empty.workspaceSnapshots?.[0]?.plugins, []);
       const firstFailure = ProviderRegistry.upsertProviderWorkspaceSnapshot(
         provider,
         "/project",
@@ -2359,6 +2371,24 @@ it.layer(
         )?.checkedAt;
         assert.isString(scannedAt);
         assert.equal(yield* h.rescannedAtOf, scannedAt);
+      }),
+    );
+
+    it.effect("publishes a workspace rescan when only a hook plugin was added", () =>
+      Effect.gen(function* () {
+        const h = yield* makeWorkspaceRescanHarness;
+        yield* h.seed("/barrier");
+        yield* h.seed("/workspace");
+        yield* Queue.offer(h.first.rescans, "/workspace");
+        const complete = yield* h.nextScan("/workspace");
+        const plugins = [{ id: "hooks-only@project", enabled: true }];
+        yield* complete("initial", { plugins });
+        yield* h.drainRescans;
+        const workspace = (yield* h.registry.getProviders)[0]?.workspaceSnapshots?.find(
+          (s) => s.cwd === "/workspace",
+        );
+        assert.deepEqual(workspace?.plugins, plugins);
+        assert.isString(yield* h.rescannedAtOf);
       }),
     );
 
