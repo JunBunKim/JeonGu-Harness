@@ -1187,6 +1187,23 @@ export function withFetchedWorkspaceSnapshots(
   };
 }
 
+/**
+ * The provider whose basis a reply is stored under. A fresh request reruns the machine probe
+ * before it scans, so its own probe must not retire its reply; a rescan stamped while it ran does.
+ */
+export function fetchedSnapshotBasisProvider(input: {
+  readonly fresh: boolean;
+  readonly started: ServerProviderEntry | undefined;
+  readonly current: ServerProviderEntry | undefined;
+}): ServerProviderEntry | undefined {
+  const { fresh, started, current } = input;
+  if (!fresh || !started || !current) return started;
+  const { workspaceRescannedAt: _ignored, ...rest } = current;
+  return started.workspaceRescannedAt === undefined
+    ? rest
+    : { ...rest, workspaceRescannedAt: started.workspaceRescannedAt };
+}
+
 export function recordFetchedWorkspaceSnapshot(
   current: ReadonlyArray<FetchedWorkspaceSnapshot>,
   input: { readonly instanceId: ProviderInstanceId; readonly cwd: string; readonly fresh: boolean },
@@ -2353,7 +2370,13 @@ export function createServerEnvironmentAtoms<R, E>(
               current,
               { instanceId, cwd, fresh: input.fresh === true },
               result.providers,
-              startedProvider,
+              fetchedSnapshotBasisProvider({
+                fresh: input.fresh === true,
+                started: startedProvider,
+                current: registry
+                  .get(configValueAtom(environmentId))
+                  ?.providers.find((provider) => provider.instanceId === instanceId),
+              }),
             ),
           );
         }),
