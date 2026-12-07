@@ -29,7 +29,9 @@ import type {
   ModelCapabilities,
   ProviderOptionDescriptor,
   ServerProviderModel,
+  ServerProviderPlugin,
   ServerProviderSkill,
+  ServerProviderSkillPlugin,
 } from "@t3tools/contracts";
 import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
 
@@ -45,6 +47,7 @@ import {
   COMPACT_SLASH_COMMAND,
   DEFAULT_TIMEOUT_MS,
   providerModelsFromSettings,
+  providerPluginList,
   providerProbeEnvironment,
   spawnAndCollect,
   type ServerProviderDraft,
@@ -166,6 +169,31 @@ export interface CodexAppServerProviderSnapshot {
   readonly daybreakEnabled?: boolean | undefined;
   readonly cyberAccessProgramsUnavailable?: boolean | undefined;
   readonly skills: ReadonlyArray<ServerProviderSkill>;
+  /** Installed plugins from local marketplaces; absent when Codex could not list them. */
+  readonly plugins?: ReadonlyArray<ServerProviderPlugin>;
+}
+
+/** What one folder's scan found: its skills, and its installed plugins when Codex listed them. */
+export interface CodexWorkspaceCatalog {
+  readonly skills: ReadonlyArray<ServerProviderSkill>;
+  readonly plugins?: ReadonlyArray<ServerProviderPlugin>;
+}
+
+/**
+ * A machine snapshot narrowed to one folder. The machine's plugin list covers home marketplaces
+ * only, so a folder whose plugin read failed reports none rather than a list missing repo plugins.
+ */
+export function withWorkspaceCatalog<T extends Pick<ServerProvider, "skills" | "plugins">>(
+  machineSnapshot: T,
+  catalog: CodexWorkspaceCatalog,
+): T {
+  const { plugins: _machinePlugins, ...rest } = machineSnapshot;
+  // Only `skills` and `plugins` change, and both keep T's own types.
+  return {
+    ...rest,
+    skills: catalog.skills,
+    ...(catalog.plugins === undefined ? {} : { plugins: catalog.plugins }),
+  } as unknown as T;
 }
 
 const REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
@@ -480,7 +508,23 @@ function appendCustomCodexModels(
   return providerModelsFromSettings(models, customModels, fallbackCapabilities);
 }
 
-function parseCodexSkillsListResponse(
+/**
+ * Codex's owning `pluginId`, named by its cache folder only when that folder and the id agree
+ * (`plugins/cache/<marketplace>/<plugin>/<version>/` holds `<plugin>@<marketplace>`).
+ */
+function codexSkillPlugin(
+  pluginId: string | null | undefined,
+  skillPath: string,
+): ServerProviderSkillPlugin | undefined {
+  const id = pluginId?.trim();
+  if (!id) return undefined;
+  const cache = /\/plugins\/cache\/([^/]+)\/([^/]+)\/[^/]+\//u.exec(
+    skillPath.replaceAll("\\", "/"),
+  );
+  return cache && id === `${cache[2]}@${cache[1]}` ? { id, name: cache[2]! } : { id };
+}
+
+export function parseCodexSkillsListResponse(
   response: CodexSchema.V2SkillsListResponse,
   cwd: string,
 ): ReadonlyArray<ServerProviderSkill> {
@@ -511,10 +555,49 @@ function parseCodexSkillsListResponse(
     if (shortDescription) {
       parsedSkill.shortDescription = shortDescription;
     }
+    const plugin = codexSkillPlugin(skill.pluginId, skill.path);
+    if (plugin) {
+      parsedSkill.plugin = plugin;
+    }
 
     return parsedSkill;
   });
 }
+
+/** Installed plugins only; marketplace listings of plugins nobody installed are left out. */
+export function parseCodexPluginListResponse(
+  response: CodexSchema.V2PluginListResponse,
+): ReadonlyArray<ServerProviderPlugin> {
+  return providerPluginList(
+    response.marketplaces.flatMap((marketplace) =>
+      marketplace.plugins.flatMap((plugin) =>
+        plugin.installed ? [{ id: plugin.id, name: plugin.name, enabled: plugin.enabled }] : [],
+      ),
+    ),
+  );
+}
+
+/**
+ * Codex's own installed-plugin list. Asks only for local marketplaces, so no remote catalog is
+ * fetched; a `cwd` adds that folder's repo marketplaces. Undefined when Codex cannot answer (an
+ * older Codex without `plugin/list`, or a failed read), which clients read as unreported.
+ */
+const readCodexInstalledPlugins = (
+  client: CodexClient.CodexAppServerClient["Service"],
+  cwd?: string,
+): Effect.Effect<ReadonlyArray<ServerProviderPlugin> | undefined> =>
+  client
+    .request("plugin/list", {
+      marketplaceKinds: ["local"],
+      forceRefetch: false,
+      ...(cwd === undefined ? {} : { cwds: [cwd] }),
+    })
+    .pipe(
+      Effect.map(parseCodexPluginListResponse),
+      Effect.catch((cause) =>
+        Effect.logDebug("Codex plugin list read failed.", { cause }).pipe(Effect.as(undefined)),
+      ),
+    );
 
 const requestAllCodexModels = Effect.fn("requestAllCodexModels")(function* (
   client: CodexClient.CodexAppServerClient["Service"],
@@ -769,9 +852,11 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
 
   // Optional discovery must finish before the outer timeout can discard the account result.
   const deadlineMs = spawnedAtMs + input.probeTimeoutMs - CODEX_DISCOVERY_MARGIN_MS;
-  const [skillsResponse, models, { config, nativeUsage, rateLimits }] = yield* Effect.all(
+  const [skillsResponse, plugins, models, { config, nativeUsage, rateLimits }] = yield* Effect.all(
     [
       withCodexDiscoveryDeadline(client.request("skills/list", { cwds: [input.cwd] }), deadlineMs),
+      // The machine catalog lists home-scoped marketplaces only, not the launch folder's repo ones.
+      withCodexDiscoveryDeadline(readCodexInstalledPlugins(client), deadlineMs),
       accountResponse.account?.type === "chatgpt"
         ? requestCodexChatGptModels({
             client,
@@ -824,6 +909,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
       accountResponse.account?.type === "apiKey" &&
       (config === undefined || cyberAccess?.features?.api_key_cyber_access_programs === false),
     skills: skillsResponse ? parseCodexSkillsListResponse(skillsResponse, input.cwd) : [],
+    ...(plugins === undefined ? {} : { plugins }),
   } satisfies CodexAppServerProviderSnapshot;
 });
 
@@ -889,9 +975,26 @@ export const probeCodexSkillsForCwd = Effect.fn("probeCodexSkillsForCwd")(functi
     ...input,
     environment: providerProbeEnvironment(input.environment ?? process.env),
   });
-  const skillsResponse = yield* client.request("skills/list", { cwds: [input.cwd] });
-  return parseCodexSkillsListResponse(skillsResponse, input.cwd);
+  return yield* readCodexWorkspaceCatalog(client, input.cwd, false);
 });
+
+const readCodexWorkspaceCatalog = (
+  client: CodexClient.CodexAppServerClient["Service"],
+  cwd: string,
+  forceReload: boolean,
+) =>
+  Effect.all(
+    [
+      client.request("skills/list", forceReload ? { cwds: [cwd], forceReload } : { cwds: [cwd] }),
+      readCodexInstalledPlugins(client, cwd),
+    ],
+    { concurrency: 2 },
+  ).pipe(
+    Effect.map(([skillsResponse, plugins]): CodexWorkspaceCatalog => ({
+      skills: parseCodexSkillsListResponse(skillsResponse, cwd),
+      ...(plugins === undefined ? {} : { plugins }),
+    })),
+  );
 
 // Long enough for a burst of workspace switches; short because the helper holds the user's
 // binary open, and Windows refuses to overwrite or delete a running executable.
@@ -959,10 +1062,7 @@ export const makeCodexSkillsProbe = Effect.fn("makeCodexSkillsProbe")(function* 
     readonly environment?: NodeJS.ProcessEnv;
   }) {
     const { cwd, ...rest } = input;
-    const skillsResponse = yield* helper.withClient(rest, (client) =>
-      client.request("skills/list", { cwds: [cwd], forceReload: true }),
-    );
-    return parseCodexSkillsListResponse(skillsResponse, cwd);
+    return yield* helper.withClient(rest, (client) => readCodexWorkspaceCatalog(client, cwd, true));
   });
 });
 
@@ -1307,6 +1407,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       (models) => applyConfiguredCodexCyberAccess(models, snapshot),
     ),
     skills: snapshot.skills,
+    ...(snapshot.plugins === undefined ? {} : { plugins: snapshot.plugins }),
     slashCommands: [
       COMPACT_SLASH_COMMAND,
       {

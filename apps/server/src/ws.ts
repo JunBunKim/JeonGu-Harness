@@ -17,6 +17,13 @@ import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequ
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
+import {
+  buildAgentToolsCatalog,
+  LOCAL_SCAN_MAX_PROJECTS,
+  type LocalProjectSkill,
+  resolveSkillSources,
+  scanProjectSkillHeaders,
+} from "./mcp/agentToolsCatalog.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -88,6 +95,10 @@ import {
   OrchestrationV2ThreadLaunchError,
   type OrchestrationProjectShell,
   type OrchestrationV2GetArchivedShellSnapshotInput,
+  type ProjectId,
+  type ProviderInstanceId,
+  type ServerSettings as AgentToolsServerSettings,
+  type ThreadToolOverrides,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadStreamItem,
@@ -157,6 +168,7 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
+import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -2016,6 +2028,101 @@ export const layerWsRpc = (
 
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
+      const pickerRegistry = yield* Effect.serviceOption(McpSessionRegistry.McpSessionRegistry);
+      // SKILL.md headers read on an explicit catalog refresh, by project and root, for this session.
+      const catalogLocalScans = new Map<
+        ProjectId,
+        {
+          readonly root: string;
+          readonly skills: ReadonlyArray<LocalProjectSkill>;
+          readonly partial: boolean;
+        }
+      >();
+      // Each skill file's source as the last explicit refresh read it; empty until one runs.
+      let catalogSkillSources: { sources: ReadonlyMap<string, string>; partial: boolean } = {
+        sources: new Map(),
+        partial: false,
+      };
+      /**
+       * Every registered project's capabilities from cached provider reports. Starts no provider
+       * session and leaves the providers' workspace snapshots alone; `refresh` only reads
+       * SKILL.md headers in registered roots to find files added after a provider reported.
+       */
+      const agentToolsCatalog = Effect.fnUntraced(function* (request: {
+        readonly settings: AgentToolsServerSettings;
+        readonly providers: ReadonlyArray<ServerProvider>;
+        readonly projectId: ProjectId | null;
+        readonly overrides: ThreadToolOverrides | undefined;
+        readonly cwd: string | undefined;
+        readonly pickerProvider: ProviderInstanceId | undefined;
+        readonly refresh: boolean;
+      }) {
+        const shells = yield* projectStore.listShells().pipe(Effect.option);
+        if (Option.isNone(shells)) return { entries: [], partial: true };
+        const projects = shells.value
+          .filter((shell) => shell.archivedAt == null || shell.id === request.projectId)
+          .map((shell) => ({
+            id: shell.id,
+            name: shell.title,
+            workspaceRoot: shell.workspaceRoot,
+            scripts: shell.scripts.map(({ id, name }) => ({ id, name })),
+          }));
+        const build = () => {
+          const localScans = new Map<ProjectId, ReadonlyArray<LocalProjectSkill>>();
+          let partial = projects.length > LOCAL_SCAN_MAX_PROJECTS;
+          for (const project of projects) {
+            const scan = catalogLocalScans.get(project.id);
+            if (scan !== undefined && scan.root === project.workspaceRoot) {
+              localScans.set(project.id, scan.skills);
+              partial ||= scan.partial;
+            }
+          }
+          const catalog = buildAgentToolsCatalog({
+            settings: request.settings,
+            activeProjectId: request.projectId,
+            threadOverrides: request.overrides,
+            activeCwd: request.cwd,
+            providers: request.providers,
+            pickerProvider: request.pickerProvider,
+            projects,
+            localScans,
+            skillSources: catalogSkillSources.sources,
+          });
+          return partial || catalogSkillSources.partial ? { ...catalog, partial: true } : catalog;
+        };
+        if (!request.refresh) return build();
+        for (const projectId of catalogLocalScans.keys())
+          if (!projects.some((project) => project.id === projectId))
+            catalogLocalScans.delete(projectId);
+        const toScan = projects.slice(0, LOCAL_SCAN_MAX_PROJECTS);
+        yield* Effect.forEach(
+          toScan,
+          (project) =>
+            scanProjectSkillHeaders(project.workspaceRoot).pipe(
+              Effect.map((scan) =>
+                catalogLocalScans.set(project.id, { root: project.workspaceRoot, ...scan }),
+              ),
+            ),
+          { concurrency: 4, discard: true },
+        );
+        // Which reported skill files are exact pointers; plugin skills are never aliases.
+        const skillPaths = [
+          ...request.providers
+            .flatMap((provider) =>
+              provider.enabled
+                ? [
+                    ...provider.skills,
+                    ...(provider.workspaceSnapshots ?? []).flatMap((snapshot) => snapshot.skills),
+                  ]
+                : [],
+            )
+            .filter((skill) => skill.plugin === undefined)
+            .map((skill) => skill.path),
+          ...[...catalogLocalScans.values()].flatMap((scan) => scan.skills.map((s) => s.path)),
+        ];
+        catalogSkillSources = yield* resolveSkillSources(skillPaths);
+        return build();
+      });
       const mcpSignIn = yield* McpSignIn.McpSignIn;
       const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
       const analytics = yield* AnalyticsService.AnalyticsService;
@@ -3347,6 +3454,7 @@ export const layerWsRpc = (
                   cwd: input.cwd,
                   scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
                   fresh: input.fresh === true,
+                  preservePeerSnapshots: input.preservePeerSnapshots === true,
                 })
               : input.reloadSecrets === true
                 ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)
@@ -3609,7 +3717,7 @@ export const layerWsRpc = (
                     (project) => project.workspaceRoot,
                   ),
                 ));
-          if (cwd !== undefined) {
+          if (cwd !== undefined && input.pickerProvider === undefined) {
             const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
             yield* Effect.forEach(
               (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
@@ -3622,13 +3730,41 @@ export const layerWsRpc = (
               { concurrency: "unbounded", discard: true },
             );
           }
-          return listAgentTools({
-            settings: yield* serverSettings.getSettings,
+          const settings = yield* serverSettings.getSettings;
+          const providers = yield* providerRegistry.getProviders;
+          const listed = listAgentTools({
+            settings,
             projectId,
             overrides: thread?.toolOverrides,
-            providers: yield* providerRegistry.getProviders,
+            providers,
+            pickerProvider: input.pickerProvider,
             cwd,
           });
+          const inventory =
+            input.acrossProjects === true
+              ? {
+                  ...listed,
+                  catalog: yield* agentToolsCatalog({
+                    settings,
+                    providers,
+                    projectId,
+                    overrides: thread?.toolOverrides,
+                    cwd,
+                    pickerProvider: input.pickerProvider,
+                    refresh: input.refresh === true,
+                  }),
+                }
+              : listed;
+          if (
+            !input.pickerProvider ||
+            !input.threadId ||
+            thread?.modelSelection.instanceId !== input.pickerProvider
+          )
+            return inventory;
+          const observed = Option.isSome(pickerRegistry)
+            ? yield* pickerRegistry.value.observedTools(input.threadId, input.pickerProvider)
+            : undefined;
+          return observed ? { ...inventory, observedT3Tools: observed } : inventory;
         }),
         [WS_METHODS.threadHandoffOptions]: ({ threadId }) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
@@ -4694,6 +4830,7 @@ export const WS_RPC_SERVER_OPTIONS = {
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
+    const pickerRegistry = yield* McpSessionRegistry.McpSessionRegistry;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const npmRelease = yield* NpmRelease.NpmRelease;
@@ -4787,6 +4924,7 @@ export const layer = Layer.unwrap(
               readSettingsClient(url.value),
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
+              Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, pickerRegistry)),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),
