@@ -38,6 +38,8 @@ interface ReportedPlugin {
   readonly id: string;
   readonly name?: string | undefined;
   readonly enabled: boolean;
+  /** The provider's install scope, when it reports one. */
+  readonly scope?: string | undefined;
 }
 type WithPlugins = { readonly plugins?: ReadonlyArray<ReportedPlugin> | undefined };
 
@@ -104,6 +106,8 @@ interface PluginRow {
   /** Set when any project's workspace report names it. */
   projectEnabled?: boolean | undefined;
   readonly reportedIn: ProjectId[];
+  /** Every install scope any report gave the plugin. */
+  readonly scopes: Set<string>;
 }
 
 export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCatalog {
@@ -244,9 +248,14 @@ export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCata
 
     // ── Plugins: the provider's own lists, plus plugins only known from their skills ──
     const plugins = new Map<string, PluginRow>();
-    const pluginRow = (plugin: { readonly id: string; readonly name?: string | undefined }) => {
-      const row = plugins.get(plugin.id) ?? { id: plugin.id, reportedIn: [] };
+    const pluginRow = (plugin: {
+      readonly id: string;
+      readonly name?: string | undefined;
+      readonly scope?: string | undefined;
+    }) => {
+      const row = plugins.get(plugin.id) ?? { id: plugin.id, reportedIn: [], scopes: new Set() };
       row.name ??= plugin.name;
+      if (plugin.scope !== undefined) row.scopes.add(plugin.scope);
       plugins.set(plugin.id, row);
       return row;
     };
@@ -287,8 +296,13 @@ export function buildAgentToolsCatalog(input: BuildCatalogInput): AgentToolsCata
       }
     }
     for (const row of plugins.values()) {
+      // A scope every report agrees on settles ownership; mixed or unknown falls back to evidence.
+      const scope = row.scopes.size === 1 ? [...row.scopes][0] : undefined;
+      const userLevel =
+        scope === "user" ||
+        (scope !== "project" && (row.machineEnabled !== undefined || userLevelPlugins.has(row.id)));
       const owner =
-        row.machineEnabled !== undefined || userLevelPlugins.has(row.id)
+        userLevel || row.reportedIn.length === 0
           ? undefined
           : projectsById.get(
               activeProject !== undefined && row.reportedIn.includes(activeProject.id)

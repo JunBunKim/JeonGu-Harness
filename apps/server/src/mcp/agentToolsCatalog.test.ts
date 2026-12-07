@@ -13,6 +13,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
+import { discoverClaudeSkillCatalog } from "../provider/Drivers/ClaudeSkills.ts";
 
 import {
   buildAgentToolsCatalog,
@@ -43,15 +46,22 @@ const skill = (name: string, path: string, extra: Record<string, unknown> = {}) 
   ...extra,
 });
 
+type TestPlugin = {
+  readonly id: string;
+  readonly name?: string | undefined;
+  readonly enabled: boolean;
+  readonly scope?: string | undefined;
+};
+
 function provider(
   instanceId: ProviderInstanceId,
   fields: {
     skills?: ReturnType<typeof skill>[];
-    plugins?: { id: string; name?: string; enabled: boolean }[];
+    plugins?: ReadonlyArray<TestPlugin>;
     snapshots?: {
       cwd: string;
       skills: ReturnType<typeof skill>[];
-      plugins?: { id: string; name?: string; enabled: boolean }[];
+      plugins?: ReadonlyArray<TestPlugin>;
     }[];
     enabled?: boolean;
   },
@@ -348,6 +358,140 @@ describe("buildAgentToolsCatalog", () => {
     expect(at("muted").projectId).toBeUndefined();
     expect(at("review")).toMatchObject({ projectId: alpha, availableHere: true });
   });
+
+  describe("plugins with no skills and no machine list", () => {
+    const pluginCatalog = (
+      snapshots: { cwd: string; plugins: { id: string; enabled: boolean; scope?: string }[] }[],
+    ) =>
+      buildAgentToolsCatalog({
+        settings,
+        activeProjectId: alpha,
+        threadOverrides: undefined,
+        activeCwd: "/work/alpha",
+        providers: [
+          provider(claude, {
+            snapshots: snapshots.map((snapshot) => ({ ...snapshot, skills: [] })),
+          }),
+        ],
+        pickerProvider: claude,
+        projects,
+      });
+    const plugin = (catalog: ReturnType<typeof pluginCatalog>, id: string) =>
+      catalog.entries.find((entry) => entry.id === `plugin:claudeAgent:${id}`)!;
+
+    it("keeps a plugin the provider installed for the user off every project", () => {
+      const catalog = pluginCatalog([
+        { cwd: "/work/alpha", plugins: [{ id: "rea@shop", enabled: true, scope: "user" }] },
+        { cwd: "/work/beta", plugins: [{ id: "rea@shop", enabled: true, scope: "user" }] },
+      ]);
+      expect(plugin(catalog, "rea@shop")).toMatchObject({ enabled: true, availableHere: true });
+      expect(plugin(catalog, "rea@shop").projectId).toBeUndefined();
+    });
+
+    it("files a plugin the provider installed for a project under that project", () => {
+      const catalog = pluginCatalog([
+        { cwd: "/work/alpha", plugins: [] },
+        { cwd: "/work/beta", plugins: [{ id: "lint@shop", enabled: true, scope: "project" }] },
+      ]);
+      expect(plugin(catalog, "lint@shop")).toMatchObject({
+        projectId: beta,
+        projectName: "Beta",
+        availableHere: false,
+      });
+    });
+
+    it("keeps a user plugin the active folder turns off user-level and unavailable here", () => {
+      const catalog = pluginCatalog([
+        { cwd: "/work/alpha", plugins: [{ id: "rea@shop", enabled: false, scope: "user" }] },
+      ]);
+      expect(plugin(catalog, "rea@shop")).toMatchObject({ enabled: false, availableHere: false });
+      expect(plugin(catalog, "rea@shop").projectId).toBeUndefined();
+    });
+
+    it("falls back to the reporting project when scopes disagree or are unknown", () => {
+      const catalog = pluginCatalog([
+        {
+          cwd: "/work/alpha",
+          plugins: [
+            { id: "mixed@shop", enabled: true, scope: "user" },
+            { id: "unknown@shop", enabled: true },
+            { id: "odd@shop", enabled: true, scope: "workspace-ish" },
+          ],
+        },
+        { cwd: "/work/beta", plugins: [{ id: "mixed@shop", enabled: true, scope: "project" }] },
+      ]);
+      for (const id of ["mixed@shop", "unknown@shop", "odd@shop"]) {
+        expect(plugin(catalog, id)).toMatchObject({ projectId: alpha, availableHere: true });
+      }
+    });
+  });
+
+  it.effect("labels a normal Claude probe's user plugins without skills as user-level", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-catalog-plugins-" });
+      const configDir = path.join(tempDir, "claude-home");
+      const workspace = path.join(tempDir, "setup");
+      yield* fs.makeDirectory(workspace, { recursive: true });
+      const install = Effect.fn(function* (name: string) {
+        const directory = path.join(configDir, "plugins", "cache", "shop", name, "1.0.0");
+        // MCP only: no skills folder and no SKILL.md.
+        yield* fs.makeDirectory(directory, { recursive: true });
+        yield* fs.writeFileString(path.join(directory, ".mcp.json"), "{}");
+        return directory;
+      });
+      yield* fs.writeFileString(
+        path.join(configDir, "plugins", "installed_plugins.json"),
+        JSON.stringify({
+          plugins: {
+            "rea@shop": [{ scope: "user", installPath: yield* install("rea") }],
+            "blender@shop": [{ scope: "user", installPath: yield* install("blender") }],
+            "lint@shop": [
+              { scope: "project", projectPath: workspace, installPath: yield* install("lint") },
+            ],
+          },
+        }),
+      );
+      yield* fs.writeFileString(
+        path.join(configDir, "settings.json"),
+        JSON.stringify({
+          enabledPlugins: { "rea@shop": true, "blender@shop": true, "lint@shop": true },
+        }),
+      );
+      yield* fs.makeDirectory(path.join(workspace, ".claude"), { recursive: true });
+      // The folder turns one user plugin off.
+      yield* fs.writeFileString(
+        path.join(workspace, ".claude", "settings.json"),
+        JSON.stringify({ enabledPlugins: { "blender@shop": false } }),
+      );
+      const report = yield* discoverClaudeSkillCatalog({ homePath: configDir }, workspace, {}).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+      const setup = ProjectId.make("setup");
+      const catalog = buildAgentToolsCatalog({
+        settings: DEFAULT_SERVER_SETTINGS,
+        activeProjectId: setup,
+        threadOverrides: undefined,
+        activeCwd: workspace,
+        // The lazy machine report: no skills and no plugin list.
+        providers: [
+          provider(claude, {
+            snapshots: [{ cwd: workspace, skills: [...report.skills], plugins: report.plugins }],
+          }),
+        ],
+        pickerProvider: claude,
+        projects: [{ id: setup, name: "T3 Setup", workspaceRoot: workspace, scripts: [] }],
+      });
+      const plugin = (id: string) =>
+        catalog.entries.find((entry) => entry.id === `plugin:claudeAgent:${id}`)!;
+      expect(plugin("rea@shop")).toMatchObject({ enabled: true, availableHere: true });
+      expect(plugin("rea@shop").projectId).toBeUndefined();
+      expect(plugin("blender@shop")).toMatchObject({ enabled: false, availableHere: false });
+      expect(plugin("blender@shop").projectId).toBeUndefined();
+      expect(plugin("lint@shop")).toMatchObject({ projectId: setup, availableHere: true });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 
   it("carries a refresh's proved source onto each skill file, and nothing for the rest", () => {
     const shared = "/home/u/.shared-skills/skills/handoff/SKILL.md";

@@ -137,8 +137,10 @@ describe("providerPluginList", () => {
         { id: "shared@inline", name: "shared", enabled: true },
         { id: "same", name: "same", enabled: true },
         { id: "  ", enabled: true },
+        { id: "mine@shop", name: "mine", enabled: true, scope: "user" },
       ]),
     ).toEqual([
+      { id: "mine@shop", name: "mine", enabled: true, scope: "user" },
       { id: "same", enabled: true },
       { id: "shared@inline", name: "shared", enabled: true },
       { id: "tools@alpha", name: "tools", enabled: true },

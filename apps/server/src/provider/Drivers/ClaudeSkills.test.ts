@@ -223,14 +223,14 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       // A plugin with no skills still owns nothing in skills, so only the list reports it.
       assert.deepEqual(yield* discoverClaudeSkills({ homePath: configDir }, workspace), []);
       assert.deepEqual(yield* discoverClaudePlugins({ homePath: configDir }, workspace), [
-        { id: "hooks@shop", name: "format-on-save", enabled: true },
-        { id: "local-only@shop", name: "local-only", enabled: true },
-        { id: "off@shop", name: "off", enabled: false },
+        { id: "hooks@shop", name: "format-on-save", enabled: true, scope: "user" },
+        { id: "local-only@shop", name: "local-only", enabled: true, scope: "project" },
+        { id: "off@shop", name: "off", enabled: false, scope: "user" },
         // Same plugin name from two marketplaces: two rows, told apart by id.
-        { id: "tools@alpha", name: "tools", enabled: true },
-        { id: "tools@beta", name: "tools", enabled: false },
+        { id: "tools@alpha", name: "tools", enabled: true, scope: "user" },
+        { id: "tools@beta", name: "tools", enabled: false, scope: "user" },
         // Not enabled anywhere: installed, but Claude does not load it.
-        { id: "unconfigured@shop", name: "unconfigured", enabled: false },
+        { id: "unconfigured@shop", name: "unconfigured", enabled: false, scope: "user" },
       ]);
       // Without a folder, folder-scoped installs are out of scope.
       assert.deepEqual(
@@ -487,8 +487,8 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       );
       // Switched off, a synced plugin is still installed; it just loads nothing.
       assert.deepEqual(yield* discoverClaudePlugins({ homePath: configDir }, undefined, {}), [
-        { id: "design@synced", name: "design", enabled: true },
-        { id: "pstack@synced", name: "pstack", enabled: false },
+        { id: "design@synced", name: "design", enabled: true, scope: "user" },
+        { id: "pstack@synced", name: "pstack", enabled: false, scope: "user" },
       ]);
       yield* fs.writeFileString(
         path.join(configDir, "settings.json"),
@@ -560,10 +560,10 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       assert.deepEqual(
         yield* discoverClaudePlugins({ homePath: configDir, launchArgs }, workspace),
         [
-          { id: "acme@inline", name: "acme", enabled: true },
-          { id: "local@inline", name: "local", enabled: true },
-          { id: "muted@inline", name: "muted", enabled: false },
-          { id: "tools@inline", name: "tools", enabled: true },
+          { id: "acme@inline", name: "acme", enabled: true, scope: "user" },
+          { id: "local@inline", name: "local", enabled: true, scope: "user" },
+          { id: "muted@inline", name: "muted", enabled: false, scope: "user" },
+          { id: "tools@inline", name: "tools", enabled: true, scope: "user" },
         ],
       );
       // Without a cwd, a relative --plugin-dir has nothing to resolve against.

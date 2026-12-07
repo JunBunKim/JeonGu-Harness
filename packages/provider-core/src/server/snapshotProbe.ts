@@ -304,6 +304,7 @@ export function providerPluginList(
       id,
       ...(name && name !== id ? { name } : {}),
       enabled: plugin.enabled,
+      ...(plugin.scope === undefined ? {} : { scope: plugin.scope }),
     };
     const held = byId.get(id);
     if (held === undefined || (!held.enabled && row.enabled)) byId.set(id, row);

@@ -590,7 +590,8 @@ const discoverInlinePluginSkillRoots = Effect.fn("discoverInlinePluginSkillRoots
         (setting === undefined && manifest?.defaultEnabled === false)
       );
       // An extended-format setting leaves the plugin's state unknown, so it is not reported.
-      if (!extendedPluginKeys.has(pluginId)) plugins.push({ id: pluginId, name: prefix, enabled });
+      if (!extendedPluginKeys.has(pluginId))
+        plugins.push({ id: pluginId, name: prefix, enabled, scope: "user" });
       if (!enabled) continue;
       names.add(pluginNameKey(prefix));
       roots.push(...(yield* pluginSkillRoots(installPath, "user", prefix, pluginId, manifest)));
@@ -705,7 +706,7 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
     if (!prefix || inlinePluginNames.has(pluginNameKey(prefix))) continue;
     // A registry record whose install is gone is not an installed plugin.
     if (Option.isSome(existing) && (enabled || !extendedPluginKeys.has(key))) {
-      plugins.push({ id: key, name: prefix, enabled });
+      plugins.push({ id: key, name: prefix, enabled, scope });
     }
     if (!enabled) continue;
     // A registry record whose install is gone loads nothing and claims no namespace.
@@ -764,7 +765,7 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
       !extendedSyncedPlugins.has(key) &&
       (yield* fileSystem.exists(pluginPath).pipe(Effect.orElseSucceed(() => false)))
     ) {
-      plugins.push({ id: pluginId, name: prefix, enabled });
+      plugins.push({ id: pluginId, name: prefix, enabled, scope: "user" });
     }
     if (!enabled) continue;
     claimedPluginNames.add(key);

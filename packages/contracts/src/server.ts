@@ -170,6 +170,11 @@ export const ServerProviderPlugin = Schema.Struct({
   name: Schema.optional(TrimmedNonEmptyString),
   /** False when the provider's own settings turn the installed plugin off. */
   enabled: Schema.Boolean,
+  /**
+   * Where the provider's own install record puts the plugin, when it says: `user` for the user or
+   * machine, `project` for one folder. Absent when the provider does not report it.
+   */
+  scope: Schema.optional(Schema.Literals(["user", "project"])),
 });
 export type ServerProviderPlugin = typeof ServerProviderPlugin.Type;
 
