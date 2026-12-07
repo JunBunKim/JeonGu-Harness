@@ -88,6 +88,8 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import { isRunHeldToOpusFloor, opusFloorMessage } from "./OpusFloor.ts";
+import { makeOpusFloorCheck } from "./OpusFloorCheck.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -437,6 +439,7 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const opusFloorCheck = yield* makeOpusFloorCheck;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1161,6 +1164,34 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
+      // Judged here too: queue advance, retries and restart recovery start runs with no command,
+      // and the model list can move after one was accepted.
+      const belowOpusFloor = isRunHeldToOpusFloor(message)
+        ? yield* opusFloorCheck(run.modelSelection)
+        : undefined;
+      if (belowOpusFloor !== undefined) {
+        yield* settleRunBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "model-below-opus-floor",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Opus model not started",
+            // It fails the same way each time: no restart retry, and the queue behind moves on.
+            failure: makeProviderFailure({
+              class: "validation_error",
+              message: opusFloorMessage(belowOpusFloor),
+            }),
+          },
+        });
+        return;
+      }
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,

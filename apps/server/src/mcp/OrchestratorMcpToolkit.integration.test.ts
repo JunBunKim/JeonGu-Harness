@@ -19,11 +19,13 @@ import {
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
@@ -32,6 +34,11 @@ import { McpSchema, McpServer } from "effect/ai";
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import {
+  type CapturedTurn,
+  makeCapturingCodexAdapter,
+} from "../orchestration-v2/testkit/CapturingCodexAdapter.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -205,7 +212,267 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
   }),
 );
 
+/** The real tools over `layerOrchestration`; only the providers and unused services are fake. */
+const layerToolkitTest = <A, E, R, E2, R2>(
+  layerOrchestration: Layer.Layer<A, E, R>,
+  layerAdapters: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2, E2, R2>,
+  providers: ReadonlyArray<ServerProvider>,
+  layerSettings = ServerSettings.layerTest(),
+) =>
+  layerOrchestratorToolkit.pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provideMerge(layerOrchestration),
+    Layer.provide(layerAdapters),
+    Layer.provide(ProviderRegistryMock.layer(providers)),
+    Layer.provide(layerSettings),
+    Layer.provide(layerUnusedScheduledTaskStub),
+    Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+    Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+    Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+    Layer.provide(
+      Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
+    ),
+    Layer.provideMerge(
+      SecretRequests.layer.pipe(
+        Layer.provide(layerMemorySecretStore),
+        Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+        Layer.provide(layerOrchestration),
+      ),
+    ),
+    Layer.provide(
+      Layer.merge(Layer.mock(RemoteDelegation.RemoteDelegation)({}), HandoffTestkit.layerUnused),
+    ),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+
+const claudeInstanceId = ProviderInstanceId.make("claudeAgent_2");
+const claudeDriver = ProviderDriverKind.make("claudeAgent");
+const olderOpus = "claude-opus-4-8";
+const currentOpus = "claude-opus-5-5";
+const nonOpus = "claude-haiku-4-5";
+
 describe("orchestrator MCP toolkit", () => {
+  // The omitted row resolves to the instance's first listed model, here the older Opus.
+  it.live.each([
+    { label: "requested", target: { model: olderOpus }, mustReject: true, hasCatalog: true },
+    { label: "defaulted", target: {}, mustReject: false, hasCatalog: true },
+    { label: "unverified", target: { model: olderOpus }, mustReject: true, hasCatalog: false },
+  ])(
+    "never starts a provider on a $label older Opus",
+    ({ label, target, mustReject, hasCatalog }) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace(`delegated-opus-floor-${label}`);
+        const parentTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const claudeTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const claudeSessions = yield* Ref.make<ReadonlyArray<string>>([]);
+        const holdParent = yield* Deferred.make<void>();
+        const claude = makeCapturingCodexAdapter(
+          claudeTurns,
+          {
+            response: "Done.",
+            modelSelection: { instanceId: claudeInstanceId, model: currentOpus },
+          },
+          { driver: claudeDriver, instanceId: claudeInstanceId },
+        );
+        const layerAdapters = ProviderAdapterRegistry.layerFromAdapters([
+          makeCapturingCodexAdapter(parentTurns, {
+            response: "Parent done.",
+            modelSelection: codexSelection,
+            holdTurn: Deferred.await(holdParent),
+          }),
+          {
+            ...claude,
+            openSession: (input) =>
+              Ref.update(claudeSessions, (models) => [...models, input.modelSelection.model]).pipe(
+                Effect.andThen(claude.openSession(input)),
+              ),
+          },
+        ]);
+        const providers = [
+          makeProviderSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: codexModel,
+          }),
+          {
+            ...makeProviderSnapshot({
+              instanceId: claudeInstanceId,
+              driver: claudeDriver,
+              model: olderOpus,
+            }),
+            models: (hasCatalog ? [olderOpus, currentOpus, nonOpus] : []).flatMap(
+              (model) =>
+                makeProviderSnapshot({
+                  instanceId: claudeInstanceId,
+                  driver: claudeDriver,
+                  model,
+                }).models,
+            ),
+          },
+        ];
+        const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+          { name: `delegated-opus-floor-${label}`, runtimePolicyOverride: { cwd } },
+          layerAdapters,
+        ).pipe(Layer.provide(ProviderRegistryMock.layer(providers)));
+        const layerSettings = ServerSettings.layerTest({
+          providerInstances: { [claudeInstanceId]: { driver: claudeDriver, enabled: true } },
+        });
+        const layerOrchestration = Layer.merge(
+          layerOrchestrator,
+          ThreadManagementService.layer.pipe(
+            Layer.provide(layerOrchestrator),
+            Layer.provide(layerSettings),
+            Layer.provide(
+              CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+            ),
+          ),
+        );
+        const layerTest = layerToolkitTest(
+          layerOrchestration,
+          layerAdapters,
+          providers,
+          layerSettings,
+        );
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const server = yield* McpServer.McpServer;
+          const parentCreate = yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:opus-floor-parent:create"),
+            threadId: parentThreadId,
+            projectId,
+            title: "Opus floor parent",
+            modelSelection: codexSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:opus-floor-parent:start"),
+            threadId: parentThreadId,
+            messageId: MessageId.make("message:opus-floor-parent:start"),
+            text: parentPrompt,
+            attachments: [],
+            modelSelection: codexSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* orchestrator
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: parentCreate.sequence,
+            })
+            .pipe(
+              Stream.filter(
+                (stored) =>
+                  stored.event.type === "provider-turn.updated" &&
+                  stored.event.payload.status === "running",
+              ),
+              Stream.runHead,
+            );
+          const invocation: McpInvocationContext.McpInvocationScope = {
+            environmentId: EnvironmentId.make("environment:opus-floor"),
+            requestNamespace: "mcp-provider-session-opus-floor",
+            thread: {
+              threadId: parentThreadId,
+              providerSessionId: "mcp-provider-session-opus-floor",
+              providerInstanceId: codexInstanceId,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+          /** Delegates to Claude and waits until the call is refused or the child's run ends. */
+          const delegate = (clientRequestId: string, selection: { readonly model?: string }) =>
+            Effect.gen(function* () {
+              const call = yield* server
+                .callTool({
+                  name: "delegate_task",
+                  arguments: {
+                    task: `Report for ${clientRequestId}.`,
+                    target: { providerInstanceId: claudeInstanceId, ...selection },
+                    mode: "async",
+                    clientRequestId,
+                  },
+                })
+                .pipe(
+                  Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+                  Effect.provideService(McpSchema.McpServerClient, client),
+                );
+              if (call.isError === true) {
+                return { status: "refused", reason: JSON.stringify(call.content) };
+              }
+              const started = yield* decodeDelegateTaskResult(call.structuredContent).pipe(
+                Effect.orDie,
+              );
+              const childThreadId = localChild(started.childThreadId);
+              const ended = yield* orchestrator
+                .streamStoredEventsFrom({ threadId: childThreadId, afterSequence: 0 })
+                .pipe(
+                  Stream.filter(
+                    (stored) =>
+                      (stored.event.type === "run.created" ||
+                        stored.event.type === "run.updated") &&
+                      ["completed", "failed", "cancelled", "interrupted"].includes(
+                        stored.event.payload.status,
+                      ),
+                  ),
+                  Stream.runHead,
+                  Effect.map(Option.getOrThrow),
+                );
+              const child = yield* orchestrator.getThreadProjection(childThreadId);
+              return {
+                status:
+                  ended.event.type === "run.created" || ended.event.type === "run.updated"
+                    ? ended.event.payload.status
+                    : "unknown",
+                reason: child.turnItems
+                  .flatMap((item) => (item.type === "error" ? [item.failure.message] : []))
+                  .join("\n"),
+              };
+            });
+          const startedModels = Effect.gen(function* () {
+            return [
+              ...(yield* Ref.get(claudeSessions)),
+              ...(yield* Ref.get(claudeTurns)).map((turn) => turn.model),
+            ];
+          });
+
+          const blocked = yield* delegate("older-opus", target);
+          expect(yield* startedModels).not.toContain(olderOpus);
+          if (mustReject) {
+            // Refused at the call, or a failed run: either way nothing reached the provider.
+            expect(yield* startedModels).toEqual([]);
+            expect(["refused", "failed"]).toContain(blocked.status);
+            expect(blocked.reason).toContain(olderOpus);
+            if (blocked.status === "refused") {
+              expect((yield* orchestrator.getThreadProjection(parentThreadId)).subagents).toEqual(
+                [],
+              );
+            }
+          }
+
+          const turnsBefore = (yield* Ref.get(claudeTurns)).length;
+          if (hasCatalog) {
+            expect(yield* delegate("current-opus", { model: currentOpus })).toMatchObject({
+              status: "completed",
+            });
+          }
+          expect((yield* delegate("non-opus", { model: nonOpus })).status).toBe("completed");
+          expect(
+            (yield* Ref.get(claudeTurns)).slice(turnsBefore).map((turn) => turn.model),
+          ).toEqual([...(hasCatalog ? [currentOpus] : []), nonOpus]);
+          expect(yield* startedModels).not.toContain(olderOpus);
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
   it.live.each([
     { label: "distinct", result: queuedFollowupResult, latestSummary: queuedFollowupResult },
     { label: "long", result: longFollowupResult, latestSummary: longFollowupResult },
@@ -256,44 +523,18 @@ describe("orchestrator MCP toolkit", () => {
           ),
         ),
       );
-      const layerProviderRegistry = ProviderRegistryMock.layer([
-        makeProviderSnapshot({
-          instanceId: codexInstanceId,
-          driver: ProviderDriverKind.make("codex"),
-          model: codexModel,
-        }),
-      ]);
-      const layerTest = layerOrchestratorToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provideMerge(layerOrchestration),
-        Layer.provide(
-          CodexOrchestratorReplayHarness.makeProviderAdapterRegistryLayer(transcript).pipe(
-            Layer.provide(McpProviderSessions.layer),
-          ),
+      const layerTest = layerToolkitTest(
+        layerOrchestration,
+        CodexOrchestratorReplayHarness.makeProviderAdapterRegistryLayer(transcript).pipe(
+          Layer.provide(McpProviderSessions.layer),
         ),
-        Layer.provide(layerProviderRegistry),
-        Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(layerUnusedScheduledTaskStub),
-        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-        Layer.provide(
-          Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
-        ),
-        Layer.provideMerge(
-          SecretRequests.layer.pipe(
-            Layer.provide(layerMemorySecretStore),
-            Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
-            Layer.provide(layerOrchestration),
-          ),
-        ),
-        Layer.provide(
-          Layer.merge(
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-            HandoffTestkit.layerUnused,
-          ),
-        ),
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        [
+          makeProviderSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: codexModel,
+          }),
+        ],
       );
 
       yield* Effect.gen(function* () {

@@ -194,6 +194,13 @@ import {
   runtimeModeCeilingRefusal,
   threadsStartingWork,
 } from "./DispatchModeLimit.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import {
+  isCommandHeldToOpusFloor,
+  opusFloorMessage,
+  selectionsUsedByCommand,
+} from "./OpusFloor.ts";
+import { makeOpusFloorCheck } from "./OpusFloorCheck.ts";
 import {
   applyToProjection,
   emptyProjection,
@@ -389,6 +396,21 @@ export class OrchestratorRuntimeModeAboveCeilingError extends Schema.TaggedError
   }
 }
 
+export class OrchestratorModelBelowOpusFloorError extends Schema.TaggedError<OrchestratorModelBelowOpusFloorError>()(
+  "OrchestratorModelBelowOpusFloorError",
+  {
+    commandId: CommandId,
+    providerInstanceId: ProviderInstanceId,
+    model: Schema.String,
+    newestModel: Schema.optionalKey(Schema.String),
+    reason: Schema.Literals(["older", "unresolved", "catalog-unavailable"]),
+  },
+) {
+  override get message(): string {
+    return opusFloorMessage(this);
+  }
+}
+
 export class OrchestratorCommandPreviouslyRejectedError extends Schema.TaggedError<OrchestratorCommandPreviouslyRejectedError>()(
   "OrchestratorCommandPreviouslyRejectedError",
   {
@@ -430,6 +452,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
+  OrchestratorModelBelowOpusFloorError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
@@ -1835,6 +1858,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           organization: managedPolicy.organization,
           maxRuntimeMode: managedPolicy.limits.maxRuntimeMode,
         };
+  const opusFloorCheck = yield* makeOpusFloorCheck;
 
   /** The driver when this provider runs `/goal` natively, else undefined. */
   const goalDriverFor = Effect.fn("Orchestrator.goalDriverFor")(function* (
@@ -6512,6 +6536,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...runtimeModeCeiling,
     });
   });
+
+  const refuseBelowOpusFloor = Effect.fn("orchestrationV2.dispatch.refuseBelowOpusFloor")(
+    function* (
+      command: OrchestrationV2ServerCommand,
+      plan: {
+        readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+        readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
+      },
+    ) {
+      // A T3 client's commands run outside any MCP request, so a person's picks and sends pass.
+      const mcpRequest = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      if (!isCommandHeldToOpusFloor(command, Option.isSome(mcpRequest))) return;
+      for (const selection of selectionsUsedByCommand(command, plan)) {
+        const refusal = yield* opusFloorCheck(selection);
+        if (refusal !== undefined) {
+          return yield* new OrchestratorModelBelowOpusFloorError({
+            commandId: command.commandId,
+            ...refusal,
+          });
+        }
+      }
+    },
+  );
 
   const dispatchThreadFork = Effect.fn("orchestrationV2.dispatch.threadFork")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.fork" }>,
@@ -17782,6 +17829,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
+      Effect.tap((planned) => refuseBelowOpusFloor(command, planned)),
       Effect.filterOrFail(
         (planned) =>
           planned.events.length > 0 ||
@@ -17809,10 +17857,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
-          // Refusals depend on modes the user can change; a recorded rejection would block the retry.
+          // Refusals depend on modes and model lists that can change; a recorded rejection would
+          // block the retry.
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
-            cause._tag === "OrchestratorRuntimeModeAboveCeilingError"
+            cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
+            cause._tag === "OrchestratorModelBelowOpusFloorError"
           ) {
             return yield* cause;
           }

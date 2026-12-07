@@ -19,22 +19,28 @@ import * as Stream from "effect/Stream";
 import * as CodexAdapterV2 from "../Adapters/CodexAdapterV2.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-/** A turn the adapter was asked to run: its thread and the text the provider got. */
+/** A turn the adapter was asked to run: its thread, model and the text the provider got. */
 export interface CapturedTurn {
   readonly threadId: ThreadId;
   readonly providerThreadId: ProviderThreadId;
+  readonly model: string;
   readonly text: string;
 }
 
-const driver = ProviderDriverKind.make("codex");
-const instanceId = ProviderInstanceId.make("codex");
+const codexIdentity = {
+  driver: ProviderDriverKind.make("codex"),
+  instanceId: ProviderInstanceId.make("codex"),
+};
 
 const unimplemented = (detail: string) =>
-  Effect.fail(new ProviderAdapter.ProviderAdapterProtocolError({ driver, detail }));
+  Effect.fail(
+    new ProviderAdapter.ProviderAdapterProtocolError({ driver: codexIdentity.driver, detail }),
+  );
 
 /**
  * A Codex-shaped adapter that records every turn's input text and completes
  * each turn at once with `response`. For tests of what a provider is sent.
+ * `identity` registers it as another instance and driver.
  */
 export const makeCapturingCodexAdapter = (
   capturedTurns: Ref.Ref<ReadonlyArray<CapturedTurn>>,
@@ -44,6 +50,7 @@ export const makeCapturingCodexAdapter = (
     /** Holds each turn open until this completes, so a test can act mid-turn. */
     readonly holdTurn?: Effect.Effect<void>;
   },
+  { driver, instanceId } = codexIdentity,
 ) =>
   ({
     instanceId,
@@ -178,6 +185,7 @@ export const makeCapturingCodexAdapter = (
                 {
                   threadId: turnInput.threadId,
                   providerThreadId: turnInput.providerThread.id,
+                  model: turnInput.modelSelection.model,
                   text: turnInput.message.text,
                 },
               ]);
