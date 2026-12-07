@@ -519,7 +519,31 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
 });
 
 it.effect("runs a thread-bound automation on the provider the thread uses now", () => {
-  const harness = makeHarness({ adapters: [adapter, claudeAdapter] });
+  const harness = makeHarness({
+    adapters: [adapter, claudeAdapter],
+    providers: [
+      {
+        instanceId: claudeModelSelection.instanceId,
+        driver: claudeAdapter.driver,
+        enabled: true,
+        installed: true,
+        version: "test",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: project.createdAt,
+        models: [
+          {
+            slug: claudeModelSelection.model,
+            name: claudeModelSelection.model,
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      },
+    ],
+  });
   const layerScheduledTasks = ScheduledTasks.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
