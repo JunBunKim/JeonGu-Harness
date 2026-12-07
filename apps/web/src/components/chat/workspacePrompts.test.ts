@@ -388,6 +388,118 @@ it("shows disabled, agent-only, user-only and stale entries without a way around
   expect(rows.find((row) => row.title === "deslop")?.detail).toContain("Invoke it yourself");
 });
 
+it("checks this provider's unconfirmed skills during a workspace scan and changes nothing else", () => {
+  const inventory = listWith([
+    entry({
+      kind: "skill",
+      id: "skill:codex:/u/librosa/SKILL.md",
+      name: "librosa",
+      path: "/u/librosa/SKILL.md",
+      providerId: codex,
+    }),
+    // Enabled for this provider, not on the live list yet: the scan may still report it.
+    entry({
+      kind: "skill",
+      id: "skill:codex:/u/lemo/SKILL.md",
+      name: "lemo",
+      description: "Lemo films",
+      path: "/u/lemo/SKILL.md",
+      providerId: codex,
+      providerName: "Codex",
+      availableHere: true,
+    }),
+    entry({
+      kind: "skill",
+      id: "skill:codex:/a/.agents/skills/kit/SKILL.md",
+      name: "kit",
+      path: "/a/.agents/skills/kit/SKILL.md",
+      projectId: projectA,
+      projectName: "Alpha",
+      providerId: codex,
+      providerName: "Codex",
+      userInvocable: false,
+    }),
+    entry({
+      kind: "skill",
+      id: "skill:codex:/u/muted/SKILL.md",
+      name: "muted",
+      path: "/u/muted/SKILL.md",
+      providerId: codex,
+      enabled: false,
+    }),
+    entry({
+      kind: "skill",
+      id: "skill:codex:/u/mine/SKILL.md",
+      name: "mine",
+      path: "/u/mine/SKILL.md",
+      providerId: codex,
+      userInvocationOnly: true,
+    }),
+    entry({
+      kind: "skill",
+      id: "skill:claude:/u/elsewhere/SKILL.md",
+      name: "elsewhere",
+      path: "/u/elsewhere/SKILL.md",
+      providerId: claude,
+      providerName: "Claude",
+    }),
+    entry({
+      kind: "skill",
+      id: "skill:codex:/b/beta/SKILL.md",
+      name: "beta",
+      path: "/b/beta/SKILL.md",
+      projectId: projectB,
+      projectName: "Beta",
+      providerId: codex,
+    }),
+    entry({
+      kind: "skill",
+      id: "skill:local:/a/.agents/skills/scanned/SKILL.md",
+      name: "scanned",
+      path: "/a/.agents/skills/scanned/SKILL.md",
+      projectId: projectA,
+      projectName: "Alpha",
+      source: "local-scan",
+    }),
+    entry({ kind: "plugin", id: "plugin:codex:gone@team", name: "gone", providerId: codex }),
+  ]);
+  const live = [{ name: "librosa", path: "/u/librosa/SKILL.md", enabled: true }];
+  const after = resourceRows(live, inventory, undefined, here);
+  const during = resourceRows(live, inventory, undefined, { ...here, scanning: true });
+  const outsideChecking = (rows: typeof after) =>
+    view(rows.filter((row) => row.title !== "lemo" && row.title !== "kit"));
+
+  expect(view(during)).toEqual([
+    ["librosa", "Skill", "direct"],
+    ["kit", "Skill", "checking"],
+    ["lemo", "Skill", "checking"],
+    ["elsewhere", "Skill", "routed"],
+    ["beta", "Skill", "routed"],
+    ["mine", "Skill", "read-only"],
+    ["muted", "Skill", "read-only"],
+    ["scanned", "Skill", "read-only"],
+    ["gone", "Plugin", "read-only"],
+  ]);
+  const checking = during.filter((row) => row.route === "checking");
+  expect(checking.every((row) => row.prompt === undefined)).toBe(true);
+  // No stale or missing hint while the scan can still confirm it.
+  expect(checking.map((row) => row.detail)).toEqual(["Agent invocation", "Lemo films"]);
+  expect(checking.map((row) => row.origin)).toEqual(["Alpha · Codex", "User-level · Codex"]);
+
+  // Once the scan ends, the same entries are references with the refresh hint again.
+  expect(after.map((row) => row.route)).not.toContain("checking");
+  expect(after.find((row) => row.title === "lemo")).toMatchObject({ route: "read-only" });
+  expect(after.find((row) => row.title === "lemo")?.detail).toContain("Refresh to check again");
+  expect(outsideChecking(during)).toEqual(outsideChecking(after));
+  expect(
+    during.filter((row) => row.route !== "checking").map(({ detail, prompt }) => [detail, prompt]),
+  ).toEqual(
+    after
+      .filter((row) => row.title !== "lemo" && row.title !== "kit")
+      .map(({ detail, prompt }) => [detail, prompt]),
+  );
+});
+
 it("keeps same-named entries from different sources apart and never runs a project script", () => {
   const plugin = { id: "kit@team", name: "kit" };
   const rows = resourceRows(

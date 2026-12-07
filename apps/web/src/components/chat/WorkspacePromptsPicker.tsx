@@ -144,6 +144,7 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
       ? resourceRows(props.skills, data, resolve, {
           projectId: props.projectId,
           provider: props.provider,
+          scanning: props.scanning,
         }).filter((row) =>
           matchesSearch(
             query,
@@ -158,12 +159,15 @@ function PickerContents(props: PickerProps & { onClose: () => void }) {
     ...gaps.slice(0, 3).map((gap) => `${gap.projectName} (${gap.providerName ?? gap.providerId})`),
     ...(gaps.length > 3 ? [gt`${{ count: gaps.length - 3 }} more`] : []),
   ].join(", ");
-  const firstElsewhere = resources.findIndex((row) => row.route !== "direct");
+  const firstElsewhere = resources.findIndex(
+    (row) => row.route === "routed" || row.route === "read-only",
+  );
   const rowClass =
     "block w-full rounded-md px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-2";
   const routes = {
     direct: gt`Ready here`,
     routed: gt`Reference · inserts a routing request`,
+    checking: gt`Checking…`,
     "read-only": gt`Reference · read-only`,
   };
   function insert(text: string) {

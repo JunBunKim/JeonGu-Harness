@@ -82,11 +82,11 @@ export function workspacePromptParagraph(current: string, text: string): string 
 }
 
 /**
- * `direct`: the selected provider loads it here, so its prompt invokes it. `routed`: it lives in
- * another project or provider, so its prompt asks to hand the task there. `read-only`: shown for
- * reference with no prompt (disabled, invoked by hand, a project script, or not loaded now).
+ * `direct`: loaded here; its prompt invokes it. `routed`: its prompt hands the task to another
+ * project or provider. `checking`: this provider's skill the running scan may still report.
+ * `read-only`: reference only (disabled, invoked by hand, a project script, or not loaded now).
  */
-export type WorkspaceRoute = "direct" | "routed" | "read-only";
+export type WorkspaceRoute = "direct" | "routed" | "checking" | "read-only";
 
 export interface WorkspaceResource {
   id: string;
@@ -105,6 +105,8 @@ export interface WorkspaceResource {
 export interface WorkspaceContext {
   projectId: ProjectId;
   provider: ProviderInstanceId;
+  /** The selected provider is rescanning this workspace's skills. */
+  scanning?: boolean;
 }
 
 const searchWords = (text: string) =>
@@ -374,6 +376,7 @@ function catalogRows(
   const places = new Map<WorkspaceResource, Where>();
   const demoted: WorkspaceResource[] = [];
   const loadedPlugins: WorkspaceResource[] = [];
+  const checking: WorkspaceResource[] = [];
   const reference: WorkspaceResource[] = [];
   for (const group of groups.values()) {
     const first = group[0]!;
@@ -454,6 +457,9 @@ function catalogRows(
       row.prompt = `Hand this task to ${thread} ${place}, which has ${what}.`;
     } else if (first.kind === "connection" && !first.availableHere) {
       notes.push(resolve(msg("Replaced here by this project's own connection")));
+    } else if (first.kind === "skill" && mineKey !== undefined && context.scanning) {
+      // The scan in progress may still report it here; until then it is neither ready nor stale.
+      row.route = "checking";
     } else {
       notes.push(resolve(msg("Not in this session's current list. Refresh to check again.")));
     }
@@ -461,7 +467,7 @@ function catalogRows(
       notes.push(resolve(msg("Agent invocation")));
     if (first.description) notes.push(first.description);
     row.detail = notes.join(" · ");
-    reference.push(row);
+    (row.route === "checking" ? checking : reference).push(row);
   }
 
   const readOnly = [...reference.filter((row) => row.route === "read-only"), ...demoted].sort(
@@ -472,6 +478,7 @@ function catalogRows(
   const rows = [
     ...direct.filter((row) => !demoted.includes(row)),
     ...loadedPlugins,
+    ...checking.sort((left, right) => left.title.localeCompare(right.title)),
     ...reference.filter((row) => row.route === "routed"),
     ...readOnly,
   ];

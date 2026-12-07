@@ -194,6 +194,135 @@ it("keeps starters usable while loading and appends a user-selected skill to an 
   }
 });
 
+it("shows this provider's unconfirmed skill as Checking… until the workspace scan settles it", async () => {
+  const cached = query.data;
+  const codex = ProviderInstanceId.make("codex");
+  const onInsert = vi.fn((_text: string) => true);
+  const lemo = "C:/Users/u/.agents/skills/lemo-opuscar/SKILL.md";
+  try {
+    query.data = {
+      skills: [],
+      mcpServers: [],
+      catalog: {
+        partial: false,
+        entries: [
+          {
+            kind: "skill",
+            id: `skill:codex:${lemo}`,
+            name: "lemo-opuscar",
+            description: "Lemo films",
+            path: lemo,
+            providerId: codex,
+            providerName: "Codex",
+            enabled: true,
+            availableHere: true,
+            source: "provider",
+          },
+          {
+            kind: "skill",
+            id: "skill:codex:C:/Users/u/.agents/skills/lemo-old/SKILL.md",
+            name: "lemo-old",
+            path: "C:/Users/u/.agents/skills/lemo-old/SKILL.md",
+            providerId: codex,
+            providerName: "Codex",
+            enabled: false,
+            availableHere: false,
+            source: "provider",
+          },
+          {
+            kind: "skill",
+            id: "skill:claude:C:/Users/u/.claude/skills/lemo-claude/SKILL.md",
+            name: "lemo-claude",
+            path: "C:/Users/u/.claude/skills/lemo-claude/SKILL.md",
+            providerId: ProviderInstanceId.make("claude"),
+            providerName: "Claude",
+            enabled: true,
+            availableHere: false,
+            source: "provider",
+          },
+        ],
+      },
+    };
+    const picker = (scanning: boolean, live: boolean) => (
+      <WorkspacePromptsPicker
+        environmentId={EnvironmentId.make("local")}
+        projectId={ProjectId.make("fixture")}
+        projectName="Fixture"
+        cwd="/fixture"
+        checkWorkspaceSkills={() => {}}
+        provider={codex}
+        providerName="Codex"
+        threadId={null}
+        scanning={scanning}
+        onInsert={onInsert}
+        skills={live ? [{ name: "lemo-opuscar", path: lemo, enabled: true }] : []}
+      />
+    );
+    const scanStatus = page.getByText(/^Refreshing workspace skills\. Every registered project/);
+    const lemoRow = page.getByText("Skill · Checking… · User-level · Codex");
+    const readOnlyHere = page.getByText("Skill · Reference · read-only · User-level · Codex");
+    const lemoButton = page.getByRole("button", { name: /^lemo-opuscar Skill/ });
+    const expectUnchangedNeighbours = async () => {
+      await expect.element(page.getByText(/^Disabled/)).toBeVisible();
+      expect(page.getByRole("button", { name: /lemo-old/ }).query()).toBeNull();
+      await expect
+        .element(
+          page.getByRole("button", {
+            name: /lemo-claude Skill · Reference · inserts a routing request · User-level · Claude/,
+          }),
+        )
+        .toBeEnabled();
+    };
+
+    // Scanning: neither ready nor a stale reference, and nothing to insert.
+    await using screen = await render(picker(true, false));
+    await screen.getByRole("button", { name: "Workspace prompts" }).click();
+    await page.getByRole("textbox").fill("lemo");
+    await expect.element(scanStatus).toBeVisible();
+    await expect.element(lemoRow).toBeVisible();
+    expect(lemoButton.query()).toBeNull();
+    expect(page.getByText(/Refresh to check again/).query()).toBeNull();
+    // The only read-only label is the disabled entry's.
+    expect(readOnlyHere.elements()).toHaveLength(1);
+    // The checking row sits with this thread's entries, above everything elsewhere.
+    const heading = page.getByText("Elsewhere on this environment").element();
+    expect(
+      lemoRow.element().compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await expect.element(page.getByRole("button", { name: "Refresh catalog" })).toBeEnabled();
+    await expectUnchangedNeighbours();
+    await lemoRow.click();
+    expect(onInsert).not.toHaveBeenCalled();
+
+    // The scan ended without it: a read-only reference with the refresh hint.
+    await screen.rerender(picker(false, false));
+    await expect.element(scanStatus).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText(/Not in this session's current list\. Refresh to check again\./))
+      .toBeVisible();
+    expect(lemoRow.query()).toBeNull();
+    expect(lemoButton.query()).toBeNull();
+    expect(readOnlyHere.elements()).toHaveLength(2);
+
+    // A new scan checks again; once it reports the skill, the row is ready and inserts it.
+    await screen.rerender(picker(true, false));
+    await expect.element(scanStatus).toBeVisible();
+    await expect.element(lemoRow).toBeVisible();
+    await screen.rerender(picker(false, true));
+    await expect.element(scanStatus).not.toBeInTheDocument();
+    expect(lemoRow.query()).toBeNull();
+    expect(page.getByText(/Refresh to check again/).query()).toBeNull();
+    expect(readOnlyHere.elements()).toHaveLength(1);
+    await expectUnchangedNeighbours();
+    await page
+      .getByRole("button", { name: /^lemo-opuscar Skill · Ready here · User-level · Codex/ })
+      .click();
+    expect(onInsert).toHaveBeenCalledWith("$lemo-opuscar ");
+  } finally {
+    query.data = cached;
+  }
+});
+
 it("searches the environment's catalog, routes elsewhere, and keeps disabled entries read-only", async () => {
   const cached = query.data;
   const projectB = ProjectId.make("shorts");
