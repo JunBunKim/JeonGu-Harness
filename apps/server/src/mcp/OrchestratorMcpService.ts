@@ -105,7 +105,11 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
-import { decideDispatch } from "../orchestration-v2/DispatchPolicy.ts";
+import {
+  decideDispatch,
+  DispatchPolicyReader,
+  unnamedSwitchRefusal,
+} from "../orchestration-v2/DispatchPolicy.ts";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -1477,6 +1481,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const dispatchPolicyReader = yield* Effect.serviceOption(DispatchPolicyReader);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -1829,6 +1834,8 @@ const make = Effect.gen(function* () {
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
     readonly skipAgentModeRefusal?: boolean;
+    /** Holds a new `delegate_task` to the dispatch policy; other callers keep upstream behavior. */
+    readonly applyDispatchPolicy?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
@@ -1904,8 +1911,20 @@ const make = Effect.gen(function* () {
       );
     }
 
+    const policy =
+      input.applyDispatchPolicy === true && Option.isSome(dispatchPolicyReader)
+        ? yield* dispatchPolicyReader.value.read
+        : undefined;
     const inheritedSelection = input.parent.thread.modelSelection;
     const requestedModel = input.target?.model;
+    if (requestedModel === undefined && instanceId !== inheritedSelection.instanceId) {
+      const refusal = unnamedSwitchRefusal(
+        policy,
+        instanceId,
+        provider.models.map((candidate) => candidate.slug),
+      );
+      if (refusal !== undefined) return yield* failure("invalid_request", refusal);
+    }
     const antigravityTarget =
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
     const model =
@@ -1973,7 +1992,7 @@ const make = Effect.gen(function* () {
       options = [...selections.values()];
     }
     const decision = decideDispatch({
-      policy: undefined,
+      policy,
       driver: provider.driver,
       instanceId,
       model,
@@ -3173,6 +3192,7 @@ const make = Effect.gen(function* () {
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        applyDispatchPolicy: !isRetryOfAcceptedDelegation,
       });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
