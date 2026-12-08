@@ -277,6 +277,164 @@ const codexCatalog = [
   catalogModel("gpt-5.6-luna", { isLegacy: true }),
 ];
 
+const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+const antigravityDriver = ProviderDriverKind.make("antigravity");
+const antigravityModel = "gemini-4-neon";
+const reasoningEffort = (value: string) => ({ id: "reasoningEffort", value });
+// An agent's own reasoning control: only its `role` marks it as the effort.
+const thinking = (value: string) => ({ id: "thinking", value });
+const dispatchParentSelection = {
+  instanceId: codexInstanceId,
+  model: currentSol,
+  options: [reasoningEffort("medium")],
+} satisfies ModelSelection;
+
+/** A Codex parent on Sol `medium` with an open turn, and an Antigravity instance to delegate to. */
+const makeDispatchFixture = Effect.fn("makeDispatchFixture")(function* (label: string) {
+  const cwd = yield* checkpointWorkspace(`delegated-dispatch-${label}`);
+  const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+  const codexTurnCount = yield* Ref.make(0);
+  const holdParent = yield* Deferred.make<void>();
+  const codex = makeCapturingCodexAdapter(turns, {
+    response: "Done.",
+    modelSelection: dispatchParentSelection,
+    // Only the parent's turn, the first, stays open; children finish at once.
+    holdTurn: Ref.getAndUpdate(codexTurnCount, (count) => count + 1).pipe(
+      Effect.flatMap((count) => (count === 0 ? Deferred.await(holdParent) : Effect.void)),
+    ),
+  });
+  const antigravity = makeCapturingCodexAdapter(
+    turns,
+    {
+      response: "Done.",
+      modelSelection: { instanceId: antigravityInstanceId, model: antigravityModel },
+    },
+    { driver: antigravityDriver, instanceId: antigravityInstanceId },
+  );
+  const layerAdapters = ProviderAdapterRegistry.layerFromAdapters([codex, antigravity]);
+  const providers = [
+    makeProviderSnapshot({
+      instanceId: codexInstanceId,
+      driver: ProviderDriverKind.make("codex"),
+      model: currentSol,
+      optionDescriptors: [
+        {
+          id: "reasoningEffort",
+          label: "Reasoning",
+          type: "select",
+          options: ["low", "medium", "high", "ultra"].map((id) => ({ id, label: id })),
+        },
+      ],
+    }),
+    makeProviderSnapshot({
+      instanceId: antigravityInstanceId,
+      driver: antigravityDriver,
+      model: antigravityModel,
+      optionDescriptors: [
+        {
+          id: "thinking",
+          role: "reasoning",
+          label: "Thinking",
+          type: "select",
+          options: ["low", "high"].map((id) => ({ id, label: id })),
+        },
+      ],
+    }),
+  ];
+  const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+    { name: `delegated-dispatch-${label}`, runtimePolicyOverride: { cwd } },
+    layerAdapters,
+  ).pipe(Layer.provide(ProviderRegistryMock.layer(providers)));
+  const layerSettings = ServerSettings.layerTest({
+    providerInstances: {
+      [antigravityInstanceId]: { driver: antigravityDriver, enabled: true },
+    },
+  });
+  const layerOrchestration = Layer.merge(
+    layerOrchestrator,
+    ThreadManagementService.layer.pipe(
+      Layer.provide(layerOrchestrator),
+      Layer.provide(layerSettings),
+      Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+    ),
+  );
+  return {
+    cwd,
+    turns,
+    layer: layerToolkitTest(layerOrchestration, layerAdapters, providers, layerSettings),
+  };
+});
+
+/** Starts the fixture's parent turn and returns what a test needs to act as its MCP caller. */
+const startDispatchParent = Effect.fn("startDispatchParent")(function* (cwd: string) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const server = yield* McpServer.McpServer;
+  const parentCreate = yield* orchestrator.dispatch({
+    type: "thread.create",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: CommandId.make("command:dispatch-parent:create"),
+    threadId: parentThreadId,
+    projectId,
+    title: "Dispatch parent",
+    modelSelection: dispatchParentSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: cwd,
+  });
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: CommandId.make("command:dispatch-parent:start"),
+    threadId: parentThreadId,
+    messageId: MessageId.make("message:dispatch-parent:start"),
+    text: parentPrompt,
+    attachments: [],
+    modelSelection: dispatchParentSelection,
+    dispatchMode: { type: "start_immediately" },
+  });
+  yield* orchestrator
+    .streamStoredEventsFrom({ threadId: parentThreadId, afterSequence: parentCreate.sequence })
+    .pipe(
+      Stream.filter(
+        (stored) =>
+          stored.event.type === "provider-turn.updated" &&
+          stored.event.payload.status === "running",
+      ),
+      Stream.runHead,
+    );
+  const parentRun = ThreadManagementService.latestActiveRun(
+    yield* orchestrator.getThreadProjection(parentThreadId),
+  );
+  if (parentRun?.rootNodeId == null) throw new Error("expected the parent's active run");
+  const invocation: McpInvocationContext.McpInvocationScope = {
+    environmentId: EnvironmentId.make("environment:dispatch"),
+    requestNamespace: "mcp-provider-session-dispatch",
+    thread: {
+      threadId: parentThreadId,
+      providerSessionId: "mcp-provider-session-dispatch",
+      providerInstanceId: codexInstanceId,
+    },
+    client: undefined,
+    capabilities: new Set(["orchestration"]),
+    issuedAt: 1,
+  };
+  const callTool = (name: string, args: Record<string, unknown>) =>
+    server
+      .callTool({ name, arguments: args })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+  return {
+    orchestrator,
+    callTool,
+    parentRun: { id: parentRun.id, rootNodeId: parentRun.rootNodeId },
+  };
+});
+
 describe("orchestrator MCP toolkit", () => {
   // With no model named, another instance resolves to its first listed one (here the older Opus)
   // and the caller's own instance inherits the parent's, which a person chose.
@@ -589,6 +747,195 @@ describe("orchestrator MCP toolkit", () => {
           yield* expectNoStaleStart;
         }).pipe(Effect.provide(layerTest));
       }),
+  );
+
+  it.live.each([
+    {
+      label: "explicit-async",
+      mode: "async",
+      target: { providerInstanceId: codexInstanceId, options: [reasoningEffort("high")] },
+      dispatch: {
+        model: currentSol,
+        effort: reasoningEffort("high"),
+        effortSource: "explicit",
+      },
+      options: [reasoningEffort("high")],
+    },
+    {
+      label: "explicit-wait",
+      mode: "wait",
+      target: { providerInstanceId: codexInstanceId, options: [reasoningEffort("high")] },
+      dispatch: {
+        model: currentSol,
+        effort: reasoningEffort("high"),
+        effortSource: "explicit",
+      },
+      options: [reasoningEffort("high")],
+    },
+    {
+      label: "inherited",
+      mode: "async",
+      dispatch: {
+        model: currentSol,
+        effort: reasoningEffort("medium"),
+        effortSource: "inherited",
+      },
+      options: [reasoningEffort("medium")],
+    },
+    {
+      label: "cleared",
+      mode: "async",
+      target: { options: [] },
+      dispatch: { model: currentSol, effort: null, effortSource: "provider-default" },
+      options: [],
+    },
+    {
+      label: "antigravity-suffix",
+      mode: "async",
+      target: { providerInstanceId: antigravityInstanceId, model: `${antigravityModel}-high` },
+      dispatch: { model: antigravityModel, effort: thinking("high"), effortSource: "explicit" },
+      options: [thinking("high")],
+    },
+    {
+      label: "antigravity-suffix-overridden",
+      mode: "async",
+      target: {
+        providerInstanceId: antigravityInstanceId,
+        model: `${antigravityModel}-high`,
+        options: [thinking("low")],
+      },
+      dispatch: { model: antigravityModel, effort: thinking("low"), effortSource: "explicit" },
+      options: [thinking("low")],
+    },
+    {
+      label: "antigravity-suffix-cleared",
+      mode: "async",
+      target: {
+        providerInstanceId: antigravityInstanceId,
+        model: `${antigravityModel}-high`,
+        options: [],
+      },
+      dispatch: { model: antigravityModel, effort: null, effortSource: "provider-default" },
+      options: [],
+    },
+  ] as const)(
+    "returns how delegate_task chose model and effort: $label",
+    ({ label, mode, target, dispatch, options }) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeDispatchFixture(label);
+        yield* Effect.gen(function* () {
+          const { orchestrator, callTool } = yield* startDispatchParent(fixture.cwd);
+          const call = yield* callTool("delegate_task", {
+            task: `Report for ${label}.`,
+            ...(target === undefined ? {} : { target }),
+            mode,
+            clientRequestId: label,
+          });
+          expect(call.isError, JSON.stringify(call.content)).not.toBe(true);
+          const started = yield* decodeDelegateTaskResult(call.structuredContent).pipe(
+            Effect.orDie,
+          );
+          expect(started.dispatch).toEqual(dispatch);
+
+          const childThreadId = localChild(started.childThreadId);
+          yield* orchestrator
+            .streamStoredEventsFrom({ threadId: childThreadId, afterSequence: 0 })
+            .pipe(
+              Stream.filter(
+                (stored) =>
+                  (stored.event.type === "run.created" || stored.event.type === "run.updated") &&
+                  stored.event.payload.status === "completed",
+              ),
+              Stream.runHead,
+            );
+          const status = yield* callTool("task_status", { taskId: started.taskId });
+          expect(
+            (yield* decodeDelegateTaskResult(status.structuredContent).pipe(Effect.orDie)).dispatch,
+          ).toEqual(dispatch);
+          // The record matches what the child's provider was asked to run.
+          const childTurns = (yield* Ref.get(fixture.turns)).filter(
+            (turn) => turn.threadId === childThreadId,
+          );
+          expect(childTurns.map((turn) => [turn.model, turn.options ?? []])).toEqual([
+            [dispatch.model, options],
+          ]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.live("reads a task recorded without a dispatch record back without one", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeDispatchFixture("unrecorded");
+      yield* Effect.gen(function* () {
+        const { orchestrator, callTool, parentRun } = yield* startDispatchParent(fixture.cwd);
+        const task = "Work recorded before dispatch records existed.";
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("command:dispatch-unrecorded"),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId,
+          task,
+          modelSelection: dispatchParentSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const recorded = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+          (candidate) => candidate.prompt === task,
+        );
+        if (recorded === undefined) throw new Error("expected the delegated task");
+        const status = yield* callTool("task_status", { taskId: recorded.id });
+        expect(status.isError, JSON.stringify(status.content)).not.toBe(true);
+        expect(status.structuredContent).not.toHaveProperty("dispatch");
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.live("keeps a linked task's dispatch record while it waits and once it starts", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeDispatchFixture("remote");
+      yield* Effect.gen(function* () {
+        const { orchestrator, parentRun } = yield* startDispatchParent(fixture.cwd);
+        const task = "Work in a linked environment.";
+        const dispatch = {
+          model: currentSol,
+          effort: reasoningEffort("ultra"),
+          effortSource: "explicit",
+        } as const;
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("command:dispatch-remote"),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId,
+          task,
+          driver: ProviderDriverKind.make("codex"),
+          modelSelection: { ...dispatchParentSelection, options: [reasoningEffort("ultra")] },
+          remoteChild: {
+            environmentId: EnvironmentId.make("environment:dispatch-remote"),
+            threadId: ThreadId.make("thread:dispatch-remote"),
+            label: "Remote",
+          },
+          queued: true,
+          dispatch,
+        });
+        const stored = Effect.map(orchestrator.getThreadProjection(parentThreadId), (parent) =>
+          parent.subagents.find((candidate) => candidate.prompt === task),
+        );
+        const pending = yield* stored;
+        if (pending === undefined) throw new Error("expected the linked task");
+        expect(pending).toMatchObject({ status: "pending", dispatch });
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.start",
+          commandId: CommandId.make("command:dispatch-remote:start"),
+          parentThreadId,
+          taskId: pending.id,
+        });
+        expect(yield* stored).toMatchObject({ status: "running", dispatch });
+      }).pipe(Effect.provide(fixture.layer));
+    }),
   );
 
   it.live.each([

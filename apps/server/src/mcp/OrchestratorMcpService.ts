@@ -9,6 +9,7 @@ import {
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
+  type OrchestrationV2DispatchDecision,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
@@ -104,6 +105,7 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import { decideDispatch } from "../orchestration-v2/DispatchPolicy.ts";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -196,6 +198,7 @@ function promptTitle(prompt: string): string {
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
+  readonly dispatch: OrchestrationV2DispatchDecision;
 }
 
 type TerminalTaskStatus = Extract<
@@ -1954,6 +1957,8 @@ const make = Effect.gen(function* () {
           descriptors,
         )
       : undefined;
+    // Clearing with [] drops the suffix's effort too.
+    const suffixEffort = requestedOptions?.length === 0 ? undefined : antigravityTarget?.thinking;
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
       const selections = new Map(
         (requestedOptions?.length === 0 ? [] : (options ?? [])).map((selection) => [
@@ -1961,17 +1966,45 @@ const make = Effect.gen(function* () {
           selection,
         ]),
       );
-      if (antigravityTarget !== undefined && requestedOptions?.length !== 0) {
-        selections.set(antigravityTarget.thinking.id, antigravityTarget.thinking);
-      }
+      if (suffixEffort !== undefined) selections.set(suffixEffort.id, suffixEffort);
       for (const selection of requestedOptions ?? []) {
         selections.set(selection.id, selection);
       }
       options = [...selections.values()];
     }
+    const decision = decideDispatch({
+      policy: undefined,
+      driver: provider.driver,
+      instanceId,
+      model,
+      canonicalModel: advertised?.slug ?? model,
+      options,
+      explicitOptionIds: new Set([
+        ...(requestedOptions ?? []).map((selection) => selection.id),
+        ...(suffixEffort === undefined ? [] : [suffixEffort.id]),
+      ]),
+      genuineInheritance: true,
+      reasoningOptionId: descriptors?.find(
+        (descriptor) => descriptor.type === "select" && descriptor.role === "reasoning",
+      )?.id,
+      canFill: (id, value) =>
+        descriptors?.some(
+          (descriptor) =>
+            descriptor.type === "select" &&
+            descriptor.id === id &&
+            descriptor.options.some((choice) => choice.id === value),
+        ) ?? false,
+    });
+    if (decision.kind === "refuse") return yield* failure("invalid_request", decision.message);
+    if (decision.warning !== undefined) yield* Effect.logWarning(decision.warning);
     return {
-      modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+      modelSelection: {
+        instanceId,
+        model,
+        ...(decision.options === undefined ? {} : { options: decision.options }),
+      },
       supportedRuntimeModes: provider.supportedRuntimeModes,
+      dispatch: decision.dispatch,
     };
   });
 
@@ -2188,6 +2221,7 @@ const make = Effect.gen(function* () {
       model: modelSelection.model,
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
+      ...(task.dispatch === undefined ? {} : { dispatch: task.dispatch }),
       summary: derivedResult,
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
@@ -2386,6 +2420,7 @@ const make = Effect.gen(function* () {
       providerInstanceId: task.providerInstanceId,
       model: task.model,
       executedModel: task.executedModel ?? null,
+      ...(task.dispatch === undefined ? {} : { dispatch: task.dispatch }),
       summary: task.result,
       resultContextTransferId: null,
       latestTerminalRunId: null,
@@ -3238,6 +3273,7 @@ const make = Effect.gen(function* () {
               task: taskPrompt(input),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
+              dispatch: target.dispatch,
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
