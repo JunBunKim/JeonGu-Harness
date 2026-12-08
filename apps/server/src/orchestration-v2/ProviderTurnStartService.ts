@@ -11,6 +11,7 @@ import {
   withMessageSenderNote,
   type CheckpointId,
   type MessageId,
+  type ModelSelection,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
@@ -49,6 +50,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeRestoreMissingWorktree,
@@ -88,6 +90,11 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import {
+  checkDelegatedRun,
+  DispatchPolicyReader,
+  isAppOwnedDelegatedChild,
+} from "./DispatchPolicy.ts";
 import { isRunHeldToModelFreshness, outdatedModelMessage } from "./ModelFreshness.ts";
 import { makeOutdatedModelCheck } from "./ModelFreshnessCheck.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -440,6 +447,67 @@ export const layer: Layer.Layer<
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const outdatedModelCheck = yield* makeOutdatedModelCheck;
+    const dispatchPolicyReader = yield* Effect.serviceOption(DispatchPolicyReader);
+    const builtWithRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+
+    /** Why an agent run of an app-owned delegated child may not start on `selection`. */
+    const delegatedRunRefusal = Effect.fn("orchestrationV2.providerTurnStart.delegatedRunRefusal")(
+      function* (thread: OrchestrationV2ThreadProjection["thread"], selection: ModelSelection) {
+        if (Option.isNone(dispatchPolicyReader)) return undefined;
+        const policy = yield* dispatchPolicyReader.value.read;
+        if (policy === undefined) return undefined;
+        const registry = Option.orElse(
+          yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
+          () => builtWithRegistry,
+        );
+        const provider = Option.isSome(registry)
+          ? (yield* registry.value.getProviders).find(
+              (candidate) => candidate.instanceId === selection.instanceId,
+            )
+          : undefined;
+        if (provider === undefined) return undefined;
+        const requested = selection.model.toLowerCase();
+        const canonicalModel =
+          (
+            provider.models.find((model) => model.slug === selection.model) ??
+            provider.models.find((model) =>
+              model.aliases?.some((alias) => alias.toLowerCase() === requested),
+            )
+          )?.slug ?? selection.model;
+        if (policy.models.get(canonicalModel)?.providerDriver !== provider.driver) return undefined;
+        // Only a local child's own task can exempt its run; a linked receiver's task is elsewhere.
+        const taskId =
+          thread.delegatedFrom == null && thread.forkedFrom?.type === "node"
+            ? thread.forkedFrom.nodeId
+            : undefined;
+        const parentThreadId = thread.lineage.parentThreadId;
+        const task =
+          taskId === undefined || parentThreadId === null
+            ? undefined
+            : (yield* projectionStore
+                .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
+                .pipe(
+                  Effect.catchTags({
+                    ProjectionStoreThreadNotFoundError: () => Effect.succeed({ subagents: [] }),
+                  }),
+                )).subagents.find(
+                (candidate) =>
+                  candidate.id === taskId &&
+                  candidate.origin === "app_owned" &&
+                  candidate.childThreadId === thread.id,
+              );
+        return checkDelegatedRun({
+          policy,
+          driver: provider.driver,
+          canonicalModel,
+          selection,
+          accepted:
+            task?.dispatch === undefined || task.modelSelection === undefined
+              ? undefined
+              : { selection: task.modelSelection, effortSource: task.dispatch.effortSource },
+        });
+      },
+    );
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1188,6 +1256,32 @@ export const layer: Layer.Layer<
               class: "validation_error",
               message: outdatedModelMessage(outdatedModel),
             }),
+          },
+        });
+        return;
+      }
+      // A run a person sends, or a scheduled delivery, starts on whatever its thread is set to.
+      const dispatchRefusal =
+        isRunHeldToModelFreshness(message) &&
+        message.scheduledTaskId === undefined &&
+        isAppOwnedDelegatedChild(projection.thread)
+          ? yield* delegatedRunRefusal(projection.thread, run.modelSelection)
+          : undefined;
+      if (dispatchRefusal !== undefined) {
+        yield* settleRunBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "dispatch-policy",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Model or effort outside the dispatch policy",
+            failure: makeProviderFailure({ class: "validation_error", message: dispatchRefusal }),
           },
         });
         return;

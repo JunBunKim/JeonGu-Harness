@@ -18,6 +18,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderOptionDescriptor,
+  type RunId,
+  ScheduledTaskId,
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
@@ -36,12 +38,18 @@ import * as Tracer from "effect/Tracer";
 import { McpSchema, McpServer } from "effect/ai";
 import { HttpBody, HttpClient, HttpClientRequest, HttpRouter } from "effect/http";
 import { NodeHttpServer } from "@effect/platform-node";
-import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as DispatchPolicy from "../orchestration-v2/DispatchPolicy.ts";
 import { editRow, makePolicyWriter } from "../orchestration-v2/testkit/DispatchPolicyFixture.ts";
+import {
+  layerProviderInstanceRegistry,
+  layerRuntimeStandIns,
+  makeProviderInstance,
+} from "../orchestration-v2/testkit/ServerRuntimeStandIns.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
@@ -52,7 +60,11 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerConfig from "../config.ts";
-import { layerMcpHttpServer, layerRemoteDelegation } from "../server.ts";
+import {
+  layerMcpHttpServer,
+  layerOrchestrationV2Runtime,
+  layerRemoteDelegation,
+} from "../server.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -97,7 +109,6 @@ import { ProjectCloneTracker } from "../project/ProjectCloneTracker.ts";
 import { ProjectSetupScriptRunner } from "../project/ProjectSetupScriptRunner.ts";
 import { RepositoryIdentityResolver } from "../project/RepositoryIdentityResolver.ts";
 import { DocumentText } from "../provider/DocumentText.ts";
-import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { PullRequestReviewGuideService } from "../pullRequest/PullRequestReviewGuideService.ts";
 import { PullRequestService } from "../pullRequest/PullRequestService.ts";
 import { HostResources } from "../resourceTelemetry/HostResources.ts";
@@ -580,29 +591,37 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
   const sessions = yield* Ref.make<ReadonlyArray<string>>([]);
   const turnCount = yield* Ref.make(0);
   const holdParent = yield* Deferred.make<void>();
-  // Only the parent's turn, the first, stays open; children finish at once.
+  const childGate = yield* Ref.make<Deferred.Deferred<void> | undefined>(undefined);
+  // The parent's turn, the first, stays open; children finish at once unless `holdChildTurns`.
   const holdTurn = Ref.getAndUpdate(turnCount, (count) => count + 1).pipe(
-    Effect.flatMap((count) => (count === 0 ? Deferred.await(holdParent) : Effect.void)),
-  );
-  const layerAdapters = ProviderAdapterRegistry.layerFromAdapters(
-    policyProviders.map((provider) => {
-      const adapter = makeCapturingCodexAdapter(
-        turns,
-        {
-          response: "Done.",
-          modelSelection: { instanceId: provider.instanceId, model: parentSelection.model },
-          holdTurn,
-        },
-        { driver: provider.driver, instanceId: provider.instanceId },
-      );
-      return {
-        ...adapter,
-        openSession: (input: Parameters<typeof adapter.openSession>[0]) =>
-          Ref.update(sessions, (models) => [...models, input.modelSelection.model]).pipe(
-            Effect.andThen(adapter.openSession(input)),
+    Effect.flatMap((count) =>
+      count === 0
+        ? Deferred.await(holdParent)
+        : Effect.flatMap(Ref.get(childGate), (gate) =>
+            gate === undefined ? Effect.void : Deferred.await(gate),
           ),
-      };
-    }),
+    ),
+  );
+  const providerInstances = policyProviders.map((provider) => {
+    const adapter = makeCapturingCodexAdapter(
+      turns,
+      {
+        response: "Done.",
+        modelSelection: { instanceId: provider.instanceId, model: parentSelection.model },
+        holdTurn,
+      },
+      { driver: provider.driver, instanceId: provider.instanceId },
+    );
+    return makeProviderInstance(provider, {
+      ...adapter,
+      openSession: (input: Parameters<typeof adapter.openSession>[0]) =>
+        Ref.update(sessions, (models) => [...models, input.modelSelection.model]).pipe(
+          Effect.andThen(adapter.openSession(input)),
+        ),
+    });
+  });
+  const layerAdapters = ProviderAdapterRegistry.layerFromAdapters(
+    providerInstances.map((instance) => instance.orchestrationAdapter),
   );
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: `delegated-policy-${label}`, runtimePolicyOverride: { cwd } },
@@ -634,12 +653,18 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
     parent: parentSelection,
     turns,
     sessions,
+    /** Holds child turns open until the returned effect releases them all. */
+    holdChildTurns: Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      yield* Ref.set(childGate, gate);
+      return Ref.set(childGate, undefined).pipe(Effect.andThen(Deferred.succeed(gate, undefined)));
+    }),
     writePolicy: makePolicyWriter(policyPath),
     /** Warnings the reader logged about this fixture's policy file. */
     policyWarnings: () => warnings.filter((warning) => warning.includes(policyPath)),
-    layerOrchestration,
     layerSettings,
     layerLogger,
+    layerProviderInstances: layerProviderInstanceRegistry(providerInstances),
     layerServerConfig: ServerConfig.layerTest(cwd, baseDir),
     layer: layerToolkitTest(layerOrchestration, layerAdapters, policyProviders, layerSettings).pipe(
       Layer.provide(DispatchPolicy.layerFromPath(policyPath)),
@@ -693,20 +718,46 @@ const layerFakePeer = (forwarded: Array<string>) =>
     Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone }),
   );
 
+type PolicyFixture = Effect.Success<ReturnType<typeof makePolicyFixture>>;
+
+const layerServerEnvironment = Layer.mock(ServerEnvironment)({
+  getEnvironmentId: Effect.succeed(dispatchParentInvocation(opusParent).environmentId),
+});
+
 /**
- * The /mcp server and linked delegation exactly as `server.ts` builds them, over the fixture's
- * orchestration and a fake peer. The other services they declare are stand-ins that no
+ * `server.ts`'s orchestration runtime over the fixture's providers, with the effect worker
+ * running as server startup runs it. Its policy reader is the one `server.ts` gives it.
+ */
+const layerProductionRuntime = (fixture: PolicyFixture) =>
+  Layer.effectDiscard(Effect.forkScoped(EffectWorker.runDaemon)).pipe(
+    Layer.provideMerge(layerOrchestrationV2Runtime),
+    Layer.provide(
+      Layer.mergeAll(
+        layerRuntimeStandIns,
+        fixture.layerSettings,
+        fixture.layerServerConfig,
+        fixture.layerProviderInstances,
+        ProviderRegistryMock.layer(policyProviders),
+        ModelManifest.layerTest,
+        McpProviderSessions.layer,
+        ProjectStore.layer,
+        layerMemorySecretStore,
+        layerServerEnvironment,
+      ),
+    ),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+  );
+
+/**
+ * The /mcp server and linked delegation exactly as `server.ts` builds them, over a fake peer and
+ * the orchestration the caller provides. The other services they declare are stand-ins that no
  * `delegate_task` reaches.
  */
-const layerProductionMcp = (
-  fixture: Effect.Success<ReturnType<typeof makePolicyFixture>>,
-  forwarded: Array<string>,
-) =>
+const layerProductionMcp = (fixture: PolicyFixture, forwarded: Array<string>) =>
   layerMcpHttpServer.pipe(
     Layer.provide(layerRemoteDelegation),
     Layer.provide(
       Layer.mergeAll(
-        fixture.layerOrchestration,
         fixture.layerSettings,
         fixture.layerServerConfig,
         ProviderRegistryMock.layer(policyProviders),
@@ -717,11 +768,7 @@ const layerProductionMcp = (
         layerMemorySecretStore,
         layerUnusedScheduledTaskStub,
         HandoffTestkit.layerUnused,
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-          listInstances: Effect.succeed(
-            policyProviders.map(({ instanceId }) => ({ instanceId }) as ProviderInstance),
-          ),
-        }),
+        fixture.layerProviderInstances,
         Layer.mock(McpSessionRegistry.McpSessionRegistry)({
           observeTools: () => Effect.void,
           touch: () => Effect.void,
@@ -757,9 +804,7 @@ const layerProductionMcp = (
         Layer.mock(PullRequestReviewGuideService)({}),
         Layer.mock(PullRequestService)({ servesProject: () => Effect.succeed(false) }),
         Layer.mock(RepositoryIdentityResolver)({}),
-        Layer.mock(ServerEnvironment)({
-          getEnvironmentId: Effect.succeed(dispatchParentInvocation(opusParent).environmentId),
-        }),
+        layerServerEnvironment,
         Layer.mock(SourceControlRepositoryService)({}),
         Layer.mock(TaskFolders)({}),
         Layer.mock(ThreadImportService)({}),
@@ -1019,6 +1064,201 @@ const policyCases: ReadonlyArray<PolicyCase> = [
     target: { providerInstanceId: codexInstanceId, model: solAlias },
     dispatch: { model: solAlias, effort: reasoningEffort("ultra"), effortSource: "policy-default" },
     options: [reasoningEffort("ultra")],
+  },
+];
+
+const dispatchPolicyErrorTitle = "Model or effort outside the dispatch policy";
+const solRunRefusal = `${solModel} runs only at reasoningEffort "ultra". Set reasoningEffort to "ultra" on this thread before it runs.`;
+const astraRunMissing = `${astraModel} needs an explicit reasoningEffort: one of "high", "ultra". Set one on this thread before it runs.`;
+const astraRunMedium = `${astraModel} runs at reasoningEffort "high" or "ultra", not "medium". Set one of them on this thread before it runs.`;
+const policyFailure = (message: string) => ({
+  status: "failed",
+  errors: [{ title: dispatchPolicyErrorTitle, message }],
+});
+const ran = { status: "completed", errors: [] };
+
+const codexRun = (model: string, ...options: ReadonlyArray<PolicyEffort>) =>
+  ({ instanceId: codexInstanceId, model, options }) satisfies ModelSelection;
+
+/** Waits for a run to end; its status and the errors it ended with. */
+const runEnded = (threadId: ThreadId, runId: RunId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.streamStoredEventsFrom({ threadId, afterSequence: 0 }).pipe(
+      Stream.filter(
+        (stored) =>
+          (stored.event.type === "run.created" || stored.event.type === "run.updated") &&
+          stored.event.payload.id === runId &&
+          ["completed", "failed", "cancelled", "interrupted"].includes(stored.event.payload.status),
+      ),
+      Stream.runHead,
+    );
+    const { runs, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+    return {
+      status: runs.find((run) => run.id === runId)?.status,
+      errors: turnItems.flatMap((item) =>
+        item.type === "error" && item.runId === runId
+          ? [{ title: item.title, message: item.failure.message }]
+          : [],
+      ),
+    };
+  });
+
+const turnsOn = (turns: Ref.Ref<ReadonlyArray<CapturedTurn>>, threadId: ThreadId) =>
+  Effect.map(Ref.get(turns), (captured) =>
+    captured
+      .filter((turn) => turn.threadId === threadId)
+      .map((turn) => [turn.model, turn.options ?? []]),
+  );
+
+const runOfMessage = (threadId: ThreadId, messageId: MessageId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    const run = runs.find((candidate) => candidate.userMessageId === messageId);
+    if (run === undefined) throw new Error(`expected a run for ${messageId}`);
+    return run.id;
+  });
+
+/** jbk's own message to `threadId`, sent from the T3 app; returns its run. */
+const userSend = (threadId: ThreadId, label: string) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const messageId = MessageId.make(`message:${label}:user`);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`command:${label}:user`),
+      threadId,
+      messageId,
+      text: "Carry on from here.",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    });
+    return yield* runOfMessage(threadId, messageId);
+  });
+
+/** What `t3_thread_configure` dispatches for a model change on the same instance. */
+const configureThread = (threadId: ThreadId, modelSelection: ModelSelection, label: string) =>
+  Effect.flatMap(ThreadManagementService.ThreadManagementService, (threads) =>
+    threads.dispatch({
+      type: "thread.model-selection.set",
+      threadId,
+      commandId: CommandId.make(`command:${label}:configure`),
+      modelSelection,
+    }),
+  );
+
+type DispatchParent = Effect.Success<ReturnType<typeof startDispatchParent>>;
+
+/** The parent agent's `t3_thread_send` to `threadId`. */
+const agentSend = (
+  callTool: DispatchParent["callTool"],
+  threadId: ThreadId,
+  label: string,
+  mode?: "queue",
+) =>
+  callTool("t3_thread_send", {
+    threadId,
+    message: `Follow up on ${label}.`,
+    ...(mode === undefined ? {} : { mode }),
+    clientRequestId: label,
+  }).pipe(
+    Effect.flatMap((call) => {
+      expect(call.isError, JSON.stringify(call.content)).not.toBe(true);
+      return decodeThreadSendResult(call.structuredContent);
+    }),
+    Effect.orDie,
+  );
+
+/** A local child accepted through `delegate_task`. */
+const delegateChild = (
+  callTool: DispatchParent["callTool"],
+  label: string,
+  target?: Record<string, unknown>,
+) =>
+  callTool("delegate_task", {
+    task: `Report for ${label}.`,
+    ...(target === undefined ? {} : { target }),
+    mode: "async",
+    clientRequestId: label,
+  }).pipe(
+    Effect.flatMap((call) => {
+      expect(call.isError, JSON.stringify(call.content)).not.toBe(true);
+      return decodeDelegateTaskResult(call.structuredContent);
+    }),
+    Effect.orDie,
+    Effect.map((started) => localChild(started.childThreadId)),
+  );
+
+interface RunStartCase {
+  readonly label: string;
+  readonly parent: ModelSelection;
+  /** The `delegate_task` target, or `unrecorded` for a task accepted before dispatch records. */
+  readonly target?: Record<string, unknown> | "unrecorded";
+  /** The policy loads only after the child's first run. */
+  readonly policyLater?: true;
+  /** The selection `t3_thread_configure` moves the child to before the parent's follow-up. */
+  readonly configure?: ModelSelection;
+  /** The follow-up's failure; otherwise it runs on `runs`. */
+  readonly refusal?: string;
+  readonly runs?: ModelSelection;
+}
+
+const runStartCases: ReadonlyArray<RunStartCase> = [
+  {
+    label: "sol-follow-up",
+    parent: opusParent,
+    target: { providerInstanceId: codexInstanceId, model: solModel },
+    runs: codexRun(solModel, reasoningEffort("ultra")),
+  },
+  {
+    label: "sol-configured-medium",
+    parent: opusParent,
+    target: { providerInstanceId: codexInstanceId, model: solModel },
+    configure: codexRun(solModel, reasoningEffort("medium")),
+    refusal: solRunRefusal,
+  },
+  {
+    label: "astra-configured-without-effort",
+    parent: opusParent,
+    target: {
+      providerInstanceId: codexInstanceId,
+      model: astraModel,
+      options: [reasoningEffort("high")],
+    },
+    configure: codexRun(astraModel),
+    refusal: astraRunMissing,
+  },
+  {
+    label: "astra-inherited-medium",
+    parent: codexRun(astraModel, reasoningEffort("medium")),
+    runs: codexRun(astraModel, reasoningEffort("medium")),
+  },
+  {
+    label: "astra-inherited-then-changed",
+    parent: codexRun(astraModel, reasoningEffort("medium")),
+    configure: codexRun(astraModel, reasoningEffort("medium"), serviceTier("fast")),
+    refusal: astraRunMedium,
+  },
+  {
+    label: "astra-explicit-medium-before-policy",
+    parent: opusParent,
+    target: {
+      providerInstanceId: codexInstanceId,
+      model: astraModel,
+      options: [reasoningEffort("medium")],
+    },
+    policyLater: true,
+    refusal: astraRunMedium,
+  },
+  {
+    label: "astra-medium-unrecorded",
+    parent: opusParent,
+    target: "unrecorded",
+    policyLater: true,
+    refusal: astraRunMedium,
   },
 ];
 
@@ -1676,76 +1916,338 @@ describe("orchestrator MCP toolkit", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  // Task 5 adds a run-start failure here.
-  it.live("holds delegate_task to the state folder's policy through server.ts's own /mcp", () =>
+  it.live.each(runStartCases)(
+    "re-checks a delegated child's agent run against the policy at start: $label",
+    ({ label, parent, target, policyLater, configure, refusal, runs }) =>
+      Effect.gen(function* () {
+        const fixture = yield* makePolicyFixture(`run-start-${label}`, parent);
+        yield* Effect.gen(function* () {
+          if (policyLater !== true) yield* fixture.writePolicy();
+          const { orchestrator, callTool, parentRun } = yield* startDispatchParent(
+            fixture.cwd,
+            parent,
+          );
+          let child: ThreadId;
+          if (target === "unrecorded") {
+            const task = `Report for ${label}.`;
+            yield* orchestrator.dispatch({
+              type: "delegated_task.request",
+              createdBy: "agent",
+              creationSource: "mcp",
+              commandId: CommandId.make(`command:${label}:request`),
+              parentThreadId,
+              parentRunId: parentRun.id,
+              parentNodeId: parentRun.rootNodeId,
+              task,
+              modelSelection: codexRun(astraModel, reasoningEffort("medium")),
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            });
+            const recorded = (yield* orchestrator.getThreadProjection(
+              parentThreadId,
+            )).subagents.find((candidate) => candidate.prompt === task);
+            expect(recorded).not.toHaveProperty("dispatch");
+            child = localChild(recorded?.childThreadId ?? null);
+          } else {
+            child = yield* delegateChild(callTool, label, target);
+          }
+          yield* childRunCompleted(child);
+          if (policyLater === true) yield* fixture.writePolicy();
+          if (configure !== undefined) yield* configureThread(child, configure, label);
+          const before = yield* turnsOn(fixture.turns, child);
+          expect(before).toHaveLength(1);
+
+          const followUp = yield* agentSend(callTool, child, label);
+          if (refusal === undefined) {
+            expect(yield* runEnded(child, followUp.runId)).toEqual(ran);
+            expect((yield* turnsOn(fixture.turns, child)).slice(1)).toEqual([
+              [runs?.model, runs?.options],
+            ]);
+            return;
+          }
+          expect(yield* runEnded(child, followUp.runId)).toEqual(policyFailure(refusal));
+          expect(yield* turnsOn(fixture.turns, child)).toEqual(before);
+
+          // jbk's own send on the same thread runs on that selection.
+          const { modelSelection } = (yield* orchestrator.getThreadProjection(child)).thread;
+          expect(yield* runEnded(child, yield* userSend(child, label))).toEqual(ran);
+          expect((yield* turnsOn(fixture.turns, child)).slice(1)).toEqual([
+            [modelSelection.model, modelSelection.options ?? []],
+          ]);
+        }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("fails a queued run that a queue edit moved to Astra medium, then starts the next", () =>
     Effect.gen(function* () {
-      const parent = solParent(reasoningEffort("ultra"));
-      const fixture = yield* makePolicyFixture("server-wiring", parent);
-      const forwarded: Array<string> = [];
-      // Serving forks the memo map, as in `server.ts`; the orchestration built before it is shared.
-      const layerTest = HttpRouter.serve(layerProductionMcp(fixture, forwarded), {
-        disableListenLog: true,
-        disableLogger: true,
-      }).pipe(
-        Layer.provideMerge(fixture.layerOrchestration),
-        Layer.provideMerge(fixture.layerLogger),
-        Layer.provideMerge(NodeHttpServer.layerTest),
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      );
+      const fixture = yield* makePolicyFixture("run-start-queue-edit", opusParent);
       yield* Effect.gen(function* () {
-        yield* startDispatchParent(fixture.cwd, parent);
-        const delegateOpus = (clientRequestId: string) =>
-          callServedTool("delegate_task", {
-            task: `Report for ${clientRequestId}.`,
-            target: { providerInstanceId: claudeInstanceId, model: currentOpus },
+        yield* fixture.writePolicy();
+        const { orchestrator, callTool } = yield* startDispatchParent(fixture.cwd, opusParent);
+        const release = yield* fixture.holdChildTurns;
+        const child = yield* delegateChild(callTool, "queue-edit", {
+          providerInstanceId: codexInstanceId,
+          model: astraModel,
+          options: [reasoningEffort("high")],
+        });
+        const edited = yield* agentSend(callTool, child, "queue-edit-first", "queue");
+        const next = yield* agentSend(callTool, child, "queue-edit-second", "queue");
+        expect([edited.delivery, next.delivery]).toEqual(["queued", "queued"]);
+        const editQueued = (runId: RunId, label: string, value: string) =>
+          orchestrator.dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make(`command:${label}:edit`),
+            threadId: child,
+            runId,
+            text: `Follow up on ${label}.`,
+            modelSelection: codexRun(astraModel, reasoningEffort(value)),
+          });
+        yield* editQueued(edited.runId, "queue-edit-first", "medium");
+        // An edited pick reaches the thread when its run starts, so the next run is pinned too.
+        yield* editQueued(next.runId, "queue-edit-second", "high");
+        yield* release;
+
+        expect(yield* runEnded(child, edited.runId)).toEqual(policyFailure(astraRunMedium));
+        expect(yield* runEnded(child, next.runId)).toEqual(ran);
+        expect(yield* turnsOn(fixture.turns, child)).toEqual([
+          [astraModel, [reasoningEffort("high")]],
+          [astraModel, [reasoningEffort("high")]],
+        ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("lets a top-level thread and a scheduled delivery into a child run on Sol medium", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makePolicyFixture("run-start-exempt", opusParent);
+      yield* Effect.gen(function* () {
+        yield* fixture.writePolicy();
+        const { orchestrator, callTool } = yield* startDispatchParent(fixture.cwd, opusParent);
+        const solMedium = codexRun(solModel, reasoningEffort("medium"));
+
+        const topLevel = ThreadId.make("thread:run-start-top-level");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:run-start-top-level:create"),
+          threadId: topLevel,
+          projectId,
+          title: "Top-level Sol",
+          modelSelection: solMedium,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: fixture.cwd,
+        });
+        const topLevelRun = yield* agentSend(callTool, topLevel, "top-level");
+        expect(yield* runEnded(topLevel, topLevelRun.runId)).toEqual(ran);
+        expect(yield* turnsOn(fixture.turns, topLevel)).toEqual([
+          [solModel, [reasoningEffort("medium")]],
+        ]);
+
+        const child = yield* delegateChild(callTool, "scheduled", {
+          providerInstanceId: codexInstanceId,
+          model: solModel,
+        });
+        yield* childRunCompleted(child);
+        yield* configureThread(child, solMedium, "scheduled");
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const messageId = MessageId.make("scheduled-task-message:run-start");
+        yield* threads.sendToThread({
+          projectId,
+          commandId: CommandId.make("scheduled-task:run-start"),
+          threadId: child,
+          messageId,
+          scheduledTaskId: ScheduledTaskId.make("scheduled-task:run-start"),
+          text: "Scheduled check-in.",
+          attachments: [],
+          mode: "queue",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        expect(yield* runEnded(child, yield* runOfMessage(child, messageId))).toEqual(ran);
+        // The parent agent's own send on that child does not.
+        const followUp = yield* agentSend(callTool, child, "scheduled-follow-up");
+        expect(yield* runEnded(child, followUp.runId)).toEqual(policyFailure(solRunRefusal));
+        expect(yield* turnsOn(fixture.turns, child)).toEqual([
+          [solModel, [reasoningEffort("ultra")]],
+          [solModel, [reasoningEffort("medium")]],
+        ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("holds a thread a linked environment delegated here to the policy at run start", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makePolicyFixture("run-start-linked", opusParent);
+      yield* Effect.gen(function* () {
+        yield* fixture.writePolicy();
+        const { orchestrator } = yield* startDispatchParent(fixture.cwd, opusParent);
+        const linked = ThreadId.make("thread:run-start-linked");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("command:run-start-linked:create"),
+          threadId: linked,
+          projectId,
+          title: "Delegated from the laptop",
+          modelSelection: codexRun(solModel, reasoningEffort("medium")),
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: fixture.cwd,
+          linkOrigin: { sessionId: "link-session:laptop", label: "Laptop" },
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("environment:laptop"),
+            threadId: ThreadId.make("thread:laptop-parent"),
+            title: "Laptop parent",
+          },
+        });
+        const messageId = MessageId.make("message:run-start-linked:agent");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("command:run-start-linked:agent"),
+          threadId: linked,
+          messageId,
+          text: "Report from here.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        expect(yield* runEnded(linked, yield* runOfMessage(linked, messageId))).toEqual(
+          policyFailure(solRunRefusal),
+        );
+        expect(yield* turnsOn(fixture.turns, linked)).toEqual([]);
+
+        expect(yield* runEnded(linked, yield* userSend(linked, "run-start-linked"))).toEqual(ran);
+        expect(yield* turnsOn(fixture.turns, linked)).toEqual([
+          [solModel, [reasoningEffort("medium")]],
+        ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "holds delegates and their runs to the state folder's policy through server.ts's own /mcp and runtime",
+    () =>
+      Effect.gen(function* () {
+        const parent = solParent(reasoningEffort("ultra"));
+        const fixture = yield* makePolicyFixture("server-wiring", parent);
+        const forwarded: Array<string> = [];
+        // Serving forks the memo map, as in `server.ts`; the runtime built before it is shared.
+        const layerTest = HttpRouter.serve(layerProductionMcp(fixture, forwarded), {
+          disableListenLog: true,
+          disableLogger: true,
+        }).pipe(
+          Layer.provideMerge(layerProductionRuntime(fixture)),
+          Layer.provideMerge(fixture.layerLogger),
+          Layer.provideMerge(NodeHttpServer.layerTest),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        yield* Effect.gen(function* () {
+          yield* startDispatchParent(fixture.cwd, parent);
+          const delegateOpus = (clientRequestId: string) =>
+            callServedTool("delegate_task", {
+              task: `Report for ${clientRequestId}.`,
+              target: { providerInstanceId: claudeInstanceId, model: currentOpus },
+              mode: "async",
+              clientRequestId,
+            }).pipe(
+              Effect.flatMap((result) => {
+                expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+                return decodeDelegateTaskResult(result.structuredContent);
+              }),
+              Effect.orDie,
+              Effect.tap((started) => childRunCompleted(localChild(started.childThreadId))),
+              Effect.map((started) => started.dispatch?.effort ?? null),
+            );
+          const delegateLinkedSolMedium = callServedTool("delegate_task", {
+            task: "Report from the linked environment.",
+            target: {
+              environmentId: peerEnvironmentId,
+              projectId: "project:peer",
+              model: solModel,
+              options: [reasoningEffort("medium")],
+            },
             mode: "async",
-            clientRequestId,
           }).pipe(
-            Effect.flatMap((result) => {
-              expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
-              return decodeDelegateTaskResult(result.structuredContent);
+            Effect.map((result) => {
+              expect(result.isError).toBe(true);
+              return JSON.parse((result.content[0] as { readonly text: string }).text).message;
             }),
             Effect.orDie,
-            Effect.tap((started) => childRunCompleted(localChild(started.childThreadId))),
-            Effect.map((started) => started.dispatch?.effort ?? null),
           );
-        const delegateLinkedSolMedium = callServedTool("delegate_task", {
-          task: "Report from the linked environment.",
-          target: {
-            environmentId: peerEnvironmentId,
-            projectId: "project:peer",
-            model: solModel,
-            options: [reasoningEffort("medium")],
-          },
-          mode: "async",
-        }).pipe(
-          Effect.map((result) => {
-            expect(result.isError).toBe(true);
-            return JSON.parse((result.content[0] as { readonly text: string }).text).message;
-          }),
-          Effect.orDie,
-        );
+          const served = <A>(
+            name: string,
+            args: Record<string, unknown>,
+            decode: (input: unknown) => Effect.Effect<A, Schema.SchemaError>,
+          ) =>
+            callServedTool(name, args).pipe(
+              Effect.flatMap((result) => {
+                expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+                return decode(result.structuredContent);
+              }),
+              Effect.orDie,
+            );
+          const followUpSolChild = (solChild: ThreadId, clientRequestId: string) =>
+            served(
+              "t3_thread_send",
+              { threadId: solChild, message: `Follow up: ${clientRequestId}.`, clientRequestId },
+              decodeThreadSendResult,
+            ).pipe(Effect.flatMap(({ runId }) => runEnded(solChild, runId)));
 
-        yield* fixture.writePolicy();
-        expect(yield* delegateOpus("live")).toEqual(effort("high"));
-        // The linked path reads the same file, so Sol medium is refused before any launch there.
-        expect(yield* delegateLinkedSolMedium).toBe(
-          'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass target.options.reasoningEffort: "ultra".',
-        );
-        expect(forwarded).toEqual(["orchestrator_capabilities"]);
-        yield* fixture.writePolicy((raw) => editRow(raw, currentOpus, { defaultEffort: "xhigh" }));
-        expect(yield* delegateOpus("edited")).toEqual(effort("xhigh"));
-        expect(fixture.policyWarnings()).toEqual([]);
+          yield* fixture.writePolicy();
+          expect(yield* delegateOpus("live")).toEqual(effort("high"));
+          // The linked path reads the same file, so Sol medium is refused before any launch there.
+          expect(yield* delegateLinkedSolMedium).toBe(
+            'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass target.options.reasoningEffort: "ultra".',
+          );
+          expect(forwarded).toEqual(["orchestrator_capabilities"]);
+          // So does the runtime: a child moved to Sol medium fails its next agent run before start.
+          const solChild = yield* served(
+            "delegate_task",
+            {
+              task: "Report on Sol.",
+              target: { providerInstanceId: codexInstanceId, model: solModel },
+              mode: "async",
+              clientRequestId: "sol-child",
+            },
+            decodeDelegateTaskResult,
+          ).pipe(Effect.map((started) => localChild(started.childThreadId)));
+          yield* childRunCompleted(solChild);
+          const configured = yield* callServedTool("t3_thread_configure", {
+            threadId: solChild,
+            modelSelection: codexRun(solModel, reasoningEffort("medium")),
+          });
+          expect(configured.isError, JSON.stringify(configured.content)).not.toBe(true);
+          expect(yield* followUpSolChild(solChild, "held")).toEqual(policyFailure(solRunRefusal));
+          expect(yield* turnsOn(fixture.turns, solChild)).toEqual([
+            [solModel, [reasoningEffort("ultra")]],
+          ]);
+          yield* fixture.writePolicy((raw) =>
+            editRow(raw, currentOpus, { defaultEffort: "xhigh" }),
+          );
+          expect(yield* delegateOpus("edited")).toEqual(effort("xhigh"));
+          expect(fixture.policyWarnings()).toEqual([]);
 
-        yield* fixture.writePolicy((raw) => editRow(raw, currentOpus, { effortOption: "efort" }));
-        expect(yield* delegateOpus("invalid")).toBeNull();
-        expect(yield* delegateOpus("still-invalid")).toBeNull();
-        // With the file invalid, the linked call reads nothing there and goes on to launch.
-        expect(yield* delegateLinkedSolMedium).toBe("The fake peer runs no t3_thread_launch.");
-        expect(forwarded).toEqual(["orchestrator_capabilities", "t3_thread_launch"]);
-        expect(fixture.policyWarnings()).toHaveLength(1);
-      }).pipe(Effect.provide(layerTest));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+          yield* fixture.writePolicy((raw) => editRow(raw, currentOpus, { effortOption: "efort" }));
+          // A run start and delegate_task both read the invalid file, through one shared reader.
+          expect(yield* followUpSolChild(solChild, "unchecked")).toEqual(ran);
+          expect(yield* turnsOn(fixture.turns, solChild)).toEqual([
+            [solModel, [reasoningEffort("ultra")]],
+            [solModel, [reasoningEffort("medium")]],
+          ]);
+          expect(yield* delegateOpus("invalid")).toBeNull();
+          expect(yield* delegateOpus("still-invalid")).toBeNull();
+          // With the file invalid, the linked call reads nothing there and goes on to launch.
+          expect(yield* delegateLinkedSolMedium).toBe("The fake peer runs no t3_thread_launch.");
+          expect(forwarded).toEqual(["orchestrator_capabilities", "t3_thread_launch"]);
+          expect(fixture.policyWarnings()).toHaveLength(1);
+        }).pipe(Effect.provide(layerTest));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live.each([
