@@ -33,6 +33,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
+import { withLegacyUltracodeEffort } from "@t3tools/shared/model";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -44,7 +45,11 @@ import {
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
-import { decideDispatch, DispatchPolicyReader } from "../orchestration-v2/DispatchPolicy.ts";
+import {
+  decideDispatch,
+  DispatchPolicyReader,
+  policyRow,
+} from "../orchestration-v2/DispatchPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -355,9 +360,15 @@ const make = Effect.gen(function* () {
       const model =
         target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
       if (model === undefined) {
+        const choices =
+          providersThere
+            ?.find((candidate) => candidate.providerInstanceId === instanceId)
+            ?.models.map((candidate) => candidate.id) ?? [];
         return yield* new OrchestratorMcpFailure({
           code: "target_required",
-          message: "Pass target.model from orchestrator_capabilities with this environmentId.",
+          message: `Pass target.model from orchestrator_capabilities with this environmentId.${
+            choices.length === 0 ? "" : ` Choices for ${instanceId}: ${choices.join(", ")}.`
+          }`,
         });
       }
       const inheritedOptions =
@@ -389,30 +400,45 @@ const make = Effect.gen(function* () {
       };
       const listedThere = providersThere === undefined ? undefined : offeredThere(providersThere);
       // The default list leaves out hidden, legacy and long-tail models, which a search finds.
-      const offered =
+      const searchedThere =
         listedThere === undefined || listedThere.model !== undefined
-          ? listedThere
+          ? undefined
           : offeredThere(yield* readProvidersForPolicy(model));
-      const modelThere = offered?.model;
-      // Only an id offered there has a policy row and option values to check, so an alias is refused.
-      if (policy !== undefined && modelThere === undefined) {
-        const listed = listedThere?.provider?.models.map((candidate) => candidate.id) ?? [];
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            listed.length === 0
-              ? `${there} lists no models for ${instanceId}, so this task cannot be checked against the dispatch policy. orchestrator_capabilities with this environmentId lists its providers.`
-              : `${model} is not a model id that ${there} lists for ${instanceId}. Choices: ${listed.join(", ")}.`,
-        });
+      const modelThere = listedThere?.model ?? searchedThere?.model;
+      const driverThere = (listedThere?.provider ?? searchedThere?.provider)?.driverKind;
+      // A name that is neither an id there nor a policy id is held back only when a search there
+      // finds a policy model for it, as an alias such as `opus` would; any other name is the
+      // destination's to accept or refuse, as upstream.
+      const isPolicyId = (id: string) =>
+        driverThere !== undefined && policyRow(policy, driverThere, id) !== undefined;
+      if (modelThere === undefined && !isPolicyId(model)) {
+        const found = searchedThere?.provider?.models.map((candidate) => candidate.id) ?? [];
+        if (found.some(isPolicyId)) {
+          const listed = listedThere?.provider?.models.map((candidate) => candidate.id) ?? [];
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `${model} is not a model id that ${there} lists for ${instanceId}. Choices: ${(listed.length === 0 ? found : listed).join(", ")}.`,
+          });
+        }
       }
+      // The receiver runs a legacy `effort: "ultracode"` as xhigh plus the toggle; so does the record.
+      const ultracodeToggle = modelThere?.options?.some(
+        (option) =>
+          option.id === "ultracode" && option.values.every((value) => typeof value === "boolean"),
+      );
       const decision = decideDispatch({
         policy,
-        // Under a policy the model was found there, so its driver is known; nothing else reads it.
-        driver: offered?.provider?.driverKind ?? "remote",
+        // Under a policy the instance was read there, so its driver is known; nothing else reads it.
+        driver: driverThere ?? "remote",
         instanceId,
         model,
         canonicalModel: model,
-        options,
+        options: ultracodeToggle
+          ? withLegacyUltracodeEffort(
+              [{ id: "ultracode", label: "Ultracode", type: "boolean" }],
+              options,
+            )
+          : options,
         explicitOptionIds: new Set(target.options?.map((option) => option.id)),
         // An instance in another environment is never the parent's own provider.
         genuineInheritance: false,

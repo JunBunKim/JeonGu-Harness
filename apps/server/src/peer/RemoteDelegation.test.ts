@@ -169,6 +169,10 @@ interface BoxThread {
   readonly real: Ref.Ref<ThreadManagement.ThreadManagementService["Service"] | null>;
   /** The providers the box lists, or "unreadable" when listing them fails there. */
   readonly providers: Ref.Ref<ReadonlyArray<ServerProvider> | "unreadable">;
+  /** Model ids the box's settings hide from its lists, by instance; read when the box starts. */
+  readonly hiddenModels: Ref.Ref<Readonly<Record<string, ReadonlyArray<string>>>>;
+  /** Every thread id a launch there reached, repeats included. */
+  readonly launches: Ref.Ref<ReadonlyArray<ThreadId>>;
 }
 
 const makeBoxThread = Effect.gen(function* () {
@@ -214,6 +218,8 @@ const makeBoxThread = Effect.gen(function* () {
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
     providers: yield* Ref.make<ReadonlyArray<ServerProvider> | "unreadable">([boxClaude]),
+    hiddenModels: yield* Ref.make<Readonly<Record<string, ReadonlyArray<string>>>>({}),
+    launches: yield* Ref.make<ReadonlyArray<ThreadId>>([]),
   } satisfies BoxThread;
 });
 
@@ -639,6 +645,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
       Ref.get(thread.runless).pipe(
         Effect.flatMap((runless) =>
           Ref.set(thread.launched, input.threadId!).pipe(
+            Effect.andThen(Ref.update(thread.launches, (seen) => [...seen, input.threadId!])),
             Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
             Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
             Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
@@ -736,7 +743,22 @@ const boxToolkitLayer = (thread: BoxThread) => {
     ),
     Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
     Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(
+      Layer.unwrap(
+        Ref.get(thread.hiddenModels).pipe(
+          Effect.map((hidden) =>
+            ServerSettings.layerTest({
+              providerModelPreferences: Object.fromEntries(
+                Object.entries(hidden).map(([instance, hiddenModels]) => [
+                  instance,
+                  { hiddenModels: [...hiddenModels], modelOrder: [] },
+                ]),
+              ),
+            }),
+          ),
+        ),
+      ),
+    ),
     Layer.provide(NodeServices.layer),
   );
 };
@@ -1583,6 +1605,7 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
   readonly policy: boolean;
   readonly parentSelection?: ModelSelection;
   readonly providers?: ReadonlyArray<ServerProvider> | "unreadable";
+  readonly hiddenModels?: Readonly<Record<string, ReadonlyArray<string>>>;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1592,6 +1615,7 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
   if (options.policy) yield* writePolicy();
   const thread = yield* makeBoxThread;
   yield* Ref.set(thread.providers, options.providers ?? [boxCodex, boxPolicyClaude]);
+  yield* Ref.set(thread.hiddenModels, options.hiddenModels ?? {});
   const b = yield* serveBox(thread);
   const offers = yield* SubscriptionRef.make<
     ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
@@ -1731,23 +1755,25 @@ it.effect.each([
   ),
 );
 
-it.effect("a linked model that is not an id listed there is refused with that list", () =>
-  recordingForwarded((forwarded) =>
-    Effect.gen(function* () {
-      const { delegate } = yield* linkedLaptop({ policy: true });
-      const alias = yield* delegate({ providerInstanceId: boxClaude.instanceId, model: "opus" });
-      expect(alias.failure).toMatchObject({
-        code: "invalid_request",
-        message: `opus is not a model id that Box lists for ${boxClaude.instanceId}. Choices: claude-sonnet-4-6, ${opusModel}.`,
-      });
-      // The search finds Opus by its name, but only an exact id is accepted.
-      expect(capabilityReads(forwarded)).toEqual([
-        "orchestrator_capabilities",
-        "orchestrator_capabilities search=opus",
-      ]);
-      expect(count(forwarded, "t3_thread_launch")).toBe(0);
-    }),
-  ),
+it.effect(
+  "a linked alias that a search there resolves to a policy model is refused with the list",
+  () =>
+    recordingForwarded((forwarded) =>
+      Effect.gen(function* () {
+        const { delegate } = yield* linkedLaptop({ policy: true });
+        const alias = yield* delegate({ providerInstanceId: boxClaude.instanceId, model: "opus" });
+        expect(alias.failure).toMatchObject({
+          code: "invalid_request",
+          message: `opus is not a model id that Box lists for ${boxClaude.instanceId}. Choices: claude-sonnet-4-6, ${opusModel}.`,
+        });
+        // The search finds Opus by its name, but only an exact id is accepted.
+        expect(capabilityReads(forwarded)).toEqual([
+          "orchestrator_capabilities",
+          "orchestrator_capabilities search=opus",
+        ]);
+        expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      }),
+    ),
 );
 
 it.effect("a linked model that only a search there lists is held to its policy row", () =>
@@ -1791,19 +1817,171 @@ it.effect("a linked call under a policy is refused when its search there fails",
   ),
 );
 
-it.effect("a linked instance that lists no models there is refused, not forwarded", () =>
+it.effect("a linked instance that lists no models there takes a named model unchanged", () =>
   recordingForwarded((forwarded) =>
     Effect.gen(function* () {
-      const { delegate } = yield* linkedLaptop({
+      const { thread, delegate } = yield* linkedLaptop({
         policy: true,
         providers: [{ ...boxCodex, models: [] }],
       });
-      const result = yield* delegate({ providerInstanceId: instanceId, model: solModel });
-      expect(result.failure).toMatchObject({
+      const result = yield* delegate({ providerInstanceId: instanceId, model: "gpt-5.5" });
+      expect(result.isError, result.text).toBe(false);
+      expect(result.reply?.dispatch).toEqual({
+        model: "gpt-5.5",
+        effort: null,
+        effortSource: "provider-default",
+      });
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+        instanceId,
+        model: "gpt-5.5",
+      });
+      expect(count(forwarded, "t3_thread_launch")).toBe(1);
+    }),
+  ),
+);
+
+/** The box's Codex also runs `gpt-5.5-hidden`, which its settings hide, and a workspace model. */
+const workspaceOnlyModel = "codex-folder-model";
+const boxCodexWider: ServerProvider = {
+  ...boxCodex,
+  models: [...boxCodex.models, describedModel("gpt-5.5-hidden", codexEfforts)],
+  workspaceSnapshots: [
+    {
+      cwd: "/srv/app",
+      checkedAt: "2026-09-13T00:00:00.000Z",
+      slashCommands: [],
+      skills: [],
+      models: [
+        ...boxCodex.models,
+        describedModel("gpt-5.5-hidden", codexEfforts),
+        describedModel(workspaceOnlyModel, codexEfforts),
+      ],
+    },
+  ],
+};
+
+// Names that box's lists and searches leave out still run there, as upstream forwards them.
+it.effect.each(["gpt-5.5-hidden", workspaceOnlyModel])(
+  "a linked model that only the box's own launch accepts is forwarded unchanged: %s",
+  (model) =>
+    recordingForwarded((forwarded) =>
+      Effect.gen(function* () {
+        const { thread, delegate } = yield* linkedLaptop({
+          policy: true,
+          providers: [boxCodexWider],
+          hiddenModels: { [instanceId]: ["gpt-5.5-hidden"] },
+        });
+        const result = yield* delegate({ providerInstanceId: instanceId, model });
+        expect(result.isError, result.text).toBe(false);
+        expect(capabilityReads(forwarded)).toEqual([
+          "orchestrator_capabilities",
+          `orchestrator_capabilities search=${model}`,
+        ]);
+        expect(result.reply?.dispatch).toEqual({
+          model,
+          effort: null,
+          effortSource: "provider-default",
+        });
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+          instanceId,
+          model,
+        });
+      }),
+    ),
+);
+
+it.effect("a linked policy model the box hides still gets its row, with nothing offered", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { thread, delegate } = yield* linkedLaptop({
+        policy: true,
+        hiddenModels: { [instanceId]: [solModel] },
+      });
+      const omitted = yield* delegate({ providerInstanceId: instanceId, model: solModel });
+      expect(omitted.failure).toMatchObject({
         code: "invalid_request",
-        message: `Box lists no models for ${instanceId}, so this task cannot be checked against the dispatch policy. orchestrator_capabilities with this environmentId lists its providers.`,
+        message: `${solModel} cannot run at reasoningEffort "ultra" on ${instanceId}; its model list does not offer it.`,
       });
       expect(count(forwarded, "t3_thread_launch")).toBe(0);
+
+      const ultra = yield* delegate({
+        providerInstanceId: instanceId,
+        model: solModel,
+        options: [reasoningEffort("ultra")],
+      });
+      expect(ultra.isError, ultra.text).toBe(false);
+      expect(ultra.reply?.dispatch).toEqual({
+        model: solModel,
+        effort: reasoningEffort("ultra"),
+        effortSource: "explicit",
+      });
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+        instanceId,
+        model: solModel,
+        options: [reasoningEffort("ultra")],
+      });
+    }),
+  ),
+);
+
+it.effect("a linked exact id is found past eight other matches of its search", () =>
+  recordingForwarded(() =>
+    Effect.gen(function* () {
+      const legacy = (slug: string) => ({ ...describedModel(slug, codexEfforts), isLegacy: true });
+      const { thread, delegate } = yield* linkedLaptop({
+        policy: true,
+        providers: [
+          {
+            ...boxCodex,
+            models: [
+              ...Array.from({ length: 9 }, (_, index) => legacy(`${solModel}-preview-${index}`)),
+              legacy(solModel),
+              describedModel(astraModel, codexEfforts),
+            ],
+          },
+        ],
+      });
+      const result = yield* delegate({ providerInstanceId: instanceId, model: solModel });
+      expect(result.isError, result.text).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+        reasoningEffort("ultra"),
+      ]);
+    }),
+  ),
+);
+
+it.effect("a linked legacy effort=ultracode is recorded as the xhigh the box runs", () =>
+  recordingForwarded(() =>
+    Effect.gen(function* () {
+      const { thread, delegate } = yield* linkedLaptop({
+        policy: true,
+        providers: [
+          {
+            ...boxClaude,
+            models: [
+              describedModel(opusModel, [
+                selectOption("effort", ["low", "medium", "high", "xhigh"]),
+                { id: "ultracode", label: "Ultracode", type: "boolean" },
+              ]),
+            ],
+          },
+        ],
+      });
+      const result = yield* delegate({
+        providerInstanceId: boxClaude.instanceId,
+        model: opusModel,
+        options: [{ id: "effort", value: "ultracode" }],
+      });
+      expect(result.isError, result.text).toBe(false);
+      expect(result.reply?.dispatch).toEqual({
+        model: opusModel,
+        effort: { id: "effort", value: "xhigh" },
+        effortSource: "explicit",
+      });
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+        { id: "effort", value: "xhigh" },
+        { id: "ultracode", value: true },
+      ]);
     }),
   ),
 );
@@ -1845,21 +2023,20 @@ it.effect("a linked call naming another instance with no model still needs targe
       const result = yield* delegate({ providerInstanceId: boxClaude.instanceId });
       expect(result.failure).toMatchObject({
         code: "target_required",
-        message: "Pass target.model from orchestrator_capabilities with this environmentId.",
+        message: `Pass target.model from orchestrator_capabilities with this environmentId. Choices for ${boxClaude.instanceId}: claude-sonnet-4-6, ${opusModel}.`,
       });
       expect(count(forwarded, "t3_thread_launch")).toBe(0);
     }),
   ),
 );
 
-it.effect("a linked retry after a policy edit launches nothing new and returns its record", () =>
-  recordingForwarded(() =>
+it.effect("a linked retry after a policy edit forwards its launch, which the box dedupes", () =>
+  recordingForwarded((forwarded) =>
     Effect.gen(function* () {
       const { thread, a, delegate, writePolicy } = yield* linkedLaptop({ policy: true });
       const sol = { providerInstanceId: instanceId, model: solModel };
       const first = yield* delegate(sol, "sol-once");
       expect(first.isError, first.text).toBe(false);
-      const launched = yield* Ref.get(thread.launched);
 
       // Sol now needs an explicit effort, so a new task with none is refused...
       yield* writePolicy((raw) => {
@@ -1880,7 +2057,9 @@ it.effect("a linked retry after a policy edit launches nothing new and returns i
         effort: reasoningEffort("ultra"),
         effortSource: "policy-default",
       });
-      expect(yield* Ref.get(thread.launched)).toBe(launched);
+      // The retry forwards the launch a second time; the box holds one child for the key.
+      expect(count(forwarded, "t3_thread_launch")).toBe(2);
+      expect(new Set(yield* Ref.get(thread.launches)).size).toBe(1);
       expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
     }),
   ),

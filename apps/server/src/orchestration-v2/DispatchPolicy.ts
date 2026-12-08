@@ -185,7 +185,11 @@ export const layer = Layer.effect(
 const quoted = (values: ReadonlyArray<string>, separator: string) =>
   values.map((value) => `"${value}"`).join(separator);
 
-const policyRow = (policy: DispatchPolicy | undefined, driver: string, canonicalModel: string) => {
+export const policyRow = (
+  policy: DispatchPolicy | undefined,
+  driver: string,
+  canonicalModel: string,
+) => {
   const row = policy?.models.get(canonicalModel);
   return row?.providerDriver === driver ? row : undefined;
 };
