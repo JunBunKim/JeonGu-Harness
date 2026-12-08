@@ -1,0 +1,354 @@
+import type {
+  ModelSelection,
+  OrchestrationV2AppThread,
+  OrchestrationV2DispatchDecision,
+  ProviderOptionSelection,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+
+import * as ServerConfig from "../config.ts";
+
+const DISPATCH_POLICY_FILE = "orchestration-policy.json";
+
+const EFFORT_OPTION_IDS = ["effort", "reasoningEffort", "thought_level"] as const;
+const EffortName = Schema.Literals([
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "ultrathink",
+]);
+
+// The row rules of `validate_policy.py`; `tier` and other keys the server does not use are ignored.
+const PolicyRow = Schema.Struct({
+  providerDriver: Schema.Literals(["claudeAgent", "codex", "antigravity"]),
+  effortOption: Schema.Literals(EFFORT_OPTION_IDS),
+  defaultEffort: Schema.optionalKey(Schema.NullOr(EffortName)),
+  requireExplicitEffort: Schema.optionalKey(Schema.Boolean),
+  lockedEffort: Schema.optionalKey(EffortName),
+  allowedEfforts: Schema.Array(EffortName).check(Schema.isMinLength(1)),
+}).check(
+  Schema.makeFilter((row) => {
+    const allowed = row.allowedEfforts;
+    const defaultEffort = row.defaultEffort ?? null;
+    if (new Set(allowed).size !== allowed.length) return "allowedEfforts lists an effort twice";
+    if ((row.requireExplicitEffort === true) !== (defaultEffort === null)) {
+      return "defaultEffort must be null exactly when requireExplicitEffort is true";
+    }
+    if (defaultEffort !== null && !allowed.includes(defaultEffort)) {
+      return "defaultEffort must be one of allowedEfforts";
+    }
+    const lock = row.lockedEffort;
+    if (
+      lock !== undefined &&
+      (defaultEffort !== lock || allowed.length !== 1 || allowed[0] !== lock)
+    ) {
+      return "lockedEffort must equal defaultEffort and be the only allowed effort";
+    }
+    return true;
+  }),
+);
+
+const PolicyFile = Schema.Struct({
+  crossProviderOmittedModel: Schema.Literals(["refuse", "upstream"]),
+  models: Schema.Record(Schema.String, PolicyRow),
+});
+
+export interface DispatchPolicyModel {
+  readonly providerDriver: string;
+  readonly effortOption: string;
+  readonly defaultEffort: string | null;
+  readonly requireExplicitEffort: boolean;
+  readonly allowedEfforts: ReadonlyArray<string>;
+  readonly lockedEffort?: string;
+}
+
+export interface DispatchPolicy {
+  readonly crossProviderOmittedModel: "refuse" | "upstream";
+  readonly models: ReadonlyMap<string, DispatchPolicyModel>;
+}
+
+const toPolicy = (file: typeof PolicyFile.Type): DispatchPolicy => ({
+  crossProviderOmittedModel: file.crossProviderOmittedModel,
+  models: new Map(
+    Object.entries(file.models).map(([slug, row]) => [
+      slug,
+      {
+        providerDriver: row.providerDriver,
+        effortOption: row.effortOption,
+        defaultEffort: row.defaultEffort ?? null,
+        requireExplicitEffort: row.requireExplicitEffort ?? false,
+        allowedEfforts: row.allowedEfforts,
+        ...(row.lockedEffort === undefined ? {} : { lockedEffort: row.lockedEffort }),
+      },
+    ]),
+  ),
+});
+
+const decodePolicyFile = Schema.decodeUnknownResult(PolicyFile);
+const decodePolicyJson = Schema.decodeUnknownResult(Schema.fromJsonString(PolicyFile));
+
+/** All or nothing: any invalid row makes the whole file invalid. */
+export const decodeDispatchPolicy = (raw: unknown): DispatchPolicy | undefined =>
+  Result.match(decodePolicyFile(raw), { onFailure: () => undefined, onSuccess: toPolicy });
+
+export class DispatchPolicyReader extends Context.Service<
+  DispatchPolicyReader,
+  { readonly read: Effect.Effect<DispatchPolicy | undefined> }
+>()("t3/orchestration-v2/DispatchPolicy/DispatchPolicyReader") {}
+
+const MISSING = "missing";
+const UNREADABLE = "unreadable:";
+
+const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const lock = yield* Semaphore.make(1);
+  let cached: { readonly version: string; readonly policy: DispatchPolicy | undefined } | undefined;
+
+  const unreadable = (reason: string) =>
+    Effect.logWarning(
+      `Cannot read the dispatch policy at ${policyPath}; delegate_task runs unchecked. ${reason}`,
+    ).pipe(Effect.as(undefined));
+
+  const load = Effect.fn("DispatchPolicyReader.load")(function* (version: string) {
+    if (version === MISSING) {
+      yield* Effect.logWarning(
+        `No dispatch policy at ${policyPath}; delegate_task runs unchecked.`,
+      );
+      return undefined;
+    }
+    if (version.startsWith(UNREADABLE)) return yield* unreadable(version.slice(UNREADABLE.length));
+    const text = yield* fileSystem.readFileString(policyPath).pipe(Effect.result);
+    if (Result.isFailure(text)) return yield* unreadable(text.failure.message);
+    const decoded = decodePolicyJson(text.success);
+    if (Result.isFailure(decoded)) {
+      yield* Effect.logWarning(
+        `The dispatch policy at ${policyPath} is invalid; delegate_task runs unchecked. ${decoded.failure.message}`,
+      );
+      return undefined;
+    }
+    const policy = toPolicy(decoded.success);
+    yield* Effect.logInfo(
+      `Dispatch policy loaded from ${policyPath}: ${policy.models.size} models.`,
+    );
+    return policy;
+  });
+
+  const read = Effect.gen(function* () {
+    const version = yield* fileSystem.stat(policyPath).pipe(
+      Effect.map((info) => `${Option.getOrUndefined(info.mtime)?.getTime()}:${info.size}`),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(MISSING)),
+      Effect.catch((error) => Effect.succeed(`${UNREADABLE}${error.message}`)),
+    );
+    if (cached?.version === version) return cached.policy;
+    const policy = yield* load(version);
+    cached = { version, policy };
+    return policy;
+  }).pipe(lock.withPermits(1), Effect.withSpan("DispatchPolicyReader.read"));
+
+  return DispatchPolicyReader.of({ read });
+});
+
+export const layerFromPath = (path: string) => Layer.effect(DispatchPolicyReader, makeReader(path));
+
+export const layer = Layer.effect(
+  DispatchPolicyReader,
+  Effect.gen(function* () {
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    return yield* makeReader(path.join(stateDir, DISPATCH_POLICY_FILE));
+  }),
+);
+
+const quoted = (values: ReadonlyArray<string>, separator: string) =>
+  values.map((value) => `"${value}"`).join(separator);
+
+const policyRow = (policy: DispatchPolicy | undefined, driver: string, canonicalModel: string) => {
+  const row = policy?.models.get(canonicalModel);
+  return row?.providerDriver === driver ? row : undefined;
+};
+
+const selectedEffort = (
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+  id: string | undefined,
+) => {
+  const option = id === undefined ? undefined : options?.find((candidate) => candidate.id === id);
+  return option && { id: option.id, value: String(option.value) };
+};
+
+export const unnamedSwitchRefusal = (
+  policy: DispatchPolicy | undefined,
+  instanceId: string,
+  modelChoices: ReadonlyArray<string>,
+): string | undefined =>
+  policy?.crossProviderOmittedModel === "refuse"
+    ? `Name target.model when delegating to ${instanceId}. Choices: ${modelChoices.join(", ")}.`
+    : undefined;
+
+type DispatchOutcome =
+  | {
+      readonly kind: "accept";
+      readonly options: ReadonlyArray<ProviderOptionSelection> | undefined;
+      readonly dispatch: OrchestrationV2DispatchDecision;
+      readonly warning?: string;
+    }
+  | { readonly kind: "refuse"; readonly message: string };
+
+/**
+ * Applies the policy row for a `delegate_task` target to its final options: fills an omitted
+ * effort, or refuses one the row does not allow. Never rewrites an effort the call carries.
+ */
+export const decideDispatch = (input: {
+  readonly policy: DispatchPolicy | undefined;
+  readonly driver: string;
+  readonly instanceId: string;
+  readonly model: string;
+  readonly canonicalModel: string;
+  readonly options: ReadonlyArray<ProviderOptionSelection> | undefined;
+  readonly explicitOptionIds: ReadonlySet<string>;
+  readonly genuineInheritance: boolean;
+  readonly reasoningOptionId: string | undefined;
+  readonly canFill: (id: string, value: string) => boolean;
+}): DispatchOutcome => {
+  const { options, model, canonicalModel, instanceId } = input;
+  const row = policyRow(input.policy, input.driver, canonicalModel);
+  const effortId =
+    row?.effortOption ??
+    input.reasoningOptionId ??
+    options?.find((option) => (EFFORT_OPTION_IDS as ReadonlyArray<string>).includes(option.id))?.id;
+  const effort = selectedEffort(options, effortId);
+  const accept = (
+    acceptedOptions: ReadonlyArray<ProviderOptionSelection> | undefined,
+    acceptedEffort: { readonly id: string; readonly value: string } | undefined,
+    effortSource: OrchestrationV2DispatchDecision["effortSource"],
+    warning?: string,
+  ): DispatchOutcome => ({
+    kind: "accept",
+    options: acceptedOptions,
+    dispatch: { model, effort: acceptedEffort ?? null, effortSource },
+    ...(warning === undefined ? {} : { warning }),
+  });
+  const carried = () =>
+    effort === undefined
+      ? accept(options, undefined, "provider-default")
+      : accept(options, effort, input.explicitOptionIds.has(effort.id) ? "explicit" : "inherited");
+
+  if (!row) return carried();
+  const option = row.effortOption;
+  const fill = (value: string) => {
+    const filled = { id: option, value };
+    return accept([...(options ?? []), filled], filled, "policy-default");
+  };
+
+  if (row.lockedEffort !== undefined) {
+    const lock = row.lockedEffort;
+    if (effort !== undefined) {
+      return effort.value === lock
+        ? carried()
+        : {
+            kind: "refuse",
+            message: `${canonicalModel} runs only at ${option} "${lock}". Pass target.options.${option}: "${lock}".`,
+          };
+    }
+    return input.canFill(option, lock)
+      ? fill(lock)
+      : {
+          kind: "refuse",
+          message: `${canonicalModel} cannot run at ${option} "${lock}" on ${instanceId}; its model list does not offer it.`,
+        };
+  }
+
+  if (row.requireExplicitEffort) {
+    const explicit = effort !== undefined && input.explicitOptionIds.has(effort.id);
+    if (effort === undefined || (!explicit && !input.genuineInheritance)) {
+      return {
+        kind: "refuse",
+        message: `${canonicalModel} needs an explicit target.options.${option}: one of ${quoted(row.allowedEfforts, ", ")}.`,
+      };
+    }
+    if (explicit && !row.allowedEfforts.includes(effort.value)) {
+      return {
+        kind: "refuse",
+        message: `${canonicalModel} runs at ${option} ${quoted(row.allowedEfforts, " or ")}, not "${effort.value}". Pass one of them.`,
+      };
+    }
+    return carried();
+  }
+
+  if (effort === undefined && row.defaultEffort !== null) {
+    if (input.canFill(option, row.defaultEffort)) return fill(row.defaultEffort);
+    return accept(
+      options,
+      undefined,
+      "provider-default",
+      `${canonicalModel} on ${instanceId} does not offer ${option} "${row.defaultEffort}"; it runs at the provider's default effort.`,
+    );
+  }
+  return carried();
+};
+
+const optionKey = (option: ProviderOptionSelection) => JSON.stringify([option.id, option.value]);
+
+const sameSelection = (left: ModelSelection, right: ModelSelection) => {
+  if (left.instanceId !== right.instanceId || left.model !== right.model) return false;
+  const leftKeys = new Set((left.options ?? []).map(optionKey));
+  const rightKeys = new Set((right.options ?? []).map(optionKey));
+  return leftKeys.size === rightKeys.size && [...leftKeys].every((key) => rightKeys.has(key));
+};
+
+/**
+ * Why an agent run of a delegated child may not start on `selection`. Only an Astra effort
+ * inherited at acceptance, on the selection the task was accepted with, is exempt; nothing is filled.
+ */
+export const checkDelegatedRun = (input: {
+  readonly policy: DispatchPolicy | undefined;
+  readonly driver: string;
+  readonly canonicalModel: string;
+  readonly selection: ModelSelection;
+  readonly accepted:
+    | {
+        readonly selection: ModelSelection;
+        readonly effortSource: OrchestrationV2DispatchDecision["effortSource"];
+      }
+    | undefined;
+}): string | undefined => {
+  const { canonicalModel, selection, accepted } = input;
+  const row = policyRow(input.policy, input.driver, canonicalModel);
+  if (!row) return undefined;
+  const option = row.effortOption;
+  const effort = selectedEffort(selection.options, option);
+  if (row.lockedEffort !== undefined) {
+    return effort?.value === row.lockedEffort
+      ? undefined
+      : `${canonicalModel} runs only at ${option} "${row.lockedEffort}". Set ${option} to "${row.lockedEffort}" on this thread before it runs.`;
+  }
+  if (!row.requireExplicitEffort) return undefined;
+  if (effort === undefined) {
+    return `${canonicalModel} needs an explicit ${option}: one of ${quoted(row.allowedEfforts, ", ")}. Set one on this thread before it runs.`;
+  }
+  if (row.allowedEfforts.includes(effort.value)) return undefined;
+  if (accepted?.effortSource === "inherited" && sameSelection(selection, accepted.selection)) {
+    return undefined;
+  }
+  return `${canonicalModel} runs at ${option} ${quoted(row.allowedEfforts, " or ")}, not "${effort.value}". Set one of them on this thread before it runs.`;
+};
+
+/** A child T3 created for `delegate_task`, here or from a linked environment. */
+export const isAppOwnedDelegatedChild = (
+  thread: Pick<OrchestrationV2AppThread, "lineage" | "creationSource" | "delegatedFrom">,
+): boolean =>
+  (thread.lineage.relationshipToParent === "subagent" &&
+    thread.creationSource === "mcp" &&
+    thread.lineage.workflowStep !== true) ||
+  // MCP-launched threads store `delegatedFrom: null` at runtime.
+  thread.delegatedFrom != null;

@@ -1118,6 +1118,14 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+/** The model and effort a `delegate_task` call was accepted with, and where the effort came from. */
+export const OrchestrationV2DispatchDecision = Schema.Struct({
+  model: Schema.String,
+  effort: Schema.NullOr(Schema.Struct({ id: Schema.String, value: Schema.String })),
+  effortSource: Schema.Literals(["explicit", "inherited", "policy-default", "provider-default"]),
+});
+export type OrchestrationV2DispatchDecision = typeof OrchestrationV2DispatchDecision.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
