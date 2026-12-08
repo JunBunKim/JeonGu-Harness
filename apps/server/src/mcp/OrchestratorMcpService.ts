@@ -1922,6 +1922,13 @@ const make = Effect.gen(function* () {
         instanceId,
         provider.models.map((candidate) => candidate.slug),
       );
+      if (refusal !== undefined && provider.models.length === 0) {
+        // `model_unavailable` lets `resolveTargetRechecking` refresh the list and decide again.
+        return yield* failure(
+          "model_unavailable",
+          `${instanceId} lists no models yet, so there are none to choose from. Retry, or name target.model.`,
+        );
+      }
       if (refusal !== undefined) return yield* failure("invalid_request", refusal);
     }
     const antigravityTarget =
@@ -2005,10 +2012,12 @@ const make = Effect.gen(function* () {
       reasoningOptionId: descriptors?.find(
         (descriptor) => descriptor.type === "select" && descriptor.role === "reasoning",
       )?.id,
+      // A mode pick is `refuseAgentModePick`'s to judge, so a fill never adds one.
       canFill: (id, value) =>
         descriptors?.some(
           (descriptor) =>
             descriptor.type === "select" &&
+            descriptor.role !== "mode" &&
             descriptor.id === id &&
             descriptor.options.some((choice) => choice.id === value),
         ) ?? false,

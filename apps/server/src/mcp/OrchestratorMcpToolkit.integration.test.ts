@@ -505,7 +505,7 @@ const fableModel = "claude-fable-5-2";
 const siblingClaudeInstanceId = ProviderInstanceId.make("claudeAgent");
 const effort = (value: string) => ({ id: "effort", value });
 const serviceTier = (value: string) => ({ id: "serviceTier", value });
-const selectOption = (id: string, values: ReadonlyArray<string>, role?: "reasoning") =>
+const selectOption = (id: string, values: ReadonlyArray<string>, role?: "reasoning" | "mode") =>
   ({
     id,
     label: id,
@@ -538,6 +538,8 @@ const claudePolicyOptions = [
 const claudePolicyModels = [
   describedModel(currentOpus, claudePolicyOptions),
   describedModel(fableModel, claudePolicyOptions),
+  // Its `effort` id is an agent mode, which a policy fill must never pick.
+  describedModel(currentSonnet, [selectOption("effort", ["low", "medium", "high"], "mode")]),
 ];
 // Sol is listed first, so an unnamed switch to Codex resolves to it upstream.
 const policyProviders: ReadonlyArray<ServerProvider> = [
@@ -951,7 +953,7 @@ const policyCases: ReadonlyArray<PolicyCase> = [
     label: "sibling-claude-unnamed",
     parent: opusParent,
     target: { providerInstanceId: siblingClaudeInstanceId },
-    refusal: `Name target.model when delegating to claudeAgent. Choices: ${currentOpus}, ${fableModel}.`,
+    refusal: `Name target.model when delegating to claudeAgent. Choices: ${currentOpus}, ${fableModel}, ${currentSonnet}.`,
   },
   {
     label: "same-instance-inherits",
@@ -1079,6 +1081,21 @@ const policyCases: ReadonlyArray<PolicyCase> = [
     },
     dispatch: { model: currentOpus, effort: effort("high"), effortSource: "policy-default" },
     options: [{ id: "fastMode", value: true }, { id: "ultracode", value: true }, effort("high")],
+  },
+  // The record holds what the child runs: legacy `effort: "ultracode"` is xhigh plus the toggle.
+  {
+    label: "legacy-ultracode-effort",
+    parent: opusParent,
+    target: { model: currentOpus, options: [effort("ultracode")] },
+    dispatch: { model: currentOpus, effort: effort("xhigh"), effortSource: "explicit" },
+    options: [effort("xhigh"), { id: "ultracode", value: true }],
+  },
+  {
+    label: "mode-role-effort-not-filled",
+    parent: opusParent,
+    target: { model: currentSonnet },
+    dispatch: { model: currentSonnet, effort: null, effortSource: "provider-default" },
+    options: [],
   },
   {
     label: "alias",
