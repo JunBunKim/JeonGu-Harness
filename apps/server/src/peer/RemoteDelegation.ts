@@ -320,29 +320,34 @@ const make = Effect.gen(function* () {
         Option.isNone(dispatchPolicyReader) || (yield* threads.hasReceipt(commandId))
           ? undefined
           : yield* dispatchPolicyReader.value.read;
-      const readProvidersThere = forwarding
-        .call(scope, RemoteCapabilitiesTool, target.environmentId, {})
-        .pipe(Effect.map(({ providers }) => providers));
+      const readProvidersThere = (search?: string) =>
+        forwarding
+          .call(
+            scope,
+            RemoteCapabilitiesTool,
+            target.environmentId,
+            search === undefined ? {} : { search },
+          )
+          .pipe(Effect.map(({ providers }) => providers));
       // The policy is held to what that environment lists, so a failed read refuses the task.
-      const providersThere =
-        policy === undefined
-          ? undefined
-          : yield* readProvidersThere.pipe(
-              Effect.mapError(
-                (error) =>
-                  new OrchestratorMcpFailure({
-                    code: "invalid_request",
-                    message: `Cannot check this task against the dispatch policy: orchestrator_capabilities in ${there} failed: ${error.message}`,
-                  }),
-              ),
-            );
+      const readProvidersForPolicy = (search?: string) =>
+        readProvidersThere(search).pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Cannot check this task against the dispatch policy: orchestrator_capabilities in ${there} failed: ${error.message}`,
+              }),
+          ),
+        );
+      const providersThere = policy === undefined ? undefined : yield* readProvidersForPolicy();
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
       const instanceId =
         target.driverKind === undefined
           ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(providersThere ?? (yield* readProvidersThere), {
+          : yield* resolveRemoteInstance(providersThere ?? (yield* readProvidersThere()), {
               driverKind: target.driverKind,
               providerInstanceId: target.providerInstanceId,
               inheritedInstanceId: inherited.instanceId,
@@ -378,13 +383,20 @@ const make = Effect.gen(function* () {
                 ),
               ),
             ));
-      const providerThere = providersThere?.find(
-        (provider) => provider.providerInstanceId === instanceId,
-      );
-      const modelThere = providerThere?.models.find((candidate) => candidate.id === model);
-      // Only an id listed there has a policy row and option values to check, so an alias is refused.
+      const offeredThere = (providers: ReadonlyArray<OrchestratorMcpProviderCapability>) => {
+        const provider = providers.find((candidate) => candidate.providerInstanceId === instanceId);
+        return { provider, model: provider?.models.find((candidate) => candidate.id === model) };
+      };
+      const listedThere = providersThere === undefined ? undefined : offeredThere(providersThere);
+      // The default list leaves out hidden, legacy and long-tail models, which a search finds.
+      const offered =
+        listedThere === undefined || listedThere.model !== undefined
+          ? listedThere
+          : offeredThere(yield* readProvidersForPolicy(model));
+      const modelThere = offered?.model;
+      // Only an id offered there has a policy row and option values to check, so an alias is refused.
       if (policy !== undefined && modelThere === undefined) {
-        const listed = providerThere?.models.map((candidate) => candidate.id) ?? [];
+        const listed = listedThere?.provider?.models.map((candidate) => candidate.id) ?? [];
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message:
@@ -396,7 +408,7 @@ const make = Effect.gen(function* () {
       const decision = decideDispatch({
         policy,
         // Under a policy the model was found there, so its driver is known; nothing else reads it.
-        driver: providerThere?.driverKind ?? "remote",
+        driver: offered?.provider?.driverKind ?? "remote",
         instanceId,
         model,
         canonicalModel: model,

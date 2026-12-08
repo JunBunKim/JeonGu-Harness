@@ -1532,7 +1532,11 @@ const boxPolicyClaude: ServerProvider = {
   ],
 };
 
-/** Runs `body` with the names of the tools the laptop calls on the box, in order. */
+/**
+ * Runs `body` with the names of the tools the laptop calls on the box, in order; a capabilities
+ * read with a search is recorded as `orchestrator_capabilities search=<term>`. With
+ * `failSearches`, every such search fails on the way there.
+ */
 const recordingForwarded = <A, E>(
   body: (
     forwarded: ReadonlyArray<string>,
@@ -1541,6 +1545,7 @@ const recordingForwarded = <A, E>(
     E,
     Scope.Scope | FileSystem.FileSystem | Path.Path | Layer.Success<typeof NodeHttpServer.layerTest>
   >,
+  options: { readonly failSearches?: boolean } = {},
 ) =>
   Effect.gen(function* () {
     const nativeFetch = yield* FetchHttpClient.Fetch;
@@ -1548,9 +1553,18 @@ const recordingForwarded = <A, E>(
     const fetch: typeof globalThis.fetch = (input, init) => {
       const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
       if (body?.startsWith("{")) {
-        const rpc: { method?: string; params?: { name?: string } } = JSON.parse(body);
+        const rpc: {
+          method?: string;
+          params?: { name?: string; arguments?: { search?: string } };
+        } = JSON.parse(body);
+        const search = rpc.params?.arguments?.search;
         if (rpc.method === "tools/call" && rpc.params?.name !== undefined) {
-          forwarded.push(rpc.params.name);
+          forwarded.push(
+            search === undefined ? rpc.params.name : `${rpc.params.name} search=${search}`,
+          );
+          if (search !== undefined && options.failSearches === true) {
+            return Promise.reject(new TypeError("The route to the box dropped."));
+          }
         }
       }
       return nativeFetch(input, init);
@@ -1621,6 +1635,16 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
 
 const count = (names: ReadonlyArray<string>, name: string) =>
   names.filter((candidate) => candidate === name).length;
+const capabilityReads = (names: ReadonlyArray<string>) =>
+  names.filter((name) => name.startsWith("orchestrator_capabilities"));
+/** The box's Codex, where Sol is a legacy model: only a search lists it. */
+const boxCodexLegacySol: ServerProvider = {
+  ...boxCodex,
+  models: [
+    { ...describedModel(solModel, codexEfforts), isLegacy: true },
+    describedModel(astraModel, codexEfforts),
+  ],
+};
 
 it.effect("a linked Sol runs only at ultra: medium is refused here, and none is filled", () =>
   recordingForwarded((forwarded) =>
@@ -1653,6 +1677,11 @@ it.effect("a linked Sol runs only at ultra: medium is refused here, and none is 
         effort: reasoningEffort("ultra"),
         effortSource: "policy-default",
       });
+      // Sol is listed there, so each call read the list once and searched nothing.
+      expect(capabilityReads(forwarded)).toEqual([
+        "orchestrator_capabilities",
+        "orchestrator_capabilities",
+      ]);
       // task_status on the task returns the decision stored with it.
       const status = yield* a.call("task_status", { taskId: omitted.reply!.taskId });
       expect((status.structuredContent as { dispatch?: unknown }).dispatch).toEqual(
@@ -1711,8 +1740,54 @@ it.effect("a linked model that is not an id listed there is refused with that li
         code: "invalid_request",
         message: `opus is not a model id that Box lists for ${boxClaude.instanceId}. Choices: claude-sonnet-4-6, ${opusModel}.`,
       });
+      // The search finds Opus by its name, but only an exact id is accepted.
+      expect(capabilityReads(forwarded)).toEqual([
+        "orchestrator_capabilities",
+        "orchestrator_capabilities search=opus",
+      ]);
       expect(count(forwarded, "t3_thread_launch")).toBe(0);
     }),
+  ),
+);
+
+it.effect("a linked model that only a search there lists is held to its policy row", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { thread, delegate } = yield* linkedLaptop({
+        policy: true,
+        providers: [boxCodexLegacySol],
+      });
+      const result = yield* delegate({ providerInstanceId: instanceId, model: solModel });
+      expect(result.isError, result.text).toBe(false);
+      expect(capabilityReads(forwarded)).toEqual([
+        "orchestrator_capabilities",
+        `orchestrator_capabilities search=${solModel}`,
+      ]);
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+        reasoningEffort("ultra"),
+      ]);
+      expect(result.reply?.dispatch).toEqual({
+        model: solModel,
+        effort: reasoningEffort("ultra"),
+        effortSource: "policy-default",
+      });
+    }),
+  ),
+);
+
+it.effect("a linked call under a policy is refused when its search there fails", () =>
+  recordingForwarded(
+    (forwarded) =>
+      Effect.gen(function* () {
+        const { delegate } = yield* linkedLaptop({ policy: true, providers: [boxCodexLegacySol] });
+        const result = yield* delegate({ providerInstanceId: instanceId, model: solModel });
+        expect(result.failure?.code).toBe("invalid_request");
+        expect(result.failure?.message).toMatch(
+          /^Cannot check this task against the dispatch policy: orchestrator_capabilities in Box failed: ./,
+        );
+        expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      }),
+    { failSearches: true },
   ),
 );
 
