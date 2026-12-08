@@ -11,26 +11,30 @@ import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
 
 /**
- * Agent and automated work may not run an Opus older than the newest one its provider instance
- * lists. A person's own send from a T3 client may, and that approves nothing beyond the send.
+ * Agent and automated work may not run a Codex or Claude model marked legacy, or an Opus older than
+ * the newest one its provider instance lists. A person's own send from a T3 client may, and that
+ * approves nothing beyond the send.
  */
-export interface OpusFloorRefusal {
+export interface OutdatedModelRefusal {
   readonly providerInstanceId: ProviderInstanceId;
   readonly model: string;
-  readonly newestModel?: string;
-  readonly reason: "older" | "unresolved" | "catalog-unavailable";
+  readonly supportedModels?: ReadonlyArray<string>;
+  readonly reason: "legacy" | "older" | "unresolved" | "catalog-unavailable";
 }
 
-export const opusFloorMessage = (refusal: OpusFloorRefusal): string => {
-  const { model, newestModel, providerInstanceId } = refusal;
-  if (newestModel === undefined) {
-    return `T3 cannot verify ${model} against the Opus catalog for ${providerInstanceId}. Refresh this provider's model list or choose another model family.`;
-  }
-  const problem =
-    refusal.reason === "older"
-      ? `${model} is an older Opus than ${newestModel}, the newest on ${providerInstanceId}.`
-      : `${model} names no Opus version that ${providerInstanceId} can confirm.`;
-  return `${problem} Agent and automated work must use ${newestModel} or another model family. A person can still run it by sending the message from T3.`;
+export const outdatedModelMessage = (refusal: OutdatedModelRefusal): string => {
+  const { model, providerInstanceId, reason } = refusal;
+  const supported = refusal.supportedModels?.join(", ");
+  const problem = {
+    legacy: `${model} is a legacy model on ${providerInstanceId}.`,
+    older: `${model} is an older Opus than ${supported}, the newest on ${providerInstanceId}.`,
+    unresolved: `${model} names no Opus version that ${providerInstanceId} can confirm.`,
+    "catalog-unavailable": `T3 cannot verify ${model} against the model list for ${providerInstanceId}.`,
+  }[reason];
+  const remedy = supported
+    ? `Agent and automated work must use ${supported} or another current model.`
+    : "Refresh this provider's model list, update the provider, or choose another provider or model family.";
+  return `${problem} ${remedy} A person can still run it by sending the message from T3.`;
 };
 
 // "opus" as its own word, so Claude's `opusplan` counts and a model called "octopus" does not.
@@ -61,13 +65,13 @@ const listedModel = (models: ReadonlyArray<ServerProviderModel>, requested: stri
   );
 };
 
-/** Why `selection` is below the floor its instance's `models` set, if it is. */
-export const opusFloorRefusal = (
-  selection: ModelSelection,
+type RefusalGrounds = Pick<OutdatedModelRefusal, "reason" | "supportedModels">;
+
+// The Opus version floor needs no lifecycle mark, so it holds on every driver.
+const opusVersionRefusal = (
   models: ReadonlyArray<ServerProviderModel>,
-): OpusFloorRefusal | undefined => {
-  const requested = selection.model.trim();
-  const resolved = listedModel(models, requested)?.slug ?? requested;
+  resolved: string,
+): RefusalGrounds | undefined => {
   if (!OPUS_NAME.test(resolved)) return undefined;
   let newest: { readonly slug: string; readonly version: OpusVersion } | undefined;
   for (const model of models) {
@@ -77,25 +81,49 @@ export const opusFloorRefusal = (
       newest = { slug: model.slug, version };
     }
   }
-  if (!newest) {
-    return {
-      providerInstanceId: selection.instanceId,
-      model: requested,
-      reason: "catalog-unavailable",
-    };
-  }
+  if (!newest) return { reason: "catalog-unavailable" };
   const version = opusVersion(resolved);
   if (version && compareVersions(version, newest.version) >= 0) return undefined;
-  return {
-    providerInstanceId: selection.instanceId,
-    model: selection.model,
-    newestModel: newest.slug,
-    reason: version ? "older" : "unresolved",
-  };
+  return { reason: version ? "older" : "unresolved", supportedModels: [newest.slug] };
 };
 
-/** Whether a run's own message holds its start to the floor: all but a person's own send. */
-export const isRunHeldToOpusFloor = (
+/**
+ * Why agent and automated work may not use `selection`, judged by its instance's `models`.
+ * `catalogRetires` is given only for the drivers whose legacy marks count.
+ */
+export const outdatedModelRefusal = (
+  selection: ModelSelection,
+  models: ReadonlyArray<ServerProviderModel>,
+  catalogRetires?: (id: string) => boolean,
+): OutdatedModelRefusal | undefined => {
+  // A custom row carries no lifecycle mark, but can still name a known legacy model.
+  // ChatGPT-connected Codex also leaves its built-in rows unmarked.
+  const isLegacy = (row: ServerProviderModel | undefined, id: string) =>
+    catalogRetires !== undefined &&
+    ((!row?.isCustom && row?.isLegacy === true) || catalogRetires(row?.slug ?? id));
+  const requested = selection.model.trim();
+  const row = listedModel(models, requested);
+  const grounds: RefusalGrounds | undefined = isLegacy(row, requested)
+    ? {
+        reason: "legacy",
+        supportedModels: models
+          .filter(
+            (model) =>
+              !model.isCustom &&
+              !isLegacy(model, model.slug) &&
+              !opusVersionRefusal(models, model.slug),
+          )
+          .slice(0, 5)
+          .map((model) => model.slug),
+      }
+    : opusVersionRefusal(models, row?.slug ?? requested);
+  return (
+    grounds && { providerInstanceId: selection.instanceId, model: selection.model, ...grounds }
+  );
+};
+
+/** Whether a run's own message holds its start to the policy: all but a person's own send. */
+export const isRunHeldToModelFreshness = (
   message: Pick<
     OrchestrationV2ConversationMessage,
     "createdBy" | "creationSource" | "scheduledTaskId" | "notification" | "delegatedCompletion"
@@ -111,7 +139,7 @@ export const isRunHeldToOpusFloor = (
  * retry, and idle compaction, which is then skipped quietly. Other automation is judged when its
  * turn starts, where a refusal is visible and drops no message.
  */
-export const isCommandHeldToOpusFloor = (
+export const isCommandHeldToModelFreshness = (
   command: OrchestrationV2ServerCommand,
   fromMcpRequest: boolean,
 ): boolean => {
@@ -130,7 +158,7 @@ export const isCommandHeldToOpusFloor = (
 
 /**
  * The selections a planned command would send to a provider or pin on a thread. A command that
- * starts nothing and picks no model has none, so Stop and settle stay open on an older Opus.
+ * starts nothing and picks no model has none, so Stop and settle stay open on an outdated model.
  */
 export const selectionsUsedByCommand = (
   command: OrchestrationV2ServerCommand,

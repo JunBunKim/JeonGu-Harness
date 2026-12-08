@@ -45,6 +45,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
@@ -52,6 +53,7 @@ import {
   decodeProviderReplayNdjson,
   materializeReplayTranscriptWorkspace,
 } from "@t3tools/provider-testing/replayTranscript";
+import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -249,71 +251,162 @@ const claudeInstanceId = ProviderInstanceId.make("claudeAgent_2");
 const claudeDriver = ProviderDriverKind.make("claudeAgent");
 const olderOpus = "claude-opus-4-8";
 const currentOpus = "claude-opus-5-5";
-const nonOpus = "claude-haiku-4-5";
+const currentSonnet = "claude-sonnet-5-5";
+const currentHaiku = "claude-haiku-5-5";
+const currentSol = "gpt-6.1-sol";
+// Numbered below `currentSol` and still current: age is what the catalog declares.
+const currentLuna = "gpt-6-luna";
+
+const catalogModel = (
+  slug: string,
+  extra: { readonly isLegacy?: boolean; readonly aliases?: ReadonlyArray<string> } = {},
+) => ({ slug, name: slug, isCustom: false, capabilities: null, ...extra });
+// The older Opus is first and carries no legacy mark, so its rows rest on the version alone.
+const claudeCatalog = [
+  catalogModel(olderOpus),
+  catalogModel(currentOpus),
+  catalogModel(currentSonnet),
+  catalogModel(currentHaiku),
+  catalogModel("claude-sonnet-4-6", { isLegacy: true }),
+  catalogModel("claude-haiku-4-5", { isLegacy: true, aliases: ["haiku-4.5"] }),
+];
+const codexCatalog = [
+  catalogModel(currentSol),
+  catalogModel(currentLuna),
+  catalogModel("gpt-6-sol", { isLegacy: true }),
+  catalogModel("gpt-5.6-luna", { isLegacy: true }),
+];
 
 describe("orchestrator MCP toolkit", () => {
-  // The omitted row resolves to the instance's first listed model, here the older Opus.
+  // With no model named, another instance resolves to its first listed one (here the older Opus)
+  // and the caller's own instance inherits the parent's, which a person chose.
   it.live.each([
-    { label: "requested", target: { model: olderOpus }, mustReject: true, hasCatalog: true },
-    { label: "defaulted", target: {}, mustReject: false, hasCatalog: true },
-    { label: "unverified", target: { model: olderOpus }, mustReject: true, hasCatalog: false },
+    {
+      label: "requested-opus",
+      instanceId: claudeInstanceId,
+      model: olderOpus,
+      stale: [olderOpus],
+    },
+    {
+      label: "defaulted-opus",
+      instanceId: claudeInstanceId,
+      stale: [olderOpus],
+      mayReplace: true,
+    },
+    {
+      label: "unverified-opus",
+      instanceId: claudeInstanceId,
+      model: olderOpus,
+      stale: [olderOpus],
+      hasCatalog: false,
+    },
+    {
+      label: "legacy-sonnet",
+      instanceId: claudeInstanceId,
+      model: "claude-sonnet-4-6",
+      stale: ["claude-sonnet-4-6"],
+    },
+    {
+      label: "legacy-haiku-alias",
+      instanceId: claudeInstanceId,
+      model: "haiku-4.5",
+      stale: ["haiku-4.5", "claude-haiku-4-5"],
+    },
+    {
+      label: "legacy-codex",
+      instanceId: codexInstanceId,
+      model: "gpt-6-sol",
+      stale: ["gpt-6-sol"],
+    },
+    {
+      label: "inherited-legacy-codex",
+      instanceId: codexInstanceId,
+      parentModel: "gpt-5.6-luna",
+      stale: ["gpt-5.6-luna"],
+    },
+    {
+      label: "bundled-legacy-codex",
+      instanceId: codexInstanceId,
+      model: "gpt-5.5",
+      stale: ["gpt-5.5"],
+      hasCodexCatalog: false,
+    },
   ])(
-    "never starts a provider on a $label older Opus",
-    ({ label, target, mustReject, hasCatalog }) =>
+    "never starts a delegated provider on an outdated model: $label",
+    ({
+      label,
+      instanceId,
+      model,
+      stale,
+      parentModel = currentSol,
+      mayReplace = false,
+      hasCatalog = true,
+      hasCodexCatalog = true,
+    }) =>
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace(`delegated-opus-floor-${label}`);
-        const parentTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-        const claudeTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-        const claudeSessions = yield* Ref.make<ReadonlyArray<string>>([]);
+        const cwd = yield* checkpointWorkspace(`delegated-model-floor-${label}`);
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const sessions = yield* Ref.make<ReadonlyArray<string>>([]);
+        const codexTurnCount = yield* Ref.make(0);
         const holdParent = yield* Deferred.make<void>();
+        const parentSelection = { instanceId: codexInstanceId, model: parentModel };
         const claude = makeCapturingCodexAdapter(
-          claudeTurns,
+          turns,
           {
             response: "Done.",
             modelSelection: { instanceId: claudeInstanceId, model: currentOpus },
           },
           { driver: claudeDriver, instanceId: claudeInstanceId },
         );
-        const layerAdapters = ProviderAdapterRegistry.layerFromAdapters([
-          makeCapturingCodexAdapter(parentTurns, {
-            response: "Parent done.",
-            modelSelection: codexSelection,
-            holdTurn: Deferred.await(holdParent),
-          }),
-          {
-            ...claude,
-            openSession: (input) =>
-              Ref.update(claudeSessions, (models) => [...models, input.modelSelection.model]).pipe(
-                Effect.andThen(claude.openSession(input)),
+        const codex = makeCapturingCodexAdapter(turns, {
+          response: "Done.",
+          modelSelection: parentSelection,
+          // Only the parent's turn, the first, stays open; Codex children finish at once.
+          holdTurn: Ref.getAndUpdate(codexTurnCount, (count) => count + 1).pipe(
+            Effect.flatMap((count) => (count === 0 ? Deferred.await(holdParent) : Effect.void)),
+          ),
+        });
+        const layerAdapters = ProviderAdapterRegistry.layerFromAdapters(
+          [codex, claude].map((adapter) => ({
+            ...adapter,
+            openSession: (input: Parameters<typeof adapter.openSession>[0]) =>
+              Ref.update(sessions, (models) => [...models, input.modelSelection.model]).pipe(
+                Effect.andThen(adapter.openSession(input)),
               ),
-          },
-        ]);
+          })),
+        );
         const providers = [
-          makeProviderSnapshot({
-            instanceId: codexInstanceId,
-            driver: ProviderDriverKind.make("codex"),
-            model: codexModel,
-          }),
+          {
+            ...makeProviderSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: currentSol,
+            }),
+            models: hasCodexCatalog ? codexCatalog : [],
+          },
           {
             ...makeProviderSnapshot({
               instanceId: claudeInstanceId,
               driver: claudeDriver,
               model: olderOpus,
             }),
-            models: (hasCatalog ? [olderOpus, currentOpus, nonOpus] : []).flatMap(
-              (model) =>
-                makeProviderSnapshot({
-                  instanceId: claudeInstanceId,
-                  driver: claudeDriver,
-                  model,
-                }).models,
-            ),
+            models: hasCatalog ? claudeCatalog : [],
           },
         ];
+        const layerManifest = hasCodexCatalog
+          ? Layer.empty
+          : Layer.effect(
+              ModelCatalog.ModelCatalog,
+              Effect.map(ModelCatalog.ModelCatalog, (catalog) => ({
+                ...catalog,
+                current: (driver) =>
+                  driver === "codex" ? Effect.undefined : catalog.current(driver),
+              })),
+            ).pipe(Layer.provide(ModelManifest.layerTest));
         const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
-          { name: `delegated-opus-floor-${label}`, runtimePolicyOverride: { cwd } },
+          { name: `delegated-model-floor-${label}`, runtimePolicyOverride: { cwd } },
           layerAdapters,
-        ).pipe(Layer.provide(ProviderRegistryMock.layer(providers)));
+        ).pipe(Layer.provide(ProviderRegistryMock.layer(providers)), Layer.provide(layerManifest));
         const layerSettings = ServerSettings.layerTest({
           providerInstances: { [claudeInstanceId]: { driver: claudeDriver, enabled: true } },
         });
@@ -332,7 +425,7 @@ describe("orchestrator MCP toolkit", () => {
           layerAdapters,
           providers,
           layerSettings,
-        );
+        ).pipe(Layer.provide(layerManifest));
 
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -341,11 +434,11 @@ describe("orchestrator MCP toolkit", () => {
             type: "thread.create",
             createdBy: "user",
             creationSource: "web",
-            commandId: CommandId.make("command:opus-floor-parent:create"),
+            commandId: CommandId.make("command:model-floor-parent:create"),
             threadId: parentThreadId,
             projectId,
-            title: "Opus floor parent",
-            modelSelection: codexSelection,
+            title: "Model floor parent",
+            modelSelection: parentSelection,
             runtimeMode: "full-access",
             interactionMode: "default",
             branch: null,
@@ -355,12 +448,12 @@ describe("orchestrator MCP toolkit", () => {
             type: "message.dispatch",
             createdBy: "user",
             creationSource: "web",
-            commandId: CommandId.make("command:opus-floor-parent:start"),
+            commandId: CommandId.make("command:model-floor-parent:start"),
             threadId: parentThreadId,
-            messageId: MessageId.make("message:opus-floor-parent:start"),
+            messageId: MessageId.make("message:model-floor-parent:start"),
             text: parentPrompt,
             attachments: [],
-            modelSelection: codexSelection,
+            modelSelection: parentSelection,
             dispatchMode: { type: "start_immediately" },
           });
           yield* orchestrator
@@ -377,26 +470,35 @@ describe("orchestrator MCP toolkit", () => {
               Stream.runHead,
             );
           const invocation: McpInvocationContext.McpInvocationScope = {
-            environmentId: EnvironmentId.make("environment:opus-floor"),
-            requestNamespace: "mcp-provider-session-opus-floor",
+            environmentId: EnvironmentId.make("environment:model-floor"),
+            requestNamespace: "mcp-provider-session-model-floor",
             thread: {
               threadId: parentThreadId,
-              providerSessionId: "mcp-provider-session-opus-floor",
+              providerSessionId: "mcp-provider-session-model-floor",
               providerInstanceId: codexInstanceId,
             },
             client: undefined,
             capabilities: new Set(["orchestration"]),
             issuedAt: 1,
           };
-          /** Delegates to Claude and waits until the call is refused or the child's run ends. */
-          const delegate = (clientRequestId: string, selection: { readonly model?: string }) =>
+          // The parent's own session is open by now; everything later belongs to delegation.
+          const parentSessionCount = (yield* Ref.get(sessions)).length;
+          /** Delegates and waits until the call is refused or the child's run ends. */
+          const delegate = (
+            clientRequestId: string,
+            providerInstanceId: ProviderInstanceId,
+            requested?: string,
+          ) =>
             Effect.gen(function* () {
               const call = yield* server
                 .callTool({
                   name: "delegate_task",
                   arguments: {
                     task: `Report for ${clientRequestId}.`,
-                    target: { providerInstanceId: claudeInstanceId, ...selection },
+                    target: {
+                      providerInstanceId,
+                      ...(requested === undefined ? {} : { model: requested }),
+                    },
                     mode: "async",
                     clientRequestId,
                   },
@@ -437,20 +539,27 @@ describe("orchestrator MCP toolkit", () => {
                   .join("\n"),
               };
             });
+          const childTurnModels = Effect.map(Ref.get(turns), (captured) =>
+            captured.filter((turn) => turn.threadId !== parentThreadId).map((turn) => turn.model),
+          );
           const startedModels = Effect.gen(function* () {
             return [
-              ...(yield* Ref.get(claudeSessions)),
-              ...(yield* Ref.get(claudeTurns)).map((turn) => turn.model),
+              ...(yield* Ref.get(sessions)).slice(parentSessionCount),
+              ...(yield* childTurnModels),
             ];
           });
+          const expectNoStaleStart = Effect.gen(function* () {
+            const started = yield* startedModels;
+            for (const name of stale) expect(started).not.toContain(name);
+          });
 
-          const blocked = yield* delegate("older-opus", target);
-          expect(yield* startedModels).not.toContain(olderOpus);
-          if (mustReject) {
-            // Refused at the call, or a failed run: either way nothing reached the provider.
+          const blocked = yield* delegate("outdated", instanceId, model);
+          yield* expectNoStaleStart;
+          if (!mayReplace) {
+            // Refused at the call, or a failed run: either way nothing reached a provider.
             expect(yield* startedModels).toEqual([]);
             expect(["refused", "failed"]).toContain(blocked.status);
-            expect(blocked.reason).toContain(olderOpus);
+            expect(stale.some((name) => blocked.reason.includes(name))).toBe(true);
             if (blocked.status === "refused") {
               expect((yield* orchestrator.getThreadProjection(parentThreadId)).subagents).toEqual(
                 [],
@@ -458,17 +567,26 @@ describe("orchestrator MCP toolkit", () => {
             }
           }
 
-          const turnsBefore = (yield* Ref.get(claudeTurns)).length;
-          if (hasCatalog) {
-            expect(yield* delegate("current-opus", { model: currentOpus })).toMatchObject({
-              status: "completed",
-            });
+          // Without a Claude catalog only a non-Opus Claude model can still be vouched for.
+          const controls: ReadonlyArray<readonly [ProviderInstanceId, string]> = hasCatalog
+            ? [
+                [claudeInstanceId, currentOpus],
+                [claudeInstanceId, currentSonnet],
+                [claudeInstanceId, currentHaiku],
+                [codexInstanceId, currentSol],
+                [codexInstanceId, currentLuna],
+              ]
+            : [[claudeInstanceId, currentHaiku]];
+          const turnsBefore = (yield* childTurnModels).length;
+          for (const [controlInstanceId, current] of controls) {
+            expect(yield* delegate(`current-${current}`, controlInstanceId, current)).toMatchObject(
+              { status: "completed" },
+            );
           }
-          expect((yield* delegate("non-opus", { model: nonOpus })).status).toBe("completed");
-          expect(
-            (yield* Ref.get(claudeTurns)).slice(turnsBefore).map((turn) => turn.model),
-          ).toEqual([...(hasCatalog ? [currentOpus] : []), nonOpus]);
-          expect(yield* startedModels).not.toContain(olderOpus);
+          expect((yield* childTurnModels).slice(turnsBefore)).toEqual(
+            controls.map(([, current]) => current),
+          );
+          yield* expectNoStaleStart;
         }).pipe(Effect.provide(layerTest));
       }),
   );

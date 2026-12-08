@@ -19,7 +19,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
-  OrchestratorModelBelowOpusFloorError,
+  OrchestratorOutdatedModelError,
   OrchestratorRuntimeModeAboveCeilingError,
 } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
@@ -57,7 +57,7 @@ import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../t
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
-const isBelowOpusFloorError = Schema.is(OrchestratorModelBelowOpusFloorError);
+const isOutdatedModelError = Schema.is(OrchestratorOutdatedModelError);
 
 function projectFailure(error: Project.ProjectServiceError) {
   if (error._tag === "ProjectOperationError") return unavailable();
@@ -539,7 +539,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             // A policy refuses the mode or model; say why rather than "unavailable".
             if (
               error._tag === "ThreadLaunchError" &&
-              (isAboveCeilingError(error.cause) || isBelowOpusFloorError(error.cause))
+              (isAboveCeilingError(error.cause) || isOutdatedModelError(error.cause))
             ) {
               return new OrchestratorMcpFailure({
                 code: "invalid_request",

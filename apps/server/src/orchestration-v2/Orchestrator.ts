@@ -196,11 +196,11 @@ import {
 } from "./DispatchModeLimit.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import {
-  isCommandHeldToOpusFloor,
-  opusFloorMessage,
+  isCommandHeldToModelFreshness,
+  outdatedModelMessage,
   selectionsUsedByCommand,
-} from "./OpusFloor.ts";
-import { makeOpusFloorCheck } from "./OpusFloorCheck.ts";
+} from "./ModelFreshness.ts";
+import { makeOutdatedModelCheck } from "./ModelFreshnessCheck.ts";
 import {
   applyToProjection,
   emptyProjection,
@@ -396,18 +396,18 @@ export class OrchestratorRuntimeModeAboveCeilingError extends Schema.TaggedError
   }
 }
 
-export class OrchestratorModelBelowOpusFloorError extends Schema.TaggedError<OrchestratorModelBelowOpusFloorError>()(
-  "OrchestratorModelBelowOpusFloorError",
+export class OrchestratorOutdatedModelError extends Schema.TaggedError<OrchestratorOutdatedModelError>()(
+  "OrchestratorOutdatedModelError",
   {
     commandId: CommandId,
     providerInstanceId: ProviderInstanceId,
     model: Schema.String,
-    newestModel: Schema.optionalKey(Schema.String),
-    reason: Schema.Literals(["older", "unresolved", "catalog-unavailable"]),
+    supportedModels: Schema.optionalKey(Schema.Array(Schema.String)),
+    reason: Schema.Literals(["legacy", "older", "unresolved", "catalog-unavailable"]),
   },
 ) {
   override get message(): string {
-    return opusFloorMessage(this);
+    return outdatedModelMessage(this);
   }
 }
 
@@ -452,7 +452,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
-  OrchestratorModelBelowOpusFloorError,
+  OrchestratorOutdatedModelError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
@@ -1858,7 +1858,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           organization: managedPolicy.organization,
           maxRuntimeMode: managedPolicy.limits.maxRuntimeMode,
         };
-  const opusFloorCheck = yield* makeOpusFloorCheck;
+  const outdatedModelCheck = yield* makeOutdatedModelCheck;
 
   /** The driver when this provider runs `/goal` natively, else undefined. */
   const goalDriverFor = Effect.fn("Orchestrator.goalDriverFor")(function* (
@@ -6537,28 +6537,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  const refuseBelowOpusFloor = Effect.fn("orchestrationV2.dispatch.refuseBelowOpusFloor")(
-    function* (
-      command: OrchestrationV2ServerCommand,
-      plan: {
-        readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
-        readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
-      },
-    ) {
-      // A T3 client's commands run outside any MCP request, so a person's picks and sends pass.
-      const mcpRequest = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      if (!isCommandHeldToOpusFloor(command, Option.isSome(mcpRequest))) return;
-      for (const selection of selectionsUsedByCommand(command, plan)) {
-        const refusal = yield* opusFloorCheck(selection);
-        if (refusal !== undefined) {
-          return yield* new OrchestratorModelBelowOpusFloorError({
-            commandId: command.commandId,
-            ...refusal,
-          });
-        }
-      }
+  const refuseOutdatedModel = Effect.fn("orchestrationV2.dispatch.refuseOutdatedModel")(function* (
+    command: OrchestrationV2ServerCommand,
+    plan: {
+      readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+      readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
     },
-  );
+  ) {
+    // A T3 client's commands run outside any MCP request, so a person's picks and sends pass.
+    const mcpRequest = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+    if (!isCommandHeldToModelFreshness(command, Option.isSome(mcpRequest))) return;
+    for (const selection of selectionsUsedByCommand(command, plan)) {
+      const refusal = yield* outdatedModelCheck(selection);
+      if (refusal !== undefined) {
+        return yield* new OrchestratorOutdatedModelError({
+          commandId: command.commandId,
+          ...refusal,
+        });
+      }
+    }
+  });
 
   const dispatchThreadFork = Effect.fn("orchestrationV2.dispatch.threadFork")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.fork" }>,
@@ -17829,7 +17827,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
-      Effect.tap((planned) => refuseBelowOpusFloor(command, planned)),
+      Effect.tap((planned) => refuseOutdatedModel(command, planned)),
       Effect.filterOrFail(
         (planned) =>
           planned.events.length > 0 ||
@@ -17862,7 +17860,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
-            cause._tag === "OrchestratorModelBelowOpusFloorError"
+            cause._tag === "OrchestratorOutdatedModelError"
           ) {
             return yield* cause;
           }
