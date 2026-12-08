@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 
 import {
   checkDelegatedRun,
@@ -497,6 +498,72 @@ describe("DispatchPolicy", () => {
         yield* reader.read;
         assert.strictEqual(warnings.length, 4);
       }).pipe(Effect.provide(layerFromPath(policyPath)));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(NodeServices.layer, Logger.layer([logger], { mergeWithExisting: false })),
+      ),
+    );
+  });
+
+  it.effect("reads the file again after a failed read of an unchanged file", () => {
+    const warnings: Array<string> = [];
+    const logger = Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Warn")
+        warnings.push(Array.isArray(message) ? message.join(" ") : String(message));
+    });
+
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-dispatch-policy-",
+      });
+      const policyPath = path.join(directory, "orchestration-policy.json");
+      yield* makePolicyWriter(policyPath)();
+
+      let failuresLeft = 2;
+      let stats = 0;
+      const flakyFileSystem = FileSystem.FileSystem.of({
+        ...fileSystem,
+        stat: (target) => {
+          stats += 1;
+          return fileSystem.stat(target);
+        },
+        readFileString: (target, encoding) => {
+          if (failuresLeft === 0) return fileSystem.readFileString(target, encoding);
+          failuresLeft -= 1;
+          return Effect.fail(
+            PlatformError.systemError({
+              _tag: "Busy",
+              module: "FileSystem",
+              method: "readFileString",
+              pathOrDescriptor: target,
+              description: "The file is locked by another process.",
+            }),
+          );
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const reader = yield* DispatchPolicyReader;
+        assert.strictEqual(yield* reader.read, undefined);
+        assert.strictEqual(warnings.length, 1);
+        assert.include(warnings[0] ?? "", "Cannot read the dispatch policy");
+        assert.strictEqual(yield* reader.read, undefined);
+        assert.strictEqual(warnings.length, 1);
+        const policy = yield* reader.read;
+        assert.strictEqual(policy?.models.size, 6);
+        assert.strictEqual(stats, 3);
+        assert.strictEqual(yield* reader.read, policy);
+        assert.strictEqual(warnings.length, 1);
+      }).pipe(
+        Effect.provide(
+          layerFromPath(policyPath).pipe(
+            Layer.provide(Layer.succeed(FileSystem.FileSystem, flakyFileSystem)),
+          ),
+        ),
+      );
     }).pipe(
       Effect.scoped,
       Effect.provide(

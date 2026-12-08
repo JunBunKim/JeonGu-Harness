@@ -109,28 +109,22 @@ export class DispatchPolicyReader extends Context.Service<
 
 const MISSING = "missing";
 const UNREADABLE = "unreadable:";
+const RETRY = Symbol("DispatchPolicyReader.retry");
 
 const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const lock = yield* Semaphore.make(1);
   let cached: { readonly version: string; readonly policy: DispatchPolicy | undefined } | undefined;
+  // A failed content read is not cached, so the next request reads again; this keeps its warning to one.
+  let failedReadVersion: string | undefined;
 
   const unreadable = (reason: string) =>
     Effect.logWarning(
       `Cannot read the dispatch policy at ${policyPath}; delegate_task runs unchecked. ${reason}`,
     ).pipe(Effect.as(undefined));
 
-  const load = Effect.fn("DispatchPolicyReader.load")(function* (version: string) {
-    if (version === MISSING) {
-      yield* Effect.logWarning(
-        `No dispatch policy at ${policyPath}; delegate_task runs unchecked.`,
-      );
-      return undefined;
-    }
-    if (version.startsWith(UNREADABLE)) return yield* unreadable(version.slice(UNREADABLE.length));
-    const text = yield* fileSystem.readFileString(policyPath).pipe(Effect.result);
-    if (Result.isFailure(text)) return yield* unreadable(text.failure.message);
-    const decoded = decodePolicyJson(text.success);
+  const load = Effect.fn("DispatchPolicyReader.load")(function* (version: string, text: string) {
+    const decoded = decodePolicyJson(text);
     if (Result.isFailure(decoded)) {
       yield* Effect.logWarning(
         `The dispatch policy at ${policyPath} is invalid; delegate_task runs unchecked. ${decoded.failure.message}`,
@@ -144,6 +138,23 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
     return policy;
   });
 
+  const loadVersion = Effect.fn("DispatchPolicyReader.loadVersion")(function* (version: string) {
+    if (version === MISSING) {
+      yield* Effect.logWarning(
+        `No dispatch policy at ${policyPath}; delegate_task runs unchecked.`,
+      );
+      return undefined;
+    }
+    if (version.startsWith(UNREADABLE)) return yield* unreadable(version.slice(UNREADABLE.length));
+    const text = yield* fileSystem.readFileString(policyPath).pipe(Effect.result);
+    if (Result.isFailure(text)) {
+      if (failedReadVersion !== version) yield* unreadable(text.failure.message);
+      failedReadVersion = version;
+      return RETRY;
+    }
+    return yield* load(version, text.success);
+  });
+
   const read = Effect.gen(function* () {
     const version = yield* fileSystem.stat(policyPath).pipe(
       Effect.map((info) => `${Option.getOrUndefined(info.mtime)?.getTime()}:${info.size}`),
@@ -151,7 +162,8 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
       Effect.catch((error) => Effect.succeed(`${UNREADABLE}${error.message}`)),
     );
     if (cached?.version === version) return cached.policy;
-    const policy = yield* load(version);
+    const policy = yield* loadVersion(version);
+    if (policy === RETRY) return undefined;
     cached = { version, policy };
     return policy;
   }).pipe(lock.withPermits(1), Effect.withSpan("DispatchPolicyReader.read"));
