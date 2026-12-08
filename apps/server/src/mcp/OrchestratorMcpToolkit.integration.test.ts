@@ -2053,43 +2053,52 @@ describe("orchestrator MCP toolkit", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.live("fails a queued run that a queue edit moved to Astra medium, then starts the next", () =>
-    Effect.gen(function* () {
-      const fixture = yield* makePolicyFixture("run-start-queue-edit", opusParent);
-      yield* Effect.gen(function* () {
-        yield* fixture.writePolicy();
-        const { orchestrator, callTool } = yield* startDispatchParent(fixture.cwd, opusParent);
-        const release = yield* fixture.holdChildTurns;
-        const child = yield* delegateChild(callTool, "queue-edit", {
-          providerInstanceId: codexInstanceId,
-          model: astraModel,
-          options: [reasoningEffort("high")],
-        });
-        const edited = yield* agentSend(callTool, child, "queue-edit-first", "queue");
-        const next = yield* agentSend(callTool, child, "queue-edit-second", "queue");
-        expect([edited.delivery, next.delivery]).toEqual(["queued", "queued"]);
-        const editQueued = (runId: RunId, label: string, value: string) =>
-          orchestrator.dispatch({
-            type: "queued-run.edit",
-            commandId: CommandId.make(`command:${label}:edit`),
-            threadId: child,
-            runId,
-            text: `Follow up on ${label}.`,
-            modelSelection: codexRun(astraModel, reasoningEffort(value)),
+  // A queue edit's pick reaches the thread when its run starts, as upstream promotes it, so an
+  // unpinned run behind a refused edit inherits that pick and fails the same way (Ruling F-c).
+  it.live.each([
+    { label: "pinned", next: "high", runs: true },
+    { label: "unpinned", next: undefined, runs: false },
+  ] as const)(
+    "fails a queued run a queue edit moved to Astra medium; the $label next run follows its own pick",
+    ({ label, next: nextValue, runs }) =>
+      Effect.gen(function* () {
+        const fixture = yield* makePolicyFixture(`run-start-queue-edit-${label}`, opusParent);
+        yield* Effect.gen(function* () {
+          yield* fixture.writePolicy();
+          const { orchestrator, callTool } = yield* startDispatchParent(fixture.cwd, opusParent);
+          const release = yield* fixture.holdChildTurns;
+          const child = yield* delegateChild(callTool, "queue-edit", {
+            providerInstanceId: codexInstanceId,
+            model: astraModel,
+            options: [reasoningEffort("high")],
           });
-        yield* editQueued(edited.runId, "queue-edit-first", "medium");
-        // An edited pick reaches the thread when its run starts, so the next run is pinned too.
-        yield* editQueued(next.runId, "queue-edit-second", "high");
-        yield* release;
+          const edited = yield* agentSend(callTool, child, "queue-edit-first", "queue");
+          const next = yield* agentSend(callTool, child, "queue-edit-second", "queue");
+          expect([edited.delivery, next.delivery]).toEqual(["queued", "queued"]);
+          const editQueued = (runId: RunId, editLabel: string, value: string) =>
+            orchestrator.dispatch({
+              type: "queued-run.edit",
+              commandId: CommandId.make(`command:${editLabel}:edit`),
+              threadId: child,
+              runId,
+              text: `Follow up on ${editLabel}.`,
+              modelSelection: codexRun(astraModel, reasoningEffort(value)),
+            });
+          yield* editQueued(edited.runId, "queue-edit-first", "medium");
+          if (nextValue !== undefined)
+            yield* editQueued(next.runId, "queue-edit-second", nextValue);
+          yield* release;
 
-        expect(yield* runEnded(child, edited.runId)).toEqual(policyFailure(astraRunMedium));
-        expect(yield* runEnded(child, next.runId)).toEqual(ran);
-        expect(yield* turnsOn(fixture.turns, child)).toEqual([
-          [astraModel, [reasoningEffort("high")]],
-          [astraModel, [reasoningEffort("high")]],
-        ]);
-      }).pipe(Effect.provide(fixture.layer));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+          expect(yield* runEnded(child, edited.runId)).toEqual(policyFailure(astraRunMedium));
+          expect(yield* runEnded(child, next.runId)).toEqual(
+            runs ? ran : policyFailure(astraRunMedium),
+          );
+          expect(yield* turnsOn(fixture.turns, child)).toEqual([
+            [astraModel, [reasoningEffort("high")]],
+            ...(runs ? [[astraModel, [reasoningEffort("high")]]] : []),
+          ]);
+        }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("lets a top-level thread and a scheduled delivery into a child run on Sol medium", () =>
