@@ -3,7 +3,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 
 // A copy of the live `orchestration-policy.json` (SHA-256 3c71ea35...); tests never read the live file.
-export const LIVE_POLICY_JSON = `{
+const LIVE_POLICY_JSON = `{
   "version": 1,
   "crossProviderOmittedModel": "refuse",
   "preserveSameInstanceInheritance": true,
