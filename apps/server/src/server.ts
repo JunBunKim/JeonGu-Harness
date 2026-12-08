@@ -673,13 +673,13 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 /**
- * Gives `consumers` the server's one dispatch policy reader. Layers memoize by reference, so every
- * consumer shares its cache and a policy change logs one warning.
+ * The server's one dispatch policy reader. Each consumer below provides this value, and layers
+ * memoize by reference, so they share its cache and a policy change logs one warning.
  */
-export const layerDispatchPolicyConsumers = <A, E, R>(consumers: Layer.Layer<A, E, R>) =>
-  consumers.pipe(Layer.provide(DispatchPolicy.layer));
+const layerDispatchPolicy = DispatchPolicy.layer;
 
-const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+/** The orchestration runtime, including ProviderTurnStartService, with the policy reader. */
+export const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -700,7 +700,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
       Layer.provide(RuntimeLayer.layerProjectService),
     ),
   ),
-  layerDispatchPolicyConsumers,
+  Layer.provide(layerDispatchPolicy),
 );
 
 const layerOrchestrationApplication = Layer.merge(
@@ -935,6 +935,20 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+/** The /mcp server, whose OrchestratorMcpService holds a local delegate_task to the policy. */
+export const layerMcpHttpServer = McpHttpServer.layer.pipe(
+  Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+  Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+  Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(layerDispatchPolicy),
+);
+
+/** delegate_task to a linked environment, with the policy reader. */
+export const layerRemoteDelegation = RemoteDelegation.layer.pipe(
+  Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(layerDispatchPolicy),
+);
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -977,12 +991,7 @@ const layerMakeRoutes = Layer.mergeAll(
       ),
     ),
   ),
-  McpHttpServer.layer.pipe(
-    Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
-    Layer.provide(McpOAuth.layerMcpClientAuthenticator),
-    Layer.provide(ProjectionStoreV2.layer),
-    layerDispatchPolicyConsumers,
-  ),
+  layerMcpHttpServer,
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
@@ -996,12 +1005,7 @@ const layerMakeRoutes = Layer.mergeAll(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
   // delegate_task to a linked environment, from /mcp and the follower above.
-  Layer.provide(
-    RemoteDelegation.layer.pipe(
-      Layer.provide(ProjectionStoreV2.layer),
-      layerDispatchPolicyConsumers,
-    ),
-  ),
+  Layer.provide(layerRemoteDelegation),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
   // Moving a thread to a linked environment, from Settings, menus and agents,

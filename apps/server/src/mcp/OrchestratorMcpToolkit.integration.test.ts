@@ -33,6 +33,9 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import { McpSchema, McpServer } from "effect/ai";
+import { HttpBody, HttpClient, HttpClientRequest, HttpRouter } from "effect/http";
+import { NodeHttpServer } from "@effect/platform-node";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
@@ -48,7 +51,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerConfig from "../config.ts";
-import { layerDispatchPolicyConsumers } from "../server.ts";
+import { layerMcpHttpServer, layerRemoteDelegation } from "../server.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -69,6 +72,39 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import { McpSignIn } from "../mcpApps/McpSignIn.ts";
+import { PreviewAutomationBroker } from "./PreviewAutomationBroker.ts";
+import { AssetSigner } from "../assets/AssetSigner.ts";
+import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
+import { DeviceService } from "../device/DeviceService.ts";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { EnvironmentThemeService } from "../environmentTheme.ts";
+import { FeedbackStore } from "../feedback/FeedbackStore.ts";
+import { GitManager } from "../git/GitManager.ts";
+import { GitWorkflowService } from "../git/GitWorkflowService.ts";
+import { IssueService } from "../issue/IssueService.ts";
+import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import { ThreadImportService } from "../orchestration-v2/ThreadImportService.ts";
+import { ThreadIssueService } from "../orchestration-v2/ThreadIssueService.ts";
+import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
+import { PreviewManager } from "../preview/Manager.ts";
+import { PreviewBrowser } from "../preview/PreviewBrowser.ts";
+import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
+import { ProjectCloneTracker } from "../project/ProjectCloneTracker.ts";
+import { ProjectSetupScriptRunner } from "../project/ProjectSetupScriptRunner.ts";
+import { RepositoryIdentityResolver } from "../project/RepositoryIdentityResolver.ts";
+import { DocumentText } from "../provider/DocumentText.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { PullRequestReviewGuideService } from "../pullRequest/PullRequestReviewGuideService.ts";
+import { PullRequestService } from "../pullRequest/PullRequestService.ts";
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
+import { SourceControlRepositoryService } from "../sourceControl/SourceControlRepositoryService.ts";
+import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
+import { Workflows } from "../workflows/Workflows.ts";
+import { TaskFolders } from "../workspace/TaskFolders.ts";
+import { WorkspaceFolders } from "../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -373,13 +409,28 @@ const makeDispatchFixture = Effect.fn("makeDispatchFixture")(function* (label: s
   };
 });
 
+/** The MCP caller that a dispatch parent's provider session presents. */
+const dispatchParentInvocation = (
+  parentSelection: ModelSelection,
+): McpInvocationContext.McpThreadInvocationScope => ({
+  environmentId: EnvironmentId.make("environment:dispatch"),
+  requestNamespace: "mcp-provider-session-dispatch",
+  thread: {
+    threadId: parentThreadId,
+    providerSessionId: "mcp-provider-session-dispatch",
+    providerInstanceId: parentSelection.instanceId,
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 1,
+});
+
 /** Starts the fixture's parent turn and returns what a test needs to act as its MCP caller. */
 const startDispatchParent = Effect.fn("startDispatchParent")(function* (
   cwd: string,
   parentSelection: ModelSelection = dispatchParentSelection,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
-  const server = yield* McpServer.McpServer;
   const parentCreate = yield* orchestrator.dispatch({
     type: "thread.create",
     createdBy: "user",
@@ -420,25 +471,13 @@ const startDispatchParent = Effect.fn("startDispatchParent")(function* (
     yield* orchestrator.getThreadProjection(parentThreadId),
   );
   if (parentRun?.rootNodeId == null) throw new Error("expected the parent's active run");
-  const invocation: McpInvocationContext.McpInvocationScope = {
-    environmentId: EnvironmentId.make("environment:dispatch"),
-    requestNamespace: "mcp-provider-session-dispatch",
-    thread: {
-      threadId: parentThreadId,
-      providerSessionId: "mcp-provider-session-dispatch",
-      providerInstanceId: parentSelection.instanceId,
-    },
-    client: undefined,
-    capabilities: new Set(["orchestration"]),
-    issuedAt: 1,
-  };
+  const invocation = dispatchParentInvocation(parentSelection);
   const callTool = (name: string, args: Record<string, unknown>) =>
-    server
-      .callTool({ name, arguments: args })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
+    McpServer.McpServer.pipe(
+      Effect.flatMap((server) => server.callTool({ name, arguments: args })),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+      Effect.provideService(McpSchema.McpServerClient, client),
+    );
   return {
     orchestrator,
     callTool,
@@ -521,20 +560,20 @@ const solParent = (...options: ReadonlyArray<{ readonly id: string; readonly val
   ({ instanceId: codexInstanceId, model: solModel, options }) satisfies ModelSelection;
 
 /**
- * A parent on `parentSelection` with an open turn, every provider the policy names, and a policy
- * reader for `<stateDir>/orchestration-policy.json`. `wiring: "server"` gives the reader to the
- * orchestrator and the MCP tools through `layerDispatchPolicyConsumers`, as `server.ts` does.
+ * A parent on `parentSelection` with an open turn and every provider the policy names. `layer`
+ * reads the policy from `<stateDir>/orchestration-policy.json` with `layerFromPath`; the pieces
+ * it is built from also serve the production layers in `server.ts`.
  */
 const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
   label: string,
   parentSelection: ModelSelection,
-  wiring: "policy-file" | "server" = "policy-file",
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const cwd = yield* checkpointWorkspace(`delegated-policy-${label}`);
   const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-dispatch-policy-" });
   const { stateDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+  yield* fileSystem.makeDirectory(stateDir, { recursive: true });
   const policyPath = path.join(stateDir, "orchestration-policy.json");
   const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
   const sessions = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -564,27 +603,10 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
       };
     }),
   );
-  const layerReader = DispatchPolicy.layerFromPath(policyPath);
-  const withPolicyReader = <A, E, R>(
-    layer: Layer.Layer<A, E, R>,
-  ): Layer.Layer<
-    A,
-    E,
-    | Exclude<R, DispatchPolicy.DispatchPolicyReader>
-    | ServerConfig.ServerConfig
-    | FileSystem.FileSystem
-    | Path.Path
-  > =>
-    wiring === "server"
-      ? layerDispatchPolicyConsumers(layer)
-      : layer.pipe(Layer.provide(layerReader));
-  // The orchestrator builds ProviderTurnStartService, as the runtime layer does in `server.ts`.
-  const layerOrchestrator = withPolicyReader(
-    ProviderReplayHarness.layerWithRegistry(
-      { name: `delegated-policy-${label}`, runtimePolicyOverride: { cwd } },
-      layerAdapters,
-    ).pipe(Layer.provide(ProviderRegistryMock.layer(policyProviders))),
-  );
+  const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+    { name: `delegated-policy-${label}`, runtimePolicyOverride: { cwd } },
+    layerAdapters,
+  ).pipe(Layer.provide(ProviderRegistryMock.layer(policyProviders)));
   const layerSettings = ServerSettings.layerTest({
     providerInstances: {
       [claudeInstanceId]: { driver: claudeDriver, enabled: true },
@@ -605,23 +627,144 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
     if (logLevel !== "Warn") return;
     warnings.push(Array.isArray(message) ? message.join(" ") : String(message));
   });
-  const writePolicy = makePolicyWriter(policyPath);
+  const layerLogger = Logger.layer([logger], { mergeWithExisting: false });
   return {
     cwd,
+    parent: parentSelection,
     turns,
     sessions,
-    writePolicy,
+    writePolicy: makePolicyWriter(policyPath),
     /** Warnings the reader logged about this fixture's policy file. */
     policyWarnings: () => warnings.filter((warning) => warning.includes(policyPath)),
-    layer: withPolicyReader(
-      layerToolkitTest(layerOrchestration, layerAdapters, policyProviders, layerSettings),
-    ).pipe(
-      Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
-      Layer.provide(ServerConfig.layerTest(cwd, baseDir)),
+    layerOrchestration,
+    layerSettings,
+    layerLogger,
+    layerServerConfig: ServerConfig.layerTest(cwd, baseDir),
+    layer: layerToolkitTest(layerOrchestration, layerAdapters, policyProviders, layerSettings).pipe(
+      Layer.provide(DispatchPolicy.layerFromPath(policyPath)),
+      Layer.provideMerge(layerLogger),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     ),
   };
 });
+
+const productionMcpToken = "dispatch-policy-provider-token";
+
+/**
+ * The /mcp server and linked delegation exactly as `server.ts` builds them, over the fixture's
+ * orchestration. The other services they declare are stand-ins that no `delegate_task` reaches;
+ * Task 4 replaces the peer stand-ins with a fake peer.
+ */
+const layerProductionMcp = (fixture: Effect.Success<ReturnType<typeof makePolicyFixture>>) =>
+  layerMcpHttpServer.pipe(
+    Layer.provide(layerRemoteDelegation),
+    Layer.provide(
+      Layer.mergeAll(
+        fixture.layerOrchestration,
+        fixture.layerSettings,
+        fixture.layerServerConfig,
+        ProviderRegistryMock.layer(policyProviders),
+        ModelManifest.layerTest,
+        SqlitePersistence.layerMemory,
+        ThreadViewers.layer,
+        MilestoneHub.layer,
+        layerMemorySecretStore,
+        layerUnusedScheduledTaskStub,
+        HandoffTestkit.layerUnused,
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed(
+            policyProviders.map(({ instanceId }) => ({ instanceId }) as ProviderInstance),
+          ),
+        }),
+        Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+          observeTools: () => Effect.void,
+          touch: () => Effect.void,
+          resolve: (token) =>
+            Effect.succeed(
+              token === productionMcpToken ? dispatchParentInvocation(fixture.parent) : undefined,
+            ),
+        }),
+        Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
+        Layer.mock(PeerForwarding.PeerForwarding)({}),
+        Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+        Layer.mock(PeerLinks.PeerLinks)({}),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        McpProviderSessions.layer,
+        Layer.mock(AssetSigner)({}),
+        Layer.mock(DeviceService)({}),
+        Layer.mock(DocumentText)({}),
+        Layer.mock(EnvironmentAuth)({}),
+        Layer.mock(EnvironmentThemeService)({}),
+        Layer.mock(FeedbackStore)({}),
+        Layer.mock(GitManager)({}),
+        Layer.mock(GitWorkflowService)({}),
+        Layer.mock(HostResources)({}),
+        Layer.mock(IssueService)({}),
+        Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
+        Layer.mock(McpSignIn)({}),
+        Layer.mock(PreviewAutomationBroker)({}),
+        Layer.mock(PreviewBrowser)({}),
+        Layer.mock(PreviewManager)({}),
+        Layer.mock(ProjectCloneTracker)({}),
+        Layer.mock(ProjectSetupScriptRunner)({}),
+        Layer.mock(PullRequestReviewGuideService)({}),
+        Layer.mock(PullRequestService)({ servesProject: () => Effect.succeed(false) }),
+        Layer.mock(RepositoryIdentityResolver)({}),
+        Layer.mock(ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(dispatchParentInvocation(opusParent).environmentId),
+        }),
+        Layer.mock(SourceControlRepositoryService)({}),
+        Layer.mock(TaskFolders)({}),
+        Layer.mock(ThreadImportService)({}),
+        Layer.mock(ThreadIssueService)({}),
+        Layer.mock(ThreadSearch)({}),
+        Layer.mock(VcsStatusBroadcaster)({}),
+        Layer.mock(Workflows)({}),
+        Layer.mock(WorkspaceFolders)({}),
+      ),
+    ),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+
+/** Calls a tool on the served /mcp endpoint as the dispatch parent's provider session. */
+const callServedTool = (name: string, args: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const http = (yield* HttpClient.HttpClient).pipe(
+      HttpClient.mapRequest(HttpClientRequest.bearerToken(productionMcpToken)),
+    );
+    const response = yield* http.post("/mcp", {
+      headers: {
+        accept: "application/json, text/event-stream",
+        "mcp-method": "tools/call",
+        "mcp-name": name,
+        "mcp-protocol-version": "2026-07-28",
+      },
+      body: HttpBody.text(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name,
+            arguments: args,
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {},
+              "io.modelcontextprotocol/clientInfo": { name: "dispatch-policy", version: "1.0.0" },
+            },
+          },
+        }),
+        "application/json",
+      ),
+    });
+    const body = (yield* response.json) as { readonly result?: McpSchema.CallToolResult } | null;
+    if (body?.result === undefined) {
+      return yield* Effect.die(new Error(`HTTP ${response.status} returned no tool result.`));
+    }
+    return body.result;
+  });
 
 const childTurnsOf = (turns: Ref.Ref<ReadonlyArray<CapturedTurn>>) =>
   Effect.map(Ref.get(turns), (captured) =>
@@ -1489,20 +1632,33 @@ describe("orchestrator MCP toolkit", () => {
   );
 
   // Task 4 adds a linked refusal through a fake peer here, and Task 5 a run-start failure.
-  it.live("holds delegate_task to the policy file in the server's state folder", () =>
+  it.live("holds delegate_task to the state folder's policy through server.ts's own /mcp", () =>
     Effect.gen(function* () {
       const parent = solParent(reasoningEffort("ultra"));
-      const fixture = yield* makePolicyFixture("server-wiring", parent, "server");
+      const fixture = yield* makePolicyFixture("server-wiring", parent);
+      // Serving forks the memo map, as in `server.ts`; the orchestration built before it is shared.
+      const layerTest = HttpRouter.serve(layerProductionMcp(fixture), {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(
+        Layer.provideMerge(fixture.layerOrchestration),
+        Layer.provideMerge(fixture.layerLogger),
+        Layer.provideMerge(NodeHttpServer.layerTest),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
       yield* Effect.gen(function* () {
-        const { callTool } = yield* startDispatchParent(fixture.cwd, parent);
+        yield* startDispatchParent(fixture.cwd, parent);
         const delegateOpus = (clientRequestId: string) =>
-          callTool("delegate_task", {
+          callServedTool("delegate_task", {
             task: `Report for ${clientRequestId}.`,
             target: { providerInstanceId: claudeInstanceId, model: currentOpus },
             mode: "async",
             clientRequestId,
           }).pipe(
-            Effect.flatMap((call) => decodeDelegateTaskResult(call.structuredContent)),
+            Effect.flatMap((result) => {
+              expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+              return decodeDelegateTaskResult(result.structuredContent);
+            }),
             Effect.orDie,
             Effect.tap((started) => childRunCompleted(localChild(started.childThreadId))),
             Effect.map((started) => started.dispatch?.effort ?? null),
@@ -1518,7 +1674,7 @@ describe("orchestrator MCP toolkit", () => {
         expect(yield* delegateOpus("invalid")).toBeNull();
         expect(yield* delegateOpus("still-invalid")).toBeNull();
         expect(fixture.policyWarnings()).toHaveLength(1);
-      }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provide(layerTest));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
