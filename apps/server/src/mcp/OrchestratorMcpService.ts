@@ -388,10 +388,15 @@ function listCapabilityModels(input: {
       (!providerText.includes(term) || visible.some((model) => modelText(model).includes(term))),
   );
   if (modelTerms.length > 0) {
-    const matches = visible.filter((model) => {
-      const text = modelText(model);
-      return modelTerms.every((term) => text.includes(term));
-    });
+    const isExactId = (model: ServerProviderModel) =>
+      modelTerms.length === 1 && model.slug.normalize("NFD").toLowerCase() === modelTerms[0];
+    // An exact id is listed even when more than the cap of other models contain it.
+    const matches = visible
+      .filter((model) => {
+        const text = modelText(model);
+        return modelTerms.every((term) => text.includes(term));
+      })
+      .toSorted((a, b) => Number(isExactId(b)) - Number(isExactId(a)));
     const listed = matches.slice(0, LISTED_MODEL_LIMIT);
     return { listed, omitted: matches.length - listed.length };
   }

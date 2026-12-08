@@ -2065,6 +2065,22 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
     );
 
+    it.effect("search lists an exact id first, ahead of the cap", () =>
+      Effect.gen(function* () {
+        const [codex, opencode] = catalog;
+        const slugs = Array.from({ length: 9 }, (_, index) => `oc/x-${index + 1}`);
+        const providers = [
+          codex!,
+          { ...opencode!, models: [...slugs, "oc/x"].map((slug) => model(slug)) },
+        ];
+        assert.deepEqual(listing(yield* capabilitiesWith("oc/x", providers))[1], {
+          id: opencodeInstanceId,
+          models: ["oc/x", ...slugs.slice(0, 7)],
+          omitted: 2,
+        });
+      }),
+    );
+
     it.effect("search matches accents written precomposed or with combining marks", () =>
       Effect.gen(function* () {
         // The name is decomposed (NFD); searches arrive in either form, or as an unaccented prefix.
