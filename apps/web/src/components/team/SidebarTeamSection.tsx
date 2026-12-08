@@ -1,0 +1,158 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
+
+import { useProjects } from "../../state/entities";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
+import { teamState, type TeamState } from "./team.logic";
+import { useProjectTeam, type TeamBot, type TeamPlace } from "./useProjectTeams";
+
+const BOT_ROW_CLASS_NAME =
+  "flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default";
+
+/**
+ * The bot team of each project that has one (`team/<bot>/profile.json` in its workspace): the
+ * primary bot first, each with its picture, job and what it is doing. T3 stores nothing of it.
+ */
+export function SidebarTeamSection() {
+  const projects = useProjects();
+  return (
+    <>
+      {projects.map((project) => (
+        <ProjectTeam
+          key={`${project.environmentId}:${project.id}`}
+          title={project.title}
+          place={{ environmentId: project.environmentId, cwd: project.workspaceRoot }}
+        />
+      ))}
+    </>
+  );
+}
+
+function ProjectTeam(props: { readonly title: string; readonly place: TeamPlace }) {
+  const members = useProjectTeam(props.place);
+  const workflowEnvironmentIds = useWorkflowEnvironmentIds();
+  const live = useEnvironmentQuery(
+    members.length > 0 && workflowEnvironmentIds.includes(props.place.environmentId)
+      ? serverEnvironment.workflowsLive({ environmentId: props.place.environmentId, input: {} })
+      : null,
+  );
+  if (members.length === 0) return null;
+  const runs = live.data?.runs ?? [];
+  const questions = live.data?.questions ?? [];
+  return (
+    <>
+      <li className="flex list-none items-baseline gap-1.5 px-2.5 pt-1.5 pb-0.5 text-xs text-sidebar-muted-foreground">
+        <span className="font-medium text-sidebar-foreground">
+          <T context="sidebar section: a project's bots">Team</T>
+        </span>
+        <span className="min-w-0 truncate">{props.title}</span>
+      </li>
+      {members.map((member) =>
+        member.kind === "bot" ? (
+          <TeamBotRow
+            key={member.bot.id}
+            member={member}
+            environmentId={props.place.environmentId}
+            state={teamState(member.bot, runs, questions)}
+          />
+        ) : (
+          <li
+            key={member.file}
+            className="flex h-9 list-none items-center gap-1.5 px-2.5 text-sm text-sidebar-muted-foreground"
+          >
+            <span className="shrink-0">
+              <T>Profile unreadable</T>
+            </span>
+            <span className="min-w-0 truncate text-xs">{member.file}</span>
+          </li>
+        ),
+      )}
+      <li aria-hidden className="mx-2.5 my-1.5 h-px list-none bg-sidebar-border/60" />
+    </>
+  );
+}
+
+function TeamBotRow(props: {
+  readonly member: TeamBot;
+  readonly environmentId: EnvironmentId;
+  readonly state: TeamState;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const { bot, picture, thread } = props.member;
+  const current = thread.current;
+  const pendingRunId = props.state.state === "waiting" ? (props.state.pendingRunId ?? null) : null;
+  const openThread = (threadId: string) => {
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(scopeThreadRef(props.environmentId, ThreadId.make(threadId))),
+    });
+  };
+  return (
+    <li className="list-none" data-team-bot={bot.id}>
+      <div className="flex items-center gap-1 pr-1.5">
+        <button
+          type="button"
+          className={BOT_ROW_CLASS_NAME}
+          aria-disabled={current === null}
+          onClick={() => {
+            if (current !== null) openThread(current);
+          }}
+        >
+          {picture === null ? (
+            <span aria-hidden className="size-6 shrink-0 rounded-full bg-sidebar-border" />
+          ) : (
+            <img src={picture} alt="" className="size-6 shrink-0 rounded-full" />
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sidebar-foreground">{bot.name}</span>
+            <span className="block truncate text-xs">{bot.job}</span>
+          </span>
+        </button>
+        {pendingRunId !== null ? (
+          <button
+            type="button"
+            className="shrink-0 rounded-full bg-warning/16 px-2 py-0.5 text-xs font-medium text-warning-foreground hover:bg-warning/24"
+            onClick={() => {
+              void navigate({
+                to: "/workflows",
+                search: { env: props.environmentId, run: pendingRunId },
+              });
+            }}
+          >
+            <T context="the workflow run waits on a person">Needs you</T>
+          </button>
+        ) : props.state.state === "working" ? (
+          <span className="shrink-0 px-2 text-xs text-sidebar-muted-foreground">
+            {gt({ context: "thread status" })`Working`}
+          </span>
+        ) : null}
+      </div>
+      {thread.history.length > 0 ? (
+        <details className="px-2.5 pb-1 text-xs text-sidebar-muted-foreground">
+          <summary className="cursor-pointer hover:text-sidebar-foreground">
+            <T context="a bot's earlier threads">Earlier</T>
+          </summary>
+          <ul className="pl-2">
+            {thread.history.map((entry) => (
+              <li key={entry.threadId} className="list-none">
+                <button
+                  type="button"
+                  className="w-full truncate py-0.5 text-left hover:text-sidebar-foreground"
+                  onClick={() => openThread(entry.threadId)}
+                >
+                  {entry.reason ?? entry.threadId}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </li>
+  );
+}
