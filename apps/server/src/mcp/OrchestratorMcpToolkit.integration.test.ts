@@ -10,6 +10,7 @@ import {
   type ModelSelection,
   OrchestratorMcpCreateThreadsResult,
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpFailure,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadReadResult,
@@ -649,13 +650,58 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
 });
 
 const productionMcpToken = "dispatch-policy-provider-token";
+const peerEnvironmentId = EnvironmentId.make("environment:peer");
+
+/**
+ * A linked environment that lists Sol on its Codex instance and launches nothing. Each tool
+ * forwarded to it is recorded in `forwarded`.
+ */
+const layerFakePeer = (forwarded: Array<string>) =>
+  Layer.mergeAll(
+    Layer.mock(PeerForwarding.PeerForwarding)({
+      call: (_scope, tool) =>
+        Effect.sync(() => forwarded.push(tool.name)).pipe(
+          Effect.andThen(
+            tool.name === "orchestrator_capabilities"
+              ? Effect.succeed({
+                  providers: [
+                    {
+                      providerInstanceId: codexInstanceId,
+                      driverKind: ProviderDriverKind.make("codex"),
+                      displayName: null,
+                      models: [
+                        {
+                          id: solModel,
+                          options: [{ id: "reasoningEffort", values: ["medium", "ultra"] }],
+                        },
+                      ],
+                      canRunChildTask: true,
+                      canRunCrossProviderChildTask: true,
+                      constraints: [],
+                    },
+                  ],
+                } as never)
+              : Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: `The fake peer runs no ${tool.name}.`,
+                  }),
+                ),
+          ),
+        ),
+    }),
+    Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone }),
+  );
 
 /**
  * The /mcp server and linked delegation exactly as `server.ts` builds them, over the fixture's
- * orchestration. The other services they declare are stand-ins that no `delegate_task` reaches;
- * Task 4 replaces the peer stand-ins with a fake peer.
+ * orchestration and a fake peer. The other services they declare are stand-ins that no
+ * `delegate_task` reaches.
  */
-const layerProductionMcp = (fixture: Effect.Success<ReturnType<typeof makePolicyFixture>>) =>
+const layerProductionMcp = (
+  fixture: Effect.Success<ReturnType<typeof makePolicyFixture>>,
+  forwarded: Array<string>,
+) =>
   layerMcpHttpServer.pipe(
     Layer.provide(layerRemoteDelegation),
     Layer.provide(
@@ -685,9 +731,8 @@ const layerProductionMcp = (fixture: Effect.Success<ReturnType<typeof makePolicy
             ),
         }),
         Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
-        Layer.mock(PeerForwarding.PeerForwarding)({}),
+        layerFakePeer(forwarded),
         Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
-        Layer.mock(PeerLinks.PeerLinks)({}),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
@@ -1631,13 +1676,14 @@ describe("orchestrator MCP toolkit", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  // Task 4 adds a linked refusal through a fake peer here, and Task 5 a run-start failure.
+  // Task 5 adds a run-start failure here.
   it.live("holds delegate_task to the state folder's policy through server.ts's own /mcp", () =>
     Effect.gen(function* () {
       const parent = solParent(reasoningEffort("ultra"));
       const fixture = yield* makePolicyFixture("server-wiring", parent);
+      const forwarded: Array<string> = [];
       // Serving forks the memo map, as in `server.ts`; the orchestration built before it is shared.
-      const layerTest = HttpRouter.serve(layerProductionMcp(fixture), {
+      const layerTest = HttpRouter.serve(layerProductionMcp(fixture, forwarded), {
         disableListenLog: true,
         disableLogger: true,
       }).pipe(
@@ -1663,9 +1709,30 @@ describe("orchestrator MCP toolkit", () => {
             Effect.tap((started) => childRunCompleted(localChild(started.childThreadId))),
             Effect.map((started) => started.dispatch?.effort ?? null),
           );
+        const delegateLinkedSolMedium = callServedTool("delegate_task", {
+          task: "Report from the linked environment.",
+          target: {
+            environmentId: peerEnvironmentId,
+            projectId: "project:peer",
+            model: solModel,
+            options: [reasoningEffort("medium")],
+          },
+          mode: "async",
+        }).pipe(
+          Effect.map((result) => {
+            expect(result.isError).toBe(true);
+            return JSON.parse((result.content[0] as { readonly text: string }).text).message;
+          }),
+          Effect.orDie,
+        );
 
         yield* fixture.writePolicy();
         expect(yield* delegateOpus("live")).toEqual(effort("high"));
+        // The linked path reads the same file, so Sol medium is refused before any launch there.
+        expect(yield* delegateLinkedSolMedium).toBe(
+          'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass target.options.reasoningEffort: "ultra".',
+        );
+        expect(forwarded).toEqual(["orchestrator_capabilities"]);
         yield* fixture.writePolicy((raw) => editRow(raw, currentOpus, { defaultEffort: "xhigh" }));
         expect(yield* delegateOpus("edited")).toEqual(effort("xhigh"));
         expect(fixture.policyWarnings()).toEqual([]);
@@ -1673,6 +1740,9 @@ describe("orchestrator MCP toolkit", () => {
         yield* fixture.writePolicy((raw) => editRow(raw, currentOpus, { effortOption: "efort" }));
         expect(yield* delegateOpus("invalid")).toBeNull();
         expect(yield* delegateOpus("still-invalid")).toBeNull();
+        // With the file invalid, the linked call reads nothing there and goes on to launch.
+        expect(yield* delegateLinkedSolMedium).toBe("The fake peer runs no t3_thread_launch.");
+        expect(forwarded).toEqual(["orchestrator_capabilities", "t3_thread_launch"]);
         expect(fixture.policyWarnings()).toHaveLength(1);
       }).pipe(Effect.provide(layerTest));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
