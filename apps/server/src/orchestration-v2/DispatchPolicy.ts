@@ -190,6 +190,34 @@ const policyRow = (policy: DispatchPolicy | undefined, driver: string, canonical
   return row?.providerDriver === driver ? row : undefined;
 };
 
+interface CatalogModel {
+  readonly slug: string;
+  readonly aliases?: ReadonlyArray<string> | undefined;
+}
+
+/** The catalog entry `model` names: its slug, else a case-insensitive alias. */
+export const findCatalogModel = <Model extends CatalogModel>(
+  models: ReadonlyArray<Model>,
+  model: string,
+): Model | undefined =>
+  models.find((candidate) => candidate.slug === model) ??
+  models.find((candidate) =>
+    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
+  );
+
+/**
+ * The canonical slug `model` resolves to in `catalog`, and the policy row that holds it there.
+ * Acceptance and run start both match rows through this, with the run's workspace models.
+ */
+export const policyModel = (
+  policy: DispatchPolicy | undefined,
+  catalog: { readonly driver: string; readonly models: ReadonlyArray<CatalogModel> },
+  model: string,
+) => {
+  const canonicalModel = findCatalogModel(catalog.models, model)?.slug ?? model;
+  return { canonicalModel, row: policyRow(policy, catalog.driver, canonicalModel) };
+};
+
 const selectedEffort = (
   options: ReadonlyArray<ProviderOptionSelection> | undefined,
   id: string | undefined,
@@ -319,6 +347,19 @@ const sameSelection = (left: ModelSelection, right: ModelSelection) => {
 };
 
 /**
+ * Whether the task's accepted record can change `checkDelegatedRun`'s verdict: only an effort
+ * outside `allowedEfforts` on a row that requires an explicit one can be exempt as inherited.
+ */
+export const delegatedRunNeedsAcceptedTask = (
+  row: DispatchPolicyModel | undefined,
+  selection: ModelSelection,
+): boolean => {
+  if (row?.requireExplicitEffort !== true) return false;
+  const effort = selectedEffort(selection.options, row.effortOption);
+  return effort !== undefined && !row.allowedEfforts.includes(effort.value);
+};
+
+/**
  * Why an agent run of a delegated child may not start on `selection`. Only an Astra effort
  * inherited at acceptance, on the selection the task was accepted with, is exempt; nothing is filled.
  */
@@ -348,7 +389,7 @@ export const checkDelegatedRun = (input: {
   if (effort === undefined) {
     return `${canonicalModel} needs an explicit ${option}: one of ${quoted(row.allowedEfforts, ", ")}. Set one on this thread before it runs.`;
   }
-  if (row.allowedEfforts.includes(effort.value)) return undefined;
+  if (!delegatedRunNeedsAcceptedTask(row, selection)) return undefined;
   if (accepted?.effortSource === "inherited" && sameSelection(selection, accepted.selection)) {
     return undefined;
   }

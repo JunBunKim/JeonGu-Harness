@@ -92,8 +92,10 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import {
   checkDelegatedRun,
+  delegatedRunNeedsAcceptedTask,
   DispatchPolicyReader,
   isAppOwnedDelegatedChild,
+  policyModel,
 } from "./DispatchPolicy.ts";
 import { isRunHeldToModelFreshness, outdatedModelMessage } from "./ModelFreshness.ts";
 import { makeOutdatedModelCheck } from "./ModelFreshnessCheck.ts";
@@ -466,18 +468,26 @@ export const layer: Layer.Layer<
             )
           : undefined;
         if (provider === undefined) return undefined;
-        const requested = selection.model.toLowerCase();
-        const canonicalModel =
-          (
-            provider.models.find((model) => model.slug === selection.model) ??
-            provider.models.find((model) =>
-              model.aliases?.some((alias) => alias.toLowerCase() === requested),
-            )
-          )?.slug ?? selection.model;
-        if (policy.models.get(canonicalModel)?.providerDriver !== provider.driver) return undefined;
+        // The run's folder can list its own models, as `delegate_task` saw them at acceptance.
+        const cwd =
+          thread.worktreePath ??
+          (yield* projects
+            .getById(thread.projectId, { includeDeleted: true })
+            .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
+        const models =
+          provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd)?.models ??
+          provider.models;
+        const { canonicalModel, row } = policyModel(
+          policy,
+          { driver: provider.driver, models },
+          selection.model,
+        );
+        if (row === undefined) return undefined;
         // Only a local child's own task can exempt its run; a linked receiver's task is elsewhere.
         const taskId =
-          thread.delegatedFrom == null && thread.forkedFrom?.type === "node"
+          thread.delegatedFrom == null &&
+          thread.forkedFrom?.type === "node" &&
+          delegatedRunNeedsAcceptedTask(row, selection)
             ? thread.forkedFrom.nodeId
             : undefined;
         const parentThreadId = thread.lineage.parentThreadId;

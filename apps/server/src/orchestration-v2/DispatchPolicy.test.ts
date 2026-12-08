@@ -18,9 +18,11 @@ import {
   checkDelegatedRun,
   decideDispatch,
   decodeDispatchPolicy,
+  delegatedRunNeedsAcceptedTask,
   DispatchPolicyReader,
   isAppOwnedDelegatedChild,
   layerFromPath,
+  policyModel,
   unnamedSwitchRefusal,
 } from "./DispatchPolicy.ts";
 import { editRow, makePolicyWriter, rawLivePolicy } from "./testkit/DispatchPolicyFixture.ts";
@@ -326,6 +328,21 @@ const runRows: ReadonlyArray<readonly [string, RunInput, string | undefined]> = 
   ["an unlisted model passes", run("gpt-5.5-legacy", [effort("low")], undefined), undefined],
 ];
 
+// Only an effort outside `allowedEfforts` on a row requiring an explicit one can be exempt (D6).
+const acceptedTaskRows: ReadonlyArray<readonly [string, string, ModelSelection, boolean]> = [
+  ["Astra medium", "gpt-6.2-astra", selection("gpt-6.2-astra", [effort("medium")]), true],
+  ["Astra high", "gpt-6.2-astra", selection("gpt-6.2-astra", [effort("high")]), false],
+  ["Astra with no effort", "gpt-6.2-astra", selection("gpt-6.2-astra"), false],
+  ["Sol medium", "gpt-6.2-sol", selection("gpt-6.2-sol", [effort("medium")]), false],
+  [
+    "Opus low",
+    "claude-opus-5-5",
+    { ...selection("claude-opus-5-5"), options: [{ id: "effort", value: "low" }] },
+    false,
+  ],
+  ["an unlisted model", "gpt-5.5-legacy", selection("gpt-5.5-legacy", [effort("low")]), false],
+];
+
 const lineage = (relationshipToParent: "fork" | "subagent" | null, workflowStep?: boolean) => ({
   parentThreadId: relationshipToParent ? ThreadId.make("parent") : null,
   relationshipToParent,
@@ -404,6 +421,37 @@ describe("DispatchPolicy", () => {
       assert.isString(refusal);
       assert.include(refusal ?? "", refusalFragment);
     }
+  });
+
+  it.each(acceptedTaskRows)(
+    "delegatedRunNeedsAcceptedTask: %s",
+    (_name, slug, runSelection, expected) => {
+      assert.strictEqual(
+        delegatedRunNeedsAcceptedTask(livePolicy().models.get(slug), runSelection),
+        expected,
+      );
+    },
+  );
+
+  it("policyModel resolves an alias in the catalog it is given, for that driver only", () => {
+    const models = [{ slug: "gpt-6.2-sol", aliases: ["Sol-Latest"] }, { slug: "sol-custom" }];
+    const codex = { driver: "codex", models };
+    assert.deepStrictEqual(policyModel(livePolicy(), codex, "sol-latest"), {
+      canonicalModel: "gpt-6.2-sol",
+      row: livePolicy().models.get("gpt-6.2-sol"),
+    });
+    assert.deepStrictEqual(policyModel(livePolicy(), codex, "sol-custom"), {
+      canonicalModel: "sol-custom",
+      row: undefined,
+    });
+    assert.deepStrictEqual(
+      policyModel(livePolicy(), { driver: "opencode", models }, "sol-latest"),
+      {
+        canonicalModel: "gpt-6.2-sol",
+        row: undefined,
+      },
+    );
+    assert.strictEqual(policyModel(undefined, codex, "gpt-6.2-sol").row, undefined);
   });
 
   it.each(childRows)("isAppOwnedDelegatedChild: %s", (_name, thread, expected) => {

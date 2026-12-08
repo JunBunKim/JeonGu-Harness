@@ -21,6 +21,7 @@ import {
   type RunId,
   ScheduledTaskId,
   type ServerProvider,
+  type ServerProviderModel,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
@@ -579,10 +580,31 @@ const solParent = (...options: ReadonlyArray<{ readonly id: string; readonly val
 const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
   label: string,
   parentSelection: ModelSelection,
+  /** The Codex models the parent's workspace lists in place of the machine's. */
+  codexWorkspaceModels?: ReadonlyArray<ServerProviderModel>,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const cwd = yield* checkpointWorkspace(`delegated-policy-${label}`);
+  const providers =
+    codexWorkspaceModels === undefined
+      ? policyProviders
+      : policyProviders.map((provider) =>
+          provider.instanceId === codexInstanceId
+            ? {
+                ...provider,
+                workspaceSnapshots: [
+                  {
+                    cwd,
+                    checkedAt: "2026-06-17T00:00:00.000Z",
+                    slashCommands: [],
+                    skills: [],
+                    models: codexWorkspaceModels,
+                  },
+                ],
+              }
+            : provider,
+        );
   const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-dispatch-policy-" });
   const { stateDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
   yield* fileSystem.makeDirectory(stateDir, { recursive: true });
@@ -602,7 +624,7 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
           ),
     ),
   );
-  const providerInstances = policyProviders.map((provider) => {
+  const providerInstances = providers.map((provider) => {
     const adapter = makeCapturingCodexAdapter(
       turns,
       {
@@ -626,7 +648,7 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: `delegated-policy-${label}`, runtimePolicyOverride: { cwd } },
     layerAdapters,
-  ).pipe(Layer.provide(ProviderRegistryMock.layer(policyProviders)));
+  ).pipe(Layer.provide(ProviderRegistryMock.layer(providers)));
   const layerSettings = ServerSettings.layerTest({
     providerInstances: {
       [claudeInstanceId]: { driver: claudeDriver, enabled: true },
@@ -666,7 +688,7 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
     layerLogger,
     layerProviderInstances: layerProviderInstanceRegistry(providerInstances),
     layerServerConfig: ServerConfig.layerTest(cwd, baseDir),
-    layer: layerToolkitTest(layerOrchestration, layerAdapters, policyProviders, layerSettings).pipe(
+    layer: layerToolkitTest(layerOrchestration, layerAdapters, providers, layerSettings).pipe(
       Layer.provide(DispatchPolicy.layerFromPath(policyPath)),
       Layer.provideMerge(layerLogger),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -1204,7 +1226,11 @@ interface RunStartCase {
   /** The follow-up's failure; otherwise it runs on `runs`. */
   readonly refusal?: string;
   readonly runs?: ModelSelection;
+  /** The Codex models the parent's workspace lists in place of the machine's. */
+  readonly workspace?: ReadonlyArray<ServerProviderModel>;
 }
+
+const astraHere = "astra-here";
 
 const runStartCases: ReadonlyArray<RunStartCase> = [
   {
@@ -1259,6 +1285,38 @@ const runStartCases: ReadonlyArray<RunStartCase> = [
     target: "unrecorded",
     policyLater: true,
     refusal: astraRunMedium,
+  },
+  // An alias only the workspace lists resolves to Astra at acceptance and at run start alike.
+  {
+    label: "workspace-alias-configured-medium",
+    parent: opusParent,
+    workspace: [
+      describedModel(solModel, codexPolicyOptions, [solAlias]),
+      describedModel(astraModel, codexPolicyOptions, [astraHere]),
+    ],
+    target: {
+      providerInstanceId: codexInstanceId,
+      model: astraHere,
+      options: [reasoningEffort("high")],
+    },
+    configure: codexRun(astraHere, reasoningEffort("medium")),
+    refusal: astraRunMedium,
+  },
+  // A workspace model shadowing the machine's Sol alias is unlisted at acceptance and at run start.
+  {
+    label: "workspace-shadows-machine-alias",
+    parent: opusParent,
+    workspace: [
+      describedModel(solModel, codexPolicyOptions),
+      describedModel(astraModel, codexPolicyOptions),
+      describedModel(solAlias, codexPolicyOptions),
+    ],
+    target: {
+      providerInstanceId: codexInstanceId,
+      model: solAlias,
+      options: [reasoningEffort("medium")],
+    },
+    runs: codexRun(solAlias, reasoningEffort("medium")),
   },
 ];
 
@@ -1918,9 +1976,9 @@ describe("orchestrator MCP toolkit", () => {
 
   it.live.each(runStartCases)(
     "re-checks a delegated child's agent run against the policy at start: $label",
-    ({ label, parent, target, policyLater, configure, refusal, runs }) =>
+    ({ label, parent, target, policyLater, configure, refusal, runs, workspace }) =>
       Effect.gen(function* () {
-        const fixture = yield* makePolicyFixture(`run-start-${label}`, parent);
+        const fixture = yield* makePolicyFixture(`run-start-${label}`, parent, workspace);
         yield* Effect.gen(function* () {
           if (policyLater !== true) yield* fixture.writePolicy();
           const { orchestrator, callTool, parentRun } = yield* startDispatchParent(

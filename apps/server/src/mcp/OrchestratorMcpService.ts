@@ -108,6 +108,8 @@ import {
 import {
   decideDispatch,
   DispatchPolicyReader,
+  findCatalogModel,
+  policyModel,
   unnamedSwitchRefusal,
 } from "../orchestration-v2/DispatchPolicy.ts";
 import type {
@@ -437,10 +439,7 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
 const advertisedModel = (provider: ServerProvider, model: string) =>
-  provider.models.find((candidate) => candidate.slug === model) ??
-  provider.models.find((candidate) =>
-    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-  );
+  findCatalogModel(provider.models, model);
 
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
 function antigravitySuffixedModel(provider: ServerProvider, model: string) {
@@ -1996,7 +1995,7 @@ const make = Effect.gen(function* () {
       driver: provider.driver,
       instanceId,
       model,
-      canonicalModel: advertised?.slug ?? model,
+      canonicalModel: policyModel(policy, provider, model).canonicalModel,
       options,
       explicitOptionIds: new Set([
         ...(requestedOptions ?? []).map((selection) => selection.id),
