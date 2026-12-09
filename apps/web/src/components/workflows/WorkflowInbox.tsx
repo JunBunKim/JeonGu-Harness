@@ -70,6 +70,7 @@ import {
   type WorkflowThreadTarget,
 } from "./WorkflowRunFeed";
 import { useWorkflowRunPhase, WORKFLOW_TONE_TEXT, WorkflowRunTrack } from "./WorkflowRunProgress";
+import { useCardSources } from "./workflowCardSources";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import {
   workflowInboxLinks,
@@ -1357,6 +1358,7 @@ export function WorkflowInbox({
           ) : (
             <InboxPreview
               key={ask.key}
+              environmentId={environmentId}
               row={selected}
               ask={ask}
               kindLabel={kindLabel(ask.kind)}
@@ -1577,6 +1579,7 @@ function RowAge({ value, nowMs }: { readonly value: string | null; readonly nowM
 }
 
 function InboxPreview({
+  environmentId,
   row,
   ask,
   kindLabel,
@@ -1603,6 +1606,7 @@ function InboxPreview({
   runOpen,
   runDetail,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly row: WorkflowInboxRow;
   readonly ask: WorkflowInboxAsk;
   readonly kindLabel: string;
@@ -1634,6 +1638,7 @@ function InboxPreview({
 }) {
   const gt = useGT();
   const [reasonFocused, setReasonFocused] = useState(false);
+  const sources = useCardSources(environmentId);
   const { view } = ask;
   const { run } = row;
   const armedChoice = view.choices.find((choice) => choice.value === armed) ?? null;
@@ -1723,9 +1728,9 @@ function InboxPreview({
         <ScrollArea
           className="min-h-0 flex-1"
           focusRing={false}
-          inert={viewer !== null || runDetail !== null}
+          inert={viewer !== null || runDetail !== null || sources.isOpen}
         >
-          <div className="max-w-[72ch] px-4 py-3">
+          <div className="max-w-[72ch] px-4 py-3" onClickCapture={sources.onClickCapture}>
             <h3 className="text-sm font-medium">{view.title}</h3>
             {view.body ? (
               <ChatMarkdown text={view.body} cwd={undefined} className="mt-1.5 text-sm" />
@@ -1735,6 +1740,7 @@ function InboxPreview({
         </ScrollArea>
         {runDetail}
         {viewer}
+        {sources.viewer}
       </div>
       <div className="shrink-0 border-t bg-card px-4 py-3">
         {closedElsewhere ? (
