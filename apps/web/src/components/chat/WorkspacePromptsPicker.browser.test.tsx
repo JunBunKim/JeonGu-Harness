@@ -133,18 +133,18 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
   expect(onSubmit).not.toHaveBeenCalled();
   await expect.element(page.getByRole("button", { name: /superpowers Plugin/ })).toBeVisible();
   await expect.element(page.getByRole("button", { name: /blender MCP connection/ })).toBeVisible();
-  await page.getByRole("textbox").fill("reorganize files");
-  const plan = page.getByRole("button", { name: /Plan a file reorganization/ });
-  (plan.element() as HTMLButtonElement).focus();
+  await page.getByRole("textbox").fill("im confused");
+  const explain = page.getByRole("button", { name: /Explain that plainly/ });
+  (explain.element() as HTMLButtonElement).focus();
   await userEvent.keyboard("{Enter}");
   expect(onInsert).toHaveBeenCalledTimes(1);
-  expect(onInsert.mock.calls[0]?.[0]).toContain("Leave all files in place.");
+  expect(onInsert.mock.calls[0]?.[0]).toContain("summarize the last answer in plain words.");
   expect(onSubmit).not.toHaveBeenCalled();
   await trigger.click();
-  await page.getByRole("textbox").fill("too much context");
-  await page.getByRole("button", { name: /hand.?off|fresh thread/i }).click();
+  await page.getByRole("textbox").fill("is it useful or not?");
+  await page.getByRole("button", { name: /Is this worth it\?/ }).click();
   expect(onInsert).toHaveBeenCalledTimes(2);
-  expect(onInsert.mock.calls[1]?.[0]).toMatch(/handoff/i);
+  expect(onInsert.mock.calls[1]?.[0]).toMatch(/^Is this worth continuing\?/);
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
@@ -181,7 +181,7 @@ it("keeps starters usable while loading and appends a user-selected skill to an 
     );
     await using screen = await render(picker(true));
     await screen.getByRole("button", { name: "Workspace prompts" }).click();
-    await expect.element(page.getByRole("button", { name: /Audit this workspace/ })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: /Resume this thread/ })).toBeEnabled();
     await page.getByRole("button", { name: "Browse skills, plugins and tools" }).click();
     await expect.element(page.getByText(/Reading inventory/)).toBeVisible();
     expect(page.getByRole("button", { name: /deslop Skill/ }).query()).toBeNull();

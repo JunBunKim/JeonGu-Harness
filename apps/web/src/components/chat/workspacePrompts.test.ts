@@ -5,6 +5,7 @@ import {
   type AgentToolsList,
 } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
+import { m } from "../../i18n/messages";
 import {
   findWorkspaceStarters,
   matchesSearch,
@@ -12,20 +13,50 @@ import {
   workspacePromptParagraph,
 } from "./workspacePrompts";
 
-it("finds each starter by what the owner is trying to do", () => {
+it("offers the eight approved starters in order and none of the retired ones", () => {
+  expect(findWorkspaceStarters("").map((row) => m(row.title))).toEqual([
+    "Resume this thread",
+    "Test it and show me proof",
+    "Check or add a skill or tool",
+    "Settle this thread",
+    "Cross-check this",
+    "Explain that plainly",
+    "Are we using the right tools?",
+    "Is this worth it?",
+  ]);
+  const everything = findWorkspaceStarters("")
+    .map((row) => [m(row.title), m(row.detail), row.prompt].join(" "))
+    .join(" ");
+  for (const retired of [
+    "Fix what broke",
+    "Hand off this task to a fresh thread",
+    "Use existing tools and prior work",
+    "Plan a file reorganization",
+  ]) {
+    expect(everything).not.toContain(retired);
+  }
+});
+
+it("finds each starter by the owner's own words", () => {
   const rows = findWorkspaceStarters("");
   for (const [query, index] of [
-    ["too much context", 0],
-    ["hand off current task to next thread", 0],
-    ["what can I reuse", 1],
-    ["missing review", 2],
-    ["verify claims", 3],
-    ["waiting on me", 4],
-    ["audit this workspace", 5],
-    ["conflicting instructions", 6],
-    ["scattered documents", 7],
+    ["continue", 0],
+    ["retry", 0],
+    ["pick up where this stopped", 0],
+    ["test it", 1],
+    ["check it from gemini too", 1],
+    ["did we not already install", 2],
+    ["settle this thread", 3],
+    ["are we all done", 3],
+    ["cross review this with codex astra at ultra", 4],
+    ["im confused", 5],
+    ["what is proposed then", 5],
+    ["why just pstack", 6],
+    ["skill not available everywhere", 6],
+    ["is it useful or not?", 7],
+    ["are these rounds even useful", 7],
   ] as const) {
-    expect(findWorkspaceStarters(query)[0]).toBe(rows[index]);
+    expect([query, findWorkspaceStarters(query)[0]]).toEqual([query, rows[index]]);
   }
 });
 
@@ -230,6 +261,16 @@ it("finds a skill by its composer invocation", () => {
   expect(matchesSearch("$improve", "Skill improve")).toBe(true);
   expect(matchesSearch("/improve", "Skill improve")).toBe(true);
   expect(matchesSearch("$improve", "Skill handoff")).toBe(false);
+});
+
+it("ignores question and exclamation marks the way people type them", () => {
+  expect(matchesSearch("is it useful or not?", "is it useful or not")).toBe(true);
+  expect(matchesSearch("why?", "why just pstack")).toBe(true);
+  expect(matchesSearch("fix it!", "fix it from the start")).toBe(true);
+  expect(matchesSearch("worth it?!", "Is this worth it?")).toBe(true);
+  // Stripping punctuation leaves the words themselves strict.
+  expect(matchesSearch("why?", "what broke")).toBe(false);
+  expect(matchesSearch("?", "anything")).toBe(true);
 });
 
 it("keeps the legacy rows unchanged when an older server sends no catalog", () => {
