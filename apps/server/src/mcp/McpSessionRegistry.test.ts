@@ -36,6 +36,41 @@ const makeRegistry = (now: (() => number) | undefined, httpServer = fakeHttpServ
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
 
+it.effect("reports only the live provider's observed T3 lists without extending its lifetime", () =>
+  Effect.gen(function* () {
+    let now = 1_000;
+    const registry = yield* makeRegistry(() => now);
+    const threadId = ThreadId.make("picker");
+    const provider = ProviderInstanceId.make("codex");
+    const issued = yield* registry.issue({ threadId, providerInstanceId: provider });
+    const session = issued.config.providerSessionId;
+    const rows = (name: string) => [{ name, description: name }];
+    expect(yield* registry.observedTools(threadId, provider)).toBeUndefined();
+    yield* registry.observeTools(session, "direct", rows("delegate_task"));
+    yield* registry.observeTools(session, "deferred", rows("first"));
+    yield* registry.observeTools(session, "deferred", rows("tool_search"));
+    now += 80;
+    const observation = yield* registry.observedTools(threadId, provider);
+    expect(observation?.flatMap((list) => list.tools.map((tool) => tool.name)).sort()).toEqual([
+      "delegate_task",
+      "tool_search",
+    ]);
+    expect(
+      yield* registry.observedTools(threadId, ProviderInstanceId.make("claude")),
+    ).toBeUndefined();
+    now += 21;
+    expect(yield* registry.observedTools(threadId, provider)).toBeUndefined();
+    yield* registry.touch(threadId);
+    const another = yield* registry.issue({ threadId, providerInstanceId: provider });
+    expect(yield* registry.observedTools(threadId, provider)).toBeUndefined();
+    yield* registry.revokeProviderSession(session);
+    expect(yield* registry.observedTools(threadId, provider)).toBeUndefined();
+    yield* registry.observeTools(another.config.providerSessionId, "direct", rows("new"));
+    yield* registry.revokeThread(threadId);
+    expect(yield* registry.observedTools(threadId, provider)).toBeUndefined();
+  }),
+);
+
 it.effect("stores only a token hash, resolves the bearer token, and revokes by thread", () =>
   Effect.gen(function* () {
     let timestamp = 1_000;

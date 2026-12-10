@@ -695,6 +695,7 @@ it.effect(
           Layer.provide(ServerSettings.layerTest()),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              observeTools: () => Effect.void,
               resolve: (presented) =>
                 Effect.succeed(
                   presented === token
@@ -783,6 +784,7 @@ it.effect(
 it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize fallback", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      let captured: readonly string[] = [];
       const token = "providerTokenWithoutDots";
       const scope: McpInvocationContext.McpInvocationScope = {
         environmentId,
@@ -813,6 +815,10 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            observeTools: (_session, _connection, tools) =>
+              Effect.sync(() => {
+                captured = tools.map((tool) => tool.name);
+              }),
             resolve: (presented) =>
               Effect.succeed(
                 presented === token
@@ -877,6 +883,7 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
         result: { tools: ReadonlyArray<{ name: string }> };
       };
       expect(tools.error).toBeUndefined();
+      expect(captured).toEqual(tools.result.tools.map((tool) => tool.name));
       expect(tools.result.tools).toEqual(
         expect.arrayContaining([expect.objectContaining({ name: "probe" })]),
       );
@@ -980,6 +987,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            observeTools: () => Effect.void,
             resolve: (token) =>
               Effect.succeed(
                 token === providerToken
@@ -1231,6 +1239,7 @@ it.effect("gives outside clients an upload URL on the origin their request reach
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            observeTools: () => Effect.void,
             resolve: () => Effect.undefined,
           }),
         ),
@@ -1359,6 +1368,7 @@ it.effect("hides tools for links and refuses another environment while the beta 
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            observeTools: () => Effect.void,
             resolve: (presented) => Effect.succeed(presented === token ? scope : undefined),
           }),
         ),
@@ -1438,6 +1448,7 @@ it.effect("hides tools for links and refuses another environment while the beta 
 it.effect("offers agent feedback tools only while the setting is on, to every client", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      const captured: string[][] = [];
       const agentScope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: "agentToken",
@@ -1472,6 +1483,10 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
         Layer.provide(Layer.mock(Feedback.FeedbackService)({})),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            observeTools: (_session, _connection, tools) =>
+              Effect.sync(() => {
+                captured.push(tools.map((tool) => tool.name));
+              }),
             resolve: (token) => Effect.succeed(token === "agentToken" ? agentScope : undefined),
           }),
         ),
@@ -1559,6 +1574,7 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
       expect(yield* found).toEqual(expect.arrayContaining(["t3_feedback"]));
       for (const token of ["agentToken", "cliToken"]) {
         expect(yield* listed(token)).toEqual(["t3_feedback"]);
+        expect(captured).toEqual([[], ["t3_feedback"]]);
       }
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -1596,6 +1612,7 @@ it.effect(
           Layer.provide(ServerSettings.layerTest()),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              observeTools: () => Effect.void,
               resolve: (token) => Effect.succeed(scopes.get(token)),
             }),
           ),
@@ -1711,6 +1728,7 @@ it.effect("admits an MCP request while the thread's forge lookup has not answere
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            observeTools: () => Effect.void,
             resolve: (token) => Effect.succeed(token === "hungForgeToken" ? scope : undefined),
           }),
         ),
@@ -1808,6 +1826,7 @@ it.effect(
           Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              observeTools: () => Effect.void,
               resolve: () => Effect.undefined,
             }),
           ),
@@ -1908,6 +1927,7 @@ it.effect(
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      let deferredAdvertisement: readonly string[] = [];
       const scopeFor = (token: string): McpInvocationContext.McpThreadInvocationScope => ({
         environmentId,
         requestNamespace: token,
@@ -2018,6 +2038,11 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-proxy-test-" })),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            observeTools: (_session, connection, tools) =>
+              Effect.sync(() => {
+                if (connection === "deferred")
+                  deferredAdvertisement = tools.map((tool) => tool.name).toSorted();
+              }),
             resolve: (token) => Effect.succeed(scopes.get(token)),
           }),
         ),
@@ -2122,6 +2147,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         (yield* deferring.call("tool_search", { query: "browser" })).result?.structuredContent,
       ).toEqual({ tools: [{ name: "preview_open", description: "Opens a browser preview." }] });
       expect(yield* deferring.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
+      expect(deferredAdvertisement).toEqual(["delegate_task", "preview_open", "tool_search"]);
 
       // Proxy deferred mode (Antigravity): returns inputSchema, skips disabled tools and list_changed, keeps fixed list.
       const proxySearchRaw = yield* proxying.callRaw("tool_search", { query: "browser" });

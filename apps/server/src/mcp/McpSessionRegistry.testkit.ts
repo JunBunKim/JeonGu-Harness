@@ -7,6 +7,8 @@ import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 export const layer = Layer.succeed(
   McpSessionRegistry.McpSessionRegistry,
   McpSessionRegistry.McpSessionRegistry.of({
+    observeTools: () => Effect.void,
+    observedTools: () => Effect.undefined,
     issue: ({ threadId, providerInstanceId }) =>
       Effect.succeed({
         config: {
