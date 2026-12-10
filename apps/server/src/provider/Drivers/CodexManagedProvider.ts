@@ -21,8 +21,8 @@ import {
   checkCodexProviderStatus,
   makePendingCodexProvider,
   probeCodexSkillsForCwd,
-  withWorkspaceCatalog,
 } from "../CodexProvider.ts";
+import { withWorkspaceCatalog } from "../codexPluginCatalog.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import {

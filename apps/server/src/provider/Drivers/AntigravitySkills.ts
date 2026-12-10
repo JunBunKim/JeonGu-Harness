@@ -1,5 +1,4 @@
-import type { ServerProviderPlugin, ServerProviderSkill } from "@t3tools/contracts";
-import { providerPluginList } from "@t3tools/provider-core/server/snapshotProbe";
+import type { ServerProviderSkill } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -7,6 +6,13 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { parse as parseYamlDocument } from "yaml";
+
+import {
+  type AntigravityPluginRegistry,
+  antigravitySkillPlugin,
+  collectAntigravityPlugins,
+  readForListing,
+} from "./antigravityPluginCatalog.ts";
 
 /** Match Python os.path.expanduser: USERPROFILE, then HOMEDRIVE+HOMEPATH on Windows; HOME elsewhere. */
 export function resolveAntigravityUserHome(
@@ -254,32 +260,17 @@ function resolveSkillsConfigPath(path: Path.Path, rawPath: string, baseDir: stri
   return path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseDir, rawPath);
 }
 
-export interface AntigravitySkillCatalog {
-  readonly skills: ReadonlyArray<ServerProviderSkill>;
-  /** Plugins registered under the profile's config/plugins, on or off, with or without skills. */
-  readonly plugins: ReadonlyArray<ServerProviderPlugin>;
-}
-
-interface AntigravityDiscoveryInput {
-  readonly cwd: string;
-  readonly userHome: string;
-  /** The instance's GEMINI_HOME, where agy loads plugins from. */
-  readonly profileDirectory: string;
-}
-
 /** Keep read errors typed so workspace snapshots cannot cache partial results. */
-export const discoverAntigravitySkills = (
-  input: AntigravityDiscoveryInput,
-): Effect.Effect<
-  ReadonlyArray<ServerProviderSkill>,
-  AntigravitySkillsProbeError,
-  FileSystem.FileSystem | Path.Path
-> => discoverAntigravityCatalog(input).pipe(Effect.map(({ skills }) => skills));
-
-export const discoverAntigravityCatalog = Effect.fn("discoverAntigravityCatalog")(function* (
-  input: AntigravityDiscoveryInput,
+export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(function* (
+  input: {
+    readonly cwd: string;
+    readonly userHome: string;
+    /** The instance's GEMINI_HOME, where agy loads plugins from. */
+    readonly profileDirectory: string;
+  },
+  registry?: AntigravityPluginRegistry,
 ): Effect.fn.Return<
-  AntigravitySkillCatalog,
+  ReadonlyArray<ServerProviderSkill>,
   AntigravitySkillsProbeError,
   FileSystem.FileSystem | Path.Path
 > {
@@ -318,13 +309,8 @@ export const discoverAntigravityCatalog = Effect.fn("discoverAntigravityCatalog"
       path: skillPath,
       scope,
       enabled: true,
-      ...(pluginName === undefined
-        ? {}
-        : {
-            displayName: `${pluginName}:${skill.name}`,
-            // agy keys a plugin by its folder under config/plugins, as config.json `plugins` does.
-            plugin: { id: pluginName },
-          }),
+      ...(pluginName === undefined ? {} : { displayName: `${pluginName}:${skill.name}` }),
+      ...antigravitySkillPlugin(pluginName),
     });
   });
 
@@ -476,13 +462,16 @@ export const discoverAntigravityCatalog = Effect.fn("discoverAntigravityCatalog"
     );
   }
 
-  /** The skill paths a plugin's manifest adds to its skills/ folder, or undefined when agy skips the plugin. */
+  /**
+   * The skill paths a plugin's manifest adds to its skills/ folder, "off" when the manifest
+   * disables it, or undefined when agy skips the plugin.
+   */
   const readPluginSkillPaths = Effect.fn("readAntigravityPluginSkillPaths")(function* (
     pluginDirectory: string,
     enabled: boolean | undefined,
-    manifestBudget: ScanBudget = budget,
+    manifestBudget: ScanBudget,
   ): Effect.fn.Return<
-    ReadonlyArray<string> | undefined,
+    ReadonlyArray<string> | "off" | undefined,
     AntigravitySkillsProbeError,
     FileSystem.FileSystem
   > {
@@ -502,8 +491,8 @@ export const discoverAntigravityCatalog = Effect.fn("discoverAntigravityCatalog"
       const manifest = decodePluginManifest(raw.replace(/^\uFEFF/, ""));
       if (manifest._tag === "None") return undefined;
       const { $schema, disabled, skills } = manifest.value;
-      // agy skips a manifest-disabled plugin unless config.json enables it.
-      if (disabled === true && enabled !== true) return undefined;
+      // agy keeps a manifest-disabled plugin off unless config.json enables it.
+      if (disabled === true && enabled !== true) return "off";
       if (typeof $schema === "string" && $schema.startsWith(AGENT_PLUGINS_SCHEMA_PREFIX)) return [];
       return (typeof skills === "string" ? [skills] : (skills ?? [])).map((entry) =>
         path.resolve(pluginDirectory, entry),
@@ -513,7 +502,6 @@ export const discoverAntigravityCatalog = Effect.fn("discoverAntigravityCatalog"
   });
 
   const pluginsDirectory = path.join(input.profileDirectory, "config", "plugins");
-  const registered: Array<ServerProviderPlugin> = [];
   const plugins = yield* readIfPresent(
     fileSystem.readDirectory(pluginsDirectory),
     pluginsDirectory,
@@ -534,24 +522,26 @@ export const discoverAntigravityCatalog = Effect.fn("discoverAntigravityCatalog"
     const preferences = config === undefined ? undefined : decodePluginPreferences(config);
     const pluginPreferences = preferences?._tag === "Some" ? preferences.value.plugins : undefined;
     for (const plugin of plugins.toSorted()) {
-      // config.json's own answer: on, off, or not set (the manifest then decides).
-      const configured = pluginPreferences?.[plugin]?.enabled;
-      const enabled = configured !== false;
+      const enabled = pluginPreferences?.[plugin]?.enabled;
+      // A plugin config.json turns off is read only to list it, on a budget of its own.
+      const listOnly = enabled === false;
       const pluginDirectory = path.join(pluginsDirectory, plugin);
-      const readInfo = readIfPresent(fileSystem.stat(pluginDirectory), pluginDirectory);
-      const info = yield* enabled ? readInfo : readInfo.pipe(Effect.orElseSucceed(() => undefined));
+      const info = yield* readForListing(
+        listOnly,
+        readIfPresent(fileSystem.stat(pluginDirectory), pluginDirectory),
+      );
       if (info?.type !== "Directory") continue;
-      // A plugin that is off still counts as registered when agy could load its manifest. Its
-      // read has its own budget and failures, so it cannot cut the enabled plugins' scan short.
-      const manifestSkillPaths = enabled
-        ? yield* readPluginSkillPaths(pluginDirectory, configured)
-        : yield* readPluginSkillPaths(pluginDirectory, configured, {
-            remainingBytes: MAX_SKILL_BYTES,
-            remainingEntries: 0,
-          }).pipe(Effect.orElseSucceed(() => undefined));
+      const manifestSkillPaths = yield* readForListing(
+        listOnly,
+        readPluginSkillPaths(
+          pluginDirectory,
+          enabled,
+          listOnly ? { remainingBytes: MAX_SKILL_BYTES, remainingEntries: 0 } : budget,
+        ),
+      );
       if (manifestSkillPaths === undefined) continue;
-      registered.push({ id: plugin, enabled });
-      if (!enabled) continue;
+      registry?.add(plugin, !listOnly && manifestSkillPaths !== "off");
+      if (listOnly || manifestSkillPaths === "off") continue;
       yield* scanDirectory(
         path.join(pluginDirectory, "skills"),
         "user",
@@ -564,8 +554,10 @@ export const discoverAntigravityCatalog = Effect.fn("discoverAntigravityCatalog"
       }
     }
   }
-  return {
-    skills: [...skillsByName.values()].sort((left, right) => left.name.localeCompare(right.name)),
-    plugins: providerPluginList(registered),
-  };
+  return [...skillsByName.values()].sort((left, right) => left.name.localeCompare(right.name));
 });
+
+/** The skills agy would load in `cwd`, and the plugins registered in its profile, on or off. */
+export const discoverAntigravityCatalog = (
+  input: Parameters<typeof discoverAntigravitySkills>[0],
+) => collectAntigravityPlugins((registry) => discoverAntigravitySkills(input, registry));

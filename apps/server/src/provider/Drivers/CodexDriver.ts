@@ -36,10 +36,10 @@ import {
   makeCodexAppServerHelper,
   makePendingCodexProvider,
   makeCodexSkillsProbe,
-  withWorkspaceCatalog,
   probeCodexUsageLimits,
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
+import { withWorkspaceCatalog } from "../codexPluginCatalog.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
 import {
   watchDirectoryEntry,

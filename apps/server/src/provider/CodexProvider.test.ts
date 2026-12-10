@@ -12,7 +12,6 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
-import type { ServerProvider } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
@@ -22,9 +21,7 @@ import {
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
-  parseCodexPluginListResponse,
   parseCodexSkillsListResponse,
-  withWorkspaceCatalog,
 } from "./CodexProvider.ts";
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
@@ -533,66 +530,3 @@ it.effect("leaves Codex plugins unreported when Codex cannot list them", () =>
     assert.isFalse("plugins" in catalog);
   }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.scoped),
 );
-
-it("keeps installed Codex plugins with or without skills, on or off, by id", () => {
-  assert.deepStrictEqual(
-    parseCodexPluginListResponse({
-      marketplaces: [
-        {
-          name: "openai-curated",
-          plugins: [
-            codexPluginSummary({
-              id: "superpowers@openai-curated",
-              name: "superpowers",
-              installed: true,
-              enabled: true,
-            }),
-            // Listed in the marketplace but never installed.
-            codexPluginSummary({
-              id: "linear@openai-curated",
-              name: "linear",
-              installed: false,
-              enabled: false,
-            }),
-          ],
-        },
-        {
-          name: "team-market",
-          plugins: [
-            // Same registered name from another marketplace stays its own row.
-            codexPluginSummary({
-              id: "superpowers@team-market",
-              name: "superpowers",
-              installed: true,
-              enabled: false,
-            }),
-            // A hook-only plugin has no skills to own, and is still listed.
-            codexPluginSummary({
-              id: "format-on-save@team-market",
-              name: "format-on-save",
-              installed: true,
-              enabled: true,
-            }),
-          ],
-        },
-      ],
-    }),
-    [
-      { id: "format-on-save@team-market", name: "format-on-save", enabled: true },
-      { id: "superpowers@openai-curated", name: "superpowers", enabled: true },
-      { id: "superpowers@team-market", name: "superpowers", enabled: false },
-    ],
-  );
-});
-
-it("narrows a Codex machine snapshot to a folder without keeping its home-only plugin list", () => {
-  const machine: Pick<ServerProvider, "skills" | "plugins"> = {
-    skills: [],
-    plugins: [{ id: "home@local", enabled: true }],
-  };
-  assert.deepStrictEqual(withWorkspaceCatalog(machine, { skills: [] }), { skills: [] });
-  assert.deepStrictEqual(
-    withWorkspaceCatalog(machine, { skills: [], plugins: [{ id: "repo@x", enabled: false }] }),
-    { skills: [], plugins: [{ id: "repo@x", enabled: false }] },
-  );
-});

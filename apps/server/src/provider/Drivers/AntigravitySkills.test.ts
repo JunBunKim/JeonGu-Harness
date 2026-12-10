@@ -203,6 +203,52 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
     }),
   );
 
+  it.effect(
+    "lists a manifest-disabled plugin as off, with no skills, unless config.json enables it",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workspace = yield* makeWorkspace();
+        const plugins = path.join(workspace.profileDirectory, "config", "plugins");
+        for (const [plugin, manifest] of [
+          ["ok", { name: "ok" }],
+          // config.json leaves `enabled` unset, so the manifest's `disabled` decides.
+          ["quiet", { name: "quiet", disabled: true }],
+          ["back", { name: "back", disabled: true }],
+          ["both-off", { name: "both-off", disabled: true }],
+        ] as const) {
+          yield* writeSkill(
+            path.join(plugins, plugin, "skills", `${plugin}-skill`),
+            `---\nname: ${plugin}-skill\ndescription: From ${plugin}.\n---\n`,
+          );
+          yield* fileSystem.writeFileString(
+            path.join(plugins, plugin, "plugin.json"),
+            JSON.stringify(manifest),
+          );
+        }
+        yield* fileSystem.writeFileString(
+          path.join(workspace.profileDirectory, "config", "config.json"),
+          JSON.stringify({
+            plugins: { quiet: {}, back: { enabled: true }, "both-off": { enabled: false } },
+          }),
+        );
+
+        const catalog = yield* discoverAntigravityCatalog(workspace);
+        assert.deepEqual(
+          catalog.skills.map(({ name }) => name),
+          ["back-skill", "ok-skill"],
+        );
+        // agy reads and keeps each manifest; a disabled one is installed but off, as config-off is.
+        assert.deepEqual(catalog.plugins, [
+          { id: "back", enabled: true },
+          { id: "both-off", enabled: false },
+          { id: "ok", enabled: true },
+          { id: "quiet", enabled: false },
+        ]);
+      }),
+  );
+
   it.effect.skipIf(!symlinksSupported)(
     "follows directory symlinks used to install shared skills",
     () =>
