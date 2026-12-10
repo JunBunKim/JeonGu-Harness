@@ -22081,5 +22081,8 @@
   "545d68978b0018b2": "This server lists only this project's resources. ",
   "124183a824c748e8": ["Incomplete, not reported yet: ", ["gaps"], ". "],
   "28f3512d4f83f302": "카탈로그에 일부 항목이 누락되어 있습니다. ",
-  "50eb8984a6890880": "Elsewhere on this environment"
+  "50eb8984a6890880": "Elsewhere on this environment",
+  "42088e7f99ad8bb6": "팀",
+  "445a8018ff6563b0": "프로필을 읽을 수 없음",
+  "4c0373c8ffeacc67": "이전"
 }
