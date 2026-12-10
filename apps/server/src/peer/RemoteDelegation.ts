@@ -6,6 +6,7 @@ import {
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
+  type OrchestratorMcpProviderCapability,
   type OrchestratorMcpTaskCancelResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
@@ -32,6 +33,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
+import { withLegacyUltracodeEffort } from "@t3tools/shared/model";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -43,6 +45,11 @@ import {
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
+import {
+  decideDispatch,
+  DispatchPolicyReader,
+  policyRow,
+} from "../orchestration-v2/DispatchPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -166,6 +173,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
+  const dispatchPolicyReader = yield* Effect.serviceOption(DispatchPolicyReader);
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -230,15 +238,13 @@ const make = Effect.gen(function* () {
 
   /** The instance there of the driver the caller named, preferring the one this thread runs on, as a task here does. */
   const resolveRemoteInstance = Effect.fn("RemoteDelegation.resolveRemoteInstance")(function* (
-    scope: ThreadScope,
-    environmentId: EnvironmentId,
+    providers: ReadonlyArray<OrchestratorMcpProviderCapability>,
     requested: {
       readonly driverKind: ProviderDriverKind;
       readonly providerInstanceId: ProviderInstanceId | undefined;
       readonly inheritedInstanceId: ProviderInstanceId;
     },
   ) {
-    const { providers } = yield* forwarding.call(scope, RemoteCapabilitiesTool, environmentId, {});
     if (requested.providerInstanceId !== undefined) {
       const named = providers.find(
         (provider) => provider.providerInstanceId === requested.providerInstanceId,
@@ -302,13 +308,51 @@ const make = Effect.gen(function* () {
             'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.',
         });
       }
+      // One key for the launch there and the record here, so a retry finds both.
+      // Both are scoped to the provider session, as every key a caller passes is:
+      // the forwarder scopes the launch's, and the record's names it.
+      const key = input.clientRequestId ?? (yield* random.uuidV4());
+      const commandId = CommandId.make(
+        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+      );
+      const link = yield* links.get(target.environmentId).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.orElseSucceed(() => undefined),
+      );
+      const there = link?.label ?? target.environmentId;
+      // A retry of an accepted task replays it as recorded, whatever the policy says now.
+      const policy =
+        Option.isNone(dispatchPolicyReader) || (yield* threads.hasReceipt(commandId))
+          ? undefined
+          : yield* dispatchPolicyReader.value.read;
+      const readProvidersThere = (search?: string) =>
+        forwarding
+          .call(
+            scope,
+            RemoteCapabilitiesTool,
+            target.environmentId,
+            search === undefined ? {} : { search },
+          )
+          .pipe(Effect.map(({ providers }) => providers));
+      // The policy is held to what that environment lists, so a failed read refuses the task.
+      const readProvidersForPolicy = (search?: string) =>
+        readProvidersThere(search).pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Cannot check this task against the dispatch policy: orchestrator_capabilities in ${there} failed: ${error.message}`,
+              }),
+          ),
+        );
+      const providersThere = policy === undefined ? undefined : yield* readProvidersForPolicy();
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
       const instanceId =
         target.driverKind === undefined
           ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(scope, target.environmentId, {
+          : yield* resolveRemoteInstance(providersThere ?? (yield* readProvidersThere()), {
               driverKind: target.driverKind,
               providerInstanceId: target.providerInstanceId,
               inheritedInstanceId: inherited.instanceId,
@@ -316,9 +360,15 @@ const make = Effect.gen(function* () {
       const model =
         target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
       if (model === undefined) {
+        const choices =
+          providersThere
+            ?.find((candidate) => candidate.providerInstanceId === instanceId)
+            ?.models.map((candidate) => candidate.id) ?? [];
         return yield* new OrchestratorMcpFailure({
           code: "target_required",
-          message: "Pass target.model from orchestrator_capabilities with this environmentId.",
+          message: `Pass target.model from orchestrator_capabilities with this environmentId.${
+            choices.length === 0 ? "" : ` Choices for ${instanceId}: ${choices.join(", ")}.`
+          }`,
         });
       }
       const inheritedOptions =
@@ -344,6 +394,67 @@ const make = Effect.gen(function* () {
                 ),
               ),
             ));
+      const offeredThere = (providers: ReadonlyArray<OrchestratorMcpProviderCapability>) => {
+        const provider = providers.find((candidate) => candidate.providerInstanceId === instanceId);
+        return { provider, model: provider?.models.find((candidate) => candidate.id === model) };
+      };
+      const listedThere = providersThere === undefined ? undefined : offeredThere(providersThere);
+      // The default list leaves out hidden, legacy and long-tail models, which a search finds.
+      const searchedThere =
+        listedThere === undefined || listedThere.model !== undefined
+          ? undefined
+          : offeredThere(yield* readProvidersForPolicy(model));
+      const modelThere = listedThere?.model ?? searchedThere?.model;
+      const driverThere = (listedThere?.provider ?? searchedThere?.provider)?.driverKind;
+      // A name that is neither an id there nor a policy id is held back only when a search there
+      // finds a policy model for it, as an alias such as `opus` would; any other name is the
+      // destination's to accept or refuse, as upstream.
+      const isPolicyId = (id: string) =>
+        driverThere !== undefined && policyRow(policy, driverThere, id) !== undefined;
+      if (modelThere === undefined && !isPolicyId(model)) {
+        const found = searchedThere?.provider?.models.map((candidate) => candidate.id) ?? [];
+        if (found.some(isPolicyId)) {
+          const listed = listedThere?.provider?.models.map((candidate) => candidate.id) ?? [];
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `${model} is not a model id that ${there} lists for ${instanceId}. Choices: ${(listed.length === 0 ? found : listed).join(", ")}.`,
+          });
+        }
+      }
+      // The receiver runs a legacy `effort: "ultracode"` as xhigh plus the toggle; so does the record.
+      const ultracodeToggle = modelThere?.options?.some(
+        (option) =>
+          option.id === "ultracode" && option.values.every((value) => typeof value === "boolean"),
+      );
+      const decision = decideDispatch({
+        policy,
+        // Under a policy the instance was read there, so its driver is known; nothing else reads it.
+        driver: driverThere ?? "remote",
+        instanceId,
+        model,
+        canonicalModel: model,
+        options: ultracodeToggle
+          ? withLegacyUltracodeEffort(
+              [{ id: "ultracode", label: "Ultracode", type: "boolean" }],
+              options,
+            )
+          : options,
+        explicitOptionIds: new Set(target.options?.map((option) => option.id)),
+        // An instance in another environment is never the parent's own provider.
+        genuineInheritance: false,
+        reasoningOptionId: undefined,
+        canFill: (id, value) =>
+          modelThere?.options?.some(
+            (option) => option.id === id && option.values.includes(value),
+          ) ?? false,
+      });
+      if (decision.kind === "refuse") {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: decision.message,
+        });
+      }
+      if (decision.warning !== undefined) yield* Effect.logWarning(decision.warning);
       // Modes asked for are checked against this thread. Omitted ones are left
       // to the other side, which inherits this thread's modes capped by the
       // link's access, so a narrower link still takes the task.
@@ -361,10 +472,6 @@ const make = Effect.gen(function* () {
         parent.thread.projectId,
         target.projectId,
       );
-      // One key for the launch there and the record here, so a retry finds both.
-      // Both are scoped to the provider session, as every key a caller passes is:
-      // the forwarder scopes the launch's, and the record's names it.
-      const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
       const launched = yield* forwarding.call(
@@ -374,7 +481,11 @@ const make = Effect.gen(function* () {
         {
           projectId,
           title,
-          modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+          modelSelection: {
+            instanceId,
+            model,
+            ...(decision.options === undefined ? {} : { options: decision.options }),
+          },
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
           message: task,
@@ -387,17 +498,10 @@ const make = Effect.gen(function* () {
           },
         },
       );
-      const link = yield* links.get(target.environmentId).pipe(
-        Effect.map(Option.getOrUndefined),
-        Effect.orElseSucceed(() => undefined),
-      );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
         threadId: launched.threadId,
-        label: link?.label ?? target.environmentId,
+        label: there,
         title,
         ...(launched.runId === null ? {} : { runId: launched.runId }),
       };
@@ -413,6 +517,7 @@ const make = Effect.gen(function* () {
           // The driver runs there; this side only labels the task with it.
           driver: ProviderDriverKind.make("remote"),
           modelSelection: launched.modelSelection,
+          dispatch: decision.dispatch,
           remoteChild,
           completionWake: input.mode === "wait" ? "settled_only" : "always",
         })

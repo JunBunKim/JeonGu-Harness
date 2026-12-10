@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { discoverAntigravitySkills } from "./AntigravitySkills.ts";
+import { discoverAntigravityCatalog, discoverAntigravitySkills } from "./AntigravitySkills.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
 const writeSkill = Effect.fn("writeSkill")(function* (directory: string, contents: string) {
@@ -120,6 +120,51 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
           "solo:solo-skill",
         ],
       );
+      // The plugin is the profile folder agy loads and keys in config.json, not the manifest name.
+      assert.deepEqual(
+        (yield* discoverAntigravitySkills(input)).map(({ plugin }) => plugin?.id),
+        ["demo", "demo", "demo", "demo", "solo", "solo"],
+      );
+      // Registered plugins are listed on or off; a folder without a manifest is not one.
+      assert.deepEqual((yield* discoverAntigravityCatalog(input)).plugins, [
+        { id: "demo", enabled: true },
+        { id: "off", enabled: false },
+        { id: "solo", enabled: true },
+      ]);
+    }),
+  );
+
+  it.effect("lists plugins with no skills, and leaves out folders agy would not load", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspace = yield* makeWorkspace();
+      const plugins = path.join(workspace.profileDirectory, "config", "plugins");
+      // Tools only: an MCP config and a manifest, no skills at all.
+      yield* fileSystem.makeDirectory(path.join(plugins, "tools-only"), { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(plugins, "tools-only", "plugin.json"),
+        JSON.stringify({ name: "tools-only" }),
+      );
+      yield* fileSystem.writeFileString(path.join(plugins, "tools-only", "mcp.json"), "{}");
+      // agy skips a plugin whose manifest is missing or does not parse.
+      yield* fileSystem.makeDirectory(path.join(plugins, "no-manifest"), { recursive: true });
+      yield* fileSystem.makeDirectory(path.join(plugins, "broken"), { recursive: true });
+      yield* fileSystem.writeFileString(path.join(plugins, "broken", "plugin.json"), "{");
+      // An oversized manifest of a plugin that is off cannot fail the workspace scan.
+      yield* fileSystem.makeDirectory(path.join(plugins, "huge-off"), { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(plugins, "huge-off", "plugin.json"),
+        JSON.stringify({ name: "x".repeat(1_100_000) }),
+      );
+      yield* fileSystem.writeFileString(
+        path.join(workspace.profileDirectory, "config", "config.json"),
+        JSON.stringify({ plugins: { "huge-off": { enabled: false } } }),
+      );
+
+      const catalog = yield* discoverAntigravityCatalog(workspace);
+      assert.deepEqual(catalog.skills, []);
+      assert.deepEqual(catalog.plugins, [{ id: "tools-only", enabled: true }]);
     }),
   );
 
