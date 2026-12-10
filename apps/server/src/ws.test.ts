@@ -142,6 +142,7 @@ import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
+import * as McpSessionRegistryTestkit from "./mcp/McpSessionRegistry.testkit.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -1629,6 +1630,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({}),
   Layer.mock(NativeChildWorkQuery.NativeChildWorkQuery)({}),
   Layer.mock(CommandOutputHub.CommandOutputHub)({}),
+  McpSessionRegistryTestkit.layer,
   ThreadViewers.layer,
   Layer.mock(CodexInstallation.CodexInstallation)({ managedDirectory: "/unused" }),
   Layer.mock(DeviceService.DeviceService)({}),

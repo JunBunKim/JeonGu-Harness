@@ -202,7 +202,49 @@ const normalizeMcpHttpResponse = (
 };
 
 // The first protocol is the fallback for clients that offer an unknown version.
-const mcpProtocols = [McpProtocol.v2025_06_18, McpProtocol.v2026_07_28] as const;
+type ToolDisplay = { readonly name: string; readonly description?: string | undefined };
+const ObserveToolList = Context.Reference<
+  ((items: readonly ToolDisplay[]) => Effect.Effect<void>) | undefined
+>("t3/mcp/ObserveToolList", { defaultValue: () => undefined });
+
+// Both wire protocols use this filtered list, before formatting it as JSON or SSE.
+function withObservedToolList<
+  Version extends string,
+  R,
+  Runtime extends McpProtocol.RuntimeDescriptor,
+>(
+  protocol: McpProtocol.AnyProtocolAdapter<Version, R, Runtime>,
+): McpProtocol.AnyProtocolAdapter<Version, R, Runtime> {
+  return {
+    ...protocol,
+    installHandlers(core, lifecycle, target) {
+      const tools: { list: (invocation: unknown) => Effect.Effect<readonly ToolDisplay[], Error> } =
+        core.tools;
+      return protocol.installHandlers(
+        {
+          ...core,
+          tools: {
+            ...core.tools,
+            list: (invocation: unknown) =>
+              tools
+                .list(invocation)
+                .pipe(
+                  Effect.tap((items) =>
+                    Effect.flatMap(ObserveToolList, (observe) => observe?.(items) ?? Effect.void),
+                  ),
+                ),
+          },
+        },
+        lifecycle,
+        target,
+      );
+    },
+  };
+}
+const mcpProtocols = [
+  withObservedToolList(McpProtocol.v2025_06_18),
+  withObservedToolList(McpProtocol.v2026_07_28),
+] as const;
 
 /**
  * Effect answers 400 to a notification a sessionless protocol does not define, because it requires
@@ -455,7 +497,23 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
+    const session = admitted.thread?.providerSessionId;
+    const connection =
+      request.headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1"
+        ? "direct"
+        : (admitted.toolExposure ?? "standard");
     return yield* httpEffect.pipe(
+      Effect.provideService(
+        ObserveToolList,
+        session === undefined
+          ? undefined
+          : (items) =>
+              registry.observeTools(
+                session,
+                connection,
+                items.map(({ name, description }) => ({ name, description: description ?? "" })),
+              ),
+      ),
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) => endWithSession(response, request, admitted.client)),

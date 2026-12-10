@@ -61,6 +61,7 @@ export function listAgentTools(input: {
   readonly projectId: ProjectId | null;
   readonly overrides: ThreadToolOverrides | undefined;
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly pickerProvider?: ProviderInstanceId | undefined;
   /** The folder the thread's agents work in; its scanned skills replace the machine's, as in the composer. */
   readonly cwd?: string | undefined;
 }): AgentToolsList {
@@ -75,7 +76,7 @@ export function listAgentTools(input: {
       const own = projectEntries !== undefined && Object.hasOwn(projectEntries, name);
       return {
         name,
-        summary: mcpServerTransportSummary(server.transport),
+        summary: input.pickerProvider ? "" : mcpServerTransportSummary(server.transport),
         definedBy: own && projectEntries[name]!.transport !== undefined ? "project" : "settings",
         settingsEnabled: server.enabled,
         enabled: effective.mcpServers[name]!.enabled,
@@ -87,6 +88,7 @@ export function listAgentTools(input: {
     { name: string; description?: string; providers: ProviderInstanceId[] }
   >();
   for (const provider of input.providers) {
+    if (input.pickerProvider && provider.instanceId !== input.pickerProvider) continue;
     const workspace = provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === input.cwd);
     for (const skill of workspace?.skills ?? provider.skills) {
       if (!skill.enabled) continue;

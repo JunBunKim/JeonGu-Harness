@@ -330,6 +330,58 @@ describe("provider status deltas", () => {
   });
 });
 
+describe("provider plugins", () => {
+  it("leave plugins unreported for older data and keep reported lists, empty or not", () => {
+    const older = decodeServerProvider({
+      ...baseProviderSnapshot,
+      workspaceSnapshots: [
+        { cwd: "/repo", checkedAt: baseProviderSnapshot.checkedAt, slashCommands: [], skills: [] },
+      ],
+    });
+    // Absent is unreported, not an empty list.
+    expect(older).not.toHaveProperty("plugins");
+    expect(older.workspaceSnapshots?.[0]).not.toHaveProperty("plugins");
+
+    const plugins = [
+      { id: "format-on-save@shop", name: "format-on-save", enabled: true },
+      { id: "tools@alpha", name: "tools", enabled: true },
+      { id: "tools@beta", name: "tools", enabled: false },
+    ];
+    const reported = decodeServerProvider({
+      ...baseProviderSnapshot,
+      plugins: [],
+      workspaceSnapshots: [
+        {
+          cwd: "/repo",
+          checkedAt: baseProviderSnapshot.checkedAt,
+          slashCommands: [],
+          skills: [],
+          plugins,
+        },
+      ],
+    });
+    expect(reported.plugins).toEqual([]);
+    expect(reported.workspaceSnapshots?.[0]?.plugins).toEqual(plugins);
+
+    const codec = Schema.toCodecJson(ServerConfigProviderStatusDeltasPayload);
+    const wire = JSON.parse(
+      JSON.stringify(Schema.encodeSync(codec)({ providers: serverProviderDeltas([], [reported]) })),
+    );
+    expect(applyServerProviderDeltas([], Schema.decodeUnknownSync(codec)(wire).providers)).toEqual([
+      reported,
+    ]);
+  });
+
+  it("rejects a plugin row without an id or an on/off state", () => {
+    expect(() =>
+      decodeServerProvider({ ...baseProviderSnapshot, plugins: [{ id: " ", enabled: true }] }),
+    ).toThrow();
+    expect(() =>
+      decodeServerProvider({ ...baseProviderSnapshot, plugins: [{ id: "tools@alpha" }] }),
+    ).toThrow();
+  });
+});
+
 describe("server config forward compatibility", () => {
   it("drops providers this build cannot decode instead of failing the whole array", () => {
     const decodedBase = decodeServerProvider(baseProviderSnapshot);

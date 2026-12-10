@@ -259,6 +259,8 @@ import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
 import { getComposerPromptInjectionState, getComposerReasoningStep } from "./composerProviderState";
+import { WorkspacePromptsPicker } from "./WorkspacePromptsPicker";
+import { workspacePromptParagraph } from "./workspacePrompts";
 import { readPromptUltrathink } from "./TraitsPicker";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 import {
@@ -4787,6 +4789,38 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {composerAttachButton && !dictationTakesFooter ? (
                   <div className="me-2">{composerAttachButton}</div>
                 ) : null}
+                {activeProjectId &&
+                  selectedProviderEntry &&
+                  !dictationTakesFooter &&
+                  !activePendingApproval &&
+                  !activePendingUserInput &&
+                  canInsertComposerText && (
+                    <WorkspacePromptsPicker
+                      key={JSON.stringify([
+                        environmentId,
+                        activeProjectId,
+                        gitCwd,
+                        selectedProviderEntry.instanceId,
+                        draftId,
+                        activeThreadId,
+                      ])}
+                      environmentId={environmentId}
+                      projectId={activeProjectId}
+                      projectName={projectName ?? gitCwd ?? activeProjectId}
+                      cwd={gitCwd}
+                      checkWorkspaceSkills={refreshWorkspaceSnapshotOnTyping}
+                      provider={selectedProviderEntry.instanceId}
+                      providerName={selectedProviderEntry.displayName}
+                      threadId={routeKind === "server" ? activeThreadId : null}
+                      skills={selectedProviderSkills}
+                      scanning={workspaceSkillsScanning}
+                      onInsert={(text) =>
+                        insertComposerTextAtEndStable(
+                          workspacePromptParagraph(promptRef.current, text),
+                        )
+                      }
+                    />
+                  )}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"

@@ -21,15 +21,29 @@ import {
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
+  parseCodexSkillsListResponse,
 } from "./CodexProvider.ts";
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
 
-function makeFakeCodexAppServers() {
+const codexPluginSummary = (input: {
+  readonly id: string;
+  readonly name: string;
+  readonly installed: boolean;
+  readonly enabled: boolean;
+}) => ({
+  ...input,
+  authPolicy: "ON_USE" as const,
+  installPolicy: "AVAILABLE" as const,
+  source: { type: "local" as const, path: `/plugins/${input.name}` },
+});
+
+function makeFakeCodexAppServers(options: { readonly pluginList?: "answer" | "fail" } = {}) {
   const helpers: Array<{
     readonly codexHome: unknown;
     readonly crash: Effect.Effect<void>;
     readonly requests: Array<unknown>;
+    readonly pluginRequests: Array<unknown>;
     closed: boolean;
   }> = [];
   // `busy` stands in for `pgrep -g`: whether Codex's process group still runs its startup work.
@@ -69,12 +83,18 @@ function makeFakeCodexAppServers() {
         codexHome: command._tag === "StandardCommand" ? command.options.env?.CODEX_HOME : undefined,
         crash,
         requests: [] as Array<unknown>,
+        pluginRequests: [] as Array<unknown>,
         closed: false,
       };
       helpers.push(helper);
       yield* Effect.addFinalizer(() => Effect.sync(() => (helper.closed = true)));
       const respond = (id: unknown, result: unknown) =>
         Queue.offer(output, new TextEncoder().encode(`${JSON.stringify({ id, result })}\n`));
+      const respondError = (id: unknown, message: string) =>
+        Queue.offer(
+          output,
+          new TextEncoder().encode(`${JSON.stringify({ id, error: { code: -32601, message } })}\n`),
+        );
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(900_000_000 + helpers.length),
         exitCode: Deferred.await(exited),
@@ -106,6 +126,38 @@ function makeFakeCodexAppServers() {
                 return startupWork.holdAccount
                   ? Deferred.succeed(startupWork.accountRequested, undefined)
                   : respond(frame.id, { account: null, requiresOpenaiAuth: true });
+              }
+              if (frame.method === "plugin/list") {
+                helper.pluginRequests.push(frame.params);
+                if (options.pluginList === "fail") {
+                  return respondError(frame.id, "Method not found");
+                }
+                const cwd = frame.params?.cwds?.[0];
+                return respond(frame.id, {
+                  marketplaces: [
+                    {
+                      name: "local",
+                      plugins: [
+                        codexPluginSummary({
+                          id: "hooks-only@local",
+                          name: "hooks-only",
+                          installed: true,
+                          enabled: true,
+                        }),
+                        ...(cwd
+                          ? [
+                              codexPluginSummary({
+                                id: `repo-tool@${cwd}`,
+                                name: "repo-tool",
+                                installed: true,
+                                enabled: false,
+                              }),
+                            ]
+                          : []),
+                      ],
+                    },
+                  ],
+                });
               }
               helper.requests.push(frame.params);
               return respond(frame.id, {
@@ -148,7 +200,7 @@ it.effect("reuses one Codex skills helper per launch until it idles out", () =>
     );
     const read = (cwd: string, homePath = "/home-a") =>
       probe({ binaryPath: "codex", homePath, cwd, environment: {} }).pipe(
-        Effect.map((skills) => skills.map((skill) => skill.name)),
+        Effect.map(({ skills }) => skills.map((skill) => skill.name)),
       );
 
     assert.deepStrictEqual(yield* read("/alpha"), ["skill-in-/alpha"]);
@@ -209,6 +261,70 @@ it.effect("closing the provider stops a probed Codex during or after the probe",
     assert.strictEqual(helpers[1]!.closed, true);
   }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
 );
+
+it("passes Codex's owning pluginId through, named only where its cache folder agrees", () => {
+  const cache = "/Users/test/.codex/plugins/cache";
+  const skill = { description: "Skill.", enabled: true, scope: "user" as const };
+  const skills = parseCodexSkillsListResponse(
+    {
+      data: [
+        {
+          cwd: "/repo",
+          errors: [],
+          skills: [
+            {
+              ...skill,
+              name: "superpowers:brainstorm",
+              path: `${cache}/openai-curated/superpowers/1.2.0/skills/brainstorm/SKILL.md`,
+              pluginId: "superpowers@openai-curated",
+            },
+            {
+              ...skill,
+              name: "superpowers:plan",
+              path: `${cache}/team-market/superpowers/0.9.0/skills/plan/SKILL.md`,
+              pluginId: "superpowers@team-market",
+            },
+            // Elsewhere, or disagreeing with the folder, the id alone is reported.
+            {
+              ...skill,
+              name: "linear:triage",
+              path: String.raw`C:\plugins\linear\skills\triage\SKILL.md`,
+              pluginId: "linear@remote",
+            },
+            {
+              ...skill,
+              name: "moved:skill",
+              path: `${cache}/market-a/folder/1.0.0/skills/skill/SKILL.md`,
+              pluginId: "other@market-b",
+            },
+            // A namespaced name or a cache path without a pluginId is not attributed here.
+            { ...skill, name: "github:gh-fix-ci", path: "/Users/test/.codex/skills/x/SKILL.md" },
+            {
+              ...skill,
+              name: "legacy",
+              path: `${cache}/m/legacy/1.0.0/skills/legacy/SKILL.md`,
+              pluginId: null,
+            },
+            { ...skill, name: "blank", path: "/blank/SKILL.md", pluginId: "  " },
+          ],
+        },
+      ],
+    },
+    "/repo",
+  );
+  assert.deepStrictEqual(
+    skills.map((entry) => entry.plugin),
+    [
+      { id: "superpowers@openai-curated", name: "superpowers" },
+      { id: "superpowers@team-market", name: "superpowers" },
+      { id: "linear@remote" },
+      { id: "other@market-b" },
+      undefined,
+      undefined,
+      undefined,
+    ],
+  );
+});
 
 it("maps current Codex model capability fields", () => {
   const capabilities = mapCodexModelCapabilities({
@@ -379,3 +495,38 @@ it("reports native quota only for an OpenAI login on a native route", () => {
   assert.strictEqual(codexCustomEndpoint({ openai_base_url: "https://chatgpt.com/x" }), undefined);
   assert.strictEqual(codexCustomEndpoint({}), undefined);
 });
+
+it.effect("lists each folder's installed Codex plugins from local marketplaces only", () =>
+  Effect.gen(function* () {
+    const { helpers, spawner } = makeFakeCodexAppServers();
+    const probe = yield* makeCodexSkillsProbe().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const catalog = yield* probe({ binaryPath: "codex", cwd: "/alpha", environment: {} });
+
+    assert.deepStrictEqual(catalog.plugins, [
+      { id: "hooks-only@local", name: "hooks-only", enabled: true },
+      { id: "repo-tool@/alpha", name: "repo-tool", enabled: false },
+    ]);
+    // No remote catalog kinds and no refetch, so the read never asks the plugin service.
+    assert.deepStrictEqual(helpers[0]!.pluginRequests, [
+      { marketplaceKinds: ["local"], forceRefetch: false, cwds: ["/alpha"] },
+    ]);
+  }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.scoped),
+);
+
+it.effect("leaves Codex plugins unreported when Codex cannot list them", () =>
+  Effect.gen(function* () {
+    const { spawner } = makeFakeCodexAppServers({ pluginList: "fail" });
+    const probe = yield* makeCodexSkillsProbe().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const catalog = yield* probe({ binaryPath: "codex", cwd: "/alpha", environment: {} });
+
+    assert.deepStrictEqual(
+      catalog.skills.map((skill) => skill.name),
+      ["skill-in-/alpha"],
+    );
+    assert.isFalse("plugins" in catalog);
+  }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.scoped),
+);

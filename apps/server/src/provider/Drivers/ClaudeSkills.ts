@@ -12,6 +12,12 @@ import { parse as parseYamlDocument } from "yaml";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
+import {
+  type ClaudePluginLedger,
+  claudeSkillPlugin,
+  collectClaudePlugins,
+} from "./claudePluginCatalog.ts";
+
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
 
@@ -22,6 +28,8 @@ type ClaudeSkillRoot = {
   readonly scope: ClaudeSkillScope;
   readonly prefix?: string;
   readonly synced?: boolean;
+  /** Claude's enabledPlugins key for the plugin that owns this root: `name@marketplace|inline|synced`. */
+  readonly pluginId?: string;
 };
 
 const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
@@ -275,6 +283,8 @@ const readSkillSettings = Effect.fn("readSkillSettings")(function* (
   const platform = yield* HostProcess.Platform;
   const overridesByName = new Map<string, SkillOverride>();
   const enabledPlugins = new Map<string, boolean>();
+  // Keys whose winning value uses an extended format: T3 cannot tell whether they are on.
+  const extendedPluginKeys = new Set<string>();
   const managedPluginNames = new Set<string>();
   const managedPaths = new Set(claudeManagedSettingsPaths(path, platform, environment));
   let syncedPluginsHidden = false;
@@ -313,12 +323,14 @@ const readSkillSettings = Effect.fn("readSkillSettings")(function* (
     for (const [key, enabled] of Object.entries(parsed?.enabledPlugins ?? {})) {
       if (typeof enabled === "boolean") {
         enabledPlugins.set(key, enabled);
+        extendedPluginKeys.delete(key);
         if (managedPaths.has(settingsPath) && key.includes("@")) {
           managedPluginNames.add(pluginNameKey(key.slice(0, key.indexOf("@"))));
         }
       } else {
         // Extended formats replace lower-precedence values without enabling the plugin here.
         enabledPlugins.delete(key);
+        extendedPluginKeys.add(key);
       }
     }
     // Claude ignores this switch in shared project settings, and honors only false.
@@ -333,6 +345,7 @@ const readSkillSettings = Effect.fn("readSkillSettings")(function* (
   return {
     skillOverrides: overridesByName,
     enabledPlugins,
+    extendedPluginKeys,
     managedPluginNames,
     syncedPluginsHidden,
     syncedSkillsHidden,
@@ -445,6 +458,7 @@ const pluginSkillRoots = Effect.fn("pluginSkillRoots")(function* (
   installPath: string,
   scope: ClaudeSkillScope,
   prefix: string,
+  pluginId: string,
   manifest: typeof PluginManifest.Type | undefined,
   entrySkills?: ReadonlyArray<string>,
 ) {
@@ -459,25 +473,26 @@ const pluginSkillRoots = Effect.fn("pluginSkillRoots")(function* (
       directory: directory === installPath ? defaultDirectory : directory,
       scope,
       prefix,
+      pluginId,
     }));
   }
   const roots: Array<ClaudeSkillRoot> = [];
   const hasDefaultDirectory = yield* fileSystem
     .exists(defaultDirectory)
     .pipe(Effect.orElseSucceed(() => false));
-  if (hasDefaultDirectory) roots.push({ directory: defaultDirectory, scope, prefix });
+  if (hasDefaultDirectory) roots.push({ directory: defaultDirectory, scope, prefix, pluginId });
   const declared = manifest?.skills;
   if (declared === undefined && !hasDefaultDirectory) {
     const hasRootSkill = yield* fileSystem
       .exists(path.join(installPath, "SKILL.md"))
       .pipe(Effect.orElseSucceed(() => false));
-    if (hasRootSkill) roots.push({ directory: installPath, scope, prefix });
+    if (hasRootSkill) roots.push({ directory: installPath, scope, prefix, pluginId });
   }
   const declaredDirectories = yield* containedSkillDirectories(
     installPath,
     typeof declared === "string" ? [declared] : (declared ?? []),
   );
-  for (const directory of declaredDirectories) roots.push({ directory, scope, prefix });
+  for (const directory of declaredDirectories) roots.push({ directory, scope, prefix, pluginId });
   return roots;
 });
 
@@ -543,6 +558,7 @@ const discoverInlinePluginSkillRoots = Effect.fn("discoverInlinePluginSkillRoots
   cwd: string | undefined,
   enabledPlugins: ReadonlyMap<string, boolean>,
   managedPluginNames: ReadonlySet<string>,
+  plugins?: ClaudePluginLedger,
 ) {
   const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
@@ -570,13 +586,16 @@ const discoverInlinePluginSkillRoots = Effect.fn("discoverInlinePluginSkillRoots
       const prefix = manifest?.name ?? path.basename(installPath);
       // A `<name>@inline` setting wins; otherwise the manifest's `defaultEnabled` decides.
       const setting = enabledPlugins.get(`${prefix}@inline`);
-      if (setting === false || (setting === undefined && manifest?.defaultEnabled === false)) {
-        continue;
-      }
+      const off =
+        setting === false || (setting === undefined && manifest?.defaultEnabled === false);
       // Managed enabledPlugins entries, true or false, lock the name against inline copies.
       if (managedPluginNames.has(pluginNameKey(prefix))) continue;
+      plugins?.inline(`${prefix}@inline`, prefix, !off);
+      if (off) continue;
       names.add(pluginNameKey(prefix));
-      roots.push(...(yield* pluginSkillRoots(installPath, "user", prefix, manifest)));
+      roots.push(
+        ...(yield* pluginSkillRoots(installPath, "user", prefix, `${prefix}@inline`, manifest)),
+      );
     }
   }
   return { roots, names };
@@ -589,6 +608,7 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
   inlinePluginNames: ReadonlySet<string>,
   syncedBucket: string | undefined,
   environment: NodeJS.ProcessEnv,
+  plugins?: ClaudePluginLedger,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -653,7 +673,8 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
   });
 
   for (const [key, entries] of Object.entries(installed?.plugins ?? {}).sort()) {
-    if (enabledPlugins.get(key) !== true) continue;
+    // Only `true` loads the plugin; an absent or `false` entry leaves it installed but off.
+    const enabled = enabledPlugins.get(key) === true;
     const applicable = yield* Effect.filter(
       entries.flatMap((entry) => Option.toArray(decodeInstalledPlugin(entry))),
       (record) =>
@@ -682,6 +703,8 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
     const manifest = yield* readPluginManifest(installPath);
     const prefix = manifest?.name ?? key.split("@")[0];
     if (!prefix || inlinePluginNames.has(pluginNameKey(prefix))) continue;
+    plugins?.installed(key, prefix, enabled, scope, Option.isSome(existing));
+    if (!enabled) continue;
     // A registry record whose install is gone loads nothing and claims no namespace.
     if (Option.isSome(existing)) claimedPluginNames.add(pluginNameKey(prefix));
     const separator = key.lastIndexOf("@");
@@ -689,7 +712,9 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
       separator > 0
         ? yield* readRootEntrySkills(key.slice(separator + 1), key.slice(0, separator))
         : undefined;
-    roots.push(...(yield* pluginSkillRoots(installPath, scope, prefix, manifest, entrySkills)));
+    roots.push(
+      ...(yield* pluginSkillRoots(installPath, scope, prefix, key, manifest, entrySkills)),
+    );
   }
   if (syncedBucket === undefined) return roots;
 
@@ -723,9 +748,17 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
     const prefix = manifest?.name ?? directoryName;
     // An installed plugin of the same name, then the first synced row, holds the namespace.
     const key = pluginNameKey(prefix);
-    if (claimedPluginNames.has(key) || disabledSyncedPlugins.has(key)) continue;
+    if (claimedPluginNames.has(key)) continue;
+    const enabled = !disabledSyncedPlugins.has(key);
+    if (plugins) {
+      const written = yield* fileSystem.exists(pluginPath).pipe(Effect.orElseSucceed(() => false));
+      plugins.synced(`${prefix}@synced`, prefix, enabled, written);
+    }
+    if (!enabled) continue;
     claimedPluginNames.add(key);
-    roots.push(...(yield* pluginSkillRoots(pluginPath, "user", prefix, manifest)));
+    roots.push(
+      ...(yield* pluginSkillRoots(pluginPath, "user", prefix, `${prefix}@synced`, manifest)),
+    );
   }
   return roots;
 });
@@ -894,6 +927,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
   config: Pick<ClaudeSettings, "homePath"> & Partial<Pick<ClaudeSettings, "launchArgs">>,
   cwd?: string,
   environment?: NodeJS.ProcessEnv,
+  plugins?: ClaudePluginLedger,
 ): Effect.fn.Return<ReadonlyArray<ServerProviderSkill>, never, FileSystem.FileSystem | Path.Path> {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -902,10 +936,12 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
   const {
     skillOverrides,
     enabledPlugins,
+    extendedPluginKeys,
     managedPluginNames,
     syncedPluginsHidden,
     syncedSkillsHidden,
   } = yield* readSkillSettings(configDirPath, cwd, env);
+  plugins?.useExtendedKeys(extendedPluginKeys);
   const managedDirectory = claudeManagedDirectory(path, yield* HostProcess.Platform, env);
   // Most installs have no synced folder; skip reading `.claude.json` for them.
   const hasSyncedPlugins =
@@ -926,6 +962,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     cwd,
     enabledPlugins,
     managedPluginNames,
+    plugins,
   );
 
   const roots: ReadonlyArray<ClaudeSkillRoot> = [
@@ -950,6 +987,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
       inlinePlugins.names,
       syncedBucket,
       env,
+      plugins,
     )),
   ];
 
@@ -1029,9 +1067,17 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         ...(frontmatter.kind === "parsed" && frontmatter.userInvocable === false
           ? { userInvocable: false }
           : {}),
+        ...claudeSkillPlugin(root),
       });
     }
   }
 
   return [...skillsByName.values()].sort((left, right) => left.name.localeCompare(right.name));
 });
+
+/** The skills Claude Code would load in `cwd`, and the plugins installed there, on or off. */
+export const discoverClaudeSkillCatalog = (
+  config: Pick<ClaudeSettings, "homePath"> & Partial<Pick<ClaudeSettings, "launchArgs">>,
+  cwd?: string,
+  environment?: NodeJS.ProcessEnv,
+) => collectClaudePlugins((plugins) => discoverClaudeSkills(config, cwd, environment, plugins));

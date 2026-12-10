@@ -56,6 +56,7 @@ import {
   makeEnvironmentServerConfigState,
   mergeIncrementalDiagnosticsBuckets,
   isLegacyUpdateHandoffLoss,
+  fetchedSnapshotBasisProvider,
   recordFetchedWorkspaceSnapshot,
   withFetchedWorkspaceSnapshots,
   matchesServerUpdateReadyEvent,
@@ -841,6 +842,35 @@ describe("server state projection", () => {
         ?.workspaceSnapshots;
     expect(snapshotsFor(digested("d1", [{ name: "loaded" }]))).toEqual([claudeA]);
     expect(snapshotsFor(digested("d2"))).toBeUndefined();
+
+    // A fresh scan reruns the machine probe first, so its reply holds under the probe's result.
+    const replyBasis = (started: ReturnType<typeof provider>, now: ReturnType<typeof provider>) =>
+      recordFetchedWorkspaceSnapshot(
+        [],
+        { instanceId: claude, cwd: "/a", fresh: true },
+        [provider(claude, [claudeA])],
+        fetchedSnapshotBasisProvider({ fresh: true, started, current: now }),
+      );
+    const snapshotsWith = (
+      fetchedNow: ReturnType<typeof replyBasis>,
+      now: ReturnType<typeof provider>,
+    ) =>
+      withFetchedWorkspaceSnapshots(configWith(true, [now]), fetchedNow).providers[0]
+        ?.workspaceSnapshots;
+    expect(snapshotsWith(replyBasis(digested("d1"), digested("d2")), digested("d2"))).toEqual([
+      claudeA,
+    ]);
+    // A rescan stamped while it ran still retires it.
+    const rescanned = { ...digested("d2"), workspaceRescannedAt: "2026-10-25T00:09:00.000Z" };
+    expect(snapshotsWith(replyBasis(digested("d1"), rescanned), rescanned)).toBeUndefined();
+    // An ordinary reply keeps the basis it started from.
+    expect(
+      fetchedSnapshotBasisProvider({
+        fresh: false,
+        started: digested("d1"),
+        current: digested("d2"),
+      }),
+    ).toEqual(digested("d1"));
 
     // Older servers send every snapshot and every drop; their config stands.
     const legacy = configWith(false, [provider(claude)]);
