@@ -676,6 +676,7 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
   const layerLogger = Logger.layer([logger], { mergeWithExisting: false });
   return {
     cwd,
+    policyPath,
     parent: parentSelection,
     turns,
     sessions,
@@ -2332,6 +2333,80 @@ describe("orchestrator MCP toolkit", () => {
           expect(yield* delegateLinkedSolMedium).toBe("The fake peer runs no t3_thread_launch.");
           expect(forwarded).toEqual(["orchestrator_capabilities", "t3_thread_launch"]);
           expect(fixture.policyWarnings()).toHaveLength(1);
+        }).pipe(Effect.provide(layerTest));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "lets jbk turn the policy off and back on by renaming orchestration-policy.json through server.ts's own /mcp and runtime",
+    () =>
+      Effect.gen(function* () {
+        const parent = solParent(reasoningEffort("ultra"));
+        const fixture = yield* makePolicyFixture("server-wiring-off-switch", parent);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const offPath = `${fixture.policyPath}.off`;
+        const forwarded: Array<string> = [];
+        const layerTest = HttpRouter.serve(layerProductionMcp(fixture, forwarded), {
+          disableListenLog: true,
+          disableLogger: true,
+        }).pipe(
+          Layer.provideMerge(layerProductionRuntime(fixture)),
+          Layer.provideMerge(fixture.layerLogger),
+          Layer.provideMerge(NodeHttpServer.layerTest),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        yield* Effect.gen(function* () {
+          yield* startDispatchParent(fixture.cwd, parent);
+          const delegateSolMedium = (clientRequestId: string) =>
+            callServedTool("delegate_task", {
+              task: `Off-switch check: ${clientRequestId}.`,
+              target: {
+                providerInstanceId: codexInstanceId,
+                model: solModel,
+                options: [reasoningEffort("medium")],
+              },
+              mode: "async",
+              clientRequestId,
+            });
+
+          yield* fixture.writePolicy();
+
+          // 1. With orchestration-policy.json in place, Sol medium is refused.
+          const first = yield* delegateSolMedium("before-off");
+          expect(first.isError).toBe(true);
+          expect(JSON.parse((first.content[0] as { readonly text: string }).text).message).toBe(
+            'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass target.options.reasoningEffort: "ultra".',
+          );
+          expect(yield* childTurnsOf(fixture.turns)).toEqual([]);
+
+          // 2. Rename orchestration-policy.json aside with no restart: the same call is accepted.
+          yield* fileSystem.rename(fixture.policyPath, offPath);
+          const whileOff = yield* delegateSolMedium("while-off");
+          expect(whileOff.isError, JSON.stringify(whileOff.content)).not.toBe(true);
+          const started = yield* decodeDelegateTaskResult(whileOff.structuredContent).pipe(
+            Effect.orDie,
+          );
+          expect(started.dispatch?.effort).toEqual(reasoningEffort("medium"));
+          yield* childRunCompleted(localChild(started.childThreadId));
+          expect(yield* childTurnsOf(fixture.turns)).toEqual([
+            [solModel, [reasoningEffort("medium")]],
+          ]);
+
+          // 3. Rename the file back with no restart: the same call is refused again.
+          yield* fileSystem.rename(offPath, fixture.policyPath);
+          const afterRestore = yield* delegateSolMedium("after-restore");
+          expect(afterRestore.isError).toBe(true);
+          expect(
+            JSON.parse((afterRestore.content[0] as { readonly text: string }).text).message,
+          ).toBe(
+            'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass target.options.reasoningEffort: "ultra".',
+          );
+          expect(yield* childTurnsOf(fixture.turns)).toEqual([
+            [solModel, [reasoningEffort("medium")]],
+          ]);
+          expect(fixture.policyWarnings()).toEqual([
+            `No dispatch policy at ${fixture.policyPath}; delegate_task runs unchecked.`,
+          ]);
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
