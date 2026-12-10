@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ProviderThread,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderOptionSelection,
   ProviderThreadId,
   ProviderTurnId,
   type ThreadId,
@@ -19,11 +20,12 @@ import * as Stream from "effect/Stream";
 import * as CodexAdapterV2 from "../Adapters/CodexAdapterV2.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-/** A turn the adapter was asked to run: its thread, model and the text the provider got. */
+/** A turn the adapter was asked to run: its thread, model, options and the text the provider got. */
 export interface CapturedTurn {
   readonly threadId: ThreadId;
   readonly providerThreadId: ProviderThreadId;
   readonly model: string;
+  readonly options: ReadonlyArray<ProviderOptionSelection> | undefined;
   readonly text: string;
 }
 
@@ -186,6 +188,7 @@ export const makeCapturingCodexAdapter = (
                   threadId: turnInput.threadId,
                   providerThreadId: turnInput.providerThread.id,
                   model: turnInput.modelSelection.model,
+                  options: turnInput.modelSelection.options,
                   text: turnInput.message.text,
                 },
               ]);
