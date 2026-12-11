@@ -70,6 +70,8 @@ import {
   type WorkflowThreadTarget,
 } from "./WorkflowRunFeed";
 import { useWorkflowRunPhase, WORKFLOW_TONE_TEXT, WorkflowRunTrack } from "./WorkflowRunProgress";
+import { DecisionCard } from "./DecisionCard";
+import { parseDecisionCardData } from "./decisionCard.logic";
 import { useCardSources } from "./workflowCardSources";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import {
@@ -1732,10 +1734,26 @@ function InboxPreview({
         >
           <div className="max-w-[72ch] px-4 py-3" onClickCapture={sources.onClickCapture}>
             <h3 className="text-sm font-medium">{view.title}</h3>
-            {view.body ? (
-              <ChatMarkdown text={view.body} cwd={undefined} className="mt-1.5 text-sm" />
-            ) : null}
-            <Evidence steps={steps} />
+            {(() => {
+              const decision = parseDecisionCardData(ask.question.request);
+              if (decision !== null) {
+                return (
+                  <DecisionCard
+                    decision={decision}
+                    steps={steps}
+                    onOpenSource={sources.openSource}
+                  />
+                );
+              }
+              return (
+                <>
+                  {view.body ? (
+                    <ChatMarkdown text={view.body} cwd={undefined} className="mt-1.5 text-sm" />
+                  ) : null}
+                  <Evidence steps={steps} />
+                </>
+              );
+            })()}
           </div>
         </ScrollArea>
         {runDetail}

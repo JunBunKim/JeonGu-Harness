@@ -1,0 +1,447 @@
+{
+  "title": "What can change in the opening shot?",
+  "body": "Approved and staying as they are: the Shot A arm fix for 977–1045 (you confirmed the collision is gone), the original swivel at 1046–1052, the zoom speed and cuts (push to 1.30× by 1052, sharp unoutlined insert C at 1053–1067, pullback 1068–1074), and the C2 shot B elbow including the gate 9 exception. Waiting on you: your framing read of the corrected opening (the elbow center is off the right edge for 977–1011), your playback-speed read of the revised blur, and whether to run the one camera-only A/B that moves the real camera around the can. Any further motion pass needs a new decision and budget from you; the normal-speed release motion, the finish and the pressure-change edit are still open questions.\n\n**Approved, stays as it is**\n\n- **Opening motion reference and swivel.** The accepted rough anchors frames 977–1052. Shot A itself is 977–1045 and its completed arm correction is the approved motion change. Keep the original swivel motion at 1046–1052, including under the approved picture zoom.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Shot A occupies the first 2.30 seconds (episode frames 977–1045, storyboard views 23–24 on view 23’s camera).\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"The accepted rough is the reference for 977–1052. Only the approved shot A trial may change 977–1045. Preserve the original swivel at 1046–1052.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"The seven frames from 1046–1052 also match the accepted C2 rough.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"Both moves sample the zoom trajectory twelve times across a half-frame shutter using only the current picture. The original opening, insert and settled wide are among the 103 frames that decoded identically on FFmpeg and Windows.\"\n- **Shot A arm correction.** Jbk approved one correction to the can-holding arm on a copy and one preview render for 977–1045. The trial and render are spent. The measured arm regions clear the torso and shirt in all 69 frames, and jbk confirmed the collision was gone in the preview.\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"On 6 December 2026 at 12:51:40 UTC, jbk approved one correction to the opening on a copy and one preview render.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"This trial covers the can-holding arm in frames 977–1045. The original camera, can grip, cut timing and accepted B motion are the controls.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"This spends the approved trial and preview.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"The measured arm regions clear the torso and shirt on all 69 frames. The elbow center passes outside the right picture edge for 977–1011. Jbk confirmed the arm collision was gone and requested quick zooms with motion blur.\"\n- **Zoom speed and cuts.** Keep the approved zoom speed and cut timing. The picture pushes in during the swivel at 1047–1052, reaches 1.30× on 1052, and cuts to the sharp insert at 1053. The wide returns at 1.24× on 1068 and pulls back through 1074, reaching the original scale at 1075.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Jbk approved the zoom speed and cuts, and asked for stronger blur with a smoother start and stop.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"The camera pushes toward the pull tab over six frames (1047–1052, 1.00× to 1.30×) and lands on the sharp unoutlined close-up. After the lid comes off, the wide starts at 1.24× and pulls out over seven frames (1068–1074), reaching its original scale at 1075.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"The 15-frame unoutlined insert begins at 1053.\"\n- **C2 Shot B elbow and accepted gate 9 exception.** The C2 acceptance applies to Shot B and records the 1046–1052 swivel. Jbk accepted the elbow correction as shown, including the measured shirt penetration under gate 9, and closed further elbow moves under that decision. C2 supplies the motion from 1053–1092.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"On 5 December 2026 the owner accepted the shot B elbow correction as shown, including the measured upper-arm penetration into the shirt under gate 9.\"\n  - [beats/tennis-after-pop/T3/rough-c2-arm/owner_read.json](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/rough-c2-arm/owner_read.json>) \"Owner accepts the C2 arm (elbow +7 cm, take frames 6-32; procedural 1046-1052 swivel 25.584 deg; K held from rough) over a strict pass of gate 9; no further elbow move.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"The C2 Cascadeur export drives frames 1053–1092.\"\n- **Completed view 25 picture comparison.** Jbk approved a gauge-wide versus release-insert test for the shot after the opening. The five test exports kept the then-accepted opening picture. Jbk subsequently chose preview C for the release.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"He subsequently approved testing a recomposed gauge wide against a brief release insert. The camera comparison preserves the opening frames.\"\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"FFmpeg and Windows Media Foundation decoded the accepted opening identically on all five.\"\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"Jbk chose the close-up without outlines for the release. Preview C shows the hand, ring and lid at 1053–1067 and returns wide at 1068. Use C as the visual reference for this release.\"\n- **View 25 release framing and outlines.** After the opening, keep preview C as the release reference. The sharp close-up has character outlines off for 1053–1067 and returns to the gauge wide at 1068.\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"Jbk chose the close-up without outlines for the release. Preview C shows the hand, ring and lid at 1053–1067 and returns wide at 1068. Use C as the visual reference for this release.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md>) \"1053–1067 \\| Play the selected, sharp, unoutlined insert C with its existing lid release.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"The existing cut returns to the gauge wide at 1068.\"\n\n**Waiting on you**\n\n- **Corrected Shot A framing.** Jbk's framing read of the corrected opening preview is still pending. The left elbow center is outside the right edge through frame 1011 and returns at 1012. Full-speed motion in this preview also remains for jbk to judge.\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"Its center is outside the picture for frames 977–1011 inclusive, up to 8.3 pixels beyond the edge of a 360-pixel-wide frame. It returns inside at 1012.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"The owner's read of the framing is open.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"The reader received four video samples one second apart plus 16 numbered frames; full-speed motion remains for the owner to judge.\"\n- **Further motion correction.** Both approved motion corrections were used. Any further motion pass needs a fresh jbk decision and budget.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"The C2 Cascadeur export drives frames 1053–1092. Both corrections were used. A further pass needs a new owner decision and budget.\"\n- **Revised zoom blur.** Jbk asked for stronger blur that starts and stops more smoothly. The final Blender preview peaks at 1050 and 1071, and jbk's playback-speed read is still pending.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Jbk approved the zoom speed and cuts, and asked for stronger blur with a smoother start and stop. The new Blender preview peaks on frames 1050 and 1071. The tab stays clear as the first zoom lands, and the can rim stays clear as the shot pulls back. Jbk's read of the revised blur is open.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"In the final preview the blur builds to a peak at 1050 and eases into the sharp insert at 1053. The first wide frame at 1068 carries a light blur, which swells to a peak at 1071 and settles at 1075.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"The owner’s read of the effect at playback speed is open.\"\n- **Real camera move around the can.** Jbk still has to decide whether to run one camera-only A/B across frames 977–1092, using the revised zoom as the control. The candidate would move the scene camera only at 1047–1052 and 1068–1074, preserving the approved zoom scale and timing, the sharp insert, and the existing performance and look. The proposal calls for a synchronized 30 fps comparison at phone size.\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md>) \"Claude and Codex propose one camera-only A/B for episode frames 977–1092. The existing \\[zoom edit\\](blur-v2/final/zoom-preview-blur-v2.mp4) is the control. The owner approved its zoom speed and cuts. This proposal awaits the owner's decision.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md>) \"1047–1052 \\| As Theo catches the tab, move the camera closer and swing it roughly 6° around the can toward the existing angled insert, with a slight rise. Keep the tab easy to follow. Match the approved apparent zoom, reaching 1.30× on 1052.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md>) \"1053–1067 \\| Play the selected, sharp, unoutlined insert C with its existing lid release.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md>) \"1068–1074 \\| Pick up the open rim from the insert side at the approved 1.24× framing. Ease back around it to reveal Theo and both gauges, landing on the original 1× wide at 1075.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md>) \"The candidate uses the same poses, arm correction, materials, lighting and outline choices. The 103 frames outside the two moves must decode identically to the control.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md>) \"Show the control and candidate synchronized at 30 fps in the full 116-frame shot at phone size, then inspect the consecutive cut frames.\"\n\n**Open questions**\n\n- **How to show the pressure change.** How the episode shows the pressure change during the view 25 release remains unresolved. The gauges explain the reviewer's earlier wide preference and the close-up stays the selected release picture.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Jbk preferred the close-up without character outlines. Use preview C as the picture reference for the hand, tab and foil in frames 1053–1067. The existing cut returns to the gauge wide at 1068. The wide shows both needles moving or holding during the release, which was the reason for the earlier reviewer preference. How to show that pressure change in the episode edit remains open.\"\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"When the lid comes off, the viewer can see the AROUND BALL needle drop while INSIDE BALL stays high.\"\n- **C2 release motion at normal speed.** In the release after Shot A, check whether the lid pop and float, the finger snap and locked index finger, the sideways hand jump, and the frozen canister hand read at normal speed. The lid stop at 1066 was undetermined. The sample read used 1 fps video, and the smoothness of the release on a phone is still open.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Check whether the following observations from the earlier C1 rough still read at normal speed on C2. Use consecutive frames around each event.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"\\*\\*Still visible on C2:\\*\\* the lid pop at 1054→1055, the float at 1055–1060, the finger snap at 1056→1057 and the hand jump at 1061–1063.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"\\*\\*Undetermined:\\*\\* the dead stop at 1066, which is mostly hidden behind the can.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"\\*\\*New flags from Gemini:\\*\\* the index finger stays locked straight over 1057–1062, and the canister hand is frozen over 1052–1067.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"\\*\\*Not established:\\*\\* persistence at normal speed. Gemini received only 1 fps video samples.\"\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"How smooth the finger release feels at normal speed on a physical phone remains open. The material still reads like a rigid lid, the sleeve pinches on retraction and the hand briefly crosses the inside-gauge label. Their severity at full speed and a finished lighting or texture treatment remain unverified.\"\n- **C2 picture finish.** Jbk flagged lighting, texture and scene depth across the C2 rough. The release comparison settled the framing and outline choice. A finished lighting and texture treatment remains unverified.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Jbk watched C2 and found the overall finish below Zack D. Films, specifically lighting, texture and scene depth.\"\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"Jbk chose the close-up without outlines for the release. Preview C shows the hand, ring and lid at 1053–1067 and returns wide at 1068. Use C as the visual reference for this release.\"\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"Their severity at full speed and a finished lighting or texture treatment remain unverified.\"\n- **Remaining C2 arm checks.** The pickup lists the numeric seam and rotation gates and the wrist twist as unverified on C2. These are checks on the C2 take, with no placement in Shot A specified in the pickup.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Not verified on C2: the numeric seam and rotation gates of the arm plan's item 7, and the wrist twist (seen only at 360×640).\"\n\n**Conflicts**\n\n- **The approved zoom edit changes the camera on 1047–1052 and 1068–1075, inside the 977–1052 reference window that PICKUP still calls accepted.** (Memory run 910751cccd31e09d878e1e4e036d8c26, citing beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md). Only the push at 1047–1052 overlaps the accepted 977–1052 range. The pullback changes 1068–1074 and the picture is back at its original scale at 1075. The approved zoom resamples the current picture; it does not move the scene camera. The scene-camera move still awaits jbk's decision.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"The accepted rough is the reference for 977–1052. Only the approved shot A trial may change 977–1045. Preserve the original swivel at 1046–1052.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"The camera pushes toward the pull tab over six frames (1047–1052, 1.00× to 1.30×) and lands on the sharp unoutlined close-up. After the lid comes off, the wide starts at 1.24× and pulls out over seven frames (1068–1074), reaching its original scale at 1075.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"Both moves sample the zoom trajectory twelve times across a half-frame shutter using only the current picture. The original opening, insert and settled wide are among the 103 frames that decoded identically on FFmpeg and Windows.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md>) \"Claude and Codex propose one camera-only A/B for episode frames 977–1092. The existing \\[zoom edit\\](blur-v2/final/zoom-preview-blur-v2.mp4) is the control. The owner approved its zoom speed and cuts. This proposal awaits the owner's decision.\"\n- **PICKUP's preserve-swivel line for 1046–1052 predates the approved zoom edit, which changes that camera; reconcile before relying on it.** (Memory run 7ff90b7e44a9243db748badbab77957e, citing beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md). The frozen files do not show that the line predates the zoom: the same PICKUP records jbk's approval of the zoom speed and cuts and still says to preserve the original swivel. The zoom resamples the current picture on 1047–1052 and does not change the swivel motion. Read the instruction as preserving the motion, with the approved zoom scaling its framing, not as requiring those frames to stay pixel-identical.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Jbk approved the zoom speed and cuts, and asked for stronger blur with a smoother start and stop.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"The accepted rough is the reference for 977–1052. Only the approved shot A trial may change 977–1045. Preserve the original swivel at 1046–1052.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"The seven frames from 1046–1052 also match the accepted C2 rough.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"Both moves sample the zoom trajectory twelve times across a half-frame shutter using only the current picture.\"\n- **The owner’s read of the new zoom pacing is open.** (beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md, Zoom edit). That line is out of date. Jbk then approved the zoom edit's speed and cuts. His playback-speed read of the revised blur is still pending.\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"The owner's read of the new pacing is open.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"Jbk approved the zoom edit and identified two problems with the blur.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Jbk approved the zoom speed and cuts, and asked for stronger blur with a smoother start and stop. The new Blender preview peaks on frames 1050 and 1071. The tab stays clear as the first zoom lands, and the can rim stays clear as the shot pulls back. Jbk's read of the revised blur is open.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"The owner’s read of the effect at playback speed is open.\"\n- **Carry the recomposed gauge wide into the look pass and keep its unoutlined treatment through the last frame.** (beats/tennis-after-pop/T3/C2-picture-test/RESULT.md, Review before the owner's choice). Jbk's later choice replaced this. Preview C is the reference: the unoutlined close-up at 1053–1067, then back to the wide at 1068. The pressure-change question remains open.\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"Carry the recomposed wide into the look pass for view 25.\"\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"The recommended preview carries the unoutlined treatment from the camera cut through the last frame.\"\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"Jbk chose the close-up without outlines for the release. Preview C shows the hand, ring and lid at 1053–1067 and returns wide at 1068. Use C as the visual reference for this release.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"How to show that pressure change in the episode edit remains open.\"\n- **The earlier handoff marks the normal-speed and adjacent-frame review as done.** (beats/tennis-after-pop/PICKUP.md, Earlier handoff). The release review recorded adjacent-frame and 1 fps observations. Whether the C2 motion problems persist at normal speed is still unresolved.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"The step below is now done; the review above records it. Original next step: the normal-speed and adjacent-frame review of \\`rough.mp4\\` (sha256 \\`75f42b0e…\\`) for 1054–1066 above, using the existing independent review and verified media-read procedures.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"\\*\\*Not established:\\*\\* persistence at normal speed. Gemini received only 1 fps video samples.\"\n- **The opening arm defect carries into the previews.** (beats/tennis-after-pop/PICKUP.md, Owner's camera and outline choice). That applies to the earlier C2 picture comparisons, which reused the original opening. In the later Shot A correction preview jbk confirmed the collision was gone.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"The opening arm defect above carries into the previews.\"\n  - [beats/tennis-after-pop/T3/C2-picture-test/RESULT.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/C2-picture-test/RESULT.md>) \"The owner also reported Theo's left arm passing through his torso in the original overhead opening. All five previews reuse that opening.\"\n  - [beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md>) \"Jbk confirmed that he no longer saw the arm collision and requested quick zooms in and out with motion blur.\"\n- **Both opening-arm corrections are used (or spent); any further arm pass needs a new owner decision and budget.** (Memory runs 910751cccd31e09d878e1e4e036d8c26 and 7ff90b7e44a9243db748badbab77957e, citing beats/tennis-after-pop/PICKUP.md). PICKUP says only that both corrections were used. It does not call them opening-arm corrections. The files record one shot A (opening) correction and a separate shot B elbow correction in C2. A further pass of any kind needs a new owner decision and budget.\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Both corrections were used. A further pass needs a new owner decision and budget.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"Jbk approved one shot A correction on a copy and one preview render.\"\n  - [beats/tennis-after-pop/PICKUP.md](<C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project/beats/tennis-after-pop/PICKUP.md>) \"On 5 December 2026 the owner accepted the shot B elbow correction as shown, including the measured upper-arm penetration into the shirt under gate 9.\"\n\nHold ends this run. Nothing in the pilot changes a production file.",
+  "decision": {
+    "version": 1,
+    "projectRoot": "C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-board/build/bot-teams/pilot/project",
+    "question": "What can change in the opening shot?",
+    "summary": "Approved and staying as they are: the Shot A arm fix for 977–1045 (you confirmed the collision is gone), the original swivel at 1046–1052, the zoom speed and cuts (push to 1.30× by 1052, sharp unoutlined insert C at 1053–1067, pullback 1068–1074), and the C2 shot B elbow including the gate 9 exception. Waiting on you: your framing read of the corrected opening (the elbow center is off the right edge for 977–1011), your playback-speed read of the revised blur, and whether to run the one camera-only A/B that moves the real camera around the can. Any further motion pass needs a new decision and budget from you; the normal-speed release motion, the finish and the pressure-change edit are still open questions.",
+    "note": null,
+    "counts": {
+      "waiting": 4,
+      "approved": 6,
+      "open": 4,
+      "conflicts": 7,
+      "unverified": 0,
+      "quotesChecked": 69
+    },
+    "items": [
+      {
+        "topic": "Opening motion reference and swivel",
+        "status": "approved",
+        "statement": "The accepted rough anchors frames 977–1052. Shot A itself is 977–1045 and its completed arm correction is the approved motion change. Keep the original swivel motion at 1046–1052, including under the approved picture zoom.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Shot A occupies the first 2.30 seconds (episode frames 977–1045, storyboard views 23–24 on view 23’s camera)."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "The accepted rough is the reference for 977–1052. Only the approved shot A trial may change 977–1045. Preserve the original swivel at 1046–1052."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "The seven frames from 1046–1052 also match the accepted C2 rough."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "Both moves sample the zoom trajectory twelve times across a half-frame shutter using only the current picture. The original opening, insert and settled wide are among the 103 frames that decoded identically on FFmpeg and Windows."
+          }
+        ]
+      },
+      {
+        "topic": "Shot A arm correction",
+        "status": "approved",
+        "statement": "Jbk approved one correction to the can-holding arm on a copy and one preview render for 977–1045. The trial and render are spent. The measured arm regions clear the torso and shirt in all 69 frames, and jbk confirmed the collision was gone in the preview.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "On 6 December 2026 at 12:51:40 UTC, jbk approved one correction to the opening on a copy and one preview render."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "This trial covers the can-holding arm in frames 977–1045. The original camera, can grip, cut timing and accepted B motion are the controls."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "This spends the approved trial and preview."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "The measured arm regions clear the torso and shirt on all 69 frames. The elbow center passes outside the right picture edge for 977–1011. Jbk confirmed the arm collision was gone and requested quick zooms with motion blur."
+          }
+        ]
+      },
+      {
+        "topic": "Corrected Shot A framing",
+        "status": "waiting",
+        "statement": "Jbk's framing read of the corrected opening preview is still pending. The left elbow center is outside the right edge through frame 1011 and returns at 1012. Full-speed motion in this preview also remains for jbk to judge.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "Its center is outside the picture for frames 977–1011 inclusive, up to 8.3 pixels beyond the edge of a 360-pixel-wide frame. It returns inside at 1012."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "The owner's read of the framing is open."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "The reader received four video samples one second apart plus 16 numbered frames; full-speed motion remains for the owner to judge."
+          }
+        ]
+      },
+      {
+        "topic": "Further motion correction",
+        "status": "waiting",
+        "statement": "Both approved motion corrections were used. Any further motion pass needs a fresh jbk decision and budget.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "The C2 Cascadeur export drives frames 1053–1092. Both corrections were used. A further pass needs a new owner decision and budget."
+          }
+        ]
+      },
+      {
+        "topic": "Zoom speed and cuts",
+        "status": "approved",
+        "statement": "Keep the approved zoom speed and cut timing. The picture pushes in during the swivel at 1047–1052, reaches 1.30× on 1052, and cuts to the sharp insert at 1053. The wide returns at 1.24× on 1068 and pulls back through 1074, reaching the original scale at 1075.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Jbk approved the zoom speed and cuts, and asked for stronger blur with a smoother start and stop."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "The camera pushes toward the pull tab over six frames (1047–1052, 1.00× to 1.30×) and lands on the sharp unoutlined close-up. After the lid comes off, the wide starts at 1.24× and pulls out over seven frames (1068–1074), reaching its original scale at 1075."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "The 15-frame unoutlined insert begins at 1053."
+          }
+        ]
+      },
+      {
+        "topic": "Revised zoom blur",
+        "status": "waiting",
+        "statement": "Jbk asked for stronger blur that starts and stops more smoothly. The final Blender preview peaks at 1050 and 1071, and jbk's playback-speed read is still pending.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Jbk approved the zoom speed and cuts, and asked for stronger blur with a smoother start and stop. The new Blender preview peaks on frames 1050 and 1071. The tab stays clear as the first zoom lands, and the can rim stays clear as the shot pulls back. Jbk's read of the revised blur is open."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "In the final preview the blur builds to a peak at 1050 and eases into the sharp insert at 1053. The first wide frame at 1068 carries a light blur, which swells to a peak at 1071 and settles at 1075."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "The owner’s read of the effect at playback speed is open."
+          }
+        ]
+      },
+      {
+        "topic": "Real camera move around the can",
+        "status": "waiting",
+        "statement": "Jbk still has to decide whether to run one camera-only A/B across frames 977–1092, using the revised zoom as the control. The candidate would move the scene camera only at 1047–1052 and 1068–1074, preserving the approved zoom scale and timing, the sharp insert, and the existing performance and look. The proposal calls for a synchronized 30 fps comparison at phone size.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md",
+            "quote": "Claude and Codex propose one camera-only A/B for episode frames 977–1092. The existing [zoom edit](blur-v2/final/zoom-preview-blur-v2.mp4) is the control. The owner approved its zoom speed and cuts. This proposal awaits the owner's decision."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md",
+            "quote": "1047–1052 | As Theo catches the tab, move the camera closer and swing it roughly 6° around the can toward the existing angled insert, with a slight rise. Keep the tab easy to follow. Match the approved apparent zoom, reaching 1.30× on 1052."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md",
+            "quote": "1053–1067 | Play the selected, sharp, unoutlined insert C with its existing lid release."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md",
+            "quote": "1068–1074 | Pick up the open rim from the insert side at the approved 1.24× framing. Ease back around it to reveal Theo and both gauges, landing on the original 1× wide at 1075."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md",
+            "quote": "The candidate uses the same poses, arm correction, materials, lighting and outline choices. The 103 frames outside the two moves must decode identically to the control."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md",
+            "quote": "Show the control and candidate synchronized at 30 fps in the full 116-frame shot at phone size, then inspect the consecutive cut frames."
+          }
+        ]
+      },
+      {
+        "topic": "C2 Shot B elbow and accepted gate 9 exception",
+        "status": "approved",
+        "statement": "The C2 acceptance applies to Shot B and records the 1046–1052 swivel. Jbk accepted the elbow correction as shown, including the measured shirt penetration under gate 9, and closed further elbow moves under that decision. C2 supplies the motion from 1053–1092.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "On 5 December 2026 the owner accepted the shot B elbow correction as shown, including the measured upper-arm penetration into the shirt under gate 9."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/rough-c2-arm/owner_read.json",
+            "quote": "Owner accepts the C2 arm (elbow +7 cm, take frames 6-32; procedural 1046-1052 swivel 25.584 deg; K held from rough) over a strict pass of gate 9; no further elbow move."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "The C2 Cascadeur export drives frames 1053–1092."
+          }
+        ]
+      },
+      {
+        "topic": "Completed view 25 picture comparison",
+        "status": "approved",
+        "statement": "Jbk approved a gauge-wide versus release-insert test for the shot after the opening. The five test exports kept the then-accepted opening picture. Jbk subsequently chose preview C for the release.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "He subsequently approved testing a recomposed gauge wide against a brief release insert. The camera comparison preserves the opening frames."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "FFmpeg and Windows Media Foundation decoded the accepted opening identically on all five."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "Jbk chose the close-up without outlines for the release. Preview C shows the hand, ring and lid at 1053–1067 and returns wide at 1068. Use C as the visual reference for this release."
+          }
+        ]
+      },
+      {
+        "topic": "View 25 release framing and outlines",
+        "status": "approved",
+        "statement": "After the opening, keep preview C as the release reference. The sharp close-up has character outlines off for 1053–1067 and returns to the gauge wide at 1068.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "Jbk chose the close-up without outlines for the release. Preview C shows the hand, ring and lid at 1053–1067 and returns wide at 1068. Use C as the visual reference for this release."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md",
+            "quote": "1053–1067 | Play the selected, sharp, unoutlined insert C with its existing lid release."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "The existing cut returns to the gauge wide at 1068."
+          }
+        ]
+      },
+      {
+        "topic": "How to show the pressure change",
+        "status": "open",
+        "statement": "How the episode shows the pressure change during the view 25 release remains unresolved. The gauges explain the reviewer's earlier wide preference and the close-up stays the selected release picture.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Jbk preferred the close-up without character outlines. Use preview C as the picture reference for the hand, tab and foil in frames 1053–1067. The existing cut returns to the gauge wide at 1068. The wide shows both needles moving or holding during the release, which was the reason for the earlier reviewer preference. How to show that pressure change in the episode edit remains open."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "When the lid comes off, the viewer can see the AROUND BALL needle drop while INSIDE BALL stays high."
+          }
+        ]
+      },
+      {
+        "topic": "C2 release motion at normal speed",
+        "status": "open",
+        "statement": "In the release after Shot A, check whether the lid pop and float, the finger snap and locked index finger, the sideways hand jump, and the frozen canister hand read at normal speed. The lid stop at 1066 was undetermined. The sample read used 1 fps video, and the smoothness of the release on a phone is still open.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Check whether the following observations from the earlier C1 rough still read at normal speed on C2. Use consecutive frames around each event."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "**Still visible on C2:** the lid pop at 1054→1055, the float at 1055–1060, the finger snap at 1056→1057 and the hand jump at 1061–1063."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "**Undetermined:** the dead stop at 1066, which is mostly hidden behind the can."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "**New flags from Gemini:** the index finger stays locked straight over 1057–1062, and the canister hand is frozen over 1052–1067."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "**Not established:** persistence at normal speed. Gemini received only 1 fps video samples."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "How smooth the finger release feels at normal speed on a physical phone remains open. The material still reads like a rigid lid, the sleeve pinches on retraction and the hand briefly crosses the inside-gauge label. Their severity at full speed and a finished lighting or texture treatment remain unverified."
+          }
+        ]
+      },
+      {
+        "topic": "C2 picture finish",
+        "status": "open",
+        "statement": "Jbk flagged lighting, texture and scene depth across the C2 rough. The release comparison settled the framing and outline choice. A finished lighting and texture treatment remains unverified.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Jbk watched C2 and found the overall finish below Zack D. Films, specifically lighting, texture and scene depth."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "Jbk chose the close-up without outlines for the release. Preview C shows the hand, ring and lid at 1053–1067 and returns wide at 1068. Use C as the visual reference for this release."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "Their severity at full speed and a finished lighting or texture treatment remain unverified."
+          }
+        ]
+      },
+      {
+        "topic": "Remaining C2 arm checks",
+        "status": "open",
+        "statement": "The pickup lists the numeric seam and rotation gates and the wrist twist as unverified on C2. These are checks on the C2 take, with no placement in Shot A specified in the pickup.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Not verified on C2: the numeric seam and rotation gates of the arm plan's item 7, and the wrist twist (seen only at 360×640)."
+          }
+        ]
+      }
+    ],
+    "conflicts": [
+      {
+        "claim": "The approved zoom edit changes the camera on 1047–1052 and 1068–1075, inside the 977–1052 reference window that PICKUP still calls accepted.",
+        "claimSource": "Team memory, citing beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+        "truth": "Only the push at 1047–1052 overlaps the accepted 977–1052 range. The pullback changes 1068–1074 and the picture is back at its original scale at 1075. The approved zoom resamples the current picture; it does not move the scene camera. The scene-camera move still awaits jbk's decision.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "The accepted rough is the reference for 977–1052. Only the approved shot A trial may change 977–1045. Preserve the original swivel at 1046–1052."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "The camera pushes toward the pull tab over six frames (1047–1052, 1.00× to 1.30×) and lands on the sharp unoutlined close-up. After the lid comes off, the wide starts at 1.24× and pulls out over seven frames (1068–1074), reaching its original scale at 1075."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "Both moves sample the zoom trajectory twelve times across a half-frame shutter using only the current picture. The original opening, insert and settled wide are among the 103 frames that decoded identically on FFmpeg and Windows."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/zoom-edit/POV-PROPOSAL.md",
+            "quote": "Claude and Codex propose one camera-only A/B for episode frames 977–1092. The existing [zoom edit](blur-v2/final/zoom-preview-blur-v2.mp4) is the control. The owner approved its zoom speed and cuts. This proposal awaits the owner's decision."
+          }
+        ]
+      },
+      {
+        "claim": "PICKUP's preserve-swivel line for 1046–1052 predates the approved zoom edit, which changes that camera; reconcile before relying on it.",
+        "claimSource": "Team memory, citing beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+        "truth": "The frozen files do not show that the line predates the zoom: the same PICKUP records jbk's approval of the zoom speed and cuts and still says to preserve the original swivel. The zoom resamples the current picture on 1047–1052 and does not change the swivel motion. Read the instruction as preserving the motion, with the approved zoom scaling its framing, not as requiring those frames to stay pixel-identical.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Jbk approved the zoom speed and cuts, and asked for stronger blur with a smoother start and stop."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "The accepted rough is the reference for 977–1052. Only the approved shot A trial may change 977–1045. Preserve the original swivel at 1046–1052."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "The seven frames from 1046–1052 also match the accepted C2 rough."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "Both moves sample the zoom trajectory twelve times across a half-frame shutter using only the current picture."
+          }
+        ]
+      },
+      {
+        "claim": "The owner’s read of the new zoom pacing is open.",
+        "claimSource": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md, Zoom edit",
+        "truth": "That line is out of date. Jbk then approved the zoom edit's speed and cuts. His playback-speed read of the revised blur is still pending.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "The owner's read of the new pacing is open."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "Jbk approved the zoom edit and identified two problems with the blur."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Jbk approved the zoom speed and cuts, and asked for stronger blur with a smoother start and stop. The new Blender preview peaks on frames 1050 and 1071. The tab stays clear as the first zoom lands, and the can rim stays clear as the shot pulls back. Jbk's read of the revised blur is open."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "The owner’s read of the effect at playback speed is open."
+          }
+        ]
+      },
+      {
+        "claim": "Carry the recomposed gauge wide into the look pass and keep its unoutlined treatment through the last frame.",
+        "claimSource": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md, Review before the owner's choice",
+        "truth": "Jbk's later choice replaced this. Preview C is the reference: the unoutlined close-up at 1053–1067, then back to the wide at 1068. The pressure-change question remains open.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "Carry the recomposed wide into the look pass for view 25."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "The recommended preview carries the unoutlined treatment from the camera cut through the last frame."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "Jbk chose the close-up without outlines for the release. Preview C shows the hand, ring and lid at 1053–1067 and returns wide at 1068. Use C as the visual reference for this release."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "How to show that pressure change in the episode edit remains open."
+          }
+        ]
+      },
+      {
+        "claim": "The earlier handoff marks the normal-speed and adjacent-frame review as done.",
+        "claimSource": "beats/tennis-after-pop/PICKUP.md, Earlier handoff",
+        "truth": "The release review recorded adjacent-frame and 1 fps observations. Whether the C2 motion problems persist at normal speed is still unresolved.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "The step below is now done; the review above records it. Original next step: the normal-speed and adjacent-frame review of `rough.mp4` (sha256 `75f42b0e…`) for 1054–1066 above, using the existing independent review and verified media-read procedures."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "**Not established:** persistence at normal speed. Gemini received only 1 fps video samples."
+          }
+        ]
+      },
+      {
+        "claim": "The opening arm defect carries into the previews.",
+        "claimSource": "beats/tennis-after-pop/PICKUP.md, Owner's camera and outline choice",
+        "truth": "That applies to the earlier C2 picture comparisons, which reused the original opening. In the later Shot A correction preview jbk confirmed the collision was gone.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "The opening arm defect above carries into the previews."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/C2-picture-test/RESULT.md",
+            "quote": "The owner also reported Theo's left arm passing through his torso in the original overhead opening. All five previews reuse that opening."
+          },
+          {
+            "path": "beats/tennis-after-pop/T3/opening-A-correction-1/TRIAL.md",
+            "quote": "Jbk confirmed that he no longer saw the arm collision and requested quick zooms in and out with motion blur."
+          }
+        ]
+      },
+      {
+        "claim": "Both opening-arm corrections are used (or spent); any further arm pass needs a new owner decision and budget.",
+        "claimSource": "Team memory, citing beats/tennis-after-pop/PICKUP.md",
+        "truth": "PICKUP says only that both corrections were used. It does not call them opening-arm corrections. The files record one shot A (opening) correction and a separate shot B elbow correction in C2. A further pass of any kind needs a new owner decision and budget.",
+        "sources": [
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Both corrections were used. A further pass needs a new owner decision and budget."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "Jbk approved one shot A correction on a copy and one preview render."
+          },
+          {
+            "path": "beats/tennis-after-pop/PICKUP.md",
+            "quote": "On 5 December 2026 the owner accepted the shot B elbow correction as shown, including the measured upper-arm penetration into the shirt under gate 9."
+          }
+        ]
+      }
+    ],
+    "unverified": []
+  }
+}

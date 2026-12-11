@@ -1,13 +1,14 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
 import { useProjectFileQuery } from "../files/projectFilesQueryState";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Spinner } from "../ui/spinner";
+import { findQuoteRange } from "./decisionCard.logic";
 
 // A card on the Workflows page has no thread, so its file chips have no way to open a file: they
 // only offer the native menu. A source the card cites opens here instead, over the card. The chip is
@@ -19,6 +20,8 @@ export interface CardSourceFile {
   readonly path: string;
   readonly cwd: string;
   readonly relativePath: string;
+  /** Optional verified quote to highlight inside the opened file. */
+  readonly quote?: string;
 }
 
 const LINK_TARGET = /\]\(\s*(?:<([^<>]+)>|([^\s()<>]+))\s*\)$/;
@@ -47,11 +50,16 @@ const FILE_CHIP = "a[data-markdown-copy],button[data-markdown-copy]";
  */
 export function useCardSources(environmentId: EnvironmentId): {
   readonly onClickCapture: (event: React.MouseEvent<HTMLElement>) => void;
+  readonly openSource: (source: CardSourceFile, opener: HTMLElement | null) => void;
   readonly viewer: ReactNode;
   readonly isOpen: boolean;
 } {
   const [file, setFile] = useState<CardSourceFile | null>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const openSource = (source: CardSourceFile, openerEl: HTMLElement | null) => {
+    opener.current = openerEl;
+    setFile(source);
+  };
   const onClickCapture = (event: React.MouseEvent<HTMLElement>) => {
     // Modified clicks keep whatever the chip does with them.
     if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
@@ -63,8 +71,7 @@ export function useCardSources(environmentId: EnvironmentId): {
     if (source === null) return;
     event.preventDefault();
     event.stopPropagation();
-    opener.current = chip;
-    setFile(source);
+    openSource(source, chip);
   };
   const close = () => {
     // The card stops being inert in this render, so the chip can take focus back right after it.
@@ -73,10 +80,11 @@ export function useCardSources(environmentId: EnvironmentId): {
   };
   return {
     onClickCapture,
+    openSource,
     viewer:
       file === null ? null : (
         <CardSourceViewer
-          key={file.path}
+          key={`${file.path}:${file.quote ?? ""}`}
           environmentId={environmentId}
           file={file}
           onBack={close}
@@ -97,6 +105,17 @@ function CardSourceViewer({
 }) {
   const gt = useGT();
   const read = useProjectFileQuery(environmentId, file.cwd, file.relativePath);
+  const markRef = useRef<HTMLElement | null>(null);
+  const match =
+    read.data !== null && typeof file.quote === "string" && file.quote.trim() !== ""
+      ? findQuoteRange(read.data.contents, file.quote)
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the highlighted quote DOM node into view when the opened source match changes
+  useEffect(() => {
+    if (match !== null && typeof markRef.current?.scrollIntoView === "function") {
+      markRef.current.scrollIntoView({ block: "center" });
+    }
+  }, [match]);
   return (
     // A dialog keeps its keys: the queue's own shortcuts wait until the file is closed.
     <div
@@ -127,7 +146,21 @@ function CardSourceViewer({
       >
         {read.data !== null ? (
           <pre className="px-4 py-3 font-mono text-xs break-words whitespace-pre-wrap">
-            {read.data.contents}
+            {match !== null ? (
+              <>
+                {read.data.contents.slice(0, match.start)}
+                <mark
+                  ref={markRef}
+                  data-source-quote="true"
+                  className="rounded-xs bg-warning/30 px-0.5 text-foreground"
+                >
+                  {read.data.contents.slice(match.start, match.end)}
+                </mark>
+                {read.data.contents.slice(match.end)}
+              </>
+            ) : (
+              read.data.contents
+            )}
           </pre>
         ) : read.error !== null ? (
           <p className="px-4 py-3 text-sm text-destructive-foreground">{read.error}</p>
