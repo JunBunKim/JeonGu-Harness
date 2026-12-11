@@ -824,6 +824,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "proposal_card.record":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -12363,6 +12364,94 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /**
+   * Records or updates a proposal card. It is a `system_notice` carrying `proposalCard`, so a build
+   * without proposal cards still decodes and shows it. A decided card stays decided.
+   */
+  const dispatchProposalCardRecord = Effect.fn("orchestrationV2.dispatch.proposalCardRecord")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "proposal_card.record" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const projection = yield* projectionStore
+        .getThreadRecords(
+          command.threadId,
+          ["runs", "nodes", "turnItems", "attempts", "providerTurns"],
+          { turnItemTypes: ["system_notice"], messageRoles: [] },
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const fail = (cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause,
+        });
+      const run = projection.runs.find((candidate) => candidate.id === command.runId);
+      const existing = projection.turnItems.find((item) => item.id === command.turnItemId);
+      if (
+        existing !== undefined &&
+        (existing.type !== "system_notice" ||
+          existing.proposalCard === undefined ||
+          existing.runId !== command.runId)
+      ) {
+        return yield* fail(
+          `Turn item ${command.turnItemId} is not a proposal card of run ${command.runId}.`,
+        );
+      }
+      if (
+        existing?.type === "system_notice" &&
+        existing.proposalCard !== undefined &&
+        existing.proposalCard.decision !== "pending"
+      ) {
+        return;
+      }
+      if (run === undefined) return yield* fail(`Run ${command.runId} does not exist.`);
+      if (existing === undefined && run.rootNodeId !== command.nodeId) {
+        return yield* fail(`Node ${command.nodeId} is not the root of run ${command.runId}.`);
+      }
+      const nodeId = existing?.nodeId ?? command.nodeId;
+      const now = yield* DateTime.now;
+      const card = command.card;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        runId: command.runId,
+        ...(nodeId === null ? {} : { nodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: command.turnItemId,
+          threadId: command.threadId,
+          runId: command.runId,
+          nodeId,
+          providerThreadId: existing?.providerThreadId ?? run.providerThreadId,
+          providerTurnId:
+            existing === undefined
+              ? (providerTurnForRun(projection, run)?.id ?? null)
+              : existing.providerTurnId,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal(projection)),
+          status: "completed",
+          title: "Proposal for approval",
+          startedAt: existing?.startedAt ?? now,
+          completedAt: now,
+          updatedAt: now,
+          type: "system_notice",
+          message: `Proposal for approval: ${card.title} (sha256=${card.sha256.slice(0, 12)}, review ${card.gate.code}, ${card.decision}).`,
+          proposalCard: card,
+        },
+      });
+    },
+  );
+
   /** Records or updates the card for a move an agent asked the user to make. */
   const dispatchHandoffRequestRecord = Effect.fn("orchestrationV2.dispatch.handoffRequestRecord")(
     function* (
@@ -18134,6 +18223,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "feedback_request.record":
         yield* dispatchFeedbackRequestRecord(command, events);
+        break;
+      case "proposal_card.record":
+        yield* dispatchProposalCardRecord(command, events);
         break;
       case "handoff_request.record":
         yield* dispatchHandoffRequestRecord(command, events);

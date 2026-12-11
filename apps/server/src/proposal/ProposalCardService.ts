@@ -1,0 +1,310 @@
+// Proposal cards: `t3_propose` shows one, the user answers it over WebSocket. The card holds the
+// draft as the server read it once, so later edits on disk cannot change what the user approves.
+// Approve re-checks the review live on the server, and plain Approve is refused unless an accepted
+// cross-family review (or a two-round split) covers the card's exact hash.
+import {
+  CommandId,
+  MessageId,
+  type NodeId,
+  type OrchestrationV2ProposalCard,
+  type OrchestrationV2TurnItem,
+  type ProjectId,
+  type ProposalCardAnswerInput,
+  ProposalCardAnswerError,
+  type RunId,
+  type ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
+import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
+import * as Projects from "../project/ProjectService.ts";
+import { type ProposalDraftError, readProposalDraft } from "./ProposalDraft.ts";
+
+export const CARD_PREFIX = "proposal-card:";
+
+export class ProposalProposeError extends Schema.TaggedError<ProposalProposeError>()(
+  "ProposalProposeError",
+  {
+    code: Schema.Literals([
+      "NO_ACTIVE_TURN",
+      "MISSING_SUMMARY",
+      "HEADING_AFTER_REVIEW_HISTORY",
+      "STORAGE",
+    ]),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `${this.code}: ${this.detail}`;
+  }
+}
+
+export interface ProposeInput {
+  readonly draftPath: string;
+  readonly title?: string | undefined;
+}
+
+export interface ProposeResult {
+  readonly status: "shown";
+  readonly turnItemId: string;
+  readonly sha256: string;
+  readonly gate: string;
+  readonly approvalLocked: boolean;
+  readonly note: string;
+}
+
+type CardItem = Extract<OrchestrationV2TurnItem, { readonly type: "system_notice" }> & {
+  readonly proposalCard: OrchestrationV2ProposalCard;
+};
+
+export class ProposalCardService extends Context.Service<
+  ProposalCardService,
+  {
+    readonly propose: (
+      input: ProposeInput,
+      threadId: ThreadId,
+    ) => Effect.Effect<ProposeResult, ProposalProposeError | ProposalDraftError>;
+    readonly answer: (
+      input: ProposalCardAnswerInput,
+    ) => Effect.Effect<void, ProposalCardAnswerError>;
+  }
+>()("t3/proposal/ProposalCardService") {}
+
+const titleFrom = (text: string, fallback: string) => {
+  const heading = /^#[ \t]+(.+?)[ \t]*$/mu.exec(text);
+  return (heading?.[1] ?? fallback).slice(0, 200);
+};
+
+const gateStatus = (gate: ProposalGate.GateResult, now: DateTime.Utc) => ({
+  code: gate.code,
+  ok: gate.ok,
+  line: gate.line,
+  families: [...gate.families],
+  reviewThreadIds: [...gate.reviewThreadIds],
+  checkedAt: DateTime.formatIso(now),
+});
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const threads = yield* Threads.ThreadManagementService;
+  const projects = yield* Projects.ProjectService;
+  const random = yield* SecureRandom.SecureRandom;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const pathService = yield* Path.Path;
+  // One answer at a time, from the live check through recording it.
+  const answering = yield* Semaphore.make(1);
+  const lookup: ProposalGate.ReviewLookup = (hash) => ProposalGate.reviewChildrenByHash(sql, hash);
+  const storage = (cause: unknown) =>
+    new ProposalProposeError({ code: "STORAGE", detail: String(cause) });
+
+  const record = (
+    item: {
+      readonly threadId: ThreadId;
+      readonly runId: RunId;
+      readonly nodeId: NodeId;
+      readonly turnItemId: string;
+    },
+    card: OrchestrationV2ProposalCard,
+  ) =>
+    threads.dispatch({
+      type: "proposal_card.record",
+      commandId: CommandId.make(
+        `proposal-card:${card.cardId}:${card.decision}:${card.gate.checkedAt}`,
+      ),
+      threadId: item.threadId,
+      runId: item.runId,
+      nodeId: item.nodeId,
+      turnItemId: TurnItemId.make(item.turnItemId),
+      card,
+    });
+
+  const propose = Effect.fn("ProposalCardService.propose")(function* (
+    input: ProposeInput,
+    threadId: ThreadId,
+  ) {
+    const thread =
+      (yield* threads.getThreadShell(threadId).pipe(Effect.mapError(storage))) ?? undefined;
+    if (thread === undefined) {
+      return yield* new ProposalProposeError({ code: "NO_ACTIVE_TURN", detail: "No such thread." });
+    }
+    const project = Option.getOrUndefined(
+      yield* projects.getById(thread.projectId).pipe(Effect.mapError(storage)),
+    );
+    const roots = [project?.workspaceRoot, thread.worktreePath ?? undefined].filter(
+      (root): root is string => typeof root === "string" && root.length > 0,
+    );
+    const draft = yield* readProposalDraft(input.draftPath, roots).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, pathService),
+    );
+    const gate = yield* ProposalGate.checkDraftText(draft.text, lookup);
+    if (gate.code === "HEADING_AFTER_REVIEW_HISTORY" || gate.code === "MISSING_SUMMARY") {
+      return yield* new ProposalProposeError({ code: gate.code, detail: gate.line });
+    }
+    const runId = thread.activeRunId;
+    const run =
+      runId === null
+        ? undefined
+        : (yield* threads
+            .getThreadRecords(threadId, ["runs"], { runIds: [runId] })
+            .pipe(Effect.mapError(storage))).runs.find((candidate) => candidate.id === runId);
+    if (run === undefined || run.rootNodeId === null) {
+      return yield* new ProposalProposeError({
+        code: "NO_ACTIVE_TURN",
+        detail: "A proposal card is shown in the thread's running turn, and this thread has none.",
+      });
+    }
+    const cardId = yield* random.uuidV7();
+    const now = yield* DateTime.now;
+    const card: OrchestrationV2ProposalCard = {
+      cardId,
+      title: input.title?.trim() || titleFrom(gate.text ?? "", "Proposal"),
+      draftPath: draft.realPath,
+      sha256: gate.sha256 ?? "",
+      body: gate.text ?? "",
+      gate: gateStatus(gate, now),
+      decision: "pending",
+    };
+    const turnItemId = `${CARD_PREFIX}${cardId}`;
+    yield* record({ threadId, runId: run.id, nodeId: run.rootNodeId, turnItemId }, card).pipe(
+      Effect.mapError(storage),
+    );
+    const result: ProposeResult = {
+      status: "shown",
+      turnItemId,
+      sha256: card.sha256,
+      gate: gate.code,
+      approvalLocked: !gate.ok,
+      note: gate.ok
+        ? "The card is shown to the user with Approve enabled. End your turn and wait for their answer."
+        : `The card is shown with plain Approve locked (${gate.line}). Do not claim it was reviewed. End your turn and wait for the user's answer.`,
+    };
+    return result;
+  });
+
+  const answer = Effect.fn("ProposalCardService.answer")(function* (
+    input: ProposalCardAnswerInput,
+  ) {
+    const fail = (reason: ProposalCardAnswerError["reason"], gateCode?: string) =>
+      Effect.fail(
+        new ProposalCardAnswerError({ reason, ...(gateCode === undefined ? {} : { gateCode }) }),
+      );
+    const loadCard = threads
+      .getThreadRecords(input.threadId, ["turnItems"], {
+        turnItemTypes: ["system_notice"],
+        messageRoles: [],
+      })
+      .pipe(
+        Effect.mapError((cause) => new ProposalCardAnswerError({ reason: "load_failed", cause })),
+        Effect.map(({ turnItems }) =>
+          turnItems.find(
+            (candidate): candidate is CardItem =>
+              candidate.id === input.turnItemId &&
+              candidate.type === "system_notice" &&
+              candidate.proposalCard !== undefined,
+          ),
+        ),
+      );
+    yield* answering.withPermit(
+      Effect.gen(function* () {
+        const item = yield* loadCard;
+        // A fork lists the cards it inherited; only the thread that asked answers one.
+        if (
+          item === undefined ||
+          item.threadId !== input.threadId ||
+          item.runId === null ||
+          item.nodeId === null ||
+          !item.id.startsWith(CARD_PREFIX)
+        ) {
+          return yield* fail("not_found");
+        }
+        const card = item.proposalCard;
+        if (card.decision !== "pending") return yield* fail("already_answered");
+        const target = {
+          threadId: input.threadId,
+          runId: item.runId,
+          nodeId: item.nodeId,
+          turnItemId: item.id,
+        };
+        const recordFailed = (cause: unknown) =>
+          new ProposalCardAnswerError({ reason: "record_failed", cause });
+        const now = yield* DateTime.now;
+        // The live check reads the stored bytes, never the file, so it judges what the card shows.
+        const gate = yield* ProposalGate.checkDraftText(card.body, lookup);
+        const refreshed = { ...card, gate: gateStatus(gate, now) };
+        const shell = yield* threads
+          .getThreadShell(input.threadId)
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProposalCardAnswerError({ reason: "load_failed", cause }),
+            ),
+          );
+        if (shell === null) return yield* fail("not_found");
+        if (input.answer === "approve") {
+          const reviewed = gate.ok && gate.sha256 === card.sha256;
+          if (!reviewed && input.allowUnreviewed !== true) {
+            yield* record(target, refreshed).pipe(Effect.mapError(recordFailed));
+            return yield* fail("review_not_accepted", gate.code);
+          }
+          const decided = {
+            ...refreshed,
+            decision: "approved",
+            decidedAt: DateTime.formatIso(now),
+            ...(reviewed ? {} : { approvedWithoutAcceptedReview: true }),
+          };
+          yield* record(target, decided).pipe(Effect.mapError(recordFailed));
+          const reviews =
+            gate.reviewThreadIds.length === 0 ? "none" : gate.reviewThreadIds.join(", ");
+          const text = reviewed
+            ? `Approved proposal "${card.title}" (sha256=${card.sha256}). T3 checked the review on the server: ${gate.code}${gate.families.length > 0 ? ` by ${gate.families.join(", ")}` : ""}; review threads: ${reviews}.`
+            : `Approved proposal "${card.title}" (sha256=${card.sha256}) WITHOUT an accepted cross-family review. T3's server check found ${gate.code}; review threads: ${reviews}.`;
+          yield* send(shell.projectId, input.threadId, card.cardId, text).pipe(
+            Effect.mapError(recordFailed),
+          );
+          return;
+        }
+        const decided = {
+          ...refreshed,
+          decision: "changes_requested",
+          decidedAt: DateTime.formatIso(now),
+        };
+        yield* record(target, decided).pipe(Effect.mapError(recordFailed));
+        yield* send(
+          shell.projectId,
+          input.threadId,
+          card.cardId,
+          `Requested changes to proposal "${card.title}" (sha256=${card.sha256}). Wait for my notes on what to change.`,
+        ).pipe(Effect.mapError(recordFailed));
+      }),
+    );
+  });
+
+  const send = (projectId: ProjectId, threadId: ThreadId, cardId: string, text: string) =>
+    threads.sendToThread({
+      projectId,
+      commandId: CommandId.make(`proposal-answer:${cardId}`),
+      threadId,
+      messageId: MessageId.make(`proposal-answer:${cardId}`),
+      text,
+      attachments: [],
+      mode: "queue",
+      createdBy: "user",
+      creationSource: "web",
+    });
+
+  return ProposalCardService.of({ propose, answer });
+});
+
+export const layer = Layer.effect(ProposalCardService, make);

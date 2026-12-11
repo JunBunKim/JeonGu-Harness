@@ -2112,6 +2112,50 @@ const OrchestrationV2HandoffRequestFields = {
 } as const;
 
 /**
+ * What T3's own records say about cross-family review on the turn a Question Dialog opened in.
+ * The server stamps it and replaces any value an adapter sends. Fields are open strings, so a
+ * client that predates a new state still decodes the item; it rides on `user_input_request` and
+ * is not a new turn-item type, so a build without it still opens the thread.
+ */
+export const OrchestrationV2ReviewStatus = Schema.Struct({
+  state: Schema.String,
+  families: Schema.Array(Schema.String),
+  reviewThreadIds: Schema.Array(Schema.String),
+  checkedAt: Schema.String,
+});
+export type OrchestrationV2ReviewStatus = typeof OrchestrationV2ReviewStatus.Type;
+
+/** The proposal gate's server-derived answer for one exact draft hash. */
+export const OrchestrationV2ProposalGateStatus = Schema.Struct({
+  code: Schema.String,
+  ok: Schema.Boolean,
+  line: Schema.String,
+  families: Schema.Array(Schema.String),
+  reviewThreadIds: Schema.Array(Schema.String),
+  checkedAt: Schema.String,
+});
+export type OrchestrationV2ProposalGateStatus = typeof OrchestrationV2ProposalGateStatus.Type;
+
+/**
+ * A proposal shown by `t3_propose`: the draft bytes the server read once, their canonical hash
+ * and the gate's status. It rides on a `system_notice` as an extra field, so a build without
+ * proposal cards shows the notice text and still opens the thread. Only the user answers it.
+ */
+export const OrchestrationV2ProposalCard = Schema.Struct({
+  cardId: Schema.String,
+  title: Schema.String,
+  draftPath: Schema.String,
+  sha256: Schema.String,
+  body: Schema.String,
+  gate: OrchestrationV2ProposalGateStatus,
+  /** `pending`, `approved` or `changes_requested`; a string so newer answers still decode. */
+  decision: Schema.String,
+  decidedAt: Schema.optional(Schema.String),
+  approvedWithoutAcceptedReview: Schema.optional(Schema.Boolean),
+});
+export type OrchestrationV2ProposalCard = typeof OrchestrationV2ProposalCard.Type;
+
+/**
  * A report the user asked the agent to send to the T3 team, shown for approval. Send stores and
  * sends exactly `preview`, with `conversationTrace` as its trace if the user included the
  * conversation. Once answered, the card keeps only what was sent.
@@ -2191,6 +2235,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     questions: Schema.Array(OrchestrationV2UserInputQuestion),
     questionAnswer: Schema.optional(UserInputAttachmentAnswerPayload),
     responseMode: Schema.optional(Schema.Literal("message")),
+
+    reviewStatus: Schema.optional(OrchestrationV2ReviewStatus),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2269,6 +2315,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+
+    proposalCard: Schema.optional(OrchestrationV2ProposalCard),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -3251,6 +3299,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     questions: Schema.Array(OrchestrationV2UserInputQuestion),
     questionAnswer: Schema.optional(UserInputAttachmentAnswerPayload),
     responseMode: Schema.optional(Schema.Literal("message")),
+
+    reviewStatus: Schema.optional(OrchestrationV2ReviewStatus),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -3325,6 +3375,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+
+    proposalCard: Schema.optional(OrchestrationV2ProposalCard),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -4513,6 +4565,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     preview: AgentFeedbackPreview,
     conversationTrace: Schema.optionalKey(AgentFeedbackTrace),
     feedbackStatus: AgentFeedbackRequestStatus,
+  }),
+  /** Internal so no client or agent can mark a proposal approved; only its answer service records it. */
+  Schema.Struct({
+    type: Schema.Literal("proposal_card.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId,
+    turnItemId: TurnItemId,
+    card: OrchestrationV2ProposalCard,
   }),
   /** Internal so no client can mark a move accepted without the move starting. */
   Schema.Struct({

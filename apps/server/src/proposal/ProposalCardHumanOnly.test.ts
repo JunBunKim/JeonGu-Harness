@@ -1,0 +1,53 @@
+// @effect-diagnostics nodeBuiltinImport:off - scans the MCP sources on disk.
+// Finish line 3a: approval is human-only. The only way to answer a proposal card is the
+// WebSocket method a signed-in client calls; no agent-callable MCP tool can reach it.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { assert, describe, it } from "@effect/vitest";
+
+import { ProposalToolkit } from "../mcp/toolkits/proposal/tools.ts";
+
+const MCP = NodePath.join(import.meta.dirname, "..", "mcp");
+
+const sources = (dir: string): Array<string> =>
+  NodeFS.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = NodePath.join(dir, entry.name);
+    if (entry.isDirectory()) return sources(full);
+    return entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts") ? [full] : [];
+  });
+
+describe("proposal approval is human-only", () => {
+  it("the proposal toolkit only shows cards", () => {
+    assert.deepStrictEqual(Object.keys(ProposalToolkit.tools), ["t3_propose"]);
+  });
+
+  it("no MCP source answers or records a proposal card", () => {
+    const offenders = sources(MCP).flatMap((file) => {
+      const text = NodeFS.readFileSync(file, "utf8");
+      return [
+        /proposalCardAnswerRequest/u,
+        /\.answer\(/u.test(text) && /ProposalCardService/u.test(text)
+          ? /ProposalCardService/u
+          : null,
+        /"proposal_card\.record"/u,
+      ].flatMap((pattern) =>
+        pattern !== null && pattern.test(text)
+          ? [`${NodePath.relative(MCP, file)}: ${pattern}`]
+          : [],
+      );
+    });
+    assert.deepStrictEqual(offenders, []);
+  });
+
+  it("t3_pending_request answers only provider requests, never a card", () => {
+    const handlers = NodeFS.readFileSync(
+      NodePath.join(MCP, "toolkits", "thread", "handlers.ts"),
+      "utf8",
+    );
+    assert.match(
+      handlers,
+      /item\.type === "user_input_request" && item\.requestId === input\.requestId/u,
+    );
+    assert.notMatch(handlers, /system_notice|proposalCard/u);
+  });
+});
