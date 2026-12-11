@@ -15,7 +15,6 @@ import { EnvironmentSubagentAvatar, SubagentElapsed, V2LifecycleRow } from "./V2
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
 import { HandoffRequestCard } from "./HandoffRequestCard";
 import { LinkRequestCard } from "./LinkRequestCard";
-import { ProposalCard } from "./ProposalCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { subagentGroupTiming } from "./TimelineV2EventRow.logic";
@@ -56,15 +55,6 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
       <HandoffRequestCard
         environmentId={ctx.activeThreadEnvironmentId}
         item={item}
-        visibility={visibility}
-      />
-    );
-  }
-  if (item.type === "system_notice" && item.proposalCard !== undefined) {
-    return (
-      <ProposalCard
-        environmentId={ctx.activeThreadEnvironmentId}
-        item={{ id: item.id, threadId: item.threadId, proposalCard: item.proposalCard }}
         visibility={visibility}
       />
     );
