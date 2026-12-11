@@ -20,7 +20,6 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -231,12 +230,10 @@ const servicesFor = (world: World) => {
   });
   const projects = Layer.mock(Projects.ProjectService)({
     getById: () =>
-      Effect.succeed(
-        Option.some({
-          id: ProjectId.make("project"),
-          workspaceRoot: world.root,
-        } as unknown as Project),
-      ),
+      Effect.succeedSome({
+        id: ProjectId.make("project"),
+        workspaceRoot: world.root,
+      } as unknown as Project),
   });
   return ProposalCards.layer.pipe(
     Layer.provide(

@@ -12366,7 +12366,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   /**
    * Records or updates a proposal card. It is a `system_notice` carrying `proposalCard`, so a build
-   * without proposal cards still decodes and shows it. A decided card stays decided.
+   * without proposal cards still decodes and shows it. A decided card is refused.
    */
   const dispatchProposalCardRecord = Effect.fn("orchestrationV2.dispatch.proposalCardRecord")(
     function* (
@@ -12407,7 +12407,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         existing.proposalCard !== undefined &&
         existing.proposalCard.decision !== "pending"
       ) {
-        return;
+        return yield* fail(`Proposal card ${command.turnItemId} is already decided.`);
       }
       if (run === undefined) return yield* fail(`Run ${command.runId} does not exist.`);
       if (existing === undefined && run.rootNodeId !== command.nodeId) {

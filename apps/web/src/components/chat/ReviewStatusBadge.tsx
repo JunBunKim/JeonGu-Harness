@@ -41,8 +41,6 @@ const GATE = {
   DB_UNAVAILABLE: { label: msg("Unreviewed: review database unavailable"), tone: "error" },
 } as const satisfies Record<string, { label: unknown; tone: Tone }>;
 
-const BY = msg("by");
-
 /** Server-derived review status of the turn a Question Dialog opened in. Never from the agent. */
 export function ReviewStatusBadge(props: {
   readonly status: OrchestrationV2ReviewStatus | undefined;
@@ -81,8 +79,7 @@ export function ProposalGateBadge(props: { readonly gate: OrchestrationV2Proposa
   const families = props.gate.code === "READY" ? familyList(props.gate.families) : "";
   return (
     <Badge variant={entry.tone} size="sm" data-proposal-gate={props.gate.code}>
-      {m(entry.label)}
-      {families === "" ? null : ` ${m(BY)} ${families}`}
+      {families === "" ? m(entry.label) : m(msg`Reviewed & accepted by ${{ families }}`)}
     </Badge>
   );
 }
