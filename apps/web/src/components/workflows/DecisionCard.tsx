@@ -16,7 +16,10 @@ import type { CardSourceFile } from "./workflowCardSources";
 const QUOTE_PREVIEW_MAX = 160;
 
 const previewQuote = (quote: string): string => {
-  const trimmed = quote.trim();
+  const trimmed = quote
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .trim();
   if (trimmed.length <= QUOTE_PREVIEW_MAX) return trimmed;
   return `${trimmed.slice(0, QUOTE_PREVIEW_MAX - 1)}…`;
 };

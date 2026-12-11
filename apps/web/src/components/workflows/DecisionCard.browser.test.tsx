@@ -176,6 +176,42 @@ describe("DecisionCard", () => {
     expect(trace.textContent).not.toContain("aaaaaaaaaa");
   });
 
+  it("cleans raw Markdown links and bold in quote previews while still highlighting the verbatim quote", async () => {
+    const rawQuote =
+      "The existing [zoom edit](blur-v2/final/zoom-preview-blur-v2.mp4) is the control. **Not established:** persistence at normal speed.";
+    MOCK_FILES.map.set("beats/TRIAL.md", `# Trial\n\n${rawQuote}\nEnd.`);
+    const decision: DecisionCardData = {
+      version: 1,
+      projectRoot: "C:/pilot/project",
+      question: "What can change?",
+      summary: "Summary.",
+      note: null,
+      counts: { waiting: 1, approved: 0, open: 0, conflicts: 0, unverified: 0, quotesChecked: 1 },
+      items: [
+        {
+          topic: "Real camera move",
+          status: "waiting",
+          statement: "Decide on A/B.",
+          sources: [{ path: "beats/TRIAL.md", quote: rawQuote }],
+        },
+      ],
+      conflicts: [],
+      unverified: [],
+    };
+
+    await using screen = await render(<Harness decision={decision} steps={[]} />);
+    const cardRoot = screen.container.querySelector('[data-decision-card="true"]')!;
+    expect(cardRoot.textContent).toContain("The existing zoom edit is the control.");
+    expect(cardRoot.textContent).toContain("Not established: persistence at normal speed.");
+    expect(cardRoot.textContent).not.toContain("[zoom edit](");
+    expect(cardRoot.textContent).not.toContain("**Not established:**");
+
+    await userEvent.click(cardRoot.querySelector("button[data-decision-source]")!);
+    const mark = screen.container.querySelector('mark[data-source-quote="true"]');
+    expect(mark?.textContent).toBe(rawQuote);
+    await userEvent.keyboard("{Escape}");
+  });
+
   it("passes 120-step seeded UI interaction property test on real 30 KB f2e1 fixture (Item 6)", async () => {
     const decision = parseDecisionCardData({ data: { decision: f2e1Fixture.decision } })!;
     for (const item of decision.items) {
