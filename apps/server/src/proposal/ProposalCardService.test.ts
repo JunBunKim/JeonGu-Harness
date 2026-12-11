@@ -1,0 +1,576 @@
+// @effect-diagnostics nodeBuiltinImport:off - drafts are written and edited on disk as an agent would.
+// Finish line Item 3 on the server: what `t3_propose` shows, what it refuses before storing
+// anything, and how the user's answer is checked live against T3's records.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import {
+  type OrchestrationV2ProposalCard,
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+  type Project,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { canonicalSha256, splitHashedBody } from "../orchestration-v2/ProposalGate.ts";
+import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Projects from "../project/ProjectService.ts";
+import * as ProposalCards from "./ProposalCardService.ts";
+
+const THREAD = ThreadId.make("parent");
+const RUN = RunId.make("run:1");
+const iso = (minute: number) => `2026-12-10T18:${String(minute).padStart(2, "0")}:00.000Z`;
+
+const VALID = `# Proposal: Wire the gate
+
+## Recommendation
+Ship it.
+
+## Summary
+- **You want:** Proposals that reach you only after another model family accepted them.
+- **Changes:** Adds a proposal card that checks T3's own records for the review.
+- **Decision:** Reply approve to install the candidate build after its checks pass.
+`;
+
+const shaOf = (text: string) => canonicalSha256(splitHashedBody(text).body);
+
+interface World {
+  readonly root: string;
+  readonly cards: Ref.Ref<Map<string, OrchestrationV2ProposalCard>>;
+  readonly dispatched: Ref.Ref<number>;
+  readonly sent: Ref.Ref<Array<string>>;
+}
+
+const workspace = () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "pgate-card-"));
+  NodeFS.mkdirSync(NodePath.join(root, "reports"), { recursive: true });
+  return root;
+};
+
+const insert = (table: string, values: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const columns = yield* sql<{
+      readonly name: string;
+      readonly type: string;
+      readonly notnull: number;
+      readonly dflt_value: unknown;
+    }>`SELECT name, type, "notnull", dflt_value FROM pragma_table_info(${table})`;
+    const row: Record<string, unknown> = {};
+    for (const column of columns) {
+      if (column.name in values) {
+        const value = values[column.name];
+        row[column.name] =
+          typeof value === "object" && value !== null ? JSON.stringify(value) : value;
+      } else if (column.notnull === 1 && column.dflt_value === null) {
+        row[column.name] = /INT/i.test(column.type) ? 0 : "x";
+      }
+    }
+    const names = Object.keys(row);
+    yield* sql.unsafe(
+      `INSERT INTO ${table} (${names.join(",")}) VALUES (${names.map(() => "?").join(",")})`,
+      names.map((name) => row[name]),
+    );
+  });
+
+let childCount = 0;
+/** A delegated review child of THREAD for `hash`. The parent runs on Claude. */
+const review = (
+  hash: string,
+  spec: {
+    readonly model?: string;
+    readonly instance?: string;
+    readonly status?: string;
+    readonly reply?: string;
+  },
+) =>
+  Effect.gen(function* () {
+    const id = `review-${++childCount}`;
+    const tid = `thread:delegated-task:${id}`;
+    yield* insert("orchestration_v2_projection_threads", {
+      thread_id: tid,
+      project_id: "project",
+      created_at: iso(10),
+      updated_at: iso(10),
+      payload_json: {
+        createdAt: iso(10),
+        lineage: { parentThreadId: THREAD, relationshipToParent: "subagent" },
+      },
+    });
+    yield* insert("orchestration_v2_projection_runs", {
+      run_id: `${id}-run`,
+      thread_id: tid,
+      ordinal: 1,
+      status: spec.status ?? "completed",
+      requested_at: iso(10),
+      payload_json: {
+        providerInstanceId: spec.instance ?? "antigravity_jk10",
+        modelSelection: { model: spec.model ?? "gemini-4-neon" },
+      },
+    });
+    yield* insert("orchestration_v2_projection_messages", {
+      message_id: `${id}-brief`,
+      thread_id: tid,
+      run_id: `${id}-run`,
+      role: "user",
+      streaming: 0,
+      created_at: iso(10),
+      updated_at: iso(10),
+      payload_json: { text: `PROPOSAL_SHA256: ${hash}\nReview it.` },
+    });
+    if (spec.reply !== undefined) {
+      yield* insert("orchestration_v2_projection_messages", {
+        message_id: `${id}-reply`,
+        thread_id: tid,
+        run_id: `${id}-run`,
+        role: "assistant",
+        streaming: 0,
+        created_at: iso(11),
+        updated_at: iso(11),
+        payload_json: { text: spec.reply },
+      });
+    }
+    return tid;
+  });
+
+const parentRun = insert("orchestration_v2_projection_runs", {
+  run_id: RUN,
+  thread_id: THREAD,
+  ordinal: 1,
+  status: "running",
+  requested_at: iso(0),
+  payload_json: {
+    providerInstanceId: "claudeAgent_2",
+    requestedAt: iso(0),
+    modelSelection: { model: "claude-opus-5-5" },
+  },
+});
+
+const cardItem = (turnItemId: string, card: OrchestrationV2ProposalCard): OrchestrationV2TurnItem =>
+  ({
+    id: TurnItemId.make(turnItemId),
+    threadId: THREAD,
+    runId: RUN,
+    nodeId: "node:1",
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: "Proposal for approval",
+    startedAt: null,
+    completedAt: null,
+    updatedAt: DateTime.makeUnsafe(iso(20)),
+    type: "system_notice",
+    message: "Proposal",
+    proposalCard: card,
+  }) as unknown as OrchestrationV2TurnItem;
+
+const makeWorld = Effect.gen(function* () {
+  const root = workspace();
+  const cards = yield* Ref.make(new Map<string, OrchestrationV2ProposalCard>());
+  const dispatched = yield* Ref.make(0);
+  const sent = yield* Ref.make<Array<string>>([]);
+  return { root, cards, dispatched, sent } satisfies World;
+});
+
+const servicesFor = (world: World) => {
+  const threads = Layer.mock(Threads.ThreadManagementService)({
+    getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId, { activeRunId: RUN })),
+    getThreadRecords: ((_threadId: ThreadId, fields: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        const cards = yield* Ref.get(world.cards);
+        return {
+          runs: fields.includes("runs")
+            ? [{ id: RUN, rootNodeId: "node:1" } as unknown as OrchestrationV2Run]
+            : [],
+          turnItems: [...cards].map(([id, card]) => cardItem(id, card)),
+        };
+      })) as never,
+    dispatch: ((command: {
+      readonly type: string;
+      readonly turnItemId: string;
+      readonly card: OrchestrationV2ProposalCard;
+    }) =>
+      Effect.gen(function* () {
+        assert.strictEqual(command.type, "proposal_card.record");
+        yield* Ref.update(world.dispatched, (n) => n + 1);
+        yield* Ref.update(world.cards, (cards) => {
+          const existing = cards.get(command.turnItemId);
+          return existing === undefined || existing.decision === "pending"
+            ? new Map(cards).set(command.turnItemId, command.card)
+            : cards;
+        });
+        return {};
+      })) as never,
+    sendToThread: ((input: {
+      readonly text: string;
+      readonly createdBy: string;
+      readonly creationSource: string;
+    }) =>
+      Effect.gen(function* () {
+        assert.strictEqual(input.createdBy, "user");
+        yield* Ref.update(world.sent, (sent) => [...sent, input.text]);
+        return {};
+      })) as never,
+  });
+  const projects = Layer.mock(Projects.ProjectService)({
+    getById: () =>
+      Effect.succeedSome({
+        id: ProjectId.make("project"),
+        workspaceRoot: world.root,
+      } as unknown as Project),
+  });
+  return ProposalCards.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(threads, projects, SecureRandom.layerWebCrypto, NodeServices.layer),
+    ),
+  );
+};
+
+const run = <A, E>(
+  body: (
+    world: World,
+  ) => Effect.Effect<A, E, ProposalCards.ProposalCardService | SqlClient.SqlClient>,
+) =>
+  Effect.gen(function* () {
+    const world = yield* makeWorld;
+    yield* parentRun;
+    return yield* body(world).pipe(Effect.provide(servicesFor(world)));
+  }).pipe(Effect.provide(Sqlite.layerMemory));
+
+const writeDraft = (world: World, name: string, text: string) => {
+  const file = NodePath.join(world.root, "reports", name);
+  NodeFS.writeFileSync(file, text);
+  return file;
+};
+
+const propose = (world: World, name: string, text = VALID) =>
+  Effect.gen(function* () {
+    const service = yield* ProposalCards.ProposalCardService;
+    return yield* service.propose({ draftPath: writeDraft(world, name, text) }, THREAD);
+  });
+
+const answer = (
+  turnItemId: string,
+  reply: "approve" | "request_changes",
+  allowUnreviewed?: boolean,
+) =>
+  Effect.gen(function* () {
+    const service = yield* ProposalCards.ProposalCardService;
+    return yield* service
+      .answer({
+        threadId: THREAD,
+        turnItemId: TurnItemId.make(turnItemId),
+        answer: reply,
+        ...(allowUnreviewed === undefined ? {} : { allowUnreviewed }),
+      })
+      .pipe(
+        Effect.as("ok"),
+        Effect.catchTags({
+          ProposalCardAnswerError: (error) =>
+            Effect.succeed(
+              `${error.reason}${error.gateCode === undefined ? "" : `:${error.gateCode}`}`,
+            ),
+        }),
+      );
+  });
+
+const refresh = (turnItemId: string) =>
+  Effect.gen(function* () {
+    const service = yield* ProposalCards.ProposalCardService;
+    return yield* service.refresh({ threadId: THREAD, turnItemId: TurnItemId.make(turnItemId) });
+  });
+
+/** The review child `reviewThreadId` finishes and replies `reply`. */
+const finishReview = (reviewThreadId: string, reply: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const id = reviewThreadId.slice("thread:delegated-task:".length);
+    yield* sql.unsafe(`UPDATE orchestration_v2_projection_runs SET status = ? WHERE run_id = ?`, [
+      "completed",
+      `${id}-run`,
+    ]);
+    yield* insert("orchestration_v2_projection_messages", {
+      message_id: `${id}-reply`,
+      thread_id: reviewThreadId,
+      run_id: `${id}-run`,
+      role: "assistant",
+      streaming: 0,
+      created_at: iso(11),
+      updated_at: iso(11),
+      payload_json: { text: reply },
+    });
+  });
+
+const cardOf = (world: World, turnItemId: string) =>
+  Ref.get(world.cards).pipe(Effect.map((cards) => cards.get(turnItemId)!));
+
+describe("t3_propose cards", () => {
+  it.effect.each([
+    ["unreviewed", () => Effect.void, "NO_REVIEW"],
+    [
+      "same family",
+      () =>
+        review(shaOf(VALID), {
+          model: "claude-fable-5-2",
+          instance: "claudeAgent_2",
+          reply: "VERDICT: ACCEPT",
+        }),
+      "SAME_FAMILY",
+    ],
+    [
+      "Antigravity third-party Claude",
+      () => review(shaOf(VALID), { model: "claude-sonnet-5-5", reply: "VERDICT: ACCEPT" }),
+      "SAME_FAMILY",
+    ],
+    ["running", () => review(shaOf(VALID), { status: "running" }), "REVIEW_RUNNING"],
+    [
+      "changes",
+      () => review(shaOf(VALID), { reply: "VERDICT: ACCEPT WITH CHANGES" }),
+      "CHANGES_NEED_CONFIRMATION",
+    ],
+    ["rejected", () => review(shaOf(VALID), { reply: "VERDICT: REJECT" }), "REVIEW_REJECTED"],
+    ["missing verdict", () => review(shaOf(VALID), { status: "failed" }), "MISSING_VERDICT_LINE"],
+  ] as const)(
+    "3a: %s locks plain Approve on the server; the explicit override approves",
+    ([, setup, code]) =>
+      run((world) =>
+        Effect.gen(function* () {
+          yield* setup();
+          const shown = yield* propose(world, "draft.md");
+          assert.strictEqual(shown.gate, code);
+          assert.isTrue(shown.approvalLocked);
+          assert.strictEqual(
+            yield* answer(shown.turnItemId, "approve"),
+            `review_not_accepted:${code}`,
+          );
+          assert.strictEqual((yield* cardOf(world, shown.turnItemId)).decision, "pending");
+          assert.deepStrictEqual(yield* Ref.get(world.sent), []);
+          assert.strictEqual(yield* answer(shown.turnItemId, "approve", true), "ok");
+          const card = yield* cardOf(world, shown.turnItemId);
+          assert.strictEqual(card.decision, "approved");
+          assert.isTrue(card.approvedWithoutAcceptedReview);
+          const [message] = yield* Ref.get(world.sent);
+          assert.include(message, "WITHOUT an accepted cross-family review");
+          assert.include(message, shown.sha256);
+          assert.strictEqual(yield* answer(shown.turnItemId, "approve", true), "already_answered");
+        }),
+      ),
+  );
+
+  it.effect(
+    "3e: an accepted cross-family review enables Approve and the answer records the hash and status",
+    () =>
+      run((world) =>
+        Effect.gen(function* () {
+          const reviewer = yield* review(shaOf(VALID), { reply: "Good.\nVERDICT: ACCEPT" });
+          const shown = yield* propose(world, "draft.md");
+          assert.strictEqual(shown.gate, "READY");
+          assert.isFalse(shown.approvalLocked);
+          const card = yield* cardOf(world, shown.turnItemId);
+          assert.deepStrictEqual(card.gate.reviewThreadIds, [reviewer]);
+          assert.deepStrictEqual(card.gate.families, ["gemini"]);
+          assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
+          const decided = yield* cardOf(world, shown.turnItemId);
+          assert.strictEqual(decided.decision, "approved");
+          assert.isUndefined(decided.approvedWithoutAcceptedReview);
+          const [message] = yield* Ref.get(world.sent);
+          assert.include(message, `sha256=${shaOf(VALID)}`);
+          assert.include(message, "READY by gemini");
+        }),
+      ),
+  );
+
+  it.effect("3e: a two-round split is approvable", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const prior = `${VALID}\nOld wording.\n`;
+        yield* review(shaOf(prior), { reply: "VERDICT: REJECT" });
+        const current = `${VALID}\n## Split positions\nRound 1 (${shaOf(prior)}) was rejected; round 2 disagrees.\n`;
+        yield* review(shaOf(current), {
+          model: "gpt-6.2-astra",
+          instance: "codex",
+          reply: "VERDICT: REJECT",
+        });
+        const shown = yield* propose(world, "draft.md", current);
+        assert.strictEqual(shown.gate, "SPLIT");
+        assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
+      }),
+    ),
+  );
+
+  it.effect("3b: a reject landing after a green card is caught when Approve is clicked", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        yield* review(shaOf(VALID), { reply: "VERDICT: ACCEPT" });
+        const shown = yield* propose(world, "draft.md");
+        assert.strictEqual(shown.gate, "READY");
+        yield* review(shaOf(VALID), {
+          model: "gpt-6.2-astra",
+          instance: "codex",
+          reply: "VERDICT: REJECT",
+        });
+        assert.strictEqual(
+          yield* answer(shown.turnItemId, "approve"),
+          "review_not_accepted:REVIEW_REJECTED",
+        );
+        const card = yield* cardOf(world, shown.turnItemId);
+        assert.strictEqual(card.decision, "pending");
+        assert.strictEqual(card.gate.code, "REVIEW_REJECTED");
+      }),
+    ),
+  );
+
+  it.effect("3b: a Review running card updates to its resolved status on refresh", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const reviewer = yield* review(shaOf(VALID), { status: "running" });
+        const shown = yield* propose(world, "draft.md");
+        assert.strictEqual(shown.gate, "REVIEW_RUNNING");
+        assert.strictEqual((yield* cardOf(world, shown.turnItemId)).gate.code, "REVIEW_RUNNING");
+        assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "REVIEW_RUNNING" });
+        const proposedOnly = yield* Ref.get(world.dispatched);
+        assert.strictEqual(proposedOnly, 1);
+        yield* finishReview(reviewer, "Fine.\nVERDICT: ACCEPT");
+        assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "READY" });
+        const card = yield* cardOf(world, shown.turnItemId);
+        assert.strictEqual(card.gate.code, "READY");
+        assert.isTrue(card.gate.ok);
+        assert.deepStrictEqual(card.gate.reviewThreadIds, [reviewer]);
+        assert.strictEqual(card.decision, "pending");
+        assert.strictEqual(yield* Ref.get(world.dispatched), 2);
+        assert.deepStrictEqual(yield* Ref.get(world.sent), []);
+        assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "READY" });
+        assert.strictEqual(yield* Ref.get(world.dispatched), 2);
+        assert.strictEqual(yield* answer(shown.turnItemId, "request_changes"), "ok");
+        const decided = yield* cardOf(world, shown.turnItemId);
+        const decidedCount = yield* Ref.get(world.dispatched);
+        yield* review(shaOf(VALID), {
+          model: "gpt-6.2-astra",
+          instance: "codex",
+          reply: "VERDICT: REJECT",
+        });
+        assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "READY" });
+        assert.strictEqual(yield* Ref.get(world.dispatched), decidedCount);
+        assert.deepStrictEqual(yield* cardOf(world, shown.turnItemId), decided);
+        assert.strictEqual(decided.decision, "changes_requested");
+      }),
+    ),
+  );
+
+  it.effect("3b: refresh of an unknown card is not_found", () =>
+    run(() =>
+      Effect.gen(function* () {
+        const result = yield* refresh(`${ProposalCards.CARD_PREFIX}missing`).pipe(
+          Effect.as("ok"),
+          Effect.catchTags({ ProposalCardAnswerError: (error) => Effect.succeed(error.reason) }),
+        );
+        assert.strictEqual(result, "not_found");
+      }),
+    ),
+  );
+
+  it.effect(
+    "3c: edits on disk after the call do not change the card; an edit above Review History unreviews it",
+    () =>
+      run((world) =>
+        Effect.gen(function* () {
+          yield* review(shaOf(VALID), { reply: "VERDICT: ACCEPT" });
+          const shown = yield* propose(world, "draft.md");
+          writeDraft(world, "draft.md", VALID.replace("Ship it.", "Ship something else."));
+          const card = yield* cardOf(world, shown.turnItemId);
+          assert.strictEqual(card.body, VALID);
+          assert.strictEqual(card.sha256, shaOf(VALID));
+          assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
+          const edited = yield* propose(world, "edited.md", VALID.replace("Ship it.", "Ship it!"));
+          assert.strictEqual(edited.gate, "NO_REVIEW");
+          assert.isTrue(edited.approvalLocked);
+          const withHistory = yield* propose(
+            world,
+            "history.md",
+            `${VALID}\n## Review History\n- r1 accepted\n`,
+          );
+          assert.strictEqual(withHistory.gate, "READY");
+        }),
+      ),
+  );
+
+  it.effect("3d/3g: structural and path refusals store nothing", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const service = yield* ProposalCards.ProposalCardService;
+        const refusal = (draftPath: string) =>
+          service.propose({ draftPath }, THREAD).pipe(
+            Effect.as("shown"),
+            Effect.catchTags({
+              ProposalDraftError: (error) => Effect.succeed(error.code),
+              ProposalProposeError: (error) => Effect.succeed(error.code),
+            }),
+          );
+        const cases: Array<[string, string]> = [
+          [
+            writeDraft(world, "nosummary.md", "# P\n\nNo summary here at all.\n"),
+            "MISSING_SUMMARY",
+          ],
+          [
+            writeDraft(
+              world,
+              "old.md",
+              "# P\n\n## In my own words\nGoal: keep threads going alone.\n",
+            ),
+            "MISSING_SUMMARY",
+          ],
+          [
+            writeDraft(world, "after.md", `${VALID}\n## Review History\n- r1\n## Later\n`),
+            "HEADING_AFTER_REVIEW_HISTORY",
+          ],
+          ["reports/draft.md", "RELATIVE_PATH"],
+          [NodePath.join(world.root, "reports"), "NOT_A_FILE"],
+          [NodePath.join(world.root, "reports", "missing.md"), "NOT_FOUND"],
+          [NodePath.join(NodeOS.tmpdir(), "outside-pgate.md"), "OUTSIDE_WORKSPACE"],
+          ["\\\\server\\share\\draft.md", "NETWORK_OR_DEVICE_PATH"],
+        ];
+        NodeFS.writeFileSync(NodePath.join(NodeOS.tmpdir(), "outside-pgate.md"), VALID);
+        const big = writeDraft(world, "big.md", VALID + "x".repeat(256 * 1024));
+        cases.push([big, "TOO_LARGE"]);
+        const binary = NodePath.join(world.root, "reports", "binary.md");
+        NodeFS.writeFileSync(
+          binary,
+          Buffer.concat([Buffer.from(VALID), Buffer.from([0xff, 0xfe])]),
+        );
+        cases.push([binary, "INVALID_UTF8"]);
+        for (const [draftPath, expected] of cases) {
+          assert.strictEqual(yield* refusal(draftPath), expected, draftPath);
+        }
+        assert.strictEqual(yield* Ref.get(world.dispatched), 0);
+      }),
+    ),
+  );
+
+  it.effect("Request changes closes the card and tells the agent", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const shown = yield* propose(world, "draft.md");
+        assert.strictEqual(yield* answer(shown.turnItemId, "request_changes"), "ok");
+        assert.strictEqual((yield* cardOf(world, shown.turnItemId)).decision, "changes_requested");
+        const [message] = yield* Ref.get(world.sent);
+        assert.include(message, "Requested changes");
+      }),
+    ),
+  );
+});

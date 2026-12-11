@@ -9,6 +9,7 @@ import {
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
+  type OrchestrationV2DispatchDecision,
   type OrchestrationV2ForceStopThreadResult,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
@@ -108,6 +109,13 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import {
+  decideDispatch,
+  DispatchPolicyReader,
+  findCatalogModel,
+  policyModel,
+  unnamedSwitchRefusal,
+} from "../orchestration-v2/DispatchPolicy.ts";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -201,6 +209,7 @@ function promptTitle(prompt: string): string {
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
+  readonly dispatch: OrchestrationV2DispatchDecision;
 }
 
 type TerminalTaskStatus = Extract<
@@ -388,10 +397,15 @@ function listCapabilityModels(input: {
       (!providerText.includes(term) || visible.some((model) => modelText(model).includes(term))),
   );
   if (modelTerms.length > 0) {
-    const matches = visible.filter((model) => {
-      const text = modelText(model);
-      return modelTerms.every((term) => text.includes(term));
-    });
+    const isExactId = (model: ServerProviderModel) =>
+      modelTerms.length === 1 && model.slug.normalize("NFD").toLowerCase() === modelTerms[0];
+    // An exact id is listed even when more than the cap of other models contain it.
+    const matches = visible
+      .filter((model) => {
+        const text = modelText(model);
+        return modelTerms.every((term) => text.includes(term));
+      })
+      .toSorted((a, b) => Number(isExactId(b)) - Number(isExactId(a)));
     const listed = matches.slice(0, LISTED_MODEL_LIMIT);
     return { listed, omitted: matches.length - listed.length };
   }
@@ -439,10 +453,7 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
 const advertisedModel = (provider: ServerProvider, model: string) =>
-  provider.models.find((candidate) => candidate.slug === model) ??
-  provider.models.find((candidate) =>
-    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-  );
+  findCatalogModel(provider.models, model);
 
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
 function antigravitySuffixedModel(provider: ServerProvider, model: string) {
@@ -1503,6 +1514,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const dispatchPolicyReader = yield* Effect.serviceOption(DispatchPolicyReader);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -1855,6 +1867,8 @@ const make = Effect.gen(function* () {
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
     readonly skipAgentModeRefusal?: boolean;
+    /** Holds a new `delegate_task` to the dispatch policy; other callers keep upstream behavior. */
+    readonly applyDispatchPolicy?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
@@ -1930,8 +1944,27 @@ const make = Effect.gen(function* () {
       );
     }
 
+    const policy =
+      input.applyDispatchPolicy === true && Option.isSome(dispatchPolicyReader)
+        ? yield* dispatchPolicyReader.value.read
+        : undefined;
     const inheritedSelection = input.parent.thread.modelSelection;
     const requestedModel = input.target?.model;
+    if (requestedModel === undefined && instanceId !== inheritedSelection.instanceId) {
+      const refusal = unnamedSwitchRefusal(
+        policy,
+        instanceId,
+        provider.models.map((candidate) => candidate.slug),
+      );
+      if (refusal !== undefined && provider.models.length === 0) {
+        // `model_unavailable` lets `resolveTargetRechecking` refresh the list and decide again.
+        return yield* failure(
+          "model_unavailable",
+          `${instanceId} lists no models yet, so there are none to choose from. Retry, or name target.model.`,
+        );
+      }
+      if (refusal !== undefined) return yield* failure("invalid_request", refusal);
+    }
     const antigravityTarget =
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
     const model =
@@ -1983,6 +2016,8 @@ const make = Effect.gen(function* () {
           descriptors,
         )
       : undefined;
+    // Clearing with [] drops the suffix's effort too.
+    const suffixEffort = requestedOptions?.length === 0 ? undefined : antigravityTarget?.thinking;
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
       const selections = new Map(
         (requestedOptions?.length === 0 ? [] : (options ?? [])).map((selection) => [
@@ -1990,17 +2025,47 @@ const make = Effect.gen(function* () {
           selection,
         ]),
       );
-      if (antigravityTarget !== undefined && requestedOptions?.length !== 0) {
-        selections.set(antigravityTarget.thinking.id, antigravityTarget.thinking);
-      }
+      if (suffixEffort !== undefined) selections.set(suffixEffort.id, suffixEffort);
       for (const selection of requestedOptions ?? []) {
         selections.set(selection.id, selection);
       }
       options = [...selections.values()];
     }
+    const decision = decideDispatch({
+      policy,
+      driver: provider.driver,
+      instanceId,
+      model,
+      canonicalModel: policyModel(policy, provider, model).canonicalModel,
+      options,
+      explicitOptionIds: new Set([
+        ...(requestedOptions ?? []).map((selection) => selection.id),
+        ...(suffixEffort === undefined ? [] : [suffixEffort.id]),
+      ]),
+      genuineInheritance: true,
+      reasoningOptionId: descriptors?.find(
+        (descriptor) => descriptor.type === "select" && descriptor.role === "reasoning",
+      )?.id,
+      // A mode pick is `refuseAgentModePick`'s to judge, so a fill never adds one.
+      canFill: (id, value) =>
+        descriptors?.some(
+          (descriptor) =>
+            descriptor.type === "select" &&
+            descriptor.role !== "mode" &&
+            descriptor.id === id &&
+            descriptor.options.some((choice) => choice.id === value),
+        ) ?? false,
+    });
+    if (decision.kind === "refuse") return yield* failure("invalid_request", decision.message);
+    if (decision.warning !== undefined) yield* Effect.logWarning(decision.warning);
     return {
-      modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+      modelSelection: {
+        instanceId,
+        model,
+        ...(decision.options === undefined ? {} : { options: decision.options }),
+      },
       supportedRuntimeModes: provider.supportedRuntimeModes,
+      dispatch: decision.dispatch,
     };
   });
 
@@ -2217,6 +2282,7 @@ const make = Effect.gen(function* () {
       model: modelSelection.model,
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
+      ...(task.dispatch === undefined ? {} : { dispatch: task.dispatch }),
       summary: derivedResult,
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
@@ -2415,6 +2481,7 @@ const make = Effect.gen(function* () {
       providerInstanceId: task.providerInstanceId,
       model: task.model,
       executedModel: task.executedModel ?? null,
+      ...(task.dispatch === undefined ? {} : { dispatch: task.dispatch }),
       summary: task.result,
       resultContextTransferId: null,
       latestTerminalRunId: null,
@@ -3187,6 +3254,7 @@ const make = Effect.gen(function* () {
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        applyDispatchPolicy: !isRetryOfAcceptedDelegation,
       });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
@@ -3287,6 +3355,7 @@ const make = Effect.gen(function* () {
               task: taskPrompt(input),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
+              dispatch: target.dispatch,
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),

@@ -1,0 +1,316 @@
+// Turn-level review status for Question Dialogs (finish line Item 2), read from T3's real,
+// migrated schema: only delegated children started on this turn with a `PROPOSAL_SHA256:` brief
+// count, and nothing the agent writes elsewhere can raise the status.
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ProposalGate from "./ProposalGate.ts";
+
+const HASH_A = "a".repeat(64);
+const HASH_B = "b".repeat(64);
+const at = (minute: number) => `2026-12-10T18:${String(minute).padStart(2, "0")}:00.000Z`;
+
+/** Inserts a row, giving every other NOT NULL column without a default a placeholder. */
+const insert = (table: string, values: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const columns = yield* sql<{
+      readonly name: string;
+      readonly type: string;
+      readonly notnull: number;
+      readonly dflt_value: unknown;
+    }>`SELECT name, type, "notnull", dflt_value FROM pragma_table_info(${table})`;
+    const row: Record<string, unknown> = {};
+    for (const column of columns) {
+      if (column.name in values) {
+        const value = values[column.name];
+        row[column.name] =
+          typeof value === "object" && value !== null ? JSON.stringify(value) : value;
+      } else if (column.notnull === 1 && column.dflt_value === null) {
+        row[column.name] = /INT/i.test(column.type) ? 0 : "x";
+      }
+    }
+    const names = Object.keys(row);
+    yield* sql.unsafe(
+      `INSERT INTO ${table} (${names.join(",")}) VALUES (${names.map(() => "?").join(",")})`,
+      names.map((name) => row[name]),
+    );
+  });
+
+const thread = (id: string, payload: Record<string, unknown>) =>
+  insert("orchestration_v2_projection_threads", {
+    thread_id: id,
+    project_id: "t3-setup",
+    created_at: payload.createdAt ?? at(0),
+    updated_at: payload.createdAt ?? at(0),
+    payload_json: payload,
+  });
+
+const run = (
+  id: string,
+  threadId: string,
+  ordinal: number,
+  status: string,
+  model: string,
+  instance: string,
+  requestedAt: string,
+) =>
+  insert("orchestration_v2_projection_runs", {
+    run_id: id,
+    thread_id: threadId,
+    ordinal,
+    status,
+    requested_at: requestedAt,
+    payload_json: { providerInstanceId: instance, requestedAt, modelSelection: { model } },
+  });
+
+const message = (
+  id: string,
+  threadId: string,
+  runId: string | null,
+  role: "user" | "assistant",
+  createdAt: string,
+  payload: Record<string, unknown>,
+) =>
+  insert("orchestration_v2_projection_messages", {
+    message_id: id,
+    thread_id: threadId,
+    run_id: runId,
+    role,
+    streaming: 0,
+    created_at: createdAt,
+    updated_at: createdAt,
+    payload_json: payload,
+  });
+
+const PARENT = "parent";
+
+/** A parent on Claude whose owner typed at minute 5. */
+const parent = Effect.gen(function* () {
+  yield* thread(PARENT, { createdAt: at(0), title: "Parent" });
+  yield* run("parent-run", PARENT, 1, "running", "claude-opus-5-5", "claudeAgent_2", at(0));
+  yield* message("owner-1", PARENT, "parent-run", "user", at(5), {
+    text: "please propose",
+    createdBy: "user",
+    creationSource: "web",
+  });
+});
+
+interface ChildSpec {
+  readonly id: string;
+  readonly created: number;
+  readonly brief: string;
+  readonly model?: string;
+  readonly instance?: string;
+  readonly status?: string;
+  readonly reply?: string;
+  readonly parentId?: string;
+}
+
+const child = (spec: ChildSpec) =>
+  Effect.gen(function* () {
+    const tid = `thread:delegated-task:${spec.id}`;
+    yield* thread(tid, {
+      createdAt: at(spec.created),
+      title: spec.id,
+      lineage: { parentThreadId: spec.parentId ?? PARENT, relationshipToParent: "subagent" },
+    });
+    yield* run(
+      `${spec.id}-run`,
+      tid,
+      1,
+      spec.status ?? "completed",
+      spec.model ?? "gemini-4-neon",
+      spec.instance ?? "antigravity_jk10",
+      at(spec.created),
+    );
+    yield* message(`${spec.id}-brief`, tid, `${spec.id}-run`, "user", at(spec.created), {
+      text: spec.brief,
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    if (spec.reply !== undefined) {
+      yield* message(`${spec.id}-reply`, tid, `${spec.id}-run`, "assistant", at(spec.created + 1), {
+        text: spec.reply,
+      });
+    }
+    return tid;
+  });
+
+const status = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* ProposalGate.turnReviewStatus(sql, PARENT);
+});
+
+const brief = (hash: string) => `PROPOSAL_SHA256: ${hash}\nPROPOSAL_PATH: C:/x.md\nReview it.`;
+
+const scenario = <E>(setup: Effect.Effect<unknown, E, SqlClient.SqlClient>) =>
+  Effect.gen(function* () {
+    yield* parent;
+    yield* setup;
+    return yield* status;
+  }).pipe(Effect.provide(Sqlite.layerMemory));
+
+describe("turnReviewStatus", () => {
+  it.effect("2a: no review child this turn shows none", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(Effect.void);
+      assert.deepStrictEqual(result, { state: "none", families: [], reviewThreadIds: [] });
+    }),
+  );
+
+  it.effect("2b: cross-family work without a hash-bound brief does not count", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        child({ id: "work", created: 10, brief: "Summarize the logs.", reply: "VERDICT: ACCEPT" }),
+      );
+      assert.strictEqual(result.state, "none");
+    }),
+  );
+
+  it.effect("2c: accepted cross-family review names its family and thread", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        child({ id: "rev", created: 10, brief: brief(HASH_A), reply: "Fine.\nVERDICT: ACCEPT" }),
+      );
+      assert.deepStrictEqual(result, {
+        state: "accepted",
+        families: ["gemini"],
+        reviewThreadIds: ["thread:delegated-task:rev"],
+      });
+    }),
+  );
+
+  it.effect.each([
+    ["running", { status: "running" }, "running"],
+    ["changes", { reply: "**VERDICT: ACCEPT WITH CHANGES**" }, "changes_pending"],
+    ["rejected", { reply: "VERDICT: REJECT" }, "rejected"],
+    ["crashed", { status: "failed" }, "missing_verdict"],
+    ["cancelled", { status: "cancelled" }, "missing_verdict"],
+    ["no verdict line", { reply: "I accept this." }, "missing_verdict"],
+    [
+      "same family only",
+      { model: "claude-fable-5-2", instance: "claudeAgent_2", reply: "VERDICT: ACCEPT" },
+      "same_family_only",
+    ],
+    [
+      "Antigravity third-party Claude is Claude",
+      { model: "claude-sonnet-5-5", instance: "antigravity_jk10", reply: "VERDICT: ACCEPT" },
+      "same_family_only",
+    ],
+  ] as const)("2c: %s", ([, spec, expected]) =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        child({ id: "rev", created: 10, brief: brief(HASH_A), ...spec }),
+      );
+      assert.strictEqual(result.state, expected);
+      assert.deepStrictEqual(result.reviewThreadIds, ["thread:delegated-task:rev"]);
+    }),
+  );
+
+  it.effect("2c: an accept with a running sibling review is still running", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.all([
+          child({ id: "ok", created: 10, brief: brief(HASH_A), reply: "VERDICT: ACCEPT" }),
+          child({
+            id: "busy",
+            created: 11,
+            brief: brief(HASH_B),
+            model: "gpt-6.2-astra",
+            instance: "codex",
+            status: "running",
+          }),
+        ]),
+      );
+      assert.strictEqual(result.state, "running");
+      assert.deepStrictEqual(result.reviewThreadIds, ["thread:delegated-task:busy"]);
+    }),
+  );
+
+  it.effect("2d: an accepted review from an earlier turn does not carry over", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        child({ id: "old", created: 3, brief: brief(HASH_A), reply: "VERDICT: ACCEPT" }),
+      );
+      assert.strictEqual(result.state, "none");
+    }),
+  );
+
+  it.effect("2d: a newer owner message starts a new turn", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.gen(function* () {
+          yield* child({ id: "rev", created: 10, brief: brief(HASH_A), reply: "VERDICT: ACCEPT" });
+          yield* message("owner-2", PARENT, "parent-run", "user", at(20), {
+            text: "next",
+            createdBy: "user",
+            creationSource: "mobile",
+          });
+        }),
+      );
+      assert.strictEqual(result.state, "none");
+    }),
+  );
+
+  it.effect("2d: child results, agent and scheduled messages do not move the turn", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.gen(function* () {
+          yield* child({ id: "rev", created: 10, brief: brief(HASH_A), reply: "VERDICT: ACCEPT" });
+          yield* message("result", PARENT, "parent-run", "user", at(15), {
+            text: "[T3 Code: delegated task finished]",
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          yield* message("agent-sent", PARENT, "parent-run", "user", at(16), {
+            text: "hi",
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: "other",
+          });
+          yield* message("scheduled", PARENT, "parent-run", "user", at(17), {
+            text: "daily",
+            createdBy: "user",
+            creationSource: "web",
+            scheduledTaskId: "task-1",
+          });
+        }),
+      );
+      assert.strictEqual(result.state, "accepted");
+    }),
+  );
+
+  it.effect("2e: another thread's accepted review of a hash does not count here", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.gen(function* () {
+          yield* thread("other-parent", { createdAt: at(0), title: "Other" });
+          yield* child({
+            id: "foreign",
+            created: 10,
+            brief: brief(HASH_A),
+            reply: "VERDICT: ACCEPT",
+            parentId: "other-parent",
+          });
+        }),
+      );
+      assert.strictEqual(result.state, "none");
+    }),
+  );
+
+  it.effect("1b: an unreadable database is unavailable, never accepted", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.gen(function* () {
+          yield* child({ id: "rev", created: 10, brief: brief(HASH_A), reply: "VERDICT: ACCEPT" });
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`ALTER TABLE orchestration_v2_projection_runs RENAME TO runs_gone`;
+        }),
+      );
+      assert.deepStrictEqual(result, { state: "unavailable", families: [], reviewThreadIds: [] });
+    }),
+  );
+});

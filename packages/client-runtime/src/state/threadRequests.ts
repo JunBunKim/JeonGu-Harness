@@ -11,6 +11,7 @@ import type {
   ProviderApprovalDecision,
   ProviderRequestKind,
   RuntimeRequestId,
+  OrchestrationV2ReviewStatus,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
@@ -344,6 +345,8 @@ export interface ThreadPendingUserInput {
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
   readonly responseMode?: "message";
   readonly dismissible: boolean;
+  /** The server's turn-level review status, stamped when the dialog opened; never from the agent. */
+  readonly reviewStatus?: OrchestrationV2ReviewStatus;
 }
 
 export interface PendingThreadRequests {
@@ -515,6 +518,7 @@ export function derivePendingThreadRequests(
         })),
         responseCapability,
         dismissible: item.responseMode === "message" || responseCapability === "message",
+        ...(item.reviewStatus === undefined ? {} : { reviewStatus: item.reviewStatus }),
         ...(item.responseMode === "message" || responseCapability === "message"
           ? { responseMode: "message" as const }
           : {}),

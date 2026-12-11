@@ -16,7 +16,7 @@ import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
-import { listAgentTools } from "./mcp/resolveAgentTools.ts";
+import { makeAgentToolsCatalogSession } from "./mcp/agentToolsCatalogSession.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -159,6 +159,7 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
+import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -167,6 +168,7 @@ import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
+import * as ProposalCardService from "./proposal/ProposalCardService.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   applyShellStreamWireOptions,
@@ -2042,6 +2044,12 @@ export const layerWsRpc = (
 
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
+      const agentToolsSession = makeAgentToolsCatalogSession({
+        listShells: Effect.suspend(() => projectStore.listShells()),
+        pickerRegistry: Option.getOrUndefined(
+          yield* Effect.serviceOption(McpSessionRegistry.McpSessionRegistry),
+        ),
+      });
       const mcpSignIn = yield* McpSignIn.McpSignIn;
       const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
       const analytics = yield* AnalyticsService.AnalyticsService;
@@ -2075,6 +2083,7 @@ export const layerWsRpc = (
         new WorkflowRequestError({ message: error.message });
       const secretRequests = yield* SecretRequests.SecretRequests;
       const feedbackStore = yield* FeedbackStore.FeedbackStore;
+      const proposalCards = yield* ProposalCardService.ProposalCardService;
       const guestShares = yield* GuestShareService.GuestShareService;
       const pullRequests = yield* PullRequestService.PullRequestService;
       const issues = yield* IssueService.IssueService;
@@ -3222,6 +3231,14 @@ export const layerWsRpc = (
             Effect.andThen(secretRequests.answer(input)),
           ),
         [WS_METHODS.agentFeedbackAnswerRequest]: (input) => feedbackStore.answer(input),
+        [WS_METHODS.proposalCardAnswerRequest]: (input) =>
+          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+            Effect.andThen(proposalCards.answer(input)),
+          ),
+        [WS_METHODS.proposalCardRefresh]: (input) =>
+          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+            Effect.andThen(proposalCards.refresh(input)),
+          ),
         [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.listWebhookDeliveries(input)),
@@ -3388,6 +3405,7 @@ export const layerWsRpc = (
                   cwd: input.cwd,
                   scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
                   fresh: input.fresh === true,
+                  preservePeerSnapshots: input.preservePeerSnapshots === true,
                 })
               : input.reloadSecrets === true
                 ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)
@@ -3650,7 +3668,7 @@ export const layerWsRpc = (
                     (project) => project.workspaceRoot,
                   ),
                 ));
-          if (cwd !== undefined) {
+          if (cwd !== undefined && input.pickerProvider === undefined) {
             const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
             yield* Effect.forEach(
               (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
@@ -3663,7 +3681,7 @@ export const layerWsRpc = (
               { concurrency: "unbounded", discard: true },
             );
           }
-          return listAgentTools({
+          return yield* agentToolsSession.list(input, thread?.modelSelection.instanceId, {
             settings: yield* serverSettings.getSettings,
             projectId,
             overrides: thread?.toolOverrides,
@@ -4728,6 +4746,7 @@ export const WS_RPC_SERVER_OPTIONS = {
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
+    const pickerRegistry = yield* McpSessionRegistry.McpSessionRegistry;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const npmRelease = yield* NpmRelease.NpmRelease;
@@ -4828,6 +4847,7 @@ export const layer = Layer.unwrap(
                 : undefined,
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
+              Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, pickerRegistry)),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),

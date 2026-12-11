@@ -132,6 +132,18 @@ export const ServerProviderSlashCommand = Schema.Struct({
 });
 export type ServerProviderSlashCommand = typeof ServerProviderSlashCommand.Type;
 
+/**
+ * The installed plugin a skill came from, as the provider's own registration names it. Left out
+ * when the provider reports no owning plugin; never derived from a skill name or folder alone.
+ */
+export const ServerProviderSkillPlugin = Schema.Struct({
+  /** The provider's plugin key, unique per source (Codex `pluginId`, Claude `name@marketplace`). */
+  id: TrimmedNonEmptyString,
+  /** The plugin's registered name, when the provider reports one apart from its id. */
+  name: Schema.optional(TrimmedNonEmptyString),
+});
+export type ServerProviderSkillPlugin = typeof ServerProviderSkillPlugin.Type;
+
 export const ServerProviderSkill = Schema.Struct({
   name: TrimmedNonEmptyString,
   description: Schema.optional(TrimmedNonEmptyString),
@@ -144,8 +156,28 @@ export const ServerProviderSkill = Schema.Struct({
   userInvocationOnly: Schema.optional(Schema.Boolean),
   /** Claude user-invocable:false: only agents can invoke; composers must hide the slash command. */
   userInvocable: Schema.optional(Schema.Boolean),
+  plugin: Schema.optional(ServerProviderSkillPlugin),
 });
 export type ServerProviderSkill = typeof ServerProviderSkill.Type;
+
+/**
+ * An installed plugin package, as the provider's own registration lists it, whether or not it
+ * brings skills (hook-only and tool-only plugins included). `id` matches a skill's `plugin.id`.
+ */
+export const ServerProviderPlugin = Schema.Struct({
+  /** The provider's plugin key, unique per source (Codex `pluginId`, Claude `name@marketplace`). */
+  id: TrimmedNonEmptyString,
+  /** The plugin's registered name, when the provider reports one apart from its id. */
+  name: Schema.optional(TrimmedNonEmptyString),
+  /** False when the provider's own settings turn the installed plugin off. */
+  enabled: Schema.Boolean,
+  /**
+   * Where the provider's own install record puts the plugin, when it says: `user` for the user or
+   * machine, `project` for one folder. Absent when the provider does not report it.
+   */
+  scope: Schema.optional(Schema.Literals(["user", "project"])),
+});
+export type ServerProviderPlugin = typeof ServerProviderPlugin.Type;
 
 export const ServerProviderWorkspaceSnapshot = Schema.Struct({
   cwd: TrimmedNonEmptyString,
@@ -153,6 +185,8 @@ export const ServerProviderWorkspaceSnapshot = Schema.Struct({
   slashCommands: Schema.Array(ServerProviderSlashCommand),
   slashCommandsPending: Schema.optional(Schema.Boolean),
   skills: Schema.Array(ServerProviderSkill),
+  /** Installed plugins for this folder; absent when the provider did not report them. */
+  plugins: Schema.optional(Schema.Array(ServerProviderPlugin)),
   optionDescriptors: Schema.optional(Schema.Array(ProviderOptionDescriptor)),
   // Absent means the provider's machine `models`, which keeps most snapshots small.
   models: Schema.optional(Schema.Array(ServerProviderModel)),
@@ -329,6 +363,11 @@ export const ServerProvider = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   skills: Schema.Array(ServerProviderSkill).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /**
+   * Installed plugins outside any workspace. Absent means unreported (older servers, or a provider
+   * that cannot list them), never "none installed"; clients then fall back to skill `plugin` rows.
+   */
+  plugins: Schema.optionalKey(Schema.Array(ServerProviderPlugin)),
   workspaceSnapshots: Schema.optionalKey(Schema.Array(ServerProviderWorkspaceSnapshot)),
   /**
    * Set when the server rescanned a workspace after a session start and its skills or commands

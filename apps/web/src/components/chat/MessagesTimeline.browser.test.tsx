@@ -770,6 +770,53 @@ describe("MessagesTimeline work rows", () => {
   });
 });
 
+// Proposal gate wiring, Item 3: a t3_propose card reaches the timeline as a system notice
+// carrying proposalCard; the thread view must render it as the card, not as a plain notice row.
+describe("MessagesTimeline proposal cards", () => {
+  it("renders a stored proposal card notice as the card, with plain Approve locked when unreviewed", async () => {
+    setup();
+    const projectedItem = v2Item("system_notice", {
+      id: "proposal-card:1",
+      level: "warning",
+      message:
+        "Proposal for approval: Wire the gate (sha256=0123456789ab, review NO_REVIEW, pending).",
+      proposalCard: {
+        cardId: "card-1",
+        title: "Wire the gate",
+        draftPath: "C:/project/reports/draft.md",
+        sha256: "0123456789abcdef".repeat(4),
+        body: "# Wire the gate\n\n## Summary\n\nYou want: proposals reviewed first.",
+        gate: {
+          code: "NO_REVIEW",
+          ok: false,
+          line: "NO_REVIEW line",
+          families: [],
+          reviewThreadIds: [],
+          checkedAt: "2026-12-10T18:00:00.000Z",
+        },
+        decision: "pending",
+      },
+      updatedAt: DateTime.makeUnsafe(CREATED_AT),
+    });
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [projectedItem],
+      optimisticMessages: [],
+    });
+    await using screen = await renderElement(
+      <RegistryContext value={appAtomRegistry}>
+        <MessagesTimeline {...baseProps()} timelineEntries={entries} />
+      </RegistryContext>,
+    );
+    await expect.element(screen.getByText("Wire the gate", { exact: true }).first()).toBeVisible();
+    const card = screen.container.querySelector(
+      'section[data-proposal-card="pending"][data-proposal-gate="NO_REVIEW"]',
+    );
+    expect(card).not.toBeNull();
+    expect(card?.querySelector<HTMLButtonElement>("[data-proposal-approve]")?.disabled).toBe(true);
+    expect(card?.querySelector("[data-proposal-approve-unreviewed]")).not.toBeNull();
+  });
+});
+
 describe("MessagesTimeline messages", () => {
   it("settles when equally long messages have very different rendered heights", async () => {
     const props = baseProps();

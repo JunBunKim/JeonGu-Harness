@@ -55,7 +55,7 @@ import {
 import {
   claudeLaunchArgParseOptions,
   customClaudeApiEndpointHost,
-  discoverClaudeSkills,
+  discoverClaudeSkillCatalog,
   readClaudeSettingsEnv,
 } from "./Drivers/ClaudeSkills.ts";
 import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
@@ -735,7 +735,7 @@ export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnaps
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > {
   if (!claudeSettings.enabled) return machineSnapshot;
-  const skills = yield* discoverClaudeSkills(claudeSettings, cwd, environment);
+  const { skills, plugins } = yield* discoverClaudeSkillCatalog(claudeSettings, cwd, environment);
   const fileSystem = yield* FileSystem.FileSystem;
   // A deleted worktree can never answer the probe. Pending would make clients rescan it forever.
   const cwdExists = yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true));
@@ -747,6 +747,7 @@ export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnaps
   return {
     ...machineSnapshot,
     skills,
+    plugins,
     // With no answer from the workspace (a failed probe or a deleted worktree), the machine
     // probe's commands are the best known list.
     slashCommands: dedupeSlashCommands([

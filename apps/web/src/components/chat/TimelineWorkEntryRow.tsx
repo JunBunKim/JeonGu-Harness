@@ -43,6 +43,7 @@ import { workGroupImageGallery } from "./markdownImageGallery";
 import { McpSignInAction } from "./McpSignInAction";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 import { McpSignInCard } from "./McpSignInCard";
+import { ProposalCard } from "./ProposalCard";
 import * as DateTime from "effect/DateTime";
 import {
   ChevronRightIcon,
@@ -474,6 +475,16 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         providerThreadId={notice.providerThreadId}
         server={notice.mcpSignIn.server}
         noticeAt={DateTime.toEpochMillis(notice.updatedAt)}
+      />
+    );
+  }
+  // A t3_propose card is a notice too; it renders as the card, whose Approve the server gates.
+  if (notice?.type === "system_notice" && notice.proposalCard !== undefined) {
+    return (
+      <ProposalCard
+        environmentId={ctx.activeThreadEnvironmentId}
+        item={{ id: notice.id, threadId: notice.threadId, proposalCard: notice.proposalCard }}
+        visibility={workEntry.projectedItem?.visibility ?? "local"}
       />
     );
   }

@@ -11,6 +11,7 @@ import {
   withMessageSenderNote,
   type CheckpointId,
   type MessageId,
+  type ModelSelection,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
@@ -49,6 +50,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeRestoreMissingWorktree,
@@ -88,6 +90,15 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import {
+  checkDelegatedRun,
+  delegatedRunNeedsAcceptedTask,
+  DispatchPolicyReader,
+  isAppOwnedDelegatedChild,
+  policyModel,
+} from "./DispatchPolicy.ts";
+import { isRunHeldToModelFreshness, outdatedModelMessage } from "./ModelFreshness.ts";
+import { makeOutdatedModelCheck } from "./ModelFreshnessCheck.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -439,6 +450,76 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const outdatedModelCheck = yield* makeOutdatedModelCheck;
+    const dispatchPolicyReader = yield* Effect.serviceOption(DispatchPolicyReader);
+    const builtWithRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+
+    /** Why an agent run of an app-owned delegated child may not start on `selection`. */
+    const delegatedRunRefusal = Effect.fn("orchestrationV2.providerTurnStart.delegatedRunRefusal")(
+      function* (thread: OrchestrationV2ThreadProjection["thread"], selection: ModelSelection) {
+        if (Option.isNone(dispatchPolicyReader)) return undefined;
+        const policy = yield* dispatchPolicyReader.value.read;
+        if (policy === undefined) return undefined;
+        const registry = Option.orElse(
+          yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
+          () => builtWithRegistry,
+        );
+        const provider = Option.isSome(registry)
+          ? (yield* registry.value.getProviders).find(
+              (candidate) => candidate.instanceId === selection.instanceId,
+            )
+          : undefined;
+        if (provider === undefined) return undefined;
+        // The run's folder can list its own models, as `delegate_task` saw them at acceptance.
+        const cwd =
+          thread.worktreePath ??
+          (yield* projects
+            .getById(thread.projectId, { includeDeleted: true })
+            .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
+        const models =
+          provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd)?.models ??
+          provider.models;
+        const { canonicalModel, row } = policyModel(
+          policy,
+          { driver: provider.driver, models },
+          selection.model,
+        );
+        if (row === undefined) return undefined;
+        // Only a local child's own task can exempt its run; a linked receiver's task is elsewhere.
+        const taskId =
+          thread.delegatedFrom == null &&
+          thread.forkedFrom?.type === "node" &&
+          delegatedRunNeedsAcceptedTask(row, selection)
+            ? thread.forkedFrom.nodeId
+            : undefined;
+        const parentThreadId = thread.lineage.parentThreadId;
+        const task =
+          taskId === undefined || parentThreadId === null
+            ? undefined
+            : (yield* projectionStore
+                .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
+                .pipe(
+                  Effect.catchTags({
+                    ProjectionStoreThreadNotFoundError: () => Effect.succeed({ subagents: [] }),
+                  }),
+                )).subagents.find(
+                (candidate) =>
+                  candidate.id === taskId &&
+                  candidate.origin === "app_owned" &&
+                  candidate.childThreadId === thread.id,
+              );
+        return checkDelegatedRun({
+          policy,
+          driver: provider.driver,
+          canonicalModel,
+          selection,
+          accepted:
+            task?.dispatch === undefined || task.modelSelection === undefined
+              ? undefined
+              : { selection: task.modelSelection, effortSource: task.dispatch.effortSource },
+        });
+      },
+    );
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1183,6 +1264,60 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
+      // Judged here too: queue advance, retries and restart recovery start runs with no command,
+      // and the model list can move after one was accepted.
+      const outdatedModel = isRunHeldToModelFreshness(message)
+        ? yield* outdatedModelCheck(run.modelSelection)
+        : undefined;
+      if (outdatedModel !== undefined) {
+        yield* settleRunBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "outdated-model",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Outdated model not started",
+            // It fails the same way each time: no restart retry, and the queue behind moves on.
+            failure: makeProviderFailure({
+              class: "validation_error",
+              message: outdatedModelMessage(outdatedModel),
+            }),
+          },
+        });
+        return;
+      }
+      // A run a person sends, or a scheduled delivery, starts on whatever its thread is set to.
+      const dispatchRefusal =
+        isRunHeldToModelFreshness(message) &&
+        message.scheduledTaskId === undefined &&
+        isAppOwnedDelegatedChild(projection.thread)
+          ? yield* delegatedRunRefusal(projection.thread, run.modelSelection)
+          : undefined;
+      if (dispatchRefusal !== undefined) {
+        yield* settleRunBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "dispatch-policy",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Model or effort outside the dispatch policy",
+            failure: makeProviderFailure({ class: "validation_error", message: dispatchRefusal }),
+          },
+        });
+        return;
+      }
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,

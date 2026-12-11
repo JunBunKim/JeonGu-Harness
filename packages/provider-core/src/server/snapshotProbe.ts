@@ -5,6 +5,7 @@ import type {
   RuntimeMode,
   ServerProvider,
   ServerProviderAuth,
+  ServerProviderPlugin,
   ServerProviderSkill,
   ServerProviderSlashCommand,
   ServerProviderModel,
@@ -287,6 +288,32 @@ export function buildBooleanOptionDescriptor(input: {
   };
 }
 
+/**
+ * One row per plugin id, ordered by id so an unchanged list compares equal between scans. When a
+ * provider reports an id twice, a copy that is on wins, since that copy is the one it loads.
+ */
+export function providerPluginList(
+  plugins: Iterable<ServerProviderPlugin>,
+): Array<ServerProviderPlugin> {
+  const byId = new Map<string, ServerProviderPlugin>();
+  for (const plugin of plugins) {
+    const id = plugin.id.trim();
+    if (!id) continue;
+    const name = plugin.name?.trim();
+    const row: ServerProviderPlugin = {
+      id,
+      ...(name && name !== id ? { name } : {}),
+      enabled: plugin.enabled,
+      ...(plugin.scope === undefined ? {} : { scope: plugin.scope }),
+    };
+    const held = byId.get(id);
+    if (held === undefined || (!held.enabled && row.enabled)) byId.set(id, row);
+  }
+  return [...byId.values()].sort((left, right) =>
+    left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
+  );
+}
+
 export function buildServerProvider(input: {
   driver?: ProviderDriverKind;
   presentation: ServerProviderPresentation;
@@ -296,6 +323,8 @@ export function buildServerProvider(input: {
   updateRequiredModels?: ReadonlyArray<ServerProviderUpdateRequiredModel>;
   slashCommands?: ReadonlyArray<ServerProviderSlashCommand>;
   skills?: ReadonlyArray<ServerProviderSkill>;
+  /** Installed plugins the provider listed; leave undefined when it could not list them. */
+  plugins?: ReadonlyArray<ServerProviderPlugin>;
   probe: ProviderProbeResult;
 }): ServerProviderDraft {
   const versionAdvisory = input.driver
@@ -335,6 +364,7 @@ export function buildServerProvider(input: {
       : {}),
     slashCommands: [...(input.slashCommands ?? [])],
     skills: [...(input.skills ?? [])],
+    ...(input.plugins === undefined ? {} : { plugins: [...input.plugins] }),
     ...(input.probe.usageLimits ? { usageLimits: input.probe.usageLimits } : {}),
     ...(versionAdvisory ? { versionAdvisory } : {}),
   };
