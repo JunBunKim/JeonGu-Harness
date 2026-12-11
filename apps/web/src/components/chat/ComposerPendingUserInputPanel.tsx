@@ -23,6 +23,7 @@ import { isEditableFocused } from "~/lib/editableFocus";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
 import ChatMarkdown from "../ChatMarkdown";
+import { ReviewStatusBadge } from "./ReviewStatusBadge";
 
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];
@@ -295,6 +296,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       <CollapsiblePanel>
         <ComposerBanner.Scroll>
           <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
+            <ReviewStatusBadge status={prompt.reviewStatus} threadRef={threadRef} cwd={cwd} />
             <ChatMarkdown
               text={activeQuestion.question}
               cwd={cwd}
