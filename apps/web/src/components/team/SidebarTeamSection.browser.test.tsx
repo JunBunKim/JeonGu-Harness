@@ -166,5 +166,110 @@ describe("SidebarTeamSection", () => {
     expect(navigate).toHaveBeenCalledWith(
       expect.objectContaining({ to: "/workflows", search: { env: "local", run: "decision-1" } }),
     );
+
+    const reviewerRow = document.querySelector('li[data-team-bot="shot-reviewer"]');
+    expect(reviewerRow).not.toBeNull();
+    expect(reviewerRow!.querySelector("button")).toBeNull();
+    expect(reviewerRow!.textContent).toContain("No thread yet");
+
+    const workflowsButton = screen.getByRole("button", { name: "Workflows" });
+    await expect.element(workflowsButton).toBeVisible();
+    await userEvent.click(workflowsButton);
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ to: "/workflows", search: { env: "local" } }),
+    );
+  });
+
+  it("still shows the Workflows link when zero Needs you pills are open", async () => {
+    const savedQuestions = fixture.snapshot.questions;
+    fixture.snapshot.questions = [];
+    try {
+      vi.mocked(useProjects).mockReturnValue([
+        {
+          id: ProjectId.make("pilot"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Halved It pilot",
+          workspaceRoot: "C:/pilot/project",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: "2026-12-08T00:00:00.000Z",
+          updatedAt: "2026-12-08T00:00:00.000Z",
+          scripts: [],
+        },
+      ]);
+      vi.mocked(useWorkflowEnvironmentIds).mockReturnValue([EnvironmentId.make("local")]);
+      await using screen = await render(
+        <ul>
+          <SidebarTeamSection />
+        </ul>,
+      );
+      const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+      const workflowsButton = screen.getByRole("button", { name: "Workflows" });
+      await expect.element(workflowsButton).toBeVisible();
+      await userEvent.click(workflowsButton);
+      expect(navigate).toHaveBeenCalledWith(
+        expect.objectContaining({ to: "/workflows", search: { env: "local" } }),
+      );
+    } finally {
+      fixture.snapshot.questions = savedQuestions;
+    }
+  });
+
+  it("shows Working during live agent wait and navigates when an Earlier thread is clicked", async () => {
+    const savedQuestions = fixture.snapshot.questions;
+    const savedRuns = fixture.snapshot.runs;
+    fixture.snapshot.questions = [];
+    fixture.snapshot.runs = [
+      {
+        runId: "q-live",
+        workflow: "bot-team-question",
+        status: "waiting",
+        title: "Question",
+        detail: "agent review",
+        tags: ["bot-team", "now:shot-reviewer"],
+        startedAt: "2026-12-10T20:00:00.000Z",
+        endedAt: null,
+        waiting: null,
+        error: null,
+      },
+    ];
+    try {
+      vi.mocked(useProjects).mockReturnValue([
+        {
+          id: ProjectId.make("pilot"),
+          environmentId: EnvironmentId.make("local"),
+          title: "Halved It pilot",
+          workspaceRoot: "C:/pilot/project",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: "2026-12-08T00:00:00.000Z",
+          updatedAt: "2026-12-08T00:00:00.000Z",
+          scripts: [],
+        },
+      ]);
+      vi.mocked(useWorkflowEnvironmentIds).mockReturnValue([EnvironmentId.make("local")]);
+      await using screen = await render(
+        <ul>
+          <SidebarTeamSection />
+        </ul>,
+      );
+      const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+      const reviewerRow = document.querySelector('li[data-team-bot="shot-reviewer"]');
+      expect(reviewerRow?.textContent).toContain("Working");
+
+      const earlierSummary = screen.getByText("Earlier");
+      await userEvent.click(earlierSummary);
+      const oldThreadBtn = screen.getByRole("button", { name: "first thread" });
+      await userEvent.click(oldThreadBtn);
+      expect(navigate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: "/$environmentId/$threadId",
+          params: expect.objectContaining({ threadId: "mcp:old" }),
+        }),
+      );
+    } finally {
+      fixture.snapshot.questions = savedQuestions;
+      fixture.snapshot.runs = savedRuns;
+    }
   });
 });

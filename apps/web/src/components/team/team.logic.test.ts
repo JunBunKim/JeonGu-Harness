@@ -1,7 +1,14 @@
 import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { parseBotProfile, parseThreadPointer, sortTeam, teamState, type Bot } from "./team.logic";
+import {
+  isBotProfileProblem,
+  parseBotProfile,
+  parseThreadPointer,
+  sortTeam,
+  teamState,
+  type Bot,
+} from "./team.logic";
 
 const profile = {
   id: "coordinator",
@@ -32,13 +39,15 @@ const run = (
   runId: string,
   status: WorkflowRun["status"],
   tags: ReadonlyArray<string>,
+  detail: string | null = null,
+  endedAt: string | null = null,
 ): WorkflowRun => ({
   runId,
   workflow: "bot-team-question",
   version: 1,
   title: runId,
   status,
-  detail: null,
+  detail,
   result: null,
   pauses: 0,
   retired: false,
@@ -48,7 +57,7 @@ const run = (
   tags: [...tags],
   startedAt: "2026-12-08T20:00:00.000Z",
   updatedAt: "2026-12-08T20:00:00.000Z",
-  endedAt: null,
+  endedAt,
 });
 const question = (runId: string, askedAt: string): WorkflowQuestion => ({
   runId,
@@ -82,6 +91,29 @@ describe("parseBotProfile", () => {
     expect(parseBotProfile(JSON.stringify({ ...profile, id: "chief" }), FILE)).toEqual({
       file: FILE,
       error: `${FILE}: id is not the folder's name (coordinator)`,
+    });
+  });
+
+  it("handles non-object JSON, omitted model options, bad model, flat file path, and problem guard", () => {
+    const valid = parseBotProfile(
+      JSON.stringify({
+        ...profile,
+        model: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+      }),
+      FILE,
+    );
+    expect(isBotProfileProblem(valid)).toBe(false);
+    const badRoot = parseBotProfile("[]", FILE);
+    expect(isBotProfileProblem(badRoot)).toBe(true);
+    expect(
+      isBotProfileProblem(parseBotProfile(JSON.stringify({ ...profile, model: "bad" }), FILE)),
+    ).toBe(true);
+    expect(isBotProfileProblem(parseBotProfile(JSON.stringify(profile), "profile.json"))).toBe(
+      true,
+    );
+    expect(parseThreadPointer(JSON.stringify({ current: "t1", history: "bad" }))).toEqual({
+      current: "t1",
+      history: [],
     });
   });
 });
@@ -179,6 +211,137 @@ describe("teamState", () => {
     expect(
       teamState(coordinator, [], [question("decision-1", "2026-12-08T20:40:00.000Z")]),
     ).toEqual({ state: "idle" });
+  });
+
+  it("replays the BotTeamBroken.tla counterexample: waiting on an agent step is working", () => {
+    const agentWait = run(
+      "question-1",
+      "waiting",
+      ["bot-team", "bot:coordinator", "bot:shot-reviewer", "now:shot-reviewer"],
+      "agent review",
+    );
+    expect(teamState(reviewer, [agentWait], [])).toEqual({ state: "working" });
+    expect(teamState(coordinator, [agentWait], [])).toEqual({ state: "idle" });
+  });
+
+  it("conforms to every row of the BotTeam.tla badge table across all 7 TypeOK statuses", () => {
+    type Case = {
+      readonly label: string;
+      readonly runs: ReadonlyArray<WorkflowRun>;
+      readonly questions: ReadonlyArray<WorkflowQuestion>;
+      readonly expectedReviewer: "idle" | "working" | "waiting";
+      readonly expectedCoordinator: "idle" | "working" | "waiting";
+    };
+    const q = [question("decision-1", "2026-12-08T20:40:00.000Z")];
+    const cases: ReadonlyArray<Case> = [
+      {
+        label: "none (no active run)",
+        runs: [],
+        questions: [],
+        expectedReviewer: "idle",
+        expectedCoordinator: "idle",
+      },
+      {
+        label: "running with now:shot-reviewer",
+        runs: [run("q1", "running", ["bot:shot-reviewer", "now:shot-reviewer"], "step team")],
+        questions: [],
+        expectedReviewer: "working",
+        expectedCoordinator: "idle",
+      },
+      {
+        label: "running with now:coordinator",
+        runs: [run("q1", "running", ["bot:coordinator", "now:coordinator"], "step check-brief")],
+        questions: [],
+        expectedReviewer: "idle",
+        expectedCoordinator: "working",
+      },
+      {
+        label: "agent_wait (waiting + detail agent review) with now:shot-reviewer",
+        runs: [
+          run(
+            "q1",
+            "waiting",
+            ["bot:coordinator", "bot:shot-reviewer", "now:shot-reviewer"],
+            "agent review",
+          ),
+        ],
+        questions: [],
+        expectedReviewer: "working",
+        expectedCoordinator: "idle",
+      },
+      {
+        label: "agent_wait (waiting + detail agent check) with now:coordinator",
+        runs: [
+          run(
+            "q1",
+            "waiting",
+            ["bot:coordinator", "bot:shot-reviewer", "now:coordinator"],
+            "agent check",
+          ),
+        ],
+        questions: [],
+        expectedReviewer: "idle",
+        expectedCoordinator: "working",
+      },
+      {
+        label:
+          "ask_wait (waiting + open question) gives Needs you precedence even if now:coordinator is set",
+        runs: [
+          run("decision-1", "waiting", ["bot:coordinator", "now:coordinator"], "ask decision-1"),
+        ],
+        questions: q,
+        expectedReviewer: "idle",
+        expectedCoordinator: "waiting",
+      },
+      {
+        label: "sleep_wait (waiting + detail sleep pause-1) is idle even if now tag present",
+        runs: [
+          run("decision-1", "waiting", ["bot:coordinator", "now:coordinator"], "sleep pause-1"),
+        ],
+        questions: [],
+        expectedReviewer: "idle",
+        expectedCoordinator: "idle",
+      },
+      {
+        label: "paused is idle even when now:shot-reviewer is set",
+        runs: [run("q1", "paused", ["bot:shot-reviewer", "now:shot-reviewer"], "agent review")],
+        questions: [],
+        expectedReviewer: "idle",
+        expectedCoordinator: "idle",
+      },
+      {
+        label: "stopped / ended run is idle even if status/detail look active",
+        runs: [
+          run(
+            "q1",
+            "stopped",
+            ["bot:coordinator", "now:coordinator"],
+            "agent check",
+            "2026-12-08T20:45:00.000Z",
+          ),
+          run(
+            "q2",
+            "waiting",
+            ["bot:shot-reviewer", "now:shot-reviewer"],
+            "agent review",
+            "2026-12-08T20:45:00.000Z",
+          ),
+        ],
+        questions: [],
+        expectedReviewer: "idle",
+        expectedCoordinator: "idle",
+      },
+    ];
+    for (const entry of cases) {
+      expect(
+        teamState(reviewer, entry.runs, entry.questions).state,
+        `${entry.label} [reviewer]`,
+      ).toBe(entry.expectedReviewer);
+      expect(
+        teamState(coordinator, entry.runs, entry.questions).state,
+        `${entry.label} [coordinator]`,
+      ).toBe(entry.expectedCoordinator);
+    }
   });
 });
 

@@ -12,7 +12,10 @@ import { teamState, type TeamState } from "./team.logic";
 import { useProjectTeam, type TeamBot, type TeamPlace } from "./useProjectTeams";
 
 const BOT_ROW_CLASS_NAME =
-  "flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default";
+  "flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
+
+const STATIC_BOT_ROW_CLASS_NAME =
+  "flex min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-sm text-sidebar-muted-foreground";
 
 /**
  * The bot team of each project that has one (`team/<bot>/profile.json` in its workspace): the
@@ -34,6 +37,7 @@ export function SidebarTeamSection() {
 }
 
 function ProjectTeam(props: { readonly title: string; readonly place: TeamPlace }) {
+  const navigate = useNavigate();
   const members = useProjectTeam(props.place);
   const workflowEnvironmentIds = useWorkflowEnvironmentIds();
   const live = useEnvironmentQuery(
@@ -50,7 +54,19 @@ function ProjectTeam(props: { readonly title: string; readonly place: TeamPlace 
         <span className="font-medium text-sidebar-foreground">
           <T context="sidebar section: a project's bots">Team</T>
         </span>
-        <span className="min-w-0 truncate">{props.title}</span>
+        <span className="min-w-0 flex-1 truncate">{props.title}</span>
+        <button
+          type="button"
+          className="shrink-0 cursor-pointer rounded-sm px-1 text-xs text-sidebar-muted-foreground hover:text-sidebar-foreground"
+          onClick={() => {
+            void navigate({
+              to: "/workflows",
+              search: { env: props.place.environmentId },
+            });
+          }}
+        >
+          <T context="sidebar section: open the workflows inbox">Workflows</T>
+        </button>
       </li>
       {members.map((member) =>
         member.kind === "bot" ? (
@@ -93,27 +109,34 @@ function TeamBotRow(props: {
       params: buildThreadRouteParams(scopeThreadRef(props.environmentId, ThreadId.make(threadId))),
     });
   };
+  const rowContent = (
+    <>
+      {picture === null ? (
+        <span aria-hidden className="size-6 shrink-0 rounded-full bg-sidebar-border" />
+      ) : (
+        <img src={picture} alt="" className="size-6 shrink-0 rounded-full" />
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sidebar-foreground">{bot.name}</span>
+        <span className="block truncate text-xs">{bot.job}</span>
+        {current === null ? (
+          <span className="block truncate text-2xs text-sidebar-muted-foreground/80">
+            <T context="sidebar bot row without an active thread">No thread yet</T>
+          </span>
+        ) : null}
+      </span>
+    </>
+  );
   return (
     <li className="list-none" data-team-bot={bot.id}>
       <div className="flex items-center gap-1 pr-1.5">
-        <button
-          type="button"
-          className={BOT_ROW_CLASS_NAME}
-          aria-disabled={current === null}
-          onClick={() => {
-            if (current !== null) openThread(current);
-          }}
-        >
-          {picture === null ? (
-            <span aria-hidden className="size-6 shrink-0 rounded-full bg-sidebar-border" />
-          ) : (
-            <img src={picture} alt="" className="size-6 shrink-0 rounded-full" />
-          )}
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sidebar-foreground">{bot.name}</span>
-            <span className="block truncate text-xs">{bot.job}</span>
-          </span>
-        </button>
+        {current !== null ? (
+          <button type="button" className={BOT_ROW_CLASS_NAME} onClick={() => openThread(current)}>
+            {rowContent}
+          </button>
+        ) : (
+          <div className={STATIC_BOT_ROW_CLASS_NAME}>{rowContent}</div>
+        )}
         {pendingRunId !== null ? (
           <button
             type="button"

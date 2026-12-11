@@ -134,10 +134,17 @@ export interface TeamState {
   readonly pendingRunId?: string;
 }
 
+const isWorkingRun = (run: WorkflowRun): boolean =>
+  run.endedAt === null &&
+  (run.status === "running" ||
+    (run.status === "waiting" &&
+      typeof run.detail === "string" &&
+      run.detail.startsWith("agent ")));
+
 /**
  * A bot's state from the workflow runs' tags. Waiting: a question is open on a run tagged
- * `bot:<id>` (the oldest one's run is named). Working: a running run is tagged `now:<id>`.
- * Otherwise idle.
+ * `bot:<id>` (the oldest one's run is named). Working: a non-ended run tagged `now:<id>` is
+ * running or waiting on an agent step (`detail` starting `"agent "`). Otherwise idle.
  */
 export function teamState(
   bot: Pick<Bot, "id">,
@@ -150,7 +157,7 @@ export function teamState(
     .filter((question) => hasTag(byId.get(question.runId), `bot:${bot.id}`))
     .sort((a, b) => a.askedAt.localeCompare(b.askedAt))[0];
   if (pending !== undefined) return { state: "waiting", pendingRunId: pending.runId };
-  if (runs.some((run) => run.status === "running" && hasTag(run, `now:${bot.id}`))) {
+  if (runs.some((run) => isWorkingRun(run) && hasTag(run, `now:${bot.id}`))) {
     return { state: "working" };
   }
   return { state: "idle" };
