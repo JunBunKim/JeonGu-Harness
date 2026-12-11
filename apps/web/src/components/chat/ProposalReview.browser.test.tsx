@@ -6,13 +6,42 @@ import {
   type OrchestrationV2ReviewStatus,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { render } from "../../../test/render";
+// The live card calls the server; these stand in for its two commands and let it answer.
+const commands = vi.hoisted(() => ({ refresh: vi.fn(), answer: vi.fn() }));
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const allowed = Atom.make(true);
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      answerProposalCard: {
+        ...actual.serverEnvironment.answerProposalCard,
+        permissionAtom: (() => allowed) as never,
+      },
+    },
+  };
+});
+vi.mock(import("../../state/use-atom-command"), async (original) => {
+  const { serverEnvironment } = await import("../../state/server");
+  return {
+    ...(await original()),
+    useAtomCommand: ((command: unknown) =>
+      command === serverEnvironment.refreshProposalCard
+        ? commands.refresh
+        : commands.answer) as never,
+  };
+});
+
+import { act, fakeTimers, render } from "../../../test/render";
 import type { PendingUserInput } from "../../session-logic";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
-import { ProposalCardView } from "./ProposalCard";
+import { ProposalCard, ProposalCardView } from "./ProposalCard";
 
 const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
 
@@ -173,5 +202,65 @@ describe("Proposal card", () => {
     );
     await expect.element(screen.getByText(/Approved without accepted review/)).toBeVisible();
     expect(screen.container.querySelector("[data-proposal-approve]")).toBeNull();
+  });
+});
+
+// Finish line 3b: a `Review running` card updates to its resolved status on refresh/poll.
+describe("Proposal card refresh", () => {
+  const live = (value: OrchestrationV2ProposalCard) => (
+    <ProposalCard
+      environmentId={threadRef.environmentId}
+      item={{
+        id: TurnItemId.make("proposal-card:card-1"),
+        threadId: threadRef.threadId,
+        proposalCard: value,
+      }}
+      visibility="local"
+    />
+  );
+  const refreshCall = {
+    environmentId: threadRef.environmentId,
+    input: { threadId: threadRef.threadId, turnItemId: "proposal-card:card-1" },
+  };
+  const reset = () => {
+    commands.refresh.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+    commands.answer.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+  };
+
+  it("3b: a pending Review running card asks the server to re-check until the gate changes", async () => {
+    reset();
+    using _timers = fakeTimers();
+    await using screen = await render(live(card("REVIEW_RUNNING", false)));
+    await vi.waitFor(() => expect(commands.refresh).toHaveBeenCalledTimes(1));
+    expect(commands.refresh).toHaveBeenCalledWith(refreshCall);
+    await act(() => vi.advanceTimersByTime(5_000));
+    expect(commands.refresh).toHaveBeenCalledTimes(2);
+    // The recorded notice comes back through the feed with the resolved gate.
+    await screen.rerender(live(card("READY", true)));
+    await act(() => vi.advanceTimersByTime(20_000));
+    expect(commands.refresh).toHaveBeenCalledTimes(2);
+    expect(commands.answer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a resolved gate", card("READY", true)],
+    ["an unreviewed gate", card("NO_REVIEW", false)],
+    ["a decided card", card("REVIEW_RUNNING", false, { decision: "changes_requested" })],
+  ] as const)("3b: %s is not polled", async (_name, value) => {
+    reset();
+    using _timers = fakeTimers();
+    await using _screen = await render(live(value));
+    await act(() => vi.advanceTimersByTime(20_000));
+    expect(commands.refresh).not.toHaveBeenCalled();
+  });
+
+  it("3b: unmounting stops the poll", async () => {
+    reset();
+    using _timers = fakeTimers();
+    const screen = await render(live(card("REVIEW_RUNNING", false)));
+    await vi.waitFor(() => expect(commands.refresh).toHaveBeenCalledTimes(1));
+    await screen[Symbol.asyncDispose]();
+    vi.advanceTimersByTime(20_000);
+    expect(commands.refresh).toHaveBeenCalledTimes(1);
   });
 });

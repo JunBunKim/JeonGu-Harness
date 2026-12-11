@@ -114,6 +114,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
   [WS_METHODS.proposalCardAnswerRequest]: AuthOrchestrationOperateScope,
+  // Refresh records the card's re-checked review status; it never answers the card.
+  [WS_METHODS.proposalCardRefresh]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

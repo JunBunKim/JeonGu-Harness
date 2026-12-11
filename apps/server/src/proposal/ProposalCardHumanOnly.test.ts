@@ -26,7 +26,8 @@ describe("proposal approval is human-only", () => {
       const text = NodeFS.readFileSync(file, "utf8");
       return [
         /proposalCardAnswerRequest/u,
-        /\.answer\(/u.test(text) && /ProposalCardService/u.test(text)
+        /proposalCardRefresh/u,
+        /\.(answer|refresh)\(/u.test(text) && /ProposalCardService/u.test(text)
           ? /ProposalCardService/u
           : null,
         /"proposal_card\.record"/u,

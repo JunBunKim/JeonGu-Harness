@@ -290,6 +290,33 @@ const answer = (
       );
   });
 
+const refresh = (turnItemId: string) =>
+  Effect.gen(function* () {
+    const service = yield* ProposalCards.ProposalCardService;
+    return yield* service.refresh({ threadId: THREAD, turnItemId: TurnItemId.make(turnItemId) });
+  });
+
+/** The review child `reviewThreadId` finishes and replies `reply`. */
+const finishReview = (reviewThreadId: string, reply: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const id = reviewThreadId.slice("thread:delegated-task:".length);
+    yield* sql.unsafe(`UPDATE orchestration_v2_projection_runs SET status = ? WHERE run_id = ?`, [
+      "completed",
+      `${id}-run`,
+    ]);
+    yield* insert("orchestration_v2_projection_messages", {
+      message_id: `${id}-reply`,
+      thread_id: reviewThreadId,
+      run_id: `${id}-run`,
+      role: "assistant",
+      streaming: 0,
+      created_at: iso(11),
+      updated_at: iso(11),
+      payload_json: { text: reply },
+    });
+  });
+
 const cardOf = (world: World, turnItemId: string) =>
   Ref.get(world.cards).pipe(Effect.map((cards) => cards.get(turnItemId)!));
 
@@ -405,6 +432,55 @@ describe("t3_propose cards", () => {
         const card = yield* cardOf(world, shown.turnItemId);
         assert.strictEqual(card.decision, "pending");
         assert.strictEqual(card.gate.code, "REVIEW_REJECTED");
+      }),
+    ),
+  );
+
+  it.effect("3b: a Review running card updates to its resolved status on refresh", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const reviewer = yield* review(shaOf(VALID), { status: "running" });
+        const shown = yield* propose(world, "draft.md");
+        assert.strictEqual(shown.gate, "REVIEW_RUNNING");
+        assert.strictEqual((yield* cardOf(world, shown.turnItemId)).gate.code, "REVIEW_RUNNING");
+        assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "REVIEW_RUNNING" });
+        const proposedOnly = yield* Ref.get(world.dispatched);
+        assert.strictEqual(proposedOnly, 1);
+        yield* finishReview(reviewer, "Fine.\nVERDICT: ACCEPT");
+        assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "READY" });
+        const card = yield* cardOf(world, shown.turnItemId);
+        assert.strictEqual(card.gate.code, "READY");
+        assert.isTrue(card.gate.ok);
+        assert.deepStrictEqual(card.gate.reviewThreadIds, [reviewer]);
+        assert.strictEqual(card.decision, "pending");
+        assert.strictEqual(yield* Ref.get(world.dispatched), 2);
+        assert.deepStrictEqual(yield* Ref.get(world.sent), []);
+        assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "READY" });
+        assert.strictEqual(yield* Ref.get(world.dispatched), 2);
+        assert.strictEqual(yield* answer(shown.turnItemId, "request_changes"), "ok");
+        const decided = yield* cardOf(world, shown.turnItemId);
+        const decidedCount = yield* Ref.get(world.dispatched);
+        yield* review(shaOf(VALID), {
+          model: "gpt-6.2-astra",
+          instance: "codex",
+          reply: "VERDICT: REJECT",
+        });
+        assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "READY" });
+        assert.strictEqual(yield* Ref.get(world.dispatched), decidedCount);
+        assert.deepStrictEqual(yield* cardOf(world, shown.turnItemId), decided);
+        assert.strictEqual(decided.decision, "changes_requested");
+      }),
+    ),
+  );
+
+  it.effect("3b: refresh of an unknown card is not_found", () =>
+    run(() =>
+      Effect.gen(function* () {
+        const result = yield* refresh(`${ProposalCards.CARD_PREFIX}missing`).pipe(
+          Effect.as("ok"),
+          Effect.catchTags({ ProposalCardAnswerError: (error) => Effect.succeed(error.reason) }),
+        );
+        assert.strictEqual(result, "not_found");
       }),
     ),
   );

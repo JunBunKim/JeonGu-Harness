@@ -11,6 +11,8 @@ import {
   type ProjectId,
   type ProposalCardAnswerInput,
   ProposalCardAnswerError,
+  type ProposalCardRefreshInput,
+  type ProposalCardRefreshResult,
   type RunId,
   type ThreadId,
   TurnItemId,
@@ -79,6 +81,10 @@ export class ProposalCardService extends Context.Service<
     readonly answer: (
       input: ProposalCardAnswerInput,
     ) => Effect.Effect<void, ProposalCardAnswerError>;
+    /** Re-checks a pending card's review and records it if it changed. Never answers the card. */
+    readonly refresh: (
+      input: ProposalCardRefreshInput,
+    ) => Effect.Effect<ProposalCardRefreshResult, ProposalCardAnswerError>;
   }
 >()("t3/proposal/ProposalCardService") {}
 
@@ -194,50 +200,90 @@ const make = Effect.gen(function* () {
     return result;
   });
 
-  const answer = Effect.fn("ProposalCardService.answer")(function* (
-    input: ProposalCardAnswerInput,
-  ) {
-    const fail = (reason: ProposalCardAnswerError["reason"], gateCode?: string) =>
-      Effect.fail(
-        new ProposalCardAnswerError({ reason, ...(gateCode === undefined ? {} : { gateCode }) }),
-      );
-    const loadCard = threads
+  const fail = (reason: ProposalCardAnswerError["reason"], gateCode?: string) =>
+    Effect.fail(
+      new ProposalCardAnswerError({ reason, ...(gateCode === undefined ? {} : { gateCode }) }),
+    );
+
+  /** The card the input names, owned by that thread, with where to record it. */
+  const loadCard = Effect.fn("ProposalCardService.loadCard")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly turnItemId: string;
+  }) {
+    const { turnItems } = yield* threads
       .getThreadRecords(input.threadId, ["turnItems"], {
         turnItemTypes: ["system_notice"],
         messageRoles: [],
       })
       .pipe(
         Effect.mapError((cause) => new ProposalCardAnswerError({ reason: "load_failed", cause })),
-        Effect.map(({ turnItems }) =>
-          turnItems.find(
-            (candidate): candidate is CardItem =>
-              candidate.id === input.turnItemId &&
-              candidate.type === "system_notice" &&
-              candidate.proposalCard !== undefined,
-          ),
-        ),
       );
+    const item = turnItems.find(
+      (candidate): candidate is CardItem =>
+        candidate.id === input.turnItemId &&
+        candidate.type === "system_notice" &&
+        candidate.proposalCard !== undefined,
+    );
+    // A fork lists the cards it inherited; only the thread that asked answers one.
+    if (
+      item === undefined ||
+      item.threadId !== input.threadId ||
+      item.runId === null ||
+      item.nodeId === null ||
+      !item.id.startsWith(CARD_PREFIX)
+    ) {
+      return yield* fail("not_found");
+    }
+    return {
+      card: item.proposalCard,
+      target: {
+        threadId: input.threadId,
+        runId: item.runId,
+        nodeId: item.nodeId,
+        turnItemId: item.id,
+      },
+    };
+  });
+
+  const sameReview = (
+    a: OrchestrationV2ProposalCard["gate"],
+    b: OrchestrationV2ProposalCard["gate"],
+  ) =>
+    a.code === b.code &&
+    a.reviewThreadIds.length === b.reviewThreadIds.length &&
+    a.reviewThreadIds.every((id, index) => id === b.reviewThreadIds[index]);
+
+  // Finish line 3b: a `Review running` card shows the review's result once the child finishes.
+  // Shares the answer lock so a refresh cannot overwrite a decision being recorded.
+  const refresh = Effect.fn("ProposalCardService.refresh")(function* (
+    input: ProposalCardRefreshInput,
+  ) {
+    return yield* answering.withPermit(
+      Effect.gen(function* () {
+        const { card, target } = yield* loadCard(input);
+        if (card.decision !== "pending") return { gateCode: card.gate.code };
+        const now = yield* DateTime.now;
+        // Like Approve, this reads the stored bytes, never the file.
+        const gate = gateStatus(yield* ProposalGate.checkDraftText(card.body, lookup), now);
+        if (!sameReview(card.gate, gate)) {
+          yield* record(target, { ...card, gate }).pipe(
+            Effect.mapError(
+              (cause) => new ProposalCardAnswerError({ reason: "record_failed", cause }),
+            ),
+          );
+        }
+        return { gateCode: gate.code };
+      }),
+    );
+  });
+
+  const answer = Effect.fn("ProposalCardService.answer")(function* (
+    input: ProposalCardAnswerInput,
+  ) {
     yield* answering.withPermit(
       Effect.gen(function* () {
-        const item = yield* loadCard;
-        // A fork lists the cards it inherited; only the thread that asked answers one.
-        if (
-          item === undefined ||
-          item.threadId !== input.threadId ||
-          item.runId === null ||
-          item.nodeId === null ||
-          !item.id.startsWith(CARD_PREFIX)
-        ) {
-          return yield* fail("not_found");
-        }
-        const card = item.proposalCard;
+        const { card, target } = yield* loadCard(input);
         if (card.decision !== "pending") return yield* fail("already_answered");
-        const target = {
-          threadId: input.threadId,
-          runId: item.runId,
-          nodeId: item.nodeId,
-          turnItemId: item.id,
-        };
         const recordFailed = (cause: unknown) =>
           new ProposalCardAnswerError({ reason: "record_failed", cause });
         const now = yield* DateTime.now;
@@ -304,7 +350,7 @@ const make = Effect.gen(function* () {
       creationSource: "web",
     });
 
-  return ProposalCardService.of({ propose, answer });
+  return ProposalCardService.of({ propose, answer, refresh });
 });
 
 export const layer = Layer.effect(ProposalCardService, make);

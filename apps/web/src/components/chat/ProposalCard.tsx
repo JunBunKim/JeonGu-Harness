@@ -14,7 +14,7 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { T, msg, useMessages } from "gt-react";
 import { CheckIcon, ChevronDownIcon, FileCheckIcon, MinusIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -34,6 +34,9 @@ const NOT_ACCEPTED = msg(
 );
 
 export type ProposalAnswer = "approve" | "request_changes";
+
+/** How often a pending `Review running` card asks the server to re-check its review. */
+export const PROPOSAL_REFRESH_INTERVAL_MS = 5_000;
 
 export interface ProposalCardViewProps {
   readonly card: OrchestrationV2ProposalCard;
@@ -217,6 +220,31 @@ export function ProposalCard(props: {
   const canAnswer = useAtomValue(
     serverEnvironment.answerProposalCard.permissionAtom(props.environmentId),
   );
+  const refresh = useAtomCommand(serverEnvironment.refreshProposalCard, {
+    label: "refresh proposal card",
+    reportFailure: false,
+  });
+  const answerable = canAnswer && props.visibility !== "inherited";
+  // Finish line 3b: while the review child runs, ask the server to re-check the stored text. It
+  // records the new status on the card, which comes back through the feed and ends this poll.
+  const polling =
+    answerable &&
+    props.item.proposalCard.decision === "pending" &&
+    props.item.proposalCard.gate.code === "REVIEW_RUNNING";
+  const tick = useEffectEvent(
+    () =>
+      void refresh({
+        environmentId: props.environmentId,
+        input: { threadId: props.item.threadId, turnItemId: props.item.id },
+      }),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polling timer that runs while a Review running card is mounted and stops when the gate changes or it unmounts
+  useEffect(() => {
+    if (!polling) return;
+    tick();
+    const timer = setInterval(tick, PROPOSAL_REFRESH_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [polling]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Two clicks can land before a render.
@@ -255,7 +283,7 @@ export function ProposalCard(props: {
     <ProposalCardView
       card={props.item.proposalCard}
       threadRef={scopeThreadRef(props.environmentId, props.item.threadId)}
-      canAnswer={canAnswer && props.visibility !== "inherited"}
+      canAnswer={answerable}
       submitting={submitting}
       error={error}
       onAnswer={(reply, allowUnreviewed) => void send(reply, allowUnreviewed)}

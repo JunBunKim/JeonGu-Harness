@@ -15,6 +15,22 @@ export const ProposalCardAnswerInput = Schema.Struct({
 });
 export type ProposalCardAnswerInput = typeof ProposalCardAnswerInput.Type;
 
+/**
+ * Re-checks a pending card's review from its stored text, so a `REVIEW_RUNNING` card shows the
+ * review's result once the child finishes. It never answers the card.
+ */
+export const ProposalCardRefreshInput = Schema.Struct({
+  threadId: ThreadId,
+  turnItemId: TurnItemId,
+});
+export type ProposalCardRefreshInput = typeof ProposalCardRefreshInput.Type;
+
+/** The card's gate code after the refresh (a decided card keeps the code it was decided with). */
+export const ProposalCardRefreshResult = Schema.Struct({
+  gateCode: Schema.String,
+});
+export type ProposalCardRefreshResult = typeof ProposalCardRefreshResult.Type;
+
 const PROPOSAL_CARD_FAILURE_MESSAGES = {
   load_failed: "Could not load the proposal.",
   not_found: "This proposal no longer exists.",
