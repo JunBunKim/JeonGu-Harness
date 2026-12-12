@@ -19,6 +19,7 @@ import {
   decideDispatch,
   decodeDispatchPolicy,
   delegatedRunNeedsAcceptedTask,
+  type DispatchPolicy,
   DispatchPolicyReader,
   isAppOwnedDelegatedChild,
   layerFromPath,
@@ -343,6 +344,231 @@ const acceptedTaskRows: ReadonlyArray<readonly [string, string, ModelSelection, 
   ["an unlisted model", "gpt-5.5-legacy", selection("gpt-5.5-legacy", [effort("low")]), false],
 ];
 
+// The 6.3 Astra row as the policy writes it; Persistent is a separate opt-in the old server ignores.
+const ASTRA_63 = "gpt-6.3-astra";
+const rawWithAstra63 = (edits: Record<string, Record<string, unknown>> = {}) => {
+  const raw = rawLivePolicy();
+  editRow(raw, ASTRA_63, {
+    providerDriver: "codex",
+    effortOption: "reasoningEffort",
+    defaultEffort: null,
+    requireExplicitEffort: true,
+    allowedEfforts: ["high", "ultra"],
+    tier: "1-2",
+  });
+  for (const [slug, edit] of Object.entries(edits)) editRow(raw, slug, edit);
+  return raw;
+};
+const decodeOrThrow = (raw: unknown) => {
+  const policy = decodeDispatchPolicy(raw);
+  if (!policy) throw new Error("the policy must decode");
+  return policy;
+};
+const persistentOn = () => decodeOrThrow(rawWithAstra63({ [ASTRA_63]: { allowPersistent: true } }));
+const persistentOff = () => decodeOrThrow(rawWithAstra63());
+
+const persistentDecideRows: ReadonlyArray<readonly [string, DecideInput, Expected]> = [
+  [
+    "6.3 explicit persistent is accepted when the 6.3 row opts in",
+    codexTarget(ASTRA_63, {
+      policy: persistentOn(),
+      options: [effort("persistent")],
+      explicitOptionIds: explicitEffort,
+    }),
+    {
+      kind: "accept",
+      options: [effort("persistent")],
+      effort: { id: "reasoningEffort", value: "persistent" },
+      effortSource: "explicit",
+    },
+  ],
+  [
+    "6.3 explicit persistent is refused without the opt-in",
+    codexTarget(ASTRA_63, {
+      policy: persistentOff(),
+      options: [effort("persistent")],
+      explicitOptionIds: explicitEffort,
+    }),
+    { kind: "refuse", includes: ['runs at reasoningEffort "high" or "ultra", not "persistent"'] },
+  ],
+  [
+    "6.3 explicit persistent is refused when the opt-in is not literally true",
+    codexTarget(ASTRA_63, {
+      policy: decodeOrThrow(rawWithAstra63({ [ASTRA_63]: { allowPersistent: "true" } })),
+      options: [effort("persistent")],
+      explicitOptionIds: explicitEffort,
+    }),
+    { kind: "refuse", includes: ['not "persistent"'] },
+  ],
+  [
+    "6.3 with the opt-in still refuses explicit medium, and names persistent as a choice",
+    codexTarget(ASTRA_63, {
+      policy: persistentOn(),
+      options: [effort("medium")],
+      explicitOptionIds: explicitEffort,
+    }),
+    {
+      kind: "refuse",
+      includes: ['runs at reasoningEffort "high" or "ultra" or "persistent", not "medium"'],
+    },
+  ],
+  [
+    "6.3 with the opt-in still refuses a missing effort",
+    codexTarget(ASTRA_63, { policy: persistentOn() }),
+    {
+      kind: "refuse",
+      includes: ["gpt-6.3-astra needs an explicit target.options.reasoningEffort"],
+    },
+  ],
+  [
+    "6.3 with the opt-in still accepts explicit high",
+    codexTarget(ASTRA_63, {
+      policy: persistentOn(),
+      options: [effort("high")],
+      explicitOptionIds: explicitEffort,
+    }),
+    {
+      kind: "accept",
+      options: [effort("high")],
+      effort: { id: "reasoningEffort", value: "high" },
+      effortSource: "explicit",
+    },
+  ],
+  [
+    "6.3 with the opt-in refuses persistent carried to another machine",
+    codexTarget(ASTRA_63, {
+      policy: persistentOn(),
+      options: [effort("persistent")],
+      genuineInheritance: false,
+    }),
+    { kind: "refuse", includes: ["needs an explicit target.options.reasoningEffort"] },
+  ],
+  [
+    "6.3 without the opt-in keeps a genuinely inherited persistent as inherited",
+    codexTarget(ASTRA_63, { policy: persistentOff(), options: [effort("persistent")] }),
+    {
+      kind: "accept",
+      options: [effort("persistent")],
+      effort: { id: "reasoningEffort", value: "persistent" },
+      effortSource: "inherited",
+    },
+  ],
+  [
+    "an opt-in on 6.2 Astra does not allow persistent there",
+    codexTarget("gpt-6.2-astra", {
+      policy: decodeOrThrow(rawWithAstra63({ "gpt-6.2-astra": { allowPersistent: true } })),
+      options: [effort("persistent")],
+      explicitOptionIds: explicitEffort,
+    }),
+    { kind: "refuse", includes: ['gpt-6.2-astra runs at reasoningEffort "high" or "ultra"'] },
+  ],
+  [
+    "the 6.3 opt-in does not allow persistent on 6.2 Astra",
+    codexTarget("gpt-6.2-astra", {
+      policy: persistentOn(),
+      options: [effort("persistent")],
+      explicitOptionIds: explicitEffort,
+    }),
+    { kind: "refuse", includes: ['gpt-6.2-astra runs at reasoningEffort "high" or "ultra"'] },
+  ],
+  [
+    "an opt-in on Sol leaves Sol locked to ultra",
+    codexTarget("gpt-6.2-sol", {
+      policy: decodeOrThrow(rawWithAstra63({ "gpt-6.2-sol": { allowPersistent: true } })),
+      options: [effort("persistent")],
+      explicitOptionIds: explicitEffort,
+    }),
+    { kind: "refuse", includes: ['gpt-6.2-sol runs only at reasoningEffort "ultra"'] },
+  ],
+  [
+    "an opt-in on Sol still fills Sol with ultra",
+    codexTarget("gpt-6.2-sol", {
+      policy: decodeOrThrow(rawWithAstra63({ "gpt-6.2-sol": { allowPersistent: true } })),
+    }),
+    {
+      kind: "accept",
+      options: [effort("ultra")],
+      effort: { id: "reasoningEffort", value: "ultra" },
+      effortSource: "policy-default",
+    },
+  ],
+  [
+    "the 6.3 opt-in applies only to the codex driver",
+    {
+      ...codexTarget(ASTRA_63, {
+        policy: persistentOn(),
+        options: [effort("persistent")],
+        explicitOptionIds: explicitEffort,
+      }),
+      driver: "opencode",
+    },
+    {
+      kind: "accept",
+      options: [effort("persistent")],
+      effort: { id: "reasoningEffort", value: "persistent" },
+      effortSource: "explicit",
+    },
+  ],
+];
+
+const persistentRunRows: ReadonlyArray<readonly [string, RunInput, string | undefined]> = [
+  [
+    "6.3 persistent starts when the 6.3 row opts in",
+    { ...run(ASTRA_63, [effort("persistent")], undefined), policy: persistentOn() },
+    undefined,
+  ],
+  [
+    "6.3 persistent does not start without the opt-in",
+    { ...run(ASTRA_63, [effort("persistent")], undefined), policy: persistentOff() },
+    'not "persistent"',
+  ],
+  [
+    "6.3 persistent accepted as explicit while the opt-in was off does not start",
+    {
+      ...run(ASTRA_63, [effort("persistent")], {
+        selection: selection(ASTRA_63, [effort("persistent")]),
+        effortSource: "explicit",
+      }),
+      policy: persistentOff(),
+    },
+    'not "persistent"',
+  ],
+  [
+    "6.3 persistent genuinely inherited at acceptance starts without the opt-in",
+    {
+      ...run(ASTRA_63, [effort("persistent")], {
+        selection: selection(ASTRA_63, [effort("persistent")]),
+        effortSource: "inherited",
+      }),
+      policy: persistentOff(),
+    },
+    undefined,
+  ],
+  [
+    "6.3 with the opt-in still does not start at medium",
+    { ...run(ASTRA_63, [effort("medium")], undefined), policy: persistentOn() },
+    'or "persistent", not "medium"',
+  ],
+  [
+    "6.3 with the opt-in still does not start without an effort",
+    { ...run(ASTRA_63, undefined, undefined), policy: persistentOn() },
+    "gpt-6.3-astra needs an explicit reasoningEffort",
+  ],
+  [
+    "6.2 Astra persistent does not start under the 6.3 opt-in",
+    { ...run("gpt-6.2-astra", [effort("persistent")], undefined), policy: persistentOn() },
+    'gpt-6.2-astra runs at reasoningEffort "high" or "ultra", not "persistent"',
+  ],
+  [
+    "Sol persistent does not start under an opt-in on Sol",
+    {
+      ...run("gpt-6.2-sol", [effort("persistent")], undefined),
+      policy: decodeOrThrow(rawWithAstra63({ "gpt-6.2-sol": { allowPersistent: true } })),
+    },
+    'gpt-6.2-sol runs only at reasoningEffort "ultra"',
+  ],
+];
+
 const lineage = (relationshipToParent: "fork" | "subagent" | null, workflowStep?: boolean) => ({
   parentThreadId: relationshipToParent ? ThreadId.make("parent") : null,
   relationshipToParent,
@@ -456,6 +682,123 @@ describe("DispatchPolicy", () => {
 
   it.each(childRows)("isAppOwnedDelegatedChild: %s", (_name, thread, expected) => {
     assert.strictEqual(isAppOwnedDelegatedChild(thread), expected);
+  });
+
+  it.each(persistentDecideRows)("decideDispatch Persistent: %s", (_name, input, expected) => {
+    const result = decideDispatch(input);
+    if (expected.kind === "refuse") {
+      assert.strictEqual(result.kind, "refuse");
+      if (result.kind !== "refuse") return;
+      for (const fragment of expected.includes) assert.include(result.message, fragment);
+      return;
+    }
+    assert.strictEqual(result.kind, "accept", result.kind === "refuse" ? result.message : "");
+    if (result.kind !== "accept") return;
+    assert.deepStrictEqual(result.options, expected.options);
+    assert.deepStrictEqual(result.dispatch, {
+      model: expected.model ?? input.model,
+      effort: expected.effort,
+      effortSource: expected.effortSource,
+    });
+  });
+
+  it.each(persistentRunRows)("checkDelegatedRun Persistent: %s", (_name, input, fragment) => {
+    const refusal = checkDelegatedRun(input);
+    if (fragment === undefined) {
+      assert.strictEqual(refusal, undefined);
+    } else {
+      assert.isString(refusal);
+      assert.include(refusal ?? "", fragment);
+    }
+  });
+
+  it("an opt-in, valid or malformed, never makes a valid policy file invalid", () => {
+    for (const allowPersistent of [true, false, "true", 1, null, { on: true }]) {
+      for (const slug of [ASTRA_63, "gpt-6.2-astra", "gpt-6.2-sol", "claude-opus-5-5"]) {
+        const policy = decodeDispatchPolicy(rawWithAstra63({ [slug]: { allowPersistent } }));
+        assert.isDefined(policy, `${slug} allowPersistent ${JSON.stringify(allowPersistent)}`);
+        assert.strictEqual(policy?.models.size, 7);
+        assert.deepStrictEqual(policy?.models.get("gpt-6.2-sol")?.allowedEfforts, ["ultra"]);
+        assert.deepStrictEqual(policy?.models.get("gpt-6.2-astra")?.allowedEfforts, [
+          "high",
+          "ultra",
+        ]);
+      }
+    }
+    // Persistent written straight into allowedEfforts still invalidates the file, as on the old server.
+    assert.strictEqual(
+      decodeDispatchPolicy(
+        rawWithAstra63({ [ASTRA_63]: { allowedEfforts: ["high", "ultra", "persistent"] } }),
+      ),
+      undefined,
+    );
+  });
+
+  it.effect("the reader turns Persistent on and off with the 6.3 opt-in in the file", () => {
+    const warnings: Array<string> = [];
+    const logger = Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Warn")
+        warnings.push(Array.isArray(message) ? message.join(" ") : String(message));
+    });
+    const persistent = (policy: DispatchPolicy | undefined) =>
+      decideDispatch(
+        codexTarget(ASTRA_63, {
+          policy,
+          options: [effort("persistent")],
+          explicitOptionIds: explicitEffort,
+        }),
+      ).kind;
+    const persistentRun = (policy: DispatchPolicy | undefined) =>
+      checkDelegatedRun({ ...run(ASTRA_63, [effort("persistent")], undefined), policy });
+
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-dispatch-policy-",
+      });
+      const policyPath = path.join(directory, "orchestration-policy.json");
+      const writePolicy = makePolicyWriter(policyPath);
+      const withAstra63 = (edits: Record<string, Record<string, unknown>> = {}) =>
+        writePolicy((raw) => {
+          const next = rawWithAstra63(edits);
+          raw.models = next.models;
+        });
+
+      yield* Effect.gen(function* () {
+        const reader = yield* DispatchPolicyReader;
+
+        yield* withAstra63({ [ASTRA_63]: { allowPersistent: true } });
+        const on = yield* reader.read;
+        assert.strictEqual(on?.models.size, 7);
+        assert.strictEqual(persistent(on), "accept");
+        assert.strictEqual(persistentRun(on), undefined);
+
+        yield* withAstra63();
+        const off = yield* reader.read;
+        assert.strictEqual(off?.models.size, 7);
+        assert.strictEqual(persistent(off), "refuse");
+        assert.isString(persistentRun(off));
+
+        yield* withAstra63({ [ASTRA_63]: { allowPersistent: "yes" } });
+        const malformed = yield* reader.read;
+        assert.strictEqual(malformed?.models.size, 7);
+        assert.strictEqual(persistent(malformed), "refuse");
+        assert.isString(persistentRun(malformed));
+
+        yield* withAstra63({ "gpt-6.2-sol": { allowPersistent: true } });
+        const onSol = yield* reader.read;
+        assert.strictEqual(onSol?.models.get("gpt-6.2-sol")?.lockedEffort, "ultra");
+        assert.strictEqual(persistent(onSol), "refuse");
+
+        assert.deepStrictEqual(warnings, []);
+      }).pipe(Effect.provide(layerFromPath(policyPath)));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(NodeServices.layer, Logger.layer([logger], { mergeWithExisting: false })),
+      ),
+    );
   });
 
   it("decoding rejects a row that lists an allowed effort twice", () => {

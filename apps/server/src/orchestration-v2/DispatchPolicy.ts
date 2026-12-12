@@ -37,6 +37,8 @@ const PolicyRow = Schema.Struct({
   requireExplicitEffort: Schema.optionalKey(Schema.Boolean),
   lockedEffort: Schema.optionalKey(EffortName),
   allowedEfforts: Schema.Array(EffortName).check(Schema.isMinLength(1)),
+  // Any value decodes, so a malformed opt-in never invalidates the file; only `true` opts in.
+  allowPersistent: Schema.optionalKey(Schema.Unknown),
 }).check(
   Schema.makeFilter((row) => {
     const allowed = row.allowedEfforts;
@@ -78,6 +80,20 @@ export interface DispatchPolicy {
   readonly models: ReadonlyMap<string, DispatchPolicyModel>;
 }
 
+/**
+ * `persistent` is allowed only through `allowPersistent: true` on these Codex rows, never in
+ * `allowedEfforts`: servers without this opt-in ignore the key and keep enforcing the row.
+ */
+const PERSISTENT_MODELS: ReadonlySet<string> = new Set(["gpt-6.3-astra"]);
+
+const effectiveAllowedEfforts = (slug: string, row: typeof PolicyRow.Type): ReadonlyArray<string> =>
+  row.allowPersistent === true &&
+  PERSISTENT_MODELS.has(slug) &&
+  row.providerDriver === "codex" &&
+  row.lockedEffort === undefined
+    ? [...row.allowedEfforts, "persistent"]
+    : row.allowedEfforts;
+
 const toPolicy = (file: typeof PolicyFile.Type): DispatchPolicy => ({
   crossProviderOmittedModel: file.crossProviderOmittedModel,
   models: new Map(
@@ -88,7 +104,7 @@ const toPolicy = (file: typeof PolicyFile.Type): DispatchPolicy => ({
         effortOption: row.effortOption,
         defaultEffort: row.defaultEffort ?? null,
         requireExplicitEffort: row.requireExplicitEffort ?? false,
-        allowedEfforts: row.allowedEfforts,
+        allowedEfforts: effectiveAllowedEfforts(slug, row),
         ...(row.lockedEffort === undefined ? {} : { lockedEffort: row.lockedEffort }),
       },
     ]),
