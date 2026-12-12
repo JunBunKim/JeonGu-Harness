@@ -1,10 +1,19 @@
+// @effect-diagnostics nodeBuiltinImport:off -- reads other providers' sources for their scope names.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ANTIGRAVITY_DEFAULT_MODEL, type ChatAttachment } from "@t3tools/contracts";
+import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import { AgentScope, type AgentScopeShape } from "@t3tools/shared/AgentScope";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import { ChildProcessSpawner } from "effect/process";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
@@ -16,6 +25,7 @@ import {
   antigravitySessionMeta,
   antigravitySessionMode,
   buildAntigravityPrompt,
+  makeAntigravityAcpRuntime,
   readAntigravityProfileMcpNames,
 } from "./AntigravityAcpSupport.ts";
 
@@ -552,4 +562,101 @@ describe("readAntigravityProfileMcpNames", () => {
       expect(yield* readAntigravityProfileMcpNames(profile)).toEqual(["on_srv"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+});
+
+describe("Antigravity's agent scope", () => {
+  // No agent runs: the spawn fails right after AgentScope names the launch.
+  const scopeNames = <E, R>(
+    launch: (
+      spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+    ) => Effect.Effect<unknown, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      const names: Array<string> = [];
+      const agentScope: AgentScopeShape = {
+        ...AgentScope.defaultValue(),
+        wrap: (input) =>
+          Effect.sync(() => {
+            names.push(input.name);
+            return { command: input.command, args: input.args };
+          }),
+      };
+      const spawner = ChildProcessSpawner.make(() => Effect.die("no agent runs in this test"));
+      const exit = yield* launch(spawner).pipe(
+        Effect.scoped,
+        Effect.provideService(AgentScope, agentScope),
+        Effect.exit,
+      );
+      // The spawn itself, not an earlier missing service, is what stopped the launch.
+      expect(String(exit)).toContain("no agent runs in this test");
+      return names;
+    });
+
+  const spawn = { command: "agy", args: ["acp"], shell: false as const };
+
+  it.effect("launches every Antigravity ACP runtime under the antigravity scope", () =>
+    Effect.gen(function* () {
+      // Sessions, sign-in helpers and installation probes all build through this function.
+      const names = yield* scopeNames((childProcessSpawner) =>
+        makeAntigravityAcpRuntime({ spawn, cwd: process.cwd(), childProcessSpawner }),
+      );
+      expect(names).toEqual(["antigravity"]);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("keeps the antigravity scope even if a caller passes another name", () =>
+    Effect.gen(function* () {
+      const names = yield* scopeNames((childProcessSpawner) =>
+        makeAntigravityAcpRuntime({
+          spawn,
+          cwd: process.cwd(),
+          childProcessSpawner,
+          ...({ scopeName: "acp" } as object),
+        }),
+      );
+      expect(names).toEqual(["antigravity"]);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("leaves other ACP runtimes under the default acp scope", () =>
+    Effect.gen(function* () {
+      const names = yield* scopeNames((childProcessSpawner) =>
+        Layer.build(
+          AcpSessionRuntime.layer({
+            spawn,
+            cwd: process.cwd(),
+            clientInfo: { name: "t3-code", version: "0" },
+          }).pipe(
+            Layer.provide(
+              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
+            ),
+          ),
+        ),
+      );
+      expect(names).toEqual(["acp"]);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it("never names a scope for Kiro, FX or the ACP Registry", () => {
+    const packages = NodePath.resolve(
+      import.meta.dirname,
+      "..",
+      "..",
+      "..",
+      "..",
+      "..",
+      "packages",
+    );
+    for (const source of [
+      "provider-kiro/src/server/acpSupport.ts",
+      "provider-fx/src/server/acpSupport.ts",
+      "provider-acp-registry/src/server/adapter.ts",
+      "provider-acp-registry/src/server/auth.ts",
+      "provider-acp-registry/src/server/probe.ts",
+    ]) {
+      expect(NodeFS.readFileSync(NodePath.join(packages, source), "utf8"), source).not.toMatch(
+        /scopeName/,
+      );
+    }
+  });
 });

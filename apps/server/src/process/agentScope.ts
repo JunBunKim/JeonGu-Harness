@@ -20,7 +20,13 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
-import { windowsKillJob } from "./windowsJob.ts";
+import {
+  ANTIGRAVITY_JOB_LIMITS,
+  makeWindowsJobManager,
+  type WindowsJobLimits,
+  type WindowsJobManager,
+  type WindowsJobManagerOptions,
+} from "./windowsJob.ts";
 
 const AGENT_SLICE = "app-t3code-agents.slice";
 // Owns every agent slice and competes with the server's unit or scope under app.slice.
@@ -104,31 +110,100 @@ const MAX_TRACKED_THREADS = 500;
 const unitName = (name: string, suffix: string) =>
   `t3code-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.${suffix}`;
 
+// Launches wrapped but not yet held; a failed spawn never reaches hold, so the oldest go first.
+const MAX_PENDING_WINDOWS_UNITS = 256;
+
+/** `T3CODE_WINDOWS_JOB_LIMITS=off` (or `0`) turns the limits off from the next server start. */
+export function windowsJobLimitsEnabled(env: NodeJS.ProcessEnv): boolean {
+  const value = env.T3CODE_WINDOWS_JOB_LIMITS?.trim().toLowerCase();
+  return value !== "off" && value !== "0";
+}
+
+/**
+ * Only Antigravity's own ACP agents get memory limits and escapee adoption: their shell tool
+ * runs bare `py`/`python`, whose WindowsApps aliases start outside the agent's job. Every
+ * other launch keeps the stock job that only ends its work on stop.
+ */
+export function windowsJobLimitsFor(
+  input: {
+    readonly name: string;
+    readonly shared?: boolean | undefined;
+    readonly survivesRestart?: boolean | undefined;
+  },
+  enabled: boolean,
+): WindowsJobLimits | undefined {
+  return enabled &&
+    input.name === "antigravity" &&
+    input.shared !== true &&
+    input.survivesRestart !== true
+    ? ANTIGRAVITY_JOB_LIMITS
+    : undefined;
+}
+
 // A job is created only once the agent runs, so a unit that is never held costs nothing.
-function makeWindows(): AgentScopeShape {
+export const makeWindows = Effect.fn("agentScope.makeWindows")(function* (
+  makeManager: (options: WindowsJobManagerOptions) => WindowsJobManager = makeWindowsJobManager,
+) {
+  const enabled = windowsJobLimitsEnabled(yield* HostProcess.Environment);
+  // Warnings come from the poll's timer, outside any fiber, after this span has ended: each gets
+  // a root span of its own so the server's trace records it.
+  const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+  const jobs = makeManager({
+    onWarning: ({ message, details }) =>
+      runSync(
+        Effect.logWarning(message).pipe(
+          Effect.annotateLogs(details ?? {}),
+          Effect.withSpan("agentScope.windowsJobWarning", { root: true }),
+        ),
+      ),
+  });
+  yield* enabled
+    ? Effect.logInfo(
+        `Windows job memory limits are on for Antigravity: ${ANTIGRAVITY_JOB_LIMITS.processMemoryMiB} MiB per process, ${ANTIGRAVITY_JOB_LIMITS.jobMemoryMiB} MiB per job`,
+      )
+    : Effect.logInfo(
+        "Windows job memory limits are off for Antigravity (T3CODE_WINDOWS_JOB_LIMITS)",
+      );
+  const pendingByUnit = new Map<string, WindowsJobLimits | undefined>();
   const endJobByUnit = new Map<string, () => void>();
   return {
     ...AgentScope.defaultValue(),
-    wrap: ({ command, args, name }) =>
-      Effect.sync(() => ({ command, args, unit: unitName(name, "job") })),
-    hold: (unit, pid) =>
+    wrap: (input) =>
       Effect.sync(() => {
-        if (endJobByUnit.has(unit)) return;
-        const endJob = windowsKillJob(pid);
-        if (endJob !== undefined) endJobByUnit.set(unit, endJob);
+        const unit = unitName(input.name, "job");
+        pendingByUnit.set(unit, windowsJobLimitsFor(input, enabled));
+        while (pendingByUnit.size > MAX_PENDING_WINDOWS_UNITS) {
+          pendingByUnit.delete(pendingByUnit.keys().next().value!);
+        }
+        return { command: input.command, args: input.args, unit };
       }),
+    hold: Effect.fn("agentScope.hold")(function* (unit: string, pid: number) {
+      if (endJobByUnit.has(unit)) return;
+      const launched = pendingByUnit.has(unit);
+      const limits = pendingByUnit.get(unit);
+      pendingByUnit.delete(unit);
+      if (!launched) {
+        yield* Effect.logWarning("Holding an agent with no launch record; it gets a stock job", {
+          unit,
+          pid,
+        });
+      }
+      const session = jobs.hold(pid, limits === undefined ? {} : { limits });
+      if (session !== undefined) endJobByUnit.set(unit, session.end);
+    }),
     stop: (unit) =>
       Effect.sync(() => {
+        pendingByUnit.delete(unit);
         const endJob = endJobByUnit.get(unit);
         endJobByUnit.delete(unit);
         endJob?.();
       }),
-  };
-}
+  } satisfies AgentScopeShape;
+});
 
 export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
-  if (platform === "win32") return makeWindows();
+  if (platform === "win32") return yield* makeWindows();
   if (platform !== "linux") return AgentScope.defaultValue();
 
   const runner = yield* ProcessRunner.ProcessRunner;

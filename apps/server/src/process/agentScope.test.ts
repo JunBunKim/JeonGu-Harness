@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- fake systemd binaries live in a temp dir.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -7,18 +8,28 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { makeLocalFileTracer, type TraceRecord } from "@t3tools/shared/observability";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import { FetchHttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Tracer from "effect/Tracer";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
 import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerLogger from "../serverLogger.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
-import { make, ownedAgentSlice } from "./agentScope.ts";
+import { make, makeWindows, ownedAgentSlice } from "./agentScope.ts";
+import {
+  ANTIGRAVITY_JOB_LIMITS,
+  type WindowsJobHoldOptions,
+  type WindowsJobManager,
+  type WindowsJobManagerOptions,
+} from "./windowsJob.ts";
 
 const GiB = 1024 ** 3;
 const memory = vi.hoisted(() => ({ total: 16 * 1024 ** 3, swapKb: 2 * 1024 ** 2 }));
@@ -397,3 +408,340 @@ describe("AgentScope service", () => {
     ),
   );
 });
+
+interface FakeHold {
+  readonly pid: number;
+  readonly options: WindowsJobHoldOptions | undefined;
+  ends: number;
+}
+
+/** Records what the Windows scope asks the job layer for, without touching Win32. */
+const withFakeJobs = <A, E>(
+  body: (input: {
+    readonly scope: Effect.Success<ReturnType<typeof makeWindows>>;
+    readonly holds: Array<FakeHold>;
+    readonly warn: (message: string) => void;
+    readonly logs: Array<{ readonly level: string; readonly message: string }>;
+  }) => Effect.Effect<A, E>,
+  env: NodeJS.ProcessEnv = {},
+) => {
+  const holds: Array<FakeHold> = [];
+  const logs: Array<{ level: string; message: string }> = [];
+  let managerOptions: WindowsJobManagerOptions | undefined;
+  const makeManager = (options: WindowsJobManagerOptions): WindowsJobManager => {
+    managerOptions = options;
+    return {
+      hold: (pid, options) => {
+        const hold: FakeHold = { pid, options, ends: 0 };
+        holds.push(hold);
+        return {
+          capped: options?.limits !== undefined,
+          end: () => {
+            hold.ends += 1;
+          },
+          inspect: () => ({ mainJob: 0n, escapeJobs: [], tracked: [] }),
+        };
+      },
+      polling: () => false,
+      pollNow: () => undefined,
+    };
+  };
+  const logger = Logger.make(({ logLevel, message }) => {
+    const text = Array.isArray(message) ? String(message[0]) : String(message);
+    logs.push({ level: String(logLevel), message: text });
+  });
+  return Effect.gen(function* () {
+    const scope = yield* makeWindows(makeManager);
+    return yield* body({
+      scope,
+      holds,
+      logs,
+      warn: (message) => managerOptions?.onWarning?.({ message }),
+    });
+  }).pipe(
+    Effect.provideService(HostProcess.Environment, env),
+    Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+  );
+};
+
+const launchAndHold = (
+  scope: Effect.Success<ReturnType<typeof makeWindows>>,
+  input: Parameters<Effect.Success<ReturnType<typeof makeWindows>>["wrap"]>[0],
+  pid = 4242,
+) =>
+  Effect.gen(function* () {
+    const launch = yield* scope.wrap(input);
+    assert(launch.unit !== undefined);
+    yield* scope.hold(launch.unit, pid);
+    return launch.unit;
+  });
+
+describe("AgentScope on Windows", () => {
+  it.effect("caps only Antigravity's own ACP agents and leaves every other launch stock", () =>
+    withFakeJobs(({ scope, holds }) =>
+      Effect.gen(function* () {
+        const cases = [
+          [{ name: "antigravity" }, true],
+          [{ name: "antigravity", shared: true }, false],
+          [{ name: "antigravity", survivesRestart: true }, false],
+          // Kiro, FX and the ACP Registry launch through AcpSessionRuntime's default name.
+          [{ name: "acp" }, false],
+          [{ name: "claude" }, false],
+          [{ name: "codex", shared: true }, false],
+          [{ name: "terminal", survivesRestart: true }, false],
+          [{ name: "preview-browser" }, false],
+        ] as const;
+        for (const [input, cappedExpected] of cases) {
+          yield* launchAndHold(scope, { command: "agent", args: [], ...input });
+          expect(holds.at(-1)?.options?.limits, input.name).toEqual(
+            cappedExpected ? ANTIGRAVITY_JOB_LIMITS : undefined,
+          );
+        }
+        expect(ANTIGRAVITY_JOB_LIMITS).toEqual({ processMemoryMiB: 8192, jobMemoryMiB: 16384 });
+      }),
+    ),
+  );
+
+  it.effect.each(["off", " OFF ", "0", "Off\n"])(
+    "turns the limits off at startup when T3CODE_WINDOWS_JOB_LIMITS=%j, and says so",
+    (value) =>
+      withFakeJobs(
+        ({ scope, holds, logs }) =>
+          Effect.gen(function* () {
+            yield* launchAndHold(scope, { command: "agy", args: [], name: "antigravity" });
+            expect(holds[0]?.options?.limits).toBeUndefined();
+            expect(logs.filter((log) => /Windows job memory limits/.test(log.message))).toEqual([
+              {
+                level: "Info",
+                message:
+                  "Windows job memory limits are off for Antigravity (T3CODE_WINDOWS_JOB_LIMITS)",
+              },
+            ]);
+          }),
+        { T3CODE_WINDOWS_JOB_LIMITS: value },
+      ),
+  );
+
+  it.effect.each([undefined, "", "on", "1"])(
+    "keeps the limits on when T3CODE_WINDOWS_JOB_LIMITS=%j",
+    (value) =>
+      withFakeJobs(
+        ({ scope, holds, logs }) =>
+          Effect.gen(function* () {
+            yield* launchAndHold(scope, { command: "agy", args: [], name: "antigravity" });
+            expect(holds[0]?.options?.limits).toEqual(ANTIGRAVITY_JOB_LIMITS);
+            expect(
+              logs
+                .filter((log) => /Windows job memory limits/.test(log.message))
+                .map((log) => log.message),
+            ).toEqual([
+              "Windows job memory limits are on for Antigravity: 8192 MiB per process, 16384 MiB per job",
+            ]);
+          }),
+        value === undefined ? {} : { T3CODE_WINDOWS_JOB_LIMITS: value },
+      ),
+  );
+
+  it.effect("holds a unit once, ends it once and forgets a launch that never ran", () =>
+    withFakeJobs(({ scope, holds }) =>
+      Effect.gen(function* () {
+        const unit = yield* launchAndHold(scope, { command: "agy", args: [], name: "antigravity" });
+        yield* scope.hold(unit, 4242);
+        expect(holds).toHaveLength(1);
+        yield* scope.stop(unit);
+        yield* scope.stop(unit);
+        expect(holds[0]?.ends).toBe(1);
+        // A failed spawn: wrapped, stopped by its finalizer, never held.
+        const failed = yield* scope.wrap({ command: "agy", args: [], name: "antigravity" });
+        yield* scope.stop(failed.unit!);
+        expect(holds).toHaveLength(1);
+      }),
+    ),
+  );
+
+  it.effect("bounds launches waiting to run and warns when an evicted one is held", () =>
+    withFakeJobs(({ scope, holds, logs }) =>
+      Effect.gen(function* () {
+        const units: Array<string> = [];
+        for (let index = 0; index < 300; index++) {
+          units.push((yield* scope.wrap({ command: "agy", args: [], name: "antigravity" })).unit!);
+        }
+        yield* scope.hold(units[0]!, 1);
+        yield* scope.hold(units.at(-1)!, 2);
+        expect(holds.map((hold) => hold.options?.limits)).toEqual([
+          undefined,
+          ANTIGRAVITY_JOB_LIMITS,
+        ]);
+        expect(
+          logs.some((log) => log.level === "Warn" && /no launch record/.test(log.message)),
+        ).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("logs the job layer's warnings where the server's logs go", () =>
+    withFakeJobs(({ warn, logs }) =>
+      Effect.sync(() => {
+        warn("Could not adopt pid 7 into a capped job");
+        expect(logs).toContainEqual({
+          level: "Warn",
+          message: "Could not adopt pid 7 into a capped job",
+        });
+      }),
+    ),
+  );
+});
+
+describe("AgentScope on Windows in the server's trace", () => {
+  // The packaged desktop keeps the server's console only when the server fails; its saved
+  // record is server.trace.ndjson, where a log line is an event on the span it ran in.
+  const traceEvents = (env: NodeJS.ProcessEnv) =>
+    Effect.gen(function* () {
+      const records: Array<TraceRecord> = [];
+      const tracer = yield* makeLocalFileTracer({
+        filePath: "unused",
+        maxBytes: 0,
+        maxFiles: 0,
+        batchWindowMs: 0,
+        sink: {
+          filePath: "unused",
+          push: (record) => records.push(record),
+          flush: Effect.void,
+          flushSync: () => undefined,
+          close: () => Effect.void,
+        },
+      });
+      let onWarning: WindowsJobManagerOptions["onWarning"];
+      const makeManager = (options: WindowsJobManagerOptions): WindowsJobManager => {
+        onWarning = options.onWarning;
+        return { hold: () => undefined, polling: () => false, pollNow: () => undefined };
+      };
+      const config = {
+        logLevel: "Info",
+        otlpLogsUrl: undefined,
+        otlpLogsExport: { protocol: "http/json", headers: {}, exportIntervalMs: 1_000 },
+      } as unknown as ServerConfig.ServerConfig["Service"];
+      // As in server.ts: the scope is built inside the application's tracer and logger.
+      yield* makeWindows(makeManager).pipe(
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(Tracer.Tracer, tracer),
+            ServerLogger.layer.pipe(
+              Layer.provide(Layer.succeed(ServerConfig.ServerConfig, config)),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
+            ),
+          ),
+        ),
+      );
+      // The poll's timer fires after the scope's own span has ended, outside any fiber.
+      onWarning?.({ message: "Could not adopt pid 7 into a capped job", details: { pid: 7 } });
+      return records.flatMap((record) => record.events.map((event) => event.name));
+    }).pipe(Effect.provide(NodeServices.layer));
+
+  it.effect("records the on line and a later poll warning as trace events", () =>
+    Effect.gen(function* () {
+      const events = yield* traceEvents({});
+      expect(events).toContain(
+        "Windows job memory limits are on for Antigravity: 8192 MiB per process, 16384 MiB per job",
+      );
+      expect(events).toContain("Could not adopt pid 7 into a capped job");
+    }),
+  );
+
+  it.effect("records the off line as a trace event", () =>
+    Effect.gen(function* () {
+      expect(yield* traceEvents({ T3CODE_WINDOWS_JOB_LIMITS: "off" })).toContain(
+        "Windows job memory limits are off for Antigravity (T3CODE_WINDOWS_JOB_LIMITS)",
+      );
+    }),
+  );
+
+  it("is built inside the application observability in server.ts", () => {
+    const server = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "..", "server.ts"),
+      "utf8",
+    );
+    const scope = server.indexOf("Layer.provideMerge(AgentScopeLive.layer)");
+    const observability = server.indexOf("Layer.provide(layerApplicationObservability)");
+    expect(scope).toBeGreaterThan(0);
+    expect(observability).toBeGreaterThan(0);
+    // In a pipe of provides, an earlier one is built inside every later one.
+    expect(scope).toBeLessThan(observability);
+  });
+});
+
+const JOB_QUERY_PY = String.raw`import ctypes, json, struct, time
+time.sleep(1.5)
+buf = ctypes.create_string_buffer(144)
+ok = ctypes.windll.kernel32.QueryInformationJobObject(None, 9, buf, 144, None)
+flags = struct.unpack_from('<I', buf, 16)[0]
+proc, job = struct.unpack_from('<QQ', buf, 112)
+print(json.dumps({'ok': ok, 'flags': flags, 'processMiB': proc // 1048576, 'jobMiB': job // 1048576}), flush=True)
+`;
+
+describe.runIf(HostProcess.Platform.defaultValue() === "win32")(
+  "AgentScope on real Windows",
+  () => {
+    // The agent reads its own job from the inside: what Windows enforces, not what we asked for.
+    const ownJob = (name: string, env: NodeJS.ProcessEnv) =>
+      Effect.gen(function* () {
+        const scope = yield* makeWindows().pipe(
+          Effect.provideService(HostProcess.Environment, env),
+        );
+        const python = NodeChildProcess.execFileSync(
+          "py",
+          ["-I", "-c", "import sys; print(sys.executable)"],
+          { encoding: "utf8" },
+        ).trim();
+        const launch = yield* scope.wrap({
+          command: python,
+          args: ["-I", "-c", JOB_QUERY_PY],
+          name,
+        });
+        const child = NodeChildProcess.spawn(launch.command, [...launch.args], {
+          stdio: ["ignore", "pipe", "inherit"],
+          windowsHide: true,
+        });
+        yield* scope.hold(launch.unit!, child.pid!);
+        const output = yield* Effect.promise(
+          () =>
+            new Promise<string>((resolve) => {
+              let text = "";
+              child.stdout.on("data", (chunk) => (text += chunk));
+              child.once("exit", () => resolve(text));
+            }),
+        );
+        yield* scope.stop(launch.unit!);
+        return JSON.parse(output) as {
+          ok: number;
+          flags: number;
+          processMiB: number;
+          jobMiB: number;
+        };
+      });
+
+    it.effect(
+      "puts an Antigravity agent in a job Windows reports as kill-on-close with 8 GiB / 16 GiB",
+      () =>
+        Effect.gen(function* () {
+          expect(yield* ownJob("antigravity", {})).toEqual({
+            ok: 1,
+            flags: 0x2300,
+            processMiB: 8192,
+            jobMiB: 16384,
+          });
+        }),
+    );
+
+    it.effect(
+      "leaves other ACP agents, and Antigravity with the switch off, in the stock limitless job",
+      () =>
+        Effect.gen(function* () {
+          const stock = { ok: 1, flags: 0, processMiB: 0, jobMiB: 0 };
+          expect(yield* ownJob("acp", {})).toEqual(stock);
+          expect(yield* ownJob("antigravity", { T3CODE_WINDOWS_JOB_LIMITS: "off" })).toEqual(stock);
+        }),
+    );
+  },
+);
