@@ -7,6 +7,12 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { parse as parseYamlDocument } from "yaml";
 
+import {
+  type AntigravityPluginRegistry,
+  antigravitySkillPlugin,
+  collectAntigravityPlugins,
+  readForListing,
+} from "./antigravityPluginCatalog.ts";
 import { quoteColonPlainScalars } from "./skillFrontmatter.ts";
 
 /** Match Python os.path.expanduser: USERPROFILE, then HOMEDRIVE+HOMEPATH on Windows; HOME elsewhere. */
@@ -261,12 +267,15 @@ function resolveSkillsConfigPath(path: Path.Path, rawPath: string, baseDir: stri
 }
 
 /** Keep read errors typed so workspace snapshots cannot cache partial results. */
-export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(function* (input: {
-  readonly cwd: string;
-  readonly userHome: string;
-  /** The instance's GEMINI_HOME, where agy loads plugins from. */
-  readonly profileDirectory: string;
-}): Effect.fn.Return<
+export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(function* (
+  input: {
+    readonly cwd: string;
+    readonly userHome: string;
+    /** The instance's GEMINI_HOME, where agy loads plugins from. */
+    readonly profileDirectory: string;
+  },
+  registry?: AntigravityPluginRegistry,
+): Effect.fn.Return<
   ReadonlyArray<ServerProviderSkill>,
   AntigravitySkillsProbeError,
   FileSystem.FileSystem | Path.Path
@@ -307,6 +316,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       scope,
       enabled: true,
       ...(pluginName === undefined ? {} : { displayName: `${pluginName}:${skill.name}` }),
+      ...antigravitySkillPlugin(pluginName),
     });
   });
 
@@ -458,12 +468,16 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     );
   }
 
-  /** The skill paths a plugin's manifest adds to its skills/ folder, or undefined when agy skips the plugin. */
+  /**
+   * The skill paths a plugin's manifest adds to its skills/ folder, "off" when the manifest
+   * disables it, or undefined when agy skips the plugin.
+   */
   const readPluginSkillPaths = Effect.fn("readAntigravityPluginSkillPaths")(function* (
     pluginDirectory: string,
     enabled: boolean | undefined,
+    manifestBudget: ScanBudget,
   ): Effect.fn.Return<
-    ReadonlyArray<string> | undefined,
+    ReadonlyArray<string> | "off" | undefined,
     AntigravitySkillsProbeError,
     FileSystem.FileSystem
   > {
@@ -471,7 +485,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       const manifestPath = path.join(pluginDirectory, ...segments);
       const info = yield* readIfPresent(fileSystem.stat(manifestPath), manifestPath);
       if (info?.type !== "File") continue;
-      if (info.size > BigInt(Math.min(MAX_SKILL_BYTES, budget.remainingBytes))) {
+      if (info.size > BigInt(Math.min(MAX_SKILL_BYTES, manifestBudget.remainingBytes))) {
         return yield* new AntigravitySkillsProbeError({
           reason: "scan-budget-exhausted",
           path: manifestPath,
@@ -479,12 +493,12 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       }
       const raw = yield* readIfPresent(fileSystem.readFileString(manifestPath), manifestPath);
       if (raw === undefined) return undefined;
-      budget.remainingBytes -= Buffer.byteLength(raw, "utf8");
+      manifestBudget.remainingBytes -= Buffer.byteLength(raw, "utf8");
       const manifest = decodePluginManifest(raw.replace(/^\uFEFF/, ""));
       if (manifest._tag === "None") return undefined;
       const { $schema, disabled, skills } = manifest.value;
-      // agy skips a manifest-disabled plugin unless config.json enables it.
-      if (disabled === true && enabled !== true) return undefined;
+      // agy keeps a manifest-disabled plugin off unless config.json enables it.
+      if (disabled === true && enabled !== true) return "off";
       if (typeof $schema === "string" && $schema.startsWith(AGENT_PLUGINS_SCHEMA_PREFIX)) return [];
       return (typeof skills === "string" ? [skills] : (skills ?? [])).map((entry) =>
         path.resolve(pluginDirectory, entry),
@@ -515,12 +529,25 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     const pluginPreferences = preferences?._tag === "Some" ? preferences.value.plugins : undefined;
     for (const plugin of plugins.toSorted()) {
       const enabled = pluginPreferences?.[plugin]?.enabled;
-      if (enabled === false) continue;
+      // A plugin config.json turns off is read only to list it, on a budget of its own.
+      const listOnly = enabled === false;
       const pluginDirectory = path.join(pluginsDirectory, plugin);
-      const info = yield* readIfPresent(fileSystem.stat(pluginDirectory), pluginDirectory);
+      const info = yield* readForListing(
+        listOnly,
+        readIfPresent(fileSystem.stat(pluginDirectory), pluginDirectory),
+      );
       if (info?.type !== "Directory") continue;
-      const manifestSkillPaths = yield* readPluginSkillPaths(pluginDirectory, enabled);
+      const manifestSkillPaths = yield* readForListing(
+        listOnly,
+        readPluginSkillPaths(
+          pluginDirectory,
+          enabled,
+          listOnly ? { remainingBytes: MAX_SKILL_BYTES, remainingEntries: 0 } : budget,
+        ),
+      );
       if (manifestSkillPaths === undefined) continue;
+      registry?.add(plugin, !listOnly && manifestSkillPaths !== "off");
+      if (listOnly || manifestSkillPaths === "off") continue;
       yield* scanDirectory(
         path.join(pluginDirectory, "skills"),
         "user",
@@ -535,3 +562,8 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
   }
   return [...skillsByName.values()].sort((left, right) => left.name.localeCompare(right.name));
 });
+
+/** The skills agy would load in `cwd`, and the plugins registered in its profile, on or off. */
+export const discoverAntigravityCatalog = (
+  input: Parameters<typeof discoverAntigravitySkills>[0],
+) => collectAntigravityPlugins((registry) => discoverAntigravitySkills(input, registry));

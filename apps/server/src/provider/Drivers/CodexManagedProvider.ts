@@ -31,6 +31,7 @@ import {
   makePendingCodexProvider,
   probeCodexSkillsForCwd,
 } from "../CodexProvider.ts";
+import { withWorkspaceCatalog } from "../codexPluginCatalog.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import {
@@ -419,7 +420,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
                   cwd,
                   environment: effective.environment,
                 }).pipe(
-                  Effect.zipWith(snapshot.getSnapshot, (skills, draft) => ({ ...draft, skills })),
+                  Effect.zipWith(snapshot.getSnapshot, (catalog, draft) =>
+                    withWorkspaceCatalog(draft, catalog),
+                  ),
                 ),
             }),
             Effect.scoped,

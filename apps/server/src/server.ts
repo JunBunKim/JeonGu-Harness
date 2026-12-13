@@ -95,6 +95,7 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
+import * as DispatchPolicy from "./orchestration-v2/DispatchPolicy.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
@@ -683,7 +684,14 @@ const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(layerGitWorkflow),
 );
 
-const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+/**
+ * The server's one dispatch policy reader. Each consumer below provides this value, and layers
+ * memoize by reference, so they share its cache and a policy change logs one warning.
+ */
+const layerDispatchPolicy = DispatchPolicy.layer;
+
+/** The orchestration runtime, including ProviderTurnStartService, with the policy reader. */
+export const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -704,6 +712,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
       Layer.provide(RuntimeLayer.layerProjectService),
     ),
   ),
+  Layer.provide(layerDispatchPolicy),
 );
 
 const layerOrchestrationApplication = Layer.merge(
@@ -942,6 +951,20 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+/** The /mcp server, whose OrchestratorMcpService holds a local delegate_task to the policy. */
+export const layerMcpHttpServer = McpHttpServer.layer.pipe(
+  Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+  Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+  Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(layerDispatchPolicy),
+);
+
+/** delegate_task to a linked environment, with the policy reader. */
+export const layerRemoteDelegation = RemoteDelegation.layer.pipe(
+  Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(layerDispatchPolicy),
+);
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -984,11 +1007,7 @@ const layerMakeRoutes = Layer.mergeAll(
       ),
     ),
   ),
-  McpHttpServer.layer.pipe(
-    Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
-    Layer.provide(McpOAuth.layerMcpClientAuthenticator),
-    Layer.provide(ProjectionStoreV2.layer),
-  ),
+  layerMcpHttpServer,
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
@@ -1002,7 +1021,7 @@ const layerMakeRoutes = Layer.mergeAll(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
   // delegate_task to a linked environment, from /mcp and the follower above.
-  Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+  Layer.provide(layerRemoteDelegation),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
   // Moving a thread to a linked environment, from Settings, menus and agents,
@@ -1421,10 +1440,10 @@ const layerMakeServer = Layer.unwrap(
       ),
       Layer.provideMerge(layerHttpServer),
       Layer.provide(DatabaseMigrationProgress.layer),
+      Layer.provideMerge(AgentScopeLive.layer),
       Layer.provide(layerApplicationObservability),
       Layer.provideMerge(FetchHttpClient.layer),
       Layer.provide(VcsProcess.layer),
-      Layer.provideMerge(AgentScopeLive.layer),
       Layer.provideMerge(layerPlatformServices),
       Layer.provideMerge(FeatureFlags.layer),
       Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),

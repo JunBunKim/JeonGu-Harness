@@ -49,6 +49,7 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   | "clientInfo"
   | "onStderr"
   | "resumeMethod"
+  | "scopeName"
   | "sessionMeta"
   | "transformSessionUpdate"
   | "transformStdout"
@@ -145,6 +146,8 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
       ...withoutProfileMcp(input),
       authMethodId: input.authMethod ?? "oauth-personal",
       authenticateEagerly: true,
+      // Sessions, sign-in helpers and installation probes all get Antigravity's job limits.
+      scopeName: "antigravity",
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
       // agy 1.5.22 advertises no mcpCapabilities but accepts the user's HTTP MCP servers.

@@ -8,11 +8,13 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  type OrchestrationV2DispatchDecision,
   type OrchestrationV2Run,
   type OrchestratorMcpThreadReadInput,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderOptionDescriptor,
   ProviderThreadId,
   type Project,
   type RepositoryIdentity,
@@ -26,12 +28,16 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Path from "effect/Path";
 import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
@@ -44,6 +50,7 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as DispatchPolicy from "../orchestration-v2/DispatchPolicy.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -54,6 +61,7 @@ import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { editRow, makePolicyWriter } from "../orchestration-v2/testkit/DispatchPolicyFixture.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -163,6 +171,12 @@ interface BoxThread {
   readonly afterLaunch: Ref.Ref<Effect.Effect<void>>;
   /** Once set, the box's thread calls go to this real orchestration. */
   readonly real: Ref.Ref<ThreadManagement.ThreadManagementService["Service"] | null>;
+  /** The providers the box lists, or "unreadable" when listing them fails there. */
+  readonly providers: Ref.Ref<ReadonlyArray<ServerProvider> | "unreadable">;
+  /** Model ids the box's settings hide from its lists, by instance; read when the box starts. */
+  readonly hiddenModels: Ref.Ref<Readonly<Record<string, ReadonlyArray<string>>>>;
+  /** Every thread id a launch there reached, repeats included. */
+  readonly launches: Ref.Ref<ReadonlyArray<ThreadId>>;
 }
 
 const makeBoxThread = Effect.gen(function* () {
@@ -208,6 +222,9 @@ const makeBoxThread = Effect.gen(function* () {
     queuedStarted: yield* Deferred.make<void>(),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
+    providers: yield* Ref.make<ReadonlyArray<ServerProvider> | "unreadable">([boxClaude]),
+    hiddenModels: yield* Ref.make<Readonly<Record<string, ReadonlyArray<string>>>>({}),
+    launches: yield* Ref.make<ReadonlyArray<ThreadId>>([]),
   } satisfies BoxThread;
 });
 
@@ -623,11 +640,18 @@ const boxToolkitLayer = (thread: BoxThread) => {
       ),
     sendToThread: (input) => there(mocked.sendToThread(input), (real) => real.sendToThread(input)),
   });
+  const boxProviders = Ref.get(thread.providers).pipe(
+    Effect.filterOrElse(
+      (providers): providers is ReadonlyArray<ServerProvider> => providers !== "unreadable",
+      () => Effect.die("The box cannot list its providers."),
+    ),
+  );
   const layerBoxLaunches = Layer.mock(ThreadLaunch.ThreadLaunchService)({
     launch: (input) =>
       Ref.get(thread.runless).pipe(
         Effect.flatMap((runless) =>
           Ref.set(thread.launched, input.threadId!).pipe(
+            Effect.andThen(Ref.update(thread.launches, (seen) => [...seen, input.threadId!])),
             Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
             Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
             Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
@@ -696,14 +720,13 @@ const boxToolkitLayer = (thread: BoxThread) => {
         Layer.provide(NodeServices.layer),
       ),
     ),
-    Layer.provide(
-      Layer.mock(ProviderRegistry.ProviderRegistry)({
-        getProviders: Effect.succeed([boxClaude]),
-      }),
-    ),
+    Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: boxProviders })),
     Layer.provide(
       Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-        list: () => Effect.succeed([boxClaude.instanceId]),
+        list: () =>
+          boxProviders.pipe(
+            Effect.map((providers) => providers.map(({ instanceId }) => instanceId)),
+          ),
       }),
     ),
     Layer.provide(
@@ -726,7 +749,22 @@ const boxToolkitLayer = (thread: BoxThread) => {
     ),
     Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
     Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(
+      Layer.unwrap(
+        Ref.get(thread.hiddenModels).pipe(
+          Effect.map((hidden) =>
+            ServerSettings.layerTest({
+              providerModelPreferences: Object.fromEntries(
+                Object.entries(hidden).map(([instance, hiddenModels]) => [
+                  instance,
+                  { hiddenModels: [...hiddenModels], modelOrder: [] },
+                ]),
+              ),
+            }),
+          ),
+        ),
+      ),
+    ),
     Layer.provide(NodeServices.layer),
   );
 };
@@ -784,6 +822,8 @@ const makeLaptop = (
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  /** The dispatch policy file the laptop reads; without one, it has no policy reader. */
+  policyPath?: string,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -871,6 +911,11 @@ const makeLaptop = (
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
       Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
       Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+      Layer.provide(
+        policyPath === undefined
+          ? Layer.empty
+          : DispatchPolicy.layerFromPath(policyPath).pipe(Layer.provide(NodeServices.layer)),
+      ),
       Layer.fresh,
     );
     const here = yield* Layer.build(layerHere);
@@ -1444,6 +1489,586 @@ it.effect("a task naming another driver there never runs its model on the parent
       );
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const solModel = "gpt-6.2-sol";
+const astraModel = "gpt-6.2-astra";
+const opusModel = "claude-opus-5-5";
+const reasoningEffort = (value: string) => ({ id: "reasoningEffort", value });
+const selectOption = (id: string, values: ReadonlyArray<string>) =>
+  ({
+    id,
+    label: id,
+    type: "select",
+    options: values.map((value) => ({ id: value, label: value })),
+  }) satisfies ProviderOptionDescriptor;
+const describedModel = (
+  slug: string,
+  optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>,
+) => ({ slug, name: slug, isCustom: false, capabilities: { optionDescriptors } });
+const codexEfforts = [selectOption("reasoningEffort", ["medium", "high", "ultra"])];
+/** The box's Codex, with the policy's Codex models, under the laptop's Codex instance id. */
+const boxCodex: ServerProvider = {
+  ...boxClaude,
+  instanceId,
+  driver,
+  models: [describedModel(solModel, codexEfforts), describedModel(astraModel, codexEfforts)],
+};
+/** The box's Claude also lists Opus, whose effort there stops short of the policy's default. */
+const boxPolicyClaude: ServerProvider = {
+  ...boxClaude,
+  models: [
+    ...boxClaude.models,
+    describedModel(opusModel, [selectOption("effort", ["low", "medium"])]),
+  ],
+};
+
+/**
+ * Runs `body` with the names of the tools the laptop calls on the box, in order; a capabilities
+ * read with a search is recorded as `orchestrator_capabilities search=<term>`. With
+ * `failSearches`, every such search fails on the way there.
+ */
+const recordingForwarded = <A, E>(
+  body: (
+    forwarded: ReadonlyArray<string>,
+  ) => Effect.Effect<
+    A,
+    E,
+    Scope.Scope | FileSystem.FileSystem | Path.Path | Layer.Success<typeof NodeHttpServer.layerTest>
+  >,
+  options: { readonly failSearches?: boolean } = {},
+) =>
+  Effect.gen(function* () {
+    const nativeFetch = yield* FetchHttpClient.Fetch;
+    const forwarded: Array<string> = [];
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
+      if (body?.startsWith("{")) {
+        const rpc: {
+          method?: string;
+          params?: { name?: string; arguments?: { search?: string } };
+        } = JSON.parse(body);
+        const search = rpc.params?.arguments?.search;
+        if (rpc.method === "tools/call" && rpc.params?.name !== undefined) {
+          forwarded.push(
+            search === undefined ? rpc.params.name : `${rpc.params.name} search=${search}`,
+          );
+          if (search !== undefined && options.failSearches === true) {
+            return Promise.reject(new TypeError("The route to the box dropped."));
+          }
+        }
+      }
+      return nativeFetch(input, init);
+    };
+    return yield* Effect.scoped(body(forwarded)).pipe(
+      Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer)),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+  });
+
+/**
+ * The laptop, reading a copy of the live policy when `policy` is set, linked with full access to
+ * a box that lists `providers`, with its parent on `parentSelection`.
+ */
+const linkedLaptop = Effect.fnUntraced(function* (options: {
+  readonly policy: boolean;
+  readonly parentSelection?: ModelSelection;
+  readonly providers?: ReadonlyArray<ServerProvider> | "unreadable";
+  readonly hiddenModels?: Readonly<Record<string, ReadonlyArray<string>>>;
+}) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-linked-policy-" });
+  const policyPath = path.join(directory, "orchestration-policy.json");
+  const writePolicy = makePolicyWriter(policyPath);
+  if (options.policy) yield* writePolicy();
+  const thread = yield* makeBoxThread;
+  yield* Ref.set(thread.providers, options.providers ?? [boxCodex, boxPolicyClaude]);
+  yield* Ref.set(thread.hiddenModels, options.hiddenModels ?? {});
+  const b = yield* serveBox(thread);
+  const offers = yield* SubscriptionRef.make<
+    ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+  >([]);
+  const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+  const a = yield* makeLaptop(
+    database,
+    offers,
+    undefined,
+    undefined,
+    options.policy ? policyPath : undefined,
+  );
+  yield* linkTo(a.links, b, "full-access");
+  yield* seedParent(a, options.parentSelection);
+  const delegate = (target: Record<string, unknown>, clientRequestId?: string) =>
+    a
+      .call("delegate_task", {
+        task: "Run the suite on the box.",
+        target: { environmentId: box.environmentId, ...target },
+        mode: "async",
+        ...(clientRequestId === undefined ? {} : { clientRequestId }),
+      })
+      .pipe(
+        Effect.map((result) => ({
+          isError: result.isError === true,
+          text: JSON.stringify(result.content),
+          failure:
+            result.isError === true
+              ? (JSON.parse((result.content[0] as { readonly text: string }).text) as {
+                  readonly code: string;
+                  readonly message: string;
+                })
+              : undefined,
+          reply: result.structuredContent as
+            | { readonly taskId: NodeId; readonly dispatch?: OrchestrationV2DispatchDecision }
+            | undefined,
+        })),
+      );
+  return { thread, a, delegate, writePolicy };
+});
+
+const count = (names: ReadonlyArray<string>, name: string) =>
+  names.filter((candidate) => candidate === name).length;
+const capabilityReads = (names: ReadonlyArray<string>) =>
+  names.filter((name) => name.startsWith("orchestrator_capabilities"));
+/** The box's Codex, where Sol is a legacy model: only a search lists it. */
+const boxCodexLegacySol: ServerProvider = {
+  ...boxCodex,
+  models: [
+    { ...describedModel(solModel, codexEfforts), isLegacy: true },
+    describedModel(astraModel, codexEfforts),
+  ],
+};
+
+it.effect("a linked Sol runs only at ultra: medium is refused here, and none is filled", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { thread, a, delegate } = yield* linkedLaptop({ policy: true });
+
+      const medium = yield* delegate({
+        providerInstanceId: instanceId,
+        model: solModel,
+        options: [reasoningEffort("medium")],
+      });
+      expect(medium.failure).toEqual({
+        _tag: "OrchestratorMcpFailure",
+        code: "invalid_request",
+        message:
+          'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass target.options.reasoningEffort: "ultra".',
+      });
+      expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toEqual([]);
+
+      const omitted = yield* delegate({ providerInstanceId: instanceId, model: solModel });
+      expect(omitted.isError, omitted.text).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+        instanceId,
+        model: solModel,
+        options: [reasoningEffort("ultra")],
+      });
+      expect(omitted.reply?.dispatch).toEqual({
+        model: solModel,
+        effort: reasoningEffort("ultra"),
+        effortSource: "policy-default",
+      });
+      // Sol is listed there, so each call read the list once and searched nothing.
+      expect(capabilityReads(forwarded)).toEqual([
+        "orchestrator_capabilities",
+        "orchestrator_capabilities",
+      ]);
+      // task_status on the task returns the decision stored with it.
+      const status = yield* a.call("task_status", { taskId: omitted.reply!.taskId });
+      expect((status.structuredContent as { dispatch?: unknown }).dispatch).toEqual(
+        omitted.reply?.dispatch,
+      );
+    }),
+  ),
+);
+
+it.effect.each([
+  { label: "a carried medium", carried: "medium", options: undefined, accepted: false },
+  { label: "a carried high", carried: "high", options: undefined, accepted: false },
+  {
+    label: "an explicit high",
+    carried: "medium",
+    options: [reasoningEffort("high")],
+    accepted: true,
+  },
+] as const)("a linked Astra with $label is accepted: $accepted", ({ carried, options, accepted }) =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      // The parent runs Astra on the instance id and model the task inherits there.
+      const { thread, delegate } = yield* linkedLaptop({
+        policy: true,
+        parentSelection: { instanceId, model: astraModel, options: [reasoningEffort(carried)] },
+      });
+      const result = yield* delegate(options === undefined ? {} : { options });
+      expect(result.isError, result.text).toBe(!accepted);
+      if (!accepted) {
+        expect(result.failure).toMatchObject({
+          code: "invalid_request",
+          message:
+            'gpt-6.2-astra needs an explicit target.options.reasoningEffort: one of "high", "ultra".',
+        });
+        expect(count(forwarded, "t3_thread_launch")).toBe(0);
+        return;
+      }
+      expect(result.reply?.dispatch).toEqual({
+        model: astraModel,
+        effort: reasoningEffort("high"),
+        effortSource: "explicit",
+      });
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+        reasoningEffort("high"),
+      ]);
+    }),
+  ),
+);
+
+it.effect(
+  "a linked alias that a search there resolves to a policy model is refused with the list",
+  () =>
+    recordingForwarded((forwarded) =>
+      Effect.gen(function* () {
+        const { delegate } = yield* linkedLaptop({ policy: true });
+        const alias = yield* delegate({ providerInstanceId: boxClaude.instanceId, model: "opus" });
+        expect(alias.failure).toMatchObject({
+          code: "invalid_request",
+          message: `opus is not a model id that Box lists for ${boxClaude.instanceId}. Choices: claude-sonnet-4-6, ${opusModel}.`,
+        });
+        // The search finds Opus by its name, but only an exact id is accepted.
+        expect(capabilityReads(forwarded)).toEqual([
+          "orchestrator_capabilities",
+          "orchestrator_capabilities search=opus",
+        ]);
+        expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      }),
+    ),
+);
+
+it.effect("a linked model that only a search there lists is held to its policy row", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { thread, delegate } = yield* linkedLaptop({
+        policy: true,
+        providers: [boxCodexLegacySol],
+      });
+      const result = yield* delegate({ providerInstanceId: instanceId, model: solModel });
+      expect(result.isError, result.text).toBe(false);
+      expect(capabilityReads(forwarded)).toEqual([
+        "orchestrator_capabilities",
+        `orchestrator_capabilities search=${solModel}`,
+      ]);
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+        reasoningEffort("ultra"),
+      ]);
+      expect(result.reply?.dispatch).toEqual({
+        model: solModel,
+        effort: reasoningEffort("ultra"),
+        effortSource: "policy-default",
+      });
+    }),
+  ),
+);
+
+it.effect("a linked call under a policy is refused when its search there fails", () =>
+  recordingForwarded(
+    (forwarded) =>
+      Effect.gen(function* () {
+        const { delegate } = yield* linkedLaptop({ policy: true, providers: [boxCodexLegacySol] });
+        const result = yield* delegate({ providerInstanceId: instanceId, model: solModel });
+        expect(result.failure?.code).toBe("invalid_request");
+        expect(result.failure?.message).toMatch(
+          /^Cannot check this task against the dispatch policy: orchestrator_capabilities in Box failed: ./,
+        );
+        expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      }),
+    { failSearches: true },
+  ),
+);
+
+it.effect("a linked instance that lists no models there takes a named model unchanged", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { thread, delegate } = yield* linkedLaptop({
+        policy: true,
+        providers: [{ ...boxCodex, models: [] }],
+      });
+      const result = yield* delegate({ providerInstanceId: instanceId, model: "gpt-5.5" });
+      expect(result.isError, result.text).toBe(false);
+      expect(result.reply?.dispatch).toEqual({
+        model: "gpt-5.5",
+        effort: null,
+        effortSource: "provider-default",
+      });
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+        instanceId,
+        model: "gpt-5.5",
+      });
+      expect(count(forwarded, "t3_thread_launch")).toBe(1);
+    }),
+  ),
+);
+
+/** The box's Codex also runs `gpt-5.5-hidden`, which its settings hide, and a workspace model. */
+const workspaceOnlyModel = "codex-folder-model";
+const boxCodexWider: ServerProvider = {
+  ...boxCodex,
+  models: [...boxCodex.models, describedModel("gpt-5.5-hidden", codexEfforts)],
+  workspaceSnapshots: [
+    {
+      cwd: "/srv/app",
+      checkedAt: "2026-09-13T00:00:00.000Z",
+      slashCommands: [],
+      skills: [],
+      models: [
+        ...boxCodex.models,
+        describedModel("gpt-5.5-hidden", codexEfforts),
+        describedModel(workspaceOnlyModel, codexEfforts),
+      ],
+    },
+  ],
+};
+
+// Names that box's lists and searches leave out still run there, as upstream forwards them.
+it.effect.each(["gpt-5.5-hidden", workspaceOnlyModel])(
+  "a linked model that only the box's own launch accepts is forwarded unchanged: %s",
+  (model) =>
+    recordingForwarded((forwarded) =>
+      Effect.gen(function* () {
+        const { thread, delegate } = yield* linkedLaptop({
+          policy: true,
+          providers: [boxCodexWider],
+          hiddenModels: { [instanceId]: ["gpt-5.5-hidden"] },
+        });
+        const result = yield* delegate({ providerInstanceId: instanceId, model });
+        expect(result.isError, result.text).toBe(false);
+        expect(capabilityReads(forwarded)).toEqual([
+          "orchestrator_capabilities",
+          `orchestrator_capabilities search=${model}`,
+        ]);
+        expect(result.reply?.dispatch).toEqual({
+          model,
+          effort: null,
+          effortSource: "provider-default",
+        });
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+          instanceId,
+          model,
+        });
+      }),
+    ),
+);
+
+it.effect("a linked policy model the box hides still gets its row, with nothing offered", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { thread, delegate } = yield* linkedLaptop({
+        policy: true,
+        hiddenModels: { [instanceId]: [solModel] },
+      });
+      const omitted = yield* delegate({ providerInstanceId: instanceId, model: solModel });
+      expect(omitted.failure).toMatchObject({
+        code: "invalid_request",
+        message: `${solModel} cannot run at reasoningEffort "ultra" on ${instanceId}; its model list does not offer it.`,
+      });
+      expect(count(forwarded, "t3_thread_launch")).toBe(0);
+
+      const ultra = yield* delegate({
+        providerInstanceId: instanceId,
+        model: solModel,
+        options: [reasoningEffort("ultra")],
+      });
+      expect(ultra.isError, ultra.text).toBe(false);
+      expect(ultra.reply?.dispatch).toEqual({
+        model: solModel,
+        effort: reasoningEffort("ultra"),
+        effortSource: "explicit",
+      });
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+        instanceId,
+        model: solModel,
+        options: [reasoningEffort("ultra")],
+      });
+    }),
+  ),
+);
+
+it.effect("a linked exact id is found past eight other matches of its search", () =>
+  recordingForwarded(() =>
+    Effect.gen(function* () {
+      const legacy = (slug: string) => ({ ...describedModel(slug, codexEfforts), isLegacy: true });
+      const { thread, delegate } = yield* linkedLaptop({
+        policy: true,
+        providers: [
+          {
+            ...boxCodex,
+            models: [
+              ...Array.from({ length: 9 }, (_, index) => legacy(`${solModel}-preview-${index}`)),
+              legacy(solModel),
+              describedModel(astraModel, codexEfforts),
+            ],
+          },
+        ],
+      });
+      const result = yield* delegate({ providerInstanceId: instanceId, model: solModel });
+      expect(result.isError, result.text).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+        reasoningEffort("ultra"),
+      ]);
+    }),
+  ),
+);
+
+it.effect("a linked legacy effort=ultracode is recorded as the xhigh the box runs", () =>
+  recordingForwarded(() =>
+    Effect.gen(function* () {
+      const { thread, delegate } = yield* linkedLaptop({
+        policy: true,
+        providers: [
+          {
+            ...boxClaude,
+            models: [
+              describedModel(opusModel, [
+                selectOption("effort", ["low", "medium", "high", "xhigh"]),
+                { id: "ultracode", label: "Ultracode", type: "boolean" },
+              ]),
+            ],
+          },
+        ],
+      });
+      const result = yield* delegate({
+        providerInstanceId: boxClaude.instanceId,
+        model: opusModel,
+        options: [{ id: "effort", value: "ultracode" }],
+      });
+      expect(result.isError, result.text).toBe(false);
+      expect(result.reply?.dispatch).toEqual({
+        model: opusModel,
+        effort: { id: "effort", value: "xhigh" },
+        effortSource: "explicit",
+      });
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+        { id: "effort", value: "xhigh" },
+        { id: "ultracode", value: true },
+      ]);
+    }),
+  ),
+);
+
+it.effect("a linked Opus whose effort there lacks the default gets none, with one warning", () => {
+  const warnings: Array<string> = [];
+  const logger = Logger.make(({ logLevel, message }) => {
+    if (logLevel !== "Warn") return;
+    warnings.push(Array.isArray(message) ? message.join(" ") : String(message));
+  });
+  return recordingForwarded(() =>
+    Effect.gen(function* () {
+      const { thread, delegate } = yield* linkedLaptop({ policy: true });
+      const result = yield* delegate({
+        providerInstanceId: boxClaude.instanceId,
+        model: opusModel,
+      });
+      expect(result.isError, result.text).toBe(false);
+      expect(result.reply?.dispatch).toEqual({
+        model: opusModel,
+        effort: null,
+        effortSource: "provider-default",
+      });
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+        instanceId: boxClaude.instanceId,
+        model: opusModel,
+      });
+      expect(warnings.filter((warning) => warning.includes(opusModel))).toEqual([
+        `${opusModel} on ${boxClaude.instanceId} does not offer effort "high"; it runs at the provider's default effort.`,
+      ]);
+    }),
+  ).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+});
+
+it.effect("a linked call naming another instance with no model still needs target.model", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { delegate } = yield* linkedLaptop({ policy: true });
+      const result = yield* delegate({ providerInstanceId: boxClaude.instanceId });
+      expect(result.failure).toMatchObject({
+        code: "target_required",
+        message: `Pass target.model from orchestrator_capabilities with this environmentId. Choices for ${boxClaude.instanceId}: claude-sonnet-4-6, ${opusModel}.`,
+      });
+      expect(count(forwarded, "t3_thread_launch")).toBe(0);
+    }),
+  ),
+);
+
+it.effect("a linked retry after a policy edit forwards its launch, which the box dedupes", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { thread, a, delegate, writePolicy } = yield* linkedLaptop({ policy: true });
+      const sol = { providerInstanceId: instanceId, model: solModel };
+      const first = yield* delegate(sol, "sol-once");
+      expect(first.isError, first.text).toBe(false);
+
+      // Sol now needs an explicit effort, so a new task with none is refused...
+      yield* writePolicy((raw) => {
+        editRow(raw, solModel, { defaultEffort: null, requireExplicitEffort: true });
+        delete raw.models[solModel]!.lockedEffort;
+      });
+      const fresh = yield* delegate(sol, "sol-fresh");
+      expect(fresh.failure?.message).toBe(
+        'gpt-6.2-sol needs an explicit target.options.reasoningEffort: one of "ultra".',
+      );
+
+      // ...while a retry of the first replays the task accepted then.
+      const retried = yield* delegate(sol, "sol-once");
+      expect(retried.isError, retried.text).toBe(false);
+      expect(retried.reply?.taskId).toBe(first.reply?.taskId);
+      expect(retried.reply?.dispatch).toEqual({
+        model: solModel,
+        effort: reasoningEffort("ultra"),
+        effortSource: "policy-default",
+      });
+      // The retry forwards the launch a second time; the box holds one child for the key.
+      expect(count(forwarded, "t3_thread_launch")).toBe(2);
+      expect(new Set(yield* Ref.get(thread.launches)).size).toBe(1);
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
+    }),
+  ),
+);
+
+it.effect(
+  "a linked call under a policy is refused when that environment's models cannot be read",
+  () =>
+    recordingForwarded((forwarded) =>
+      Effect.gen(function* () {
+        const { delegate } = yield* linkedLaptop({ policy: true, providers: "unreadable" });
+        const result = yield* delegate({ providerInstanceId: instanceId, model: solModel });
+        expect(result.failure?.code).toBe("invalid_request");
+        expect(result.failure?.message).toMatch(
+          /^Cannot check this task against the dispatch policy: orchestrator_capabilities in Box failed: ./,
+        );
+        expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      }),
+    ),
+);
+
+it.effect("with no policy here, a linked call reads nothing there before it launches", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { delegate } = yield* linkedLaptop({
+        policy: false,
+        parentSelection: { ...modelSelection, options: [reasoningEffort("medium")] },
+        providers: [boxClaude],
+      });
+      const result = yield* delegate({});
+      expect(result.isError, result.text).toBe(false);
+      expect(count(forwarded, "orchestrator_capabilities")).toBe(0);
+      expect(count(forwarded, "t3_thread_launch")).toBe(1);
+      expect(result.reply?.dispatch).toEqual({
+        model: "gpt-5.4",
+        effort: reasoningEffort("medium"),
+        effortSource: "inherited",
+      });
+    }),
+  ),
 );
 
 it.effect("follows an open task again after the laptop restarts", () =>
@@ -2337,7 +2962,7 @@ const followUpsBehindEachOther = Effect.fnUntraced(function* (
       );
   const started = yield* send("Now run the slow suite too.");
   const queued = queueBehind ? yield* send("Then the e2e suite.", "queue") : undefined;
-  return { thread, a, b, started, queued, remoteThreadId, send };
+  return { thread, a, b, delegated, started, queued, remoteThreadId, send };
 });
 
 it.effect(
@@ -2460,9 +3085,36 @@ it.effect(
 it.effect("a follow-up queued there is pending here until its run starts there", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { a, queued } = yield* followUpsBehindEachOther();
-      const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
-      expect(tasks.find((task) => task.id === queued)?.status).toBe("pending");
+      const { thread, a, delegated, queued } = yield* followUpsBehindEachOther();
+      const taskOf = (taskId: NodeId | undefined) =>
+        a.orchestrator
+          .getThreadProjection(parentThreadId)
+          .pipe(Effect.map(({ subagents }) => subagents.find((task) => task.id === taskId)));
+      expect((yield* taskOf(queued))?.status).toBe("pending");
+
+      yield* Deferred.succeed(thread.queuedStarted, undefined);
+      yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: 0,
+          eventType: "subagent.updated",
+        })
+        .pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "subagent.updated" &&
+              stored.event.payload.id === queued &&
+              stored.event.payload.status === "running",
+          ),
+          Stream.runHead,
+        );
+      expect((yield* taskOf(queued))?.status).toBe("running");
+      // The launch with no policy here still records how its model and effort were chosen.
+      expect((yield* taskOf(delegated.taskId))?.dispatch).toEqual({
+        model: "gpt-5.4",
+        effort: null,
+        effortSource: "provider-default",
+      });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

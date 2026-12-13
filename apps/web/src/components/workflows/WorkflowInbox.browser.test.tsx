@@ -254,4 +254,47 @@ describe("WorkflowInbox", () => {
       { runId: "b", name: "triage", choice: "Intended" },
     ]);
   });
+
+  it("falls back to Markdown when data.decision is malformed or missing", async () => {
+    setup();
+    await using _ = await desktop();
+    state.snapshot = {
+      workflows: [],
+      runs: [run("d1", "Decision fallback")],
+      questions: [
+        {
+          runId: "d1",
+          name: "decision-1",
+          askedAt: "2026-12-10T20:00:00.000Z",
+          thread: null,
+          request: {
+            title: "Malformed decision card",
+            choices: ["Hold"],
+            data: {
+              body: "Fallback markdown body text",
+              decision: { version: 99, broken: true },
+            },
+          },
+        },
+      ],
+    };
+    await using screen = await render(
+      <WorkflowInbox
+        environmentId={environmentId}
+        scope="needs-you"
+        selectedRunId={null}
+        runOpen={false}
+        onOpenRunDetail={vi.fn()}
+        onCloseRunDetail={vi.fn()}
+        onOpenRun={vi.fn()}
+        shownTab={null}
+        onOpenReference={vi.fn()}
+        onCloseLinked={vi.fn()}
+        onOpenThread={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />,
+    );
+    await expect.element(screen.getByText("Fallback markdown body text")).toBeVisible();
+    expect(document.querySelector('[data-decision-card="true"]')).toBeNull();
+  });
 });

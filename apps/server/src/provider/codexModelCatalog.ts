@@ -39,6 +39,19 @@ function codexUpdateRequiredModels(
   });
 }
 
+/** Match a model by slug or Codex family, as for snapshot rows. */
+export function findCodexCatalogModel(
+  catalog: ModelCatalog.ProviderCatalog | undefined,
+  slug: string,
+): ModelCatalog.ProviderCatalogModel | undefined {
+  if (!catalog) return undefined;
+  const family = codexModelFamily(slug);
+  return (
+    catalog.models.find((model) => model.slug === slug) ??
+    catalog.models.find((model) => model.slug === family)
+  );
+}
+
 export function applyCodexModelCatalog(
   draft: ServerProviderDraft,
   catalog: ModelCatalog.ProviderCatalog | undefined,
