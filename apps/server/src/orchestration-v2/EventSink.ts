@@ -41,6 +41,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as ProposalGate from "./ProposalGate.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
@@ -543,7 +544,7 @@ const layerBase: Layer.Layer<
               event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
               event.payload.id === moveTurnItemToEnd,
             );
-            return { ...event, payload };
+            return { ...event, payload: yield* ProposalGate.withReviewStatus(sql, payload) };
           }),
         { concurrency: 1 },
       );

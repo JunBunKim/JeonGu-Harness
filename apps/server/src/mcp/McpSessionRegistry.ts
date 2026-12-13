@@ -1,4 +1,4 @@
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { type ObservedT3ToolList, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -28,6 +28,15 @@ export interface McpIssuedCredential {
 }
 
 export interface McpSessionRegistryShape {
+  readonly observeTools: (
+    session: string,
+    connection: ObservedT3ToolList["connection"],
+    tools: ObservedT3ToolList["tools"],
+  ) => Effect.Effect<void>;
+  readonly observedTools: (
+    thread: ThreadId,
+    provider: ProviderInstanceId,
+  ) => Effect.Effect<readonly ObservedT3ToolList[] | undefined>;
   readonly issue: (request: McpCredentialRequest) => Effect.Effect<McpIssuedCredential>;
   readonly resolve: (
     rawToken: string,
@@ -49,6 +58,7 @@ interface AliveMark {
 }
 
 interface CredentialRecord {
+  readonly observed?: readonly ObservedT3ToolList[] | undefined;
   readonly tokenHash: string;
   readonly scope: McpInvocationContext.McpThreadInvocationScope;
   readonly lastAlive: AliveMark;
@@ -192,7 +202,11 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         const next = new Map(records);
         for (const [tokenHash, record] of records) {
           if (record.scope.thread.threadId === threadId) {
-            next.set(tokenHash, { ...record, lastAlive: alive, expired: false });
+            const observed =
+              record.expired || idleMs(record.lastAlive, alive) > livenessWindowMs
+                ? undefined
+                : record.observed;
+            next.set(tokenHash, { ...record, lastAlive: alive, expired: false, observed });
           }
         }
         return { records: next };
@@ -206,6 +220,35 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     }));
 
   return McpSessionRegistry.of({
+    observeTools: Effect.fn("McpSessionRegistry.observeTools")(
+      function* (session, connection, tools) {
+        const now = yield* currentAliveMark;
+        yield* SynchronizedRef.update(state, ({ records }) => {
+          const record = Array.from(records.values()).find(
+            (item) => item.scope.thread.providerSessionId === session,
+          );
+          if (!record || record.expired || idleMs(record.lastAlive, now) > livenessWindowMs)
+            return { records };
+          const observed = [
+            ...(record.observed ?? []).filter((list) => list.connection !== connection),
+            { connection, checkedAt: now.wallMs, tools },
+          ];
+          return { records: new Map(records).set(record.tokenHash, { ...record, observed }) };
+        });
+      },
+    ),
+    observedTools: Effect.fn("McpSessionRegistry.observedTools")(function* (thread, provider) {
+      const now = yield* currentAliveMark;
+      const { records } = yield* SynchronizedRef.get(state);
+      const matches = Array.from(records.values()).filter(
+        (item) =>
+          item.scope.thread.threadId === thread &&
+          item.scope.thread.providerInstanceId === provider &&
+          !item.expired &&
+          idleMs(item.lastAlive, now) <= livenessWindowMs,
+      );
+      return matches.length === 1 ? matches[0]?.observed : undefined;
+    }),
     issue,
     resolve,
     touch,

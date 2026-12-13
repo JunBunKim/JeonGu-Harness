@@ -492,6 +492,12 @@ import {
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
+  ProposalCardAnswerError,
+  ProposalCardAnswerInput,
+  ProposalCardRefreshInput,
+  ProposalCardRefreshResult,
+} from "./proposalCard.ts";
+import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
   ProjectCloneListEvent,
@@ -703,6 +709,8 @@ export const WS_METHODS = {
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
   secretsAnswerRequest: "secrets.answerRequest",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
+  proposalCardAnswerRequest: "proposalCard.answerRequest",
+  proposalCardRefresh: "proposalCard.refresh",
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
@@ -824,6 +832,8 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
     instanceId: Schema.optional(ProviderInstanceId),
     cwd: Schema.optional(TrimmedNonEmptyString),
     fresh: Schema.optional(Schema.Boolean),
+    /** Refresh only the selected provider, retaining other providers' reports for this folder. */
+    preservePeerSnapshots: Schema.optional(Schema.Boolean),
     /** Bypass model caches; explicit rediscovery may open sessions, background refreshes must not. */
     refreshModels: Schema.optional(Schema.Boolean),
     /**
@@ -2668,6 +2678,17 @@ const WsAgentFeedbackAnswerRequestRpc = Rpc.make(WS_METHODS.agentFeedbackAnswerR
   error: Schema.Union([AgentFeedbackRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProposalCardAnswerRequestRpc = Rpc.make(WS_METHODS.proposalCardAnswerRequest, {
+  payload: ProposalCardAnswerInput,
+  error: Schema.Union([ProposalCardAnswerError, EnvironmentAuthorizationError]),
+});
+
+const WsProposalCardRefreshRpc = Rpc.make(WS_METHODS.proposalCardRefresh, {
+  payload: ProposalCardRefreshInput,
+  success: ProposalCardRefreshResult,
+  error: Schema.Union([ProposalCardAnswerError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksListWebhookDeliveriesRpc = Rpc.make(
   WS_METHODS.scheduledTasksListWebhookDeliveries,
   {
@@ -2813,6 +2834,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksRotateWebhookTokenRpc,
   WsSecretsAnswerRequestRpc,
   WsAgentFeedbackAnswerRequestRpc,
+  WsProposalCardAnswerRequestRpc,
+  WsProposalCardRefreshRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsServerReportClientActivityRpc,
