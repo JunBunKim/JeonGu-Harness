@@ -111,7 +111,8 @@ const make = Effect.gen(function* () {
   const pathService = yield* Path.Path;
   // One answer at a time, from the live check through recording it.
   const answering = yield* Semaphore.make(1);
-  const lookup: ProposalGate.ReviewLookup = (hash) => ProposalGate.reviewChildrenByHash(sql, hash);
+  const lookup: ProposalGate.ReviewLookup = () =>
+    ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: ");
   const storage = (cause: unknown) =>
     new ProposalProposeError({ code: "STORAGE", detail: String(cause) });
 
@@ -155,7 +156,9 @@ const make = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, pathService),
     );
-    const gate = yield* ProposalGate.checkDraftText(draft.text, lookup);
+    const gate = yield* ProposalGate.checkDraftText(draft.text, lookup, {
+      draftPath: draft.realPath,
+    });
     if (gate.code === "HEADING_AFTER_REVIEW_HISTORY" || gate.code === "MISSING_SUMMARY") {
       return yield* new ProposalProposeError({ code: gate.code, detail: gate.line });
     }
@@ -264,7 +267,10 @@ const make = Effect.gen(function* () {
         if (card.decision !== "pending") return { gateCode: card.gate.code };
         const now = yield* DateTime.now;
         // Like Approve, this reads the stored bytes, never the file.
-        const gate = gateStatus(yield* ProposalGate.checkDraftText(card.body, lookup), now);
+        const gate = gateStatus(
+          yield* ProposalGate.checkDraftText(card.body, lookup, { draftPath: card.draftPath }),
+          now,
+        );
         if (!sameReview(card.gate, gate)) {
           yield* record(target, { ...card, gate }).pipe(
             Effect.mapError(
@@ -288,7 +294,9 @@ const make = Effect.gen(function* () {
           new ProposalCardAnswerError({ reason: "record_failed", cause });
         const now = yield* DateTime.now;
         // The live check reads the stored bytes, never the file, so it judges what the card shows.
-        const gate = yield* ProposalGate.checkDraftText(card.body, lookup);
+        const gate = yield* ProposalGate.checkDraftText(card.body, lookup, {
+          draftPath: card.draftPath,
+        });
         const refreshed = { ...card, gate: gateStatus(gate, now) };
         const shell = yield* threads
           .getThreadShell(input.threadId)
