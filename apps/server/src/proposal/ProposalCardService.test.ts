@@ -32,7 +32,8 @@ import * as ProposalCards from "./ProposalCardService.ts";
 
 const THREAD = ThreadId.make("parent");
 const RUN = RunId.make("run:1");
-const iso = (minute: number) => `2026-12-10T18:${String(minute).padStart(2, "0")}:00.000Z`;
+const iso = (minute: number, day = 10) =>
+  `2026-12-${String(day).padStart(2, "0")}T18:${String(minute).padStart(2, "0")}:00.000Z`;
 
 const VALID = `# Proposal: Wire the gate
 
@@ -95,18 +96,24 @@ const review = (
     readonly instance?: string;
     readonly status?: string;
     readonly reply?: string;
+    readonly priorHash?: string;
+    readonly priorHeaderLabel?: string;
+    readonly proposalPath?: string;
+    readonly createdAt?: string;
+    readonly completedAt?: string;
   },
 ) =>
   Effect.gen(function* () {
     const id = `review-${++childCount}`;
     const tid = `thread:delegated-task:${id}`;
+    const createdAt = spec.createdAt ?? iso(10);
     yield* insert("orchestration_v2_projection_threads", {
       thread_id: tid,
       project_id: "project",
-      created_at: iso(10),
-      updated_at: iso(10),
+      created_at: createdAt,
+      updated_at: createdAt,
       payload_json: {
-        createdAt: iso(10),
+        createdAt,
         lineage: { parentThreadId: THREAD, relationshipToParent: "subagent" },
       },
     });
@@ -115,21 +122,29 @@ const review = (
       thread_id: tid,
       ordinal: 1,
       status: spec.status ?? "completed",
-      requested_at: iso(10),
+      requested_at: createdAt,
       payload_json: {
         providerInstanceId: spec.instance ?? "antigravity_jk10",
+        requestedAt: createdAt,
+        ...(spec.completedAt === undefined ? {} : { completedAt: spec.completedAt }),
         modelSelection: { model: spec.model ?? "gemini-4-neon" },
       },
     });
+    const briefLines = [`PROPOSAL_SHA256: ${hash}`];
+    if (spec.proposalPath !== undefined) briefLines.push(`PROPOSAL_PATH: ${spec.proposalPath}`);
+    if (spec.priorHash !== undefined) {
+      briefLines.push(`${spec.priorHeaderLabel ?? "PRIOR_PROPOSAL_SHA256"}: ${spec.priorHash}`);
+    }
+    briefLines.push("Review it.");
     yield* insert("orchestration_v2_projection_messages", {
       message_id: `${id}-brief`,
       thread_id: tid,
       run_id: `${id}-run`,
       role: "user",
       streaming: 0,
-      created_at: iso(10),
-      updated_at: iso(10),
-      payload_json: { text: `PROPOSAL_SHA256: ${hash}\nReview it.` },
+      created_at: createdAt,
+      updated_at: createdAt,
+      payload_json: { text: briefLines.join("\n") },
     });
     if (spec.reply !== undefined) {
       yield* insert("orchestration_v2_projection_messages", {
@@ -138,8 +153,8 @@ const review = (
         run_id: `${id}-run`,
         role: "assistant",
         streaming: 0,
-        created_at: iso(11),
-        updated_at: iso(11),
+        created_at: spec.completedAt ?? iso(11),
+        updated_at: spec.completedAt ?? iso(11),
         payload_json: { text: spec.reply },
       });
     }
@@ -401,20 +416,388 @@ describe("t3_propose cards", () => {
       ),
   );
 
-  it.effect("3e: a two-round split is approvable", () =>
+  it.effect("3e: a two-round in-lineage split is approvable", () =>
     run((world) =>
       Effect.gen(function* () {
         const prior = `${VALID}\nOld wording.\n`;
-        yield* review(shaOf(prior), { reply: "VERDICT: REJECT" });
+        yield* review(shaOf(prior), {
+          reply: "VERDICT: REJECT",
+          createdAt: iso(10, 14),
+          completedAt: iso(11, 14),
+        });
         const current = `${VALID}\n## Split positions\nRound 1 (${shaOf(prior)}) was rejected; round 2 disagrees.\n`;
         yield* review(shaOf(current), {
           model: "gpt-6.2-astra",
           instance: "codex",
           reply: "VERDICT: REJECT",
+          priorHash: shaOf(prior),
+          createdAt: iso(15, 14),
+          completedAt: iso(16, 14),
         });
         const shown = yield* propose(world, "draft.md", current);
         assert.strictEqual(shown.gate, "SPLIT");
         assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
+      }),
+    ),
+  );
+
+  it.effect("3e: an out-of-lineage hash citation in Split positions stays locked", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const unrelated = `${VALID}\nUnrelated proposal.\n`;
+        yield* review(shaOf(unrelated), {
+          reply: "VERDICT: REJECT",
+          createdAt: iso(10, 14),
+          completedAt: iso(11, 14),
+        });
+        const current = `${VALID}\n## Split positions\nCiting unrelated (${shaOf(unrelated)}) does not form a lineage.\n`;
+        yield* review(shaOf(current), {
+          model: "gpt-6.2-astra",
+          instance: "codex",
+          reply: "VERDICT: REJECT",
+          createdAt: iso(15, 14),
+          completedAt: iso(16, 14),
+        });
+        const shown = yield* propose(world, "draft.md", current);
+        assert.strictEqual(shown.gate, "REVIEW_REJECTED");
+        assert.isTrue(shown.approvalLocked);
+        assert.strictEqual(
+          yield* answer(shown.turnItemId, "approve"),
+          "review_not_accepted:REVIEW_REJECTED",
+        );
+      }),
+    ),
+  );
+
+  it.effect("3e: post-cutoff Round 3 stays locked with TWO_ROUND_CAP_REACHED", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const r1 = `${VALID}\nR1.\n`;
+        const r2 = `${VALID}\nR2.\n`;
+        const r3 = `${VALID}\nR3.\n`;
+        yield* review(shaOf(r1), {
+          reply: "VERDICT: REJECT",
+          createdAt: iso(10, 14),
+          completedAt: iso(11, 14),
+        });
+        yield* review(shaOf(r2), {
+          model: "gpt-6.2-astra",
+          instance: "codex",
+          reply: "VERDICT: ACCEPT WITH CHANGES",
+          priorHash: shaOf(r1),
+          createdAt: iso(12, 14),
+          completedAt: iso(13, 14),
+        });
+        yield* review(shaOf(r3), {
+          reply: "VERDICT: ACCEPT",
+          priorHash: shaOf(r2),
+          createdAt: iso(14, 14),
+          completedAt: iso(15, 14),
+        });
+        const shown = yield* propose(world, "r3.md", r3);
+        assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED");
+        assert.isTrue(shown.approvalLocked);
+        assert.strictEqual(
+          yield* answer(shown.turnItemId, "approve"),
+          "review_not_accepted:TWO_ROUND_CAP_REACHED",
+        );
+      }),
+    ),
+  );
+
+  it.effect("3e: BOM draft + CRLF reply + code-fenced decoy verdict reach READY", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const bomText = `\ufeff${VALID.replaceAll("\n", "\r\n")}`;
+        yield* review(shaOf(VALID), {
+          reply:
+            "Example:\r\n```\r\nVERDICT: REJECT\r\n```\r\nActual verdict:\r\nVERDICT: ACCEPT\r\n",
+          createdAt: iso(10, 14),
+          completedAt: iso(11, 14),
+        });
+        const shown = yield* propose(world, "bom.md", bomText);
+        assert.strictEqual(shown.gate, "READY");
+        assert.isFalse(shown.approvalLocked);
+        assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
+      }),
+    ),
+  );
+
+  it.effect("3b/3e: superseded failed retry unlocks READY on propose, refresh, and answer", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        yield* review(shaOf(VALID), {
+          status: "failed",
+          createdAt: iso(10, 14),
+        });
+        const shown = yield* propose(world, "retry.md", VALID);
+        assert.strictEqual(shown.gate, "MISSING_VERDICT_LINE");
+        assert.isTrue(shown.approvalLocked);
+        assert.strictEqual(
+          yield* answer(shown.turnItemId, "approve"),
+          "review_not_accepted:MISSING_VERDICT_LINE",
+        );
+        yield* review(shaOf(VALID), {
+          model: "gpt-6.2-astra",
+          instance: "codex",
+          reply: "VERDICT: ACCEPT",
+          createdAt: iso(12, 14),
+          completedAt: iso(13, 14),
+        });
+        assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "READY" });
+        const card = yield* cardOf(world, shown.turnItemId);
+        assert.strictEqual(card.gate.code, "READY");
+        assert.isTrue(card.gate.ok);
+        assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
+      }),
+    ),
+  );
+
+  it.effect(
+    "3e: Greek casefold-equivalent path connects post-cutoff lineage and blocks Round 3 approval",
+    () =>
+      run((world) =>
+        Effect.gen(function* () {
+          const r1 = `${VALID}\nGreek R1.\n`;
+          const r2 = `${VALID}\nGreek R2.\n`;
+          const r3 = `${VALID}\nGreek R3.\n`;
+          const greekDir = NodePath.join(world.root, "reports", "Οσ");
+          NodeFS.mkdirSync(greekDir, { recursive: true });
+          const r3Path = NodePath.join(greekDir, "Plan.md");
+          NodeFS.writeFileSync(r3Path, r3);
+          const upperGreekPath = r3Path.replace("Οσ", "ΟΣ").replace("Plan.md", "PLAN.MD");
+          yield* review(shaOf(r1), {
+            reply: "VERDICT: REJECT",
+            proposalPath: upperGreekPath,
+            createdAt: iso(10, 14),
+            completedAt: iso(11, 14),
+          });
+          yield* review(shaOf(r2), {
+            model: "gpt-6.2-astra",
+            instance: "codex",
+            reply: "VERDICT: REJECT",
+            proposalPath: upperGreekPath,
+            createdAt: iso(12, 14),
+            completedAt: iso(13, 14),
+          });
+          yield* review(shaOf(r3), {
+            reply: "VERDICT: ACCEPT",
+            proposalPath: r3Path,
+            createdAt: iso(14, 14),
+            completedAt: iso(15, 14),
+          });
+          const service = yield* ProposalCards.ProposalCardService;
+          const shown = yield* service.propose({ draftPath: r3Path }, THREAD);
+          assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED");
+          assert.isTrue(shown.approvalLocked);
+          assert.strictEqual(
+            yield* answer(shown.turnItemId, "approve"),
+            "review_not_accepted:TWO_ROUND_CAP_REACHED",
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "3e: U+2028 and U+2029 in PROPOSAL_PATH connect post-cutoff lineage and keep Round 3 locked",
+    () =>
+      run((world) =>
+        Effect.gen(function* () {
+          for (const sep of ["\u2028", "\u2029"]) {
+            const r1 = `${VALID}\nSep R1 ${sep.codePointAt(0)}.\n`;
+            const r2 = `${VALID}\nSep R2 ${sep.codePointAt(0)}.\n`;
+            const r3 = `${VALID}\nSep R3 ${sep.codePointAt(0)}.\n`;
+            const draftName = `plan${sep}v1.md`;
+            const r3Path = writeDraft(world, draftName, r3);
+            yield* review(shaOf(r1), {
+              reply: "VERDICT: REJECT",
+              proposalPath: r3Path,
+              createdAt: iso(10, 14),
+              completedAt: iso(11, 14),
+            });
+            yield* review(shaOf(r2), {
+              model: "gpt-6.2-astra",
+              instance: "codex",
+              reply: "VERDICT: REJECT",
+              proposalPath: r3Path,
+              createdAt: iso(12, 14),
+              completedAt: iso(13, 14),
+            });
+            yield* review(shaOf(r3), {
+              reply: "VERDICT: ACCEPT",
+              proposalPath: r3Path,
+              createdAt: iso(14, 14),
+              completedAt: iso(15, 14),
+            });
+            const service = yield* ProposalCards.ProposalCardService;
+            const shown = yield* service.propose({ draftPath: r3Path }, THREAD);
+            assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED");
+            assert.isTrue(shown.approvalLocked);
+            assert.deepStrictEqual(yield* refresh(shown.turnItemId), {
+              gateCode: "TWO_ROUND_CAP_REACHED",
+            });
+            assert.strictEqual(
+              yield* answer(shown.turnItemId, "approve"),
+              "review_not_accepted:TWO_ROUND_CAP_REACHED",
+            );
+          }
+        }),
+      ),
+  );
+
+  it.effect(
+    "3e: Turkish dotted-I PRIOR_PROPOSAL_SHA256 connects post-cutoff lineage and keeps Round 3 locked",
+    () =>
+      run((world) =>
+        Effect.gen(function* () {
+          const r1 = `${VALID}\nTurkish prior R1.\n`;
+          const r2 = `${VALID}\nTurkish prior R2.\n`;
+          const r3 = `${VALID}\nTurkish prior R3.\n`;
+          yield* review(shaOf(r1), {
+            reply: "VERDICT: REJECT",
+            createdAt: iso(10, 14),
+            completedAt: iso(11, 14),
+          });
+          yield* review(shaOf(r2), {
+            model: "gpt-6.2-astra",
+            instance: "codex",
+            reply: "VERDICT: REJECT",
+            priorHash: shaOf(r1),
+            priorHeaderLabel: "PR\u0130OR_PROPOSAL_SHA256",
+            createdAt: iso(12, 14),
+            completedAt: iso(13, 14),
+          });
+          yield* review(shaOf(r3), {
+            reply: "VERDICT: ACCEPT",
+            priorHash: shaOf(r2),
+            priorHeaderLabel: "PR\u0130OR_PROPOSAL_SHA256",
+            createdAt: iso(14, 14),
+            completedAt: iso(15, 14),
+          });
+          const shown = yield* propose(world, "turkish-prior-r3.md", r3);
+          assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED");
+          assert.isTrue(shown.approvalLocked);
+          assert.deepStrictEqual(yield* refresh(shown.turnItemId), {
+            gateCode: "TWO_ROUND_CAP_REACHED",
+          });
+          assert.strictEqual(
+            yield* answer(shown.turnItemId, "approve"),
+            "review_not_accepted:TWO_ROUND_CAP_REACHED",
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "3e: duplicate Turkish Split positions heading selects the first uncited section and stays locked",
+    () =>
+      run((world) =>
+        Effect.gen(function* () {
+          const r1 = `${VALID}\nDup split R1.\n`;
+          const r2 =
+            `${VALID}\n` +
+            "## SPL\u0130T POS\u0130T\u0130ONS\nNo prior hash cited in the first Turkish heading.\n\n" +
+            `## Split positions\nSecond heading cites R1 (${shaOf(r1)}) and round 2 disagrees.\n`;
+          yield* review(shaOf(r1), {
+            reply: "VERDICT: REJECT",
+            createdAt: iso(10, 14),
+            completedAt: iso(11, 14),
+          });
+          yield* review(shaOf(r2), {
+            model: "gpt-6.2-astra",
+            instance: "codex",
+            reply: "VERDICT: REJECT",
+            priorHash: shaOf(r1),
+            createdAt: iso(14, 14),
+            completedAt: iso(15, 14),
+          });
+          const shown = yield* propose(world, "dup-turkish-split.md", r2);
+          assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED");
+          assert.isTrue(shown.approvalLocked);
+          assert.deepStrictEqual(yield* refresh(shown.turnItemId), {
+            gateCode: "TWO_ROUND_CAP_REACHED",
+          });
+          assert.strictEqual(
+            yield* answer(shown.turnItemId, "approve"),
+            "review_not_accepted:TWO_ROUND_CAP_REACHED",
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "3e: combining mark U+0345 adjacent to cited prior hash in Split positions unlocks SPLIT",
+    () =>
+      run((world) =>
+        Effect.gen(function* () {
+          const r1 = `${VALID}\nU+0345 split R1.\n`;
+          const r2 = `${VALID}\n## Split positions\nRound 1 (\u0345${shaOf(r1)}) was rejected; round 2 disagrees.\n`;
+          yield* review(shaOf(r1), {
+            reply: "VERDICT: REJECT",
+            createdAt: iso(10, 14),
+            completedAt: iso(11, 14),
+          });
+          yield* review(shaOf(r2), {
+            model: "gpt-6.2-astra",
+            instance: "codex",
+            reply: "VERDICT: REJECT",
+            priorHash: shaOf(r1),
+            createdAt: iso(14, 14),
+            completedAt: iso(15, 14),
+          });
+          const shown = yield* propose(world, "u0345-split.md", r2);
+          assert.strictEqual(shown.gate, "SPLIT");
+          assert.isFalse(shown.approvalLocked);
+          assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "SPLIT" });
+          assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
+        }),
+      ),
+  );
+
+  it.effect.each([
+    ["single-dotdot (share\\..\\b)", "\\\\?\\UNC\\server\\share\\..\\b"],
+    ["double-dotdot (share\\..\\..\\b)", "\\\\?\\UNC\\server\\share\\..\\..\\b"],
+    ["nested passing control (share\\a\\..\\b)", "\\\\?\\UNC\\server\\share\\a\\..\\b"],
+  ] as const)("3e: extended UNC parent traversal %s keeps Round 3 locked", ([label, r3UncPath]) =>
+    run((world) =>
+      Effect.gen(function* () {
+        const baseUncPath = "\\\\?\\UNC\\server\\share\\b";
+        const r1 = `${VALID}\nExtUNC ${label} R1.\n`;
+        const r2 = `${VALID}\nExtUNC ${label} R2.\n`;
+        const r3 = `${VALID}\nExtUNC ${label} R3.\n`;
+        yield* review(shaOf(r1), {
+          reply: "VERDICT: REJECT",
+          proposalPath: baseUncPath,
+          createdAt: iso(10, 14),
+          completedAt: iso(11, 14),
+        });
+        yield* review(shaOf(r2), {
+          model: "gpt-6.2-astra",
+          instance: "codex",
+          reply: "VERDICT: REJECT",
+          proposalPath: baseUncPath,
+          createdAt: iso(12, 14),
+          completedAt: iso(13, 14),
+        });
+        yield* review(shaOf(r3), {
+          reply: "VERDICT: ACCEPT",
+          proposalPath: r3UncPath,
+          createdAt: iso(14, 14),
+          completedAt: iso(15, 14),
+        });
+        const shown = yield* propose(world, "ext-unc-r3.md", r3);
+        assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED", label);
+        assert.isTrue(shown.approvalLocked, label);
+        assert.deepStrictEqual(
+          yield* refresh(shown.turnItemId),
+          { gateCode: "TWO_ROUND_CAP_REACHED" },
+          label,
+        );
+        assert.strictEqual(
+          yield* answer(shown.turnItemId, "approve"),
+          "review_not_accepted:TWO_ROUND_CAP_REACHED",
+          label,
+        );
       }),
     ),
   );

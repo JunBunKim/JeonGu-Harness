@@ -313,4 +313,185 @@ describe("turnReviewStatus", () => {
       assert.deepStrictEqual(result, { state: "unavailable", families: [], reviewThreadIds: [] });
     }),
   );
+
+  it.effect("failed A -> strictly later cross-family accepted A resolves to accepted", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.all([
+          child({ id: "fail-a", created: 10, brief: brief(HASH_A), status: "failed" }),
+          child({
+            id: "ok-a",
+            created: 12,
+            brief: brief(HASH_A),
+            model: "gpt-6.2-astra",
+            instance: "codex",
+            reply: "VERDICT: ACCEPT",
+          }),
+        ]),
+      );
+      assert.deepStrictEqual(result, {
+        state: "accepted",
+        families: ["codex"],
+        reviewThreadIds: ["thread:delegated-task:ok-a"],
+      });
+    }),
+  );
+
+  it.effect("failed A -> strictly later cross-family accepted B stays missing_verdict", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.all([
+          child({ id: "fail-a", created: 10, brief: brief(HASH_A), status: "failed" }),
+          child({
+            id: "ok-b",
+            created: 12,
+            brief: brief(HASH_B),
+            model: "gpt-6.2-astra",
+            instance: "codex",
+            reply: "VERDICT: ACCEPT",
+          }),
+        ]),
+      );
+      assert.deepStrictEqual(result, {
+        state: "missing_verdict",
+        families: [],
+        reviewThreadIds: ["thread:delegated-task:fail-a"],
+      });
+    }),
+  );
+
+  it.effect("aborted run carrying VERDICT: REJECT is not superseded by later accept on A", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.all([
+          child({
+            id: "fail-verdict-a",
+            created: 10,
+            brief: brief(HASH_A),
+            status: "failed",
+            reply: "VERDICT: REJECT",
+          }),
+          child({
+            id: "ok-a",
+            created: 12,
+            brief: brief(HASH_A),
+            model: "gpt-6.2-astra",
+            instance: "codex",
+            reply: "VERDICT: ACCEPT",
+          }),
+        ]),
+      );
+      assert.deepStrictEqual(result, {
+        state: "missing_verdict",
+        families: [],
+        reviewThreadIds: ["thread:delegated-task:fail-verdict-a"],
+      });
+    }),
+  );
+
+  it.effect("completed verdictless run on A is not superseded by later accept on A", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.all([
+          child({
+            id: "done-noverdict-a",
+            created: 10,
+            brief: brief(HASH_A),
+            status: "completed",
+            reply: "Looks fine overall.",
+          }),
+          child({
+            id: "ok-a",
+            created: 12,
+            brief: brief(HASH_A),
+            model: "gpt-6.2-astra",
+            instance: "codex",
+            reply: "VERDICT: ACCEPT",
+          }),
+        ]),
+      );
+      assert.deepStrictEqual(result, {
+        state: "missing_verdict",
+        families: [],
+        reviewThreadIds: ["thread:delegated-task:done-noverdict-a"],
+      });
+    }),
+  );
+
+  it("unhashed records in turnStatusFromRecords never supersede each other", () => {
+    const parentRun: ProposalGate.ReviewRun = {
+      runId: "parent-run",
+      provider: "claudeAgent",
+      providerInstanceId: "claudeAgent_2",
+      model: "claude-opus-5-5",
+      requestedAt: at(0),
+      completedAt: null,
+    };
+    const failedUnhashed: ProposalGate.ReviewRecord = {
+      threadId: "thread:delegated-task:u-fail",
+      projectId: "t3-setup",
+      title: "u-fail",
+      createdAt: at(10),
+      parentThreadId: PARENT,
+      parentRun,
+      runId: "u-fail-run",
+      status: "failed",
+      provider: "antigravity_jk10",
+      providerInstanceId: "antigravity_jk10",
+      model: "gemini-4-neon",
+      requestedAt: at(10),
+      completedAt: null,
+      assistantText: "",
+    };
+    const acceptedUnhashed: ProposalGate.ReviewRecord = {
+      threadId: "thread:delegated-task:u-ok",
+      projectId: "t3-setup",
+      title: "u-ok",
+      createdAt: at(12),
+      parentThreadId: PARENT,
+      parentRun,
+      runId: "u-ok-run",
+      status: "completed",
+      provider: "codex",
+      providerInstanceId: "codex",
+      model: "gpt-6.2-astra",
+      requestedAt: at(12),
+      completedAt: at(13),
+      assistantText: "VERDICT: ACCEPT",
+    };
+    const res = ProposalGate.turnStatusFromRecords([failedUnhashed, acceptedUnhashed]);
+    assert.deepStrictEqual(res, {
+      state: "missing_verdict",
+      families: [],
+      reviewThreadIds: ["thread:delegated-task:u-fail"],
+    });
+  });
+
+  it.effect.each([
+    ["same-family running", { status: "running" }, "running"],
+    ["same-family failed (missing verdict)", { status: "failed" }, "missing_verdict"],
+    ["same-family completed without verdict", { reply: "Looks ok." }, "missing_verdict"],
+    ["same-family rejected", { reply: "VERDICT: REJECT" }, "rejected"],
+    ["same-family changes", { reply: "VERDICT: ACCEPT WITH CHANGES" }, "changes_pending"],
+    [
+      "same-family accepted stays same_family_only",
+      { reply: "VERDICT: ACCEPT" },
+      "same_family_only",
+    ],
+  ] as const)("turn precedence: %s", ([, spec, expected]) =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        child({
+          id: "sf",
+          created: 10,
+          brief: brief(HASH_A),
+          model: "claude-fable-5-2",
+          instance: "claudeAgent_2",
+          ...spec,
+        }),
+      );
+      assert.strictEqual(result.state, expected);
+      assert.deepStrictEqual(result.reviewThreadIds, ["thread:delegated-task:sf"]);
+    }),
+  );
 });

@@ -150,14 +150,15 @@ async function loadPackaged(serverAsar) {
   const antigravity = unique(
     "Antigravity ACP runtime",
     (code) =>
-      code.includes("makeAntigravityAcpRuntime") && /scopeName\s*:\s*"antigravity"/.test(code),
+      code.includes("makeAntigravityAcpRuntime") &&
+      /scopeName\s*:\s*(["'`])antigravity\1/.test(code),
   );
   const acpDefault = chunks.some(({ code }) =>
-    /name\s*:\s*[\w$.]+\.scopeName\s*\?\?\s*"acp"/.test(code),
+    /name\s*:\s*[\w$.]+\.scopeName\s*\?\?\s*(["'`])acp\1/.test(code),
   );
   const expose = new Map();
   const add = (url, names) => expose.set(url, [...(expose.get(url) ?? []), ...names]);
-  add(jobs.url, ["makeWindowsJobManager", "windowsJobNative", "ANTIGRAVITY_JOB_LIMITS"]);
+  add(jobs.url, ["makeWindowsJobManager", "windowsJobNative"]);
   add(policy.url, ["windowsJobLimitsFor", "windowsJobLimitsEnabled"]);
   const hook = NodeModule.registerHooks({
     load(request, context, next) {
@@ -171,11 +172,13 @@ async function loadPackaged(serverAsar) {
   try {
     const jobModule = await import(jobs.url);
     const policyModule = policy.url === jobs.url ? jobModule : await import(policy.url);
+    const windowsJobLimitsFor = policyModule.__windowsJobProbe_windowsJobLimitsFor;
     return {
       makeWindowsJobManager: jobModule.__windowsJobProbe_makeWindowsJobManager,
       windowsJobNative: jobModule.__windowsJobProbe_windowsJobNative,
-      limits: jobModule.__windowsJobProbe_ANTIGRAVITY_JOB_LIMITS,
-      windowsJobLimitsFor: policyModule.__windowsJobProbe_windowsJobLimitsFor,
+      // The packer renames constants, so the limits come from the packaged policy that applies them.
+      limits: windowsJobLimitsFor({ name: "antigravity" }, true),
+      windowsJobLimitsFor,
       windowsJobLimitsEnabled: policyModule.__windowsJobProbe_windowsJobLimitsEnabled,
       acpDefault,
       antigravityChunk: NodePath.basename(NodeURL.fileURLToPath(antigravity.url)),

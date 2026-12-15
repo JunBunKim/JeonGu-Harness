@@ -27,6 +27,12 @@ import {
   OrchestratorOutdatedModelError,
   OrchestratorRuntimeModeAboveCeilingError,
 } from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  decideDispatch,
+  DispatchPolicyReader,
+  findCatalogModel,
+  policyModel,
+} from "../../../orchestration-v2/DispatchPolicy.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -573,6 +579,115 @@ const launchesThread = McpToolAccess.startsThreads(
               startFromOrigin: projectSettings.newWorktreesStartFromOrigin,
             }
           : requestedStrategy;
+      // Only a direct peer-link workflow call (`WorkflowAgentLinks.start` -> `PeerMcpClient.call`)
+      // qualifies for the workflow exemption and `workflowRun` tagging. Local threads carrying
+      // inherited `caller.linkOrigin` and forwarded/delegated calls never qualify.
+      const isVerifiedRemoteWorkflowStep =
+        linkOrigin !== undefined &&
+        scope.client?.linked === true &&
+        scope.thread === undefined &&
+        scope.client.senderThread === undefined &&
+        input.delegatedFrom === undefined &&
+        input.workflowRun !== undefined;
+      // A caller outside a thread has nothing to inherit, so it starts with the
+      // project's effective defaults, as the composer does. Its mode stays
+      // within the ceiling it was approved with.
+      const projectDefaults = caller === undefined ? projectSettings : undefined;
+      const providers = replaying
+        ? undefined
+        : yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+      const resolvedProjectDefault =
+        launchedModel === undefined &&
+        validatedModelSelection === undefined &&
+        caller?.modelSelection === undefined &&
+        projectDefaults !== undefined
+          ? resolveNewThreadModelSelection({
+              defaultSelection: projectDefaults.defaultModelSelection,
+              fallbackSelection: projectDefaults.fallbackModelSelection,
+              providers: providers ?? [],
+              settings: projectDefaults,
+              projectId,
+              now: DateTime.toEpochMillis(yield* DateTime.now),
+            })
+          : undefined;
+      const resolvedModelSelection =
+        launchedModel ??
+        validatedModelSelection ??
+        caller?.modelSelection ??
+        resolvedProjectDefault?.selection ??
+        undefined;
+      if (resolvedModelSelection === undefined)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
+        });
+      let modelSelection: ModelSelection = resolvedModelSelection;
+      if (!replaying && !isVerifiedRemoteWorkflowStep) {
+        const policyReader = yield* Effect.serviceOption(DispatchPolicyReader);
+        const policy = Option.isNone(policyReader) ? undefined : yield* policyReader.value.read;
+        const cwd =
+          workspaceStrategy?.type === "existing_worktree"
+            ? workspaceStrategy.worktreePath
+            : project?.workspaceRoot;
+        const provider = OrchestrationMcp.withWorkspaceModels(providers ?? [], cwd).find(
+          (candidate) => candidate.instanceId === modelSelection.instanceId,
+        );
+        if (provider !== undefined) {
+          // Explicit modelSelection, linked delegatedFrom, and quota-switched fallback selections
+          // never qualify for inherited Astra exemption.
+          const isExplicitOrQuotaFallback =
+            validatedModelSelection !== undefined ||
+            input.delegatedFrom !== undefined ||
+            (resolvedProjectDefault !== undefined && resolvedProjectDefault.fallback !== null);
+          const catalogModel =
+            findCatalogModel(provider.models, modelSelection.model) ??
+            OrchestrationMcp.modelCatalogSwitchedByOptions(
+              provider,
+              modelSelection.model,
+              modelSelection.options,
+            );
+          const descriptors = catalogModel?.capabilities?.optionDescriptors;
+          const decision = decideDispatch({
+            policy,
+            surface: "t3_thread_launch",
+            driver: provider.driver,
+            instanceId: modelSelection.instanceId,
+            model: modelSelection.model,
+            canonicalModel: policyModel(policy, provider, modelSelection.model).canonicalModel,
+            options: modelSelection.options,
+            explicitOptionIds: isExplicitOrQuotaFallback
+              ? new Set((modelSelection.options ?? []).map((option) => option.id))
+              : new Set(),
+            genuineInheritance: !isExplicitOrQuotaFallback,
+            reasoningOptionId: descriptors?.find(
+              (descriptor) => descriptor.type === "select" && descriptor.role === "reasoning",
+            )?.id,
+            // A mode pick is `refuseAgentModePick`'s to judge, so a fill never adds one.
+            canFill: (id, value) =>
+              descriptors?.some(
+                (descriptor) =>
+                  descriptor.type === "select" &&
+                  descriptor.role !== "mode" &&
+                  descriptor.id === id &&
+                  descriptor.options.some((choice) => choice.id === value),
+              ) ?? false,
+          });
+          if (decision.kind === "refuse") {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: decision.message,
+            });
+          }
+          if (decision.warning !== undefined) yield* Effect.logWarning(decision.warning);
+          if (decision.options !== modelSelection.options) {
+            modelSelection = {
+              ...modelSelection,
+              ...(decision.options === undefined ? {} : { options: decision.options }),
+            };
+          }
+        }
+      }
       // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
       if (!replaying && strategy?.type === "worktree")
         yield* ThreadLaunch.ThreadLaunchService.pipe(
@@ -587,33 +702,6 @@ const launchesThread = McpToolAccess.startsThreads(
               }),
           ),
         );
-      // A caller outside a thread has nothing to inherit, so it starts with the
-      // project's effective defaults, as the composer does. Its mode stays
-      // within the ceiling it was approved with.
-      const projectDefaults = caller === undefined ? projectSettings : undefined;
-      const modelSelection =
-        launchedModel ??
-        validatedModelSelection ??
-        caller?.modelSelection ??
-        (projectDefaults
-          ? resolveNewThreadModelSelection({
-              defaultSelection: projectDefaults.defaultModelSelection,
-              fallbackSelection: projectDefaults.fallbackModelSelection,
-              providers: yield* ProviderRegistry.ProviderRegistry.pipe(
-                Effect.flatMap((registry) => registry.getProviders),
-              ),
-              settings: projectDefaults,
-              projectId,
-              now: DateTime.toEpochMillis(yield* DateTime.now),
-            }).selection
-          : null) ??
-        undefined;
-      if (modelSelection === undefined)
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
-        });
       let startedRuntimeMode =
         projectDefaults !== undefined && input.runtimeMode === undefined
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
@@ -621,10 +709,9 @@ const launchesThread = McpToolAccess.startsThreads(
             )
           : runtimeMode;
       if (!replaying) {
-        const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
         startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
           modelSelection,
-          supportedRuntimeModes: providers.find(
+          supportedRuntimeModes: (providers ?? []).find(
             (provider) => provider.instanceId === modelSelection.instanceId,
           )?.supportedRuntimeModes,
         });
@@ -659,10 +746,8 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(linkOrigin === undefined ? {} : { linkOrigin }),
         // Kept only alongside linkOrigin: thread.create drops it otherwise.
         ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
-        // A link's word for it, like `delegatedFrom`: nothing else may name a run.
-        ...(linkOrigin === undefined || input.workflowRun === undefined
-          ? {}
-          : { workflowRun: input.workflowRun }),
+        // Kept only for verified direct peer-link workflow calls (`WorkflowAgentLinks.start`).
+        ...(isVerifiedRemoteWorkflowStep ? { workflowRun: input.workflowRun } : {}),
       }).pipe(
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {

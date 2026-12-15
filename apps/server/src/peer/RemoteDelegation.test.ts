@@ -177,6 +177,10 @@ interface BoxThread {
   readonly hiddenModels: Ref.Ref<Readonly<Record<string, ReadonlyArray<string>>>>;
   /** Every thread id a launch there reached, repeats included. */
   readonly launches: Ref.Ref<ReadonlyArray<ThreadId>>;
+  /** Workflow origin recorded on the launched thread there, if any. */
+  readonly workflowRun: Ref.Ref<ThreadLaunch.ThreadLaunchInput["workflowRun"] | null>;
+  /** Optional synthetic modelSelection returned by launch to test post-launch mismatch reconciliation. */
+  readonly overrideLaunchedModelSelection: Ref.Ref<ModelSelection | null>;
 }
 
 const makeBoxThread = Effect.gen(function* () {
@@ -225,6 +229,8 @@ const makeBoxThread = Effect.gen(function* () {
     providers: yield* Ref.make<ReadonlyArray<ServerProvider> | "unreadable">([boxClaude]),
     hiddenModels: yield* Ref.make<Readonly<Record<string, ReadonlyArray<string>>>>({}),
     launches: yield* Ref.make<ReadonlyArray<ThreadId>>([]),
+    workflowRun: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["workflowRun"] | null>(null),
+    overrideLaunchedModelSelection: yield* Ref.make<ModelSelection | null>(null),
   } satisfies BoxThread;
 });
 
@@ -261,8 +267,8 @@ const boxProjects: ReadonlyArray<Project> = [
   },
 ];
 
-const serveBox = (thread: BoxThread) => {
-  return servePeer(box, boxToolkitLayer(thread));
+const serveBox = (thread: BoxThread, boxPolicyPath?: string) => {
+  return servePeer(box, boxToolkitLayer(thread, boxPolicyPath));
 };
 
 const boxRunId = RunId.make("run:box");
@@ -271,16 +277,18 @@ const boxQueuedRunId = RunId.make("run:box-queued");
 const boxWakeRunId = RunId.make("run:box-wake");
 const continuationOf = (runId: RunId) => RunId.make(`${runId}:restarted`);
 
-const boxToolkitLayer = (thread: BoxThread) => {
+const boxToolkitLayer = (thread: BoxThread, boxPolicyPath?: string) => {
   const runId = boxRunId;
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
     Effect.gen(function* () {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
+      const launchedWith = yield* Ref.get(thread.launchedWith);
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
         projectId: boxProject,
+        ...(launchedWith === null ? {} : { modelSelection: launchedWith.modelSelection }),
         ...(linkOrigin === null ? {} : { linkOrigin }),
       };
     });
@@ -648,125 +656,129 @@ const boxToolkitLayer = (thread: BoxThread) => {
   );
   const layerBoxLaunches = Layer.mock(ThreadLaunch.ThreadLaunchService)({
     launch: (input) =>
-      Ref.get(thread.runless).pipe(
-        Effect.flatMap((runless) =>
-          Ref.set(thread.launched, input.threadId!).pipe(
-            Effect.andThen(Ref.update(thread.launches, (seen) => [...seen, input.threadId!])),
-            Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
-            Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
-            Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
-            Effect.andThen(
-              Ref.set(thread.launchedWith, {
-                modelSelection: input.modelSelection,
-                runtimeMode: input.runtimeMode,
-                interactionMode: input.interactionMode,
-              }),
-            ),
-            Effect.andThen(Effect.flatten(Ref.get(thread.afterLaunch))),
-            Effect.as({
-              threadId: input.threadId,
-              projection: {
-                thread: {
-                  id: input.threadId,
-                  projectId: input.projectId,
-                  title: input.title,
-                  modelSelection: input.modelSelection,
-                },
-                runs:
-                  input.initialMessage?.messageId && !runless
-                    ? [
-                        {
-                          id: runId,
-                          status: "running",
-                          userMessageId: input.initialMessage.messageId,
-                        },
-                      ]
-                    : [],
-              },
-              resumed: false,
-            } as unknown as ThreadLaunch.ThreadLaunchResult),
-          ),
-        ),
-      ),
+      Effect.gen(function* () {
+        const runless = yield* Ref.get(thread.runless);
+        yield* Ref.set(thread.launched, input.threadId!);
+        yield* Ref.update(thread.launches, (seen) => [...seen, input.threadId!]);
+        yield* Ref.set(thread.linkOrigin, input.linkOrigin ?? null);
+        yield* Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null);
+        yield* Ref.set(thread.workflowRun, input.workflowRun ?? null);
+        yield* Ref.set(thread.message, input.initialMessage?.text ?? null);
+        yield* Ref.set(thread.launchedWith, {
+          modelSelection: input.modelSelection,
+          runtimeMode: input.runtimeMode,
+          interactionMode: input.interactionMode,
+        });
+        yield* Effect.flatten(Ref.get(thread.afterLaunch));
+        const overrideSelection = yield* Ref.get(thread.overrideLaunchedModelSelection);
+        return {
+          threadId: input.threadId,
+          projection: {
+            thread: {
+              id: input.threadId,
+              projectId: input.projectId,
+              title: input.title,
+              modelSelection: overrideSelection ?? input.modelSelection,
+            },
+            runs:
+              input.initialMessage?.messageId && !runless
+                ? [
+                    {
+                      id: runId,
+                      status: "running",
+                      userMessageId: input.initialMessage.messageId,
+                    },
+                  ]
+                : [],
+          },
+          resumed: false,
+        } as unknown as ThreadLaunch.ThreadLaunchResult;
+      }),
   });
   return Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerThreadToolkit,
     McpHttpServer.layerProjectRegistration,
-  ).pipe(
-    Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
-    Layer.provide(NodeCrypto.layer),
-    Layer.provide(layerBoxThreads),
-    Layer.provide(layerBoxLaunches),
-    Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
-    Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-    Layer.provide(
-      Layer.merge(
-        Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+  )
+    .pipe(
+      Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+      Layer.provide(NodeCrypto.layer),
+      Layer.provide(layerBoxThreads),
+      Layer.provide(layerBoxLaunches),
+      Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+      Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+      Layer.provide(
         Layer.merge(
-          Layer.mock(ThreadImportService.ThreadImportService)({}),
-          HandoffTestkit.layerUnused,
+          Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+          Layer.merge(
+            Layer.mock(ThreadImportService.ThreadImportService)({}),
+            HandoffTestkit.layerUnused,
+          ),
         ),
       ),
-    ),
-    Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-    Layer.provide(
-      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/p" }),
-    ),
-    Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
-    Layer.provide(Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({})),
-    Layer.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "t3-remote-delegation-box-" }).pipe(
-        Layer.provide(NodeServices.layer),
+      Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+      Layer.provide(
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/p" }),
       ),
-    ),
-    Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: boxProviders })),
-    Layer.provide(
-      Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-        list: () =>
-          boxProviders.pipe(
-            Effect.map((providers) => providers.map(({ instanceId }) => instanceId)),
-          ),
-      }),
-    ),
-    Layer.provide(
-      Layer.merge(
-        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-        Layer.mock(ThreadSearch.ThreadSearch)({}),
+      Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+      Layer.provide(Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({})),
+      Layer.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-remote-delegation-box-" }).pipe(
+          Layer.provide(NodeServices.layer),
+        ),
       ),
-    ),
-    Layer.provide(
-      Layer.mock(ProjectService.ProjectService)({
-        getById: (id) =>
-          Effect.succeed(Option.fromNullishOr(boxProjects.find((project) => project.id === id))),
-        // More than a page, so finding the project with this repository pages.
-        listPage: ({ cursor, limit }) =>
-          Effect.succeed({
-            projects: boxProjects.slice(cursor, cursor + limit),
-            nextCursor: cursor + limit < boxProjects.length ? cursor + limit : null,
-          }),
-      }),
-    ),
-    Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
-    Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-    Layer.provide(
-      Layer.unwrap(
-        Ref.get(thread.hiddenModels).pipe(
-          Effect.map((hidden) =>
-            ServerSettings.layerTest({
-              providerModelPreferences: Object.fromEntries(
-                Object.entries(hidden).map(([instance, hiddenModels]) => [
-                  instance,
-                  { hiddenModels: [...hiddenModels], modelOrder: [] },
-                ]),
-              ),
+      Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: boxProviders })),
+      Layer.provide(
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () =>
+            boxProviders.pipe(
+              Effect.map((providers) => providers.map(({ instanceId }) => instanceId)),
+            ),
+        }),
+      ),
+      Layer.provide(
+        Layer.merge(
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          Layer.mock(ThreadSearch.ThreadSearch)({}),
+        ),
+      ),
+      Layer.provide(
+        Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed(Option.fromNullishOr(boxProjects.find((project) => project.id === id))),
+          // More than a page, so finding the project with this repository pages.
+          listPage: ({ cursor, limit }) =>
+            Effect.succeed({
+              projects: boxProjects.slice(cursor, cursor + limit),
+              nextCursor: cursor + limit < boxProjects.length ? cursor + limit : null,
             }),
+        }),
+      ),
+      Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
+      Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+      Layer.provide(
+        Layer.unwrap(
+          Ref.get(thread.hiddenModels).pipe(
+            Effect.map((hidden) =>
+              ServerSettings.layerTest({
+                providerModelPreferences: Object.fromEntries(
+                  Object.entries(hidden).map(([instance, hiddenModels]) => [
+                    instance,
+                    { hiddenModels: [...hiddenModels], modelOrder: [] },
+                  ]),
+                ),
+              }),
+            ),
           ),
         ),
       ),
-    ),
-    Layer.provide(NodeServices.layer),
-  );
+      Layer.provide(
+        boxPolicyPath === undefined
+          ? Layer.empty
+          : DispatchPolicy.layerFromPath(boxPolicyPath).pipe(Layer.provide(NodeServices.layer)),
+      ),
+    )
+    .pipe(Layer.provide(NodeServices.layer));
 };
 
 const mcpClient = McpSchema.McpServerClient.of({
@@ -851,73 +863,89 @@ const makeLaptop = (
       Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
     );
-    const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
-      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-      Layer.provideMerge(
-        RemoteDelegation.layer.pipe(
-          Layer.provide(
-            Layer.effect(
-              ThreadManagement.ThreadManagementService,
-              Effect.gen(function* () {
-                const threads = yield* ThreadManagement.ThreadManagementService;
-                return {
-                  ...threads,
-                  getThreadEventSequence: (threadId: ThreadId) =>
-                    beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
-                };
+    const layerHere = Layer.mergeAll(
+      McpHttpServer.layerOrchestratorToolkit,
+      McpHttpServer.layerProjectRegistration,
+    )
+      .pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(
+          RemoteDelegation.layer.pipe(
+            Layer.provide(
+              Layer.effect(
+                ThreadManagement.ThreadManagementService,
+                Effect.gen(function* () {
+                  const threads = yield* ThreadManagement.ThreadManagementService;
+                  return {
+                    ...threads,
+                    getThreadEventSequence: (threadId: ThreadId) =>
+                      beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
+                  };
+                }),
+              ),
+            ),
+            Layer.provideMerge(PeerForwarding.layer),
+            Layer.provide(
+              Layer.mock(ProjectService.ProjectService)({
+                // A cold enrichment cache: the project itself reports no identity yet.
+                getById: () =>
+                  Effect.succeedSome({
+                    workspaceRoot: "/home/me/app",
+                    repositoryIdentity: null,
+                  } as never),
+              }),
+            ),
+            Layer.provide(
+              Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+                resolve: (cwd) =>
+                  Effect.succeed(
+                    cwd === "/home/me/app"
+                      ? ({ canonicalKey: "github.com/acme/app" } as RepositoryIdentity)
+                      : null,
+                  ),
               }),
             ),
           ),
-          Layer.provideMerge(PeerForwarding.layer),
-          Layer.provide(
-            Layer.mock(ProjectService.ProjectService)({
-              // A cold enrichment cache: the project itself reports no identity yet.
-              getById: () =>
-                Effect.succeedSome({
-                  workspaceRoot: "/home/me/app",
-                  repositoryIdentity: null,
-                } as never),
-            }),
-          ),
-          Layer.provide(
-            Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
-              resolve: (cwd) =>
-                Effect.succeed(
-                  cwd === "/home/me/app"
-                    ? ({ canonicalKey: "github.com/acme/app" } as RepositoryIdentity)
-                    : null,
-                ),
-            }),
+        ),
+        Layer.provide(Layer.succeedContext(linking)),
+        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+        Layer.provide(
+          Layer.merge(
+            Layer.mock(ThreadImportService.ThreadImportService)({}),
+            HandoffTestkit.layerUnused,
           ),
         ),
-      ),
-      Layer.provide(Layer.succeedContext(linking)),
-      Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-      Layer.provide(
-        Layer.merge(
-          Layer.mock(ThreadImportService.ThreadImportService)({}),
-          HandoffTestkit.layerUnused,
+        Layer.provide(NodeCrypto.layer),
+        Layer.provideMerge(layerThreads),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
         ),
-      ),
-      Layer.provide(NodeCrypto.layer),
-      Layer.provideMerge(layerThreads),
-      Layer.provide(
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-      ),
-      Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
-      Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
-      Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
-      Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
-      Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-      Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
-      Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
-      Layer.provide(
-        policyPath === undefined
-          ? Layer.empty
-          : DispatchPolicy.layerFromPath(policyPath).pipe(Layer.provide(NodeServices.layer)),
-      ),
-      Layer.fresh,
-    );
+        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+        Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
+        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+        Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
+        Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+        Layer.provide(
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/p" }),
+        ),
+        Layer.provide(
+          Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
+        ),
+        Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+        Layer.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-remote-delegation-laptop-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+        Layer.provide(
+          policyPath === undefined
+            ? Layer.empty
+            : DispatchPolicy.layerFromPath(policyPath).pipe(Layer.provide(NodeServices.layer)),
+        ),
+      )
+      .pipe(Layer.fresh);
     const here = yield* Layer.build(layerHere);
     const server = Context.get(here, McpServer.McpServer);
     return {
@@ -1574,6 +1602,7 @@ const recordingForwarded = <A, E>(
  */
 const linkedLaptop = Effect.fnUntraced(function* (options: {
   readonly policy: boolean;
+  readonly boxPolicy?: boolean;
   readonly parentSelection?: ModelSelection;
   readonly providers?: ReadonlyArray<ServerProvider> | "unreadable";
   readonly hiddenModels?: Readonly<Record<string, ReadonlyArray<string>>>;
@@ -1582,12 +1611,15 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
   const path = yield* Path.Path;
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-linked-policy-" });
   const policyPath = path.join(directory, "orchestration-policy.json");
+  const boxPolicyPath = path.join(directory, "box-orchestration-policy.json");
   const writePolicy = makePolicyWriter(policyPath);
+  const writeBoxPolicy = makePolicyWriter(boxPolicyPath);
   if (options.policy) yield* writePolicy();
+  if (options.boxPolicy) yield* writeBoxPolicy();
   const thread = yield* makeBoxThread;
   yield* Ref.set(thread.providers, options.providers ?? [boxCodex, boxPolicyClaude]);
   yield* Ref.set(thread.hiddenModels, options.hiddenModels ?? {});
-  const b = yield* serveBox(thread);
+  const b = yield* serveBox(thread, options.boxPolicy ? boxPolicyPath : undefined);
   const offers = yield* SubscriptionRef.make<
     ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
   >([]);
@@ -1625,7 +1657,7 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
             | undefined,
         })),
       );
-  return { thread, a, delegate, writePolicy };
+  return { thread, a, delegate, writePolicy, writeBoxPolicy };
 });
 
 const count = (names: ReadonlyArray<string>, name: string) =>
@@ -3292,4 +3324,280 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       expect(yield* taskResult(after, delegated.taskId)).toMatchObject({ status: "cancelled" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const boxFullClaude: ServerProvider = {
+  ...boxClaude,
+  models: [
+    ...boxClaude.models,
+    describedModel(opusModel, [
+      selectOption("effort", ["low", "medium", "high", "xhigh"]),
+      { id: "ultracode", label: "Ultracode", type: "boolean" },
+    ]),
+  ],
+};
+
+it.effect(
+  "sender without policy + receiver with policy reconciles fills, replays after tightening, and refuses bad launches",
+  () =>
+    recordingForwarded(() =>
+      Effect.gen(function* () {
+        const { thread, a, delegate, writeBoxPolicy } = yield* linkedLaptop({
+          policy: false,
+          boxPolicy: true,
+          providers: [boxCodex, boxFullClaude],
+        });
+
+        // Sol medium and Astra omitted are refused by Receiver before launch.
+        const badSol = yield* delegate({
+          providerInstanceId: instanceId,
+          model: solModel,
+          options: [reasoningEffort("medium")],
+        });
+        expect(badSol.failure).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining(
+            'modelSelection.options with { id: "reasoningEffort", value: "ultra" }',
+          ),
+        });
+        const badAstra = yield* delegate({
+          providerInstanceId: instanceId,
+          model: astraModel,
+        });
+        expect(badAstra.failure).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining(
+            "needs an explicit reasoningEffort in modelSelection.options",
+          ),
+        });
+        expect(yield* Ref.get(thread.launches)).toEqual([]);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toEqual([]);
+
+        // Omitted Sol receives Receiver fill and reconciles dispatch truthfully.
+        const sol = yield* delegate(
+          { providerInstanceId: instanceId, model: solModel },
+          "box-sol-1",
+        );
+        expect(sol.isError, sol.text).toBe(false);
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+          instanceId,
+          model: solModel,
+          options: [reasoningEffort("ultra")],
+        });
+        expect(sol.reply?.dispatch).toEqual({
+          model: solModel,
+          effort: reasoningEffort("ultra"),
+          effortSource: "policy-default",
+        });
+
+        // Receiver tightens Sol to require explicit effort; retry replays original taskId/modelSelection/dispatch.
+        yield* writeBoxPolicy((raw) => {
+          editRow(raw, solModel, { defaultEffort: null, requireExplicitEffort: true });
+          delete raw.models[solModel]!.lockedEffort;
+        });
+        const solReplay = yield* delegate(
+          { providerInstanceId: instanceId, model: solModel },
+          "box-sol-1",
+        );
+        expect(solReplay.isError, solReplay.text).toBe(false);
+        expect(solReplay.reply?.taskId).toBe(sol.reply?.taskId);
+        expect(solReplay.reply?.dispatch).toEqual({
+          model: solModel,
+          effort: reasoningEffort("ultra"),
+          effortSource: "policy-default",
+        });
+        expect(new Set(yield* Ref.get(thread.launches)).size).toBe(1);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
+          1,
+        );
+
+        // Omitted Opus receives Receiver high fill and records matching dispatch.
+        const opus = yield* delegate(
+          { providerInstanceId: boxClaude.instanceId, model: opusModel },
+          "box-opus-1",
+        );
+        expect(opus.isError, opus.text).toBe(false);
+        expect(opus.reply?.dispatch).toEqual({
+          model: opusModel,
+          effort: { id: "effort", value: "high" },
+          effortSource: "policy-default",
+        });
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+          { id: "effort", value: "high" },
+        ]);
+      }),
+    ),
+);
+
+it.effect(
+  "sender without policy + legacy Claude effort=ultracode reconciles receiver xhigh+ultracode preserving explicit provenance",
+  () =>
+    recordingForwarded(() =>
+      Effect.gen(function* () {
+        const { thread, a, delegate } = yield* linkedLaptop({
+          policy: false,
+          boxPolicy: true,
+          providers: [boxCodex, boxFullClaude],
+        });
+        const result = yield* delegate(
+          {
+            providerInstanceId: boxClaude.instanceId,
+            model: opusModel,
+            options: [{ id: "effort", value: "ultracode" }],
+          },
+          "legacy-ultracode-1",
+        );
+        expect(result.isError, result.text).toBe(false);
+        expect(result.reply?.dispatch).toEqual({
+          model: opusModel,
+          effort: { id: "effort", value: "xhigh" },
+          effortSource: "explicit",
+        });
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+          { id: "effort", value: "xhigh" },
+          { id: "ultracode", value: true },
+        ]);
+        expect(yield* Ref.get(thread.launches)).toHaveLength(1);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
+          1,
+        );
+      }),
+    ),
+);
+
+it.effect(
+  "genuinely incompatible post-launch response rejects without recording dishonest receipt and stops remote child",
+  () =>
+    recordingForwarded(() =>
+      Effect.gen(function* () {
+        const { thread, a, delegate } = yield* linkedLaptop({
+          policy: true,
+          boxPolicy: true,
+          providers: [boxCodex, boxFullClaude],
+        });
+        yield* Ref.set(thread.overrideLaunchedModelSelection, {
+          instanceId,
+          model: astraModel,
+          options: [reasoningEffort("low")],
+        });
+        const result = yield* delegate({
+          providerInstanceId: instanceId,
+          model: astraModel,
+          options: [reasoningEffort("high")],
+        });
+        expect(result.failure).toMatchObject({
+          code: "invalid_request",
+        });
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toEqual([]);
+        expect(yield* Ref.get(thread.interrupted)).toBeGreaterThanOrEqual(1);
+        expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
+      }),
+    ),
+);
+
+it.effect(
+  "conflicting sender and receiver policies fail before launch with zero remote threads and zero subagents",
+  () =>
+    recordingForwarded(() =>
+      Effect.gen(function* () {
+        const { thread, a, delegate, writeBoxPolicy } = yield* linkedLaptop({
+          policy: true,
+          boxPolicy: true,
+          providers: [boxCodex, boxFullClaude],
+        });
+        yield* writeBoxPolicy((raw) => {
+          editRow(raw, opusModel, {
+            defaultEffort: "xhigh",
+            lockedEffort: "xhigh",
+            allowedEfforts: ["xhigh"],
+          });
+        });
+        const result = yield* delegate({
+          providerInstanceId: boxClaude.instanceId,
+          model: opusModel,
+        });
+        expect(result.failure).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining('claude-opus-5-5 runs only at effort "xhigh"'),
+        });
+        expect(yield* Ref.get(thread.launches)).toEqual([]);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toEqual([]);
+      }),
+    ),
+);
+
+it.effect(
+  "forwarded t3_thread_launch strips workflowRun for thread agents and outside clients so receiver enforces policy",
+  () =>
+    recordingForwarded(() =>
+      Effect.gen(function* () {
+        const { thread, a } = yield* linkedLaptop({
+          policy: false,
+          boxPolicy: true,
+          providers: [boxCodex, boxFullClaude],
+        });
+        const workflowRun = {
+          environmentId: laptop.environmentId,
+          runId: "spoof-run",
+          workflow: "spoof",
+          step: "step-1",
+        };
+        const outsideClientScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: laptop.environmentId,
+          requestNamespace: "client:outside-1",
+          thread: undefined,
+          client: {
+            sessionId: "outside-1",
+            label: "Outside CLI",
+            access: "full-access",
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        for (const [label, scope] of [
+          ["thread agent", parentScope],
+          ["outside client", outsideClientScope],
+        ] as const) {
+          const refused = yield* a.call(
+            "t3_thread_launch",
+            {
+              environmentId: box.environmentId,
+              projectId: boxProject,
+              title: `Spoofed ${label}`,
+              modelSelection: {
+                instanceId,
+                model: solModel,
+                options: [reasoningEffort("medium")],
+              },
+              workflowRun,
+            },
+            scope,
+          );
+          expect(refused.isError, label).toBe(true);
+          expect(JSON.parse((refused.content[0] as { readonly text: string }).text)).toMatchObject({
+            code: "invalid_request",
+          });
+        }
+        expect(yield* Ref.get(thread.launches)).toEqual([]);
+
+        // Accepted forwarded launch also arrives with workflowRun stripped.
+        const accepted = yield* a.call(
+          "t3_thread_launch",
+          {
+            environmentId: box.environmentId,
+            projectId: boxProject,
+            title: "Legit forwarded launch",
+            modelSelection: { instanceId, model: solModel },
+            workflowRun,
+          },
+          outsideClientScope,
+        );
+        expect(accepted.isError, JSON.stringify(accepted.content)).toBe(false);
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual([
+          reasoningEffort("ultra"),
+        ]);
+        expect(yield* Ref.get(thread.workflowRun)).toBeNull();
+      }),
+    ),
 );

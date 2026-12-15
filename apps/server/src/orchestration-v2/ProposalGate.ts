@@ -1,6 +1,6 @@
-// oxlint-disable effecttsgo/node-builtin-import -- the canonical hash must be the same synchronous SHA-256 bytes as Python's hashlib.
+// oxlint-disable effecttsgo/node-builtin-import -- the canonical hash must match Python's hashlib synchronously.
 // The server's proposal gate: the same answers as T3 Setup's pinned `proposal_gate.py` and
-// `t3_registry.review_children_by_hash`, read from T3's own database. ProposalGate.parity.test.ts
+// `t3_registry.review_children_matching`, read from T3's own database. ProposalGate.parity.test.ts
 // runs both on the same fixtures. Python's `re` treats only "\n" as a line break and has its own
 // whitespace and word classes, so lines are split by hand and those classes are spelled out here.
 import * as NodeCrypto from "node:crypto";
@@ -12,6 +12,13 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 export const MIN_RECAP_CHARS = 10;
+export const PREMISE_CHECK_ROUNDS = 2;
+export const MAX_PROPOSAL_REJECTED_ROUNDS = 2;
+export const MAX_BUILD_REJECTED_ROUNDS = 5;
+export const PROPOSAL_CAP_CUTOFF_UTC = "2026-12-12T20:00:00Z";
+export const CHAT_REPLY_REMINDER =
+  "CHAT_REPLY: End your chat reply at the bottom with ## Summary " +
+  "(You want: jbk's goal/problem in your own words, not what you did; Changes:; Decision:).";
 /** The em dash `proposal_gate.py` prints between a code and its reason; its lines must match byte for byte. */
 const DASH = String.fromCharCode(0x2014);
 export const PROPOSAL_DRAFT_MAX_BYTES = 256 * 1024;
@@ -40,7 +47,11 @@ export type GateCode =
   | "HEADING_AFTER_REVIEW_HISTORY"
   | "MISSING_SUMMARY"
   | "DB_UNAVAILABLE"
-  | "INVALID_UTF8";
+  | "INVALID_UTF8"
+  | "TWO_ROUND_CAP_REACHED"
+  | "FIVE_ROUND_CAP_REACHED"
+  | "PREMISE_CHECK_REQUIRED"
+  | "INVALID_CAP_CUTOFF";
 
 export type Family = "claude" | "codex" | "gemini";
 export type Verdict = "ACCEPT" | "ACCEPT WITH CHANGES" | "REJECT";
@@ -49,28 +60,121 @@ export type Verdict = "ACCEPT" | "ACCEPT WITH CHANGES" | "REJECT";
 const PY_SPACE =
   "\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const PY_SPACE_RUN = new RegExp(`[${PY_SPACE}]+`, "gu");
+const PY_TRIM_RE = new RegExp(`^[${PY_SPACE}]+|[${PY_SPACE}]+$`, "gu");
+const QUOTE_TRIM_RE = /^[`"']+|[`"']+$/gu;
 const PY_RECAP_STRIP = new RegExp(`[${PY_SPACE}*_\`]+`, "gu");
-/** Python's Unicode `\w`: letters, numbers and underscore. */
-const SHA64_RE = /(?<![\p{L}\p{N}_])([0-9a-f]{64})(?![\p{L}\p{N}_])/gu;
+/**
+ * Compile a single-line regex with Python 3.15 `re.IGNORECASE` parity (and `/s` `dotAll` so `.`
+ * matches `U+2028`/`U+2029` just like Python's `.`). Across all 1,112,064 Unicode scalars and all
+ * 26 ASCII letters, the only difference between Python `re.IGNORECASE` and JS `/iu` is ASCII
+ * `i`/`I` matching Turkish `İ` (`U+0130`) and `ı` (`U+0131`).
+ */
+function pyIgnoreCaseLineRe(pattern: string): RegExp {
+  let expanded = "";
+  let inClass = false;
+  for (let idx = 0; idx < pattern.length; idx++) {
+    const ch = pattern[idx]!;
+    if (ch === "\\" && idx + 1 < pattern.length) {
+      expanded += ch + pattern[idx + 1]!;
+      idx += 1;
+      continue;
+    }
+    if (ch === "[" && !inClass) {
+      inClass = true;
+      expanded += ch;
+      continue;
+    }
+    if (ch === "]" && inClass) {
+      inClass = false;
+      expanded += ch;
+      continue;
+    }
+    if (!inClass && (ch === "i" || ch === "I")) {
+      expanded += "[iI\\u0130\\u0131]";
+    } else {
+      expanded += ch;
+    }
+  }
+  return new RegExp(expanded, "isu");
+}
+
+/** Python's Unicode `\w`: letters, numbers and underscore; omits `/i` so `\p{L}` never expands to `U+0345`. */
+export const SHA64_RE = /(?<![\p{L}\p{N}_])([0-9a-fA-F]{64})(?![\p{L}\p{N}_])/gu;
 
 const ANY_H2_LINE = /^##[ \t]+(.+?)[ \t]*$/su;
 const REVIEW_HISTORY_LINE = /^##[ \t]+Review History[ \t]*$/su;
 const VERDICT_LINE =
   /^[ \t]*(?:\*\*)?VERDICT:[ \t]*(ACCEPT WITH CHANGES|ACCEPT|REJECT)(?:\*\*)?[ \t]*$/su;
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})/u;
+const PROPOSAL_SHA_LINE_RE = pyIgnoreCaseLineRe(
+  "^[ \\t]*PROPOSAL_SHA256:[ \\t]*([0-9a-f]{64})[ \\t]*$",
+);
+const PRIOR_PROPOSAL_SHA_LINE_RE = pyIgnoreCaseLineRe(
+  "^[ \\t]*PRIOR_PROPOSAL_SHA256:[ \\t]*([0-9a-f]{64})[ \\t]*$",
+);
+const PROPOSAL_PATH_LINE_RE = pyIgnoreCaseLineRe("^[ \\t]*PROPOSAL_PATH:[ \\t]*(.+?)[ \\t]*$");
+
 const HEADING_LINES: Record<string, RegExp> = {
-  Summary: /^##[ \t]+Summary[ \t]*$/iu,
-  "In my own words": /^##[ \t]+In my own words[ \t]*$/iu,
-  "Split positions": /^##[ \t]+Split positions[ \t]*$/iu,
+  Summary: pyIgnoreCaseLineRe("^##[ \\t]+Summary[ \\t]*$"),
+  "In my own words": pyIgnoreCaseLineRe("^##[ \\t]+In my own words[ \\t]*$"),
+  "Split positions": pyIgnoreCaseLineRe("^##[ \\t]+Split positions[ \\t]*$"),
+  "Premise check": pyIgnoreCaseLineRe("^##[ \\t]+Premise check[ \\t]*$"),
 };
 const SUMMARY_LABELS = ["You want", "Changes", "Decision"] as const;
-const LABEL_LINES: Record<(typeof SUMMARY_LABELS)[number], RegExp> = {
-  "You want": /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?You want:(?:\*\*)?[ \t]*(.+?)[ \t]*$/isu,
-  Changes: /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Changes:(?:\*\*)?[ \t]*(.+?)[ \t]*$/isu,
-  Decision: /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Decision:(?:\*\*)?[ \t]*(.+?)[ \t]*$/isu,
+const PREMISE_LABELS = ["Assumed", "Alternative", "Why stay/pivot"] as const;
+const LABEL_LINES: Record<
+  (typeof SUMMARY_LABELS)[number] | (typeof PREMISE_LABELS)[number],
+  RegExp
+> = {
+  "You want": pyIgnoreCaseLineRe(
+    "^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?You want:(?:\\*\\*)?[ \\t]*(.+?)[ \\t]*$",
+  ),
+  Changes: pyIgnoreCaseLineRe(
+    "^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?Changes:(?:\\*\\*)?[ \\t]*(.+?)[ \\t]*$",
+  ),
+  Decision: pyIgnoreCaseLineRe(
+    "^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?Decision:(?:\\*\\*)?[ \\t]*(.+?)[ \\t]*$",
+  ),
+  Assumed: pyIgnoreCaseLineRe(
+    "^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?Assumed:(?:\\*\\*)?[ \\t]*(.+?)[ \\t]*$",
+  ),
+  Alternative: pyIgnoreCaseLineRe(
+    "^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?Alternative:(?:\\*\\*)?[ \\t]*(.+?)[ \\t]*$",
+  ),
+  "Why stay/pivot": pyIgnoreCaseLineRe(
+    "^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?Why stay\\/pivot:(?:\\*\\*)?[ \\t]*(.+?)[ \\t]*$",
+  ),
 };
+
+/** Exact compiled production regexes used at runtime, exported for direct differential parity tests. */
+export const PROPOSAL_GATE_PATTERNS = {
+  SHA64_RE,
+  PROPOSAL_SHA_LINE_RE,
+  PRIOR_PROPOSAL_SHA_LINE_RE,
+  PROPOSAL_PATH_LINE_RE,
+  REVIEW_HISTORY_LINE,
+  ANY_H2_LINE,
+  VERDICT_LINE,
+  HEADING_LINES,
+  LABEL_LINES,
+} as const;
 const SUMMARY_FORM =
   "`## Summary` with `You want:` (jbk's goal and the problem behind it, in your own words, not what " +
   "you did), `Changes:` and `Decision:`";
+const PREMISE_FORM =
+  "`## Premise check` with `Assumed:`, `Alternative:`, and `Why stay/pivot:` " +
+  `(each >= ${MIN_RECAP_CHARS} non-space chars)`;
+
+const ASCII_TRIM_RE = /^[ \t\r\n]+|[ \t\r\n]+$/g;
+const ISO_UTC_RE =
+  /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]+))?(?:([Zz])|([+-])([0-9]{2}):([0-9]{2}))$/;
+const MIN_UTC_MICROS = -62_135_596_800_000_000n;
+const MAX_UTC_MICROS = 253_402_300_799_999_999n;
+
+const RUNNING_STATUSES = new Set(["running", "starting", "queued", "preparing", "waiting"]);
+const ABORTED_STATUSES = new Set(["failed", "cancelled", "interrupted", "rolled_back"]);
+
+const cmpAscii = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 interface LineMatch {
   readonly start: number;
@@ -98,7 +202,84 @@ const firstLine = (text: string, line: RegExp) => {
 
 const codePoints = (text: string) => [...text].length;
 
-/** Strict UTF-8 that keeps a byte order mark, as Python's `read_text(encoding="utf-8")` does. */
+function trimAsciiWs(raw: string): string {
+  return raw.replace(ASCII_TRIM_RE, "");
+}
+
+const PY_NON_PRINTABLE = /[\p{C}\p{Z}]/u;
+
+// Exact Unicode full-casefold overrides where Python `str.casefold()` differs from single-char JS
+// `toLowerCase()` (excluding Cherokee 0x13a0..0x13fd and 0xab70..0xabbf handled arithmetically).
+const CASEFOLD_OVERRIDES_RAW =
+  "b5:3bc;df:73,73;149:2bc,6e;17f:73;1f0:6a,30c;345:3b9;390:3b9,308,301;3b0:3c5,308,301;" +
+  "3c2:3c3;3d0:3b2;3d1:3b8;3d5:3c6;3d6:3c0;3f0:3ba;3f1:3c1;3f5:3b5;587:565,582;" +
+  "1c80:432;1c81:434;1c82:43e;1c83:441;1c84:442;1c85:442;1c86:44a;1c87:463;1c88:a64b;" +
+  "1e96:68,331;1e97:74,308;1e98:77,30a;1e99:79,30a;1e9a:61,2be;1e9b:1e61;1e9e:73,73;" +
+  "1f50:3c5,313;1f52:3c5,313,300;1f54:3c5,313,301;1f56:3c5,313,342;" +
+  "1f80:1f00,3b9;1f81:1f01,3b9;1f82:1f02,3b9;1f83:1f03,3b9;1f84:1f04,3b9;1f85:1f05,3b9;1f86:1f06,3b9;1f87:1f07,3b9;" +
+  "1f88:1f00,3b9;1f89:1f01,3b9;1f8a:1f02,3b9;1f8b:1f03,3b9;1f8c:1f04,3b9;1f8d:1f05,3b9;1f8e:1f06,3b9;1f8f:1f07,3b9;" +
+  "1f90:1f20,3b9;1f91:1f21,3b9;1f92:1f22,3b9;1f93:1f23,3b9;1f94:1f24,3b9;1f95:1f25,3b9;1f96:1f26,3b9;1f97:1f27,3b9;" +
+  "1f98:1f20,3b9;1f99:1f21,3b9;1f9a:1f22,3b9;1f9b:1f23,3b9;1f9c:1f24,3b9;1f9d:1f25,3b9;1f9e:1f26,3b9;1f9f:1f27,3b9;" +
+  "1fa0:1f60,3b9;1fa1:1f61,3b9;1fa2:1f62,3b9;1fa3:1f63,3b9;1fa4:1f64,3b9;1fa5:1f65,3b9;1fa6:1f66,3b9;1fa7:1f67,3b9;" +
+  "1fa8:1f60,3b9;1fa9:1f61,3b9;1faa:1f62,3b9;1fab:1f63,3b9;1fac:1f64,3b9;1fad:1f65,3b9;1fae:1f66,3b9;1faf:1f67,3b9;" +
+  "1fb2:1f70,3b9;1fb3:3b1,3b9;1fb4:3ac,3b9;1fb6:3b1,342;1fb7:3b1,342,3b9;1fbc:3b1,3b9;1fbe:3b9;" +
+  "1fc2:1f74,3b9;1fc3:3b7,3b9;1fc4:3ae,3b9;1fc6:3b7,342;1fc7:3b7,342,3b9;1fcc:3b7,3b9;" +
+  "1fd2:3b9,308,300;1fd3:3b9,308,301;1fd6:3b9,342;1fd7:3b9,308,342;" +
+  "1fe2:3c5,308,300;1fe3:3c5,308,301;1fe4:3c1,313;1fe6:3c5,342;1fe7:3c5,308,342;" +
+  "1ff2:1f7c,3b9;1ff3:3c9,3b9;1ff4:3ce,3b9;1ff6:3c9,342;1ff7:3c9,342,3b9;1ffc:3c9,3b9;" +
+  "fb00:66,66;fb01:66,69;fb02:66,6c;fb03:66,66,69;fb04:66,66,6c;fb05:73,74;fb06:73,74;" +
+  "fb13:574,576;fb14:574,565;fb15:574,56b;fb16:57e,576;fb17:574,56d";
+
+const CASEFOLD_OVERRIDES: ReadonlyMap<number, string> = new Map(
+  CASEFOLD_OVERRIDES_RAW.split(";").map((entry) => {
+    const [cpHex, outHexes] = entry.split(":");
+    const mapped = String.fromCodePoint(...outHexes!.split(",").map((h) => Number.parseInt(h, 16)));
+    return [Number.parseInt(cpHex!, 16), mapped] as const;
+  }),
+);
+
+/** Exact Unicode full casefold matching Python `str.casefold()` across all scalar values. */
+export function pyCasefold(value: string): string {
+  let out = "";
+  for (const ch of value) {
+    const cp = ch.codePointAt(0)!;
+    if (cp >= 0x41 && cp <= 0x5a) {
+      out += String.fromCharCode(cp + 32);
+    } else if (cp < 0x80) {
+      out += ch;
+    } else if (cp >= 0x13a0 && cp <= 0x13f5) {
+      out += ch;
+    } else if (cp >= 0x13f8 && cp <= 0x13fd) {
+      out += String.fromCodePoint(cp - 8);
+    } else if (cp >= 0xab70 && cp <= 0xabbf) {
+      out += String.fromCodePoint(cp - 0x97d0);
+    } else {
+      out += CASEFOLD_OVERRIDES.get(cp) ?? ch.toLowerCase();
+    }
+  }
+  return out;
+}
+
+/** Exact Python `repr(str)` matching CPython `unicode_repr` for printable/non-printable Unicode. */
+function pyRepr(value: string): string {
+  const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
+  let out = quote;
+  for (const ch of value) {
+    const cp = ch.codePointAt(0)!;
+    if (ch === "\\") out += "\\\\";
+    else if (ch === quote) out += `\\${quote}`;
+    else if (cp === 0x09) out += "\\t";
+    else if (cp === 0x0a) out += "\\n";
+    else if (cp === 0x0d) out += "\\r";
+    else if (cp === 0x20 || !PY_NON_PRINTABLE.test(ch)) out += ch;
+    else if (cp < 0x100) out += `\\x${cp.toString(16).padStart(2, "0")}`;
+    else if (cp < 0x10000) out += `\\u${cp.toString(16).padStart(4, "0")}`;
+    else out += `\\U${cp.toString(16).padStart(8, "0")}`;
+  }
+  return `${out}${quote}`;
+}
+
+/** Strict UTF-8 decoding; leading UTF-8 BOMs are stripped by `normalizeText` to match `utf-8-sig` + `lstrip("\ufeff")`. */
 export function decodeDraftBytes(bytes: Uint8Array): string | undefined {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -107,7 +288,179 @@ export function decodeDraftBytes(bytes: Uint8Array): string | undefined {
   }
 }
 
-export const normalizeText = (raw: string) => raw.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+export const normalizeText = (raw: string) =>
+  raw
+    .replace(/^\ufeff+/u, "")
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n");
+
+export function stripCodeFences(text: string): string {
+  const norm = normalizeText(text);
+  const out: Array<string> = [];
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+  for (const line of norm.split("\n")) {
+    if (fenceChar === null) {
+      const m = FENCE_OPEN_RE.exec(line);
+      if (m !== null) {
+        const token = m[1]!;
+        fenceChar = token[0] as "`" | "~";
+        fenceLen = token.length;
+        continue;
+      }
+      out.push(line);
+    } else {
+      const closeRe = new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`, "u");
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+  }
+  return out.join("\n");
+}
+
+const EXTENDED_UNC_PREFIX_RE = /^\\\\\?\\[uU][nN][cC]\\$/u;
+
+/** Direct TypeScript port of CPython 3.15 `ntpath.splitroot` (UTF-16 units matching Windows `wchar_t`). */
+export function pyNtSplitroot(rawPath: string): readonly [string, string, string] {
+  const sep = "\\";
+  const normp = rawPath.replaceAll("/", sep);
+  if (normp.slice(0, 1) === sep) {
+    if (normp.slice(1, 2) === sep) {
+      const start = EXTENDED_UNC_PREFIX_RE.test(normp.slice(0, 8)) ? 8 : 2;
+      const index = normp.indexOf(sep, start);
+      if (index === -1) return [rawPath, "", ""];
+      const index2 = normp.indexOf(sep, index + 1);
+      if (index2 === -1) return [rawPath, "", ""];
+      return [
+        rawPath.slice(0, index2),
+        rawPath.slice(index2, index2 + 1),
+        rawPath.slice(index2 + 1),
+      ];
+    }
+    return ["", rawPath.slice(0, 1), rawPath.slice(1)];
+  }
+  if (normp.slice(1, 2) === ":") {
+    if (normp.slice(2, 3) === sep) {
+      return [rawPath.slice(0, 2), rawPath.slice(2, 3), rawPath.slice(3)];
+    }
+    return [rawPath.slice(0, 2), "", rawPath.slice(2)];
+  }
+  return ["", "", rawPath];
+}
+
+/** Direct TypeScript port of CPython 3.15 `ntpath.normpath` / `nt._path_normpath`. */
+export function pyNtNormpath(rawPath: string): string {
+  const sep = "\\";
+  const path = rawPath.replaceAll("/", sep);
+  const [drive, root, tail] = pyNtSplitroot(path);
+  const prefix = `${drive}${root}`;
+  const comps = tail.split(sep);
+  let i = 0;
+  while (i < comps.length) {
+    const comp = comps[i]!;
+    if (comp.length === 0 || comp === ".") {
+      comps.splice(i, 1);
+    } else if (comp === "..") {
+      if (i > 0 && comps[i - 1] !== "..") {
+        comps.splice(i - 1, 2);
+        i -= 1;
+      } else if (i === 0 && root.length > 0) {
+        comps.splice(i, 1);
+      } else {
+        i += 1;
+      }
+    } else {
+      i += 1;
+    }
+  }
+  if (prefix.length === 0 && comps.length === 0) {
+    comps.push(".");
+  }
+  return `${prefix}${comps.join(sep)}`;
+}
+
+export function canonicalPathKey(rawPath: string | null | undefined): string | null {
+  if (!rawPath) return null;
+  const cleaned = String(rawPath).replace(PY_TRIM_RE, "").replace(QUOTE_TRIM_RE, "");
+  if (!cleaned) return null;
+  return pyCasefold(pyNtNormpath(cleaned).replaceAll("\\", "/"));
+}
+
+const DAYS_IN_MONTH = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+/** Proleptic Gregorian days since 1970-01-01 (Howard Hinnant civil-from-days inverse), no `Date`. */
+function daysFromCivil(year: number, month: number, day: number): number {
+  const yr = month <= 2 ? year - 1 : year;
+  const era = Math.floor(yr / 400);
+  const yoe = yr - era * 400;
+  const doy = Math.floor((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5) + day - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146_097 + doe - 719_468;
+}
+
+export function parseIsoUtcMicros(raw: string | null | undefined): bigint | null {
+  if (typeof raw !== "string") return null;
+  const text = trimAsciiWs(raw);
+  const m = ISO_UTC_RE.exec(text);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (year < 1 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const maxDay = month === 2 && isLeapYear(year) ? 29 : DAYS_IN_MONTH[month]!;
+  if (day < 1 || day > maxDay) return null;
+
+  const dayStartMicros = BigInt(daysFromCivil(year, month, day)) * 86_400_000_000n;
+  const fracRaw = m[7] ?? "";
+  const micros = BigInt(fracRaw.slice(0, 6).padEnd(6, "0"));
+  const todMicros = BigInt(hour * 3600 + minute * 60 + second) * 1_000_000n + micros;
+
+  let offsetMicros = 0n;
+  if (!m[8]) {
+    const sign = m[9] === "-" ? -1n : 1n;
+    const offH = Number(m[10]);
+    const offM = Number(m[11]);
+    if (offH > 23 || offM > 59) return null;
+    offsetMicros = sign * BigInt(offH * 3600 + offM * 60) * 1_000_000n;
+  }
+  const utcMicros = dayStartMicros + todMicros - offsetMicros;
+  if (utcMicros < MIN_UTC_MICROS || utcMicros > MAX_UTC_MICROS) return null;
+  return utcMicros;
+}
+
+export function abortMaxTsMicros(record: ReviewRecord): bigint | null {
+  let maxUs: bigint | null = null;
+  for (const raw of [record.createdAt, record.requestedAt, record.completedAt]) {
+    if (raw === null || raw === undefined || (typeof raw === "string" && trimAsciiWs(raw) === "")) {
+      continue;
+    }
+    const us = parseIsoUtcMicros(raw);
+    if (us === null) return null;
+    if (maxUs === null || us > maxUs) maxUs = us;
+  }
+  return maxUs;
+}
+
+export function completedDoneTsMicros(record: ReviewRecord): bigint | null {
+  for (const raw of [record.completedAt, record.requestedAt, record.createdAt]) {
+    if (raw === null || raw === undefined || (typeof raw === "string" && trimAsciiWs(raw) === "")) {
+      continue;
+    }
+    return parseIsoUtcMicros(raw);
+  }
+  return null;
+}
 
 export function splitHashedBody(text: string): {
   readonly body: string;
@@ -131,6 +484,25 @@ export function extractSection(body: string, heading: keyof typeof HEADING_LINES
   return next === undefined ? rest : rest.slice(0, next.start);
 }
 
+function validateLabelledLines(
+  sectionText: string,
+  labels: ReadonlyArray<keyof typeof LABEL_LINES>,
+): Array<string> {
+  const missing: Array<string> = [];
+  for (const label of labels) {
+    const found = firstLine(sectionText, LABEL_LINES[label]);
+    if (found === undefined) {
+      missing.push(`${label}: (missing)`);
+      continue;
+    }
+    const value = (found.match[1] ?? "").replace(PY_RECAP_STRIP, "");
+    if (codePoints(value) < MIN_RECAP_CHARS) {
+      missing.push(`${label}: (too short, need >= ${MIN_RECAP_CHARS} non-space chars)`);
+    }
+  }
+  return missing;
+}
+
 export function validateSummary(body: string): {
   readonly ok: boolean;
   readonly message: string | null;
@@ -143,22 +515,29 @@ export function validateSummary(body: string): {
         : " (`## In my own words` is the old form)";
     return { ok: false, message: `Missing ${SUMMARY_FORM} above \`## Review History\`${old}.` };
   }
-  const missing: Array<string> = [];
-  for (const label of SUMMARY_LABELS) {
-    const found = firstLine(section, LABEL_LINES[label]);
-    if (found === undefined) {
-      missing.push(`${label}: (missing)`);
-      continue;
-    }
-    const value = (found.match[1] ?? "").replace(PY_RECAP_STRIP, "");
-    if (codePoints(value) < MIN_RECAP_CHARS) {
-      missing.push(`${label}: (too short, need >= ${MIN_RECAP_CHARS} non-space chars)`);
-    }
-  }
+  const missing = validateLabelledLines(section, SUMMARY_LABELS);
   if (missing.length > 0) {
     return {
       ok: false,
       message: `Incomplete \`## Summary\`: ${missing.join(", ")}. Needs ${SUMMARY_FORM}.`,
+    };
+  }
+  return { ok: true, message: null };
+}
+
+export function validatePremiseCheckBody(body: string): {
+  readonly ok: boolean;
+  readonly message: string | null;
+} {
+  const section = extractSection(body, "Premise check");
+  if (section === null) {
+    return { ok: false, message: `Missing ${PREMISE_FORM} above \`## Review History\`.` };
+  }
+  const missing = validateLabelledLines(section, PREMISE_LABELS);
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      message: `Incomplete \`## Premise check\`: ${missing.join(", ")}. Needs ${PREMISE_FORM}.`,
     };
   }
   return { ok: true, message: null };
@@ -195,11 +574,12 @@ export function familyOf(
   return null;
 }
 
-/** The last standalone `VERDICT:` line, never read from prose. A "\r" before the line end does not count, as in Python. */
+/** The last standalone `VERDICT:` line, never read from prose or fenced code blocks. */
 export function parseVerdict(assistantText: string | null | undefined): Verdict | null {
   if (!assistantText) return null;
+  const cleaned = stripCodeFences(assistantText);
   let last: string | undefined;
-  for (const found of lineMatches(assistantText, VERDICT_LINE)) last = found.match[1];
+  for (const found of lineMatches(cleaned, VERDICT_LINE)) last = found.match[1];
   return last === undefined ? null : (last.toUpperCase() as Verdict);
 }
 
@@ -220,6 +600,7 @@ export interface ReviewRecord extends ReviewRun {
   readonly parentThreadId: string | null;
   readonly parentRun: ReviewRun | null;
   readonly status: string;
+  readonly userText?: string | undefined;
   readonly assistantText: string;
 }
 
@@ -258,7 +639,7 @@ const toDbError = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.mapError((cause) => (isDbError(cause) ? cause : new ProposalGateDbError({ cause }))),
   );
 
-/** One delegated child's review record, read as `t3_registry.review_children_by_hash` reads it. */
+/** One delegated child's review record, read as `t3_registry.review_children_matching` reads it. */
 const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
   sql: SqlClient.SqlClient,
   childId: string,
@@ -290,6 +671,20 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
   if (run === undefined) return undefined;
   const rpayload = parseJson(run.payload_json);
   const rprov = asText(or(rpayload.providerInstanceId, rpayload.provider));
+  const userRows = yield* query(
+    sql,
+    `
+                SELECT json_extract(payload_json, '$.text') AS text
+                FROM orchestration_v2_projection_messages
+                WHERE thread_id = ? AND role = 'user'
+                ORDER BY created_at ASC, message_id ASC
+            `,
+    [childId],
+  );
+  const userText = userRows
+    .map((row) => row.text)
+    .filter((text): text is string => typeof text === "string" && text.length > 0)
+    .join("\n");
   const [assistant] = yield* query(
     sql,
     `
@@ -351,24 +746,24 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
     model: modelOf(rpayload),
     requestedAt: asText(rpayload.requestedAt),
     completedAt: asText(rpayload.completedAt),
+    userText,
     assistantText: assistant === undefined ? "" : (asText(or(assistant.text, "")) ?? ""),
   };
   return record;
 });
 
-/** `t3_registry.review_children_by_hash`: the same SQL on T3's own connection. */
-export const reviewChildrenByHash = (
+/** `t3_registry.review_children_matching`: the same SQL on T3's own connection. */
+export const reviewChildrenMatching = (
   sql: SqlClient.SqlClient,
-  proposalSha256: string,
+  needle: string,
 ): Effect.Effect<ReadonlyArray<ReviewRecord>, ProposalGateDbError> =>
-  toDbError(reviewChildrenByHashUnmapped(sql, proposalSha256));
+  toDbError(reviewChildrenMatchingUnmapped(sql, needle));
 
-const reviewChildrenByHashUnmapped = Effect.fn("ProposalGate.reviewChildrenByHash")(function* (
+const reviewChildrenMatchingUnmapped = Effect.fn("ProposalGate.reviewChildrenMatching")(function* (
   sql: SqlClient.SqlClient,
-  proposalSha256: string,
+  needle: string,
 ) {
-  if (proposalSha256.length !== 64) return [];
-  const needle = `PROPOSAL_SHA256: ${proposalSha256}`;
+  if (!needle) return [];
   const matches = yield* query(
     sql,
     `
@@ -391,6 +786,15 @@ const reviewChildrenByHashUnmapped = Effect.fn("ProposalGate.reviewChildrenByHas
   return results;
 });
 
+/** `t3_registry.review_children_by_hash`: delegates to `reviewChildrenMatching`. */
+export const reviewChildrenByHash = (
+  sql: SqlClient.SqlClient,
+  proposalSha256: string,
+): Effect.Effect<ReadonlyArray<ReviewRecord>, ProposalGateDbError> =>
+  proposalSha256.length !== 64
+    ? Effect.succeed([])
+    : reviewChildrenMatching(sql, `PROPOSAL_SHA256: ${proposalSha256}`);
+
 /** Badge states for a Question Dialog, in the order they win. */
 export type TurnReviewState =
   | "running"
@@ -408,7 +812,7 @@ export interface TurnReviewStatus {
   readonly reviewThreadIds: ReadonlyArray<string>;
 }
 
-const BRIEF_HASH = /PROPOSAL_SHA256: [0-9a-f]{64}/u;
+const BRIEF_HASH = /PROPOSAL_SHA256: [0-9a-f]{64}/iu;
 
 /**
  * Review status of this turn, read only from T3's records: the delegated children this thread
@@ -507,6 +911,19 @@ export const withReviewStatus = Effect.fn("ProposalGate.withReviewStatus")(funct
   };
 });
 
+function extractProposalShas(userText: string): Array<string> {
+  const norm = normalizeText(userText);
+  const shas: Array<string> = [];
+  for (const found of lineMatches(norm, PROPOSAL_SHA_LINE_RE)) {
+    shas.push(found.match[1]!.toLowerCase());
+  }
+  return shas;
+}
+
+/**
+ * Classify turn review records per proposal hash so an accepted review on hash B can never
+ * supersede a failed verdictless review on hash A, and unhashed records never supersede each other.
+ */
 export function turnStatusFromRecords(records: ReadonlyArray<ReviewRecord>): TurnReviewStatus {
   const status = (
     state: TurnReviewState,
@@ -517,26 +934,54 @@ export function turnStatusFromRecords(records: ReadonlyArray<ReviewRecord>): Tur
     reviewThreadIds: ids(chosen),
   });
   if (records.length === 0) return status("none", []);
-  const cls = classifyRecords(records);
-  if (cls.cross.length === 0) return status("same_family_only", records);
-  if (cls.running.length > 0) return status("running", cls.running);
-  if (cls.missingVerdict.length > 0) return status("missing_verdict", cls.missingVerdict);
-  if (cls.rejected.length > 0) return status("rejected", cls.rejected);
-  if (cls.changesNeeded.length > 0) return status("changes_pending", cls.changesNeeded);
-  if (cls.acceptedCross.length > 0) return status("accepted", cls.acceptedCross);
+  const groups = new Map<string, Array<ReviewRecord>>();
+  records.forEach((record, index) => {
+    const shas = extractProposalShas(record.userText ?? "");
+    const key = shas.length > 0 ? shas.at(-1)! : `__unhashed_${index}`;
+    const bucket = groups.get(key);
+    if (bucket === undefined) groups.set(key, [record]);
+    else bucket.push(record);
+  });
+  const cross: Array<ReviewRecord> = [];
+  const running: Array<ReviewRecord> = [];
+  const missingVerdict: Array<ReviewRecord> = [];
+  const rejected: Array<ReviewRecord> = [];
+  const changesNeeded: Array<ReviewRecord> = [];
+  const acceptedCross: Array<ReviewRecord> = [];
+  const acceptedSame: Array<ReviewRecord> = [];
+  for (const group of groups.values()) {
+    const cls = classifyRecords(group);
+    cross.push(...cls.cross);
+    running.push(...cls.running);
+    missingVerdict.push(...cls.missingVerdict);
+    rejected.push(...cls.rejected);
+    changesNeeded.push(...cls.changesNeeded);
+    acceptedCross.push(...cls.acceptedCross);
+    acceptedSame.push(...cls.acceptedSame);
+  }
+  if (running.length > 0) return status("running", running);
+  if (missingVerdict.length > 0) return status("missing_verdict", missingVerdict);
+  if (rejected.length > 0) return status("rejected", rejected);
+  if (changesNeeded.length > 0) return status("changes_pending", changesNeeded);
+  if (acceptedCross.length > 0) return status("accepted", acceptedCross);
+  if (acceptedSame.length > 0 || cross.length === 0) {
+    return status("same_family_only", acceptedSame.length > 0 ? acceptedSame : records);
+  }
   return status("none", []);
 }
-
-const RUNNING_STATUSES = new Set(["running", "starting", "queued", "preparing", "waiting"]);
 
 export interface Classified {
   readonly running: ReadonlyArray<ReviewRecord>;
   readonly missingVerdict: ReadonlyArray<ReviewRecord>;
+  readonly completedMissingVerdict: ReadonlyArray<ReviewRecord>;
+  readonly supersededAborts: ReadonlyArray<ReviewRecord>;
+  readonly unretriedAborts: ReadonlyArray<ReviewRecord>;
   readonly rejected: ReadonlyArray<ReviewRecord>;
   readonly changesNeeded: ReadonlyArray<ReviewRecord>;
   readonly acceptedCross: ReadonlyArray<ReviewRecord>;
   readonly acceptedSame: ReadonlyArray<ReviewRecord>;
   readonly crossCompleted: ReadonlyArray<ReviewRecord>;
+  readonly crossNonAccept: ReadonlyArray<ReviewRecord>;
   /** Every record whose reviewer and dispatching run are known, different families. */
   readonly cross: ReadonlyArray<ReviewRecord>;
 }
@@ -556,32 +1001,280 @@ export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classifie
   const out = {
     running: [] as Array<ReviewRecord>,
     missingVerdict: [] as Array<ReviewRecord>,
+    completedMissingVerdict: [] as Array<ReviewRecord>,
+    supersededAborts: [] as Array<ReviewRecord>,
+    unretriedAborts: [] as Array<ReviewRecord>,
     rejected: [] as Array<ReviewRecord>,
     changesNeeded: [] as Array<ReviewRecord>,
     acceptedCross: [] as Array<ReviewRecord>,
     acceptedSame: [] as Array<ReviewRecord>,
     crossCompleted: [] as Array<ReviewRecord>,
+    crossNonAccept: [] as Array<ReviewRecord>,
     cross: [] as Array<ReviewRecord>,
   };
+  const abortedNoVerdict: Array<ReviewRecord> = [];
   for (const record of records) {
     const status = (record.status || "").toLowerCase();
     const cross = isCrossFamily(record);
     if (cross) out.cross.push(record);
+    const verdict = parseVerdict(record.assistantText || "");
     if (status !== "completed" && status !== "done") {
-      (RUNNING_STATUSES.has(status) ? out.running : out.missingVerdict).push(record);
+      if (RUNNING_STATUSES.has(status)) {
+        out.running.push(record);
+      } else if (ABORTED_STATUSES.has(status) && verdict === null) {
+        abortedNoVerdict.push(record);
+      } else {
+        out.missingVerdict.push(record);
+      }
       continue;
     }
-    const verdict = parseVerdict(record.assistantText || "");
     if (verdict === null) {
+      out.completedMissingVerdict.push(record);
       out.missingVerdict.push(record);
       continue;
     }
     if (cross) out.crossCompleted.push(record);
-    if (verdict === "REJECT") out.rejected.push(record);
-    else if (verdict === "ACCEPT WITH CHANGES") out.changesNeeded.push(record);
-    else (cross ? out.acceptedCross : out.acceptedSame).push(record);
+    if (verdict === "REJECT") {
+      out.rejected.push(record);
+      if (cross) out.crossNonAccept.push(record);
+    } else if (verdict === "ACCEPT WITH CHANGES") {
+      out.changesNeeded.push(record);
+      if (cross) out.crossNonAccept.push(record);
+    } else {
+      (cross ? out.acceptedCross : out.acceptedSame).push(record);
+    }
+  }
+  const crossDoneTimestamps = out.crossCompleted
+    .map(completedDoneTsMicros)
+    .filter((us): us is bigint => us !== null);
+  for (const ab of abortedNoVerdict) {
+    const abMaxUs = abortMaxTsMicros(ab);
+    if (abMaxUs !== null && crossDoneTimestamps.some((okUs) => okUs > abMaxUs)) {
+      out.supersededAborts.push(ab);
+    } else {
+      out.unretriedAborts.push(ab);
+      out.missingVerdict.push(ab);
+    }
   }
   return out;
+}
+
+interface ProposalMeta {
+  readonly rec: ReviewRecord;
+  readonly sha: string | null;
+  readonly allShas: ReadonlySet<string>;
+  readonly priorShas: ReadonlySet<string>;
+  readonly projectId: string;
+  readonly canonPath: string | null;
+}
+
+function extractProposalMeta(rec: ReviewRecord): ProposalMeta {
+  const utext = normalizeText(rec.userText ?? "");
+  const shas = extractProposalShas(utext);
+  const priors = new Set<string>();
+  for (const found of lineMatches(utext, PRIOR_PROPOSAL_SHA_LINE_RE)) {
+    priors.add(found.match[1]!.toLowerCase());
+  }
+  const pmatch = firstLine(utext, PROPOSAL_PATH_LINE_RE);
+  const cpath = pmatch !== undefined ? canonicalPathKey(pmatch.match[1]) : null;
+  return {
+    rec,
+    sha: shas.at(-1) ?? null,
+    allShas: new Set(shas),
+    priorShas: priors,
+    projectId: rec.projectId ?? "",
+    canonPath: cpath,
+  };
+}
+
+function setsIntersect(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  for (const item of a) {
+    if (b.has(item)) return true;
+  }
+  return false;
+}
+
+function proposalLineageRecords(
+  allRecords: ReadonlyArray<ReviewRecord>,
+  targetSha: string,
+  targetCanonPath: string | null = null,
+  seedPriorSha: string | null = null,
+): Array<ProposalMeta> {
+  const metas = allRecords.map(extractProposalMeta).filter((m) => m.sha !== null);
+  if (metas.length === 0) return [];
+
+  const seedIndices = new Set<number>();
+  metas.forEach((m, i) => {
+    if (targetSha && m.allShas.has(targetSha)) seedIndices.add(i);
+    if (seedPriorSha && m.allShas.has(seedPriorSha)) seedIndices.add(i);
+  });
+  if (seedIndices.size === 0 && targetCanonPath) {
+    metas.forEach((m, i) => {
+      if (m.canonPath === targetCanonPath) seedIndices.add(i);
+    });
+  }
+  if (seedIndices.size === 0) return [];
+
+  const visited = new Set<number>(seedIndices);
+  const queue = [...seedIndices];
+  while (queue.length > 0) {
+    const cur = metas[queue.shift()!]!;
+    for (let j = 0; j < metas.length; j++) {
+      if (visited.has(j)) continue;
+      const other = metas[j]!;
+      const connected =
+        setsIntersect(cur.allShas, other.allShas) ||
+        setsIntersect(cur.allShas, other.priorShas) ||
+        setsIntersect(other.allShas, cur.priorShas) ||
+        (cur.projectId.length > 0 &&
+          cur.projectId === other.projectId &&
+          cur.canonPath !== null &&
+          cur.canonPath === other.canonPath);
+      if (connected) {
+        visited.add(j);
+        queue.push(j);
+      }
+    }
+  }
+  return [...visited].sort((a, b) => a - b).map((i) => metas[i]!);
+}
+
+function isPostCutoffLineage(lineageMetas: ReadonlyArray<ProposalMeta>, cutoffUs: bigint): boolean {
+  if (lineageMetas.length === 0) return true;
+  let minUs: bigint | null = null;
+  for (const m of lineageMetas) {
+    const us = parseIsoUtcMicros(m.rec.createdAt);
+    if (us !== null && (minUs === null || us < minUs)) minUs = us;
+  }
+  if (minUs === null) return true;
+  return minUs >= cutoffUs;
+}
+
+interface NonAcceptRun {
+  readonly contentSha: string;
+  readonly threadId: string;
+  readonly rec: ReviewRecord;
+}
+
+function countCompletedNonAcceptedRuns(
+  byHash: ReadonlyMap<string, ReadonlyArray<ReviewRecord>>,
+): Array<NonAcceptRun> {
+  const runs: Array<NonAcceptRun> = [];
+  const seen = new Set<string>();
+  const entries = [...byHash.entries()].sort(([a], [b]) => cmpAscii(a, b));
+  for (const [contentSha, recs] of entries) {
+    const cls = classifyRecords(recs);
+    for (const rec of cls.crossNonAccept) {
+      const runKey = `${rec.threadId || ""}\0${rec.runId || ""}`;
+      if (seen.has(runKey)) continue;
+      seen.add(runKey);
+      runs.push({ contentSha, threadId: rec.threadId || "", rec });
+    }
+  }
+  return runs;
+}
+
+function countNonAcceptedRounds(
+  byHash: ReadonlyMap<string, ReadonlyArray<ReviewRecord>>,
+): Map<string, Array<ReviewRecord>> {
+  const nonAccepted = new Map<string, Array<ReviewRecord>>();
+  const entries = [...byHash.entries()].sort(([a], [b]) => cmpAscii(a, b));
+  for (const [contentSha, recs] of entries) {
+    const cls = classifyRecords(recs);
+    const unanimousAccept =
+      cls.acceptedCross.length > 0 &&
+      cls.rejected.length === 0 &&
+      cls.changesNeeded.length === 0 &&
+      cls.running.length === 0 &&
+      cls.missingVerdict.length === 0;
+    if (cls.crossNonAccept.length > 0 && !unanimousAccept) {
+      nonAccepted.set(contentSha, [...cls.crossNonAccept]);
+    }
+  }
+  return nonAccepted;
+}
+
+function formatProposalCapMessage(nonAcceptRuns: ReadonlyArray<NonAcceptRun>): string {
+  const bySha = new Map<string, Array<string>>();
+  for (const item of nonAcceptRuns) {
+    const list = bySha.get(item.contentSha);
+    if (list === undefined) bySha.set(item.contentSha, [item.threadId]);
+    else list.push(item.threadId);
+  }
+  const details = [...bySha.entries()]
+    .sort(([a], [b]) => cmpAscii(a, b))
+    .map(([h, tids]) => `${h.slice(0, 12)} (${tids.join(",")})`)
+    .join("; ");
+  return (
+    `BLOCKED: TWO_ROUND_CAP_REACHED ${DASH} ${nonAcceptRuns.length} completed non-accepted proposal review runs ` +
+    `reached the ${MAX_PROPOSAL_REJECTED_ROUNDS}-round cap [${details}]. ` +
+    "Stop and escalate as SPLIT after Round 2 or return to jbk with a different approach."
+  );
+}
+
+function formatFiveRoundCapMessage(
+  nonAccepted: ReadonlyMap<string, ReadonlyArray<ReviewRecord>>,
+): string {
+  const details = [...nonAccepted.entries()]
+    .sort(([a], [b]) => cmpAscii(a, b))
+    .map(([h, recs]) => `${h.slice(0, 12)} (${recs.map((r) => r.threadId).join(",")})`)
+    .join("; ");
+  return (
+    `BLOCKED: FIVE_ROUND_CAP_REACHED ${DASH} ${nonAccepted.size} distinct non-accepted review rounds ` +
+    `reached the ${MAX_BUILD_REJECTED_ROUNDS}-round cap [${details}]. ` +
+    "Stop and return to jbk with what kept failing and a different approach."
+  );
+}
+
+function findCitedPriorSplitReviews(
+  splitSec: string,
+  sha: string,
+  byHash: ReadonlyMap<string, ReadonlyArray<ReviewRecord>>,
+  options: { readonly requireNonAccept: boolean; readonly beforeTs: bigint | null },
+): { readonly priorRounds: number; readonly priorRecords: Array<ReviewRecord> } {
+  const priorHashes: Array<string> = [];
+  const seenHashes = new Set<string>();
+  SHA64_RE.lastIndex = 0;
+  for (const match of splitSec.matchAll(SHA64_RE)) {
+    const h = match[1]!.toLowerCase();
+    if (h === sha || seenHashes.has(h)) continue;
+    seenHashes.add(h);
+    priorHashes.push(h);
+  }
+  const priorRecords: Array<ReviewRecord> = [];
+  let priorRounds = 0;
+  for (const ph of priorHashes) {
+    const precs = byHash.get(ph);
+    if (!precs || precs.length === 0) continue;
+    const pcls = classifyRecords(precs);
+    let qualifying = options.requireNonAccept ? pcls.crossNonAccept : pcls.crossCompleted;
+    if (options.beforeTs !== null) {
+      const limit = options.beforeTs;
+      qualifying = qualifying.filter((r) => {
+        const pts = completedDoneTsMicros(r);
+        return pts !== null && pts < limit;
+      });
+    }
+    if (qualifying.length > 0) {
+      priorRounds += 1;
+      priorRecords.push(...qualifying);
+    }
+  }
+  return { priorRounds, priorRecords };
+}
+
+function missingVerdictLine(cls: Classified): string {
+  const missingIds = ids(cls.missingVerdict).join(",");
+  if (cls.unretriedAborts.length === cls.missingVerdict.length) {
+    return (
+      `BLOCKED: MISSING_VERDICT_LINE ${DASH} Aborted/failed review(s) ${missingIds} did not finish with a verdict. ` +
+      "Way out: retry the cross-family review on the same hash, or revise and re-hash with `proposal_gate.py brief <draft>`."
+    );
+  }
+  return (
+    `BLOCKED: MISSING_VERDICT_LINE ${DASH} Completed/stopped review(s) ${missingIds} lack a standalone \`VERDICT:\` line. ` +
+    "Way out: edit the draft, re-hash with `proposal_gate.py brief <draft>`, and run a fresh review."
+  );
 }
 
 export interface GateResult {
@@ -603,9 +1296,12 @@ export interface GateResult {
   readonly families: ReadonlyArray<Family>;
 }
 
-export type ReviewLookup = (
-  sha256: string,
-) => Effect.Effect<ReadonlyArray<ReviewRecord>, ProposalGateDbError>;
+export type ReviewLookup = () => Effect.Effect<ReadonlyArray<ReviewRecord>, ProposalGateDbError>;
+
+export interface CheckDraftOptions {
+  readonly draftPath?: string | undefined;
+  readonly capCutoff?: string | undefined;
+}
 
 const ids = (records: ReadonlyArray<ReviewRecord>) => records.map((record) => record.threadId);
 const uniqueFamilies = (records: ReadonlyArray<ReviewRecord>) => [
@@ -615,7 +1311,8 @@ const uniqueFamilies = (records: ReadonlyArray<ReviewRecord>) => [
 /** `proposal_gate.py check` on a draft's bytes. Never fails: an unreadable database is DB_UNAVAILABLE. */
 export const checkDraftBytes = (
   bytes: Uint8Array,
-  lookup: ReviewLookup,
+  lookupAll: ReviewLookup,
+  options?: CheckDraftOptions,
 ): Effect.Effect<GateResult> => {
   const raw = decodeDraftBytes(bytes);
   if (raw === undefined) {
@@ -633,92 +1330,183 @@ export const checkDraftBytes = (
       families: [],
     });
   }
-  return checkDraftText(raw, lookup);
+  return checkDraftText(raw, lookupAll, options);
 };
 
-export const checkDraftText: (raw: string, lookup: ReviewLookup) => Effect.Effect<GateResult> =
-  Effect.fn("ProposalGate.checkDraftText")(function* (raw: string, lookup: ReviewLookup) {
-    const { body, error } = splitHashedBody(raw);
-    const summary = validateSummary(body);
-    const sha = canonicalSha256(body);
-    const base = {
-      text: normalizeText(raw),
-      sha256: sha,
-      splitError: error,
-      summaryOk: summary.ok,
-      summaryMessage: summary.message,
-    };
-    const blocked = (
-      code: GateCode,
-      line: string,
-      records: ReadonlyArray<ReviewRecord> = [],
-    ): GateResult => ({
-      ...base,
-      code,
-      ok: false,
-      exitCode: 2,
-      line,
-      reviewThreadIds: ids(records),
-      families: [],
-    });
-    if (error !== null) {
-      return blocked(
-        error,
-        `BLOCKED: ${error} ${DASH} Do not place any \`## \` heading after \`## Review History\`.`,
-      );
-    }
-    if (!summary.ok)
-      return blocked("MISSING_SUMMARY", `BLOCKED: MISSING_SUMMARY ${DASH} ${summary.message}`);
+export const checkDraftText: (
+  raw: string,
+  lookupAll: ReviewLookup,
+  options?: CheckDraftOptions,
+) => Effect.Effect<GateResult> = Effect.fn("ProposalGate.checkDraftText")(function* (
+  raw: string,
+  lookupAll: ReviewLookup,
+  options?: CheckDraftOptions,
+) {
+  const { body, error } = splitHashedBody(raw);
+  const summary = validateSummary(body);
+  const sha = canonicalSha256(body);
+  const base = {
+    text: normalizeText(raw),
+    sha256: sha,
+    splitError: error,
+    summaryOk: summary.ok,
+    summaryMessage: summary.message,
+  };
+  const blocked = (
+    code: GateCode,
+    line: string,
+    records: ReadonlyArray<ReviewRecord> = [],
+  ): GateResult => ({
+    ...base,
+    code,
+    ok: false,
+    exitCode: 2,
+    line,
+    reviewThreadIds: [...new Set(ids(records))],
+    families: [],
+  });
 
-    const unavailable = (cause: ProposalGateDbError) =>
-      blocked("DB_UNAVAILABLE", `BLOCKED: DB_UNAVAILABLE ${DASH} ${cause.message}`);
-    const records = yield* lookup(sha).pipe(Effect.result);
-    if (records._tag === "Failure") return unavailable(records.failure);
-    if (records.success.length === 0) {
-      return blocked(
-        "NO_REVIEW",
-        `BLOCKED: NO_REVIEW ${DASH} No delegated review child found for PROPOSAL_SHA256 ${sha}. ` +
-          "Run `proposal_gate.py brief <draft>` and dispatch a cross-family review.",
-      );
-    }
-    const cls = classifyRecords(records.success);
-    if (cls.running.length > 0) {
-      return blocked(
-        "REVIEW_RUNNING",
-        `BLOCKED: REVIEW_RUNNING ${DASH} Wait for running review(s): ${ids(cls.running).join(",")}`,
-        cls.running,
-      );
-    }
-    if (cls.missingVerdict.length > 0) {
-      return blocked(
-        "MISSING_VERDICT_LINE",
-        `BLOCKED: MISSING_VERDICT_LINE ${DASH} Completed/stopped review(s) ${ids(cls.missingVerdict).join(",")} lack a standalone \`VERDICT:\` line. ` +
-          "Way out: edit the draft, re-hash with `proposal_gate.py brief <draft>`, and run a fresh review.",
-        cls.missingVerdict,
-      );
-    }
+  const rawCutoff = options?.capCutoff === undefined ? PROPOSAL_CAP_CUTOFF_UTC : options.capCutoff;
+  const cutoffUs = parseIsoUtcMicros(rawCutoff);
+  if (cutoffUs === null) {
+    return blocked(
+      "INVALID_CAP_CUTOFF",
+      `BLOCKED: INVALID_CAP_CUTOFF ${DASH} Invalid ISO-8601 UTC cutoff: ${pyRepr(rawCutoff)}`,
+    );
+  }
+  if (error !== null) {
+    return blocked(
+      error,
+      `BLOCKED: ${error} ${DASH} Do not place any \`## \` heading after \`## Review History\`.`,
+    );
+  }
+  if (!summary.ok) {
+    return blocked("MISSING_SUMMARY", `BLOCKED: MISSING_SUMMARY ${DASH} ${summary.message}`);
+  }
 
-    const splitSection = extractSection(body, "Split positions");
+  const unavailable = (cause: ProposalGateDbError) =>
+    blocked("DB_UNAVAILABLE", `BLOCKED: DB_UNAVAILABLE ${DASH} ${cause.message}`);
+  const allResult = yield* lookupAll().pipe(Effect.result);
+  if (allResult._tag === "Failure") return unavailable(allResult.failure);
+
+  const canonKey = canonicalPathKey(options?.draftPath);
+  const lineageMetas = proposalLineageRecords(allResult.success, sha, canonKey);
+  const byHash = new Map<string, Array<ReviewRecord>>();
+  for (const m of lineageMetas) {
+    const list = byHash.get(m.sha!);
+    if (list === undefined) byHash.set(m.sha!, [m.rec]);
+    else list.push(m.rec);
+  }
+  const postCutoff = isPostCutoffLineage(lineageMetas, cutoffUs);
+  let nonAcceptedPreCutoff: Map<string, Array<ReviewRecord>> = new Map();
+
+  if (postCutoff) {
+    const nonAcceptRuns = countCompletedNonAcceptedRuns(byHash);
+    const totalNonAccepted = nonAcceptRuns.length;
+    if (totalNonAccepted > MAX_PROPOSAL_REJECTED_ROUNDS) {
+      return blocked(
+        "TWO_ROUND_CAP_REACHED",
+        formatProposalCapMessage(nonAcceptRuns),
+        nonAcceptRuns.map((r) => r.rec),
+      );
+    }
+    if (totalNonAccepted === MAX_PROPOSAL_REJECTED_ROUNDS) {
+      const currentNonAcceptRuns = nonAcceptRuns.filter((item) => item.contentSha === sha);
+      const priorNonAcceptRuns = nonAcceptRuns.filter((item) => item.contentSha !== sha);
+      if (!(priorNonAcceptRuns.length === 1 && currentNonAcceptRuns.length === 1)) {
+        return blocked(
+          "TWO_ROUND_CAP_REACHED",
+          formatProposalCapMessage(nonAcceptRuns),
+          nonAcceptRuns.map((r) => r.rec),
+        );
+      }
+      const records = byHash.get(sha) ?? [];
+      const cls = classifyRecords(records);
+      if (cls.running.length > 0) {
+        return blocked(
+          "REVIEW_RUNNING",
+          `BLOCKED: REVIEW_RUNNING ${DASH} Wait for running review(s): ${ids(cls.running).join(",")}`,
+          cls.running,
+        );
+      }
+      if (cls.missingVerdict.length > 0) {
+        return blocked("MISSING_VERDICT_LINE", missingVerdictLine(cls), cls.missingVerdict);
+      }
+      const splitSec = extractSection(body, "Split positions");
+      const curTs = completedDoneTsMicros(currentNonAcceptRuns[0]!.rec);
+      if (
+        curTs !== null &&
+        cls.crossCompleted.length > 0 &&
+        (cls.rejected.length > 0 || cls.changesNeeded.length > 0) &&
+        splitSec &&
+        codePoints(splitSec.replace(PY_SPACE_RUN, "")) >= MIN_RECAP_CHARS
+      ) {
+        const { priorRounds, priorRecords } = findCitedPriorSplitReviews(splitSec, sha, byHash, {
+          requireNonAccept: true,
+          beforeTs: curTs,
+        });
+        if (priorRounds >= 1) {
+          const all = [...new Set([...ids(priorRecords), ...ids(cls.crossCompleted)])];
+          return {
+            ...base,
+            code: "SPLIT" as const,
+            ok: true,
+            exitCode: 0,
+            line: `GATE_STAMP: SPLIT sha256=${sha.slice(0, 12)} reviews=${all.join(",")}\n${CHAT_REPLY_REMINDER}`,
+            reviewThreadIds: all,
+            families: uniqueFamilies([...priorRecords, ...cls.crossCompleted]),
+          } satisfies GateResult;
+        }
+      }
+      return blocked(
+        "TWO_ROUND_CAP_REACHED",
+        formatProposalCapMessage(nonAcceptRuns),
+        nonAcceptRuns.map((r) => r.rec),
+      );
+    }
+  } else {
+    nonAcceptedPreCutoff = countNonAcceptedRounds(byHash);
+    if (nonAcceptedPreCutoff.size >= MAX_BUILD_REJECTED_ROUNDS) {
+      return blocked(
+        "FIVE_ROUND_CAP_REACHED",
+        formatFiveRoundCapMessage(nonAcceptedPreCutoff),
+        [...nonAcceptedPreCutoff.values()].flat(),
+      );
+    }
+  }
+
+  const records = byHash.get(sha) ?? [];
+  if (records.length === 0) {
+    return blocked(
+      "NO_REVIEW",
+      `BLOCKED: NO_REVIEW ${DASH} No delegated review child found for PROPOSAL_SHA256 ${sha}. ` +
+        "Run `proposal_gate.py brief <draft>` and dispatch a cross-family review.",
+    );
+  }
+  const cls = classifyRecords(records);
+  if (cls.running.length > 0) {
+    return blocked(
+      "REVIEW_RUNNING",
+      `BLOCKED: REVIEW_RUNNING ${DASH} Wait for running review(s): ${ids(cls.running).join(",")}`,
+      cls.running,
+    );
+  }
+  if (cls.missingVerdict.length > 0) {
+    return blocked("MISSING_VERDICT_LINE", missingVerdictLine(cls), cls.missingVerdict);
+  }
+
+  if (!postCutoff) {
+    const splitSec = extractSection(body, "Split positions");
     if (
       cls.crossCompleted.length > 0 &&
       (cls.rejected.length > 0 || cls.changesNeeded.length > 0) &&
-      splitSection &&
-      codePoints(splitSection.replace(PY_SPACE_RUN, "")) >= MIN_RECAP_CHARS
+      splitSec &&
+      codePoints(splitSec.replace(PY_SPACE_RUN, "")) >= MIN_RECAP_CHARS
     ) {
-      const priorHashes = [
-        ...new Set([...splitSection.matchAll(SHA64_RE)].map((match) => match[1]!)),
-      ].filter((hash) => hash !== sha);
-      const priorRecords: Array<ReviewRecord> = [];
-      let priorRounds = 0;
-      for (const hash of priorHashes) {
-        const prior = yield* lookup(hash).pipe(Effect.result);
-        if (prior._tag === "Failure") return unavailable(prior.failure);
-        const priorCls = classifyRecords(prior.success);
-        if (priorCls.crossCompleted.length > 0) {
-          priorRounds += 1;
-          priorRecords.push(...priorCls.crossCompleted);
-        }
-      }
+      const { priorRounds, priorRecords } = findCitedPriorSplitReviews(splitSec, sha, byHash, {
+        requireNonAccept: false,
+        beforeTs: null,
+      });
       if (priorRounds >= 1) {
         const all = [...new Set([...ids(priorRecords), ...ids(cls.crossCompleted)])];
         return {
@@ -726,49 +1514,60 @@ export const checkDraftText: (raw: string, lookup: ReviewLookup) => Effect.Effec
           code: "SPLIT" as const,
           ok: true,
           exitCode: 0,
-          line: `GATE_STAMP: SPLIT sha256=${sha.slice(0, 12)} reviews=${all.join(",")}`,
+          line: `GATE_STAMP: SPLIT sha256=${sha.slice(0, 12)} reviews=${all.join(",")}\n${CHAT_REPLY_REMINDER}`,
           reviewThreadIds: all,
           families: uniqueFamilies([...priorRecords, ...cls.crossCompleted]),
         } satisfies GateResult;
       }
     }
+  }
 
-    if (cls.rejected.length > 0) {
-      return blocked(
-        "REVIEW_REJECTED",
-        `BLOCKED: REVIEW_REJECTED ${DASH} Review(s) ${ids(cls.rejected).join(",")} returned VERDICT: REJECT. ` +
-          "Revise the draft, re-run `proposal_gate.py brief <draft>`, and run Round 2 (or add `## Split positions` after Round 2).",
-        cls.rejected,
-      );
-    }
-    if (cls.changesNeeded.length > 0) {
-      return blocked(
-        "CHANGES_NEED_CONFIRMATION",
-        `BLOCKED: CHANGES_NEED_CONFIRMATION ${DASH} Review(s) ${ids(cls.changesNeeded).join(",")} returned VERDICT: ACCEPT WITH CHANGES. ` +
-          "Adopt the changes and run `proposal_gate.py brief <new-draft> --confirm <old-draft>` for cross-family confirmation.",
-        cls.changesNeeded,
-      );
-    }
-    if (cls.acceptedCross.length > 0) {
-      return {
-        ...base,
-        code: "READY" as const,
-        ok: true,
-        exitCode: 0,
-        line: `GATE_STAMP: READY sha256=${sha.slice(0, 12)} review=${ids(cls.acceptedCross).join(",")}`,
-        reviewThreadIds: ids(cls.acceptedCross),
-        families: uniqueFamilies(cls.acceptedCross),
-      } satisfies GateResult;
-    }
-    if (cls.acceptedSame.length > 0) {
-      return blocked(
-        "SAME_FAMILY",
-        `BLOCKED: SAME_FAMILY ${DASH} Matching review(s) ${ids(cls.acceptedSame).join(",")} ran on the same model family as the dispatching run.`,
-        cls.acceptedSame,
-      );
-    }
+  if (cls.rejected.length > 0) {
     return blocked(
-      "NO_REVIEW",
-      `BLOCKED: NO_REVIEW ${DASH} No qualifying cross-family review found for PROPOSAL_SHA256 ${sha}.`,
+      "REVIEW_REJECTED",
+      `BLOCKED: REVIEW_REJECTED ${DASH} Review(s) ${ids(cls.rejected).join(",")} returned VERDICT: REJECT. ` +
+        "Revise the draft, re-run `proposal_gate.py brief <draft>`, and run Round 2 (or add `## Split positions` after Round 2).",
+      cls.rejected,
     );
-  });
+  }
+  if (cls.changesNeeded.length > 0) {
+    return blocked(
+      "CHANGES_NEED_CONFIRMATION",
+      `BLOCKED: CHANGES_NEED_CONFIRMATION ${DASH} Review(s) ${ids(cls.changesNeeded).join(",")} returned VERDICT: ACCEPT WITH CHANGES. ` +
+        "Adopt the changes and run `proposal_gate.py brief <new-draft> --confirm <old-draft>` for cross-family confirmation.",
+      cls.changesNeeded,
+    );
+  }
+  if (cls.acceptedCross.length > 0) {
+    if (!postCutoff && nonAcceptedPreCutoff.size >= PREMISE_CHECK_ROUNDS) {
+      const pc = validatePremiseCheckBody(body);
+      if (!pc.ok) {
+        return blocked(
+          "PREMISE_CHECK_REQUIRED",
+          `BLOCKED: PREMISE_CHECK_REQUIRED ${DASH} ${nonAcceptedPreCutoff.size} prior non-accepted rounds in lineage. ${pc.message}`,
+          cls.acceptedCross,
+        );
+      }
+    }
+    return {
+      ...base,
+      code: "READY" as const,
+      ok: true,
+      exitCode: 0,
+      line: `GATE_STAMP: READY sha256=${sha.slice(0, 12)} review=${ids(cls.acceptedCross).join(",")}\n${CHAT_REPLY_REMINDER}`,
+      reviewThreadIds: ids(cls.acceptedCross),
+      families: uniqueFamilies(cls.acceptedCross),
+    } satisfies GateResult;
+  }
+  if (cls.acceptedSame.length > 0) {
+    return blocked(
+      "SAME_FAMILY",
+      `BLOCKED: SAME_FAMILY ${DASH} Matching review(s) ${ids(cls.acceptedSame).join(",")} ran on the same model family as the dispatching run.`,
+      cls.acceptedSame,
+    );
+  }
+  return blocked(
+    "NO_REVIEW",
+    `BLOCKED: NO_REVIEW ${DASH} No qualifying cross-family review found for PROPOSAL_SHA256 ${sha}.`,
+  );
+});

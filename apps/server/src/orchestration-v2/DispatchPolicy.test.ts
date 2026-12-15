@@ -24,6 +24,7 @@ import {
   isAppOwnedDelegatedChild,
   layerFromPath,
   policyModel,
+  reconcileRemoteDispatch,
   unnamedSwitchRefusal,
 } from "./DispatchPolicy.ts";
 import { editRow, makePolicyWriter, rawLivePolicy } from "./testkit/DispatchPolicyFixture.ts";
@@ -961,5 +962,380 @@ describe("DispatchPolicy", () => {
         Layer.mergeAll(NodeServices.layer, Logger.layer([logger], { mergeWithExisting: false })),
       ),
     );
+  });
+
+  it("decideDispatch uses modelSelection.options wording on t3_thread_launch while preserving delegate_task", () => {
+    const solMediumLaunch = decideDispatch(
+      codexTarget("gpt-6.2-sol", {
+        surface: "t3_thread_launch",
+        options: [effort("medium")],
+        explicitOptionIds: explicitEffort,
+        genuineInheritance: false,
+      }),
+    );
+    assert.deepStrictEqual(solMediumLaunch, {
+      kind: "refuse",
+      message:
+        'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass modelSelection.options with { id: "reasoningEffort", value: "ultra" }.',
+    });
+
+    const solInheritedLaunch = decideDispatch(
+      codexTarget("gpt-6.2-sol", {
+        surface: "t3_thread_launch",
+        options: [effort("medium")],
+        genuineInheritance: true,
+      }),
+    );
+    assert.deepStrictEqual(solInheritedLaunch, {
+      kind: "refuse",
+      message:
+        'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass modelSelection.options with { id: "reasoningEffort", value: "ultra" }.',
+    });
+
+    const astraOmittedLaunch = decideDispatch(
+      codexTarget("gpt-6.2-astra", {
+        surface: "t3_thread_launch",
+        genuineInheritance: false,
+      }),
+    );
+    assert.deepStrictEqual(astraOmittedLaunch, {
+      kind: "refuse",
+      message:
+        'gpt-6.2-astra needs an explicit reasoningEffort in modelSelection.options: one of "high", "ultra".',
+    });
+
+    const astraCarriedLaunch = decideDispatch(
+      codexTarget("gpt-6.2-astra", {
+        surface: "t3_thread_launch",
+        options: [effort("high")],
+        genuineInheritance: false,
+      }),
+    );
+    assert.deepStrictEqual(astraCarriedLaunch, {
+      kind: "refuse",
+      message:
+        'gpt-6.2-astra needs an explicit reasoningEffort in modelSelection.options: one of "high", "ultra".',
+    });
+
+    const solMediumDelegate = decideDispatch(
+      codexTarget("gpt-6.2-sol", {
+        surface: "delegate_task",
+        options: [effort("medium")],
+        explicitOptionIds: explicitEffort,
+      }),
+    );
+    assert.deepStrictEqual(solMediumDelegate, {
+      kind: "refuse",
+      message:
+        'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass target.options.reasoningEffort: "ultra".',
+    });
+
+    const astraOmittedDelegate = decideDispatch(
+      codexTarget("gpt-6.2-astra", {
+        surface: "delegate_task",
+      }),
+    );
+    assert.deepStrictEqual(astraOmittedDelegate, {
+      kind: "refuse",
+      message:
+        'gpt-6.2-astra needs an explicit target.options.reasoningEffort: one of "high", "ultra".',
+    });
+  });
+
+  it("decideDispatch fills gemini-4-neon defaultEffort high, keeps explicit thought_level, and preserves non-effort options", () => {
+    const raw = rawLivePolicy();
+    editRow(raw, "gemini-4-neon", {
+      providerDriver: "antigravity",
+      effortOption: "thought_level",
+      defaultEffort: "high",
+      allowedEfforts: ["medium", "high", "xhigh"],
+      tier: "1-3",
+    });
+    const policy = decodeOrThrow(raw);
+    const geminiTarget = (overrides: Partial<DecideInput> = {}): DecideInput => ({
+      policy,
+      surface: "t3_thread_launch",
+      driver: "antigravity",
+      instanceId: "antigravity_jk10",
+      model: "gemini-4-neon",
+      canonicalModel: "gemini-4-neon",
+      options: undefined,
+      explicitOptionIds: new Set(),
+      genuineInheritance: false,
+      reasoningOptionId: "thought_level",
+      canFill: () => true,
+      ...overrides,
+    });
+
+    const filled = decideDispatch(
+      geminiTarget({
+        options: [{ id: "grounding", value: true }],
+        explicitOptionIds: new Set(["grounding"]),
+      }),
+    );
+    assert.deepStrictEqual(filled, {
+      kind: "accept",
+      options: [
+        { id: "grounding", value: true },
+        { id: "thought_level", value: "high" },
+      ],
+      dispatch: {
+        model: "gemini-4-neon",
+        effort: { id: "thought_level", value: "high" },
+        effortSource: "policy-default",
+      },
+    });
+
+    const explicitMedium = decideDispatch(
+      geminiTarget({
+        options: [
+          { id: "grounding", value: true },
+          { id: "thought_level", value: "medium" },
+        ],
+        explicitOptionIds: new Set(["grounding", "thought_level"]),
+      }),
+    );
+    assert.deepStrictEqual(explicitMedium, {
+      kind: "accept",
+      options: [
+        { id: "grounding", value: true },
+        { id: "thought_level", value: "medium" },
+      ],
+      dispatch: {
+        model: "gemini-4-neon",
+        effort: { id: "thought_level", value: "medium" },
+        effortSource: "explicit",
+      },
+    });
+  });
+
+  it("reconcileRemoteDispatch reconciles matching, legacy ultracode, receiver-only fills, and rejects mismatches", () => {
+    const policy = livePolicy();
+
+    // 1. Matching effort is kept unchanged.
+    assert.deepStrictEqual(
+      reconcileRemoteDispatch({
+        policy,
+        driver: "codex",
+        canonicalModel: "gpt-6.2-sol",
+        dispatch: {
+          model: "gpt-6.2-sol",
+          effort: { id: "reasoningEffort", value: "ultra" },
+          effortSource: "policy-default",
+        },
+        launchedOptions: [{ id: "reasoningEffort", value: "ultra" }],
+      }),
+      {
+        kind: "ok",
+        dispatch: {
+          model: "gpt-6.2-sol",
+          effort: { id: "reasoningEffort", value: "ultra" },
+          effortSource: "policy-default",
+        },
+      },
+    );
+
+    // 2. Matching absent effort stays provider-default.
+    assert.deepStrictEqual(
+      reconcileRemoteDispatch({
+        policy: undefined,
+        driver: undefined,
+        canonicalModel: "gpt-5.4",
+        dispatch: {
+          model: "gpt-5.4",
+          effort: null,
+          effortSource: "provider-default",
+        },
+        launchedOptions: undefined,
+      }),
+      {
+        kind: "ok",
+        dispatch: {
+          model: "gpt-5.4",
+          effort: null,
+          effortSource: "provider-default",
+        },
+      },
+    );
+
+    // 3. Legacy Claude ultracode -> xhigh + ultracode: true preserves explicit provenance (no sender policy).
+    assert.deepStrictEqual(
+      reconcileRemoteDispatch({
+        policy: undefined,
+        driver: undefined,
+        canonicalModel: "claude-opus-5-5",
+        dispatch: {
+          model: "claude-opus-5-5",
+          effort: { id: "effort", value: "ultracode" },
+          effortSource: "explicit",
+        },
+        launchedOptions: [
+          { id: "effort", value: "xhigh" },
+          { id: "ultracode", value: true },
+        ],
+      }),
+      {
+        kind: "ok",
+        dispatch: {
+          model: "claude-opus-5-5",
+          effort: { id: "effort", value: "xhigh" },
+          effortSource: "explicit",
+        },
+      },
+    );
+
+    // 3b. Legacy Claude ultracode also reconciles when sender policy permits xhigh.
+    assert.deepStrictEqual(
+      reconcileRemoteDispatch({
+        policy,
+        driver: "claudeAgent",
+        canonicalModel: "claude-opus-5-5",
+        dispatch: {
+          model: "claude-opus-5-5",
+          effort: { id: "effort", value: "ultracode" },
+          effortSource: "explicit",
+        },
+        launchedOptions: [
+          { id: "effort", value: "xhigh" },
+          { id: "ultracode", value: true },
+        ],
+      }),
+      {
+        kind: "ok",
+        dispatch: {
+          model: "claude-opus-5-5",
+          effort: { id: "effort", value: "xhigh" },
+          effortSource: "explicit",
+        },
+      },
+    );
+
+    // 3c. Explicit ultracode: false falls outside legacy equivalence and is rejected.
+    const ultracodeFalse = reconcileRemoteDispatch({
+      policy: undefined,
+      driver: undefined,
+      canonicalModel: "claude-opus-5-5",
+      dispatch: {
+        model: "claude-opus-5-5",
+        effort: { id: "effort", value: "ultracode" },
+        effortSource: "explicit",
+      },
+      launchedOptions: [
+        { id: "effort", value: "xhigh" },
+        { id: "ultracode", value: false },
+      ],
+    });
+    assert.strictEqual(ultracodeFalse.kind, "mismatch");
+
+    // 3d. Legacy Claude ultracode is rejected when sender policy forbids xhigh.
+    const lockedHighRaw = rawLivePolicy();
+    editRow(lockedHighRaw, "claude-opus-5-5", {
+      defaultEffort: "high",
+      lockedEffort: "high",
+      allowedEfforts: ["high"],
+    });
+    const ultracodeForbidden = reconcileRemoteDispatch({
+      policy: decodeOrThrow(lockedHighRaw),
+      driver: "claudeAgent",
+      canonicalModel: "claude-opus-5-5",
+      dispatch: {
+        model: "claude-opus-5-5",
+        effort: { id: "effort", value: "ultracode" },
+        effortSource: "explicit",
+      },
+      launchedOptions: [
+        { id: "effort", value: "xhigh" },
+        { id: "ultracode", value: true },
+      ],
+    });
+    assert.strictEqual(ultracodeForbidden.kind, "mismatch");
+
+    // 4. Receiver-only fill promoted to policy-default when sender has no policy.
+    assert.deepStrictEqual(
+      reconcileRemoteDispatch({
+        policy: undefined,
+        driver: undefined,
+        canonicalModel: "gpt-6.2-sol",
+        dispatch: {
+          model: "gpt-6.2-sol",
+          effort: null,
+          effortSource: "provider-default",
+        },
+        launchedOptions: [{ id: "reasoningEffort", value: "ultra" }],
+      }),
+      {
+        kind: "ok",
+        dispatch: {
+          model: "gpt-6.2-sol",
+          effort: { id: "reasoningEffort", value: "ultra" },
+          effortSource: "policy-default",
+        },
+      },
+    );
+
+    // 4b. Receiver-only fill permitted by sender policy is promoted to policy-default.
+    assert.deepStrictEqual(
+      reconcileRemoteDispatch({
+        policy,
+        driver: "claudeAgent",
+        canonicalModel: "claude-opus-5-5",
+        dispatch: {
+          model: "claude-opus-5-5",
+          effort: null,
+          effortSource: "provider-default",
+        },
+        launchedOptions: [{ id: "effort", value: "medium" }],
+      }),
+      {
+        kind: "ok",
+        dispatch: {
+          model: "claude-opus-5-5",
+          effort: { id: "effort", value: "medium" },
+          effortSource: "policy-default",
+        },
+      },
+    );
+
+    // 4c. Receiver-only fill forbidden by sender policy is rejected.
+    const forbiddenFill = reconcileRemoteDispatch({
+      policy,
+      driver: "claudeAgent",
+      canonicalModel: "claude-opus-5-5",
+      dispatch: {
+        model: "claude-opus-5-5",
+        effort: null,
+        effortSource: "provider-default",
+      },
+      launchedOptions: [{ id: "effort", value: "low" }],
+    });
+    assert.strictEqual(forbiddenFill.kind, "mismatch");
+
+    // 5. Incompatible post-launch effort change is rejected.
+    const changed = reconcileRemoteDispatch({
+      policy,
+      driver: "codex",
+      canonicalModel: "gpt-6.2-astra",
+      dispatch: {
+        model: "gpt-6.2-astra",
+        effort: { id: "reasoningEffort", value: "high" },
+        effortSource: "explicit",
+      },
+      launchedOptions: [{ id: "reasoningEffort", value: "low" }],
+    });
+    assert.strictEqual(changed.kind, "mismatch");
+
+    // 5b. Dropped sender effort is rejected.
+    const dropped = reconcileRemoteDispatch({
+      policy: undefined,
+      driver: undefined,
+      canonicalModel: "gpt-6.2-astra",
+      dispatch: {
+        model: "gpt-6.2-astra",
+        effort: { id: "reasoningEffort", value: "high" },
+        effortSource: "explicit",
+      },
+      launchedOptions: [],
+    });
+    assert.strictEqual(dropped.kind, "mismatch");
   });
 });
