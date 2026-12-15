@@ -29,6 +29,7 @@ import type {
   ModelCapabilities,
   ProviderOptionDescriptor,
   ServerProviderModel,
+  ServerProviderPlugin,
   ServerProviderSkill,
 } from "@t3tools/contracts";
 import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
@@ -40,6 +41,11 @@ import {
   codexUsesStrictConfig,
   resolveCodexLaunchArgs,
 } from "./codexLaunchArgs.ts";
+import {
+  codexSkillPlugin,
+  readCodexInstalledPlugins,
+  readCodexWorkspaceCatalog,
+} from "./codexPluginCatalog.ts";
 import {
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
@@ -166,6 +172,8 @@ export interface CodexAppServerProviderSnapshot {
   readonly daybreakEnabled?: boolean | undefined;
   readonly cyberAccessProgramsUnavailable?: boolean | undefined;
   readonly skills: ReadonlyArray<ServerProviderSkill>;
+  /** Installed plugins from local marketplaces; absent when Codex could not list them. */
+  readonly plugins?: ReadonlyArray<ServerProviderPlugin>;
 }
 
 const REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
@@ -482,7 +490,7 @@ function appendCustomCodexModels(
   return providerModelsFromSettings(models, customModels, fallbackCapabilities);
 }
 
-function parseCodexSkillsListResponse(
+export function parseCodexSkillsListResponse(
   response: CodexSchema.V2SkillsListResponse,
   cwd: string,
 ): ReadonlyArray<ServerProviderSkill> {
@@ -512,6 +520,10 @@ function parseCodexSkillsListResponse(
     }
     if (shortDescription) {
       parsedSkill.shortDescription = shortDescription;
+    }
+    const plugin = codexSkillPlugin(skill.pluginId, skill.path);
+    if (plugin) {
+      parsedSkill.plugin = plugin;
     }
 
     return parsedSkill;
@@ -776,9 +788,11 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
 
   // Optional discovery must finish before the outer timeout can discard the account result.
   const deadlineMs = spawnedAtMs + input.probeTimeoutMs - CODEX_DISCOVERY_MARGIN_MS;
-  const [skillsResponse, models, { config, nativeUsage, rateLimits }] = yield* Effect.all(
+  const [skillsResponse, plugins, models, { config, nativeUsage, rateLimits }] = yield* Effect.all(
     [
       withCodexDiscoveryDeadline(client.request("skills/list", { cwds: [input.cwd] }), deadlineMs),
+      // The machine catalog lists home-scoped marketplaces only, not the launch folder's repo ones.
+      withCodexDiscoveryDeadline(readCodexInstalledPlugins(client), deadlineMs),
       accountResponse.account?.type === "chatgpt"
         ? requestCodexChatGptModels({
             client,
@@ -831,6 +845,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
       accountResponse.account?.type === "apiKey" &&
       (config === undefined || cyberAccess?.features?.api_key_cyber_access_programs === false),
     skills: skillsResponse ? parseCodexSkillsListResponse(skillsResponse, input.cwd) : [],
+    ...(plugins === undefined ? {} : { plugins }),
   } satisfies CodexAppServerProviderSnapshot;
 });
 
@@ -896,8 +911,7 @@ export const probeCodexSkillsForCwd = Effect.fn("probeCodexSkillsForCwd")(functi
     ...input,
     environment: providerProbeEnvironment(input.environment ?? process.env),
   });
-  const skillsResponse = yield* client.request("skills/list", { cwds: [input.cwd] });
-  return parseCodexSkillsListResponse(skillsResponse, input.cwd);
+  return yield* readCodexWorkspaceCatalog(client, input.cwd, false, parseCodexSkillsListResponse);
 });
 
 // Long enough for a burst of workspace switches; short because the helper holds the user's
@@ -966,10 +980,9 @@ export const makeCodexSkillsProbe = Effect.fn("makeCodexSkillsProbe")(function* 
     readonly environment?: NodeJS.ProcessEnv;
   }) {
     const { cwd, ...rest } = input;
-    const skillsResponse = yield* helper.withClient(rest, (client) =>
-      client.request("skills/list", { cwds: [cwd], forceReload: true }),
+    return yield* helper.withClient(rest, (client) =>
+      readCodexWorkspaceCatalog(client, cwd, true, parseCodexSkillsListResponse),
     );
-    return parseCodexSkillsListResponse(skillsResponse, cwd);
   });
 });
 
@@ -1334,6 +1347,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       (models) => applyConfiguredCodexCyberAccess(models, snapshot),
     ),
     skills: snapshot.skills,
+    ...(snapshot.plugins === undefined ? {} : { plugins: snapshot.plugins }),
     slashCommands: CODEX_SLASH_COMMANDS,
     probe: {
       installed: true,

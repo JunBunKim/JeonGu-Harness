@@ -40,6 +40,7 @@ import {
   probeCodexUsageLimits,
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
+import { withWorkspaceCatalog } from "../codexPluginCatalog.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
 import {
   watchDirectoryEntry,
@@ -396,7 +397,9 @@ export const CodexDriver: ProviderDriver<
               environment: processEnv,
             }).pipe(Effect.timeout(resolveProviderProbeTimeoutMs("codex", 20_000, processEnv))),
           ]).pipe(
-            Effect.map(([machineSnapshot, skills]) => ({ ...machineSnapshot, skills })),
+            Effect.map(([machineSnapshot, catalog]) =>
+              withWorkspaceCatalog(machineSnapshot, catalog),
+            ),
             Effect.mapError(
               (cause) =>
                 new ProviderDriverError({

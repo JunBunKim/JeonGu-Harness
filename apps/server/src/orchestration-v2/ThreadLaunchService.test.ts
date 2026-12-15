@@ -9,6 +9,8 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ScheduledTaskId,
+  type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -28,11 +30,16 @@ import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
+import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -45,9 +52,11 @@ import {
   layerTaskFoldersWithGit,
   type TaskFoldersTestState,
 } from "../workspace/TaskFolders.testkit.ts";
+import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import { outdatedModelMessage } from "./ModelFreshness.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -69,6 +78,8 @@ const codexAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
 };
 
 interface LaunchFixtureOptions {
+  readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>;
+  readonly providers?: ReadonlyArray<ServerProvider>;
   readonly workspaceRoot: string;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
@@ -129,15 +140,19 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     ),
   ).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(layerConfig), Layer.provide(layerNode));
   const layerServerSettings = ServerSettings.layerTest(options.serverSettings);
+  const layerProviders =
+    options.providers === undefined
+      ? ProviderRegistry.layerEmpty
+      : ProviderRegistryMock.layer(options.providers);
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-launch" },
-    ProviderAdapterRegistry.layerFromAdapters([codexAdapter]),
+    ProviderAdapterRegistry.layerFromAdapters(options.adapters ?? [codexAdapter]),
     {
       databaseLayer: layerDb,
       runEffectWorker: false,
       ...(options.serverSettings === undefined ? {} : { settings: options.serverSettings }),
     },
-  );
+  ).pipe(Layer.provide(layerProviders));
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDb));
   const layerOutbox = EffectOutbox.layer.pipe(Layer.provide(layerDb));
   const layerProjections = ProjectionStore.layer.pipe(
@@ -155,7 +170,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     layerCheckpointStore,
     layerTerminalManager,
     layerServerSettings,
-    ProviderRegistry.layerEmpty,
+    layerProviders,
     Layer.succeed(ProjectCloneTracker.ProjectCloneTracker, {
       start: () => Effect.die("unused"),
       cancel: () => Effect.succeed(false),
@@ -225,6 +240,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
   return {
     setupCalls,
     layer: Layer.mergeAll(
+      layerDb,
       layerLaunch,
       layerThreadManagement,
       layerOutbox,
@@ -820,4 +836,150 @@ it.live("leaves delegated tasks out of the top-level project list", () =>
       );
     }).pipe(Effect.provide(fixture.layer));
   }),
+);
+
+const claudeModelSelection = {
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  model: "claude-opus-5-5",
+} as const;
+
+const makeAdapters = () => {
+  let openSessionCalls = 0;
+  const openSession = () =>
+    Effect.sync(() => {
+      openSessionCalls += 1;
+    }).pipe(Effect.andThen(Effect.die("provider execution is disabled in launch tests")));
+  const codex: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    ...codexAdapter,
+    openSession,
+  };
+  const claude: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    instanceId: claudeModelSelection.instanceId,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession,
+  };
+  return { adapters: [codex, claude] as const, openSessionCalls: () => openSessionCalls };
+};
+
+const opusProvider: ServerProvider = {
+  instanceId: claudeModelSelection.instanceId,
+  driver: ProviderDriverKind.make("claudeAgent"),
+  enabled: true,
+  installed: true,
+  version: "test",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-06-20T00:00:00.000Z",
+  models: [
+    {
+      slug: claudeModelSelection.model,
+      name: claudeModelSelection.model,
+      isCustom: false,
+      capabilities: null,
+    },
+  ],
+  slashCommands: [],
+  skills: [],
+};
+
+const unexpectedSecretRequest = () => Effect.die("scheduled launch must not request a secret");
+
+const runSwitchedTask = (listed: boolean) =>
+  withGitRepo("launch-switched-", ({ repo }) => {
+    const adapters = makeAdapters();
+    const fixture = makeLaunchFixture({
+      workspaceRoot: repo,
+      adapters: adapters.adapters,
+      providers: [{ ...opusProvider, models: listed ? opusProvider.models : [] }],
+    });
+    const layerScheduledTasks = ScheduledTasks.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          fixture.layer,
+          Scheduler.layer,
+          Layer.succeed(SecretRequests.SecretRequests, {
+            answer: unexpectedSecretRequest,
+            savedRef: unexpectedSecretRequest,
+            consume: unexpectedSecretRequest,
+            saveToFile: unexpectedSecretRequest,
+            savePasted: unexpectedSecretRequest,
+          }),
+          ManagedPolicy.layerTest(),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const tasks = yield* ScheduledTasks.ScheduledTaskService;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch(
+        launchInput({ command: "command:switched", thread: "thread:switched" }),
+      );
+      const { task } = yield* tasks.upsert({
+        id: ScheduledTaskId.make("scheduled-task:switched"),
+        title: "Hourly check",
+        prompt: "Check on the delegated workers.",
+        enabled: false,
+        schedule: { type: "interval", everyMs: 3_600_000 },
+        projectId,
+        threadId: launched.threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* threads.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("command:switch-selection"),
+        threadId: launched.threadId,
+        modelSelection: claudeModelSelection,
+      });
+
+      const result = yield* tasks.runNow({ id: task.id });
+      const projection = yield* threads.getThreadProjection(launched.threadId);
+      assert.deepStrictEqual(projection.thread.modelSelection, claudeModelSelection);
+      assert.equal(adapters.openSessionCalls(), 0);
+      if (!listed) {
+        assert.equal(result.task.lastRunStatus, "failed");
+        assert.equal(
+          result.task.lastRunError,
+          outdatedModelMessage({
+            providerInstanceId: claudeModelSelection.instanceId,
+            model: claudeModelSelection.model,
+            reason: "catalog-unavailable",
+          }),
+        );
+        assert.isNull(result.threadId);
+        assert.isEmpty(projection.messages);
+        assert.isEmpty(projection.runs);
+        assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "launch-test" })));
+        return;
+      }
+
+      assert.equal(result.task.lastRunStatus, "succeeded");
+      assert.isNull(result.task.lastRunError);
+      assert.equal(result.threadId, launched.threadId);
+      const message = projection.messages.find((item) => item.scheduledTaskId === task.id);
+      const run = projection.runs.find((item) => item.id === message?.runId);
+      assert(run !== undefined);
+      assert.deepStrictEqual(run.modelSelection, claudeModelSelection);
+      const start = yield* outbox.claimNext({ workerId: "launch-test" });
+      assert.isTrue(Option.isSome(start));
+      if (Option.isSome(start)) {
+        assert.deepStrictEqual(start.value.request, { type: "provider-turn.start", runId: run.id });
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(fixture.layer, layerScheduledTasks)));
+  });
+
+it.live("refuses a scheduled switch to Opus without a matching catalog entry", () =>
+  runSwitchedTask(false),
+);
+
+it.live("uses the verified Opus selection for the scheduled run and its thread", () =>
+  runSwitchedTask(true),
 );

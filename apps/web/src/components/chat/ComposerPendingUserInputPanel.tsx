@@ -25,6 +25,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
 import ChatMarkdown from "../ChatMarkdown";
+import { ReviewStatusBadge } from "./ReviewStatusBadge";
 
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];
@@ -315,6 +316,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       <CollapsiblePanel>
         <ComposerBanner.Scroll>
           <ComposerBanner.Body className="ps-11 pe-4 pb-2 wrap-anywhere sm:ps-10.5">
+            <ReviewStatusBadge status={prompt.reviewStatus} threadRef={threadRef} cwd={cwd} />
             <ChatMarkdown
               text={activeQuestion.question}
               cwd={cwd}

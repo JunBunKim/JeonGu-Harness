@@ -48,6 +48,8 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import { decodeDispatchPolicy, DispatchPolicyReader } from "../orchestration-v2/DispatchPolicy.ts";
+import { rawLivePolicy } from "../orchestration-v2/testkit/DispatchPolicyFixture.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -2105,6 +2107,22 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
     );
 
+    it.effect("search lists an exact id first, ahead of the cap", () =>
+      Effect.gen(function* () {
+        const [codex, opencode] = catalog;
+        const slugs = Array.from({ length: 9 }, (_, index) => `oc/x-${index + 1}`);
+        const providers = [
+          codex!,
+          { ...opencode!, models: [...slugs, "oc/x"].map((slug) => model(slug)) },
+        ];
+        assert.deepEqual(listing(yield* capabilitiesWith("oc/x", providers))[1], {
+          id: opencodeInstanceId,
+          models: ["oc/x", ...slugs.slice(0, 7)],
+          omitted: 2,
+        });
+      }),
+    );
+
     it.effect("search matches accents written precomposed or with combining marks", () =>
       Effect.gen(function* () {
         // The name is decomposed (NFD); searches arrive in either form, or as an unaccented prefix.
@@ -2288,6 +2306,93 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.deepEqual(refreshedInstances, [piInstanceId]);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
+  );
+
+  // An instance listing no models yet is refreshed before an unnamed switch to it is refused.
+  it.effect.each(["listed after a refresh", "still empty"] as const)(
+    "refuses an unnamed switch to an instance whose models are %s",
+    (refreshed) =>
+      Effect.gen(function* () {
+        const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+        const claude = (models: ReadonlyArray<string>): ServerProvider => ({
+          ...providerSnapshot({
+            instanceId: claudeInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+          }),
+          models: models.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: null })),
+        });
+        const codex = providerSnapshot({
+          instanceId: codexInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+          model: "gpt-5.4",
+        });
+        const commands: Array<unknown> = [];
+        const refreshedInstances: Array<ProviderInstanceId> = [];
+        const policy = decodeDispatchPolicy(rawLivePolicy());
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: () => Effect.succeed(parentProjection([])),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return { sequence: 1, storedEvents: [] } as never;
+              }),
+          }),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([codex, claude([])]),
+            refreshInstance: (instanceId) =>
+              Effect.sync(() => {
+                refreshedInstances.push(instanceId);
+                return [
+                  codex,
+                  claude(
+                    refreshed === "still empty" ? [] : ["claude-opus-5-5", "claude-fable-5-2"],
+                  ),
+                ];
+              }),
+          }),
+          adapterRegistryLayer([codexInstanceId, claudeInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          Layer.succeed(
+            DispatchPolicyReader,
+            DispatchPolicyReader.of({ read: Effect.succeed(policy) }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const error = yield* service
+            .delegateTask(scope, {
+              task: "Review the change.",
+              target: { providerInstanceId: claudeInstanceId },
+              mode: "async",
+              clientRequestId: refreshed,
+            })
+            .pipe(Effect.flip);
+          assert.deepEqual(
+            { code: error.code, message: error.message },
+            refreshed === "still empty"
+              ? {
+                  code: "model_unavailable",
+                  message:
+                    "claudeAgent lists no models yet, so there are none to choose from. Retry, or name target.model.",
+                }
+              : {
+                  code: "invalid_request",
+                  message:
+                    "Name target.model when delegating to claudeAgent. Choices: claude-opus-5-5, claude-fable-5-2.",
+                },
+          );
+          assert.deepEqual(commands, []);
+          assert.deepEqual(refreshedInstances, [claudeInstanceId]);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
   );
 
   // docs/user/multi-repo-projects.md: each repository branches from the thread's base branch.

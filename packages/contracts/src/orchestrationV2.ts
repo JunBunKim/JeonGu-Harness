@@ -1136,6 +1136,14 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+/** The model and effort a `delegate_task` call was accepted with, and where the effort came from. */
+export const OrchestrationV2DispatchDecision = Schema.Struct({
+  model: Schema.String,
+  effort: Schema.NullOr(Schema.Struct({ id: Schema.String, value: Schema.String })),
+  effortSource: Schema.Literals(["explicit", "inherited", "policy-default", "provider-default"]),
+});
+export type OrchestrationV2DispatchDecision = typeof OrchestrationV2DispatchDecision.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1154,6 +1162,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   modelSelection: Schema.optional(ModelSelection),
   executedModel: Schema.optional(Schema.String),
+  /** Absent on tasks accepted before it was kept, and on tasks no `delegate_task` call made. */
+  dispatch: Schema.optional(OrchestrationV2DispatchDecision),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
@@ -2108,6 +2118,50 @@ const OrchestrationV2HandoffRequestFields = {
 } as const;
 
 /**
+ * What T3's own records say about cross-family review on the turn a Question Dialog opened in.
+ * The server stamps it and replaces any value an adapter sends. Fields are open strings, so a
+ * client that predates a new state still decodes the item; it rides on `user_input_request` and
+ * is not a new turn-item type, so a build without it still opens the thread.
+ */
+export const OrchestrationV2ReviewStatus = Schema.Struct({
+  state: Schema.String,
+  families: Schema.Array(Schema.String),
+  reviewThreadIds: Schema.Array(Schema.String),
+  checkedAt: Schema.String,
+});
+export type OrchestrationV2ReviewStatus = typeof OrchestrationV2ReviewStatus.Type;
+
+/** The proposal gate's server-derived answer for one exact draft hash. */
+export const OrchestrationV2ProposalGateStatus = Schema.Struct({
+  code: Schema.String,
+  ok: Schema.Boolean,
+  line: Schema.String,
+  families: Schema.Array(Schema.String),
+  reviewThreadIds: Schema.Array(Schema.String),
+  checkedAt: Schema.String,
+});
+export type OrchestrationV2ProposalGateStatus = typeof OrchestrationV2ProposalGateStatus.Type;
+
+/**
+ * A proposal shown by `t3_propose`: the draft bytes the server read once, their canonical hash
+ * and the gate's status. It rides on a `system_notice` as an extra field, so a build without
+ * proposal cards shows the notice text and still opens the thread. Only the user answers it.
+ */
+export const OrchestrationV2ProposalCard = Schema.Struct({
+  cardId: Schema.String,
+  title: Schema.String,
+  draftPath: Schema.String,
+  sha256: Schema.String,
+  body: Schema.String,
+  gate: OrchestrationV2ProposalGateStatus,
+  /** `pending`, `approved` or `changes_requested`; a string so newer answers still decode. */
+  decision: Schema.String,
+  decidedAt: Schema.optional(Schema.String),
+  approvedWithoutAcceptedReview: Schema.optional(Schema.Boolean),
+});
+export type OrchestrationV2ProposalCard = typeof OrchestrationV2ProposalCard.Type;
+
+/**
  * A report the user asked the agent to send to the T3 team, shown for approval. Send stores and
  * sends exactly `preview`, with `conversationTrace` as its trace if the user included the
  * conversation. Once answered, the card keeps only what was sent.
@@ -2195,6 +2249,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       questions: Schema.Array(OrchestrationV2UserInputQuestion),
       questionAnswer: Schema.optional(UserInputAttachmentAnswerPayload),
       responseMode: Schema.optional(Schema.Literal("message")),
+
+      reviewStatus: Schema.optional(OrchestrationV2ReviewStatus),
     }),
     Schema.Struct({
       ...base,
@@ -2273,6 +2329,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       message: Schema.String,
       level: Schema.optional(OrchestrationV2SystemNoticeLevel),
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+
+      proposalCard: Schema.optional(OrchestrationV2ProposalCard),
     }),
     Schema.Struct({
       ...base,
@@ -3982,6 +4040,7 @@ export const OrchestrationV2Command = Schema.Union([
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
     modelSelection: ModelSelection,
+    dispatch: Schema.optional(OrchestrationV2DispatchDecision),
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
@@ -4166,6 +4225,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     title: Schema.optional(TrimmedNonEmptyString),
     driver: ProviderDriverKind,
     modelSelection: ModelSelection,
+    dispatch: Schema.optional(OrchestrationV2DispatchDecision),
     remoteChild: OrchestrationV2RemoteTaskChild,
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     /** Its run there is queued: the task is pending until `delegated_task.remote.start`. */
@@ -4285,6 +4345,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     preview: AgentFeedbackPreview,
     conversationTrace: Schema.optionalKey(AgentFeedbackTrace),
     feedbackStatus: AgentFeedbackRequestStatus,
+  }),
+  /** Internal so no client or agent can mark a proposal approved; only its answer service records it. */
+  Schema.Struct({
+    type: Schema.Literal("proposal_card.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId,
+    turnItemId: TurnItemId,
+    card: OrchestrationV2ProposalCard,
   }),
   /** Internal so no client can mark a move accepted without the move starting. */
   Schema.Struct({

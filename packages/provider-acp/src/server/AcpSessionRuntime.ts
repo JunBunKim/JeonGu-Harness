@@ -178,6 +178,8 @@ export interface AcpSessionRuntimeOptions {
   readonly onIncomingRequest?: EffectAcpClient.AcpClientOptions["onIncomingRequest"];
   readonly onTermination?: (error: EffectAcpErrors.AcpError) => Effect.Effect<void>;
   readonly onOutgoingResponseFailure?: EffectAcpClient.AcpClientOptions["onOutgoingResponseFailure"];
+  /** Names the agent's scope for AgentScope policy; first-party flavors with their own limits set it. */
+  readonly scopeName?: string;
   readonly onOutgoingResponse?: EffectAcpClient.AcpClientOptions["onOutgoingResponse"];
   readonly onUndecodableNotification?: EffectAcpClient.AcpClientOptions["onUndecodableNotification"];
   /** Unadvertised model IDs accepted by the config option; the agent validates them. */
@@ -1544,7 +1546,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       : yield* agentScope.wrap({
           command: spawnCommand.command,
           args: spawnCommand.args,
-          name: "acp",
+          name: options.scopeName ?? "acp",
           threadId: yield* AgentScopeThreadId,
           env: commandLookupEnv,
         });
