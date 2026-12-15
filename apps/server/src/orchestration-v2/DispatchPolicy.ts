@@ -265,11 +265,13 @@ type DispatchOutcome =
   | { readonly kind: "refuse"; readonly message: string };
 
 /**
- * Applies the policy row for a `delegate_task` target to its final options: fills an omitted
- * effort, or refuses one the row does not allow. Never rewrites an effort the call carries.
+ * Applies the policy row for a `delegate_task` or `t3_thread_launch` target to its final options:
+ * fills an omitted effort, or refuses one the row does not allow. Never rewrites an effort the
+ * call carries.
  */
 export const decideDispatch = (input: {
   readonly policy: DispatchPolicy | undefined;
+  readonly surface?: "delegate_task" | "t3_thread_launch";
   readonly driver: string;
   readonly instanceId: string;
   readonly model: string;
@@ -281,6 +283,7 @@ export const decideDispatch = (input: {
   readonly canFill: (id: string, value: string) => boolean;
 }): DispatchOutcome => {
   const { options, model, canonicalModel, instanceId } = input;
+  const surface = input.surface ?? "delegate_task";
   const row = policyRow(input.policy, input.driver, canonicalModel);
   const effortId =
     row?.effortOption ??
@@ -317,7 +320,10 @@ export const decideDispatch = (input: {
         ? carried()
         : {
             kind: "refuse",
-            message: `${canonicalModel} runs only at ${option} "${lock}". Pass target.options.${option}: "${lock}".`,
+            message:
+              surface === "t3_thread_launch"
+                ? `${canonicalModel} runs only at ${option} "${lock}". Pass modelSelection.options with { id: "${option}", value: "${lock}" }.`
+                : `${canonicalModel} runs only at ${option} "${lock}". Pass target.options.${option}: "${lock}".`,
           };
     }
     return input.canFill(option, lock)
@@ -333,7 +339,10 @@ export const decideDispatch = (input: {
     if (effort === undefined || (!explicit && !input.genuineInheritance)) {
       return {
         kind: "refuse",
-        message: `${canonicalModel} needs an explicit target.options.${option}: one of ${quoted(row.allowedEfforts, ", ")}.`,
+        message:
+          surface === "t3_thread_launch"
+            ? `${canonicalModel} needs an explicit ${option} in modelSelection.options: one of ${quoted(row.allowedEfforts, ", ")}.`
+            : `${canonicalModel} needs an explicit target.options.${option}: one of ${quoted(row.allowedEfforts, ", ")}.`,
       };
     }
     if (explicit && !row.allowedEfforts.includes(effort.value)) {
@@ -355,6 +364,102 @@ export const decideDispatch = (input: {
     );
   }
   return carried();
+};
+
+export type ReconcileRemoteDispatchOutcome =
+  | { readonly kind: "ok"; readonly dispatch: OrchestrationV2DispatchDecision }
+  | { readonly kind: "mismatch"; readonly message: string };
+
+/**
+ * Reconciles the receiver's launched options against the sender's pre-launch dispatch decision so
+ * linked receipts remain truthful when sender and receiver policies differ.
+ */
+export const reconcileRemoteDispatch = (input: {
+  readonly policy: DispatchPolicy | undefined;
+  readonly driver: string | undefined;
+  readonly canonicalModel: string;
+  readonly dispatch: OrchestrationV2DispatchDecision;
+  readonly launchedOptions: ReadonlyArray<ProviderOptionSelection> | undefined;
+  readonly reasoningOptionId?: string | undefined;
+}): ReconcileRemoteDispatchOutcome => {
+  const row =
+    input.driver === undefined
+      ? undefined
+      : policyRow(input.policy, input.driver, input.canonicalModel);
+  const effortId =
+    row?.effortOption ??
+    input.dispatch.effort?.id ??
+    input.reasoningOptionId ??
+    input.launchedOptions?.find((option) =>
+      (EFFORT_OPTION_IDS as ReadonlyArray<string>).includes(option.id),
+    )?.id;
+  const launchedEffort = selectedEffort(input.launchedOptions, effortId);
+  const senderPermits = (value: string) =>
+    row === undefined
+      ? true
+      : row.lockedEffort !== undefined
+        ? value === row.lockedEffort
+        : row.allowedEfforts.includes(value);
+
+  if (
+    (input.dispatch.effort === null && launchedEffort === undefined) ||
+    (input.dispatch.effort !== null &&
+      launchedEffort !== undefined &&
+      launchedEffort.id === input.dispatch.effort.id &&
+      launchedEffort.value === input.dispatch.effort.value)
+  ) {
+    return { kind: "ok", dispatch: input.dispatch };
+  }
+
+  // When the sender had no policy (skipping capability discovery) and sent legacy Claude
+  // `effort: "ultracode"`, the receiver normalizes it via `withLegacyUltracodeEffort` to
+  // `effort: "xhigh"` plus `ultracode: true`; preserve explicit provenance if sender permits xhigh.
+  if (
+    input.dispatch.effortSource === "explicit" &&
+    input.dispatch.effort?.id === "effort" &&
+    input.dispatch.effort.value === "ultracode" &&
+    launchedEffort?.id === "effort" &&
+    launchedEffort.value === "xhigh" &&
+    input.launchedOptions?.some((option) => option.id === "ultracode" && option.value === true) ===
+      true &&
+    senderPermits("xhigh")
+  ) {
+    return {
+      kind: "ok",
+      dispatch: {
+        model: input.dispatch.model,
+        effort: { id: "effort", value: "xhigh" },
+        effortSource: "explicit",
+      },
+    };
+  }
+
+  if (
+    input.dispatch.effort === null &&
+    input.dispatch.effortSource === "provider-default" &&
+    launchedEffort !== undefined &&
+    senderPermits(launchedEffort.value)
+  ) {
+    return {
+      kind: "ok",
+      dispatch: {
+        model: input.dispatch.model,
+        effort: launchedEffort,
+        effortSource: "policy-default",
+      },
+    };
+  }
+
+  const expected =
+    input.dispatch.effort === null
+      ? "provider default effort"
+      : `${input.dispatch.effort.id} "${input.dispatch.effort.value}"`;
+  const actual =
+    launchedEffort === undefined ? "no effort" : `${launchedEffort.id} "${launchedEffort.value}"`;
+  return {
+    kind: "mismatch",
+    message: `Remote launch of ${input.canonicalModel} returned ${actual}, which cannot be reconciled with ${expected}.`,
+  };
 };
 
 const optionKey = (option: ProviderOptionSelection) => JSON.stringify([option.id, option.value]);

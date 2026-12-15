@@ -178,6 +178,10 @@ const make = Effect.gen(function* () {
       params,
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
     const { environmentId: _target, ...args } = encoded;
+    // Workflow steps call PeerMcpClient directly; ordinary forwarded launches must not smuggle workflowRun.
+    if (toolName === "t3_thread_launch") {
+      delete args.workflowRun;
+    }
     yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
     // A pending upload lives here, so it cannot go with the call.
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {

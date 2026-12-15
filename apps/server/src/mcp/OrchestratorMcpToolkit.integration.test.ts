@@ -80,6 +80,7 @@ import {
 } from "@t3tools/provider-testing/replayTranscript";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -756,12 +757,25 @@ const layerServerEnvironment = Layer.mock(ServerEnvironment)({
  * `server.ts`'s orchestration runtime over the fixture's providers, with the effect worker
  * running as server startup runs it. Its policy reader is the one `server.ts` gives it.
  */
+const emptyProjectEnrichment = {
+  repositoryIdentity: null,
+  faviconPath: null,
+  repositoryIdentityResolved: true,
+} as const;
+
 const layerProductionRuntime = (fixture: PolicyFixture) =>
   Layer.effectDiscard(Effect.forkScoped(EffectWorker.runDaemon)).pipe(
     Layer.provideMerge(layerOrchestrationV2Runtime),
     Layer.provide(
       Layer.mergeAll(
         layerRuntimeStandIns,
+        Layer.mock(ProjectEnrichmentService)({
+          invalidate: () => Effect.void,
+          peek: () => Effect.succeed(emptyProjectEnrichment),
+          getAvailable: () => Effect.succeed(emptyProjectEnrichment),
+          request: () => Effect.void,
+        }),
+        Layer.mock(ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
         fixture.layerSettings,
         fixture.layerServerConfig,
         fixture.layerProviderInstances,
@@ -805,10 +819,8 @@ const layerProductionMcp = (fixture: PolicyFixture, forwarded: Array<string>) =>
               token === productionMcpToken ? dispatchParentInvocation(fixture.parent) : undefined,
             ),
         }),
-        Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
         layerFakePeer(forwarded),
         Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
-        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
         McpProviderSessions.layer,
@@ -2236,7 +2248,18 @@ describe("orchestrator MCP toolkit", () => {
           Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
         yield* Effect.gen(function* () {
-          yield* startDispatchParent(fixture.cwd, parent);
+          const { orchestrator } = yield* startDispatchParent(fixture.cwd, parent);
+          yield* (yield* ProjectService.ProjectService).create({
+            commandId: CommandId.make("command:dispatch-project:create:wiring"),
+            projectId,
+            title: "Dispatch wiring project",
+            workspaceRoot: fixture.cwd,
+          });
+          const launchedModelOptions = (result: { readonly structuredContent?: unknown }) =>
+            (result.structuredContent as { readonly modelSelection?: ModelSelection } | undefined)
+              ?.modelSelection?.options;
+          const activeThreadCount = () =>
+            orchestrator.listActiveShellIndex().pipe(Effect.map((shells) => shells.length));
           const delegateOpus = (clientRequestId: string) =>
             callServedTool("delegate_task", {
               task: `Report for ${clientRequestId}.`,
@@ -2289,6 +2312,43 @@ describe("orchestrator MCP toolkit", () => {
 
           yield* fixture.writePolicy();
           expect(yield* delegateOpus("live")).toEqual(effort("high"));
+          // t3_thread_launch reads the same memoized policy: fills Opus default, refuses Sol medium & Astra omitted.
+          const launchOpus = (clientRequestId: string) =>
+            callServedTool("t3_thread_launch", {
+              projectId,
+              title: `Launch ${clientRequestId}`,
+              modelSelection: { instanceId: claudeInstanceId, model: currentOpus },
+              clientRequestId,
+            });
+          const launchedLiveOpus = yield* launchOpus("launch-live");
+          expect(launchedLiveOpus.isError, JSON.stringify(launchedLiveOpus.content)).not.toBe(true);
+          expect(launchedModelOptions(launchedLiveOpus)).toEqual([effort("high")]);
+
+          const threadCountBeforeRefusals = yield* activeThreadCount();
+          const refusedLaunchSol = yield* callServedTool("t3_thread_launch", {
+            projectId,
+            title: "Launch bad Sol",
+            modelSelection: {
+              instanceId: codexInstanceId,
+              model: solModel,
+              options: [reasoningEffort("medium")],
+            },
+          });
+          expect(refusedLaunchSol.isError).toBe(true);
+          expect(toolFailure(refusedLaunchSol)?.message).toBe(
+            'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass modelSelection.options with { id: "reasoningEffort", value: "ultra" }.',
+          );
+          const refusedLaunchAstra = yield* callServedTool("t3_thread_launch", {
+            projectId,
+            title: "Launch bad Astra",
+            modelSelection: { instanceId: codexInstanceId, model: astraModel },
+          });
+          expect(refusedLaunchAstra.isError).toBe(true);
+          expect(toolFailure(refusedLaunchAstra)?.message).toBe(
+            'gpt-6.2-astra needs an explicit reasoningEffort in modelSelection.options: one of "high", "ultra".',
+          );
+          expect(yield* activeThreadCount()).toBe(threadCountBeforeRefusals);
+
           // The linked path reads the same file, so Sol medium is refused before any launch there.
           expect(yield* delegateLinkedSolMedium).toBe(
             'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass target.options.reasoningEffort: "ultra".',
@@ -2319,10 +2379,15 @@ describe("orchestrator MCP toolkit", () => {
             editRow(raw, currentOpus, { defaultEffort: "xhigh" }),
           );
           expect(yield* delegateOpus("edited")).toEqual(effort("xhigh"));
+          const launchedEditedOpus = yield* launchOpus("launch-edited");
+          expect(launchedEditedOpus.isError, JSON.stringify(launchedEditedOpus.content)).not.toBe(
+            true,
+          );
+          expect(launchedModelOptions(launchedEditedOpus)).toEqual([effort("xhigh")]);
           expect(fixture.policyWarnings()).toEqual([]);
 
           yield* fixture.writePolicy((raw) => editRow(raw, currentOpus, { effortOption: "efort" }));
-          // A run start and delegate_task both read the invalid file, through one shared reader.
+          // A run start, delegate_task, and t3_thread_launch all read the invalid file through one shared reader.
           expect(yield* followUpSolChild(solChild, "unchecked")).toEqual(ran);
           expect(yield* turnsOn(fixture.turns, solChild)).toEqual([
             [solModel, [reasoningEffort("ultra")]],
@@ -2330,6 +2395,11 @@ describe("orchestrator MCP toolkit", () => {
           ]);
           expect(yield* delegateOpus("invalid")).toBeNull();
           expect(yield* delegateOpus("still-invalid")).toBeNull();
+          const launchedInvalidOpus = yield* launchOpus("launch-invalid");
+          expect(launchedInvalidOpus.isError, JSON.stringify(launchedInvalidOpus.content)).not.toBe(
+            true,
+          );
+          expect(launchedModelOptions(launchedInvalidOpus)).toBeUndefined();
           // With the file invalid, the linked call reads nothing there and goes on to launch.
           expect(yield* delegateLinkedSolMedium).toBe("The fake peer runs no t3_thread_launch.");
           expect(forwarded).toEqual(["orchestrator_capabilities", "t3_thread_launch"]);
@@ -2357,7 +2427,15 @@ describe("orchestrator MCP toolkit", () => {
           Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
         yield* Effect.gen(function* () {
-          yield* startDispatchParent(fixture.cwd, parent);
+          const { orchestrator } = yield* startDispatchParent(fixture.cwd, parent);
+          yield* (yield* ProjectService.ProjectService).create({
+            commandId: CommandId.make("command:dispatch-project:create:off-switch"),
+            projectId,
+            title: "Dispatch off-switch project",
+            workspaceRoot: fixture.cwd,
+          });
+          const activeThreadCount = () =>
+            orchestrator.listActiveShellIndex().pipe(Effect.map((shells) => shells.length));
           const delegateSolMedium = (clientRequestId: string) =>
             callServedTool("delegate_task", {
               task: `Off-switch check: ${clientRequestId}.`,
@@ -2370,17 +2448,33 @@ describe("orchestrator MCP toolkit", () => {
               clientRequestId,
             });
 
+          const launchSolMedium = (clientRequestId: string) =>
+            callServedTool("t3_thread_launch", {
+              projectId,
+              title: `Off-switch launch: ${clientRequestId}`,
+              modelSelection: {
+                instanceId: codexInstanceId,
+                model: solModel,
+                options: [reasoningEffort("medium")],
+              },
+              clientRequestId,
+            });
+
           yield* fixture.writePolicy();
 
-          // 1. With orchestration-policy.json in place, Sol medium is refused.
+          // 1. With orchestration-policy.json in place, Sol medium is refused on delegate_task and t3_thread_launch.
+          const threadsBeforeOff = yield* activeThreadCount();
           const first = yield* delegateSolMedium("before-off");
           expect(first.isError).toBe(true);
           expect(JSON.parse((first.content[0] as { readonly text: string }).text).message).toBe(
             'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass target.options.reasoningEffort: "ultra".',
           );
           expect(yield* childTurnsOf(fixture.turns)).toEqual([]);
+          const launchBeforeOff = yield* launchSolMedium("launch-before-off");
+          expect(launchBeforeOff.isError).toBe(true);
+          expect(yield* activeThreadCount()).toBe(threadsBeforeOff);
 
-          // 2. Rename orchestration-policy.json aside with no restart: the same call is accepted.
+          // 2. Rename orchestration-policy.json aside with no restart: both calls are accepted.
           yield* fileSystem.rename(fixture.policyPath, offPath);
           const whileOff = yield* delegateSolMedium("while-off");
           expect(whileOff.isError, JSON.stringify(whileOff.content)).not.toBe(true);
@@ -2392,8 +2486,19 @@ describe("orchestrator MCP toolkit", () => {
           expect(yield* childTurnsOf(fixture.turns)).toEqual([
             [solModel, [reasoningEffort("medium")]],
           ]);
+          const threadsBeforeLaunchWhileOff = yield* activeThreadCount();
+          const launchWhileOff = yield* launchSolMedium("launch-while-off");
+          expect(launchWhileOff.isError, JSON.stringify(launchWhileOff.content)).not.toBe(true);
+          expect(yield* activeThreadCount()).toBe(threadsBeforeLaunchWhileOff + 1);
+          expect(
+            (
+              launchWhileOff.structuredContent as
+                | { readonly modelSelection?: ModelSelection }
+                | undefined
+            )?.modelSelection?.options,
+          ).toEqual([reasoningEffort("medium")]);
 
-          // 3. Rename the file back with no restart: the same call is refused again.
+          // 3. Rename the file back with no restart: both calls are refused again.
           yield* fileSystem.rename(offPath, fixture.policyPath);
           const afterRestore = yield* delegateSolMedium("after-restore");
           expect(afterRestore.isError).toBe(true);
@@ -2402,6 +2507,10 @@ describe("orchestrator MCP toolkit", () => {
           ).toBe(
             'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass target.options.reasoningEffort: "ultra".',
           );
+          const threadsAfterOff = yield* activeThreadCount();
+          const launchAfterRestore = yield* launchSolMedium("launch-after-restore");
+          expect(launchAfterRestore.isError).toBe(true);
+          expect(yield* activeThreadCount()).toBe(threadsAfterOff);
           expect(yield* childTurnsOf(fixture.turns)).toEqual([
             [solModel, [reasoningEffort("medium")]],
           ]);

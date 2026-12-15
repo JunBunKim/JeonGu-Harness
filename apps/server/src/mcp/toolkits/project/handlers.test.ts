@@ -10,7 +10,9 @@ import {
   type ServerProvider,
   type Project as ProjectRecord,
   type ModelSelection,
+  type OrchestrationV2LinkedSender,
   type ProjectScript,
+  type ProviderOptionDescriptor,
   type RuntimeMode,
   type OrchestrationV2ThreadShell,
   ThreadId,
@@ -21,10 +23,16 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import * as DocumentText from "../../../provider/DocumentText.ts";
+import * as DispatchPolicy from "../../../orchestration-v2/DispatchPolicy.ts";
+import {
+  editRow,
+  makePolicyWriter,
+} from "../../../orchestration-v2/testkit/DispatchPolicyFixture.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -46,6 +54,9 @@ import { ProjectToolkit } from "./tools.ts";
 const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
   readonly linked?: boolean;
+  readonly senderThread?: OrchestrationV2LinkedSender;
+  readonly policyPath?: string;
+  readonly logger?: Logger.Logger<unknown, void>;
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly defaultThreadEnvMode?: "local" | "worktree";
@@ -122,6 +133,7 @@ const clientLaunchHarness = (input: {
               label: "Claude Code",
               access: input.runtimeModeCeiling,
               ...(input.linked ? { linked: true } : {}),
+              ...(input.senderThread === undefined ? {} : { senderThread: input.senderThread }),
               hostedAppUrl: input.hostedAppUrl,
             }
           : undefined,
@@ -201,6 +213,16 @@ const clientLaunchHarness = (input: {
     }),
     DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
   ).pipe(
+    Layer.provideMerge(
+      input.policyPath === undefined
+        ? Layer.empty
+        : DispatchPolicy.layerFromPath(input.policyPath).pipe(Layer.provide(NodeServices.layer)),
+    ),
+    Layer.provideMerge(
+      input.logger === undefined
+        ? Layer.empty
+        : Logger.layer([input.logger], { mergeWithExisting: false }),
+    ),
     Layer.provideMerge(GitVcsDriver.layer),
     Layer.provideMerge(VcsProcess.layer),
     Layer.provideMerge(
@@ -1109,4 +1131,860 @@ it.effect("a project read reports the automatic pull that Settings applies", () 
 
     expect(result.at(-1)?.result).toMatchObject({ id: harness.projectId, autoPull: true });
   }),
+);
+
+const policySelectOption = (
+  id: string,
+  values: ReadonlyArray<string>,
+  role?: "reasoning" | "mode",
+): ProviderOptionDescriptor => ({
+  id,
+  label: id,
+  type: "select",
+  options: values.map((value) => ({ id: value, label: value })),
+  ...(role === undefined ? {} : { role }),
+});
+
+const policyDescribedModel = (
+  slug: string,
+  optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>,
+  aliases?: ReadonlyArray<string>,
+) => ({
+  slug,
+  name: slug,
+  isCustom: false,
+  capabilities: { optionDescriptors },
+  ...(aliases === undefined ? {} : { aliases }),
+});
+
+const makePolicyProviders = (
+  overrides: {
+    readonly codexExhausted?: boolean;
+    readonly claudeExhausted?: boolean;
+    readonly solEfforts?: ReadonlyArray<string>;
+    readonly opusOptions?: ReadonlyArray<ProviderOptionDescriptor>;
+    readonly workspaceRoot?: string;
+  } = {},
+): ReadonlyArray<ServerProvider> => {
+  const codexEfforts = policySelectOption("reasoningEffort", [
+    "low",
+    "medium",
+    "high",
+    "ultra",
+    "persistent",
+  ]);
+  const solEfforts = policySelectOption(
+    "reasoningEffort",
+    overrides.solEfforts ?? ["low", "medium", "high", "ultra"],
+  );
+  const serviceTier = policySelectOption("serviceTier", ["default", "fast"]);
+  const claudeOptions = [
+    policySelectOption("effort", ["low", "medium", "high", "xhigh", "max"]),
+    { id: "fastMode", label: "Fast mode", type: "boolean" as const },
+  ];
+  const geminiOptions = [
+    policySelectOption("thought_level", ["medium", "high", "xhigh"], "reasoning"),
+    { id: "grounding", label: "Grounding", type: "boolean" as const },
+  ];
+  const workspaceModelsCodex = [
+    policyDescribedModel("gpt-6.2-sol", [solEfforts, serviceTier], ["sol"]),
+    policyDescribedModel("gpt-6.2-astra", [codexEfforts, serviceTier]),
+    policyDescribedModel("gpt-6.3-astra", [codexEfforts, serviceTier]),
+  ];
+  const workspaceModelsClaude = [
+    policyDescribedModel("claude-opus-5-5", overrides.opusOptions ?? claudeOptions, ["opus"]),
+    policyDescribedModel("claude-fable-5-2", claudeOptions),
+  ];
+  return [
+    {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      status: "ready",
+      version: null,
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00Z",
+      models: [
+        policyDescribedModel("gpt-6.2-sol", [solEfforts, serviceTier]),
+        policyDescribedModel("gpt-6.2-astra", [codexEfforts, serviceTier]),
+        policyDescribedModel("gpt-6.3-astra", [codexEfforts, serviceTier]),
+      ],
+      slashCommands: [],
+      skills: [],
+      workspaceSnapshots: [
+        {
+          cwd: overrides.workspaceRoot ?? "/projects/client-target",
+          checkedAt: "2026-01-01T00:00:00Z",
+          slashCommands: [],
+          skills: [],
+          models: workspaceModelsCodex,
+        },
+      ],
+      ...(overrides.codexExhausted
+        ? {
+            usageLimits: {
+              checkedAt: "2026-01-01T00:00:00Z",
+              windows: [{ id: "primary", kind: "session", label: "Primary", usedPercent: 100 }],
+            },
+          }
+        : {}),
+    },
+    {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      installed: true,
+      status: "ready",
+      version: null,
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00Z",
+      models: [
+        policyDescribedModel("claude-opus-5-5", overrides.opusOptions ?? claudeOptions),
+        policyDescribedModel("claude-fable-5-2", claudeOptions),
+      ],
+      slashCommands: [],
+      skills: [],
+      workspaceSnapshots: [
+        {
+          cwd: overrides.workspaceRoot ?? "/projects/client-target",
+          checkedAt: "2026-01-01T00:00:00Z",
+          slashCommands: [],
+          skills: [],
+          models: workspaceModelsClaude,
+        },
+      ],
+      ...(overrides.claudeExhausted
+        ? {
+            usageLimits: {
+              checkedAt: "2026-01-01T00:00:00Z",
+              windows: [{ id: "session", kind: "session", label: "Session", usedPercent: 100 }],
+            },
+          }
+        : {}),
+    },
+    {
+      instanceId: ProviderInstanceId.make("antigravity_jk10"),
+      driver: ProviderDriverKind.make("antigravity"),
+      enabled: true,
+      installed: true,
+      status: "ready",
+      version: null,
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00Z",
+      models: [policyDescribedModel("gemini-4-neon", geminiOptions)],
+      slashCommands: [],
+      skills: [],
+    },
+  ];
+};
+
+const writeUnit2Policy = (
+  policyPath: string,
+  edit: (raw: { models: Record<string, Record<string, unknown>> }) => void = () => {},
+) =>
+  makePolicyWriter(policyPath)((raw) => {
+    editRow(raw, "gpt-6.3-astra", {
+      providerDriver: "codex",
+      effortOption: "reasoningEffort",
+      defaultEffort: null,
+      requireExplicitEffort: true,
+      allowedEfforts: ["high", "ultra"],
+      tier: "1-2",
+    });
+    editRow(raw, "gemini-4-neon", {
+      providerDriver: "antigravity",
+      effortOption: "thought_level",
+      defaultEffort: "high",
+      allowedEfforts: ["medium", "high", "xhigh"],
+      tier: "1-3",
+    });
+    edit(raw);
+  });
+
+const makeCallerThread = (
+  modelSelection: ModelSelection,
+  extra: Partial<OrchestrationV2ThreadShell> = {},
+) =>
+  ({
+    id: ThreadId.make("thread:caller"),
+    projectId: ProjectId.make("project:client-target"),
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    providerInstanceId: modelSelection.instanceId,
+    activeRunId: "run:caller",
+    archivedAt: null,
+    deletedAt: null,
+    ...extra,
+  }) as unknown as OrchestrationV2ThreadShell;
+
+it.effect(
+  "t3_thread_launch enforces DispatchPolicy on explicit, inherited, alias, and options:[] launches before worktree checks",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-policy-" });
+      const policyPath = path.join(dir, "orchestration-policy.json");
+      yield* writeUnit2Policy(policyPath);
+
+      const runLaunch = (
+        params: Record<string, unknown>,
+        harnessOverrides: {
+          readonly callerThread?: OrchestrationV2ThreadShell;
+          readonly overrideModel?: ModelSelection;
+          readonly providers?: ReadonlyArray<ServerProvider>;
+          readonly linked?: boolean;
+          readonly senderThread?: OrchestrationV2LinkedSender;
+          readonly logger?: Logger.Logger<unknown, void>;
+        } = {},
+      ) =>
+        Effect.gen(function* () {
+          const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+          let worktreeChecks = 0;
+          const { projectId, dependencies } = clientLaunchHarness({
+            runtimeModeCeiling: "full-access",
+            launched,
+            policyPath,
+            providers: harnessOverrides.providers ?? makePolicyProviders(),
+            checkWorktreeBase: () =>
+              Effect.sync(() => {
+                worktreeChecks += 1;
+              }),
+            ...harnessOverrides,
+          });
+          const toolkit = yield* ProjectToolkit.pipe(
+            Effect.provide(
+              McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+                Layer.provide(dependencies),
+              ),
+            ),
+          );
+          const result = (yield* toolkit
+            .handle("t3_thread_launch", {
+              title: "Policy launch",
+              projectId,
+              workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: false },
+              ...params,
+            } as never)
+            .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
+          return { result, launched, worktreeChecks };
+        });
+
+      const codex = ProviderInstanceId.make("codex");
+      const claude = ProviderInstanceId.make("claudeAgent");
+      const agy = ProviderInstanceId.make("antigravity_jk10");
+
+      // Sol omitted fills ultra and keeps serviceTier.
+      const solOmitted = yield* runLaunch({
+        modelSelection: {
+          instanceId: codex,
+          model: "gpt-6.2-sol",
+          options: [{ id: "serviceTier", value: "fast" }],
+        },
+      });
+      expect(solOmitted.launched).toHaveLength(1);
+      expect(solOmitted.worktreeChecks).toBe(1);
+      expect(solOmitted.launched[0]?.modelSelection.options).toEqual([
+        { id: "serviceTier", value: "fast" },
+        { id: "reasoningEffort", value: "ultra" },
+      ]);
+
+      // Sol options: [] fills ultra.
+      const solEmptyOptions = yield* runLaunch({
+        modelSelection: { instanceId: codex, model: "gpt-6.2-sol", options: [] },
+      });
+      expect(solEmptyOptions.launched[0]?.modelSelection.options).toEqual([
+        { id: "reasoningEffort", value: "ultra" },
+      ]);
+
+      // Sol explicit medium is refused BEFORE checkWorktreeBase with modelSelection.options wording.
+      const solMedium = yield* runLaunch({
+        modelSelection: {
+          instanceId: codex,
+          model: "gpt-6.2-sol",
+          options: [{ id: "reasoningEffort", value: "medium" }],
+        },
+      });
+      expect(solMedium.result).toMatchObject({
+        code: "invalid_request",
+        message:
+          'gpt-6.2-sol runs only at reasoningEffort "ultra". Pass modelSelection.options with { id: "reasoningEffort", value: "ultra" }.',
+      });
+      expect(solMedium.worktreeChecks).toBe(0);
+      expect(solMedium.launched).toHaveLength(0);
+
+      // Sol inherited medium from active caller is refused before checkWorktreeBase.
+      const solInheritedMedium = yield* runLaunch(
+        {},
+        {
+          callerThread: makeCallerThread({
+            instanceId: codex,
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "medium" }],
+          }),
+        },
+      );
+      expect(solInheritedMedium.result).toMatchObject({ code: "invalid_request" });
+      expect(solInheritedMedium.worktreeChecks).toBe(0);
+      expect(solInheritedMedium.launched).toHaveLength(0);
+
+      // Astra (6.3 and 6.2): omitted, explicit medium, un-opted-in persistent are refused before checkWorktreeBase.
+      for (const astraSlug of ["gpt-6.3-astra", "gpt-6.2-astra"] as const) {
+        for (const options of [
+          undefined,
+          [],
+          [{ id: "reasoningEffort", value: "medium" }],
+          [{ id: "reasoningEffort", value: "persistent" }],
+        ]) {
+          const refused = yield* runLaunch({
+            modelSelection: {
+              instanceId: codex,
+              model: astraSlug,
+              ...(options === undefined ? {} : { options }),
+            },
+          });
+          expect(refused.result, `${astraSlug} ${JSON.stringify(options)}`).toMatchObject({
+            code: "invalid_request",
+          });
+          expect(refused.worktreeChecks).toBe(0);
+          expect(refused.launched).toHaveLength(0);
+        }
+        // Explicit high & ultra are accepted.
+        for (const value of ["high", "ultra"] as const) {
+          const accepted = yield* runLaunch({
+            modelSelection: {
+              instanceId: codex,
+              model: astraSlug,
+              options: [{ id: "reasoningEffort", value }],
+            },
+          });
+          expect(accepted.launched).toHaveLength(1);
+          expect(accepted.launched[0]?.modelSelection.options).toEqual([
+            { id: "reasoningEffort", value },
+          ]);
+        }
+      }
+
+      // Astra inherited medium from active caller and unchanged primary projectDefaults are accepted.
+      const astraCallerInherited = yield* runLaunch(
+        {},
+        {
+          callerThread: makeCallerThread({
+            instanceId: codex,
+            model: "gpt-6.3-astra",
+            options: [{ id: "reasoningEffort", value: "medium" }],
+          }),
+        },
+      );
+      expect(astraCallerInherited.launched).toHaveLength(1);
+      expect(astraCallerInherited.launched[0]?.modelSelection.options).toEqual([
+        { id: "reasoningEffort", value: "medium" },
+      ]);
+
+      const astraPrimaryDefault = yield* runLaunch(
+        {},
+        {
+          overrideModel: {
+            instanceId: codex,
+            model: "gpt-6.3-astra",
+            options: [{ id: "reasoningEffort", value: "medium" }],
+          },
+        },
+      );
+      expect(astraPrimaryDefault.launched).toHaveLength(1);
+      expect(astraPrimaryDefault.launched[0]?.modelSelection.options).toEqual([
+        { id: "reasoningEffort", value: "medium" },
+      ]);
+
+      // Opted-in gpt-6.3-astra allows persistent; gpt-6.2-astra still refuses it.
+      yield* writeUnit2Policy(policyPath, (raw) => {
+        editRow(raw, "gpt-6.3-astra", { allowPersistent: true });
+      });
+      const astra63Persistent = yield* runLaunch({
+        modelSelection: {
+          instanceId: codex,
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "persistent" }],
+        },
+      });
+      expect(astra63Persistent.launched).toHaveLength(1);
+      const astra62Persistent = yield* runLaunch({
+        modelSelection: {
+          instanceId: codex,
+          model: "gpt-6.2-astra",
+          options: [{ id: "reasoningEffort", value: "persistent" }],
+        },
+      });
+      expect(astra62Persistent.result).toMatchObject({ code: "invalid_request" });
+      expect(astra62Persistent.worktreeChecks).toBe(0);
+
+      // gemini-4-neon, claude-opus-5-5, claude-fable-5-2 fill high and preserve non-effort options.
+      const geminiFilled = yield* runLaunch({
+        modelSelection: {
+          instanceId: agy,
+          model: "gemini-4-neon",
+          options: [{ id: "grounding", value: true }],
+        },
+      });
+      expect(geminiFilled.launched[0]?.modelSelection.options).toEqual([
+        { id: "grounding", value: true },
+        { id: "thought_level", value: "high" },
+      ]);
+
+      const opusFilled = yield* runLaunch({
+        modelSelection: {
+          instanceId: claude,
+          model: "claude-opus-5-5",
+          options: [{ id: "fastMode", value: true }],
+        },
+      });
+      expect(opusFilled.launched[0]?.modelSelection.options).toEqual([
+        { id: "fastMode", value: true },
+        { id: "effort", value: "high" },
+      ]);
+
+      const fableFilled = yield* runLaunch({
+        modelSelection: { instanceId: claude, model: "claude-fable-5-2", options: [] },
+      });
+      expect(fableFilled.launched[0]?.modelSelection.options).toEqual([
+        { id: "effort", value: "high" },
+      ]);
+
+      // Workspace aliases ("sol", "opus") are held to their canonical policy rows.
+      const solAliasFilled = yield* runLaunch({
+        modelSelection: { instanceId: codex, model: "sol" },
+      });
+      expect(solAliasFilled.launched[0]?.modelSelection).toEqual({
+        instanceId: codex,
+        model: "sol",
+        options: [{ id: "reasoningEffort", value: "ultra" }],
+      });
+      const opusAliasFilled = yield* runLaunch({
+        modelSelection: { instanceId: claude, model: "opus" },
+      });
+      expect(opusAliasFilled.launched[0]?.modelSelection).toEqual({
+        instanceId: claude,
+        model: "opus",
+        options: [{ id: "effort", value: "high" }],
+      });
+
+      // Unsupported default fill (canFill false on defaultEffort) logs warning and launches at provider default.
+      const warnings: Array<string> = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn")
+          warnings.push(Array.isArray(message) ? message.join(" ") : String(message));
+      });
+      const opusUnsupported = yield* runLaunch(
+        { modelSelection: { instanceId: claude, model: "claude-opus-5-5" } },
+        {
+          providers: makePolicyProviders({
+            opusOptions: [policySelectOption("effort", ["low", "medium"])],
+          }),
+          logger,
+        },
+      );
+      expect(opusUnsupported.launched).toHaveLength(1);
+      expect(opusUnsupported.launched[0]?.modelSelection.options).toBeUndefined();
+      expect(warnings.some((w) => w.includes('does not offer effort "high"'))).toBe(true);
+
+      // Unsupported locked fill (canFill false on Sol) refuses before checkWorktreeBase.
+      const solUnsupported = yield* runLaunch(
+        { modelSelection: { instanceId: codex, model: "gpt-6.2-sol" } },
+        { providers: makePolicyProviders({ solEfforts: ["low", "medium", "high"] }) },
+      );
+      expect(solUnsupported.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining('cannot run at reasoningEffort "ultra"'),
+      });
+      expect(solUnsupported.worktreeChecks).toBe(0);
+      expect(solUnsupported.launched).toHaveLength(0);
+
+      // Unknown provider skips policy without crashing.
+      const unknownProvider = yield* runLaunch({
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("unknown-provider"),
+          model: "gpt-6.2-sol",
+        },
+      });
+      expect(unknownProvider.launched).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "t3_thread_launch fails closed on quota-switched Astra fallbacks and accepts valid ones",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-fallback-" });
+      const policyPath = path.join(dir, "orchestration-policy.json");
+      const codex = ProviderInstanceId.make("codex");
+      const claude = ProviderInstanceId.make("claudeAgent");
+
+      const launchWithFallback = (fallbackModel: ModelSelection, allowPersistent: boolean) =>
+        Effect.gen(function* () {
+          yield* writeUnit2Policy(policyPath, (raw) => {
+            if (allowPersistent) editRow(raw, "gpt-6.3-astra", { allowPersistent: true });
+          });
+          const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+          let worktreeChecks = 0;
+          const { projectId, dependencies } = clientLaunchHarness({
+            runtimeModeCeiling: "full-access",
+            launched,
+            policyPath,
+            overrideModel: { instanceId: claude, model: "claude-opus-5-5" },
+            fallbackModel,
+            providers: makePolicyProviders({ claudeExhausted: true }),
+            checkWorktreeBase: () =>
+              Effect.sync(() => {
+                worktreeChecks += 1;
+              }),
+          });
+          const toolkit = yield* ProjectToolkit.pipe(
+            Effect.provide(
+              McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+                Layer.provide(dependencies),
+              ),
+            ),
+          );
+          const result = (yield* toolkit
+            .handle("t3_thread_launch", {
+              title: "Fallback launch",
+              projectId,
+              workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: false },
+            })
+            .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
+          return { result, launched, worktreeChecks };
+        });
+
+      // Quota-switched Astra omitted, medium, and unapproved persistent are refused before worktree checks.
+      for (const fallbackModel of [
+        { instanceId: codex, model: "gpt-6.3-astra" },
+        {
+          instanceId: codex,
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "medium" }],
+        },
+        {
+          instanceId: codex,
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "persistent" }],
+        },
+      ] satisfies ReadonlyArray<ModelSelection>) {
+        const refused = yield* launchWithFallback(fallbackModel, false);
+        expect(refused.result, JSON.stringify(fallbackModel)).toMatchObject({
+          code: "invalid_request",
+        });
+        expect(refused.worktreeChecks).toBe(0);
+        expect(refused.launched).toHaveLength(0);
+      }
+
+      // Quota-switched Astra with valid high is accepted.
+      const validHigh = yield* launchWithFallback(
+        {
+          instanceId: codex,
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+        false,
+      );
+      expect(validHigh.launched).toHaveLength(1);
+      expect(validHigh.worktreeChecks).toBe(1);
+      expect(validHigh.launched[0]?.modelSelection.options).toEqual([
+        { id: "reasoningEffort", value: "high" },
+      ]);
+
+      // Quota-switched gpt-6.3-astra with opted-in persistent is accepted.
+      const validPersistent = yield* launchWithFallback(
+        {
+          instanceId: codex,
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "persistent" }],
+        },
+        true,
+      );
+      expect(validPersistent.launched).toHaveLength(1);
+      expect(validPersistent.worktreeChecks).toBe(1);
+      expect(validPersistent.launched[0]?.modelSelection.options).toEqual([
+        { id: "reasoningEffort", value: "persistent" },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "t3_thread_launch handles replay after policy edit, linked delegatedFrom, workflowRun anti-spoofing, and missing/invalid policy",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-guards-" });
+      const policyPath = path.join(dir, "orchestration-policy.json");
+      const codex = ProviderInstanceId.make("codex");
+      const workflowRun = {
+        environmentId: EnvironmentId.make("env:workflow"),
+        runId: "wf-run-1",
+        workflow: "release",
+        step: "build",
+      };
+      const delegatedFrom = {
+        environmentId: EnvironmentId.make("env:laptop"),
+        threadId: ThreadId.make("thread:laptop-parent"),
+        title: "Laptop parent",
+      };
+
+      // 1. Replay skips policy even after policy tightens.
+      yield* writeUnit2Policy(policyPath);
+      {
+        const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+        const { projectId, dependencies } = clientLaunchHarness({
+          runtimeModeCeiling: "full-access",
+          launched,
+          policyPath,
+          providers: makePolicyProviders(),
+        });
+        const toolkit = yield* ProjectToolkit.pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
+        const call = (clientRequestId: string) =>
+          toolkit
+            .handle("t3_thread_launch", {
+              title: "Replay test",
+              projectId,
+              clientRequestId,
+              modelSelection: { instanceId: codex, model: "gpt-6.2-sol" },
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((c) => c.at(-1)?.result),
+              Effect.provide(dependencies),
+            );
+        const first = yield* call("retry-key-1");
+        expect(first).toMatchObject({
+          modelSelection: {
+            instanceId: codex,
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "ultra" }],
+          },
+        });
+        yield* writeUnit2Policy(policyPath, (raw) => {
+          editRow(raw, "gpt-6.2-sol", { defaultEffort: null, requireExplicitEffort: true });
+          delete raw.models["gpt-6.2-sol"]!.lockedEffort;
+        });
+        const fresh = yield* call("fresh-key-2");
+        expect(fresh).toMatchObject({ code: "invalid_request" });
+        const replayed = yield* call("retry-key-1");
+        expect(replayed).toMatchObject({
+          modelSelection: {
+            instanceId: codex,
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "ultra" }],
+          },
+        });
+      }
+
+      // Reset policy to standard Unit 2 policy.
+      yield* writeUnit2Policy(policyPath);
+
+      const launchGuardCase = (input: {
+        readonly linked?: boolean;
+        readonly senderThread?: OrchestrationV2LinkedSender;
+        readonly callerThread?: OrchestrationV2ThreadShell;
+        readonly params: Record<string, unknown>;
+        readonly customPolicyPath?: string;
+        readonly logger?: Logger.Logger<unknown, void>;
+      }) =>
+        Effect.gen(function* () {
+          const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+          const { projectId, dependencies } = clientLaunchHarness({
+            runtimeModeCeiling: "full-access",
+            launched,
+            policyPath: input.customPolicyPath ?? policyPath,
+            providers: makePolicyProviders(),
+            ...(input.linked === undefined ? {} : { linked: input.linked }),
+            ...(input.senderThread === undefined ? {} : { senderThread: input.senderThread }),
+            ...(input.callerThread === undefined ? {} : { callerThread: input.callerThread }),
+            ...(input.logger === undefined ? {} : { logger: input.logger }),
+          });
+          const toolkit = yield* ProjectToolkit.pipe(
+            Effect.provide(
+              McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+                Layer.provide(dependencies),
+              ),
+            ),
+          );
+          const result = (yield* toolkit
+            .handle("t3_thread_launch", {
+              title: "Guard check",
+              projectId,
+              ...input.params,
+            } as never)
+            .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))).at(-1)?.result;
+          return { result, launched };
+        });
+
+      // 2. Linked delegatedFrom enforces with genuineInheritance: false.
+      const linkedDelegatedAstra = yield* launchGuardCase({
+        linked: true,
+        params: {
+          delegatedFrom,
+          modelSelection: {
+            instanceId: codex,
+            model: "gpt-6.3-astra",
+            options: [{ id: "reasoningEffort", value: "medium" }],
+          },
+        },
+      });
+      expect(linkedDelegatedAstra.result).toMatchObject({ code: "invalid_request" });
+      expect(linkedDelegatedAstra.launched).toHaveLength(0);
+
+      // 3. Spoofed workflowRun from local thread carrying inherited caller.linkOrigin stays subject to policy and drops workflowRun tag.
+      const inheritedLinkCaller = makeCallerThread(
+        {
+          instanceId: codex,
+          model: "gpt-6.2-sol",
+          options: [{ id: "reasoningEffort", value: "ultra" }],
+        },
+        {
+          linkOrigin: {
+            sessionId: "link:inherited",
+            label: "Inherited Peer",
+            access: "full-access",
+          },
+        },
+      );
+      const spoofedInheritedSolMedium = yield* launchGuardCase({
+        callerThread: inheritedLinkCaller,
+        params: {
+          workflowRun,
+          modelSelection: {
+            instanceId: codex,
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "medium" }],
+          },
+        },
+      });
+      expect(spoofedInheritedSolMedium.result).toMatchObject({ code: "invalid_request" });
+      expect(spoofedInheritedSolMedium.launched).toHaveLength(0);
+
+      const spoofedInheritedAccepted = yield* launchGuardCase({
+        callerThread: inheritedLinkCaller,
+        params: {
+          workflowRun,
+          modelSelection: { instanceId: codex, model: "gpt-6.2-sol" },
+        },
+      });
+      expect(spoofedInheritedAccepted.launched).toHaveLength(1);
+      expect(spoofedInheritedAccepted.launched[0]?.modelSelection.options).toEqual([
+        { id: "reasoningEffort", value: "ultra" },
+      ]);
+      expect(spoofedInheritedAccepted.launched[0]?.workflowRun).toBeUndefined();
+
+      // 4. Spoofed workflowRun from linked client with senderThread stays subject to policy and drops workflowRun tag.
+      const spoofedSenderThread = yield* launchGuardCase({
+        linked: true,
+        senderThread: {
+          environmentId: EnvironmentId.make("env:laptop"),
+          threadId: ThreadId.make("thread:laptop-sender"),
+          title: "Sender",
+        },
+        params: {
+          workflowRun,
+          modelSelection: {
+            instanceId: codex,
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "medium" }],
+          },
+        },
+      });
+      expect(spoofedSenderThread.result).toMatchObject({ code: "invalid_request" });
+      expect(spoofedSenderThread.launched).toHaveLength(0);
+
+      // 5. Spoofed workflowRun from linked client with delegatedFrom stays subject to policy and drops workflowRun tag.
+      const spoofedDelegatedFrom = yield* launchGuardCase({
+        linked: true,
+        params: {
+          workflowRun,
+          delegatedFrom,
+          modelSelection: {
+            instanceId: codex,
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "medium" }],
+          },
+        },
+      });
+      expect(spoofedDelegatedFrom.result).toMatchObject({ code: "invalid_request" });
+      expect(spoofedDelegatedFrom.launched).toHaveLength(0);
+
+      // 6. Genuine direct remote workflow positive control stays exempt and preserves workflowRun tagging.
+      const genuineWorkflow = yield* launchGuardCase({
+        linked: true,
+        params: {
+          workflowRun,
+          modelSelection: {
+            instanceId: codex,
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "medium" }],
+          },
+        },
+      });
+      expect(genuineWorkflow.launched).toHaveLength(1);
+      expect(genuineWorkflow.launched[0]?.modelSelection.options).toEqual([
+        { id: "reasoningEffort", value: "medium" },
+      ]);
+      expect(genuineWorkflow.launched[0]?.workflowRun).toEqual(workflowRun);
+
+      // 7. Missing and invalid policy fall back to upstream with one warning each.
+      for (const mode of ["missing", "invalid"] as const) {
+        const altPath = path.join(dir, `policy-${mode}.json`);
+        if (mode === "invalid") {
+          yield* writeUnit2Policy(altPath, (raw) => {
+            editRow(raw, "claude-opus-5-5", { effortOption: "efort" });
+          });
+        }
+        const warnings: Array<string> = [];
+        const logger = Logger.make(({ logLevel, message }) => {
+          if (logLevel === "Warn")
+            warnings.push(Array.isArray(message) ? message.join(" ") : String(message));
+        });
+        const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+        const { projectId, dependencies } = clientLaunchHarness({
+          runtimeModeCeiling: "full-access",
+          launched,
+          policyPath: altPath,
+          providers: makePolicyProviders(),
+          logger,
+        });
+        yield* Effect.gen(function* () {
+          const toolkit = yield* ProjectToolkit;
+          for (const key of ["a", "b"]) {
+            yield* toolkit
+              .handle("t3_thread_launch", {
+                title: `Fallback ${mode} ${key}`,
+                projectId,
+                modelSelection: {
+                  instanceId: codex,
+                  model: "gpt-6.2-sol",
+                  options: [{ id: "reasoningEffort", value: "medium" }],
+                },
+              })
+              .pipe(Stream.unwrap, Stream.runCollect);
+          }
+        }).pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+              Layer.provideMerge(dependencies),
+            ),
+          ),
+        );
+        expect(launched).toHaveLength(2);
+        expect(warnings.filter((w) => w.includes(altPath))).toHaveLength(1);
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

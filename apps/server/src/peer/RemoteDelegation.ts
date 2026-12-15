@@ -49,6 +49,7 @@ import {
   decideDispatch,
   DispatchPolicyReader,
   policyRow,
+  reconcileRemoteDispatch,
 } from "../orchestration-v2/DispatchPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -322,8 +323,9 @@ const make = Effect.gen(function* () {
       );
       const there = link?.label ?? target.environmentId;
       // A retry of an accepted task replays it as recorded, whatever the policy says now.
+      const replaying = yield* threads.hasReceipt(commandId);
       const policy =
-        Option.isNone(dispatchPolicyReader) || (yield* threads.hasReceipt(commandId))
+        Option.isNone(dispatchPolicyReader) || replaying
           ? undefined
           : yield* dispatchPolicyReader.value.read;
       const readProvidersThere = (search?: string) =>
@@ -506,6 +508,26 @@ const make = Effect.gen(function* () {
         title,
         ...(launched.runId === null ? {} : { runId: launched.runId }),
       };
+      let recordedDispatch = decision.dispatch;
+      if (!replaying) {
+        const reconciled = reconcileRemoteDispatch({
+          policy,
+          driver: driverThere,
+          canonicalModel: model,
+          dispatch: decision.dispatch,
+          launchedOptions: launched.modelSelection.options,
+        });
+        if (reconciled.kind === "mismatch") {
+          yield* stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
+            Effect.ignoreCause({ log: true }),
+          );
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: reconciled.message,
+          });
+        }
+        recordedDispatch = reconciled.dispatch;
+      }
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",
@@ -518,7 +540,7 @@ const make = Effect.gen(function* () {
           // The driver runs there; this side only labels the task with it.
           driver: ProviderDriverKind.make("remote"),
           modelSelection: launched.modelSelection,
-          dispatch: decision.dispatch,
+          dispatch: recordedDispatch,
           remoteChild,
           completionWake: input.mode === "wait" ? "settled_only" : "always",
         })
