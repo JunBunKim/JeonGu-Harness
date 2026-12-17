@@ -25,6 +25,10 @@ import {
   packWindowsServerAsar,
   pruneOnnxBindings,
   renderMacPasskeyEntitlements,
+  resolveDesktopBuildIconAssets,
+  resolveDesktopProductName,
+  resolveDesktopStagePackageName,
+  resolveDesktopWebAssetBrand,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
@@ -46,6 +50,7 @@ import {
   WSL_RUNTIME_ARCHIVE_NAME,
   wslRuntimeArchiveStem,
 } from "./build-desktop-artifact.ts";
+import { resolveWebIconOverrides } from "./lib/brand-assets.ts";
 import {
   ReleasePackageManifestError,
   releasePackageFiles,
@@ -315,6 +320,77 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
   );
 
+  it.effect(
+    "packages JeonGu with isolated identity, disabled publish feeds, and JeonGu assets",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const repoRoot = path.join(import.meta.dirname, "..");
+
+        for (const version of ["0.1.17", "0.1.17-nightly.20261214.6195"]) {
+          const config = yield* createBuildConfig(
+            "win",
+            "nsis",
+            version,
+            false,
+            true,
+            3000,
+            undefined,
+          );
+          assert.equal(config.appId, "com.junbunkim.jeongu");
+          assert.equal(config.productName, "JeonGu");
+          assert.equal(config.artifactName, "JeonGu-${version}-${arch}.${ext}");
+          assert.isNull(config.publish);
+          assert.equal(resolveDesktopProductName(version), "JeonGu");
+          assert.equal(resolveDesktopWebAssetBrand(version), "jeongu");
+
+          const iconAssets = resolveDesktopBuildIconAssets(version);
+          assert.equal(iconAssets.windowsIconIco, "assets/jeongu/jeongu-windows.ico");
+          assert.equal(iconAssets.macIconPng, "assets/jeongu/jeongu-macos-1024.png");
+          assert.equal(iconAssets.linuxIconPng, "assets/jeongu/jeongu-universal-1024.png");
+          assert.isTrue(yield* fs.exists(path.join(repoRoot, iconAssets.windowsIconIco)));
+          assert.isTrue(yield* fs.exists(path.join(repoRoot, iconAssets.macIconPng)));
+          assert.isTrue(yield* fs.exists(path.join(repoRoot, iconAssets.linuxIconPng)));
+        }
+
+        assert.equal(resolveDesktopStagePackageName(), "jeongu");
+
+        const webOverrides = resolveWebIconOverrides("jeongu", "apps/server/dist/client");
+        assert.equal(webOverrides.length, 6);
+        for (const override of webOverrides) {
+          assert.isTrue(
+            override.sourceRelativePath.startsWith("assets/jeongu/"),
+            `expected JeonGu web icon source, got ${override.sourceRelativePath}`,
+          );
+          assert.isTrue(
+            yield* fs.exists(path.join(repoRoot, override.sourceRelativePath)),
+            `missing JeonGu web icon asset: ${override.sourceRelativePath}`,
+          );
+        }
+
+        const desktopPkg = JSON.parse(
+          yield* fs.readFileString(path.join(repoRoot, "apps/desktop/package.json")),
+        ) as { productName?: string };
+        assert.equal(desktopPkg.productName, "JeonGu");
+
+        const installerNsh = yield* fs.readFileString(
+          path.join(repoRoot, "apps/desktop/resources/installer.nsh"),
+        );
+        assert.include(installerNsh, "'JeonGu'");
+        assert.include(installerNsh, '"JeonGu"');
+        assert.notInclude(installerNsh, "T3 Code (Alpha)");
+        assert.notInclude(installerNsh, "T3 Code (Beta)");
+        assert.notInclude(installerNsh, "T3 Code (Nightly)");
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+          ),
+        ),
+      ),
+  );
+
   it.effect("omits update feeds for pull request preview builds", () =>
     Effect.gen(function* () {
       const preview = yield* createBuildConfig(
@@ -348,14 +424,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
       assert.isNull(preview.publish);
       assert.isNull(previewChannel.publish);
-      assert.deepStrictEqual(release.publish, [
-        {
-          provider: "github",
-          owner: "pingdotgg",
-          repo: "t3code",
-          releaseType: "release",
-        },
-      ]);
+      assert.isNull(release.publish);
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
@@ -393,19 +462,31 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
-  it.effect("names updatable AppImages without a version and apart per channel", () =>
+  it.effect("omits upstream publish-coupled AppImage override when publish is disabled", () =>
     Effect.gen(function* () {
-      const appImageName = (version: string) =>
-        createBuildConfig("linux", "AppImage", version, false, false, undefined, undefined).pipe(
-          Effect.map((config) => (config.appImage as { artifactName: string }).artifactName),
-        );
+      const stable = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.0.37",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const nightly = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.0.38-nightly.20261026.3740",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
 
-      const stable = yield* appImageName("0.0.37");
-      const nightly = yield* appImageName("0.0.38-nightly.20261026.3740");
-
-      assert.notInclude(stable, "${version}");
-      assert.notInclude(nightly, "${version}");
-      assert.notEqual(stable, nightly);
+      assert.isNull(stable.publish);
+      assert.isNull(nightly.publish);
+      assert.isUndefined(stable.appImage);
+      assert.isUndefined(nightly.appImage);
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
@@ -897,7 +978,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
 
     assert.deepStrictEqual(configuration, {
-      appId: "com.t3tools.t3code",
+      appId: "com.junbunkim.jeongu",
       teamId: "ABC1234567",
       rpDomains: ["example.clerk.accounts.dev"],
       provisioningProfilePath: "/tmp/t3code.provisionprofile",
@@ -920,7 +1001,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       "clerk.example.com",
       "example.clerk.accounts.dev",
     ]);
-    assert.include(entitlements, "<string>ABC1234567.com.t3tools.t3code</string>");
+    assert.include(entitlements, "<string>ABC1234567.com.junbunkim.jeongu</string>");
     assert.include(entitlements, "<string>webcredentials:clerk.example.com</string>");
     assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");

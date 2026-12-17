@@ -35,16 +35,26 @@ export const BRAND_ASSET_PATHS = {
   developmentWebAppleTouchIconPng: "assets/dev/blueprint-web-apple-touch-180.png",
   developmentWebIcon192Png: "assets/dev/blueprint-web-icon-192x192.png",
   developmentWebIcon512Png: "assets/dev/blueprint-web-icon-512x512.png",
+
+  jeonguMacIconPng: "assets/jeongu/jeongu-macos-1024.png",
+  jeonguLinuxIconPng: "assets/jeongu/jeongu-universal-1024.png",
+  jeonguWindowsIconIco: "assets/jeongu/jeongu-windows.ico",
+  jeonguWebFaviconIco: "assets/jeongu/jeongu-web-favicon.ico",
+  jeonguWebFavicon16Png: "assets/jeongu/jeongu-web-favicon-16x16.png",
+  jeonguWebFavicon32Png: "assets/jeongu/jeongu-web-favicon-32x32.png",
+  jeonguWebAppleTouchIconPng: "assets/jeongu/jeongu-web-apple-touch-180.png",
+  jeonguWebIcon192Png: "assets/jeongu/jeongu-web-icon-192x192.png",
+  jeonguWebIcon512Png: "assets/jeongu/jeongu-web-icon-512x512.png",
 } as const;
 
-export type WebAssetBrand = "development" | "nightly" | "production";
+export type WebAssetBrand = "development" | "jeongu" | "nightly" | "production";
 
 export const WEB_ASSET_CHANNELS = ["latest", "nightly"] as const;
 
 export type WebAssetChannel = (typeof WEB_ASSET_CHANNELS)[number];
 
-export function resolveWebAssetBrandForChannel(channel: WebAssetChannel): WebAssetBrand {
-  return channel === "nightly" ? "nightly" : "production";
+export function resolveWebAssetBrandForChannel(_channel: WebAssetChannel): WebAssetBrand {
+  return "jeongu";
 }
 
 export interface IconOverride {
@@ -69,6 +79,14 @@ const WEB_ICON_SOURCE_PATHS_BY_BRAND = {
     appleTouchIconPng: BRAND_ASSET_PATHS.developmentWebAppleTouchIconPng,
     icon192Png: BRAND_ASSET_PATHS.developmentWebIcon192Png,
     icon512Png: BRAND_ASSET_PATHS.developmentWebIcon512Png,
+  },
+  jeongu: {
+    faviconIco: BRAND_ASSET_PATHS.jeonguWebFaviconIco,
+    favicon16Png: BRAND_ASSET_PATHS.jeonguWebFavicon16Png,
+    favicon32Png: BRAND_ASSET_PATHS.jeonguWebFavicon32Png,
+    appleTouchIconPng: BRAND_ASSET_PATHS.jeonguWebAppleTouchIconPng,
+    icon192Png: BRAND_ASSET_PATHS.jeonguWebIcon192Png,
+    icon512Png: BRAND_ASSET_PATHS.jeonguWebIcon512Png,
   },
   nightly: {
     faviconIco: BRAND_ASSET_PATHS.nightlyWebFaviconIco,
