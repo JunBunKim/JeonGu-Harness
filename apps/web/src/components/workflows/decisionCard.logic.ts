@@ -1,8 +1,8 @@
 import { workflowResultLines } from "@t3tools/client-runtime/workflows";
 import type { WorkflowStep } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
-import { m } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 import type { CardSourceFile } from "./workflowCardSources";
 
@@ -294,14 +294,17 @@ const TRUNCATED_RESULT_MIN_LENGTH = 8_000;
  * Any `step.result` truncated by `WorkflowStore.ts` (`>= 8,000` chars ending in `"…"`) renders
  * `"Too long to show here"` and is never parsed or dumped.
  */
-export function formatTraceStepSummary(step: WorkflowStep): string {
+export function formatTraceStepSummary(
+  step: WorkflowStep,
+  resolve: MessageResolver = mSource,
+): string {
   if (typeof step.said === "string" && step.said.trim() !== "") return step.said;
   if (
     typeof step.result === "string" &&
     step.result.length >= TRUNCATED_RESULT_MIN_LENGTH &&
     step.result.endsWith("…")
   ) {
-    return m(msg("Too long to show here"));
+    return resolve(msg("Too long to show here"));
   }
   const lines = workflowResultLines(step.result)
     .map((line) => (line.label === null ? line.value : `${line.label}: ${line.value}`))

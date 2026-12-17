@@ -6,8 +6,8 @@ import type {
   ServerProviderSkill,
 } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
-import { msg } from "gt-react";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { mSource, msg } from "gt-react";
+import type { MessageResolver } from "../../i18n/messages";
 
 const workspaceStarters = [
   {
@@ -127,7 +127,7 @@ export function matchesSearch(query: string, text: string): boolean {
   );
 }
 
-export function findWorkspaceStarters(query: string, resolve: MessageResolver = m) {
+export function findWorkspaceStarters(query: string, resolve: MessageResolver = mSource) {
   if (!query.trim()) return workspaceStarters;
   return workspaceStarters
     .filter((row) =>
@@ -150,7 +150,7 @@ export function findWorkspaceStarters(query: string, resolve: MessageResolver = 
 export function resourceRows(
   skills: readonly ServerProviderSkill[],
   inventory: AgentToolsList | null,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   context?: WorkspaceContext,
 ): WorkspaceResource[] {
   const direct = directRows(skills, inventory, resolve);

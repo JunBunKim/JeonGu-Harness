@@ -27,7 +27,7 @@ import {
   reconcileRemoteDispatch,
   unnamedSwitchRefusal,
 } from "./DispatchPolicy.ts";
-import { editRow, makePolicyWriter, rawLivePolicy } from "./testkit/DispatchPolicyFixture.ts";
+import { editRow, makePolicyWriter, rawLivePolicy } from "../../testkit/DispatchPolicyFixture.ts";
 
 const livePolicy = () => {
   const policy = decodeDispatchPolicy(rawLivePolicy());

@@ -21,10 +21,10 @@ const STORE =
 // requires a passing guarded differential run of ProposalGate.parity.test.ts during build review.
 const PINNED = {
   "t3-setup/proposal-gate/proposal_gate.py":
-    "151ba95e89f94b6772142d9aa541d43c8ac210a47fd1c53f725695d45e2b7583",
-  "t3_registry.py": "a5b8230fa384bf604ccd16f114d35020366ec16f6d7546e2e65845390a4883a3",
+    "100ccc81aaa1440510a822e4cd37a50b2e79f867cc411ae350a2570a5e176ff1",
+  "t3_registry.py": "b2baf65ea08dfb2c12da1839bf57102b30df298fc2bb47d6b851094b23438b48",
 } as const;
-const HARNESS = NodePath.join(import.meta.dirname, "testkit", "proposalGateParity.py");
+const HARNESS = NodePath.join(import.meta.dirname, "..", "..", "testkit", "proposalGateParity.py");
 
 const sha256File = (file: string) =>
   NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(file)).digest("hex");

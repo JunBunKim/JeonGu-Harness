@@ -1,5 +1,5 @@
 import type { WorkflowStep } from "@t3tools/contracts";
-import { T, Var } from "gt-react";
+import { T, useMessages, Var } from "gt-react";
 
 import { cn } from "../../lib/utils";
 import {
@@ -150,6 +150,7 @@ export function DecisionCard({
   readonly steps: ReadonlyArray<WorkflowStep>;
   readonly onOpenSource: (source: CardSourceFile, opener: HTMLElement | null) => void;
 }) {
+  const m = useMessages();
   const waiting = decision.items.filter((item) => item.status === "waiting");
   const approved = decision.items.filter((item) => item.status === "approved");
   const open = decision.items.filter((item) => item.status === "open");
@@ -281,7 +282,7 @@ export function DecisionCard({
                   {step.name}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                  {formatTraceStepSummary(step)}
+                  {formatTraceStepSummary(step, m)}
                 </span>
               </li>
             ))}

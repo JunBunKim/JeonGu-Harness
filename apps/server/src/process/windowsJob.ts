@@ -78,6 +78,7 @@ export interface WindowsJobNative {
   ) => number;
   readonly queryLimits: (job: bigint) => WindowsJobLimitReadback | undefined;
   readonly activeProcesses: (job: bigint) => number | undefined;
+  readonly jobPids?: (job: bigint) => ReadonlyArray<number>;
   readonly openProcess: (pid: number) => bigint;
   readonly processTimes: (process: bigint) => { created: bigint; exited: bigint } | undefined;
   /** What the kernel says this handle is: its pid and the pid it inherited from. */
@@ -274,6 +275,29 @@ export function windowsJobNative(): WindowsJobNative {
         ? count.readUInt32LE(0)
         : undefined;
     },
+    jobPids: (job) => {
+      // JobObjectBasicProcessIdList has two DWORD counts followed by pointer-sized process IDs.
+      let capacity = 64;
+      while (capacity <= 65536) {
+        const buffer = Buffer.alloc(8 + capacity * 8);
+        const ok = callOk(KERNEL32, "QueryInformationJobObject", [
+          job,
+          3,
+          buffer,
+          buffer.length,
+          0n,
+        ]);
+        const assigned = buffer.readUInt32LE(0);
+        const count = buffer.readUInt32LE(4);
+        if (assigned > capacity) {
+          capacity = assigned;
+          continue;
+        }
+        if (!ok || count > capacity) break;
+        return Array.from({ length: count }, (_, i) => Number(buffer.readBigUInt64LE(8 + i * 8)));
+      }
+      return [];
+    },
   };
   return realNative;
 }
@@ -294,6 +318,8 @@ export interface WindowsJobSession {
   readonly capped: boolean;
   /** Ends every process in the session's jobs. Safe to call more than once. */
   readonly end: () => void;
+  /** Processes in the session's jobs now, or none once it has been ended. */
+  readonly pids: () => ReadonlyArray<number>;
   readonly inspect: () => {
     readonly mainJob: bigint;
     readonly escapeJobs: ReadonlyArray<bigint>;
@@ -453,6 +479,7 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
           } catch {}
           closeQuietly(job);
         },
+        pids: () => (ended ? [] : (native.jobPids?.(job) ?? [])),
         inspect: () => ({ mainJob: job, escapeJobs: [], tracked: [] }),
       },
     };
@@ -810,6 +837,16 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     return {
       capped: true,
       end: () => endCapped(session),
+      pids: () =>
+        session.ended
+          ? []
+          : [
+              ...new Set(
+                [session.mainJob, ...session.escapeJobs].flatMap(
+                  (handle) => native.jobPids?.(handle) ?? [],
+                ),
+              ),
+            ],
       inspect: () => ({
         mainJob: session.mainJob,
         escapeJobs: [...session.escapeJobs],
