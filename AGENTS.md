@@ -1,3 +1,5 @@
+> **JeonGu Native Git-Repo Workflow:** For slices in this repo, follow `C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-memory/AGENTS.md` (isolated `git worktree` branches, 100–400 LOC vertical commits, anchored `BASE_SHA`/`HEAD_SHA`, reviewer-run `_tools/git_diff_guard.py`, 1 blind cross-family review with a 2-round per-slice stop). Never run `_tools/build_gate.py` on this Git repo, and never install builds onto the host without explicit owner approval.
+
 # T3 Code
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.

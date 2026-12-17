@@ -759,6 +759,10 @@
     "./turnFoldReplies": {
       "types": "./src/turnFoldReplies.ts",
       "import": "./src/turnFoldReplies.ts"
+    },
+    "./jeonguBrand": {
+      "types": "./src/jeonguBrand.ts",
+      "import": "./src/jeonguBrand.ts"
     }
   },
   "scripts": {

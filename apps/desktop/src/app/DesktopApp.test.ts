@@ -93,6 +93,7 @@ interface StubbedDesktop {
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
   readonly activationStarted?: Deferred.Deferred<void>;
+  readonly onInstallCliFirstLaunch?: Effect.Effect<void>;
 }
 
 const runStubbedDesktop = (stub: StubbedDesktop) =>
@@ -216,7 +217,9 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(BrowserImport.BrowserImport, {}),
           Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {}),
           Layer.mock(DesktopBackendConfiguration.DesktopBackendConfiguration, {}),
-          Layer.mock(DesktopCliCommand.DesktopCliCommand, {}),
+          Layer.mock(DesktopCliCommand.DesktopCliCommand, {
+            installOnFirstLaunch: stub.onInstallCliFirstLaunch ?? Effect.void,
+          }),
           Layer.mock(DesktopClientSettings.DesktopClientSettings, {}),
           Layer.mock(DesktopConnectionCatalogStore.DesktopConnectionCatalogStore, {}),
           Layer.mock(DesktopIpc.DesktopIpc, {}),
@@ -401,4 +404,33 @@ it.effect(
         "startup left the t3 <dir> control socket closed",
       );
     }).pipe(Effect.provide(Layer.mergeAll(DesktopShutdown.layer, NodeServices.layer))),
+);
+
+it.effect("skips first-launch CLI PATH installation in JeonGu v0", () =>
+  Effect.gen(function* () {
+    let cliPathInstallCalls = 0;
+    const windowStarted = yield* Deferred.make<void>();
+    const activationStarted = yield* Deferred.make<void>();
+
+    const app = yield* runStubbedDesktop({
+      localEnvironmentEnabled: true,
+      environment: { platform: "win32" },
+      fileSystem: FileSystem.layerNoop({}),
+      record: () => Effect.void,
+      windowStarted,
+      activationStarted,
+      registerLinuxUrlHandler: Effect.void,
+      onInstallCliFirstLaunch: Effect.sync(() => {
+        cliPathInstallCalls += 1;
+      }),
+    });
+
+    yield* Deferred.await(windowStarted);
+    yield* Deferred.await(activationStarted);
+    yield* Effect.yieldNow;
+    yield* (yield* DesktopShutdown.DesktopShutdown).request;
+    yield* Fiber.join(app);
+
+    assert.equal(cliPathInstallCalls, 0);
+  }).pipe(Effect.provide(DesktopShutdown.layer)),
 );

@@ -1,9 +1,12 @@
+import { scrubInheritedT3Env } from "@t3tools/shared/jeonguBrand";
 import * as MacPermissions from "./permissions/MacPermissions.ts";
 import { handleStdioError } from "./app/stdioErrors.ts";
 
 for (const stream of [process.stdout, process.stderr]) {
   stream.on("error", handleStdioError);
 }
+
+scrubInheritedT3Env(process.env);
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";

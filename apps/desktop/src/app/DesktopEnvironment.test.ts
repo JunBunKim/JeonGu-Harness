@@ -1,6 +1,7 @@
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { resolveDesktopAppControlAddress } from "@t3tools/shared/desktopAppControl";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -68,8 +69,64 @@ describe("DesktopEnvironment", () => {
       );
       const production = yield* makeEnvironment();
 
-      assert.equal(development.stateDir, "/Users/alice/.t3/dev");
-      assert.equal(production.stateDir, "/Users/alice/.t3/userdata");
+      assert.equal(development.stateDir, "/Users/alice/.jeongu/dev");
+      assert.equal(production.stateDir, "/Users/alice/.jeongu/userdata");
+    }),
+  );
+
+  it.effect(
+    "resolves JeonGu branding, AUMID, isolated home, and distinct Windows control pipe",
+    () =>
+      Effect.gen(function* () {
+        const production = yield* makeEnvironment(
+          { platform: "win32", homeDirectory: "C:\\Users\\alice" },
+          { T3CODE_HOME: "C:\\Users\\alice\\.t3" },
+        );
+        const development = yield* makeEnvironment(
+          { platform: "win32", homeDirectory: "C:\\Users\\alice" },
+          { VITE_DEV_SERVER_URL: "http://localhost:5173", T3CODE_HOME: "C:\\Users\\alice\\.t3" },
+        );
+        const custom = yield* makeEnvironment(
+          { platform: "win32", homeDirectory: "C:\\Users\\alice" },
+          { T3CODE_HOME: "C:\\Users\\alice\\.t3", JEONGU_HOME: "D:\\jeongu-home" },
+        );
+
+        assert.equal(production.branding.baseName, "JeonGu");
+        assert.equal(production.appUserModelId, "com.junbunkim.jeongu");
+        assert.equal(development.appUserModelId, "com.junbunkim.jeongu.dev");
+        assert.equal(production.baseDir, "C:\\Users\\alice/.jeongu");
+        assert.equal(custom.baseDir, "D:\\jeongu-home");
+        assert.equal(custom.stateDir, "D:\\jeongu-home/userdata");
+
+        const jeonguPipe = resolveDesktopAppControlAddress({
+          stateDir: production.stateDir,
+          platform: "win32",
+          tempDir: "C:\\Temp",
+          userId: undefined,
+          joinPath: (...segments) => segments.join("\\"),
+        });
+        const t3Pipe = resolveDesktopAppControlAddress({
+          stateDir: "C:\\Users\\alice/.t3/userdata",
+          platform: "win32",
+          tempDir: "C:\\Temp",
+          userId: undefined,
+          joinPath: (...segments) => segments.join("\\"),
+        });
+        assert.notEqual(jeonguPipe.address, t3Pipe.address);
+      }),
+  );
+
+  it.effect("disables auto-updates by default unless explicitly opted back in", () =>
+    Effect.gen(function* () {
+      const defaultConfig = yield* DesktopConfig.DesktopConfig.pipe(
+        Effect.provide(DesktopConfig.layerTest({})),
+      );
+      const optedIn = yield* DesktopConfig.DesktopConfig.pipe(
+        Effect.provide(DesktopConfig.layerTest({ T3CODE_DISABLE_AUTO_UPDATE: "false" })),
+      );
+
+      assert.isTrue(defaultConfig.disableAutoUpdate);
+      assert.isFalse(optedIn.disableAutoUpdate);
     }),
   );
 });

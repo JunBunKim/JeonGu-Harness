@@ -6,7 +6,8 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { type CliShimTarget, renderCliShim } from "./DesktopCliShim.ts";
+import { type CliShimTarget, launcherPath, renderCliShim } from "./DesktopCliShim.ts";
+import type * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 const directories: Array<string> = [];
 afterEach(() => {
@@ -77,6 +78,7 @@ const isAlive = (pid: number) => {
 };
 
 const hasSetsid = NodeChildProcess.spawnSync("setsid", ["true"]).status === 0;
+const hasCmd = NodeChildProcess.spawnSync("cmd.exe", ["/d", "/c", "echo ok"]).status === 0;
 
 describe("renderCliShim", () => {
   // The server skips its compile cache only under APPIMAGE; each mount path is new.
@@ -139,7 +141,7 @@ describe("renderCliShim", () => {
     }
   });
 
-  it("keeps the install's T3 home under sudo, unless one is set", () => {
+  it("keeps the install's JeonGu home under sudo, ignoring inherited T3CODE_HOME unless JEONGU_HOME is set", () => {
     const root = tempRoot();
     writeExecutable(NodePath.join(root, "app"), REPORTER);
     const shim = writeShim(root, {
@@ -148,7 +150,10 @@ describe("renderCliShim", () => {
       entry: "/bin.mjs",
     });
     expect(run(shim, []).stdout).toContain(`home=${root}/home`);
-    expect(run(shim, [], { T3CODE_HOME: "/elsewhere" }).stdout).toContain("home=/elsewhere");
+    expect(run(shim, [], { T3CODE_HOME: "/t3-home" }).stdout).toContain(`home=${root}/home`);
+    expect(run(shim, [], { T3CODE_HOME: "/t3-home", JEONGU_HOME: "/elsewhere" }).stdout).toContain(
+      "home=/elsewhere",
+    );
     const relative = NodeChildProcess.spawnSync("./bin/t3", [], { cwd: root, encoding: "utf8" });
     expect(relative.stdout).toContain(`cli=${shim}`);
   });
@@ -170,23 +175,90 @@ describe("renderCliShim", () => {
     ]);
   });
 
-  it("writes a Windows launcher that keeps cmd from reinterpreting paths", () => {
-    const executable = "C:\\Apps\\R&whoami&X 100%\\!CHANNEL!\\T3 Code.exe";
+  it("writes a Windows jeongu.cmd launcher that overrides inherited T3CODE_HOME and honors JEONGU_HOME", () => {
+    const executable = "C:\\Apps\\R&whoami&X 100%\\!CHANNEL!\\JeonGu.exe";
+    const shimPath = "C:\\Users\\José\\.jeongu\\bin\\jeongu.cmd";
     const script = renderCliShim({
       target: { kind: "windows", executable, entry: "C:\\Apps\\server.asar\\bin.mjs" },
-      shimPath: "C:\\Users\\José\\.t3\\bin\\t3.cmd",
-      t3Home: "C:\\Users\\José\\.t3",
+      shimPath,
+      t3Home: "C:\\Users\\José\\.jeongu",
     });
     const lines = script.split("\r\n");
     expect(lines).toContain("setlocal EnableExtensions DisableDelayedExpansion");
     expect(lines).toContain("chcp 65001 >nul");
     expect(lines).toContain(
-      'if exist "C:\\Apps\\R&whoami&X 100%%\\!CHANNEL!\\T3 Code.exe" goto run',
+      'if exist "C:\\Apps\\R&whoami&X 100%%\\!CHANNEL!\\JeonGu.exe" goto run',
     );
     const bare = lines.filter(
       (line) => line.includes("whoami") && !/"[^"]*whoami[^"]*"/.test(line),
     );
     expect(bare).toEqual([]);
-    expect(lines).toContain('set "T3CODE_CLI_PATH=C:\\Users\\José\\.t3\\bin\\t3.cmd"');
+    expect(lines).toContain(`set "T3CODE_CLI_PATH=${shimPath}"`);
+    expect(lines).toContain('set "T3CODE_HOME=C:\\Users\\José\\.jeongu"');
+    expect(lines).toContain('if defined JEONGU_HOME set "T3CODE_HOME=%JEONGU_HOME%"');
+    expect(lines.some((line) => line.includes("if not defined T3CODE_HOME"))).toBe(false);
   });
+
+  it("places the CLI shim at <baseDir>/bin/jeongu.cmd on Windows and jeongu on POSIX", () => {
+    const winEnv = {
+      path: NodePath.win32,
+      baseDir: "C:\\Users\\alice\\.jeongu",
+      platform: "win32",
+    } as unknown as DesktopEnvironment.DesktopEnvironment["Service"];
+    const posixEnv = {
+      path: NodePath.posix,
+      baseDir: "/home/alice/.jeongu",
+      platform: "linux",
+    } as unknown as DesktopEnvironment.DesktopEnvironment["Service"];
+
+    expect(launcherPath(winEnv)).toBe("C:\\Users\\alice\\.jeongu\\bin\\jeongu.cmd");
+    expect(launcherPath(posixEnv)).toBe("/home/alice/.jeongu/bin/jeongu");
+  });
+
+  it.runIf(hasCmd)(
+    "executes the Windows jeongu.cmd shim under cmd.exe, overriding inherited T3CODE_HOME and honoring JEONGU_HOME",
+    () => {
+      const root = tempRoot();
+      const entry = NodePath.join(root, "report.mjs");
+      const shimPath = NodePath.join(root, "bin", "jeongu.cmd");
+      const defaultHome = NodePath.join(root, ".jeongu");
+      const customHome = NodePath.join(root, "custom-jeongu");
+      NodeFS.writeFileSync(
+        entry,
+        "console.log(JSON.stringify({ home: process.env.T3CODE_HOME, cli: process.env.T3CODE_CLI_PATH, args: process.argv.slice(2) }));\n",
+      );
+      writeExecutable(
+        shimPath,
+        renderCliShim({
+          target: { kind: "windows", executable: process.execPath, entry },
+          shimPath,
+          t3Home: defaultHome,
+        }),
+      );
+
+      const runCmd = (extraEnv: Record<string, string>) => {
+        const res = NodeChildProcess.spawnSync("cmd.exe", ["/d", "/c", shimPath, "--check"], {
+          encoding: "utf8",
+          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...extraEnv },
+        });
+        expect(res.status).toBe(0);
+        return JSON.parse(res.stdout.trim()) as {
+          home: string;
+          cli: string;
+          args: ReadonlyArray<string>;
+        };
+      };
+
+      expect(runCmd({ T3CODE_HOME: "C:\\inherited\\t3" })).toEqual({
+        home: defaultHome,
+        cli: shimPath,
+        args: ["--check"],
+      });
+      expect(runCmd({ T3CODE_HOME: "C:\\inherited\\t3", JEONGU_HOME: customHome })).toEqual({
+        home: customHome,
+        cli: shimPath,
+        args: ["--check"],
+      });
+    },
+  );
 });
