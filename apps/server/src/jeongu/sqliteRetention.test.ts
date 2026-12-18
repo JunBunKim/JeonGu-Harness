@@ -124,13 +124,22 @@ describe("sqliteRetention", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const proj = yield* ProjectionStore.ProjectionStoreV2;
-        const [r8, s8, r6, s6, f8, orp] = ["r8", "s8", "r6", "s6", "f8", "orp"].map(tid);
+        const [r8, s8, r6, s6, f8, orpRoot, orpParent] = [
+          "r8",
+          "s8",
+          "r6",
+          "s6",
+          "f8",
+          "orpRoot",
+          "orpParent",
+        ].map(tid);
         yield* putThread(sql, r8!, settled(D8));
         yield* putThread(sql, s8!, { ...settled(D8), ...rel("subagent", r8!) });
         yield* putThread(sql, f8!, { ...settled(D8), ...rel("fork", r8!) });
         yield* putThread(sql, r6!, settled(D6));
         yield* putThread(sql, s6!, { ...settled(D6), ...rel("subagent", r6!) });
-        yield* putThread(sql, orp!, { ...settled(D8), ...rel("subagent", tid("nr"), tid("np")) });
+        yield* putThread(sql, orpRoot!, { ...settled(D8), ...rel("subagent", tid("nr"), r8!) });
+        yield* putThread(sql, orpParent!, { ...settled(D8), ...rel("subagent", r8!, tid("np")) });
 
         const mcpOut = {
           [MCP_APP_OUTPUT_KEY]: {
@@ -155,10 +164,27 @@ describe("sqliteRetention", () => {
           [s6!, "i:s6"],
           [r8!, "i:r8"],
           [f8!, "i:f8"],
-          [orp!, "i:orp"],
+          [orpRoot!, "i:orpRoot"],
+          [orpParent!, "i:orpParent"],
         ] as const) {
           yield* putCmd(sql, t, id, BIG);
         }
+
+        const plan = yield* R.explainCompactionQueryPlan({ now: NOW });
+        assert.isTrue(
+          plan.some((line) => line.includes("orchestration_v2_projection_threads_root_thread_idx")),
+          `expected root_thread_idx in query plan:\n${plan.join("\n")}`,
+        );
+        assert.isTrue(
+          plan.some((line) =>
+            line.includes("orchestration_v2_projection_turn_items_thread_type_idx"),
+          ),
+          `expected turn_items_thread_type_idx in query plan:\n${plan.join("\n")}`,
+        );
+        assert.isFalse(
+          plan.some((line) => /\bSCAN m\b/.test(line)),
+          `unexpected full thread scan in family check:\n${plan.join("\n")}`,
+        );
 
         const pre = yield* R.inspectSettledSubagentToolOutputs({ now: NOW });
         assert.deepStrictEqual([pre.candidateThreadCount, pre.candidateItemCount], [1, 2]);
@@ -190,7 +216,8 @@ describe("sqliteRetention", () => {
           ["i:s6", BIG],
           ["i:r8", BIG],
           ["i:f8", BIG],
-          ["i:orp", BIG],
+          ["i:orpRoot", BIG],
+          ["i:orpParent", BIG],
         ] as const) {
           assert.equal(yield* readOut(sql, id), want);
         }
@@ -205,6 +232,14 @@ describe("sqliteRetention", () => {
       yield* putThread(sql, root);
       yield* putThread(sql, sub, { ...settled(D8), ...rel("subagent", root) });
       yield* putCmd(sql, sub, "i:fam", BIG);
+      assert.equal(yield* compactN(), 0);
+
+      // Root settled < 7d ago still blocks its > 7d-settled subagent.
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledOverride', 'settled', '$.settledAt', ${DateTime.formatIso(D6)})
+        WHERE thread_id = ${root}
+      `;
       assert.equal(yield* compactN(), 0);
 
       yield* sql`

@@ -53,7 +53,7 @@ const retentionBounds = (now: DateTime.Utc) => ({
   ),
 });
 
-const buildEligibleTurnItemWhere = (
+const buildMemberBlockedSql = (
   sql: SqlClient.SqlClient,
   cutoff7dIso: string,
   normalizedNowIso: string,
@@ -66,12 +66,41 @@ const buildEligibleTurnItemWhere = (
       )`
     : sql``;
   return sql`
-    item.type IN ('command_execution', 'dynamic_tool')
-    AND json_valid(item.payload_json)
-    AND length(json_extract(item.payload_json, '$.output')) > ${RETENTION_MIN_OUTPUT_LENGTH}
-    AND EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_threads AS t
-      WHERE t.thread_id = item.thread_id AND t.deleted_at IS NULL AND json_valid(t.payload_json)
+    (m.deleted_at IS NULL AND NOT (
+      json_valid(m.payload_json)
+      AND json_extract(m.payload_json, '$.settledOverride') = 'settled'
+      AND typeof(json_extract(m.payload_json, '$.settledAt')) = 'text'
+      AND json_extract(m.payload_json, '$.settledAt') > ''
+      AND json_extract(m.payload_json, '$.settledAt') < ${cutoff7dIso}
+    ))
+    OR (m.deleted_at IS NOT NULL AND m.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL))
+    ${holdsGuard}
+    OR EXISTS (
+      SELECT 1 FROM orchestration_v2_effect_outbox AS o
+      WHERE o.thread_id = m.thread_id AND o.status IN ('pending', 'running')
+    )
+  `;
+};
+
+const buildEligibleThreadsCteSql = (
+  sql: SqlClient.SqlClient,
+  cutoff7dIso: string,
+  normalizedNowIso: string,
+  includeSettlementHolds: boolean,
+) => {
+  const memberBlocked = buildMemberBlockedSql(
+    sql,
+    cutoff7dIso,
+    normalizedNowIso,
+    includeSettlementHolds,
+  );
+  // Matches migration 089's root_thread_idx expression exactly and splits root/parent PK lookups so
+  // SQLite uses indexed SEARCHes instead of scanning orchestration_v2_projection_threads per item.
+  return sql`
+    eligible_threads(thread_id) AS (
+      SELECT t.thread_id
+      FROM orchestration_v2_projection_threads AS t
+      WHERE t.deleted_at IS NULL AND json_valid(t.payload_json)
         AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
         AND json_extract(t.payload_json, '$.settledOverride') = 'settled'
         AND typeof(json_extract(t.payload_json, '$.settledAt')) = 'text'
@@ -84,31 +113,31 @@ const buildEligibleTurnItemWhere = (
         AND t.thread_id NOT IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_threads AS m
-          WHERE (
-              (json_valid(m.payload_json)
-                AND json_extract(m.payload_json, '$.lineage.rootThreadId') = json_extract(t.payload_json, '$.lineage.rootThreadId'))
-              OR m.thread_id = json_extract(t.payload_json, '$.lineage.rootThreadId')
-              OR m.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+          WHERE (CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.lineage.rootThreadId') END)
+              = json_extract(t.payload_json, '$.lineage.rootThreadId')
+            AND (${memberBlocked})
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads AS m
+          WHERE m.thread_id IN (
+              json_extract(t.payload_json, '$.lineage.rootThreadId'),
+              json_extract(t.payload_json, '$.lineage.parentThreadId')
             )
-            AND (
-              (m.deleted_at IS NULL AND NOT (
-                json_valid(m.payload_json)
-                AND json_extract(m.payload_json, '$.settledOverride') = 'settled'
-                AND typeof(json_extract(m.payload_json, '$.settledAt')) = 'text'
-                AND json_extract(m.payload_json, '$.settledAt') > ''
-                AND json_extract(m.payload_json, '$.settledAt') < ${cutoff7dIso}
-              ))
-              OR (m.deleted_at IS NOT NULL AND m.thread_id IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL))
-              ${holdsGuard}
-              OR EXISTS (
-                SELECT 1 FROM orchestration_v2_effect_outbox AS o
-                WHERE o.thread_id = m.thread_id AND o.status IN ('pending', 'running')
-              )
-            )
+            AND (${memberBlocked})
         )
     )
   `;
 };
+
+const buildEligibleItemSelectSql = (sql: SqlClient.SqlClient) => sql`
+  FROM eligible_threads AS et
+  CROSS JOIN orchestration_v2_projection_turn_items AS item
+  WHERE item.thread_id = et.thread_id
+    AND item.type IN ('command_execution', 'dynamic_tool')
+    AND length(item.payload_json) > ${RETENTION_MIN_OUTPUT_LENGTH}
+    AND json_valid(item.payload_json)
+    AND length(json_extract(item.payload_json, '$.output')) > ${RETENTION_MIN_OUTPUT_LENGTH}
+`;
 
 export const inspectSettledSubagentToolOutputs = Effect.fn(
   "SqliteRetention.inspectSettledSubagentToolOutputs",
@@ -122,25 +151,26 @@ export const inspectSettledSubagentToolOutputs = Effect.fn(
         SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'jeongu_settlement_holds'
       `;
       const hasSettlementHoldsTable = holdsTable.length > 0;
-      const eligibleWhere = buildEligibleTurnItemWhere(
+      const eligibleThreadsCte = buildEligibleThreadsCteSql(
         sql,
         cutoff7dIso,
         normalizedNowIso,
         hasSettlementHoldsTable,
       );
+      const eligibleItemFrom = buildEligibleItemSelectSql(sql);
       const [row] = yield* sql<{
         readonly candidate_thread_count: number;
         readonly candidate_item_count: number;
         readonly estimated_reclaimable_bytes: number;
       }>`
-        WITH RECURSIVE ${sql.literal(SHOWN_THREADS_CTE_SQL)}
+        WITH RECURSIVE ${sql.literal(SHOWN_THREADS_CTE_SQL)},
+        ${eligibleThreadsCte}
         SELECT
           COUNT(DISTINCT item.thread_id) AS candidate_thread_count,
           COUNT(*) AS candidate_item_count,
           COALESCE(SUM(MAX(0, length(CAST(json_extract(item.payload_json, '$.output') AS BLOB)) - ${placeholderBytes})), 0)
             AS estimated_reclaimable_bytes
-        FROM orchestration_v2_projection_turn_items AS item
-        WHERE ${eligibleWhere}
+        ${eligibleItemFrom}
       `;
       return {
         candidateThreadCount: Number(row?.candidate_thread_count ?? 0),
@@ -154,13 +184,39 @@ export const inspectSettledSubagentToolOutputs = Effect.fn(
   );
 });
 
+export const explainCompactionQueryPlan = Effect.fn("SqliteRetention.explainCompactionQueryPlan")(
+  function* (options?: { readonly now?: DateTime.Utc | undefined }) {
+    const sql = yield* SqlClient.SqlClient;
+    const { normalizedNowIso, cutoff7dIso } = retentionBounds(
+      options?.now ?? (yield* DateTime.now),
+    );
+    const eligibleThreadsCte = buildEligibleThreadsCteSql(sql, cutoff7dIso, normalizedNowIso, true);
+    const eligibleItemFrom = buildEligibleItemSelectSql(sql);
+    const rows = yield* sql<{ readonly detail: string }>`
+    EXPLAIN QUERY PLAN
+    WITH RECURSIVE ${sql.literal(SHOWN_THREADS_CTE_SQL)},
+    ${eligibleThreadsCte}
+    UPDATE orchestration_v2_projection_turn_items
+    SET payload_json = json_set(payload_json, '$.output', ${PRUNED_TOOL_OUTPUT_PLACEHOLDER})
+    WHERE rowid IN (
+      SELECT item.rowid
+      ${eligibleItemFrom}
+      LIMIT ${RETENTION_BATCH_SIZE}
+    )
+    RETURNING turn_item_id
+  `;
+    return rows.map((row) => row.detail);
+  },
+);
+
 export const compactSettledSubagentToolOutputs = Effect.fn(
   "SqliteRetention.compactSettledSubagentToolOutputs",
 )(function* (options?: SqliteRetentionCompactOptions) {
   const sql = yield* SqlClient.SqlClient;
   const batchSize = Math.max(1, options?.batchSize ?? RETENTION_BATCH_SIZE);
   const { normalizedNowIso, cutoff7dIso } = retentionBounds(options?.now ?? (yield* DateTime.now));
-  const eligibleWhere = buildEligibleTurnItemWhere(sql, cutoff7dIso, normalizedNowIso, true);
+  const eligibleThreadsCte = buildEligibleThreadsCteSql(sql, cutoff7dIso, normalizedNowIso, true);
+  const eligibleItemFrom = buildEligibleItemSelectSql(sql);
   // Maintain <= 10% duty cycle by pausing at least 9x each batch's elapsed time.
   const betweenBatches =
     options?.betweenBatches ??
@@ -174,12 +230,13 @@ export const compactSettledSubagentToolOutputs = Effect.fn(
     if (options?.shouldContinue !== undefined && !(yield* options.shouldContinue)) break;
     const startedAt = yield* Clock.monotonicTimeNanos;
     const rows = yield* sql<{ readonly turn_item_id: string }>`
-      WITH RECURSIVE ${sql.literal(SHOWN_THREADS_CTE_SQL)}
+      WITH RECURSIVE ${sql.literal(SHOWN_THREADS_CTE_SQL)},
+      ${eligibleThreadsCte}
       UPDATE orchestration_v2_projection_turn_items
       SET payload_json = json_set(payload_json, '$.output', ${PRUNED_TOOL_OUTPUT_PLACEHOLDER})
       WHERE rowid IN (
-        SELECT item.rowid FROM orchestration_v2_projection_turn_items AS item
-        WHERE ${eligibleWhere}
+        SELECT item.rowid
+        ${eligibleItemFrom}
         LIMIT ${batchSize}
       )
       RETURNING turn_item_id
