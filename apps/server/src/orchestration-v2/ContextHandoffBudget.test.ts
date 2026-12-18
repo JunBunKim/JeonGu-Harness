@@ -31,6 +31,12 @@ import {
 } from "@t3tools/provider-core/server/handoffBudget";
 import { projectContextHandoffForWire } from "./WireProjection.ts";
 import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
+import { decodeDispatchPolicy } from "./DispatchPolicy.ts";
+import {
+  type HandoffIntegrityInput,
+  resolveCrossThreadHandoffDefaultSelection,
+  verifyHandoffIntegrity,
+} from "../jeongu/handoffIntegrity.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeHandoff = Schema.decodeUnknownSync(OrchestrationV2ContextHandoff);
@@ -326,6 +332,74 @@ describe("handoff budget", () => {
       const ids = selected.messages.map((m) => m.itemId);
       assert.deepEqual(conversationIds(selected.messages), conversationIds(candidates));
       assert.include(ids, TurnItemId.make("c6-1"));
+    });
+
+    it("preserves middle failure lines and surrogate pairs in long command output", () => {
+      const runCmd = (id: string, output: string, exitCode: number) => {
+        const res = limitCommandOutput({
+          ...item(id, 1),
+          status: exitCode === 0 ? "completed" : "failed",
+          type: "command_execution",
+          input: "vp test",
+          exitCode,
+          output,
+        });
+        return res.type === "command_execution" ? (res.output ?? "") : "";
+      };
+      const out = runCmd(
+        "c-fail",
+        `RUN vitest suite\n${"info ".repeat(140)}\nFAIL src/auth.test.ts\nTypeError: mismatch 🧪\n${"noise 🧪\n".repeat(450)}\nSummary: 1 failed`,
+        1,
+      );
+      assert.isTrue(out.startsWith("[truncated]\n"));
+      for (const s of ["RUN vitest suite", "FAIL src/auth.test.ts", "TypeError:", "Summary:"])
+        assert.include(out, s);
+      assert.isAtMost(out.length, 3_000);
+      assert.isAtLeast(out.split("\n[truncated]\n").at(-1)!.length, 2_000);
+      assert.notMatch(
+        out,
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+      );
+      const okOut = runCmd("c-ok", `0 errors, 0 failed\n${"ok ".repeat(1_500)}`, 0);
+      assert.isTrue(okOut.startsWith("[truncated]\n"));
+      assert.isAtLeast(okOut.length, 2_000);
+    });
+
+    it("retains middle owner rules and failed items ahead of recent assistant chatter", () => {
+      const ownerRule = user(2, "RULE: never delete files without owner approval.");
+      const middleError: OrchestrationV2HistoricalMessage = {
+        ...assistant(3, "Fatal schema mismatch in migration"),
+        kind: "error",
+        status: "failed",
+      };
+      const failedCmd: OrchestrationV2HistoricalMessage = {
+        ...assistant(4, "Command: vp test\nExit code: 1\nAssertionError: migration failed"),
+        kind: "command_execution",
+        status: "failed",
+      };
+      const laterOkCmd: OrchestrationV2HistoricalMessage = {
+        ...assistant(229, "Command: git status\nExit code: 0\nclean"),
+        kind: "command_execution",
+        status: "completed",
+      };
+      const selected = selectHistory({
+        messages: [
+          user(1, "Start migration"),
+          ownerRule,
+          middleError,
+          failedCmd,
+          ...Array.from({ length: 220 }, (_, i) => assistant(i + 5, "chatter ".repeat(60))),
+          laterOkCmd,
+          user(230, "Proceed with step 2"),
+          assistant(230, "Working on step 2"),
+        ],
+        coverage: "runs 1-230",
+        budget,
+      });
+      assert.isAbove(selected.omittedItems, 0);
+      for (const keep of [ownerRule, middleError, failedCmd])
+        assert.include(selected.messages, keep);
+      assert.isAtMost(historyCost(selected.messages, selected.context), budget);
     });
   });
 
@@ -846,4 +920,92 @@ describe("handoff delivery", () => {
       assert.notMatch(result.context, /(?:^|\s)\/(?:goal|swarm|teamwork)\b/u);
     }),
   );
+});
+
+describe("handoff integrity and tier defaults", () => {
+  const validIntegrity: HandoffIntegrityInput = {
+    sourceWorkspacePath: "C:\\Users\\junny\\repo\\",
+    targetWorkspacePath: "c:/Users/junny/repo",
+    sourceRuntimeMode: "auto",
+    targetRuntimeMode: "auto-accept-edits",
+    sourceInteractionMode: "default",
+    targetInteractionMode: "plan",
+    senderThreadId: "thread:source",
+    recipientThreadId: "thread:target",
+    senderAgentId: "agent:lead",
+    recipientAgentId: "agent:next",
+  };
+  const violationKinds = (patch: Partial<HandoffIntegrityInput>) =>
+    verifyHandoffIntegrity({ ...validIntegrity, ...patch }).violations.map((v) => v.kind);
+
+  it("verifies workspace identity, permission non-escalation, and sender/recipient separation", () => {
+    const ok = verifyHandoffIntegrity(validIntegrity);
+    assert.isTrue(ok.ok);
+    assert.deepEqual(ok.violations, []);
+    assert.equal(ok.normalizedWorkspacePath, "c:/users/junny/repo");
+
+    assert.deepEqual(violationKinds({ targetWorkspacePath: "C:\\Users\\junny\\other" }), [
+      "workspace_mismatch",
+    ]);
+    assert.deepEqual(violationKinds({ targetWorkspacePath: "   " }), ["workspace_mismatch"]);
+    assert.deepEqual(
+      violationKinds({
+        sourceRuntimeMode: "approval-required",
+        targetRuntimeMode: "full-access",
+        sourceInteractionMode: "plan",
+        targetInteractionMode: "default",
+      }),
+      ["permission_escalation", "permission_escalation"],
+    );
+    assert.deepEqual(
+      violationKinds({ recipientThreadId: "thread:source", recipientAgentId: "agent:lead" }),
+      ["sender_recipient_collision", "sender_recipient_collision"],
+    );
+  });
+
+  it("resets cross-thread handoffs to policy tier defaults and fails closed when unavailable", () => {
+    const policy = decodeDispatchPolicy({
+      crossProviderOmittedModel: "refuse",
+      models: {
+        "claude-opus-5-5": {
+          providerDriver: "claudeAgent",
+          effortOption: "effort",
+          allowedEfforts: ["medium", "high", "xhigh", "max"],
+          defaultEffort: "high",
+        },
+        "gpt-6.3-astra": {
+          providerDriver: "codex",
+          effortOption: "reasoningEffort",
+          allowedEfforts: ["high", "ultra"],
+          defaultEffort: null,
+          requireExplicitEffort: true,
+        },
+        "gpt-6.2-sol": {
+          providerDriver: "codex",
+          effortOption: "reasoningEffort",
+          allowedEfforts: ["ultra"],
+          defaultEffort: "ultra",
+          lockedEffort: "ultra",
+        },
+        "gemini-4-neon": {
+          providerDriver: "antigravity",
+          effortOption: "thought_level",
+          allowedEfforts: ["low", "medium", "high", "xhigh"],
+          defaultEffort: "high",
+        },
+      },
+    });
+    for (const [family, tier, model, id, value] of [
+      ["claude", 1, "claude-opus-5-5", "effort", "xhigh"],
+      ["codex", 2, "gpt-6.3-astra", "reasoningEffort", "high"],
+      ["codex", 3, "gpt-6.2-sol", "reasoningEffort", "ultra"],
+      ["gemini", 3, "gemini-4-neon", "thought_level", "medium"],
+    ] as const) {
+      const sel = resolveCrossThreadHandoffDefaultSelection(policy, family, tier);
+      assert.equal(sel?.model, model);
+      assert.deepEqual(sel?.options, [{ id, value }]);
+    }
+    assert.isNull(resolveCrossThreadHandoffDefaultSelection(policy, "claude", 3));
+    assert.isNull(resolveCrossThreadHandoffDefaultSelection(undefined, "codex", 1));
+  });
 });
