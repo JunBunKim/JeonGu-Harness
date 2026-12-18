@@ -862,6 +862,12 @@ export interface ClaudeAgentSdkQueryPresetTools {
 export type ClaudeAgentSdkQueryTools = ClaudeAgentSdkQueryToolList | ClaudeAgentSdkQueryPresetTools;
 
 export const CLAUDE_READ_ONLY_ALLOWED_TOOLS = ["Read", "Glob", "Grep"] as const;
+export const CLAUDE_INTERROGATE_DISALLOWED_TOOLS = [
+  "Bash",
+  "Edit",
+  "Write",
+  "NotebookEdit",
+] as const;
 
 function claudeAgentSdkQueryToolsForSdk(
   tools: ClaudeAgentSdkQueryTools,
@@ -2855,6 +2861,20 @@ export function makeClaudeQueryOptions(input: {
           ...(typeof querySettings === "object" && querySettings !== null ? querySettings : {}),
           autoCompactWindow: Number(autoCompactWindow),
         } as ClaudeSdkSettings);
+  const hasExplicitArtifactSetting =
+    typeof compactQuerySettings === "object" &&
+    compactQuerySettings !== null &&
+    "enableArtifact" in compactQuerySettings &&
+    (compactQuerySettings as { readonly enableArtifact?: unknown }).enableArtifact !== undefined;
+  const artifactQuerySettings =
+    typeof compactQuerySettings === "string" || hasExplicitArtifactSetting
+      ? compactQuerySettings
+      : ({
+          ...(typeof compactQuerySettings === "object" && compactQuerySettings !== null
+            ? compactQuerySettings
+            : {}),
+          enableArtifact: input.settings?.enableArtifact === true,
+        } as ClaudeSdkSettings);
   // Claude Code expands a bare alias to its own model, so a custom model with an alias's name
   // pins the alias to itself.
   const aliasOverrideEnv =
@@ -2869,12 +2889,12 @@ export function makeClaudeQueryOptions(input: {
     (input.toolSearchOverride === undefined &&
       aliasOverrideEnv === undefined &&
       autoCompactWindow === undefined) ||
-    typeof compactQuerySettings === "string"
-      ? compactQuerySettings
+    typeof artifactQuerySettings === "string"
+      ? artifactQuerySettings
       : ({
-          ...compactQuerySettings,
+          ...artifactQuerySettings,
           env: {
-            ...compactQuerySettings?.env,
+            ...artifactQuerySettings?.env,
             ...aliasOverrideEnv,
             // Claude Code ranks this env var above the autoCompactWindow setting.
             ...(autoCompactWindow === undefined
@@ -4233,6 +4253,7 @@ export interface ClaudeRuntimeQueryPolicy {
   readonly permissionMode: PermissionMode;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
+  readonly disallowedTools?: ReadonlyArray<string>;
   readonly allowDangerouslySkipPermissions?: true;
   readonly installPermissionCallback: boolean;
 }
@@ -4274,7 +4295,9 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
   if (permissionMode === "plan") {
     return {
       permissionMode,
-      ...(readOnlyTools === undefined ? {} : { tools: readOnlyTools }),
+      ...(readOnlyTools === undefined
+        ? { disallowedTools: CLAUDE_INTERROGATE_DISALLOWED_TOOLS }
+        : { tools: readOnlyTools }),
       ...(allowedTools === undefined ? {} : { allowedTools }),
       // Claude routes Plan-mode writes to the callback even in Auto or Full access.
       installPermissionCallback: true,
@@ -4393,6 +4416,7 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
     permissionMode: policy.permissionMode,
     tools: policy.tools,
     allowedTools: policy.allowedTools,
+    disallowedTools: policy.disallowedTools,
     allowDangerouslySkipPermissions: policy.allowDangerouslySkipPermissions,
     installPermissionCallback: policy.installPermissionCallback,
   });
@@ -15691,6 +15715,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
+            ...(queryPolicy.disallowedTools === undefined
+              ? {}
+              : { disallowedTools: queryPolicy.disallowedTools }),
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),

@@ -939,7 +939,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
 
     const logged = ClaudeAdapter.loggedClaudeQueryOptions(options);
     assert.equal(logged.hasMcpServers, true);
-    assert.deepEqual(logged.settingKeys, ["env", "showThinkingSummaries"]);
+    assert.deepEqual(logged.settingKeys, ["env", "enableArtifact", "showThinkingSummaries"]);
     assert.notInclude(encodeJsonString(logged), "secret-claude-token");
     assert.notInclude(encodeJsonString(logged), "secret-settings-key");
   });
@@ -1257,6 +1257,73 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
             expected,
           );
         }
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "gates Artifact off by default, honors opt-in enableArtifact, and passes disallowedTools in plan mode",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-track3-" });
+
+        const openTurn = (opts: {
+          readonly enableArtifact?: boolean;
+          readonly interactionMode?: "default" | "plan";
+          readonly launchArgs?: string;
+        }) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const h = yield* makeClaudeHarness({
+                settings: {
+                  ...DEFAULT_CLAUDE_SETTINGS,
+                  ...(opts.enableArtifact === undefined
+                    ? {}
+                    : { enableArtifact: opts.enableArtifact }),
+                  ...(opts.launchArgs === undefined ? {} : { launchArgs: opts.launchArgs }),
+                },
+                runtimePolicy: {
+                  cwd,
+                  ...(opts.interactionMode === undefined
+                    ? {}
+                    : { interactionMode: opts.interactionMode }),
+                },
+              });
+              yield* h.startTurn("Check track 3 options");
+              return h.claude.latestOptions()!;
+            }),
+          );
+
+        const defaultOpts = yield* openTurn({});
+        assert.deepInclude(defaultOpts.settings, { enableArtifact: false });
+        assert.isUndefined(defaultOpts.disallowedTools);
+
+        const optedInOpts = yield* openTurn({ enableArtifact: true });
+        assert.deepInclude(optedInOpts.settings, { enableArtifact: true });
+
+        const launchOverrideOpts = yield* openTurn({
+          launchArgs: `--settings '{"enableArtifact":true}'`,
+        });
+        assert.deepInclude(launchOverrideOpts.settings, { enableArtifact: true });
+
+        const planOpts = yield* openTurn({ interactionMode: "plan" });
+        assert.deepStrictEqual(planOpts.disallowedTools, ["Bash", "Edit", "Write", "NotebookEdit"]);
+        assert.deepInclude(planOpts.settings, { enableArtifact: false });
+
+        const defaultPolicy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy({
+          cwd,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const planPolicy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy({
+          cwd,
+          runtimeMode: "full-access",
+          interactionMode: "plan",
+        });
+        assert.notEqual(
+          ClaudeAdapter.claudeEffectiveQueryPolicyKey(defaultPolicy, {}),
+          ClaudeAdapter.claudeEffectiveQueryPolicyKey(planPolicy, {}),
+        );
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 

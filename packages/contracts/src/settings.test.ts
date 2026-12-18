@@ -148,6 +148,11 @@ describe("custom model settings", () => {
       decodeClaudeSettings({ systemPromptFile: "  ~/.jeongu/SYSTEM.md  " }).systemPromptFile,
     ).toBe("~/.jeongu/SYSTEM.md");
   });
+
+  it("defaults enableArtifact to false and preserves opt-in true", () => {
+    expect(decodeClaudeSettings({}).enableArtifact).toBe(false);
+    expect(decodeClaudeSettings({ enableArtifact: true }).enableArtifact).toBe(true);
+  });
 });
 
 describe("resolveIdleCompaction", () => {

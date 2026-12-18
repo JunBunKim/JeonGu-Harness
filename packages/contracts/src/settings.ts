@@ -880,6 +880,15 @@ export const ClaudeSettings = makeProviderSettingsSchema(
         providerSettingsForm: { placeholder: "~/.jeongu/SYSTEM.md", clearWhenEmpty: "omit" },
       }),
     ),
+    enableArtifact: Schema.Boolean.pipe(
+      Schema.withDecodingDefault(Effect.succeed(false)),
+      Schema.annotateKey({
+        title: "Enable Artifact tool",
+        description:
+          "Load Claude's Artifact tool and artifact skills (~19,700 tokens on turn 1). Off by default.",
+        providerSettingsForm: { control: "switch" },
+      }),
+    ),
     customModels: Schema.Array(CustomModelSetting).pipe(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
@@ -928,6 +937,7 @@ export const ClaudeSettings = makeProviderSettingsSchema(
       "binaryPath",
       "homePath",
       "systemPromptFile",
+      "enableArtifact",
       "autoCompactWindow",
       "idleCompaction",
       "launchArgs",

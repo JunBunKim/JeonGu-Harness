@@ -114,6 +114,7 @@ const makeClaudeConfig = (overrides: Partial<ClaudeSettings>): ClaudeSettings =>
   customModels: [],
   launchArgs: "",
   systemPromptFile: "",
+  enableArtifact: false,
   autoCompactWindow: "",
   idleCompaction: "default",
   ...overrides,
