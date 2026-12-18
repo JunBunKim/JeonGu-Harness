@@ -154,6 +154,7 @@ import {
 import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
+import { assembleGitReviewBrief, containsReservedBriefSourceHeader } from "./gitReviewBrief.ts";
 import {
   interactionModeRank,
   refuseAgentModePick,
@@ -3392,23 +3393,60 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+      const hasTask = input.task !== undefined;
+      const hasGitReview = input.gitReview !== undefined;
+      if (hasTask === hasGitReview) {
+        return yield* failure(
+          "invalid_request",
+          hasTask
+            ? "Pass either `task` or `gitReview`, not both."
+            : "Missing task input: pass either `task` or `gitReview`.",
+        );
+      }
+      if (input.task !== undefined && containsReservedBriefSourceHeader(input.task)) {
+        return yield* failure(
+          "invalid_request",
+          "Caller-supplied `task` cannot contain a `BRIEF_SOURCE:` header line; `BRIEF_SOURCE:` headers are reserved for server-assembled `gitReview` briefs.",
+        );
+      }
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined
           ? undefined
           : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+      if (input.gitReview !== undefined && environmentId !== undefined) {
+        return yield* failure(
+          "invalid_request",
+          "`gitReview` is supported only for local workspaces and cannot target a remote `environmentId`.",
+        );
+      }
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
+          task: input.task!,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
+      }
+      if (input.gitReview !== undefined) {
+        if (input.role !== undefined && input.role !== "review") {
+          return yield* failure(
+            "invalid_request",
+            '`gitReview` requires `role: "review"` (or omitted `role`, which defaults to `"review"`).',
+          );
+        }
+        if (input.isolation !== undefined && input.isolation !== "shared") {
+          return yield* failure(
+            "invalid_request",
+            '`gitReview` requires `isolation: "shared"` (or omitted `isolation`); `isolation: "worktree"` is not allowed.',
+          );
+        }
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
       if (
@@ -3536,6 +3574,33 @@ const make = Effect.gen(function* () {
           ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
         };
       }
+      let dispatchedTask: string;
+      if (input.gitReview !== undefined) {
+        if (isRetryOfAcceptedDelegation) {
+          dispatchedTask = "";
+        } else {
+          const project = Option.getOrUndefined(
+            yield* projects
+              .getById(parent.thread.projectId)
+              .pipe(
+                Effect.mapError((error) =>
+                  failure(
+                    "orchestration_error",
+                    `Unable to read project ${parent.thread.projectId}: ${error.message}`,
+                  ),
+                ),
+              ),
+          );
+          const allowedRoots = [
+            project?.workspaceRoot,
+            parent.thread.worktreePath ?? undefined,
+          ].filter((root): root is string => typeof root === "string" && root.length > 0);
+          const assembledBrief = yield* assembleGitReviewBrief(input.gitReview, allowedRoots);
+          dispatchedTask = taskPrompt({ task: assembledBrief, role: "review" });
+        }
+      } else {
+        dispatchedTask = taskPrompt({ task: input.task!, role: input.role });
+      }
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
@@ -3553,7 +3618,7 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
-              task: taskPrompt(input),
+              task: dispatchedTask,
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               dispatch: target.dispatch,

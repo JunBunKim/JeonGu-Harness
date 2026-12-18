@@ -192,8 +192,46 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+const OrchestratorMcpGitReviewFields = Schema.Struct({
+  repo: TrimmedNonEmptyString,
+  baseSha: TrimmedNonEmptyString,
+  headSha: Schema.optional(TrimmedNonEmptyString),
+  finishLinePath: Schema.optional(TrimmedNonEmptyString),
+  pickupPath: Schema.optional(TrimmedNonEmptyString),
+  baseRecord: TrimmedNonEmptyString,
+  round: Schema.optional(Schema.Literals([1, 2])),
+  priorReview: Schema.optional(TrimmedNonEmptyString),
+});
+const ORCHESTRATOR_MCP_GIT_REVIEW_KEYS: ReadonlySet<string> = new Set(
+  Object.keys(OrchestratorMcpGitReviewFields.fields),
+);
+const OrchestratorMcpGitReviewJsonSchema = {
+  ...Schema.toJsonSchemaDocument(OrchestratorMcpGitReviewFields).schema,
+  additionalProperties: false,
+};
+export const OrchestratorMcpGitReviewInput = Schema.Record(Schema.String, Schema.Unknown)
+  .check(
+    Schema.makeFilter(
+      (input) => {
+        const unknown = Object.keys(input).filter(
+          (key) => !ORCHESTRATOR_MCP_GIT_REVIEW_KEYS.has(key),
+        );
+        return unknown.length === 0 ? true : `Unknown gitReview field(s): ${unknown.join(", ")}.`;
+      },
+      { toJsonSchema: () => OrchestratorMcpGitReviewJsonSchema },
+    ),
+  )
+  .pipe(
+    Schema.decodeTo(
+      OrchestratorMcpGitReviewFields,
+      SchemaTransformation.passthrough({ strict: false }),
+    ),
+  );
+export type OrchestratorMcpGitReviewInput = typeof OrchestratorMcpGitReviewInput.Type;
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
-  task: OrchestratorMcpPrompt,
+  task: Schema.optional(OrchestratorMcpPrompt),
+  gitReview: Schema.optional(OrchestratorMcpGitReviewInput),
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
