@@ -350,6 +350,8 @@ export interface AssembleGitReviewBriefOptions {
   readonly guardScriptPath?: string | undefined;
   readonly preReviewScripts?: ReadonlyArray<PreReviewScript> | undefined;
   readonly preReviewTimeoutMs?: number | undefined;
+  readonly extraWorktreeRoots?: ReadonlyArray<string> | undefined;
+  readonly projectWorkspaceRoot?: string | undefined;
 }
 
 /**
@@ -384,6 +386,9 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
       "This thread has no readable workspace folder, so no gitReview paths can be accepted.",
     );
   }
+  const extraRealRoots = (options?.extraWorktreeRoots ?? [])
+    .map((root) => tryRealpathNative(root))
+    .filter((real): real is string => real !== null && !NETWORK_OR_DEVICE_RE.test(real));
 
   if (!EXPLICIT_SHA_RE.test(input.baseSha)) {
     return yield* invalidRequest(
@@ -435,10 +440,10 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     );
   }
   const repoRealPath = repoStat.realPath;
-  if (
-    NETWORK_OR_DEVICE_RE.test(repoRealPath) ||
-    !isWithinRealRoots(repoRealPath, realRoots, isWin)
-  ) {
+  const repoInAllowedRoots = isWithinRealRoots(repoRealPath, realRoots, isWin);
+  const repoInExtraRoots =
+    !repoInAllowedRoots && isWithinRealRoots(repoRealPath, extraRealRoots, isWin);
+  if (NETWORK_OR_DEVICE_RE.test(repoRealPath) || (!repoInAllowedRoots && !repoInExtraRoots)) {
     return yield* invalidRequest("gitReview.repo resolves outside this thread's workspace roots.");
   }
 
@@ -469,13 +474,50 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
   if (toplevelRealPath === null) {
     return yield* invalidRequest("Unable to resolve Git worktree top-level directory.");
   }
+  const toplevelInAllowedRoots = isWithinRealRoots(toplevelRealPath, realRoots, isWin);
+  const toplevelInExtraRoots =
+    !toplevelInAllowedRoots && isWithinRealRoots(toplevelRealPath, extraRealRoots, isWin);
   if (
     NETWORK_OR_DEVICE_RE.test(toplevelRealPath) ||
-    !isWithinRealRoots(toplevelRealPath, realRoots, isWin)
+    (!toplevelInAllowedRoots && !toplevelInExtraRoots)
   ) {
     return yield* invalidRequest(
       "Git worktree top-level directory resolves outside this thread's workspace roots.",
     );
+  }
+  if (!repoInAllowedRoots || !toplevelInAllowedRoots) {
+    const projectRootReal =
+      options?.projectWorkspaceRoot !== undefined
+        ? options.projectWorkspaceRoot.length > 0
+          ? tryRealpathNative(options.projectWorkspaceRoot)
+          : null
+        : realRoots[0]!;
+    if (projectRootReal === null || NETWORK_OR_DEVICE_RE.test(projectRootReal)) {
+      return yield* invalidRequest(
+        "Unable to resolve project workspace root to verify child worktree Git common directory.",
+      );
+    }
+    const commonDirArgs = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    const [wtCommon, projCommon] = yield* Effect.all([
+      execGitRo(toplevelRealPath, commonDirArgs),
+      execGitRo(projectRootReal, commonDirArgs),
+    ]);
+    const resolveCommon = (res: { readonly code: number; readonly stdout: string }) => {
+      const raw = res.stdout.trim();
+      const real = res.code === 0 && raw.length > 0 ? tryRealpathNative(raw) : null;
+      return real !== null && !NETWORK_OR_DEVICE_RE.test(real)
+        ? isWin
+          ? real.toLowerCase()
+          : real
+        : null;
+    };
+    const wtCommonReal = resolveCommon(wtCommon);
+    const projCommonReal = resolveCommon(projCommon);
+    if (wtCommonReal === null || projCommonReal === null || wtCommonReal !== projCommonReal) {
+      return yield* invalidRequest(
+        "Child worktree Git common directory does not match this project's Git repository.",
+      );
+    }
   }
 
   const headRes = yield* execGitRo(toplevelRealPath, [
