@@ -1364,4 +1364,46 @@ describe("DispatchPolicy", () => {
     });
     assert.strictEqual(dropped.kind, "mismatch");
   });
+
+  it("decodes optional tiers from orchestration-policy.json while keeping omission valid", () => {
+    const withTiers = livePolicy();
+    assert.strictEqual(withTiers.tiers?.size, 4);
+    assert.deepStrictEqual(withTiers.tiers?.get(1)?.models.get("codex"), {
+      model: "gpt-6.2-astra",
+      effort: "ultra",
+    });
+    assert.deepStrictEqual(withTiers.tiers?.get(3)?.models.get("gemini"), {
+      model: "gemini-4-neon",
+      effort: "medium",
+      fallbackModel: "gemini-4-carbon",
+    });
+    assert.deepStrictEqual(withTiers.tiers?.get(4)?.models.get("routineClaude"), {
+      model: "claude-sonnet-5-5",
+      effort: "medium",
+    });
+
+    const withoutTiersRaw = { ...rawLivePolicy() } as Record<string, unknown>;
+    delete withoutTiersRaw.tiers;
+    const withoutTiers = decodeDispatchPolicy(withoutTiersRaw);
+    assert.isDefined(withoutTiers);
+    assert.isUndefined(withoutTiers?.tiers);
+
+    assert.isUndefined(
+      decodeDispatchPolicy({
+        ...withoutTiersRaw,
+        tiers: {
+          a: { tier: 1, models: { codex: { model: "gpt-6.2-astra", effort: "ultra" } } },
+          b: { tier: 1, models: { claude: { model: "claude-opus-5-5", effort: "high" } } },
+        },
+      }),
+    );
+    assert.isUndefined(
+      decodeDispatchPolicy({
+        ...withoutTiersRaw,
+        tiers: {
+          bad: { tier: 1, models: { codex: { model: "gpt-6.2-astra", effort: "invalid" } } },
+        },
+      }),
+    );
+  });
 });

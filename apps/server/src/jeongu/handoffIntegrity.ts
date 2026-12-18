@@ -31,6 +31,11 @@ const INTERACTION_MODES = new Set<string>(["plan", "default"]);
 const escalates = <T extends string>(v: ReadonlySet<string>, r: (m: T) => number, s: T, t: T) =>
   !v.has(s) || !v.has(t) || r(t) > r(s);
 const FAMILY_DRIVER = { claude: "claudeAgent", codex: "codex", gemini: "antigravity" } as const;
+const FAMILY_TIER_SLOTS: Record<HandoffProviderFamily, ReadonlyArray<string>> = {
+  claude: ["claude", "routineClaude"],
+  codex: ["codex"],
+  gemini: ["gemini"],
+};
 const TIER_DEFAULTS: Record<
   HandoffProviderFamily,
   Partial<Record<HandoffTier, readonly [string, string]>>
@@ -120,16 +125,13 @@ export function verifyHandoffIntegrity(input: HandoffIntegrityInput) {
   };
 }
 
-// Cross-thread handoffs always reset to tier defaults rather than inheriting ad-hoc overrides.
-export function resolveCrossThreadHandoffDefaultSelection(
-  policy: DispatchPolicy | undefined,
+const resolveCandidate = (
+  policy: DispatchPolicy,
   targetFamily: HandoffProviderFamily,
   tier: HandoffTier,
-) {
-  if (!policy) return null;
-  const spec = TIER_DEFAULTS[targetFamily]?.[tier];
-  if (!spec) return null;
-  const [model, tierEffort] = spec;
+  model: string,
+  tierEffort: string,
+) => {
   const providerDriver = FAMILY_DRIVER[targetFamily];
   const row = policy.models.get(model);
   if (!row || row.providerDriver !== providerDriver) return null;
@@ -145,4 +147,33 @@ export function resolveCrossThreadHandoffDefaultSelection(
     effort,
     options: [{ id: row.effortOption, value: effort }],
   };
+};
+
+// Cross-thread handoffs always reset to tier defaults rather than inheriting ad-hoc overrides.
+export function resolveCrossThreadHandoffDefaultSelection(
+  policy: DispatchPolicy | undefined,
+  targetFamily: HandoffProviderFamily,
+  tier: HandoffTier,
+) {
+  if (!policy) return null;
+  if (policy.tiers !== undefined) {
+    const tierEntry = policy.tiers.get(tier);
+    const slot = FAMILY_TIER_SLOTS[targetFamily].find((key) => tierEntry?.models.has(key));
+    const route = slot === undefined ? undefined : tierEntry?.models.get(slot);
+    if (!route) return null;
+    const primary = resolveCandidate(policy, targetFamily, tier, route.model, route.effort);
+    if (primary !== null) return primary;
+    return route.fallbackModel === undefined
+      ? null
+      : resolveCandidate(
+          policy,
+          targetFamily,
+          tier,
+          route.fallbackModel,
+          route.fallbackEffort ?? route.effort,
+        );
+  }
+  const spec = TIER_DEFAULTS[targetFamily]?.[tier];
+  if (!spec) return null;
+  return resolveCandidate(policy, targetFamily, tier, spec[0], spec[1]);
 }

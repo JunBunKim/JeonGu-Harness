@@ -1008,4 +1008,82 @@ describe("handoff integrity and tier defaults", () => {
     assert.isNull(resolveCrossThreadHandoffDefaultSelection(policy, "claude", 3));
     assert.isNull(resolveCrossThreadHandoffDefaultSelection(undefined, "codex", 1));
   });
+
+  it("prefers decoded policy.tiers over hardcoded fallback and avoids drift when tiers is present", () => {
+    const policy = decodeDispatchPolicy({
+      crossProviderOmittedModel: "refuse",
+      tiers: {
+        "heavy-audit-creative": {
+          tier: 1,
+          models: {
+            claude: { model: "claude-fable-5-2", effort: "high" },
+            codex: { model: "gpt-6.2-astra", effort: "ultra" },
+            gemini: {
+              model: "gemini-missing",
+              fallbackModel: "gemini-4-carbon",
+              effort: "xhigh",
+              fallbackEffort: "high",
+            },
+          },
+        },
+        "routine-and-probes": {
+          tier: 4,
+          models: {
+            routineClaude: { model: "claude-sonnet-5-5", effort: "medium" },
+          },
+        },
+      },
+      models: {
+        "claude-fable-5-2": {
+          providerDriver: "claudeAgent",
+          effortOption: "effort",
+          allowedEfforts: ["high", "xhigh"],
+          defaultEffort: "high",
+        },
+        "claude-sonnet-5-5": {
+          providerDriver: "claudeAgent",
+          effortOption: "effort",
+          allowedEfforts: ["low", "medium", "high"],
+          defaultEffort: "medium",
+        },
+        "gpt-6.2-astra": {
+          providerDriver: "codex",
+          effortOption: "reasoningEffort",
+          allowedEfforts: ["high", "ultra"],
+          defaultEffort: null,
+          requireExplicitEffort: true,
+        },
+        "gemini-4-carbon": {
+          providerDriver: "antigravity",
+          effortOption: "thought_level",
+          allowedEfforts: ["medium", "high"],
+          defaultEffort: "high",
+        },
+      },
+    });
+    assert.equal(
+      resolveCrossThreadHandoffDefaultSelection(policy, "claude", 1)?.model,
+      "claude-fable-5-2",
+    );
+    assert.deepEqual(resolveCrossThreadHandoffDefaultSelection(policy, "claude", 1)?.options, [
+      { id: "effort", value: "high" },
+    ]);
+    assert.equal(
+      resolveCrossThreadHandoffDefaultSelection(policy, "codex", 1)?.model,
+      "gpt-6.2-astra",
+    );
+    assert.equal(
+      resolveCrossThreadHandoffDefaultSelection(policy, "claude", 4)?.model,
+      "claude-sonnet-5-5",
+    );
+    assert.equal(
+      resolveCrossThreadHandoffDefaultSelection(policy, "gemini", 1)?.model,
+      "gemini-4-carbon",
+    );
+    assert.deepEqual(resolveCrossThreadHandoffDefaultSelection(policy, "gemini", 1)?.options, [
+      { id: "thought_level", value: "high" },
+    ]);
+    // Tier 2 is omitted from policy.tiers: must fail closed instead of falling back to TIER_DEFAULTS.
+    assert.isNull(resolveCrossThreadHandoffDefaultSelection(policy, "codex", 2));
+  });
 });
