@@ -348,20 +348,21 @@ describe("handoff budget", () => {
       };
       const out = runCmd(
         "c-fail",
-        `RUN vitest suite\n${"info ".repeat(140)}\nFAIL src/auth.test.ts\nAssertionError: mismatch 🧪\n${"noise 🧪\n".repeat(450)}\nSummary: 1 failed`,
+        `RUN vitest suite\n${"info ".repeat(140)}\nFAIL src/auth.test.ts\nTypeError: mismatch 🧪\n${"noise 🧪\n".repeat(450)}\nSummary: 1 failed`,
         1,
       );
       assert.isTrue(out.startsWith("[truncated]\n"));
-      for (const s of ["RUN vitest suite", "FAIL src/auth.test.ts", "AssertionError:", "Summary:"])
+      for (const s of ["RUN vitest suite", "FAIL src/auth.test.ts", "TypeError:", "Summary:"])
         assert.include(out, s);
       assert.isAtMost(out.length, 3_000);
+      assert.isAtLeast(out.split("\n[truncated]\n").at(-1)!.length, 2_000);
       assert.notMatch(
         out,
         /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
       );
-      const okOut = runCmd("c-ok", "ok ".repeat(1_500), 0);
+      const okOut = runCmd("c-ok", `0 errors, 0 failed\n${"ok ".repeat(1_500)}`, 0);
       assert.isTrue(okOut.startsWith("[truncated]\n"));
-      assert.isAtMost(okOut.length, 2_000);
+      assert.isAtLeast(okOut.length, 2_000);
     });
 
     it("retains middle owner rules and failed items ahead of recent assistant chatter", () => {
@@ -376,6 +377,11 @@ describe("handoff budget", () => {
         kind: "command_execution",
         status: "failed",
       };
+      const laterOkCmd: OrchestrationV2HistoricalMessage = {
+        ...assistant(229, "Command: git status\nExit code: 0\nclean"),
+        kind: "command_execution",
+        status: "completed",
+      };
       const selected = selectHistory({
         messages: [
           user(1, "Start migration"),
@@ -383,6 +389,7 @@ describe("handoff budget", () => {
           middleError,
           failedCmd,
           ...Array.from({ length: 220 }, (_, i) => assistant(i + 5, "chatter ".repeat(60))),
+          laterOkCmd,
           user(230, "Proceed with step 2"),
           assistant(230, "Working on step 2"),
         ],
@@ -957,26 +964,35 @@ describe("handoff integrity and tier defaults", () => {
   });
 
   it("resets cross-thread handoffs to policy tier defaults and fails closed when unavailable", () => {
-    const m = (d: string, o: string, a: string[], def: string | null, locked?: string) => ({
-      providerDriver: d,
-      effortOption: o,
-      allowedEfforts: a,
-      defaultEffort: def,
-      ...(def === null ? { requireExplicitEffort: true } : {}),
-      ...(locked ? { lockedEffort: locked } : {}),
-    });
     const policy = decodeDispatchPolicy({
       crossProviderOmittedModel: "refuse",
       models: {
-        "claude-opus-5-5": m("claudeAgent", "effort", ["medium", "high", "xhigh", "max"], "high"),
-        "gpt-6.3-astra": m("codex", "reasoningEffort", ["high", "ultra"], null),
-        "gpt-6.2-sol": m("codex", "reasoningEffort", ["ultra"], "ultra", "ultra"),
-        "gemini-4-neon": m(
-          "antigravity",
-          "thought_level",
-          ["low", "medium", "high", "xhigh"],
-          "high",
-        ),
+        "claude-opus-5-5": {
+          providerDriver: "claudeAgent",
+          effortOption: "effort",
+          allowedEfforts: ["medium", "high", "xhigh", "max"],
+          defaultEffort: "high",
+        },
+        "gpt-6.3-astra": {
+          providerDriver: "codex",
+          effortOption: "reasoningEffort",
+          allowedEfforts: ["high", "ultra"],
+          defaultEffort: null,
+          requireExplicitEffort: true,
+        },
+        "gpt-6.2-sol": {
+          providerDriver: "codex",
+          effortOption: "reasoningEffort",
+          allowedEfforts: ["ultra"],
+          defaultEffort: "ultra",
+          lockedEffort: "ultra",
+        },
+        "gemini-4-neon": {
+          providerDriver: "antigravity",
+          effortOption: "thought_level",
+          allowedEfforts: ["low", "medium", "high", "xhigh"],
+          defaultEffort: "high",
+        },
       },
     });
     for (const [family, tier, model, id, value] of [

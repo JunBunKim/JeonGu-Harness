@@ -143,7 +143,8 @@ export function handoffBudget(input: {
 const HANDOFF_COMMAND_OUTPUT_CHARS = 2_000;
 const HANDOFF_FAILED_COMMAND_OUTPUT_CHARS = 3_000;
 const FAILURE_LINE_PATTERN =
-  /\b(?:error|err_[a-z0-9_]+|fail(?:ed|ure)?|fatal|exception|traceback|panic|assertion(?:error)?|blocked|rejected|denied|enoent|eacces|sigsegv|sigkill)\b|^\s*(?:[✖×✘]|at\s+.+:\d+|expected:|received:)/i;
+  /(?:\b[a-z]*error\b|\berr_[a-z0-9_]+\b|\b(?:fail(?:ed|ure)?|fatal|exception|traceback|panic|blocked|rejected|denied|enoent|eacces|sigsegv|sigkill)\b|^\s*(?:[✖×✘]|at\s+.+:\d+|file\s+"[^"]+",\s+line\s+\d+|expected:|received:))/i;
+const ZERO_FAILURE_SUMMARY = /^\s*(?:[-*]\s*)?0\s+(?:errors?|failures?|failed)\b/i;
 
 const sliceSafe = (text: string, max: number, fromEnd = false): string =>
   max <= 0
@@ -156,7 +157,7 @@ const extractFailureLines = (middle: string, budget: number): string => {
   const kept: Array<string> = [];
   let used = 0;
   for (const rawLine of middle.split(/\r?\n/)) {
-    if (!FAILURE_LINE_PATTERN.test(rawLine)) continue;
+    if (!FAILURE_LINE_PATTERN.test(rawLine) || ZERO_FAILURE_SUMMARY.test(rawLine)) continue;
     const sep = kept.length === 0 ? 0 : 1;
     const clipped = sliceSafe(rawLine, Math.min(240, budget - used - sep));
     if (!clipped) break;
@@ -166,7 +167,7 @@ const extractFailureLines = (middle: string, budget: number): string => {
   return kept.join("\n");
 };
 
-// Keep handed-off command evidence bounded while preserving middle failure lines alongside head/tail context.
+// Keep handed-off command evidence bounded while preserving middle failure lines alongside a full tail.
 export function limitCommandOutput(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   if (item.type !== "command_execution" || item.output === undefined) return item;
   const isFailed =
@@ -177,31 +178,29 @@ export function limitCommandOutput(item: OrchestrationV2TurnItem): Orchestration
   if (item.output.length <= maxChars) return item;
 
   const prefix = "[truncated]\n";
+  if (!isFailed) {
+    return { ...item, output: `${prefix}${sliceSafe(item.output, maxChars, true)}` };
+  }
   const midMarker = "\n[truncated: failure lines preserved]\n";
   const tailMarker = "\n[truncated]\n";
   const bodyBudget = maxChars - prefix.length;
   const contentBudget = bodyBudget - midMarker.length - tailMarker.length;
-  const headBudget = Math.floor(contentBudget * 0.2);
-  const tailBudget = Math.floor(contentBudget * 0.35);
-
-  const headRaw = sliceSafe(item.output, headBudget);
-  const tailRaw = sliceSafe(item.output, tailBudget, true);
+  const headRaw = sliceSafe(item.output, Math.min(300, Math.floor(contentBudget * 0.15)));
   const headCut = headRaw.lastIndexOf("\n");
-  const tailCut = tailRaw.indexOf("\n");
   const head = headCut > 0 ? headRaw.slice(0, headCut) : headRaw;
+  const baseTailStart = Math.max(head.length, item.output.length - HANDOFF_COMMAND_OUTPUT_CHARS);
+  const middle = item.output.slice(head.length, baseTailStart);
+  const failureBudget = Math.max(0, contentBudget - head.length - HANDOFF_COMMAND_OUTPUT_CHARS);
+  const failures = extractFailureLines(middle, failureBudget);
+  if (!failures) {
+    return { ...item, output: `${prefix}${sliceSafe(item.output, bodyBudget, true)}` };
+  }
+  // Hand all unused head/failure budget back to the tail so tail evidence never regresses below base.
+  const tailBudget = contentBudget - head.length - failures.length;
+  const tailRaw = sliceSafe(item.output, tailBudget, true);
+  const tailCut = tailRaw.indexOf("\n");
   const tail = tailCut >= 0 && tailCut < tailRaw.length - 1 ? tailRaw.slice(tailCut + 1) : tailRaw;
-  const middle = item.output.slice(
-    head.length,
-    Math.max(head.length, item.output.length - tail.length),
-  );
-  const failures = extractFailureLines(middle, contentBudget - headBudget - tailBudget);
-
-  return {
-    ...item,
-    output: failures
-      ? `${prefix}${head}${midMarker}${failures}${tailMarker}${tail}`
-      : `${prefix}${sliceSafe(item.output, bodyBudget, true)}`,
-  };
+  return { ...item, output: `${prefix}${head}${midMarker}${failures}${tailMarker}${tail}` };
 }
 
 /** A bare /compact only asks the old provider to compact; it carries no user instruction. */
