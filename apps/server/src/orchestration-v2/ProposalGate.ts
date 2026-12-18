@@ -1076,7 +1076,7 @@ export interface Classified {
   readonly acceptedSame: ReadonlyArray<ReviewRecord>;
   readonly crossCompleted: ReadonlyArray<ReviewRecord>;
   readonly crossNonAccept: ReadonlyArray<ReviewRecord>;
-  /** Every record whose reviewer and dispatching run are known, different families. */
+  /** Qualifying review records (cross-family, plus fresh-context same-family when enabled). */
   readonly cross: ReadonlyArray<ReviewRecord>;
 }
 

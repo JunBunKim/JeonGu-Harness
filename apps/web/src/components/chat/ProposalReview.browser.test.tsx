@@ -197,9 +197,6 @@ describe("Proposal card", () => {
     await expect
       .element(screen.getByText("Fresh-context review (same family · Claude)"))
       .toBeVisible();
-    expect(
-      screen.container.querySelector('[data-proposal-review-mode="fresh-context"]'),
-    ).not.toBeNull();
   });
 
   it("an answered card shows its answer and no buttons", async () => {

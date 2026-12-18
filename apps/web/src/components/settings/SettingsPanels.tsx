@@ -2450,7 +2450,6 @@ export function ThreadsSettingsPanel() {
                   onClick={() =>
                     updateSettings({
                       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
-                      proposalReviewPolicy: DEFAULT_UNIFIED_SETTINGS.proposalReviewPolicy,
                     })
                   }
                 />
