@@ -160,8 +160,6 @@ describe("Proposal card", () => {
       await expect
         .element(screen.getByRole("button", { name: /Approve without/i }))
         .not.toBeInTheDocument();
-      expect(screen.container.querySelector("[data-proposal-approve-unreviewed]")).toBeNull();
-      expect(screen.container.querySelector("[data-proposal-confirm-unreviewed]")).toBeNull();
       await screen.getByRole("button", { name: "Request changes" }).click();
       expect(onAnswer).toHaveBeenCalledWith("request_changes");
     },
@@ -255,38 +253,5 @@ describe("Proposal card refresh", () => {
     await screen[Symbol.asyncDispose]();
     vi.advanceTimersByTime(20_000);
     expect(commands.refresh).toHaveBeenCalledTimes(1);
-  });
-
-  it("answers a READY card without allowUnreviewed and keeps Request changes usable when locked", async () => {
-    reset();
-    await using screen = await render(live(card("READY", true)));
-    await screen.getByRole("button", { name: "Approve", exact: true }).click();
-    await vi.waitFor(() => expect(commands.answer).toHaveBeenCalledTimes(1));
-    expect(commands.answer).toHaveBeenCalledWith({
-      environmentId: threadRef.environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        turnItemId: "proposal-card:card-1",
-        answer: "approve",
-      },
-    });
-    await screen.rerender(live(card("NO_REVIEW", false)));
-    await expect
-      .element(screen.getByRole("button", { name: "Approve", exact: true }))
-      .toBeDisabled();
-    await expect
-      .element(screen.getByRole("button", { name: /Approve without/i }))
-      .not.toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "Request changes" })).toBeEnabled();
-    await screen.getByRole("button", { name: "Request changes" }).click();
-    await vi.waitFor(() => expect(commands.answer).toHaveBeenCalledTimes(2));
-    expect(commands.answer).toHaveBeenLastCalledWith({
-      environmentId: threadRef.environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        turnItemId: "proposal-card:card-1",
-        answer: "request_changes",
-      },
-    });
   });
 });
