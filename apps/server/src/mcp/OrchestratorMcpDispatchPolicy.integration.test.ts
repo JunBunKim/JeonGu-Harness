@@ -226,6 +226,7 @@ const layerToolkitTest = <A, E, R, E2, R2>(
   layerAdapters: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2, E2, R2>,
   providers: ReadonlyArray<ServerProvider>,
   layerSettings = ServerSettings.layerTest(),
+  layerPolicy?: Layer.Layer<never, never, FileSystem.FileSystem>,
 ) =>
   layerOrchestratorToolkit.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -255,6 +256,7 @@ const layerToolkitTest = <A, E, R, E2, R2>(
         Layer.mock(HomeWidgets.HomeWidgetService)({}),
       ),
     ),
+    Layer.provide(layerPolicy ?? DispatchPolicy.layerUncheckedForTest),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
@@ -645,8 +647,13 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
     layerLogger,
     layerProviderInstances: layerProviderInstanceRegistry(providerInstances),
     layerServerConfig: ServerConfig.layerTest(cwd, baseDir),
-    layer: layerToolkitTest(layerOrchestration, layerAdapters, providers, layerSettings).pipe(
-      Layer.provide(DispatchPolicy.layerFromPath(policyPath)),
+    layer: layerToolkitTest(
+      layerOrchestration,
+      layerAdapters,
+      providers,
+      layerSettings,
+      DispatchPolicy.layerFromPath(policyPath),
+    ).pipe(
       Layer.provideMerge(layerLogger),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     ),
@@ -1863,21 +1870,10 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
             mode: "async",
             clientRequestId,
           });
-          expect(call.isError, JSON.stringify(call.content)).not.toBe(true);
-          const started = yield* decodeDelegateTaskResult(call.structuredContent).pipe(
-            Effect.orDie,
-          );
-          expect(started.dispatch).toEqual({
-            model: solModel,
-            effort: null,
-            effortSource: "provider-default",
-          });
-          yield* childRunCompleted(localChild(started.childThreadId));
+          expect(call.isError).toBe(true);
+          expect(toolFailure(call)?.message).toContain("fail-closed");
         }
-        expect(yield* childTurnsOf(fixture.turns)).toEqual([
-          [solModel, []],
-          [solModel, []],
-        ]);
+        expect(yield* childTurnsOf(fixture.turns)).toEqual([]);
         expect(fixture.policyWarnings()).toHaveLength(1);
       }).pipe(Effect.provide(fixture.layer));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -1965,7 +1961,9 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
       Effect.gen(function* () {
         const fixture = yield* makePolicyFixture(`run-start-${label}`, parent, workspace);
         yield* Effect.gen(function* () {
-          if (policyLater !== true) yield* fixture.writePolicy();
+          yield* fixture.writePolicy(
+            policyLater ? (raw) => void delete raw.models[astraModel] : undefined,
+          );
           const { orchestrator, callTool, parentRun } = yield* startDispatchParent(
             fixture.cwd,
             parent,
@@ -2340,21 +2338,15 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
 
           yield* fixture.writePolicy((raw) => editRow(raw, currentOpus, { effortOption: "efort" }));
           // A run start, delegate_task, and t3_thread_launch all read the invalid file through one shared reader.
-          expect(yield* followUpSolChild(solChild, "unchecked")).toEqual(ran);
-          expect(yield* turnsOn(fixture.turns, solChild)).toEqual([
-            [solModel, [reasoningEffort("ultra")]],
-            [solModel, [reasoningEffort("medium")]],
-          ]);
-          expect(yield* delegateOpus("invalid")).toBeNull();
-          expect(yield* delegateOpus("still-invalid")).toBeNull();
+          const invalidRun = yield* followUpSolChild(solChild, "unchecked");
+          expect(invalidRun.status).toBe("failed");
+          const target = { providerInstanceId: claudeInstanceId, model: currentOpus };
+          const req = { task: "X", target, mode: "async", clientRequestId: "invalid" };
+          expect((yield* callServedTool("delegate_task", req)).isError).toBe(true);
           const launchedInvalidOpus = yield* launchOpus("launch-invalid");
-          expect(launchedInvalidOpus.isError, JSON.stringify(launchedInvalidOpus.content)).not.toBe(
-            true,
-          );
-          expect(launchedModelOptions(launchedInvalidOpus)).toBeUndefined();
-          // With the file invalid, the linked call reads nothing there and goes on to launch.
-          expect(yield* delegateLinkedSolMedium).toBe("The fake peer runs no t3_thread_launch.");
-          expect(forwarded).toEqual(["orchestrator_capabilities", "t3_thread_launch"]);
+          expect(launchedInvalidOpus.isError).toBe(true);
+          expect(yield* delegateLinkedSolMedium).toContain("fail-closed");
+          expect(forwarded).toEqual(["orchestrator_capabilities"]);
           expect(fixture.policyWarnings()).toHaveLength(1);
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -2426,29 +2418,14 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
           expect(launchBeforeOff.isError).toBe(true);
           expect(yield* activeThreadCount()).toBe(threadsBeforeOff);
 
-          // 2. Rename orchestration-policy.json aside with no restart: both calls are accepted.
+          // 2. Rename orchestration-policy.json aside with no restart: both calls fail closed.
           yield* fileSystem.rename(fixture.policyPath, offPath);
           const whileOff = yield* delegateSolMedium("while-off");
-          expect(whileOff.isError, JSON.stringify(whileOff.content)).not.toBe(true);
-          const started = yield* decodeDelegateTaskResult(whileOff.structuredContent).pipe(
-            Effect.orDie,
-          );
-          expect(started.dispatch?.effort).toEqual(reasoningEffort("medium"));
-          yield* childRunCompleted(localChild(started.childThreadId));
-          expect(yield* childTurnsOf(fixture.turns)).toEqual([
-            [solModel, [reasoningEffort("medium")]],
-          ]);
-          const threadsBeforeLaunchWhileOff = yield* activeThreadCount();
+          expect(whileOff.isError).toBe(true);
+          expect(toolFailure(whileOff)?.message).toContain("fail-closed");
           const launchWhileOff = yield* launchSolMedium("launch-while-off");
-          expect(launchWhileOff.isError, JSON.stringify(launchWhileOff.content)).not.toBe(true);
-          expect(yield* activeThreadCount()).toBe(threadsBeforeLaunchWhileOff + 1);
-          expect(
-            (
-              launchWhileOff.structuredContent as
-                | { readonly modelSelection?: ModelSelection }
-                | undefined
-            )?.modelSelection?.options,
-          ).toEqual([reasoningEffort("medium")]);
+          expect(launchWhileOff.isError).toBe(true);
+          expect(yield* activeThreadCount()).toBe(threadsBeforeOff);
 
           // 3. Rename the file back with no restart: both calls are refused again.
           yield* fileSystem.rename(offPath, fixture.policyPath);
@@ -2463,11 +2440,9 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
           const launchAfterRestore = yield* launchSolMedium("launch-after-restore");
           expect(launchAfterRestore.isError).toBe(true);
           expect(yield* activeThreadCount()).toBe(threadsAfterOff);
-          expect(yield* childTurnsOf(fixture.turns)).toEqual([
-            [solModel, [reasoningEffort("medium")]],
-          ]);
+          expect(yield* childTurnsOf(fixture.turns)).toEqual([]);
           expect(fixture.policyWarnings()).toEqual([
-            `No dispatch policy at ${fixture.policyPath}; delegate_task runs unchecked.`,
+            `No dispatch policy at ${fixture.policyPath}; refusing dispatch (fail-closed).`,
           ]);
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

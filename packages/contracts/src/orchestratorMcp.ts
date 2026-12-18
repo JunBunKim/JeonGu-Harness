@@ -798,6 +798,10 @@ export const OrchestratorMcpModelOption = Schema.Struct({
 });
 export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 
+const QUOTA_POOL_STATES = ["full", "tight", "low", "out", "unknown"] as const;
+export const OrchestratorMcpQuotaPoolState = Schema.Literals(QUOTA_POOL_STATES);
+export type OrchestratorMcpQuotaPoolState = typeof OrchestratorMcpQuotaPoolState.Type;
+
 export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
@@ -818,6 +822,7 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   canRunChildTask: Schema.Boolean,
   canRunCrossProviderChildTask: Schema.Boolean,
   constraints: Schema.Array(Schema.String),
+  quotaPoolState: Schema.optional(OrchestratorMcpQuotaPoolState),
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
 

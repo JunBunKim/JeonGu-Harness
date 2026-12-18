@@ -433,6 +433,7 @@ it("orders a task's assistant messages by turn item, not by timestamps", () => {
     run,
   );
   assert.equal(result.text, "All steps passed.");
+  assert.isNull(result.executedModel);
   assert.equal(result.messageId, report.message.id);
   assert.equal(result.turnItemId, report.turnItem.id);
   const reported = { runAttemptId: run.activeAttemptId, ordinal: 1, model: "gpt-5.4-mini" };
@@ -443,6 +444,12 @@ it("orders a task's assistant messages by turn item, not by timestamps", () => {
     ).text,
     "Requested model gpt-5.4; the provider reported running gpt-5.4-mini.\n\nAll steps passed.",
   );
+  const withTurn = {
+    ...projection,
+    messages: [report.message],
+    providerTurns: [reported as never],
+  };
+  assert.equal(subagentResultForRun(withTurn, run).executedModel, "gpt-5.4-mini");
 });
 
 it("adds no model note when Antigravity reports the requested model with its thinking level", () => {

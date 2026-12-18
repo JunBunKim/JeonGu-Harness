@@ -118,10 +118,36 @@ const decodePolicyJson = Schema.decodeUnknownResult(Schema.fromJsonString(Policy
 export const decodeDispatchPolicy = (raw: unknown): DispatchPolicy | undefined =>
   Result.match(decodePolicyFile(raw), { onFailure: () => undefined, onSuccess: toPolicy });
 
-export class DispatchPolicyReader extends Context.Service<
-  DispatchPolicyReader,
-  { readonly read: Effect.Effect<DispatchPolicy | undefined> }
->()("t3/orchestration-v2/DispatchPolicy/DispatchPolicyReader") {}
+export type DispatchPolicyState =
+  | { readonly kind: "Loaded"; readonly policy: DispatchPolicy }
+  | { readonly kind: "Missing"; readonly path: string }
+  | { readonly kind: "Invalid"; readonly path: string; readonly reason: string };
+
+type Reader = { readonly read: Effect.Effect<DispatchPolicyState>; readonly testUnchecked?: true };
+const DEFAULT_MISSING: DispatchPolicyState = { kind: "Missing", path: DISPATCH_POLICY_FILE };
+
+export class DispatchPolicyReader extends Context.Reference<Reader>(
+  "t3/orchestration-v2/DispatchPolicy/DispatchPolicyReader",
+  { defaultValue: () => ({ read: Effect.succeed(DEFAULT_MISSING) }) },
+) {}
+
+export const layerUncheckedForTest = Layer.succeed(DispatchPolicyReader, {
+  read: Effect.succeed(DEFAULT_MISSING),
+  testUnchecked: true,
+});
+
+export function resolveDispatchPolicy(
+  r: Reader,
+): Effect.Effect<DispatchPolicy | undefined, string> {
+  if (r.testUnchecked) return Effect.undefined;
+  return Effect.flatMap(r.read, (s) =>
+    s.kind === "Loaded"
+      ? Effect.succeed(s.policy)
+      : Effect.fail(
+          `Dispatch policy ${s.kind === "Missing" ? "missing" : `invalid (${s.reason})`} at ${s.path} (fail-closed).`,
+        ),
+  );
+}
 
 const MISSING = "missing";
 const UNREADABLE = "unreadable:";
@@ -130,41 +156,43 @@ const RETRY = Symbol("DispatchPolicyReader.retry");
 const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const lock = yield* Semaphore.make(1);
-  let cached: { readonly version: string; readonly policy: DispatchPolicy | undefined } | undefined;
+  let cached: { readonly version: string; readonly policy: DispatchPolicyState } | undefined;
   // A failed content read is not cached, so the next request reads again; this keeps its warning to one.
   let failedReadVersion: string | undefined;
+  let failedReadReason = "unreadable";
 
   const unreadable = (reason: string) =>
     Effect.logWarning(
-      `Cannot read the dispatch policy at ${policyPath}; delegate_task runs unchecked. ${reason}`,
-    ).pipe(Effect.as(undefined));
+      `Cannot read the dispatch policy at ${policyPath}; refusing dispatch (fail-closed). ${reason}`,
+    ).pipe(Effect.as<DispatchPolicyState>({ kind: "Invalid", path: policyPath, reason }));
 
   const load = Effect.fn("DispatchPolicyReader.load")(function* (version: string, text: string) {
     const decoded = decodePolicyJson(text);
     if (Result.isFailure(decoded)) {
       yield* Effect.logWarning(
-        `The dispatch policy at ${policyPath} is invalid; delegate_task runs unchecked. ${decoded.failure.message}`,
+        `The dispatch policy at ${policyPath} is invalid; refusing dispatch (fail-closed). ${decoded.failure.message}`,
       );
-      return undefined;
+      return { kind: "Invalid" as const, path: policyPath, reason: decoded.failure.message };
     }
     const policy = toPolicy(decoded.success);
     yield* Effect.logInfo(
       `Dispatch policy loaded from ${policyPath}: ${policy.models.size} models.`,
     );
-    return policy;
+    return { kind: "Loaded" as const, policy };
   });
 
   const loadVersion = Effect.fn("DispatchPolicyReader.loadVersion")(function* (version: string) {
     if (version === MISSING) {
       yield* Effect.logWarning(
-        `No dispatch policy at ${policyPath}; delegate_task runs unchecked.`,
+        `No dispatch policy at ${policyPath}; refusing dispatch (fail-closed).`,
       );
-      return undefined;
+      return { kind: "Missing" as const, path: policyPath };
     }
     if (version.startsWith(UNREADABLE)) return yield* unreadable(version.slice(UNREADABLE.length));
     const text = yield* fileSystem.readFileString(policyPath).pipe(Effect.result);
     if (Result.isFailure(text)) {
-      if (failedReadVersion !== version) yield* unreadable(text.failure.message);
+      failedReadReason = text.failure.message;
+      if (failedReadVersion !== version) yield* unreadable(failedReadReason);
       failedReadVersion = version;
       return RETRY;
     }
@@ -179,12 +207,13 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
     );
     if (cached?.version === version) return cached.policy;
     const policy = yield* loadVersion(version);
-    if (policy === RETRY) return undefined;
+    if (policy === RETRY)
+      return { kind: "Invalid" as const, path: policyPath, reason: failedReadReason };
     cached = { version, policy };
     return policy;
   }).pipe(lock.withPermits(1), Effect.withSpan("DispatchPolicyReader.read"));
 
-  return DispatchPolicyReader.of({ read });
+  return { read };
 });
 
 export const layerFromPath = (path: string) => Layer.effect(DispatchPolicyReader, makeReader(path));

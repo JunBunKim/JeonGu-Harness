@@ -114,6 +114,7 @@ import {
   DispatchPolicyReader,
   isAppOwnedDelegatedChild,
   policyModel,
+  resolveDispatchPolicy,
 } from "./DispatchPolicy.ts";
 import { isRunHeldToModelFreshness, outdatedModelMessage } from "./ModelFreshness.ts";
 import { makeOutdatedModelCheck } from "./ModelFreshnessCheck.ts";
@@ -511,15 +512,17 @@ export const layer: Layer.Layer<
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const outdatedModelCheck = yield* makeOutdatedModelCheck;
-    const dispatchPolicyReader = yield* Effect.serviceOption(DispatchPolicyReader);
+    const dispatchPolicyReader = yield* DispatchPolicyReader;
     const jeonguModeStore = yield* Effect.serviceOption(JeonGuModeStore.JeonGuModeStore);
     const builtWithRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
 
     /** Why an agent run of an app-owned delegated child may not start on `selection`. */
     const delegatedRunRefusal = Effect.fn("orchestrationV2.providerTurnStart.delegatedRunRefusal")(
       function* (thread: OrchestrationV2ThreadProjection["thread"], selection: ModelSelection) {
-        if (Option.isNone(dispatchPolicyReader)) return undefined;
-        const policy = yield* dispatchPolicyReader.value.read;
+        const policy = yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
+          Effect.catch(Effect.succeed),
+        );
+        if (typeof policy === "string") return policy;
         if (policy === undefined) return undefined;
         const registry = Option.orElse(
           yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),

@@ -53,6 +53,7 @@ import {
   DispatchPolicyReader,
   policyRow,
   reconcileRemoteDispatch,
+  resolveDispatchPolicy,
 } from "../orchestration-v2/DispatchPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -179,7 +180,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
-  const dispatchPolicyReader = yield* Effect.serviceOption(DispatchPolicyReader);
+  const dispatchPolicyReader = yield* DispatchPolicyReader;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -322,10 +323,13 @@ const make = Effect.gen(function* () {
       const there = link?.label ?? target.environmentId;
       // A retry of an accepted task replays it as recorded, whatever the policy says now.
       const replaying = yield* threads.hasReceipt(commandId);
-      const policy =
-        Option.isNone(dispatchPolicyReader) || replaying
-          ? undefined
-          : yield* dispatchPolicyReader.value.read;
+      const policy = replaying
+        ? undefined
+        : yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
+            Effect.mapError(
+              (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+            ),
+          );
       const readProvidersThere = (search?: string) =>
         forwarding
           .call(

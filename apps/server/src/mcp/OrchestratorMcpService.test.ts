@@ -53,6 +53,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -68,7 +69,11 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
-import { decodeDispatchPolicy, DispatchPolicyReader } from "../orchestration-v2/DispatchPolicy.ts";
+import {
+  decodeDispatchPolicy,
+  DispatchPolicyReader,
+  layerUncheckedForTest,
+} from "../orchestration-v2/DispatchPolicy.ts";
 import { rawLivePolicy } from "../../testkit/DispatchPolicyFixture.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -535,7 +540,7 @@ const layerIsolatedMcpEnvironment = (options: {
         { offer: () => Effect.void, take: Effect.never },
       ),
     },
-  );
+  ).pipe(Layer.provide(layerUncheckedForTest));
   const layerSecrets = ServerSecretStore.layer.pipe(
     Layer.provideMerge(layerConfig),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -584,6 +589,7 @@ const layerIsolatedMcpEnvironment = (options: {
           }),
         );
   return OrchestratorMcpService.layer.pipe(
+    Layer.provide(layerUncheckedForTest),
     Layer.provide(layerProviders),
     Layer.provide(layerAdapters),
     Layer.provide(layerThreads),
@@ -609,6 +615,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         childThreadId,
         title: "Merge",
         model: "gpt-5.6-terra",
+        executedModel: "gpt-5.6-terra-mini",
         status: "completed",
         result: "terminal result",
         completionDelivery: { state: "pending", observedByRunId: null },
@@ -688,6 +695,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         settleAfterTaskRead = true;
         const result = yield* service.taskStatus(scope, taskId);
         assert.equal(result.status, "completed");
+        assert.equal(result.executedModel, "gpt-5.6-terra-mini");
         assert.equal(result.summary, "terminal result");
         assert.equal(result.latestTerminalRunId, childRunId);
         assert.equal(result.latestTerminalStatus, "completed");
@@ -2503,6 +2511,42 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         ]);
       }),
     );
+    it.effect("enforces live quota pools on capabilities and delegateTask", () =>
+      Effect.gen(function* () {
+        const w = { id: "w", kind: "weekly" as const, label: "W", usedPercent: 100 };
+        const usageLimits = { checkedAt: "2026-06-17T00:00:00Z", windows: [w] };
+        const warns: Array<string> = [];
+        const log = Logger.make((o) => o.logLevel === "Warn" && warns.push(String(o.message)));
+        const claudeId = ProviderInstanceId.make("claudeAgent");
+        const c0 = catalog[0]!;
+        const claude = { ...c0, instanceId: claudeId };
+        const providers = [{ ...c0, usageLimits }, claude];
+        const adapterInstanceIds = [codexInstanceId, claudeId];
+        const wrapThreads: McpServiceOverrides["wrapThreads"] = (r) => ({
+          ...r,
+          hasReceipt: () => Effect.succeed(false),
+          getThreadRecords: () => Effect.succeed(parentProjection([])),
+        });
+        const layer = Layer.mergeAll(
+          layerOrchestratorMcp({ providers, adapterInstanceIds, wrapThreads }),
+          Logger.layer([log], { mergeWithExisting: false }),
+        );
+        yield* Effect.gen(function* () {
+          const svc = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const caps = (yield* svc.capabilities(scope)).providers;
+          const sum = caps.map((c) => `${c.quotaPoolState}:${c.canRunChildTask}`);
+          assert.deepEqual(sum, ["out:false", "unknown:true"]);
+          const target = { providerInstanceId: codexInstanceId, model: "gpt-6" };
+          const q = { task: "T", mode: "async" as const, target, clientRequestId: "qo" };
+          const err = yield* svc.delegateTask(scope, q).pipe(Effect.flip);
+          assert.equal(err.code, "provider_unavailable");
+          const ut = { ...target, providerInstanceId: claudeId };
+          const uq = { ...q, target: ut, clientRequestId: "qu" };
+          yield* svc.delegateTask(scope, uq).pipe(Effect.result);
+          assert.isTrue(warns.some((m) => m.includes("unknown")));
+        }).pipe(Effect.provide(layer));
+      }),
+    );
   });
 
   it.effect.each(["already advertised", "newly advertised", "still unavailable"] as const)(
@@ -2741,10 +2785,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 }),
             }).pipe(
               Layer.provide(
-                Layer.succeed(
-                  DispatchPolicyReader,
-                  DispatchPolicyReader.of({ read: Effect.succeed(policy) }),
-                ),
+                Layer.succeed(DispatchPolicyReader, {
+                  read: Effect.succeed({ kind: "Loaded" as const, policy: policy! }),
+                }),
               ),
             ),
           ),

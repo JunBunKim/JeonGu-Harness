@@ -120,8 +120,11 @@ import {
   DispatchPolicyReader,
   findCatalogModel,
   policyModel,
+  resolveDispatchPolicy,
   unnamedSwitchRefusal,
 } from "../orchestration-v2/DispatchPolicy.ts";
+import { classifyProviderQuota } from "../orchestration-v2/DispatchQuota.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -565,7 +568,7 @@ export const requireAdvertisedModel = (provider: ServerProvider, model: string) 
 function providerConstraints(
   provider: ServerProvider | undefined,
   supportsOrchestrationV2: boolean,
-): ReadonlyArray<string> {
+): Array<string> {
   const constraints: Array<string> = [];
   if (!supportsOrchestrationV2) {
     constraints.push("No V2 provider adapter is registered.");
@@ -1615,7 +1618,10 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
-  const dispatchPolicyReader = yield* Effect.serviceOption(DispatchPolicyReader);
+  const dispatchPolicyReader = yield* DispatchPolicyReader;
+  const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+  const quotaSources = () =>
+    Option.isSome(usageLimitSources) ? usageLimitSources.value.current : Effect.succeed([]);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2071,10 +2077,11 @@ const make = Effect.gen(function* () {
       );
     }
 
-    const policy =
-      input.applyDispatchPolicy === true && Option.isSome(dispatchPolicyReader)
-        ? yield* dispatchPolicyReader.value.read
-        : undefined;
+    const policy = input.applyDispatchPolicy
+      ? yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
+          Effect.catch((message) => failure("invalid_request", message)),
+        )
+      : undefined;
     const inheritedSelection = input.parent.thread.modelSelection;
     const requestedModel = input.target?.model;
     if (requestedModel === undefined && instanceId !== inheritedSelection.instanceId) {
@@ -2192,6 +2199,12 @@ const make = Effect.gen(function* () {
     });
     if (decision.kind === "refuse") return yield* failure("invalid_request", decision.message);
     if (decision.warning !== undefined) yield* Effect.logWarning(decision.warning);
+    if (input.applyDispatchPolicy) {
+      const src = yield* quotaSources();
+      const q = classifyProviderQuota(provider, src, yield* Clock.currentTimeMillis, model);
+      if (q === "out") return yield* failure("provider_unavailable", `${instanceId} quota out.`);
+      if (q === "unknown") yield* Effect.logWarning(`Quota for ${instanceId} (${model}) unknown.`);
+    }
     return {
       modelSelection: {
         instanceId,
@@ -2414,7 +2427,7 @@ const make = Effect.gen(function* () {
       hasPendingChildRuns: hasPendingChildRuns(childControls, childRun),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
-      executedModel: runExecutedModel(childControls, executionRun),
+      executedModel: runExecutedModel(childControls, executionRun) ?? task.executedModel ?? null,
       options: modelSelection.options ?? [],
       ...(task.dispatch === undefined ? {} : { dispatch: task.dispatch }),
       summary: derivedResult,
@@ -3320,6 +3333,8 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const sources = yield* quotaSources();
+      const nowMs = yield* Clock.currentTimeMillis;
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3340,6 +3355,10 @@ const make = Effect.gen(function* () {
             enabledForCaller(provider) ? provider : { ...provider, enabled: false },
             orchestrationCapableInstanceIds.has(provider.instanceId),
           );
+          const quotaPoolState = classifyProviderQuota(provider, sources, nowMs);
+          if (enabledForCaller(provider) && provider.enabled && quotaPoolState === "out") {
+            constraints.push("Provider quota pool is exhausted (out).");
+          }
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
@@ -3378,6 +3397,7 @@ const make = Effect.gen(function* () {
             canRunChildTask: constraints.length === 0,
             canRunCrossProviderChildTask: constraints.length === 0,
             constraints: [...constraints],
+            quotaPoolState,
           };
         }),
         features: {

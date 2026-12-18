@@ -347,6 +347,7 @@ function resultOfRun(
   run: OrchestrationV2Run,
 ): {
   readonly text: string;
+  readonly executedModel: string | null;
   readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
   readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
 } {
@@ -410,6 +411,7 @@ function resultOfRun(
       executedModel === undefined
         ? text
         : withExecutedModelNote(text, run.modelSelection.model, executedModel),
+    executedModel: executedModel ?? null,
     messageId: failure === undefined ? (message?.id ?? turnItem?.messageId ?? null) : null,
     turnItemId: failure?.id ?? turnItem?.id ?? null,
   };

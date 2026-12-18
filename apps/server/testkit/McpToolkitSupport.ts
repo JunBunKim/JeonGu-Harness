@@ -27,6 +27,7 @@ import * as ServerConfig from "../src/config.ts";
 import * as ServerEnvironment from "../src/environment/ServerEnvironment.ts";
 import * as GitWorkflow from "../src/git/GitWorkflowService.ts";
 import * as CommandReceiptStore from "../src/orchestration-v2/CommandReceiptStore.ts";
+import * as DispatchPolicy from "../src/orchestration-v2/DispatchPolicy.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as EventStore from "../src/orchestration-v2/EventStore.ts";
 import * as LegacyV1ThreadImporter from "../src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -214,7 +215,7 @@ export const makeMcpTestBaseLayer = (options?: {
         { offer: () => Effect.void, take: Effect.never },
       ),
     },
-  );
+  ).pipe(Layer.provide(DispatchPolicy.layerUncheckedForTest));
   const layerSecrets = ServerSecretStore.layer.pipe(
     Layer.provideMerge(layerConfig),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -252,6 +253,7 @@ export const makeMcpTestBaseLayer = (options?: {
   return Layer.mergeAll(
     layerBase,
     layerAdapters,
+    DispatchPolicy.layerUncheckedForTest,
     ...(options?.providerRegistry === undefined ? [] : [options.providerRegistry]),
   );
 };

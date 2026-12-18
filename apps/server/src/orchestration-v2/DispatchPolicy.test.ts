@@ -23,11 +23,17 @@ import {
   DispatchPolicyReader,
   isAppOwnedDelegatedChild,
   layerFromPath,
+  layerUncheckedForTest,
   policyModel,
   reconcileRemoteDispatch,
+  resolveDispatchPolicy,
   unnamedSwitchRefusal,
 } from "./DispatchPolicy.ts";
+import { classifyProviderQuota } from "./DispatchQuota.ts";
 import { editRow, makePolicyWriter, rawLivePolicy } from "../../testkit/DispatchPolicyFixture.ts";
+
+const readLoaded = (r: Parameters<typeof resolveDispatchPolicy>[0]) =>
+  Effect.map(r.read, (s) => (s.kind === "Loaded" ? s.policy : undefined));
 
 const livePolicy = () => {
   const policy = decodeDispatchPolicy(rawLivePolicy());
@@ -770,25 +776,25 @@ describe("DispatchPolicy", () => {
         const reader = yield* DispatchPolicyReader;
 
         yield* withAstra63({ [ASTRA_63]: { allowPersistent: true } });
-        const on = yield* reader.read;
+        const on = yield* readLoaded(reader);
         assert.strictEqual(on?.models.size, 7);
         assert.strictEqual(persistent(on), "accept");
         assert.strictEqual(persistentRun(on), undefined);
 
         yield* withAstra63();
-        const off = yield* reader.read;
+        const off = yield* readLoaded(reader);
         assert.strictEqual(off?.models.size, 7);
         assert.strictEqual(persistent(off), "refuse");
         assert.isString(persistentRun(off));
 
         yield* withAstra63({ [ASTRA_63]: { allowPersistent: "yes" } });
-        const malformed = yield* reader.read;
+        const malformed = yield* readLoaded(reader);
         assert.strictEqual(malformed?.models.size, 7);
         assert.strictEqual(persistent(malformed), "refuse");
         assert.isString(persistentRun(malformed));
 
         yield* withAstra63({ "gpt-6.2-sol": { allowPersistent: true } });
-        const onSol = yield* reader.read;
+        const onSol = yield* readLoaded(reader);
         assert.strictEqual(onSol?.models.get("gpt-6.2-sol")?.lockedEffort, "ultra");
         assert.strictEqual(persistent(onSol), "refuse");
 
@@ -826,17 +832,23 @@ describe("DispatchPolicy", () => {
       const policyPath = path.join(directory, "orchestration-policy.json");
       const writePolicy = makePolicyWriter(policyPath);
 
+      const def = yield* resolveDispatchPolicy(yield* DispatchPolicyReader).pipe(Effect.flip);
+      assert.include(def, "fail-closed");
+      const optEff = Effect.flatMap(DispatchPolicyReader, resolveDispatchPolicy);
+      assert.isUndefined(yield* Effect.provide(optEff, layerUncheckedForTest));
+
       yield* Effect.gen(function* () {
         const reader = yield* DispatchPolicyReader;
 
         const missing = yield* reader.read;
-        assert.strictEqual(missing, undefined);
+        assert.deepStrictEqual(missing, { kind: "Missing", path: policyPath });
+        assert.include(yield* resolveDispatchPolicy(reader).pipe(Effect.flip), "fail-closed");
         assert.strictEqual(warnings.length, 1);
         yield* reader.read;
         assert.strictEqual(warnings.length, 1);
 
         yield* writePolicy();
-        const live = yield* reader.read;
+        const live = yield* readLoaded(reader);
         assert.isDefined(live);
         assert.strictEqual(live?.crossProviderOmittedModel, "refuse");
         assert.strictEqual(live?.models.size, 6);
@@ -857,7 +869,7 @@ describe("DispatchPolicy", () => {
         yield* writePolicy((raw) => {
           editRow(raw, "claude-opus-5-5", { defaultEffort: "xhigh" });
         });
-        const edited = yield* reader.read;
+        const edited = yield* readLoaded(reader);
         assert.strictEqual(edited?.models.get("claude-opus-5-5")?.defaultEffort, "xhigh");
         const opus = decideDispatch(claudeTarget("claude-opus-5-5", { policy: edited }));
         assert.deepStrictEqual(opus.kind === "accept" ? opus.options : undefined, [
@@ -868,9 +880,10 @@ describe("DispatchPolicy", () => {
         yield* writePolicy((raw) => {
           editRow(raw, "claude-opus-5-5", { effortOption: "efort" });
         });
-        assert.strictEqual(yield* reader.read, undefined);
+        assert.strictEqual((yield* reader.read).kind, "Invalid");
+        assert.include(yield* resolveDispatchPolicy(reader).pipe(Effect.flip), "fail-closed");
         assert.strictEqual(warnings.length, 2);
-        assert.strictEqual(yield* reader.read, undefined);
+        assert.strictEqual((yield* reader.read).kind, "Invalid");
         assert.strictEqual(warnings.length, 2);
         const upstream = decideDispatch(claudeTarget("claude-opus-5-5", { policy: undefined }));
         assert.deepStrictEqual(
@@ -881,11 +894,11 @@ describe("DispatchPolicy", () => {
         yield* writePolicy((raw) => {
           editRow(raw, "gpt-6.2-astra", { allowedEfforts: ["high", "ultra", "high"] });
         });
-        assert.strictEqual(yield* reader.read, undefined);
+        assert.strictEqual((yield* reader.read).kind, "Invalid");
         assert.strictEqual(warnings.length, 3);
 
         yield* fileSystem.remove(policyPath);
-        assert.strictEqual(yield* reader.read, undefined);
+        assert.deepStrictEqual(yield* reader.read, { kind: "Missing", path: policyPath });
         assert.strictEqual(warnings.length, 4);
         yield* reader.read;
         assert.strictEqual(warnings.length, 4);
@@ -939,13 +952,13 @@ describe("DispatchPolicy", () => {
 
       yield* Effect.gen(function* () {
         const reader = yield* DispatchPolicyReader;
-        assert.strictEqual(yield* reader.read, undefined);
+        assert.strictEqual((yield* reader.read).kind, "Invalid");
         assert.strictEqual(warnings.length, 1);
         assert.include(warnings[0] ?? "", "Cannot read the dispatch policy");
-        assert.strictEqual(yield* reader.read, undefined);
+        assert.strictEqual((yield* reader.read).kind, "Invalid");
         assert.strictEqual(warnings.length, 1);
         const policy = yield* reader.read;
-        assert.strictEqual(policy?.models.size, 6);
+        assert.strictEqual(policy.kind === "Loaded" ? policy.policy.models.size : 0, 6);
         assert.strictEqual(stats, 3);
         assert.strictEqual(yield* reader.read, policy);
         assert.strictEqual(warnings.length, 1);
@@ -962,6 +975,19 @@ describe("DispatchPolicy", () => {
         Layer.mergeAll(NodeServices.layer, Logger.layer([logger], { mergeWithExisting: false })),
       ),
     );
+  });
+
+  it("classifies live quota pool states", () => {
+    const p = { instanceId: "c", driver: "codex", checkedAt: "2026-06-17T00:00:00Z", auth: {} };
+    const mk = (u?: number) => {
+      const windows =
+        u === undefined ? [] : [{ id: "w", kind: "weekly", label: "W", usedPercent: u }];
+      return (
+        u === undefined ? p : { ...p, usageLimits: { checkedAt: p.checkedAt, windows } }
+      ) as never;
+    };
+    const got = [20, 85, 97, 100, undefined].map((u) => classifyProviderQuota(mk(u), [], 0));
+    assert.deepStrictEqual(got, ["full", "tight", "low", "out", "unknown"]);
   });
 
   it("decideDispatch uses modelSelection.options wording on t3_thread_launch while preserving delegate_task", () => {
