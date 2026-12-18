@@ -405,11 +405,14 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
       `confirm \`STATUS: OK\`, verify \`BASE_SHA\` matches \`BASE_RECORD\` and \`HEAD_SHA\` matches \`${headShaResolved}\`, ` +
       `and inspect \`git --no-optional-locks -C ${quotedRepo} diff ${baseShaResolved}..${headShaResolved}\` directly.`,
     `Step 2. Open \`${anchorResolved}\` (verifying its SHA-256 \`${anchorSha}\`) and audit every flagged ` +
-      "test, verifier, config, or instruction diff alongside the implementation.",
+      "test, verifier, config, or instruction diff alongside the implementation: reject both weakened " +
+      "checks and bloated, redundant, or implementation-pinned new tests that fail the repo testing keep bar " +
+      "(e.g. `docs/internals/15_testing.md`).",
     "",
     `Question: Does ${baseShaResolved}..${headShaResolved} satisfy the anchored ${anchorKind} and clearly improve ` +
       "overall code health (Google review bar: approve once overall code health improves; skip style nits) " +
-      "without weakening tests, verifiers, configs, or safety boundaries?",
+      "without weakening tests, verifiers, configs, or safety boundaries or adding bloated, redundant, or " +
+      "implementation-pinned tests?",
     "Constraints: Read-only review; zero edits, commits, or host installs; put non-blocking suggestions " +
       "under VERDICT: ACCEPT; reserve VERDICT: ACCEPT WITH CHANGES or VERDICT: REJECT for blocking defects.",
     "",
