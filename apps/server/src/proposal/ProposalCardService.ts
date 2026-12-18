@@ -30,6 +30,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Projects from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { type ProposalDraftError, readProposalDraft } from "./ProposalDraft.ts";
 
 export const CARD_PREFIX = "proposal-card:";
@@ -105,6 +106,7 @@ const gateStatus = (gate: ProposalGate.GateResult, now: DateTime.Utc) => ({
   line: gate.line,
   families: [...gate.families],
   reviewThreadIds: [...gate.reviewThreadIds],
+  ...(gate.reviewMode === undefined ? {} : { reviewMode: gate.reviewMode }),
   checkedAt: DateTime.formatIso(now),
 });
 
@@ -112,6 +114,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const threads = yield* Threads.ThreadManagementService;
   const projects = yield* Projects.ProjectService;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
@@ -119,6 +122,11 @@ const make = Effect.gen(function* () {
   const answering = yield* Semaphore.make(1);
   const lookup: ProposalGate.ReviewLookup = () =>
     ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: ");
+  const allowSameFamily = () =>
+    serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.proposalReviewPolicy === "fresh-context"),
+      Effect.orElseSucceed(() => false),
+    );
   const storage = (cause: unknown) =>
     new ProposalProposeError({ code: "STORAGE", detail: String(cause) });
 
@@ -164,6 +172,7 @@ const make = Effect.gen(function* () {
     );
     const gate = yield* ProposalGate.checkDraftText(draft.text, lookup, {
       draftPath: draft.realPath,
+      allowSameFamily: yield* allowSameFamily(),
     });
     if (
       gate.code === "HEADING_AFTER_REVIEW_HISTORY" ||
@@ -274,6 +283,7 @@ const make = Effect.gen(function* () {
     b: OrchestrationV2ProposalCard["gate"],
   ) =>
     a.code === b.code &&
+    a.reviewMode === b.reviewMode &&
     a.reviewThreadIds.length === b.reviewThreadIds.length &&
     a.reviewThreadIds.every((id, index) => id === b.reviewThreadIds[index]);
 
@@ -289,7 +299,10 @@ const make = Effect.gen(function* () {
         const now = yield* DateTime.now;
         // Like Approve, this reads the stored bytes, never the file.
         const gate = gateStatus(
-          yield* ProposalGate.checkDraftText(card.body, lookup, { draftPath: card.draftPath }),
+          yield* ProposalGate.checkDraftText(card.body, lookup, {
+            draftPath: card.draftPath,
+            allowSameFamily: yield* allowSameFamily(),
+          }),
           now,
         );
         if (!sameReview(card.gate, gate)) {
@@ -317,6 +330,7 @@ const make = Effect.gen(function* () {
         // The live check reads the stored bytes, never the file, so it judges what the card shows.
         const gate = yield* ProposalGate.checkDraftText(card.body, lookup, {
           draftPath: card.draftPath,
+          allowSameFamily: yield* allowSameFamily(),
         });
         const refreshed = { ...card, gate: gateStatus(gate, now) };
         const shell = yield* threads
@@ -342,7 +356,9 @@ const make = Effect.gen(function* () {
           yield* record(target, decided).pipe(Effect.mapError(recordFailed));
           const reviews =
             gate.reviewThreadIds.length === 0 ? "none" : gate.reviewThreadIds.join(", ");
-          const text = `Approved proposal "${card.title}" (sha256=${card.sha256}). T3 checked the review on the server: ${gate.code}${gate.families.length > 0 ? ` by ${gate.families.join(", ")}` : ""}; review threads: ${reviews}.`;
+          const modeNote =
+            gate.reviewMode === "fresh-context" ? " (fresh-context, same family)" : "";
+          const text = `Approved proposal "${card.title}" (sha256=${card.sha256}). T3 checked the review on the server: ${gate.code}${gate.families.length > 0 ? ` by ${gate.families.join(", ")}` : ""}${modeNote}; review threads: ${reviews}.`;
           yield* send(shell.projectId, input.threadId, card.cardId, text).pipe(
             Effect.mapError(recordFailed),
           );

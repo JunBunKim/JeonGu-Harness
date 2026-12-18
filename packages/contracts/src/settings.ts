@@ -89,6 +89,10 @@ export const DiffLayout = Schema.Literals(["stacked", "split"]);
 export type DiffLayout = typeof DiffLayout.Type;
 const DEFAULT_DIFF_LAYOUT: DiffLayout = "stacked";
 
+export const ProposalReviewPolicy = Schema.Literals(["cross-family", "fresh-context"]);
+export type ProposalReviewPolicy = typeof ProposalReviewPolicy.Type;
+const DEFAULT_PROPOSAL_REVIEW_POLICY: ProposalReviewPolicy = "cross-family";
+
 export const SidebarProjectSortOrder = Schema.Literals(["updated_at", "created_at", "manual"]);
 export type SidebarProjectSortOrder = typeof SidebarProjectSortOrder.Type;
 export const DEFAULT_SIDEBAR_PROJECT_SORT_ORDER: SidebarProjectSortOrder = "updated_at";
@@ -1511,6 +1515,10 @@ export const ServerSettings = Schema.Struct({
   responseStreamingMode: ResponseStreamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),
   ),
+  /** Owner-configured review requirement for proposal cards; defaults fail-closed to cross-family. */
+  proposalReviewPolicy: ProposalReviewPolicy.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROPOSAL_REVIEW_POLICY)),
+  ),
   agentFeedback: Schema.Struct({
     mode: AgentFeedbackMode.pipe(Schema.withDecodingDefaultKey(Effect.succeed("off" as const))),
   }).pipe(Schema.withDecodingDefault(Effect.succeed({ mode: "off" as const }))),
@@ -2332,6 +2340,7 @@ export const ServerSettingsPatch = Schema.Struct({
   worktreesDirectory: Schema.optionalKey(TrimmedString),
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
+  proposalReviewPolicy: Schema.optionalKey(ProposalReviewPolicy),
   agentFeedback: Schema.optionalKey(Schema.Struct({ mode: AgentFeedbackMode })),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   autoUpdateProviders: Schema.optionalKey(Schema.Boolean),

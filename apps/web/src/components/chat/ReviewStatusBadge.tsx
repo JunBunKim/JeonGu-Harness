@@ -77,9 +77,28 @@ export function ProposalGateBadge(props: { readonly gate: OrchestrationV2Proposa
   const known = Object.hasOwn(GATE, props.gate.code);
   const entry = known ? GATE[props.gate.code as keyof typeof GATE] : GATE.NO_REVIEW;
   const families = props.gate.code === "READY" ? familyList(props.gate.families) : "";
+  const freshContext = props.gate.reviewMode === "fresh-context";
+  const tone: Tone = freshContext && props.gate.code === "READY" ? "info" : entry.tone;
+  const label =
+    freshContext && props.gate.code === "READY"
+      ? families === ""
+        ? m(msg("Fresh-context review (same family)"))
+        : m(msg`Fresh-context review (same family · ${{ families }})`)
+      : freshContext && props.gate.code === "SPLIT"
+        ? m(msg("Disputed (2 rounds · fresh-context, same family)"))
+        : families === ""
+          ? m(entry.label)
+          : m(msg`Reviewed & accepted by ${{ families }}`);
   return (
-    <Badge variant={entry.tone} size="sm" data-proposal-gate={props.gate.code}>
-      {families === "" ? m(entry.label) : m(msg`Reviewed & accepted by ${{ families }}`)}
+    <Badge
+      variant={tone}
+      size="sm"
+      data-proposal-gate={props.gate.code}
+      {...(props.gate.reviewMode === undefined
+        ? {}
+        : { "data-proposal-review-mode": props.gate.reviewMode })}
+    >
+      {label}
     </Badge>
   );
 }

@@ -1091,7 +1091,21 @@ export const isCrossFamily = (record: ReviewRecord) => {
   return reviewer !== null && author !== null && reviewer !== author;
 };
 
-export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classified {
+/** True for a delegated review child in a distinct thread with a known reviewer family. */
+export const isFreshContextReview = (record: ReviewRecord) =>
+  record.parentRun !== null &&
+  record.threadId.length > 0 &&
+  record.parentThreadId !== null &&
+  record.threadId !== record.parentThreadId &&
+  reviewerFamily(record) !== null;
+
+const isQualifyingReview = (record: ReviewRecord, allowSameFamily: boolean) =>
+  isCrossFamily(record) || (allowSameFamily && isFreshContextReview(record));
+
+export function classifyRecords(
+  records: ReadonlyArray<ReviewRecord>,
+  allowSameFamily = false,
+): Classified {
   const out = {
     running: [] as Array<ReviewRecord>,
     missingVerdict: [] as Array<ReviewRecord>,
@@ -1111,7 +1125,8 @@ export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classifie
   for (const record of records) {
     const status = (record.status || "").toLowerCase();
     const cross = isCrossFamily(record);
-    if (cross) out.cross.push(record);
+    const qualifying = isQualifyingReview(record, allowSameFamily);
+    if (qualifying) out.cross.push(record);
     const verdict = parseVerdict(record.assistantText || "");
     if (status !== "completed" && status !== "done") {
       if (RUNNING_STATUSES.has(status)) {
@@ -1126,16 +1141,16 @@ export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classifie
     if (verdict === null) {
       out.completedMissingVerdict.push(record);
       out.missingVerdict.push(record);
-      if (!cross) sameNoVerdict.add(record);
+      if (!qualifying) sameNoVerdict.add(record);
       continue;
     }
-    if (cross) out.crossCompleted.push(record);
+    if (qualifying) out.crossCompleted.push(record);
     if (verdict === "REJECT") {
       out.rejected.push(record);
-      if (cross) out.crossNonAccept.push(record);
+      if (qualifying) out.crossNonAccept.push(record);
     } else if (verdict === "ACCEPT WITH CHANGES") {
       out.changesNeeded.push(record);
-      if (cross) out.crossNonAccept.push(record);
+      if (qualifying) out.crossNonAccept.push(record);
     } else {
       (cross ? out.acceptedCross : out.acceptedSame).push(record);
     }
@@ -1151,7 +1166,7 @@ export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classifie
   for (const ab of abortedNoVerdict) {
     const abMaxUs = abortMaxTsMicros(ab);
     if (
-      (!isCrossFamily(ab) && hasCross) ||
+      (!isQualifyingReview(ab, allowSameFamily) && hasCross) ||
       (abMaxUs !== null && crossDoneTimestamps.some((okUs) => okUs > abMaxUs))
     ) {
       out.supersededAborts.push(ab);
@@ -1262,12 +1277,13 @@ interface NonAcceptRun {
 
 function countCompletedNonAcceptedRuns(
   byHash: ReadonlyMap<string, ReadonlyArray<ReviewRecord>>,
+  allowSameFamily = false,
 ): Array<NonAcceptRun> {
   const runs: Array<NonAcceptRun> = [];
   const seen = new Set<string>();
   const entries = [...byHash.entries()].sort(([a], [b]) => cmpAscii(a, b));
   for (const [contentSha, recs] of entries) {
-    const cls = classifyRecords(recs);
+    const cls = classifyRecords(recs, allowSameFamily);
     for (const rec of cls.crossNonAccept) {
       const runKey = `${rec.threadId || ""}\0${rec.runId || ""}`;
       if (seen.has(runKey)) continue;
@@ -1280,13 +1296,17 @@ function countCompletedNonAcceptedRuns(
 
 function countNonAcceptedRounds(
   byHash: ReadonlyMap<string, ReadonlyArray<ReviewRecord>>,
+  allowSameFamily = false,
 ): Map<string, Array<ReviewRecord>> {
   const nonAccepted = new Map<string, Array<ReviewRecord>>();
   const entries = [...byHash.entries()].sort(([a], [b]) => cmpAscii(a, b));
   for (const [contentSha, recs] of entries) {
-    const cls = classifyRecords(recs);
+    const cls = classifyRecords(recs, allowSameFamily);
+    const hasAccept =
+      cls.acceptedCross.length > 0 ||
+      (allowSameFamily && cls.acceptedSame.some(isFreshContextReview));
     const unanimousAccept =
-      cls.acceptedCross.length > 0 &&
+      hasAccept &&
       cls.rejected.length === 0 &&
       cls.changesNeeded.length === 0 &&
       cls.running.length === 0 &&
@@ -1334,7 +1354,11 @@ function findCitedPriorSplitReviews(
   splitSec: string,
   sha: string,
   byHash: ReadonlyMap<string, ReadonlyArray<ReviewRecord>>,
-  options: { readonly requireNonAccept: boolean; readonly beforeTs: bigint | null },
+  options: {
+    readonly requireNonAccept: boolean;
+    readonly beforeTs: bigint | null;
+    readonly allowSameFamily?: boolean | undefined;
+  },
 ): { readonly priorRounds: number; readonly priorRecords: Array<ReviewRecord> } {
   const priorHashes: Array<string> = [];
   const seenHashes = new Set<string>();
@@ -1350,7 +1374,7 @@ function findCitedPriorSplitReviews(
   for (const ph of priorHashes) {
     const precs = byHash.get(ph);
     if (!precs || precs.length === 0) continue;
-    const pcls = classifyRecords(precs);
+    const pcls = classifyRecords(precs, options.allowSameFamily ?? false);
     let qualifying = options.requireNonAccept ? pcls.crossNonAccept : pcls.crossCompleted;
     if (options.beforeTs !== null) {
       const limit = options.beforeTs;
@@ -1381,6 +1405,8 @@ function missingVerdictLine(cls: Classified): string {
   );
 }
 
+export type ProposalReviewMode = "cross-family" | "fresh-context";
+
 export interface GateResult {
   readonly code: GateCode;
   /** True for READY and SPLIT, the gate's exit code 0. */
@@ -1396,8 +1422,10 @@ export interface GateResult {
   readonly summaryMessage: string | null;
   /** Review threads that decided the outcome, for links. */
   readonly reviewThreadIds: ReadonlyArray<string>;
-  /** Families of the accepting cross-family reviewers, for READY and SPLIT. */
+  /** Families of the accepting reviewers, for READY and SPLIT. */
   readonly families: ReadonlyArray<Family>;
+  /** Whether the gate was satisfied by independent cross-family reviewers or fresh-context same-family reviewers. */
+  readonly reviewMode?: ProposalReviewMode | undefined;
 }
 
 export type ReviewLookup = () => Effect.Effect<ReadonlyArray<ReviewRecord>, ProposalGateDbError>;
@@ -1406,6 +1434,7 @@ export interface CheckDraftOptions {
   readonly draftPath?: string | undefined;
   readonly capCutoff?: string | undefined;
   readonly schemaCutoff?: string | undefined;
+  readonly allowSameFamily?: boolean | undefined;
 }
 
 const ids = (records: ReadonlyArray<ReviewRecord>) => records.map((record) => record.threadId);
@@ -1524,9 +1553,10 @@ export const checkDraftText: (
     }
   }
   let nonAcceptedPreCutoff: Map<string, Array<ReviewRecord>> = new Map();
+  const allowSameFamily = options?.allowSameFamily === true;
 
   if (postCutoff) {
-    const nonAcceptRuns = countCompletedNonAcceptedRuns(byHash);
+    const nonAcceptRuns = countCompletedNonAcceptedRuns(byHash, allowSameFamily);
     const totalNonAccepted = nonAcceptRuns.length;
     if (totalNonAccepted > MAX_PROPOSAL_REJECTED_ROUNDS) {
       return blocked(
@@ -1546,7 +1576,7 @@ export const checkDraftText: (
         );
       }
       const records = byHash.get(sha) ?? [];
-      const cls = classifyRecords(records);
+      const cls = classifyRecords(records, allowSameFamily);
       if (cls.running.length > 0) {
         return blocked(
           "REVIEW_RUNNING",
@@ -1569,9 +1599,11 @@ export const checkDraftText: (
         const { priorRounds, priorRecords } = findCitedPriorSplitReviews(splitSec, sha, byHash, {
           requireNonAccept: true,
           beforeTs: curTs,
+          allowSameFamily,
         });
         if (priorRounds >= 1) {
-          const all = [...new Set([...ids(priorRecords), ...ids(cls.crossCompleted)])];
+          const deciding = [...priorRecords, ...cls.crossCompleted];
+          const all = [...new Set(ids(deciding))];
           return {
             ...base,
             code: "SPLIT" as const,
@@ -1579,7 +1611,8 @@ export const checkDraftText: (
             exitCode: 0,
             line: `GATE_STAMP: SPLIT sha256=${sha.slice(0, 12)} reviews=${all.join(",")}\n${CHAT_REPLY_REMINDER}`,
             reviewThreadIds: all,
-            families: uniqueFamilies([...priorRecords, ...cls.crossCompleted]),
+            families: uniqueFamilies(deciding),
+            reviewMode: deciding.every(isCrossFamily) ? "cross-family" : "fresh-context",
           } satisfies GateResult;
         }
       }
@@ -1590,7 +1623,7 @@ export const checkDraftText: (
       );
     }
   } else {
-    nonAcceptedPreCutoff = countNonAcceptedRounds(byHash);
+    nonAcceptedPreCutoff = countNonAcceptedRounds(byHash, allowSameFamily);
     if (nonAcceptedPreCutoff.size >= MAX_BUILD_REJECTED_ROUNDS) {
       return blocked(
         "FIVE_ROUND_CAP_REACHED",
@@ -1608,7 +1641,7 @@ export const checkDraftText: (
         "Run `proposal_gate.py brief <draft>` and dispatch a cross-family review.",
     );
   }
-  const cls = classifyRecords(records);
+  const cls = classifyRecords(records, allowSameFamily);
   if (cls.running.length > 0) {
     return blocked(
       "REVIEW_RUNNING",
@@ -1631,9 +1664,11 @@ export const checkDraftText: (
       const { priorRounds, priorRecords } = findCitedPriorSplitReviews(splitSec, sha, byHash, {
         requireNonAccept: false,
         beforeTs: null,
+        allowSameFamily,
       });
       if (priorRounds >= 1) {
-        const all = [...new Set([...ids(priorRecords), ...ids(cls.crossCompleted)])];
+        const deciding = [...priorRecords, ...cls.crossCompleted];
+        const all = [...new Set(ids(deciding))];
         return {
           ...base,
           code: "SPLIT" as const,
@@ -1641,7 +1676,8 @@ export const checkDraftText: (
           exitCode: 0,
           line: `GATE_STAMP: SPLIT sha256=${sha.slice(0, 12)} reviews=${all.join(",")}\n${CHAT_REPLY_REMINDER}`,
           reviewThreadIds: all,
-          families: uniqueFamilies([...priorRecords, ...cls.crossCompleted]),
+          families: uniqueFamilies(deciding),
+          reviewMode: deciding.every(isCrossFamily) ? "cross-family" : "fresh-context",
         } satisfies GateResult;
       }
     }
@@ -1663,14 +1699,16 @@ export const checkDraftText: (
       cls.changesNeeded,
     );
   }
-  if (cls.acceptedCross.length > 0) {
+  const freshSameAccepts = allowSameFamily ? cls.acceptedSame.filter(isFreshContextReview) : [];
+  const acceptedQualifying = cls.acceptedCross.length > 0 ? cls.acceptedCross : freshSameAccepts;
+  if (acceptedQualifying.length > 0) {
     if (!postCutoff && nonAcceptedPreCutoff.size >= PREMISE_CHECK_ROUNDS) {
       const pc = validatePremiseCheckBody(body);
       if (!pc.ok) {
         return blocked(
           "PREMISE_CHECK_REQUIRED",
           `BLOCKED: PREMISE_CHECK_REQUIRED ${DASH} ${nonAcceptedPreCutoff.size} prior non-accepted rounds in lineage. ${pc.message}`,
-          cls.acceptedCross,
+          acceptedQualifying,
         );
       }
     }
@@ -1679,9 +1717,10 @@ export const checkDraftText: (
       code: "READY" as const,
       ok: true,
       exitCode: 0,
-      line: `GATE_STAMP: READY sha256=${sha.slice(0, 12)} review=${ids(cls.acceptedCross).join(",")}\n${CHAT_REPLY_REMINDER}`,
-      reviewThreadIds: ids(cls.acceptedCross),
-      families: uniqueFamilies(cls.acceptedCross),
+      line: `GATE_STAMP: READY sha256=${sha.slice(0, 12)} review=${ids(acceptedQualifying).join(",")}\n${CHAT_REPLY_REMINDER}`,
+      reviewThreadIds: ids(acceptedQualifying),
+      families: uniqueFamilies(acceptedQualifying),
+      reviewMode: cls.acceptedCross.length > 0 ? "cross-family" : "fresh-context",
     } satisfies GateResult;
   }
   if (cls.acceptedSame.length > 0) {

@@ -27,6 +27,7 @@ import {
   type DiffLayout,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  type ProposalReviewPolicy,
   type ResponseStreamingMode,
   type QuitConfirmationMode,
   SidebarProjectSortOrder,
@@ -155,6 +156,20 @@ const RESPONSE_STREAMING_MODE_LABELS: Record<ResponseStreamingMode, string> = {
 const RESPONSE_STREAMING_MODE_DESCRIPTIONS: Record<ResponseStreamingMode, string> = {
   turn: msg("Text appears once the agent finishes its turn."),
   paragraph: msg("Each paragraph or code block appears as soon as it is complete."),
+};
+
+const PROPOSAL_REVIEW_POLICY_LABELS: Record<ProposalReviewPolicy, string> = {
+  "cross-family": msg("Cross-family review"),
+  "fresh-context": msg("Fresh-context review (same family)"),
+};
+
+const PROPOSAL_REVIEW_POLICY_DESCRIPTIONS: Record<ProposalReviewPolicy, string> = {
+  "cross-family": msg(
+    "Require a second model family to review proposals before approval (recommended for multi-provider setups).",
+  ),
+  "fresh-context": msg(
+    "Allow a fresh-context delegated review from the same model family on single-provider setups. Cards still show a distinct same-family badge.",
+  ),
 };
 
 const SIDEBAR_PROJECT_SORT_ORDER_LABELS: Record<SidebarProjectSortOrder, string> = {
@@ -612,6 +627,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.responseStreamingMode !== DEFAULT_UNIFIED_SETTINGS.responseStreamingMode
       ? [gt`Response streaming`]
       : []),
+    ...(settings.proposalReviewPolicy !== DEFAULT_UNIFIED_SETTINGS.proposalReviewPolicy
+      ? [gt`Proposal review policy`]
+      : []),
     ...(settings.enableProviderUpdateChecks !== DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks
       ? [gt`Provider update checks`]
       : []),
@@ -751,6 +769,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
+      proposalReviewPolicy: DEFAULT_UNIFIED_SETTINGS.proposalReviewPolicy,
       enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
       continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
       backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
@@ -2408,7 +2427,11 @@ export function ThreadsSettingsPanel() {
         />
         <PromptSuggestionsRow />
         <AdvancedSettings
-          targetIds={[setting("thread-title-instructions").id, setting("response-streaming").id]}
+          targetIds={[
+            setting("thread-title-instructions").id,
+            setting("response-streaming").id,
+            setting("proposal-review-policy").id,
+          ]}
         >
           <ThreadTitleInstructionsSettings />
           <SettingsRow
@@ -2427,6 +2450,7 @@ export function ThreadsSettingsPanel() {
                   onClick={() =>
                     updateSettings({
                       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
+                      proposalReviewPolicy: DEFAULT_UNIFIED_SETTINGS.proposalReviewPolicy,
                     })
                   }
                 />
@@ -2458,6 +2482,56 @@ export function ThreadsSettingsPanel() {
                   </SelectItem>
                   <SelectItem hideIndicator value="paragraph">
                     {messages(RESPONSE_STREAMING_MODE_LABELS.paragraph)}
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
+            }
+          />
+          <SettingsRow
+            serverScoped
+            settingKeys={["proposalReviewPolicy"]}
+            {...setting("proposal-review-policy")}
+            description={messages(
+              PROPOSAL_REVIEW_POLICY_DESCRIPTIONS[settings.proposalReviewPolicy],
+            )}
+            resetAction={
+              settings.proposalReviewPolicy !== DEFAULT_UNIFIED_SETTINGS.proposalReviewPolicy ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset proposal review policy to default`}
+                  onClick={() =>
+                    updateSettings({
+                      proposalReviewPolicy: DEFAULT_UNIFIED_SETTINGS.proposalReviewPolicy,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Select
+                value={settings.proposalReviewPolicy}
+                onValueChange={(value) => {
+                  if (value === "cross-family" || value === "fresh-context") {
+                    updateSettings({ proposalReviewPolicy: value });
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full sm:w-56"
+                  aria-label={gt`Proposal review policy`}
+                >
+                  <SelectValue>
+                    {(value: ProposalReviewPolicy | null) =>
+                      value === null ? gt`Mixed` : messages(PROPOSAL_REVIEW_POLICY_LABELS[value])
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem hideIndicator value="cross-family">
+                    {messages(PROPOSAL_REVIEW_POLICY_LABELS["cross-family"])}
+                  </SelectItem>
+                  <SelectItem hideIndicator value="fresh-context">
+                    {messages(PROPOSAL_REVIEW_POLICY_LABELS["fresh-context"])}
                   </SelectItem>
                 </SelectPopup>
               </Select>
