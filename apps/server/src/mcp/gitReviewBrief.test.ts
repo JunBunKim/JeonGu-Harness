@@ -21,6 +21,7 @@ import {
   type Project,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -51,6 +52,14 @@ const decodeGitReview = Schema.decodeUnknownSync(OrchestratorMcpGitReviewInput);
 const decodeDelegateTaskJson = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestratorMcpDelegateTaskInput),
 );
+
+function unlinkIfExists(targetPath: string): void {
+  try {
+    NodeFS.unlinkSync(targetPath);
+  } catch {
+    // ignore when link was not created
+  }
+}
 
 function setGuardEnv(value: string | undefined): string | undefined {
   const prev = process.env.T3_GIT_DIFF_GUARD_PATH;
@@ -605,10 +614,11 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
           };
 
           let projectScripts: Project["scripts"] = [];
+          let projectWorkspaceRoot = fx.root;
           const fakeProject = (): Project => ({
             id: projectId,
             title: "Test Repo",
-            workspaceRoot: fx.root,
+            workspaceRoot: projectWorkspaceRoot,
             defaultModelSelection: { instanceId: providerInstanceId, model: "gpt-6.3-astra" },
             scripts: projectScripts,
             createdAt: "2026-12-17T00:00:00.000Z",
@@ -682,6 +692,10 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
             subagents: [],
           };
 
+          let parentWorktreePath: string | null = fx.repoDir;
+          let parentSubagents: ReadonlyArray<OrchestrationV2Subagent> = [fakeSubagent];
+          const extraProjections = new Map<ThreadId, unknown>();
+
           const realThreads = yield* ThreadManagementService.ThreadManagementService;
           const realProjects = yield* ProjectService.ProjectService;
           const realRemote = yield* RemoteDelegation.RemoteDelegation;
@@ -711,7 +725,16 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
                   isProviderInstanceEnabledForProject: () => Effect.succeed(true),
                   getThreadRecords: ((threadId: ThreadId) =>
                     Effect.succeed(
-                      threadId === parentThreadId ? parentProjection : childProjection,
+                      threadId === parentThreadId
+                        ? {
+                            ...parentProjection,
+                            thread: {
+                              ...parentProjection.thread,
+                              worktreePath: parentWorktreePath,
+                            },
+                            subagents: parentSubagents,
+                          }
+                        : (extraProjections.get(threadId) ?? childProjection),
                     )) as ThreadManagementService.ThreadManagementService["Service"]["getThreadRecords"],
                   delegatedTaskResultPending: () => Effect.succeed(false),
                   dispatch: (command) =>
@@ -914,6 +937,138 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
               clientRequestId: "git-review-req-1",
             });
             assert.strictEqual(replayRes.taskId, taskId);
+
+            // 6. Direct non-deleted subagent child worktree outside project.workspaceRoot
+            const wtFx = makeFixtureRepo();
+            const unrelatedFx = makeFixtureRepo();
+            const outside = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "git-review-cwt-"));
+            const escapeLink = NodePath.join(wtFx.repoDir, "escape-link");
+            try {
+              const addWt = (name: string, file: string, body: string) => {
+                const dir = NodePath.join(outside, name);
+                runGit(wtFx.repoDir, ["worktree", "add", "-b", name, dir, wtFx.baseSha]);
+                NodeFS.writeFileSync(NodePath.join(dir, file), body, "utf8");
+                runGit(dir, ["add", file]);
+                runGit(dir, ["commit", "-m", name]);
+                return { dir, head: runGit(dir, ["rev-parse", "HEAD"]) };
+              };
+              const childWt = addWt("child-wt", "CHILD_FINISH.md", "# Child\n");
+              const otherWt = addWt("other-wt", "other.ts", "export const b = 1;\n");
+              const deletedWt = addWt("deleted-wt", "del.ts", "export const c = 1;\n");
+              const unregWt = addWt("unreg-wt", "u.ts", "export const u = 1;\n");
+              const platform = yield* HostProcess.Platform;
+              NodeFS.symlinkSync(
+                unregWt.dir,
+                escapeLink,
+                platform === "win32" ? "junction" : "dir",
+              );
+              const projectFinish = NodePath.join(wtFx.repoDir, "PROJECT_FINISH.md");
+              NodeFS.writeFileSync(projectFinish, "# Project finish line\n", "utf8");
+
+              const childLineage = {
+                rootThreadId: parentThreadId,
+                parentThreadId,
+                relationshipToParent: "subagent" as const,
+              };
+              const setProj = (
+                id: string,
+                worktreePath: string,
+                extra?: Record<string, unknown>,
+              ) => {
+                const tid = ThreadId.make(id);
+                extraProjections.set(tid, {
+                  ...childProjection,
+                  thread: { ...childProjection.thread, id: tid, worktreePath, ...extra },
+                });
+                return tid;
+              };
+              const liveChildId = setProj("thread:live-child-wt", childWt.dir, {
+                lineage: childLineage,
+              });
+              const deletedChildId = setProj("thread:deleted-child-wt", deletedWt.dir, {
+                deletedAt: EPOCH,
+                lineage: childLineage,
+              });
+              const unrelatedChildId = setProj("thread:unrelated-child-wt", unrelatedFx.repoDir, {
+                lineage: childLineage,
+              });
+              setProj("thread:other-sibling-wt", otherWt.dir);
+              projectWorkspaceRoot = wtFx.repoDir;
+              parentWorktreePath = null;
+              parentSubagents = [
+                fakeSubagent,
+                ...[liveChildId, deletedChildId, unrelatedChildId].map((cid, i) => ({
+                  ...fakeSubagent,
+                  id: NodeId.make(`node:sub-${i}`),
+                  childThreadId: cid,
+                })),
+              ];
+              const mkRev = (
+                repo: string,
+                baseSha = wtFx.baseSha,
+                finishLinePath = projectFinish,
+                headSha?: string,
+              ) => ({
+                repo,
+                baseSha,
+                ...(headSha !== undefined ? { headSha } : {}),
+                finishLinePath,
+                baseRecord: "decisions.md",
+              });
+
+              // (c-unit) Separate Git repo fails closed even when passed directly in extraWorktreeRoots
+              const separateErr = yield* assembleGitReviewBrief(
+                mkRev(unrelatedFx.repoDir, unrelatedFx.baseSha),
+                [wtFx.repoDir],
+                { extraWorktreeRoots: [unrelatedFx.repoDir], projectWorkspaceRoot: wtFx.repoDir },
+              ).pipe(Effect.flip);
+              assert.strictEqual(separateErr.code, "invalid_request");
+              assert.include(separateErr.message, "common directory");
+
+              // (a) child anchor, (b) non-child & deleted child, (c) unrelated repo, (d) unregistered dir, (e) escaping link
+              const beforeCount = (yield* Ref.get(dispatched)).length;
+              const childAnchor = NodePath.join(childWt.dir, "CHILD_FINISH.md");
+              const outsideMsg = "outside this thread's workspace roots";
+              const rejectedReviews = [
+                [mkRev(childWt.dir, wtFx.baseSha, childAnchor, childWt.head), "OUTSIDE_WORKSPACE"],
+                [mkRev(otherWt.dir), outsideMsg],
+                [mkRev(deletedWt.dir), outsideMsg],
+                [mkRev(unrelatedFx.repoDir, unrelatedFx.baseSha), "common directory"],
+                [mkRev(unregWt.dir), outsideMsg],
+                [mkRev(escapeLink), outsideMsg],
+              ] as const;
+              for (const [gitReview, expected] of rejectedReviews) {
+                const rejErr = yield* service.delegateTask(scope, { gitReview }).pipe(Effect.flip);
+                assert.strictEqual(rejErr.code, "invalid_request");
+                assert.include(rejErr.message, expected);
+              }
+              assert.strictEqual((yield* Ref.get(dispatched)).length, beforeCount);
+
+              // Accepts direct non-deleted subagent child worktree with matching --git-common-dir
+              const childOk = yield* service.delegateTask(scope, {
+                gitReview: mkRev(childWt.dir, wtFx.baseSha, projectFinish, childWt.head),
+                clientRequestId: "git-review-child-wt-ok",
+              });
+              assert.strictEqual(childOk.taskId, taskId);
+              const afterCmds = yield* Ref.get(dispatched);
+              assert.strictEqual(afterCmds.length, beforeCount + 1);
+              const childCmd = afterCmds[beforeCount]!;
+              assert.strictEqual(childCmd.type, "delegated_task.request");
+              if (childCmd.type === "delegated_task.request") {
+                assert.isTrue(
+                  childCmd.task.startsWith(
+                    "Act as the review sub-agent for this task.\n\nBRIEF_SOURCE: server-assembled\n",
+                  ),
+                );
+                assert.include(childCmd.task, `BASE_SHA: ${wtFx.baseSha}`);
+                assert.include(childCmd.task, `HEAD_SHA: ${childWt.head}`);
+              }
+            } finally {
+              unlinkIfExists(escapeLink);
+              NodeFS.rmSync(outside, { recursive: true, force: true });
+              unrelatedFx.cleanup();
+              wtFx.cleanup();
+            }
           }).pipe(Effect.provide(testLayer));
         } finally {
           setGuardEnv(prevGuardEnv);

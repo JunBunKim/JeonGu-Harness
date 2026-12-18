@@ -3633,6 +3633,32 @@ const make = Effect.gen(function* () {
             project?.workspaceRoot,
             parent.thread.worktreePath ?? undefined,
           ].filter((root): root is string => typeof root === "string" && root.length > 0);
+          const { subagents: parentSubagents } = yield* loadThreadRecords(parent.thread.id, [
+            "subagents",
+          ]);
+          const childThreadIds = new Set(
+            parentSubagents.flatMap((s) =>
+              s.threadId === parent.thread.id && s.childThreadId !== null ? [s.childThreadId] : [],
+            ),
+          );
+          const extraWorktreeRoots: Array<string> = [];
+          for (const childThreadId of childThreadIds) {
+            const child = yield* threadManagement
+              .getThreadRecords(childThreadId, [])
+              .pipe(Effect.option);
+            const childThread = Option.getOrUndefined(child)?.thread;
+            if (
+              childThread !== undefined &&
+              childThread.deletedAt === null &&
+              childThread.projectId === parent.thread.projectId &&
+              childThread.lineage.parentThreadId === parent.thread.id &&
+              childThread.lineage.relationshipToParent === "subagent" &&
+              childThread.worktreePath !== null &&
+              childThread.worktreePath.length > 0
+            ) {
+              extraWorktreeRoots.push(childThread.worktreePath);
+            }
+          }
           const preReviewScripts =
             project === undefined
               ? []
@@ -3649,6 +3675,8 @@ const make = Effect.gen(function* () {
                 ).filter((script) => script.runBeforeReview === true);
           const assembledBrief = yield* assembleGitReviewBrief(input.gitReview, allowedRoots, {
             preReviewScripts,
+            extraWorktreeRoots,
+            projectWorkspaceRoot: project?.workspaceRoot,
           });
           dispatchedTask = taskPrompt({ task: assembledBrief, role: "review" });
         }
