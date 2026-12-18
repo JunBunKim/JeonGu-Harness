@@ -149,7 +149,7 @@ describe("Proposal card", () => {
     ["REVIEW_REJECTED", "Rejected"],
     ["MISSING_VERDICT_LINE", "Review failed / missing verdict"],
   ] as const)(
-    "3a: %s locks Approve and needs an explicit second confirmation",
+    "3a: %s locks Approve with no unreviewed bypass and keeps Request changes usable",
     async (code, label) => {
       const onAnswer = vi.fn();
       await using screen = await render(view(card(code, false), onAnswer));
@@ -157,10 +157,13 @@ describe("Proposal card", () => {
       await expect
         .element(screen.getByRole("button", { name: "Approve", exact: true }))
         .toBeDisabled();
-      await screen.getByRole("button", { name: "Approve without accepted review" }).click();
-      expect(onAnswer).not.toHaveBeenCalled();
-      await screen.getByRole("button", { name: "Confirm" }).click();
-      expect(onAnswer).toHaveBeenCalledWith("approve", true);
+      await expect
+        .element(screen.getByRole("button", { name: /Approve without/i }))
+        .not.toBeInTheDocument();
+      expect(screen.container.querySelector("[data-proposal-approve-unreviewed]")).toBeNull();
+      expect(screen.container.querySelector("[data-proposal-confirm-unreviewed]")).toBeNull();
+      await screen.getByRole("button", { name: "Request changes" }).click();
+      expect(onAnswer).toHaveBeenCalledWith("request_changes");
     },
   );
 
@@ -172,9 +175,9 @@ describe("Proposal card", () => {
     expect(screen.container.querySelector("[data-review-links]")).not.toBeNull();
     expect(screen.container.querySelector("[data-proposal-approve-unreviewed]")).toBeNull();
     await screen.getByRole("button", { name: "Approve", exact: true }).click();
-    expect(onAnswer).toHaveBeenCalledWith("approve", false);
+    expect(onAnswer).toHaveBeenCalledWith("approve");
     await screen.getByRole("button", { name: "Request changes" }).click();
-    expect(onAnswer).toHaveBeenCalledWith("request_changes", false);
+    expect(onAnswer).toHaveBeenCalledWith("request_changes");
   });
 
   it("3e: a two-round split is amber and approvable", async () => {
@@ -252,5 +255,38 @@ describe("Proposal card refresh", () => {
     await screen[Symbol.asyncDispose]();
     vi.advanceTimersByTime(20_000);
     expect(commands.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a READY card without allowUnreviewed and keeps Request changes usable when locked", async () => {
+    reset();
+    await using screen = await render(live(card("READY", true)));
+    await screen.getByRole("button", { name: "Approve", exact: true }).click();
+    await vi.waitFor(() => expect(commands.answer).toHaveBeenCalledTimes(1));
+    expect(commands.answer).toHaveBeenCalledWith({
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: threadRef.threadId,
+        turnItemId: "proposal-card:card-1",
+        answer: "approve",
+      },
+    });
+    await screen.rerender(live(card("NO_REVIEW", false)));
+    await expect
+      .element(screen.getByRole("button", { name: "Approve", exact: true }))
+      .toBeDisabled();
+    await expect
+      .element(screen.getByRole("button", { name: /Approve without/i }))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Request changes" })).toBeEnabled();
+    await screen.getByRole("button", { name: "Request changes" }).click();
+    await vi.waitFor(() => expect(commands.answer).toHaveBeenCalledTimes(2));
+    expect(commands.answer).toHaveBeenLastCalledWith({
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: threadRef.threadId,
+        turnItemId: "proposal-card:card-1",
+        answer: "request_changes",
+      },
+    });
   });
 });

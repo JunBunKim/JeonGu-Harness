@@ -1047,7 +1047,7 @@ describe("MessagesTimeline proposal cards", () => {
     );
     expect(card).not.toBeNull();
     expect(card?.querySelector<HTMLButtonElement>("[data-proposal-approve]")?.disabled).toBe(true);
-    expect(card?.querySelector("[data-proposal-approve-unreviewed]")).not.toBeNull();
+    expect(card?.querySelector("[data-proposal-approve-unreviewed]")).toBeNull();
   });
 });
 

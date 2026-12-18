@@ -7,11 +7,7 @@ import type {
   TurnItemId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-  type AtomCommand,
-} from "@t3tools/client-runtime/state/runtime";
+import { isAtomCommandInterrupted, type AtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import type { Atom } from "effect/reactivity";
 import { T, msg, useMessages } from "gt-react";
@@ -31,9 +27,6 @@ const APPROVED = msg("Approved");
 const APPROVED_UNREVIEWED = msg("Approved without accepted review");
 const CHANGES_REQUESTED = msg("Changes requested");
 const RECORD_FAILED = msg("Could not record your answer.");
-const NOT_ACCEPTED = msg(
-  "No accepted cross-family review covers this exact proposal now. Approve without accepted review to go ahead anyway.",
-);
 
 export type ProposalAnswer = "approve" | "request_changes";
 
@@ -46,14 +39,13 @@ export interface ProposalCardViewProps {
   readonly canAnswer: boolean;
   readonly submitting: boolean;
   readonly error: string | null;
-  readonly onAnswer: (answer: ProposalAnswer, allowUnreviewed: boolean) => void;
+  readonly onAnswer: (answer: ProposalAnswer) => void;
 }
 
 /** The card itself, without the server call, so its locks can be checked on their own. */
 export function ProposalCardView(props: ProposalCardViewProps) {
   const m = useMessages();
   const { card } = props;
-  const [confirmingUnreviewed, setConfirmingUnreviewed] = useState(false);
   const locked = !card.gate.ok;
   const disabled = props.submitting || !props.canAnswer;
   const links = (
@@ -145,49 +137,12 @@ export function ProposalCardView(props: ProposalCardViewProps) {
         </p>
       ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {locked && confirmingUnreviewed ? (
-          <>
-            <span className="text-xs text-muted-foreground">
-              <T>Approve without an accepted review?</T>
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost-muted"
-              disabled={disabled}
-              onClick={() => setConfirmingUnreviewed(false)}
-            >
-              <T>Cancel</T>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              disabled={disabled}
-              data-proposal-confirm-unreviewed
-              onClick={() => props.onAnswer("approve", true)}
-            >
-              <T>Confirm</T>
-            </Button>
-          </>
-        ) : locked ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost-muted"
-            disabled={disabled}
-            data-proposal-approve-unreviewed
-            onClick={() => setConfirmingUnreviewed(true)}
-          >
-            <T>Approve without accepted review</T>
-          </Button>
-        ) : null}
         <Button
           type="button"
           size="sm"
           variant="ghost-muted"
           disabled={disabled}
-          onClick={() => props.onAnswer("request_changes", false)}
+          onClick={() => props.onAnswer("request_changes")}
         >
           <T>Request changes</T>
         </Button>
@@ -196,7 +151,7 @@ export function ProposalCardView(props: ProposalCardViewProps) {
           size="sm"
           disabled={disabled || locked}
           data-proposal-approve
-          onClick={() => props.onAnswer("approve", false)}
+          onClick={() => props.onAnswer("approve")}
         >
           <T>Approve</T>
         </Button>
@@ -268,7 +223,7 @@ export function ProposalCard(props: {
   // Two clicks can land before a render.
   const inFlight = useRef(false);
 
-  const send = async (reply: ProposalAnswer, allowUnreviewed: boolean) => {
+  const send = async (reply: ProposalAnswer) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setSubmitting(true);
@@ -279,22 +234,13 @@ export function ProposalCard(props: {
         threadId: props.item.threadId,
         turnItemId: props.item.id,
         answer: reply,
-        ...(allowUnreviewed ? { allowUnreviewed: true } : {}),
       },
     }).finally(() => {
       inFlight.current = false;
       setSubmitting(false);
     });
     if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
-    const failure = squashAtomCommandFailure(result);
-    setError(
-      typeof failure === "object" &&
-        failure !== null &&
-        "reason" in failure &&
-        failure.reason === "review_not_accepted"
-        ? m(NOT_ACCEPTED)
-        : m(RECORD_FAILED),
-    );
+    setError(m(RECORD_FAILED));
   };
 
   return (
@@ -304,7 +250,7 @@ export function ProposalCard(props: {
       canAnswer={answerable}
       submitting={submitting}
       error={error}
-      onAnswer={(reply, allowUnreviewed) => void send(reply, allowUnreviewed)}
+      onAnswer={(reply) => void send(reply)}
     />
   );
 }
