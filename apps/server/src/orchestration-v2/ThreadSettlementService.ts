@@ -30,9 +30,11 @@ import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as GitManager from "../git/GitManager.ts";
+import { listActiveSettlementHolds } from "../jeongu/settlementHolds.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -368,6 +370,7 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
   // A shell merge or close sends no event, and the branch lookup caches an open pull request for
   // a minute, so these threads' next lookup reads the host fresh.
   const shellClosedThreads = new Set<ThreadId>();
@@ -410,6 +413,7 @@ export const make = Effect.gen(function* () {
     if (mergedPullRequest !== null) yield* pauseQuietReads();
     const settings = yield* settingsService.getSettings;
     const automaticSettlementEnabled = autoSettlementConfigured(settings);
+    const sweepSnapshotAt = yield* DateTime.now;
     const threads = yield* projections.getSettlementCandidates(threadId);
     if (threads.length === 0) return;
     let projectShells = threadId === undefined ? yield* projectStore.listShells() : [];
@@ -427,6 +431,14 @@ export const make = Effect.gen(function* () {
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
     const settleThread = Effect.fnUntraced(
       function* (thread: (typeof candidates)[number], pullRequest: SettlementPullRequest | null) {
+        if (Option.isSome(sqlOption)) {
+          const activeHolds = yield* listActiveSettlementHolds(
+            thread.id,
+            DateTime.formatIso(yield* DateTime.now),
+          ).pipe(Effect.provideService(SqlClient.SqlClient, sqlOption.value));
+          if (activeHolds.length > 0) return null;
+        }
+        const snapshotAt = DateTime.max(thread.updatedAt, sweepSnapshotAt);
         if (settlesWithoutTimer(thread)) {
           if (isSnoozed(thread, nowMs)) return null;
           if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
@@ -438,7 +450,7 @@ export const make = Effect.gen(function* () {
             type: "thread.auto-settle",
             commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
             threadId: thread.id,
-            snapshotAt: thread.updatedAt,
+            snapshotAt,
           });
           return null;
         }
@@ -464,7 +476,7 @@ export const make = Effect.gen(function* () {
           type: "thread.auto-settle",
           commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
           threadId: thread.id,
-          snapshotAt: thread.updatedAt,
+          snapshotAt,
           settledAt,
         });
         return null;

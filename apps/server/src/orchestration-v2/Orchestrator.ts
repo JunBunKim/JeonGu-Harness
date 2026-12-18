@@ -18398,7 +18398,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (command.settledAt === undefined ||
               thread.snoozedUntil == null ||
               DateTime.isLessThanOrEqualTo(thread.snoozedUntil, yield* DateTime.now))) ||
-          DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt)
+          DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt) ||
+          (thread.lastVisitedAt != null &&
+            DateTime.toEpochMillis(thread.lastVisitedAt) >
+              DateTime.toEpochMillis(command.snapshotAt))
         ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
