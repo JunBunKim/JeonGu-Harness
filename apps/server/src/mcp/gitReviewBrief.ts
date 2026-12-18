@@ -54,6 +54,11 @@ const PROTECTED_SEGMENTS = new Set(
 const PROTECTED_FILE_RE =
   /(?:\.(?:test|spec)\.[^/]+$|\.(?:story|e2e)\.ts$|\.snap$|\.tla$|^test_.*\.py$|_test\.(?:py|go)$|-probe-.*\.mjs$|-check.*\.mjs$|^\.?oxlint|^\.?eslint|^\.?prettier|^tsconfig.*\.json$|^\.?vitest|^vite\.config\.|^knip\.json|^package\.json$|^pnpm-workspace\.yaml$|^\.pnpmfile\.cjs$|^(?:agents|claude|gemini)\.md$|^(?:proposalgate|dispatchpolicy|codexadapterv2|claudeadapterv2)\.ts$|^mcphttpserver|^antigravity)/i;
 const PROTECTED_SCRIPT_RE = /^(?:check|verify|release-smoke|build-desktop-artifact)/i;
+const ADDED_SUPPRESSION_RE =
+  /(?:^|[\s/*#])(?:oxlint-disable(?:-next-line|-line)?|@ts-ignore|@ts-expect-error)\b/u;
+const DEFERRAL_CUE_RE = /\b(?:workaround|quick[- ]fix|for now|temporary)\b/iu;
+const INLINE_COMMENT_RE = /(?:^|[\s;,)\]}])(\/\/.*|\/\*.*)/u;
+const MAX_CALLOUT_FILES = 5;
 
 function invalidRequest(message: string): OrchestratorMcpFailure {
   return new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -124,6 +129,92 @@ function findProtectedDiffPaths(nameStatusZ: string): Array<string> {
     }
   }
   return [...flagged].sort();
+}
+
+function findAddedNonDocsMarkdown(nameStatusZ: string): Array<string> {
+  const tokens = nameStatusZ.split("\0");
+  const added = new Set<string>();
+  for (let i = 0; i < tokens.length;) {
+    const status = tokens[i++] ?? "";
+    if (!status) continue;
+    const first = tokens[i++] ?? "";
+    const second =
+      status.startsWith("R") || status.startsWith("C") ? (tokens[i++] ?? "") : undefined;
+    if (status !== "A") continue;
+    const norm = (second ?? first).replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+    const lower = norm.toLowerCase();
+    if (lower.endsWith(".md") && !lower.startsWith("docs/")) {
+      added.add(norm);
+    }
+  }
+  return [...added].sort();
+}
+
+function extractCommentText(line: string): string | undefined {
+  const trimmed = line.trim();
+  if (
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/*") ||
+    trimmed.startsWith("*") ||
+    trimmed.startsWith("#")
+  ) {
+    return trimmed;
+  }
+  return INLINE_COMMENT_RE.exec(line)?.[1];
+}
+
+function formatCalloutFileList(files: ReadonlySet<string>): string {
+  const sorted = [...files].sort();
+  return sorted.length <= MAX_CALLOUT_FILES
+    ? sorted.join(", ")
+    : `${sorted.slice(0, MAX_CALLOUT_FILES).join(", ")}, +${sorted.length - MAX_CALLOUT_FILES} more`;
+}
+
+function buildReviewCalloutsHeader(nameStatusZ: string, unifiedDiff: string): string | undefined {
+  const addedNonDocsMd = findAddedNonDocsMarkdown(nameStatusZ);
+  const suppressionFiles = new Set<string>();
+  const deferralFiles = new Set<string>();
+  let suppressionCount = 0;
+  let deferralCount = 0;
+  let currentFile: string | undefined;
+
+  for (const rawLine of unifiedDiff.split(/\r?\n/u)) {
+    if (rawLine.startsWith("+++ b/")) {
+      currentFile = rawLine.slice(6).replaceAll("\\", "/");
+      continue;
+    }
+    if (rawLine.startsWith("+++ ")) {
+      currentFile = undefined;
+      continue;
+    }
+    if (!currentFile || !rawLine.startsWith("+")) continue;
+    const addedLine = rawLine.slice(1);
+    if (ADDED_SUPPRESSION_RE.test(addedLine)) {
+      suppressionCount += 1;
+      suppressionFiles.add(currentFile);
+    }
+    const commentText = extractCommentText(addedLine);
+    if (commentText !== undefined && DEFERRAL_CUE_RE.test(commentText)) {
+      deferralCount += 1;
+      deferralFiles.add(currentFile);
+    }
+  }
+
+  const parts: Array<string> = [];
+  if (addedNonDocsMd.length > 0) {
+    parts.push(`added_non_docs_md=${formatCalloutFileList(new Set(addedNonDocsMd))}`);
+  }
+  if (suppressionCount > 0) {
+    parts.push(
+      `added_suppressions=${suppressionCount} (${formatCalloutFileList(suppressionFiles)})`,
+    );
+  }
+  if (deferralCount > 0) {
+    parts.push(
+      `added_deferral_comments=${deferralCount} (${formatCalloutFileList(deferralFiles)})`,
+    );
+  }
+  return parts.length > 0 ? `REVIEW_CALLOUTS: ${parts.join("; ")}` : undefined;
 }
 
 function killProcessTree(child: NodeChildProcess.ChildProcess, isWin: boolean): void {
@@ -633,6 +724,18 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     preReviewHeader = `PRE_REVIEW_CHECK: PASS (scripts: ${passedNames.join(", ")}; duration: ${totalDurationMs}ms; ${protectedNote})`;
   }
 
+  const patchRes = yield* execGitRo(toplevelRealPath, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--unified=0",
+    `${baseShaResolved}..${headShaResolved}`,
+  ]);
+  const reviewCalloutsHeader = buildReviewCalloutsHeader(
+    diffRes.stdout,
+    patchRes.code === 0 ? patchRes.stdout : "",
+  );
+
   const envGuardPath: Option.Option<string> = yield* Config.option(
     Config.String("T3_GIT_DIFF_GUARD_PATH"),
   ).pipe(Effect.orElseSucceed(() => Option.none<string>()));
@@ -645,6 +748,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
   const headerLines = [
     "BRIEF_SOURCE: server-assembled",
     ...(preReviewHeader !== undefined ? [preReviewHeader] : []),
+    ...(reviewCalloutsHeader !== undefined ? [reviewCalloutsHeader] : []),
     `WORKTREE: ${repoRoot}`,
     `BASE_SHA: ${baseShaResolved}`,
     `HEAD_SHA: ${headShaResolved}`,

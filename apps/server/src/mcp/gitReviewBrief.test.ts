@@ -1155,4 +1155,49 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
         }
       }),
   );
+
+  it.live(
+    "emits non-blocking REVIEW_CALLOUTS for added non-docs markdown, added suppressions, and added deferral comments (omitted on clean diffs)",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeFixtureRepo();
+        const prevGuardEnv = setGuardEnv(GUARD_SCRIPT);
+        const input = {
+          repo: fx.repoDir,
+          baseSha: fx.baseSha,
+          finishLinePath: fx.finishLinePath,
+          baseRecord: "decisions.md",
+        };
+        try {
+          const cleanBrief = yield* assembleGitReviewBrief(input, [fx.root]);
+          assert.notInclude(cleanBrief, "REVIEW_CALLOUTS:");
+
+          NodeFS.mkdirSync(NodePath.join(fx.repoDir, "docs"), { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(fx.repoDir, "docs", "guide.md"), "# Guide\n", "utf8");
+          NodeFS.writeFileSync(NodePath.join(fx.repoDir, "NOTES.md"), "# Unsolicited\n", "utf8");
+          NodeFS.writeFileSync(
+            NodePath.join(fx.repoDir, "app.ts"),
+            [
+              "// oxlint-disable-next-line some/rule -- test",
+              "// @ts-ignore test",
+              "export const temporaryName = 2; // quick fix for now",
+              "",
+            ].join("\n"),
+            "utf8",
+          );
+          runGit(fx.repoDir, ["add", "docs/guide.md", "NOTES.md", "app.ts"]);
+          runGit(fx.repoDir, ["commit", "-m", "add callout cues"]);
+
+          const flaggedBrief = yield* assembleGitReviewBrief(input, [fx.root]);
+          assert.include(flaggedBrief, "REVIEW_CALLOUTS:");
+          assert.include(flaggedBrief, "added_non_docs_md=NOTES.md");
+          assert.notInclude(flaggedBrief, "docs/guide.md");
+          assert.include(flaggedBrief, "added_suppressions=2 (app.ts)");
+          assert.include(flaggedBrief, "added_deferral_comments=1 (app.ts)");
+        } finally {
+          setGuardEnv(prevGuardEnv);
+          fx.cleanup();
+        }
+      }),
+  );
 });
