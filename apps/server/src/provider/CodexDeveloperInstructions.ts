@@ -16,6 +16,7 @@ export interface T3CodeToolAvailability {
   readonly device: boolean;
   readonly nativeSubagents?: boolean;
   readonly homeWidgets?: boolean;
+  readonly peerLinks?: boolean;
 }
 
 const normalizeAvailability = (
@@ -37,6 +38,7 @@ export interface CodexRuntimeInfo {
   readonly model: string;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
+  readonly pullRequestLinking?: boolean;
 }
 
 /** Keep this outside collaboration mode; model-catalog mode text overrides client developer_instructions. */
@@ -52,6 +54,8 @@ export function buildCodexAdditionalContext(
       t3CodeOrchestrationSections(availability.nativeSubagents, {
         themeRouting: true,
         widgetRouting: availability.homeWidgets === true,
+        browserTools: availability.browser,
+        ...(availability.peerLinks === undefined ? {} : { peerLinks: availability.peerLinks }),
       }).map((section, index) => [
         `t3_code_orchestration_${String(index + 1).padStart(2, "0")}`,
         { kind: "application" as const, value: section },

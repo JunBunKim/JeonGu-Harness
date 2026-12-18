@@ -3210,6 +3210,52 @@ describe("AntigravityAdapter session system prompt", () => {
         assert.isUndefined(agy.controller().attachedInput().sessionMeta?.(agyInit("1.5.1")));
       }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "omits ACP fallback, preview_*, peer-link, and PR-linking lines when their gates are off",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const instanceId = ProviderInstanceId.make("antigravity-gate-test");
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-gate-" });
+        for (const enabled of [false, true]) {
+          if (enabled) {
+            yield* fs.makeDirectory(path.join(dir, ".git"), { recursive: true });
+            yield* fs.writeFileString(
+              path.join(dir, ".git", "config"),
+              '[remote "origin"]\n\turl = https://example.com/repo.git\n',
+            );
+          }
+          const threadId = ThreadId.make(`thread-agy-gate-${enabled}`);
+          yield* mcpSessions.set({
+            environmentId: EnvironmentId.make("env-antigravity-gate"),
+            threadId,
+            providerSessionId: ProviderSessionId.make(`ps-${threadId}`),
+            providerInstanceId: instanceId,
+            endpoint: "http://127.0.0.1:3773/mcp",
+            authorizationHeader: "Bearer antigravity-gate-token",
+            browserToolsAvailable: enabled,
+            ...(enabled ? { capabilities: new Set(["preview"]) } : {}),
+          });
+          const agy = yield* openAgyHarness({
+            agentVersion: "1.5.1",
+            instanceId,
+            threadId,
+            cwd: dir,
+            flavorOverrides: { hasPeerLinks: Effect.succeed(enabled) },
+          });
+          yield* agy.thread.turn("inspect");
+          const sent = encodeJson(agy.controller().prompts()[0]?.prompt);
+          assert.notInclude(sent, "ACP fallback:");
+          assert.include(sent, "html_preview");
+          assert.equal(sent.includes("Never use `preview_*` unasked"), enabled);
+          assert.equal(sent.includes("t3_environment_links"), enabled);
+          assert.equal(sent.includes("<pull_request_linking>"), enabled);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 describe("AntigravityAdapter update_steps checklist", () => {

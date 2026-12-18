@@ -1,4 +1,8 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 
 import type { ProviderAdapterRuntimePolicy } from "./ProviderAdapter.ts";
 
@@ -105,3 +109,69 @@ export function buildWorkspaceInstructions(
     "\n",
   );
 }
+
+const GIT_REMOTE_OR_INCLUDE_RE = /^\s*\[(?:remote\s+"[^"]+"|include(?:if\s+"[^"]+")?)\]/im;
+const GITDIR_POINTER_RE = /^gitdir:\s*(.+)$/im;
+
+// Shares cwdHasGitRemote's enclosing span so per-folder checks stay untraced.
+const directoryHasGitRemote = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  dirPath: string,
+) {
+  const read = (target: string) => fs.readFileString(target).pipe(Effect.option);
+  const stat = yield* fs.stat(dirPath).pipe(Effect.option);
+  // Keep PR-linking instructions for missing/synthetic paths (e.g. "/workspace" in unit tests).
+  if (Option.isNone(stat) || stat.value.type !== "Directory") return true;
+
+  for (let current = path.resolve(dirPath); ;) {
+    const dotGit = path.join(current, ".git");
+    const dotGitStat = yield* fs.stat(dotGit).pipe(Effect.option);
+    if (Option.isSome(dotGitStat)) {
+      let gitDir = dotGit;
+      if (dotGitStat.value.type === "File") {
+        const pointer = yield* read(dotGit);
+        const target = Option.isSome(pointer)
+          ? GITDIR_POINTER_RE.exec(pointer.value)?.[1]
+          : undefined;
+        if (target === undefined) return true;
+        gitDir = path.resolve(current, target.trim());
+      } else if (dotGitStat.value.type !== "Directory") {
+        return true;
+      }
+      const commonRaw = yield* read(path.join(gitDir, "commondir"));
+      const commonDir =
+        Option.isSome(commonRaw) && commonRaw.value.trim().length > 0
+          ? path.resolve(gitDir, commonRaw.value.trim())
+          : gitDir;
+      const config = yield* read(path.join(commonDir, "config"));
+      if (Option.isNone(config) || GIT_REMOTE_OR_INCLUDE_RE.test(config.value)) return true;
+      if (commonDir === gitDir) return false;
+      const wtConfig = yield* read(path.join(gitDir, "config.worktree"));
+      return Option.isSome(wtConfig) && GIT_REMOTE_OR_INCLUDE_RE.test(wtConfig.value);
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+});
+
+/** Suppresses PR linking only for `cwd === null` or an existing directory verified to lack Git remotes. */
+export const cwdHasGitRemote = Effect.fn("runtimeInstructions.cwdHasGitRemote")(function* (
+  runtimePolicy: Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace">,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const pathOpt = yield* Effect.serviceOption(Path.Path);
+  const path = Option.isSome(pathOpt)
+    ? pathOpt.value
+    : yield* Path.Path.pipe(Effect.provide(Path.layer));
+  if (runtimePolicy.cwd !== null && (yield* directoryHasGitRemote(fs, path, runtimePolicy.cwd))) {
+    return true;
+  }
+  for (const folder of runtimePolicy.workspace?.folders ?? []) {
+    if (folder.isGitRepository && (yield* directoryHasGitRemote(fs, path, folder.path))) {
+      return true;
+    }
+  }
+  return false;
+});
