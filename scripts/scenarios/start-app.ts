@@ -40,7 +40,7 @@ export const SCENARIO_MACHINE_ENV = {
   T3CODE_LINEAR_API_URL: `http://127.0.0.1:${SCENARIO_LINEAR_PORT}/graphql`,
 };
 
-const encodeSettings = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 export const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -67,7 +67,7 @@ export const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: st
   });
   yield* fs.writeFileString(
     path.join(home, "userdata/settings.json"),
-    yield* encodeSettings({
+    yield* encodeJson({
       defaultModelSelection: REPLAY,
       providerInstances: Object.fromEntries(
         REAL_PROVIDERS.map((driver) => [
@@ -79,6 +79,14 @@ export const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: st
           },
         ]),
       ),
+    }),
+  );
+  // DispatchPolicy fails closed without an orchestration-policy.json in userdata.
+  yield* fs.writeFileString(
+    path.join(home, "userdata/orchestration-policy.json"),
+    yield* encodeJson({
+      crossProviderOmittedModel: "refuse",
+      models: {},
     }),
   );
 });
