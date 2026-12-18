@@ -7,19 +7,19 @@ import {
   DEFAULT_JEONGU_COMPOSER_MODE,
   interrogateDisabledReasonForProvider,
   isInterrogateSupportedForProvider,
+  isJeonGuDirectPinned,
   isJeonGuOneShotActive,
-  isJeonGuOneShotDisabled,
   jeonGuComposerSurfaceTintClass,
   resolveJeonGuComposerMode,
   selectJeonGuModeStop,
-  toggleJeonGuOneShot,
+  toggleJeonGuDirectPin,
   UNVERIFIED_PROVIDER_INTERROGATE_DISABLED_REASON,
 } from "./jeonguMode.logic";
 
 const driver = (name: string) => ProviderDriverKind.make(name);
 
 describe("jeonguMode.logic", () => {
-  it("defaults new threads to Guarded and handles Interrogate/Direct/1× transitions", () => {
+  it("defaults new threads to Guarded, defaults Direct to 1 turn, and pins/unpins sticky Direct", () => {
     const claude = driver("claudeAgent");
     const def = resolveJeonGuComposerMode({
       interactionMode: "default",
@@ -31,39 +31,33 @@ describe("jeonguMode.logic", () => {
       def,
       activeJeonGuModeStop(def),
       isJeonGuOneShotActive(def),
+      isJeonGuDirectPinned(def),
+      toggleJeonGuDirectPin(def),
       jeonGuComposerSurfaceTintClass(def),
-    ]).toEqual([DEFAULT_JEONGU_COMPOSER_MODE, "guarded", false, undefined]);
+    ]).toEqual([DEFAULT_JEONGU_COMPOSER_MODE, "guarded", false, false, def, undefined]);
+
     const inter = selectJeonGuModeStop(def, "interrogate", claude);
     expect([
       inter,
-      isJeonGuOneShotDisabled(inter),
-      toggleJeonGuOneShot(inter),
+      activeJeonGuModeStop(inter),
+      isJeonGuDirectPinned(inter),
+      toggleJeonGuDirectPin(inter),
       jeonGuComposerSurfaceTintClass(inter)?.includes("amber"),
     ]).toEqual([
       { interactionMode: "plan", stickyGovernance: "guarded", oneShotGovernance: null },
-      true,
+      "interrogate",
+      false,
       inter,
       true,
     ]);
-    const direct = selectJeonGuModeStop(inter, "direct", claude);
+
+    const directOnce = selectJeonGuModeStop(inter, "direct", claude);
     expect([
-      direct,
-      isJeonGuOneShotDisabled(direct),
-      toggleJeonGuOneShot(direct),
-      jeonGuComposerSurfaceTintClass(direct)?.includes("rose"),
-    ]).toEqual([
-      { interactionMode: "default", stickyGovernance: "direct", oneShotGovernance: null },
-      true,
-      direct,
-      true,
-    ]);
-    const oneShot = toggleJeonGuOneShot(def);
-    expect([
-      oneShot,
-      activeJeonGuModeStop(oneShot),
-      isJeonGuOneShotActive(oneShot),
-      isJeonGuOneShotDisabled(oneShot),
-      jeonGuComposerSurfaceTintClass(oneShot),
+      directOnce,
+      activeJeonGuModeStop(directOnce),
+      isJeonGuOneShotActive(directOnce),
+      isJeonGuDirectPinned(directOnce),
+      jeonGuComposerSurfaceTintClass(directOnce),
     ]).toEqual([
       { interactionMode: "default", stickyGovernance: "guarded", oneShotGovernance: "direct" },
       "direct",
@@ -71,7 +65,28 @@ describe("jeonguMode.logic", () => {
       false,
       undefined,
     ]);
-    expect(toggleJeonGuOneShot(oneShot)).toEqual(DEFAULT_JEONGU_COMPOSER_MODE);
+
+    const directPinned = toggleJeonGuDirectPin(directOnce);
+    expect([
+      directPinned,
+      activeJeonGuModeStop(directPinned),
+      isJeonGuOneShotActive(directPinned),
+      isJeonGuDirectPinned(directPinned),
+      jeonGuComposerSurfaceTintClass(directPinned)?.includes("rose"),
+    ]).toEqual([
+      { interactionMode: "default", stickyGovernance: "direct", oneShotGovernance: null },
+      "direct",
+      false,
+      true,
+      true,
+    ]);
+
+    expect(selectJeonGuModeStop(directPinned, "direct", claude)).toEqual(directPinned);
+    expect(toggleJeonGuDirectPin(directPinned)).toEqual(directOnce);
+    expect(selectJeonGuModeStop(directPinned, "guarded", claude)).toEqual(
+      DEFAULT_JEONGU_COMPOSER_MODE,
+    );
+    expect(selectJeonGuModeStop(directPinned, "interrogate", claude)).toEqual(inter);
   });
 
   it("allows Interrogate only on verified providers (Claude, Antigravity) and clamps Codex + unverified drivers", () => {
