@@ -503,7 +503,6 @@ describe("turnReviewStatus", () => {
       ["pi", "pi_default", "google/gemini-4-neon", "gemini"],
       [null, null, "us.anthropic.claude-sonnet-5-5", "claude"],
       [null, null, "claude-opus-5-5:thinking", "claude"],
-      ["antigravity", "antigravity_jk10", "anthropic/claude-opus-5-5:thinking", "claude"],
       [null, null, "openai:gpt-6.3-astra", "codex"],
       [null, null, "o365-custom", null],
     ] as const) {

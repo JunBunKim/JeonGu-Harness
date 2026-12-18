@@ -158,13 +158,6 @@ import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { assembleGitReviewBrief, containsReservedBriefSourceHeader } from "./gitReviewBrief.ts";
-
-const HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE =
-  /^[ \t]*(?:PROPOSAL_SHA256|PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
-
-function isHashBoundProposalReviewTask(task: string): boolean {
-  return HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE.test(task.replace(/^\ufeff+/u, ""));
-}
 import {
   interactionModeRank,
   refuseAgentModePick,
@@ -187,6 +180,13 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+
+const HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE =
+  /^[ \t]*(?:PROPOSAL_SHA256|PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
+
+function isHashBoundProposalReviewTask(task: string): boolean {
+  return HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE.test(task.replace(/^\ufeff+/u, ""));
+}
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
