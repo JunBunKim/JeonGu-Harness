@@ -6,7 +6,10 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { OrchestratorMcpFailure, type OrchestratorMcpGitReviewInput } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
+import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -34,6 +37,22 @@ const NETWORK_OR_DEVICE_RE = /^(?:[\\/]{2})/u;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/u;
 const SAFE_ARG_RE = /^[A-Za-z0-9_./:\\-]+$/u;
 const RESERVED_BRIEF_SOURCE_RE = /(?:^|[\r\n\u2028\u2029])[ \t]*BRIEF_SOURCE[ \t]*:/iu;
+const RESERVED_PRE_REVIEW_RE = /(?:^|[\r\n\u2028\u2029])[ \t]*PRE_REVIEW_CHECK[ \t]*:/iu;
+const DEFAULT_PRE_REVIEW_TIMEOUT_MS = 40_000;
+const MAX_PRE_REVIEW_TIMEOUT_MS = 45_000;
+const MAX_PRE_REVIEW_CAPTURE_BYTES = 512 * 1024;
+const ANSI_ESCAPE_RE = /\u001b\[[0-9;]*m/g;
+const PRIMARY_DIAG_RE = /(?:^|\s)(?:FAIL\b|×\s|✕\s|✗\s|error\s+TS\d+:)/;
+const FALLBACK_DIAG_RE =
+  /(?:^|\s)(?:Error:|AssertionError|SyntaxError|TypeError|ReferenceError|ERR_[A-Z0-9_]+|error:)/;
+const PROTECTED_SEGMENTS = new Set(
+  "tests test __tests__ testkit fixtures evals checks probes .github .vite-hooks patches oxlint-plugin-t3code .claude .codex .agents skills".split(
+    " ",
+  ),
+);
+const PROTECTED_FILE_RE =
+  /(?:\.(?:test|spec)\.[^/]+$|\.(?:story|e2e)\.ts$|\.snap$|\.tla$|^test_.*\.py$|_test\.(?:py|go)$|-probe-.*\.mjs$|-check.*\.mjs$|^\.?oxlint|^\.?eslint|^\.?prettier|^tsconfig.*\.json$|^\.?vitest|^vite\.config\.|^knip\.json|^package\.json$|^pnpm-workspace\.yaml$|^\.pnpmfile\.cjs$|^(?:agents|claude|gemini)\.md$|^(?:proposalgate|dispatchpolicy|codexadapterv2|claudeadapterv2)\.ts$|^mcphttpserver|^antigravity)/i;
+const PROTECTED_SCRIPT_RE = /^(?:check|verify|release-smoke|build-desktop-artifact)/i;
 
 function invalidRequest(message: string): OrchestratorMcpFailure {
   return new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -41,9 +60,152 @@ function invalidRequest(message: string): OrchestratorMcpFailure {
 
 /** True when caller-supplied task prose tries to smuggle a reserved `BRIEF_SOURCE:` header line. */
 export function containsReservedBriefSourceHeader(task: string): boolean {
-  const normalized = task.replace(/^\ufeff+/u, "");
-  return RESERVED_BRIEF_SOURCE_RE.test(normalized);
+  return RESERVED_BRIEF_SOURCE_RE.test(task.replace(/^\ufeff+/u, ""));
 }
+
+/** True when caller-supplied task prose tries to smuggle a reserved `PRE_REVIEW_CHECK:` header line. */
+export function containsReservedPreReviewHeader(task: string): boolean {
+  return RESERVED_PRE_REVIEW_RE.test(task.replace(/^\ufeff+/u, ""));
+}
+
+function compactPreReviewOutput(output: string, maxLines = 40, maxChars = 4000): string {
+  const raw = output.trimEnd().split(/\r?\n/);
+  const first = raw.findIndex((line) => line.trim() !== "");
+  const lines = first >= 0 ? raw.slice(first) : [];
+  let body = lines.join("\n");
+  if (lines.length > maxLines) {
+    const clean = lines.map((line) => line.replace(ANSI_ESCAPE_RE, ""));
+    let diag = clean.findIndex((line) => PRIMARY_DIAG_RE.test(line));
+    if (diag < 0) diag = clean.findIndex((line) => FALLBACK_DIAG_RE.test(line));
+    if (diag >= 0) {
+      const start = Math.min(Math.max(0, diag - 2), lines.length - maxLines);
+      const end = Math.min(lines.length, start + maxLines);
+      body = [
+        ...(start > 0 ? [`... (${start} earlier lines omitted)`] : []),
+        ...lines.slice(start, end),
+        ...(end < lines.length ? [`... (${lines.length - end} more lines omitted)`] : []),
+      ].join("\n");
+    } else {
+      const head = Math.floor(maxLines / 2);
+      body = [
+        ...lines.slice(0, head),
+        `... (${lines.length - maxLines} lines omitted)`,
+        ...lines.slice(lines.length - (maxLines - head)),
+      ].join("\n");
+    }
+  }
+  return body.length <= maxChars ? body : `${body.slice(0, maxChars)}\n... (output truncated)`;
+}
+
+function findProtectedDiffPaths(nameStatusZ: string): Array<string> {
+  const tokens = nameStatusZ.split("\0");
+  const flagged = new Set<string>();
+  for (let i = 0; i < tokens.length;) {
+    const status = tokens[i++] ?? "";
+    if (!status) continue;
+    const candidates = [tokens[i++]];
+    if ((status.startsWith("R") || status.startsWith("C")) && i < tokens.length) {
+      candidates.push(tokens[i++]);
+    }
+    for (const rel of candidates) {
+      const norm = (rel ?? "").replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+      if (!norm) continue;
+      const parts = norm.toLowerCase().split("/");
+      const base = parts[parts.length - 1] ?? "";
+      const parent = parts.length >= 2 ? parts[parts.length - 2]! : "";
+      if (
+        parts.slice(0, -1).some((seg) => PROTECTED_SEGMENTS.has(seg)) ||
+        PROTECTED_FILE_RE.test(base) ||
+        (parent === "scripts" && PROTECTED_SCRIPT_RE.test(base))
+      ) {
+        flagged.add(norm);
+      }
+    }
+  }
+  return [...flagged].sort();
+}
+
+function killProcessTree(child: NodeChildProcess.ChildProcess, isWin: boolean): void {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  if (isWin) {
+    const tk = NodeChildProcess.spawn(
+      windowsSystem32Path(process.env, "taskkill.exe"),
+      ["/PID", String(pid), "/T", "/F"],
+      { stdio: "ignore", windowsHide: true },
+    );
+    tk.once("error", () => child.kill());
+    tk.once("exit", (code) => {
+      if (code !== 0) child.kill();
+    });
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    child.kill("SIGKILL");
+  }
+}
+
+const runPreReviewScript = Effect.fn("gitReviewBrief.runPreReviewScript")(function* (
+  cwd: string,
+  script: PreReviewScript,
+  timeoutMs: number,
+  isWin: boolean,
+) {
+  const startedAt = yield* Clock.currentTimeMillis;
+  let capturedBytes = 0;
+  let truncated = false;
+  const chunks: Array<string> = [];
+  const appendChunk = (chunk: Buffer) => {
+    if (capturedBytes >= MAX_PRE_REVIEW_CAPTURE_BYTES) {
+      truncated = true;
+      return;
+    }
+    const slice = chunk.subarray(0, MAX_PRE_REVIEW_CAPTURE_BYTES - capturedBytes);
+    if (slice.length < chunk.length) truncated = true;
+    capturedBytes += slice.length;
+    chunks.push(slice.toString("utf8"));
+  };
+  const spawnEffect = Effect.callback<number>((resume) => {
+    const child = NodeChildProcess.spawn(script.command, {
+      cwd,
+      shell: true,
+      detached: !isWin,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, T3CODE_PROJECT_ROOT: cwd, T3CODE_WORKTREE_PATH: cwd },
+    });
+    child.stdout?.on("data", appendChunk);
+    child.stderr?.on("data", appendChunk);
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      resume(Effect.succeed(code));
+    };
+    child.once("error", (err) => {
+      chunks.push(err.message);
+      finish(1);
+    });
+    child.once("close", (code) => finish(code ?? 1));
+    return Effect.sync(() => {
+      if (!settled) {
+        settled = true;
+        killProcessTree(child, isWin);
+      }
+    });
+  });
+  const outcome = yield* spawnEffect.pipe(Effect.timeoutOption(Duration.millis(timeoutMs)));
+  const finishedAt = yield* Clock.currentTimeMillis;
+  const output = chunks.join("") + (truncated ? "\n... (capture limit reached)" : "");
+  return {
+    code: Option.getOrElse(outcome, () => 1),
+    timedOut: Option.isNone(outcome),
+    output,
+    durationMs: Math.max(0, finishedAt - startedAt),
+  };
+});
 
 function quoteArg(value: string): string {
   if (value.length > 0 && SAFE_ARG_RE.test(value)) {
@@ -177,8 +339,16 @@ function execGitRo(
   });
 }
 
+export interface PreReviewScript {
+  readonly id: string;
+  readonly name: string;
+  readonly command: string;
+}
+
 export interface AssembleGitReviewBriefOptions {
   readonly guardScriptPath?: string | undefined;
+  readonly preReviewScripts?: ReadonlyArray<PreReviewScript> | undefined;
+  readonly preReviewTimeoutMs?: number | undefined;
 }
 
 /**
@@ -378,6 +548,48 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     );
   }
 
+  let preReviewHeader: string | undefined;
+  const preReviewScripts = options?.preReviewScripts ?? [];
+  if (preReviewScripts.length > 0) {
+    const totalBudgetMs = Math.min(
+      Math.max(100, options?.preReviewTimeoutMs ?? DEFAULT_PRE_REVIEW_TIMEOUT_MS),
+      MAX_PRE_REVIEW_TIMEOUT_MS,
+    );
+    const deadline = (yield* Clock.currentTimeMillis) + totalBudgetMs;
+    const passedNames: Array<string> = [];
+    let totalDurationMs = 0;
+    for (const script of preReviewScripts) {
+      const remainingMs = deadline - (yield* Clock.currentTimeMillis);
+      const safeName = script.name.replace(/[\r\n\0\u2028\u2029]+/gu, " ").trim() || script.id;
+      if (remainingMs <= 0) {
+        return yield* invalidRequest(
+          `Pre-review check "${safeName}" timed out after exceeding the ${totalBudgetMs}ms pre-review budget before starting.`,
+        );
+      }
+      const res = yield* runPreReviewScript(toplevelRealPath, script, remainingMs, isWin);
+      totalDurationMs += res.durationMs;
+      if (res.timedOut) {
+        const diag = compactPreReviewOutput(res.output);
+        return yield* invalidRequest(
+          `Pre-review check "${safeName}" timed out after ${remainingMs}ms (process tree killed; reviewer not dispatched).${diag ? `\n${diag}` : ""}`,
+        );
+      }
+      if (res.code !== 0) {
+        const diag = compactPreReviewOutput(res.output);
+        return yield* invalidRequest(
+          `Pre-review check "${safeName}" failed with exit code ${res.code} (reviewer not dispatched).${diag ? `\n${diag}` : ""}`,
+        );
+      }
+      passedNames.push(safeName);
+    }
+    const protectedPaths = findProtectedDiffPaths(diffRes.stdout);
+    const protectedNote =
+      protectedPaths.length === 0
+        ? "protected_paths_changed: none"
+        : `WARNING: protected verifier/test/config paths modified: ${protectedPaths.join(", ")}`;
+    preReviewHeader = `PRE_REVIEW_CHECK: PASS (scripts: ${passedNames.join(", ")}; duration: ${totalDurationMs}ms; ${protectedNote})`;
+  }
+
   const envGuardPath: Option.Option<string> = yield* Config.option(
     Config.String("T3_GIT_DIFF_GUARD_PATH"),
   ).pipe(Effect.orElseSucceed(() => Option.none<string>()));
@@ -389,6 +601,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
 
   const headerLines = [
     "BRIEF_SOURCE: server-assembled",
+    ...(preReviewHeader !== undefined ? [preReviewHeader] : []),
     `WORKTREE: ${repoRoot}`,
     `BASE_SHA: ${baseShaResolved}`,
     `HEAD_SHA: ${headShaResolved}`,
