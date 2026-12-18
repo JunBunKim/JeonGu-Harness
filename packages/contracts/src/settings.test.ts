@@ -153,6 +153,11 @@ describe("custom model settings", () => {
     expect(decodeClaudeSettings({}).enableArtifact).toBe(false);
     expect(decodeClaudeSettings({ enableArtifact: true }).enableArtifact).toBe(true);
   });
+
+  it("defaults deferSkillFrontmatter to false and preserves opt-in true", () => {
+    expect(decodeClaudeSettings({}).deferSkillFrontmatter).toBe(false);
+    expect(decodeClaudeSettings({ deferSkillFrontmatter: true }).deferSkillFrontmatter).toBe(true);
+  });
 });
 
 describe("resolveIdleCompaction", () => {
