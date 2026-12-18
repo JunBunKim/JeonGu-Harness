@@ -1,7 +1,5 @@
-// Proposal cards: `t3_propose` shows one, the user answers it over WebSocket. The card holds the
-// draft as the server read it once, so later edits on disk cannot change what the user approves.
-// Approve re-checks the review live on the server, and plain Approve is refused unless an accepted
-// cross-family review (or a two-round split) covers the card's exact hash.
+// Proposal cards: `t3_propose` refuses unready drafts or >4 KiB summaries pre-persist; the card
+// holds the draft as read once, and Approve re-checks live while refusing `allowUnreviewed`.
 import {
   CommandId,
   MessageId,
@@ -36,15 +34,22 @@ import { type ProposalDraftError, readProposalDraft } from "./ProposalDraft.ts";
 
 export const CARD_PREFIX = "proposal-card:";
 
+const UTF8_ENCODER = new TextEncoder();
+const utf8ByteLength = (text: string) => UTF8_ENCODER.encode(text).byteLength;
+const isBoundedProposalSummary = Schema.is(
+  Schema.String.check(
+    Schema.makeFilter((value) => utf8ByteLength(value) <= ProposalGate.PROPOSAL_SUMMARY_MAX_BYTES),
+  ),
+);
+
 export class ProposalProposeError extends Schema.TaggedError<ProposalProposeError>()(
   "ProposalProposeError",
   {
     code: Schema.Literals([
       "NO_ACTIVE_TURN",
-      "MISSING_SUMMARY",
-      "MISSING_FACTUAL_SCHEMA",
-      "HEADING_AFTER_REVIEW_HISTORY",
+      "SUMMARY_TOO_LARGE",
       "STORAGE",
+      ...ProposalGate.BLOCKED_GATE_CODES,
     ]),
     detail: Schema.String,
   },
@@ -167,6 +172,19 @@ const make = Effect.gen(function* () {
     ) {
       return yield* new ProposalProposeError({ code: gate.code, detail: gate.line });
     }
+    const { body } = ProposalGate.splitHashedBody(draft.text);
+    const summary = ProposalGate.extractSection(body, "Summary")?.trim() ?? "";
+    const summaryBytes = utf8ByteLength(summary);
+    if (!isBoundedProposalSummary(summary)) {
+      return yield* new ProposalProposeError({
+        code: "SUMMARY_TOO_LARGE",
+        detail: `\`## Summary\` is ${summaryBytes} UTF-8 bytes, exceeding the ${ProposalGate.PROPOSAL_SUMMARY_MAX_BYTES}-byte (4 KiB) limit. Tighten \`## Summary\` and link to on-disk specs/diffs instead.`,
+      });
+    }
+    if (!gate.ok) {
+      const code = gate.code === "READY" || gate.code === "SPLIT" ? "STORAGE" : gate.code;
+      return yield* new ProposalProposeError({ code, detail: gate.line });
+    }
     const runId = thread.activeRunId;
     const run =
       runId === null
@@ -200,10 +218,8 @@ const make = Effect.gen(function* () {
       turnItemId,
       sha256: card.sha256,
       gate: gate.code,
-      approvalLocked: !gate.ok,
-      note: gate.ok
-        ? "The card is shown to the user with Approve enabled. End your turn and wait for their answer."
-        : `The card is shown with plain Approve locked (${gate.line}). Do not claim it was reviewed. End your turn and wait for the user's answer.`,
+      approvalLocked: false,
+      note: "The card is shown to the user with Approve enabled. End your turn and wait for their answer.",
     };
     return result;
   });
@@ -313,22 +329,20 @@ const make = Effect.gen(function* () {
         if (shell === null) return yield* fail("not_found");
         if (input.answer === "approve") {
           const reviewed = gate.ok && gate.sha256 === card.sha256;
-          if (!reviewed && input.allowUnreviewed !== true) {
-            yield* record(target, refreshed).pipe(Effect.mapError(recordFailed));
-            return yield* fail("review_not_accepted", gate.code);
+          if (!reviewed || input.allowUnreviewed === true) {
+            if (!reviewed) yield* record(target, refreshed).pipe(Effect.mapError(recordFailed));
+            const code = reviewed ? "ALLOW_UNREVIEWED_DISABLED" : gate.code;
+            return yield* fail("review_not_accepted", code);
           }
           const decided = {
             ...refreshed,
             decision: "approved",
             decidedAt: DateTime.formatIso(now),
-            ...(reviewed ? {} : { approvedWithoutAcceptedReview: true }),
           };
           yield* record(target, decided).pipe(Effect.mapError(recordFailed));
           const reviews =
             gate.reviewThreadIds.length === 0 ? "none" : gate.reviewThreadIds.join(", ");
-          const text = reviewed
-            ? `Approved proposal "${card.title}" (sha256=${card.sha256}). T3 checked the review on the server: ${gate.code}${gate.families.length > 0 ? ` by ${gate.families.join(", ")}` : ""}; review threads: ${reviews}.`
-            : `Approved proposal "${card.title}" (sha256=${card.sha256}) WITHOUT an accepted cross-family review. T3's server check found ${gate.code}; review threads: ${reviews}.`;
+          const text = `Approved proposal "${card.title}" (sha256=${card.sha256}). T3 checked the review on the server: ${gate.code}${gate.families.length > 0 ? ` by ${gate.families.join(", ")}` : ""}; review threads: ${reviews}.`;
           yield* send(shell.projectId, input.threadId, card.cardId, text).pipe(
             Effect.mapError(recordFailed),
           );

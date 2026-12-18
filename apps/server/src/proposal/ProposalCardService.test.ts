@@ -302,6 +302,18 @@ const propose = (world: World, name: string, text = VALID) =>
     return yield* service.propose({ draftPath: writeDraft(world, name, text) }, THREAD);
   });
 
+const refusalAt = (draftPath: string) =>
+  Effect.flatMap(ProposalCards.ProposalCardService, (s) => s.propose({ draftPath }, THREAD)).pipe(
+    Effect.as("shown"),
+    Effect.catchTags({
+      ProposalDraftError: (e) => Effect.succeed(e.code),
+      ProposalProposeError: (e) => Effect.succeed(e.code),
+    }),
+  );
+
+const proposeRefusal = (world: World, name: string, text = VALID) =>
+  refusalAt(writeDraft(world, name, text));
+
 const answer = (
   turnItemId: string,
   reply: "approve" | "request_changes",
@@ -383,31 +395,36 @@ describe("t3_propose cards", () => {
     ],
     ["rejected", () => review(shaOf(VALID), { reply: "VERDICT: REJECT" }), "REVIEW_REJECTED"],
     ["missing verdict", () => review(shaOf(VALID), { status: "failed" }), "MISSING_VERDICT_LINE"],
-  ] as const)(
-    "3a: %s locks plain Approve on the server; the explicit override approves",
-    ([, setup, code]) =>
-      run((world) =>
-        Effect.gen(function* () {
-          yield* setup();
-          const shown = yield* propose(world, "draft.md");
-          assert.strictEqual(shown.gate, code);
-          assert.isTrue(shown.approvalLocked);
-          assert.strictEqual(
-            yield* answer(shown.turnItemId, "approve"),
-            `review_not_accepted:${code}`,
-          );
-          assert.strictEqual((yield* cardOf(world, shown.turnItemId)).decision, "pending");
-          assert.deepStrictEqual(yield* Ref.get(world.sent), []);
-          assert.strictEqual(yield* answer(shown.turnItemId, "approve", true), "ok");
-          const card = yield* cardOf(world, shown.turnItemId);
-          assert.strictEqual(card.decision, "approved");
-          assert.isTrue(card.approvedWithoutAcceptedReview);
-          const [message] = yield* Ref.get(world.sent);
-          assert.include(message, "WITHOUT an accepted cross-family review");
-          assert.include(message, shown.sha256);
-          assert.strictEqual(yield* answer(shown.turnItemId, "approve", true), "already_answered");
-        }),
-      ),
+  ] as const)("3a: %s refuses to persist a card pre-persist", ([, setup, code]) =>
+    run((world) =>
+      Effect.gen(function* () {
+        yield* setup();
+        assert.strictEqual(yield* proposeRefusal(world, "draft.md"), code);
+        assert.strictEqual(yield* Ref.get(world.dispatched), 0);
+        assert.strictEqual((yield* Ref.get(world.cards)).size, 0);
+      }),
+    ),
+  );
+
+  it.effect("3d: summary ceiling accepts <= 4 KiB and refuses > 4 KiB pre-persist", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const base = VALID.slice(VALID.indexOf("## Summary\n") + 11).trim();
+        const pad = 4096 - Buffer.byteLength(base, "utf8") - 1;
+        const ok = `${VALID.trimEnd()}\n${"a".repeat(pad)}\n`;
+        const big = `${VALID.trimEnd()}\n${"a".repeat(pad - 2)}éé\n`;
+        yield* review(shaOf(ok), { reply: "VERDICT: ACCEPT" });
+        yield* review(shaOf(big), { reply: "VERDICT: ACCEPT" });
+        assert.strictEqual((yield* propose(world, "ok-4k.md", ok)).gate, "READY");
+        const err = yield* propose(world, "big-4k.md", big).pipe(
+          Effect.as(""),
+          Effect.catchTags({ ProposalProposeError: (e) => Effect.succeed(e.message) }),
+        );
+        assert.include(err, "SUMMARY_TOO_LARGE");
+        assert.include(err, "4096");
+        assert.strictEqual(yield* Ref.get(world.dispatched), 1);
+      }),
+    ),
   );
 
   it.effect(
@@ -475,13 +492,7 @@ describe("t3_propose cards", () => {
           createdAt: iso(15, 14),
           completedAt: iso(16, 14),
         });
-        const shown = yield* propose(world, "draft.md", current);
-        assert.strictEqual(shown.gate, "REVIEW_REJECTED");
-        assert.isTrue(shown.approvalLocked);
-        assert.strictEqual(
-          yield* answer(shown.turnItemId, "approve"),
-          "review_not_accepted:REVIEW_REJECTED",
-        );
+        assert.strictEqual(yield* proposeRefusal(world, "draft.md", current), "REVIEW_REJECTED");
       }),
     ),
   );
@@ -511,13 +522,7 @@ describe("t3_propose cards", () => {
           createdAt: iso(14, 14),
           completedAt: iso(15, 14),
         });
-        const shown = yield* propose(world, "r3.md", r3);
-        assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED");
-        assert.isTrue(shown.approvalLocked);
-        assert.strictEqual(
-          yield* answer(shown.turnItemId, "approve"),
-          "review_not_accepted:TWO_ROUND_CAP_REACHED",
-        );
+        assert.strictEqual(yield* proposeRefusal(world, "r3.md", r3), "TWO_ROUND_CAP_REACHED");
       }),
     ),
   );
@@ -547,13 +552,7 @@ describe("t3_propose cards", () => {
           status: "failed",
           createdAt: iso(10, 14),
         });
-        const shown = yield* propose(world, "retry.md", VALID);
-        assert.strictEqual(shown.gate, "MISSING_VERDICT_LINE");
-        assert.isTrue(shown.approvalLocked);
-        assert.strictEqual(
-          yield* answer(shown.turnItemId, "approve"),
-          "review_not_accepted:MISSING_VERDICT_LINE",
-        );
+        assert.strictEqual(yield* proposeRefusal(world, "retry.md", VALID), "MISSING_VERDICT_LINE");
         yield* review(shaOf(VALID), {
           model: "gpt-6.2-astra",
           instance: "codex",
@@ -561,10 +560,9 @@ describe("t3_propose cards", () => {
           createdAt: iso(12, 14),
           completedAt: iso(13, 14),
         });
-        assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "READY" });
-        const card = yield* cardOf(world, shown.turnItemId);
-        assert.strictEqual(card.gate.code, "READY");
-        assert.isTrue(card.gate.ok);
+        const shown = yield* propose(world, "retry.md", VALID);
+        assert.strictEqual(shown.gate, "READY");
+        assert.isFalse(shown.approvalLocked);
         assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
       }),
     ),
@@ -603,14 +601,7 @@ describe("t3_propose cards", () => {
             createdAt: iso(14, 14),
             completedAt: iso(15, 14),
           });
-          const service = yield* ProposalCards.ProposalCardService;
-          const shown = yield* service.propose({ draftPath: r3Path }, THREAD);
-          assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED");
-          assert.isTrue(shown.approvalLocked);
-          assert.strictEqual(
-            yield* answer(shown.turnItemId, "approve"),
-            "review_not_accepted:TWO_ROUND_CAP_REACHED",
-          );
+          assert.strictEqual(yield* refusalAt(r3Path), "TWO_ROUND_CAP_REACHED");
         }),
       ),
   );
@@ -646,17 +637,7 @@ describe("t3_propose cards", () => {
               createdAt: iso(14, 14),
               completedAt: iso(15, 14),
             });
-            const service = yield* ProposalCards.ProposalCardService;
-            const shown = yield* service.propose({ draftPath: r3Path }, THREAD);
-            assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED");
-            assert.isTrue(shown.approvalLocked);
-            assert.deepStrictEqual(yield* refresh(shown.turnItemId), {
-              gateCode: "TWO_ROUND_CAP_REACHED",
-            });
-            assert.strictEqual(
-              yield* answer(shown.turnItemId, "approve"),
-              "review_not_accepted:TWO_ROUND_CAP_REACHED",
-            );
+            assert.strictEqual(yield* refusalAt(r3Path), "TWO_ROUND_CAP_REACHED");
           }
         }),
       ),
@@ -691,15 +672,9 @@ describe("t3_propose cards", () => {
             createdAt: iso(14, 14),
             completedAt: iso(15, 14),
           });
-          const shown = yield* propose(world, "turkish-prior-r3.md", r3);
-          assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED");
-          assert.isTrue(shown.approvalLocked);
-          assert.deepStrictEqual(yield* refresh(shown.turnItemId), {
-            gateCode: "TWO_ROUND_CAP_REACHED",
-          });
           assert.strictEqual(
-            yield* answer(shown.turnItemId, "approve"),
-            "review_not_accepted:TWO_ROUND_CAP_REACHED",
+            yield* proposeRefusal(world, "turkish-prior-r3.md", r3),
+            "TWO_ROUND_CAP_REACHED",
           );
         }),
       ),
@@ -728,15 +703,9 @@ describe("t3_propose cards", () => {
             createdAt: iso(14, 14),
             completedAt: iso(15, 14),
           });
-          const shown = yield* propose(world, "dup-turkish-split.md", r2);
-          assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED");
-          assert.isTrue(shown.approvalLocked);
-          assert.deepStrictEqual(yield* refresh(shown.turnItemId), {
-            gateCode: "TWO_ROUND_CAP_REACHED",
-          });
           assert.strictEqual(
-            yield* answer(shown.turnItemId, "approve"),
-            "review_not_accepted:TWO_ROUND_CAP_REACHED",
+            yield* proposeRefusal(world, "dup-turkish-split.md", r2),
+            "TWO_ROUND_CAP_REACHED",
           );
         }),
       ),
@@ -802,17 +771,9 @@ describe("t3_propose cards", () => {
           createdAt: iso(14, 14),
           completedAt: iso(15, 14),
         });
-        const shown = yield* propose(world, "ext-unc-r3.md", r3);
-        assert.strictEqual(shown.gate, "TWO_ROUND_CAP_REACHED", label);
-        assert.isTrue(shown.approvalLocked, label);
-        assert.deepStrictEqual(
-          yield* refresh(shown.turnItemId),
-          { gateCode: "TWO_ROUND_CAP_REACHED" },
-          label,
-        );
         assert.strictEqual(
-          yield* answer(shown.turnItemId, "approve"),
-          "review_not_accepted:TWO_ROUND_CAP_REACHED",
+          yield* proposeRefusal(world, "ext-unc-r3.md", r3),
+          "TWO_ROUND_CAP_REACHED",
           label,
         );
       }),
@@ -825,6 +786,10 @@ describe("t3_propose cards", () => {
         yield* review(shaOf(VALID), { reply: "VERDICT: ACCEPT" });
         const shown = yield* propose(world, "draft.md");
         assert.strictEqual(shown.gate, "READY");
+        assert.strictEqual(
+          yield* answer(shown.turnItemId, "approve", true),
+          "review_not_accepted:ALLOW_UNREVIEWED_DISABLED",
+        );
         yield* review(shaOf(VALID), {
           model: "gpt-6.2-astra",
           instance: "codex",
@@ -834,6 +799,11 @@ describe("t3_propose cards", () => {
           yield* answer(shown.turnItemId, "approve"),
           "review_not_accepted:REVIEW_REJECTED",
         );
+        assert.strictEqual(
+          yield* answer(shown.turnItemId, "approve", true),
+          "review_not_accepted:REVIEW_REJECTED",
+        );
+        assert.deepStrictEqual(yield* Ref.get(world.sent), []);
         const card = yield* cardOf(world, shown.turnItemId);
         assert.strictEqual(card.decision, "pending");
         assert.strictEqual(card.gate.code, "REVIEW_REJECTED");
@@ -845,12 +815,30 @@ describe("t3_propose cards", () => {
     run((world) =>
       Effect.gen(function* () {
         const reviewer = yield* review(shaOf(VALID), { status: "running" });
-        const shown = yield* propose(world, "draft.md");
-        assert.strictEqual(shown.gate, "REVIEW_RUNNING");
+        const shown = { turnItemId: `${ProposalCards.CARD_PREFIX}running-1` };
+        const gate = {
+          code: "REVIEW_RUNNING",
+          ok: false,
+          line: "",
+          families: [],
+          reviewThreadIds: [reviewer],
+          checkedAt: iso(10),
+        };
+        yield* Ref.update(world.cards, (cards) =>
+          new Map(cards).set(shown.turnItemId, {
+            cardId: "running-1",
+            title: "P",
+            draftPath: NodePath.join(world.root, "reports", "draft.md"),
+            sha256: shaOf(VALID),
+            body: VALID,
+            gate,
+            decision: "pending",
+          }),
+        );
         assert.strictEqual((yield* cardOf(world, shown.turnItemId)).gate.code, "REVIEW_RUNNING");
         assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "REVIEW_RUNNING" });
         const proposedOnly = yield* Ref.get(world.dispatched);
-        assert.strictEqual(proposedOnly, 1);
+        assert.strictEqual(proposedOnly, 0);
         yield* finishReview(reviewer, "Fine.\nVERDICT: ACCEPT");
         assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "READY" });
         const card = yield* cardOf(world, shown.turnItemId);
@@ -858,10 +846,10 @@ describe("t3_propose cards", () => {
         assert.isTrue(card.gate.ok);
         assert.deepStrictEqual(card.gate.reviewThreadIds, [reviewer]);
         assert.strictEqual(card.decision, "pending");
-        assert.strictEqual(yield* Ref.get(world.dispatched), 2);
+        assert.strictEqual(yield* Ref.get(world.dispatched), 1);
         assert.deepStrictEqual(yield* Ref.get(world.sent), []);
         assert.deepStrictEqual(yield* refresh(shown.turnItemId), { gateCode: "READY" });
-        assert.strictEqual(yield* Ref.get(world.dispatched), 2);
+        assert.strictEqual(yield* Ref.get(world.dispatched), 1);
         assert.strictEqual(yield* answer(shown.turnItemId, "request_changes"), "ok");
         const decided = yield* cardOf(world, shown.turnItemId);
         const decidedCount = yield* Ref.get(world.dispatched);
@@ -902,9 +890,10 @@ describe("t3_propose cards", () => {
           assert.strictEqual(card.body, VALID);
           assert.strictEqual(card.sha256, shaOf(VALID));
           assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
-          const edited = yield* propose(world, "edited.md", VALID.replace("Ship it.", "Ship it!"));
-          assert.strictEqual(edited.gate, "NO_REVIEW");
-          assert.isTrue(edited.approvalLocked);
+          assert.strictEqual(
+            yield* proposeRefusal(world, "edited.md", VALID.replace("Ship it.", "Ship it!")),
+            "NO_REVIEW",
+          );
           const withHistory = yield* propose(
             world,
             "history.md",
@@ -1041,6 +1030,7 @@ describe("t3_propose cards", () => {
   it.effect("Request changes closes the card and tells the agent", () =>
     run((world) =>
       Effect.gen(function* () {
+        yield* review(shaOf(VALID), { reply: "VERDICT: ACCEPT" });
         const shown = yield* propose(world, "draft.md");
         assert.strictEqual(yield* answer(shown.turnItemId, "request_changes"), "ok");
         assert.strictEqual((yield* cardOf(world, shown.turnItemId)).decision, "changes_requested");
