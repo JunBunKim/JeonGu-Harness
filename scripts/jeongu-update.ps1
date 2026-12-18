@@ -1,0 +1,289 @@
+[CmdletBinding(SupportsShouldProcess = $true, DefaultParameterSetName = 'Update')]
+param(
+    [Parameter(ParameterSetName = 'Update')][string]$InstallerPath = '',
+    [Parameter(ParameterSetName = 'Update')][string]$ReceiptPath = '',
+    [Parameter(Mandatory = $true, ParameterSetName = 'Rollback')][string]$Rollback,
+    [Parameter(Mandatory = $true, ParameterSetName = 'Retention')][switch]$ArchiveOnly,
+    [string]$ProfileDir = (Join-Path $env:USERPROFILE '.jeongu'),
+    [string]$BackupRoot = (Join-Path $env:LOCALAPPDATA 'jeongu-profile-backups'),
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\jeongu'),
+    [string]$ReleaseDir = '',
+    [string]$ArchiveRoot = (Join-Path $env:USERPROFILE 'Documents\UNIFIED AI DOCUMENTS\T3 Tooling Archive'),
+    [ValidateRange(2, 100)][int]$KeepLast = 2,
+    [ValidatePattern('^$|^[A-Za-z0-9._-]+$')][string]$RunStamp = '',
+    [string]$InstallerRunner = '',
+    [switch]$DryRun
+)
+
+Set-StrictMode -Version 2
+$ErrorActionPreference = 'Stop'
+if (-not $ReleaseDir) { $ReleaseDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'release' }
+$isDryRun = [bool]$DryRun -or [bool]$WhatIfPreference
+$WhatIfPreference = $false
+$nowUtc = [DateTime]::UtcNow
+if (-not $RunStamp) { $RunStamp = $nowUtc.ToString('yyyyMMddTHHmmssZ') }
+$datePrefix = if ($RunStamp -match '^(\d{4})(\d{2})(\d{2})T') { "$($Matches[1])-$($Matches[2])-$($Matches[3])" } else { $nowUtc.ToString('yyyy-MM-dd') }
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$excludedDirs = @('secrets', 'clerk', 'providers', 'logs', 'caches', 'scratch', 'worktrees', 'server-browser', 'acp', 'tools', 'bin')
+
+function Stop-Fail([string]$Message) { Write-Error $Message; exit 1 }
+function Get-NormPath([string]$Path) { [IO.Path]::GetFullPath($Path).TrimEnd('\', '/') }
+function Test-UnderPath([string]$Candidate, [string]$Ancestor) {
+    $c = (Get-NormPath $Candidate).ToLowerInvariant(); $a = (Get-NormPath $Ancestor).ToLowerInvariant()
+    ($c -eq $a) -or $c.StartsWith("$a\")
+}
+function Test-Reparse([string]$Path) { (Test-Path -LiteralPath $Path) -and (([int][IO.File]::GetAttributes($Path) -band 0x400) -ne 0) }
+function Get-Sha256Lower([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create(); $stream = [IO.File]::OpenRead($Path)
+    try { ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
+function Write-JsonAtomic([string]$Path, [object]$Data) {
+    $tmp = "$Path.tmp"
+    if ((Test-Path -LiteralPath $Path) -or (Test-Path -LiteralPath $tmp)) { Stop-Fail "Refusing to overwrite existing file: $Path" }
+    [IO.File]::WriteAllText($tmp, (($Data | ConvertTo-Json -Depth 8) + "`n"), $utf8NoBom)
+    Move-Item -LiteralPath $tmp -Destination $Path
+}
+function Copy-Verified([string]$Src, [string]$Dst, [string]$ExpectedSha, [int64]$ExpectedBytes) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Dst) | Out-Null
+    Copy-Item -LiteralPath $Src -Destination $Dst
+    if ((Get-Sha256Lower $Dst) -ine $ExpectedSha -or [int64](Get-Item -LiteralPath $Dst).Length -ne $ExpectedBytes) {
+        Stop-Fail "Post-copy SHA-256/size verification failed: $Dst"
+    }
+}
+function Assert-ArchiveReady([string]$Root, [string]$BatchDir) {
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { Stop-Fail "Archive root unavailable: $Root" }
+    if (Test-Path -LiteralPath $BatchDir) { Stop-Fail "Archive destination already exists: $BatchDir" }
+}
+function Assert-SafeTargets([string[]]$Paths, [string]$ProfDir, [string]$BkpRoot, [string]$ArchRoot) {
+    $liveT3 = (Get-NormPath (Join-Path $env:USERPROFILE '.t3')).ToLowerInvariant()
+    $forbidden = @((Join-Path $liveT3 'userdata'), (Join-Path $liveT3 'bin'), (Join-Path $env:APPDATA 't3code-v2'), (Join-Path $env:LOCALAPPDATA 'Programs\t3code'))
+    foreach ($p in $Paths) {
+        if ((Get-NormPath $p).ToLowerInvariant() -eq $liveT3) { Stop-Fail "Refusing to target live T3 path: $p" }
+        foreach ($f in $forbidden) { if (Test-UnderPath $p $f) { Stop-Fail "Refusing to target live T3 path: $p" } }
+    }
+    if ((Test-UnderPath $BkpRoot $ProfDir) -or (Test-UnderPath $ArchRoot $ProfDir)) {
+        Stop-Fail "BackupRoot/ArchiveRoot must not be inside ProfileDir ($ProfDir)."
+    }
+}
+function Assert-JeonGuNotRunning([string]$InstDir) {
+    $prefix = (Get-NormPath $InstDir).ToLowerInvariant() + '\'
+    $procs = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().StartsWith($prefix) })
+    if ($procs.Count -gt 0) {
+        Stop-Fail "JeonGu is running ($(($procs | ForEach-Object { "PID=$($_.ProcessId)" }) -join ', ')). Close JeonGu cleanly first."
+    }
+}
+function Get-ReleaseSortKey([IO.FileInfo]$File) {
+    if ($File.Name -match '^JeonGu-(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.(\d+)(?:\.(\d+))?-') {
+        $p = if ($Matches[6]) { [int]$Matches[6] } else { 0 }
+        return ('1-{0:D5}-{1:D5}-{2:D5}-{3}-{4:D8}-{5:D5}-{6}' -f [int]$Matches[1], [int]$Matches[2], [int]$Matches[3], $Matches[4], [int]$Matches[5], $p, $File.Name.ToLowerInvariant())
+    }
+    return ('0-{0}-{1}' -f $File.LastWriteTimeUtc.ToString('yyyyMMddHHmmssfffffff'), $File.Name.ToLowerInvariant())
+}
+function Verify-WsbReceipt([string]$ExePath, [string]$RecPath) {
+    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { Stop-Fail "Installer not found: $ExePath" }
+    if ((Split-Path -Leaf $ExePath) -notlike 'JeonGu-*.exe') { Stop-Fail "Installer filename must match JeonGu-*.exe: $ExePath" }
+    if (-not $RecPath -or -not (Test-Path -LiteralPath $RecPath -PathType Leaf)) { Stop-Fail "WSB verification receipt not found: $RecPath" }
+    $map = @{}
+    foreach ($line in @(Get-Content -LiteralPath $RecPath)) { if ($line -match '^([A-Z0-9_]+)=(.*)$') { $map[$Matches[1]] = $Matches[2].Trim() } }
+    if ($map['OVERALL_PASS'] -ne 'True') { Stop-Fail "WSB receipt failed (expected OVERALL_PASS=True): $RecPath" }
+    if ($map['WSB_CLEAN_EXIT'] -ne 'True') { Stop-Fail "WSB receipt unclean (expected WSB_CLEAN_EXIT=True): $RecPath" }
+    $recSha = [string]$map['JEONGU_INSTALLER_SHA256']
+    if ($recSha -notmatch '^[0-9a-fA-F]{64}$') { Stop-Fail "WSB receipt missing valid JEONGU_INSTALLER_SHA256: $RecPath" }
+    $actualSha = Get-Sha256Lower $ExePath
+    if ($actualSha -ine $recSha) { Stop-Fail "Installer SHA-256 mismatch against WSB receipt (actual=$actualSha, receipt=$recSha)." }
+    return $actualSha
+}
+function Get-ProfileFileList([string]$ProfDir) {
+    if (-not (Test-Path -LiteralPath $ProfDir -PathType Container)) { Stop-Fail "Profile directory not found: $ProfDir" }
+    if (Test-Reparse $ProfDir) { Stop-Fail "Refusing reparse point ProfileDir: $ProfDir" }
+    $rootNorm = Get-NormPath $ProfDir; $userDataNorm = (Join-Path $rootNorm 'userdata').ToLowerInvariant()
+    $files = New-Object System.Collections.Generic.List[object]; $stack = New-Object System.Collections.Generic.Stack[string]
+    $stack.Push($rootNorm)
+    while ($stack.Count -gt 0) {
+        $cur = $stack.Pop(); $curLow = $cur.ToLowerInvariant()
+        $checkExclude = ($curLow -eq $rootNorm.ToLowerInvariant()) -or ($curLow -eq $userDataNorm)
+        foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($cur)) {
+            $attrs = [int][IO.File]::GetAttributes($entry)
+            if (($attrs -band 0x400) -ne 0) { Stop-Fail "Refusing to follow reparse point inside profile: $entry" }
+            if (($attrs -band 0x10) -ne 0) {
+                if (-not $checkExclude -or ($excludedDirs -notcontains (Split-Path -Leaf $entry).ToLowerInvariant())) { $stack.Push($entry) }
+            } else {
+                $files.Add([PSCustomObject]@{ FullPath = $entry; RelativePath = $entry.Substring($rootNorm.Length + 1).Replace('\', '/') })
+            }
+        }
+    }
+    $relSet = @{}; foreach ($f in $files) { $relSet[$f.RelativePath.ToLowerInvariant()] = $true }
+    foreach ($f in $files) {
+        $low = $f.RelativePath.ToLowerInvariant()
+        if ($low.EndsWith('.sqlite-wal') -and -not $relSet.ContainsKey($low.Substring(0, $low.Length - 4) + '-shm')) { Stop-Fail "Incomplete SQLite WAL/SHM pair (missing -shm): $($f.RelativePath)" }
+        if ($low.EndsWith('.sqlite-shm') -and -not $relSet.ContainsKey($low.Substring(0, $low.Length - 4) + '-wal')) { Stop-Fail "Incomplete SQLite WAL/SHM pair (missing -wal): $($f.RelativePath)" }
+    }
+    return @($files.ToArray() | Sort-Object RelativePath)
+}
+function Get-RetentionPlan([string]$BkpRoot, [string]$RelDir, [int]$Keep, [string]$PinnedExe, [string]$PendingBackup) {
+    $bkps = New-Object System.Collections.Generic.List[object]
+    if (Test-Path -LiteralPath $BkpRoot -PathType Container) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $BkpRoot -Directory -Filter 'jeongu-backup-*')) {
+            $mf = Join-Path $d.FullName 'MANIFEST.json'
+            if (Test-Path -LiteralPath $mf -PathType Leaf) {
+                $p = Get-Content -LiteralPath $mf -Raw | ConvertFrom-Json
+                $ts = if ($p.PSObject.Properties['createdUtc'] -and $p.createdUtc) {
+                    if ($p.createdUtc -is [DateTime]) { $p.createdUtc.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { [string]$p.createdUtc }
+                } else { '0' }
+                $bkps.Add([PSCustomObject]@{ Name = $d.Name; FullName = $d.FullName; SortKey = "$ts|$($d.Name)" })
+            }
+        }
+    }
+    if ($PendingBackup) { $bkps.Add([PSCustomObject]@{ Name = $PendingBackup; FullName = ''; SortKey = "9999-99-99T99:99:99Z|$PendingBackup" }) }
+    $sortedBkps = @($bkps.ToArray() | Sort-Object SortKey -Descending)
+    $moveBkps = if ($sortedBkps.Count -gt $Keep) { @($sortedBkps | Select-Object -Skip $Keep | Where-Object { $_.FullName }) } else { @() }
+
+    $moveRels = New-Object System.Collections.Generic.List[object]
+    if (Test-Path -LiteralPath $RelDir -PathType Container) {
+        $exes = @(Get-ChildItem -LiteralPath $RelDir -File -Filter 'JeonGu-*.exe' |
+            ForEach-Object { [PSCustomObject]@{ File = $_; Norm = (Get-NormPath $_.FullName).ToLowerInvariant(); SortKey = (Get-ReleaseSortKey $_) } } |
+            Sort-Object SortKey -Descending)
+        $pinnedNorm = if ($PinnedExe) { (Get-NormPath $PinnedExe).ToLowerInvariant() } else { '' }
+        $kept = New-Object System.Collections.Generic.List[string]
+        if ($pinnedNorm -and ($exes | Where-Object { $_.Norm -eq $pinnedNorm })) { $kept.Add($pinnedNorm) }
+        foreach ($e in $exes) {
+            if ($kept.Contains($e.Norm)) { continue }
+            if ($kept.Count -lt $Keep) { $kept.Add($e.Norm); continue }
+            $moveRels.Add($e.File)
+            $bmap = "$($e.File.FullName).blockmap"
+            if (Test-Path -LiteralPath $bmap -PathType Leaf) { $moveRels.Add((Get-Item -LiteralPath $bmap)) }
+        }
+    }
+    return [PSCustomObject]@{ Backups = $moveBkps; Releases = $moveRels.ToArray() }
+}
+function Invoke-ArchiveRetention([object]$Plan, [string]$ArchRoot, [string]$BatchDir, [bool]$Dry) {
+    if ((@($Plan.Backups).Count + @($Plan.Releases).Count) -eq 0) { Write-Output 'ARCHIVE_MOVED=0'; return }
+    Assert-ArchiveReady $ArchRoot $BatchDir
+    if ($Dry) {
+        Write-Output "DRY_RUN_ARCHIVE_BATCH=$BatchDir"
+        Write-Output "DRY_RUN_ARCHIVE_BACKUPS=$((@($Plan.Backups) | ForEach-Object { $_.Name }) -join ',')"
+        Write-Output "DRY_RUN_ARCHIVE_RELEASES=$((@($Plan.Releases) | ForEach-Object { $_.Name }) -join ',')"
+        return
+    }
+    New-Item -ItemType Directory -Path $BatchDir | Out-Null
+    $records = New-Object System.Collections.Generic.List[object]
+    if (@($Plan.Backups).Count -gt 0) {
+        $destRoot = Join-Path $BatchDir 'profile-backups'; New-Item -ItemType Directory -Path $destRoot | Out-Null
+        foreach ($b in @($Plan.Backups)) {
+            $dest = Join-Path $destRoot $b.Name
+            $mfSha = Get-Sha256Lower (Join-Path $b.FullName 'MANIFEST.json')
+            Move-Item -LiteralPath $b.FullName -Destination $dest
+            $records.Add([ordered]@{ kind = 'profile-backup'; source = $b.FullName; archivedPath = "profile-backups/$($b.Name)"; manifestSha256 = $mfSha })
+        }
+    }
+    if (@($Plan.Releases).Count -gt 0) {
+        $destRoot = Join-Path $BatchDir 'releases'; New-Item -ItemType Directory -Path $destRoot | Out-Null
+        foreach ($f in @($Plan.Releases)) {
+            $sha = Get-Sha256Lower $f.FullName
+            Move-Item -LiteralPath $f.FullName -Destination (Join-Path $destRoot $f.Name)
+            $records.Add([ordered]@{ kind = 'release'; source = $f.FullName; archivedPath = "releases/$($f.Name)"; bytes = [int64]$f.Length; sha256 = $sha })
+        }
+    }
+    Write-JsonAtomic (Join-Path $BatchDir 'MANIFEST.json') ([ordered]@{ schema = 'jeongu-update/archive-manifest@1'; createdUtc = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'); items = $records.ToArray() })
+    Write-Output "ARCHIVE_BATCH=$BatchDir"; Write-Output "ARCHIVE_MOVED=$($records.Count)"
+}
+
+$safeCheckPaths = @($ProfileDir, $InstallDir, $BackupRoot, $ArchiveRoot, $ReleaseDir)
+if ($PSCmdlet.ParameterSetName -eq 'Rollback') { $safeCheckPaths += $Rollback }
+Assert-SafeTargets $safeCheckPaths $ProfileDir $BackupRoot $ArchiveRoot
+if ($PSCmdlet.ParameterSetName -eq 'Retention') {
+    $plan = Get-RetentionPlan $BackupRoot $ReleaseDir $KeepLast '' ''
+    if ($isDryRun) { Write-Output 'DRY_RUN=True' }
+    Invoke-ArchiveRetention $plan $ArchiveRoot (Join-Path $ArchiveRoot "$datePrefix-jeongu-retention-$RunStamp") $isDryRun
+    exit 0
+}
+Assert-JeonGuNotRunning $InstallDir
+
+if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
+    if ((Test-Reparse $ProfileDir) -or (Test-Reparse $Rollback)) { Stop-Fail "Refusing reparse point in rollback paths." }
+    $mfPath = Join-Path $Rollback 'MANIFEST.json'
+    if (-not (Test-Path -LiteralPath $mfPath -PathType Leaf)) { Stop-Fail "Backup MANIFEST.json not found: $mfPath" }
+    $mf = Get-Content -LiteralPath $mfPath -Raw | ConvertFrom-Json
+    if (-not $mf.PSObject.Properties['files'] -or @($mf.files).Count -eq 0) { Stop-Fail "Backup manifest has no files: $mfPath" }
+    $verified = New-Object System.Collections.Generic.List[object]
+    foreach ($e in @($mf.files)) {
+        $rel = [string]$e.relativePath
+        if (-not $rel -or $rel.StartsWith('/') -or $rel.StartsWith('\') -or ($rel -match '(^|[\\/])\.\.([\\/]|$)') -or ($rel -match '^[A-Za-z]:')) { Stop-Fail "Unsafe relativePath in manifest: $rel" }
+        $src = Join-Path $Rollback ($rel.Replace('/', '\')); $dst = Join-Path $ProfileDir ($rel.Replace('/', '\'))
+        if (-not (Test-UnderPath $src $Rollback) -or -not (Test-UnderPath $dst $ProfileDir)) { Stop-Fail "Manifest path escapes root: $rel" }
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf) -or (Test-Reparse $src) -or (Test-Reparse $dst)) { Stop-Fail "Invalid or missing rollback path: $rel" }
+        $sha = Get-Sha256Lower $src
+        if ([int64](Get-Item -LiteralPath $src).Length -ne [int64]$e.bytes -or $sha -ine [string]$e.sha256) { Stop-Fail "Backup file SHA-256 mismatch for $rel." }
+        $verified.Add([PSCustomObject]@{ Rel = $rel; Src = $src; Dst = $dst; Bytes = [int64]$e.bytes; Sha256 = $sha })
+    }
+    $toArchive = New-Object System.Collections.Generic.List[string]
+    foreach ($v in $verified) {
+        if ((Test-Path -LiteralPath $v.Dst -PathType Leaf) -and (-not $toArchive.Contains($v.Rel))) { $toArchive.Add($v.Rel) }
+        if ($v.Rel.ToLowerInvariant().EndsWith('.sqlite')) {
+            foreach ($suf in @('-wal', '-shm')) {
+                $sideRel = "$($v.Rel)$suf"
+                if ((Test-Path -LiteralPath "$($v.Dst)$suf" -PathType Leaf) -and (-not $toArchive.Contains($sideRel))) { $toArchive.Add($sideRel) }
+            }
+        }
+    }
+    $preBatch = Join-Path $ArchiveRoot "$datePrefix-jeongu-pre-rollback-$RunStamp"
+    if ($toArchive.Count -gt 0) { Assert-ArchiveReady $ArchiveRoot $preBatch }
+    if ($isDryRun) { Write-Output 'DRY_RUN=True'; Write-Output "DRY_RUN_ROLLBACK_FROM=$Rollback"; Write-Output "DRY_RUN_RESTORE_FILES=$($verified.Count)"; exit 0 }
+    if ($toArchive.Count -gt 0) {
+        New-Item -ItemType Directory -Path $preBatch | Out-Null
+        $archRecs = New-Object System.Collections.Generic.List[object]
+        foreach ($rel in $toArchive) {
+            $curPath = Join-Path $ProfileDir ($rel.Replace('/', '\')); $archPath = Join-Path $preBatch ($rel.Replace('/', '\'))
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $archPath) | Out-Null
+            $curItem = Get-Item -LiteralPath $curPath; $curSha = Get-Sha256Lower $curPath
+            Move-Item -LiteralPath $curPath -Destination $archPath
+            $archRecs.Add([ordered]@{ relativePath = $rel; bytes = [int64]$curItem.Length; sha256 = $curSha })
+        }
+        Write-JsonAtomic (Join-Path $preBatch 'MANIFEST.json') ([ordered]@{ schema = 'jeongu-update/pre-rollback-manifest@1'; createdUtc = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'); files = $archRecs.ToArray() })
+    }
+    foreach ($v in $verified) { Copy-Verified $v.Src $v.Dst $v.Sha256 $v.Bytes }
+    Write-Output 'ROLLBACK_OK=True'; Write-Output "ROLLBACK_FILES=$($verified.Count)"; exit 0
+}
+
+if (-not $InstallerPath -and (Test-Path -LiteralPath $ReleaseDir -PathType Container)) {
+    $newest = @(Get-ChildItem -LiteralPath $ReleaseDir -File -Filter 'JeonGu-*.exe' | ForEach-Object { [PSCustomObject]@{ File = $_; SortKey = (Get-ReleaseSortKey $_) } } | Sort-Object SortKey -Descending | Select-Object -First 1)
+    if ($newest.Count -eq 1) { $InstallerPath = $newest[0].File.FullName }
+}
+$exeSha = Verify-WsbReceipt $InstallerPath $ReceiptPath
+$profileFiles = @(Get-ProfileFileList $ProfileDir)
+$backupName = "jeongu-backup-$RunStamp"; $backupDir = Join-Path $BackupRoot $backupName
+if (Test-Path -LiteralPath $backupDir) { Stop-Fail "Backup destination already exists: $backupDir" }
+$retPlan = Get-RetentionPlan $BackupRoot $ReleaseDir $KeepLast $InstallerPath $backupName
+$retBatch = Join-Path $ArchiveRoot "$datePrefix-jeongu-retention-$RunStamp"
+if ((@($retPlan.Backups).Count + @($retPlan.Releases).Count) -gt 0) { Assert-ArchiveReady $ArchiveRoot $retBatch }
+if ($isDryRun) {
+    Write-Output 'DRY_RUN=True'; Write-Output "DRY_RUN_BACKUP_DIR=$backupDir"; Write-Output "DRY_RUN_INSTALLER=$InstallerPath"; Write-Output "DRY_RUN_INSTALLER_SHA256=$exeSha"
+    Invoke-ArchiveRetention $retPlan $ArchiveRoot $retBatch $true; exit 0
+}
+New-Item -ItemType Directory -Force -Path $BackupRoot | Out-Null; New-Item -ItemType Directory -Path $backupDir | Out-Null
+$manifestFiles = New-Object System.Collections.Generic.List[object]
+foreach ($f in $profileFiles) {
+    $srcItem = Get-Item -LiteralPath $f.FullPath; $srcSha = Get-Sha256Lower $f.FullPath
+    Copy-Verified $f.FullPath (Join-Path $backupDir ($f.RelativePath.Replace('/', '\'))) $srcSha ([int64]$srcItem.Length)
+    $manifestFiles.Add([ordered]@{ relativePath = $f.RelativePath; bytes = [int64]$srcItem.Length; sha256 = $srcSha })
+}
+$installedExe = Join-Path $InstallDir 'JeonGu.exe'
+$prevVer = if (Test-Path -LiteralPath $installedExe -PathType Leaf) { [string](Get-Item -LiteralPath $installedExe).VersionInfo.FileVersion } else { $null }
+Write-JsonAtomic (Join-Path $backupDir 'MANIFEST.json') ([ordered]@{
+    schema = 'jeongu-update/backup-manifest@1'; createdUtc = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'); previousVersion = $prevVer
+    profileDir = Get-NormPath $ProfileDir; installDir = Get-NormPath $InstallDir; excludedDirs = [object[]]@($excludedDirs)
+    targetInstaller = [ordered]@{ path = Get-NormPath $InstallerPath; sha256 = $exeSha; receiptPath = Get-NormPath $ReceiptPath }
+    files = $manifestFiles.ToArray()
+})
+if ($InstallerRunner) {
+    if (-not (Test-Path -LiteralPath $InstallerRunner -PathType Leaf)) { Stop-Fail "InstallerRunner not found: $InstallerRunner" }
+    $global:LASTEXITCODE = 0
+    & $InstallerRunner $InstallerPath $InstallDir
+    $instExit = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
+} else {
+    $instExit = [int](Start-Process -FilePath $InstallerPath -ArgumentList '/S' -Wait -PassThru).ExitCode
+}
+if ($instExit -ne 0) { Stop-Fail "Installer exited with code $instExit. Pre-install backup preserved at $backupDir. Rollback: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/jeongu-update.ps1 -Rollback `"$backupDir`"" }
+Invoke-ArchiveRetention (Get-RetentionPlan $BackupRoot $ReleaseDir $KeepLast $InstallerPath '') $ArchiveRoot $retBatch $false
+Write-Output "BACKUP_DIR=$backupDir"; Write-Output 'UPDATE_OK=True'; exit 0

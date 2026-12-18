@@ -1,0 +1,269 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Drives scripts/jeongu-update.ps1 against disposable temp fixtures.
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { describe, expect, it } from "vite-plus/test";
+
+const SCRIPT = NodePath.resolve(import.meta.dirname, "jeongu-update.ps1");
+const sha256 = (data: Buffer | string) =>
+  NodeCrypto.createHash("sha256").update(data).digest("hex");
+
+function writeFile(filePath: string, content: string) {
+  NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true });
+  NodeFS.writeFileSync(filePath, content, "utf8");
+  return sha256(content);
+}
+
+function invoke(opts: Record<string, string | boolean | undefined>) {
+  const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT];
+  for (const [k, v] of Object.entries(opts)) {
+    if (v === undefined || v === false) continue;
+    args.push(`-${k}`);
+    if (typeof v === "string") args.push(v);
+  }
+  const res = NodeChildProcess.spawnSync("powershell.exe", args, { encoding: "utf8" });
+  return { code: res.status, output: `${res.stdout}${res.stderr}` };
+}
+
+function makeFixture() {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jeongu-upd-"));
+  const p = (rel: string) => NodePath.join(root, rel);
+  for (const d of ["profile", "backups", "install", "release", "archive"]) {
+    NodeFS.mkdirSync(p(d), { recursive: true });
+  }
+  const dbHash = writeFile(p("profile/userdata/statev2.sqlite"), "sqlite-v1");
+  const cfgHash = writeFile(p("profile/userdata/settings.json"), '{"v":1}');
+  writeFile(p("profile/userdata/secrets/token.txt"), "do-not-copy");
+  const runnerLog = p("runner.log");
+  const runner = p("fake-installer.cmd");
+  writeFile(runner, `@echo off\r\necho %~1^|%~2>>"${runnerLog}"\r\nexit /b 0\r\n`);
+  const exe = p("release/JeonGu-0.1.17-nightly.20261218.6400-x64.exe");
+  const exeHash = writeFile(exe, "jeongu-installer-6400");
+  const receipt = p("wsb-receipt.txt");
+  writeFile(
+    receipt,
+    `JEONGU_INSTALLER_SHA256=${exeHash}\r\nOVERALL_PASS=True\r\nWSB_CLEAN_EXIT=True\r\n`,
+  );
+  const dirs = {
+    ProfileDir: p("profile"),
+    BackupRoot: p("backups"),
+    InstallDir: p("install"),
+    ReleaseDir: p("release"),
+    ArchiveRoot: p("archive"),
+  };
+  const update = (extra: Record<string, string | boolean | undefined> = {}) =>
+    invoke({
+      ...dirs,
+      InstallerPath: exe,
+      ReceiptPath: receipt,
+      InstallerRunner: runner,
+      ...extra,
+    });
+  const archive = (stamp: string, extra: Record<string, string | boolean | undefined> = {}) =>
+    invoke({ ...dirs, ArchiveOnly: true, RunStamp: stamp, ...extra });
+  const rollback = (dir: string, stamp: string) =>
+    invoke({
+      Rollback: dir,
+      ProfileDir: p("profile"),
+      InstallDir: p("install"),
+      ArchiveRoot: p("archive"),
+      RunStamp: stamp,
+    });
+  const seedBkp = (name: string, createdUtc: string, body: string) => {
+    const dir = p(`backups/${name}`);
+    const hash = writeFile(NodePath.join(dir, "userdata/settings.json"), body);
+    const mf = {
+      schema: "jeongu-update/backup-manifest@1",
+      createdUtc,
+      files: [
+        { relativePath: "userdata/settings.json", bytes: Buffer.byteLength(body), sha256: hash },
+      ],
+    };
+    writeFile(NodePath.join(dir, "MANIFEST.json"), JSON.stringify(mf));
+    return dir;
+  };
+  const exists = (rel: string) => NodeFS.existsSync(p(rel));
+  const fileSha = (rel: string) => sha256(NodeFS.readFileSync(p(rel)));
+  return {
+    root,
+    p,
+    exists,
+    fileSha,
+    runnerLog,
+    exe,
+    exeHash,
+    dbHash,
+    cfgHash,
+    update,
+    archive,
+    rollback,
+    seedBkp,
+  };
+}
+
+describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
+  "scripts/jeongu-update.ps1",
+  () => {
+    it("fails closed on missing exe, bad receipt, hash mismatch, or live .t3 target", () => {
+      const fx = makeFixture();
+      try {
+        const missing = fx.update({ InstallerPath: fx.p("release/missing.exe") });
+        expect(missing.code).not.toBe(0);
+        expect(missing.output).toMatch(/installer not found/i);
+
+        const badRec = fx.p("bad-receipt.txt");
+        writeFile(
+          badRec,
+          `JEONGU_INSTALLER_SHA256=${fx.exeHash}\r\nOVERALL_PASS=False\r\nWSB_CLEAN_EXIT=True\r\n`,
+        );
+        const badRes = fx.update({ ReceiptPath: badRec });
+        expect(badRes.code).not.toBe(0);
+        expect(badRes.output).toMatch(/OVERALL_PASS=True/i);
+
+        const mismatch = fx.p("mismatch.txt");
+        writeFile(
+          mismatch,
+          `JEONGU_INSTALLER_SHA256=${"0".repeat(64)}\r\nOVERALL_PASS=True\r\nWSB_CLEAN_EXIT=True\r\n`,
+        );
+        const misRes = fx.update({ ReceiptPath: mismatch });
+        expect(misRes.code).not.toBe(0);
+        expect(misRes.output).toMatch(/sha-?256 mismatch/i);
+
+        const liveT3 = fx.update({
+          ProfileDir: NodePath.join(NodeOS.homedir(), ".t3"),
+          WhatIf: true,
+        });
+        expect(liveT3.code).not.toBe(0);
+        expect(liveT3.output).toMatch(/refus.*live T3/i);
+        expect(NodeFS.readdirSync(fx.p("backups"))).toEqual([]);
+        expect(NodeFS.existsSync(fx.runnerLog)).toBe(false);
+      } finally {
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
+
+    it("supports -WhatIf dry-run with zero filesystem mutations", () => {
+      const fx = makeFixture();
+      try {
+        fx.seedBkp("jeongu-backup-20261215T010000Z", "2026-12-15T01:00:00Z", '{"v":0}');
+        fx.seedBkp("jeongu-backup-20261216T010000Z", "2026-12-16T01:00:00Z", '{"v":1}');
+        writeFile(fx.p("release/JeonGu-0.1.17-nightly.20261214.6195-x64.exe"), "old-1");
+        writeFile(fx.p("release/JeonGu-0.1.17-nightly.20261217.6386-x64.exe"), "old-2");
+        const res = fx.update({ WhatIf: true });
+        expect(res.code, res.output).toBe(0);
+        expect(res.output).toContain("DRY_RUN=True");
+        expect(NodeFS.readdirSync(fx.p("backups"))).toHaveLength(2);
+        expect(NodeFS.readdirSync(fx.p("release"))).toHaveLength(3);
+        expect(NodeFS.readdirSync(fx.p("archive"))).toEqual([]);
+        expect(NodeFS.existsSync(fx.runnerLog)).toBe(false);
+      } finally {
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
+
+    it("backs up profile with MANIFEST.json, installs, archives keep-last-2, and rolls back cleanly", () => {
+      const fx = makeFixture();
+      try {
+        fx.seedBkp("jeongu-backup-20261215T010000Z", "2026-12-15T01:00:00Z", '{"v":0}');
+        fx.seedBkp("jeongu-backup-20261216T010000Z", "2026-12-16T01:00:00Z", '{"v":1}');
+        writeFile(fx.p("release/JeonGu-0.1.17-nightly.20261214.6195-x64.exe"), "old-6195");
+        writeFile(fx.p("release/JeonGu-0.1.17-nightly.20261214.6195-x64.exe.blockmap"), "map-6195");
+        writeFile(fx.p("release/JeonGu-0.1.17-nightly.20261217.6386-x64.exe"), "old-6386");
+
+        const upd = fx.update({ RunStamp: "20261218T120000Z" });
+        expect(upd.code, upd.output).toBe(0);
+        expect(NodeFS.readFileSync(fx.runnerLog, "utf8")).toContain(`${fx.exe}|${fx.p("install")}`);
+
+        const bkp = fx.p("backups/jeongu-backup-20261218T120000Z");
+        const mf = JSON.parse(NodeFS.readFileSync(NodePath.join(bkp, "MANIFEST.json"), "utf8"));
+        expect(mf.files.map((f: { relativePath: string }) => f.relativePath)).toEqual([
+          "userdata/settings.json",
+          "userdata/statev2.sqlite",
+        ]);
+        expect(mf.files[1].sha256).toBe(fx.dbHash);
+        expect(NodeFS.existsSync(NodePath.join(bkp, "userdata/secrets/token.txt"))).toBe(false);
+
+        expect(NodeFS.readdirSync(fx.p("backups")).sort()).toEqual([
+          "jeongu-backup-20261216T010000Z",
+          "jeongu-backup-20261218T120000Z",
+        ]);
+        expect(NodeFS.readdirSync(fx.p("release")).sort()).toEqual([
+          "JeonGu-0.1.17-nightly.20261217.6386-x64.exe",
+          "JeonGu-0.1.17-nightly.20261218.6400-x64.exe",
+        ]);
+        const batch = "archive/2026-12-18-jeongu-retention-20261218T120000Z";
+        expect(fx.exists(`${batch}/MANIFEST.json`)).toBe(true);
+        expect(
+          fx.exists(`${batch}/profile-backups/jeongu-backup-20261215T010000Z/MANIFEST.json`),
+        ).toBe(true);
+        expect(fx.exists(`${batch}/releases/JeonGu-0.1.17-nightly.20261214.6195-x64.exe`)).toBe(
+          true,
+        );
+        expect(
+          fx.exists(`${batch}/releases/JeonGu-0.1.17-nightly.20261214.6195-x64.exe.blockmap`),
+        ).toBe(true);
+
+        const idem = fx.archive("20261218T120100Z");
+        expect(idem.code, idem.output).toBe(0);
+        expect(idem.output).toContain("ARCHIVE_MOVED=0");
+
+        writeFile(fx.p("profile/userdata/statev2.sqlite"), "sqlite-v2-broken");
+        writeFile(fx.p("profile/userdata/statev2.sqlite-wal"), "stale-wal");
+        writeFile(fx.p("profile/userdata/statev2.sqlite-shm"), "stale-shm");
+        writeFile(fx.p("profile/userdata/settings.json"), '{"v":2}');
+
+        const rb = fx.rollback(bkp, "20261218T120500Z");
+        expect(rb.code, rb.output).toBe(0);
+        expect(fx.fileSha("profile/userdata/statev2.sqlite")).toBe(fx.dbHash);
+        expect(fx.fileSha("profile/userdata/settings.json")).toBe(fx.cfgHash);
+        expect(fx.exists("profile/userdata/statev2.sqlite-wal")).toBe(false);
+        const preRb = "archive/2026-12-18-jeongu-pre-rollback-20261218T120500Z";
+        expect(fx.exists(`${preRb}/userdata/statev2.sqlite-wal`)).toBe(true);
+        expect(fx.exists(`${preRb}/MANIFEST.json`)).toBe(true);
+      } finally {
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
+
+    it("refuses unavailable/colliding archive, installer failure, and corrupt rollback without deletions", () => {
+      const fx = makeFixture();
+      try {
+        const b1 = fx.seedBkp("jeongu-backup-20261215T010000Z", "2026-12-15T01:00:00Z", '{"v":0}');
+        fx.seedBkp("jeongu-backup-20261216T010000Z", "2026-12-16T01:00:00Z", '{"v":1}');
+        fx.seedBkp("jeongu-backup-20261217T010000Z", "2026-12-17T01:00:00Z", '{"v":2}');
+
+        const noArch = fx.archive("20261218T121000Z", { ArchiveRoot: fx.p("no-archive") });
+        expect(noArch.code).not.toBe(0);
+        expect(noArch.output).toMatch(/archive root unavailable/i);
+        expect(NodeFS.readdirSync(fx.p("backups"))).toHaveLength(3);
+
+        NodeFS.mkdirSync(fx.p("archive/2026-12-18-jeongu-retention-20261218T121000Z"), {
+          recursive: true,
+        });
+        const collide = fx.archive("20261218T121000Z");
+        expect(collide.code).not.toBe(0);
+        expect(collide.output).toMatch(/already exists/i);
+        expect(NodeFS.readdirSync(fx.p("backups"))).toHaveLength(3);
+
+        const failRunner = fx.p("fail-installer.cmd");
+        writeFile(failRunner, "@echo off\r\nexit /b 17\r\n");
+        const failed = fx.update({ InstallerRunner: failRunner, RunStamp: "20261218T121200Z" });
+        expect(failed.code).not.toBe(0);
+        expect(failed.output).toMatch(/exited with code 17[\s\S]*-Rollback/i);
+        expect(fx.exists("backups/jeongu-backup-20261218T121200Z/MANIFEST.json")).toBe(true);
+
+        writeFile(NodePath.join(b1, "userdata/settings.json"), '{"tampered":true}');
+        const corrupt = fx.rollback(b1, "20261218T121100Z");
+        expect(corrupt.code).not.toBe(0);
+        expect(corrupt.output).toMatch(/sha-?256 mismatch/i);
+        expect(fx.fileSha("profile/userdata/settings.json")).toBe(fx.cfgHash);
+        expect(NodeFS.readFileSync(SCRIPT, "utf8")).not.toMatch(/\b(Remove-Item|::Delete\s*\()/i);
+      } finally {
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
+  },
+);
