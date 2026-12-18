@@ -7,6 +7,7 @@ import { migrationManifest, runMigrations } from "../persistence/Migrations.ts";
 import {
   JEONGU_MIGRATIONS,
   JeonGuMigrationError,
+  hasPendingJeonGuMigrations,
   runJeonGuMigrations,
 } from "./JeonGuMigrations.ts";
 
@@ -29,7 +30,9 @@ describe("JeonGuMigrations", () => {
   it.effect("runs via runMigrations() without modifying effect_sql_migrations", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      assert.isTrue(yield* hasPendingJeonGuMigrations());
       const executed = yield* runMigrations();
+      assert.isFalse(yield* hasPendingJeonGuMigrations());
 
       assert.deepStrictEqual(executed, migrationManifest);
       const upstreamRows = yield* sql<{ readonly migration_id: number; readonly name: string }>`

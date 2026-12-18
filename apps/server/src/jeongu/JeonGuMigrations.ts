@@ -127,6 +127,19 @@ const validateHistory = (
   return latestRecordedId;
 };
 
+export const hasPendingJeonGuMigrations = Effect.fn("JeonGuMigrations.hasPending")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'jeongu_migrations'
+  `;
+  if (tables.length === 0) return true;
+  const recorded = yield* sql<JeonGuMigrationRow>`
+    SELECT id, name FROM jeongu_migrations ORDER BY id
+  `;
+  const validated = validateHistory(recorded);
+  return typeof validated !== "number" || validated < JEONGU_MIGRATION_HEAD;
+});
+
 export const runJeonGuMigrations = Effect.fn("JeonGuMigrations.run")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
