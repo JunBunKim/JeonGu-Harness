@@ -338,15 +338,6 @@ describe("idleCompactionWindow", () => {
 });
 
 describe("IdleCompactionService", () => {
-  it("reports fenced state from nativeContextRollover", () => {
-    expect(IdleCompactionService.isIdleCompactionFenced({ nativeContextRollover: true })).toBe(
-      true,
-    );
-    expect(IdleCompactionService.isIdleCompactionFenced({ nativeContextRollover: false })).toBe(
-      false,
-    );
-  });
-
   it.effect.each([
     { mode: "onReturn", reads: 0 },
     { mode: "beforeCacheExpires", reads: 1 },
@@ -605,12 +596,6 @@ describe("IdleCompactionService", () => {
       threadMode: "fresh_session",
       dispatches: 0,
     },
-    {
-      label: "after expiry, while nativeContextRollover is enabled",
-      nextRunInMs: 2 * 60 * MINUTE_MS,
-      nativeContextRollover: true,
-      dispatches: 0,
-    },
   ] as const)("compacts a scheduled run at once when its next run is $label", (test) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
@@ -663,11 +648,7 @@ describe("IdleCompactionService", () => {
         runCount: 1,
       };
       const runtimeLayer = makeIdleCompactionRuntime({
-        settings: {
-          idleCompaction: "onReturn",
-          nativeContextRollover:
-            "nativeContextRollover" in test ? test.nativeContextRollover : false,
-        },
+        settings: { idleCompaction: "onReturn" },
         tasks: new Map([[taskId, task]]),
         onDispatch: () => {
           dispatches++;

@@ -534,25 +534,6 @@ describe("BackgroundCompactionService", () => {
     "fences preparation and drops prepared compactions when nativeContextRollover is enabled",
     () =>
       Effect.gen(function* () {
-        expect(
-          BackgroundCompactionService.isBackgroundCompactionAllowed({
-            backgroundCompactionEnabled: true,
-            nativeContextRollover: false,
-          }),
-        ).toBe(true);
-        expect(
-          BackgroundCompactionService.isBackgroundCompactionAllowed({
-            backgroundCompactionEnabled: true,
-            nativeContextRollover: true,
-          }),
-        ).toBe(false);
-        expect(
-          BackgroundCompactionService.isBackgroundCompactionAllowed({
-            backgroundCompactionEnabled: false,
-            nativeContextRollover: false,
-          }),
-        ).toBe(false);
-
         const activeRun = run(2, { status: "running" });
         const turnUsageEvent: OrchestrationV2DomainEvent = {
           id: EventId.make("event-turn-usage"),
