@@ -13,6 +13,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { checkNonWeakeningTestDiff, type TestDiffViolation } from "../jeongu/testDiffGuard.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
 
 export const DEFAULT_GIT_DIFF_GUARD_PATH =
@@ -170,24 +171,47 @@ function formatCalloutFileList(files: ReadonlySet<string>): string {
     : `${sorted.slice(0, MAX_CALLOUT_FILES).join(", ")}, +${sorted.length - MAX_CALLOUT_FILES} more`;
 }
 
-function buildReviewCalloutsHeader(nameStatusZ: string, unifiedDiff: string): string | undefined {
+function buildReviewCalloutsHeader(
+  nameStatusZ: string,
+  unifiedDiff: string | undefined,
+  testDiffViolations: ReadonlyArray<TestDiffViolation>,
+): string | undefined {
   const addedNonDocsMd = findAddedNonDocsMarkdown(nameStatusZ);
+  const parts: Array<string> = [];
+  if (addedNonDocsMd.length > 0) {
+    parts.push(`added_non_docs_md=${formatCalloutFileList(new Set(addedNonDocsMd))}`);
+  }
+  if (unifiedDiff === undefined) {
+    parts.push("diff_scan=unavailable");
+    return `REVIEW_CALLOUTS: ${parts.join("; ")}`;
+  }
+
   const suppressionFiles = new Set<string>();
   const deferralFiles = new Set<string>();
   let suppressionCount = 0;
   let deferralCount = 0;
   let currentFile: string | undefined;
+  let inHunk = false;
 
   for (const rawLine of unifiedDiff.split(/\r?\n/u)) {
-    if (rawLine.startsWith("+++ b/")) {
-      currentFile = rawLine.slice(6).replaceAll("\\", "/");
-      continue;
-    }
-    if (rawLine.startsWith("+++ ")) {
+    if (rawLine.startsWith("diff --git ")) {
+      inHunk = false;
       currentFile = undefined;
       continue;
     }
-    if (!currentFile || !rawLine.startsWith("+")) continue;
+    if (!inHunk && rawLine.startsWith("+++ b/")) {
+      currentFile = rawLine.slice(6).replace(/\t.*$/u, "").replaceAll("\\", "/");
+      continue;
+    }
+    if (!inHunk && rawLine.startsWith("+++ ")) {
+      currentFile = undefined;
+      continue;
+    }
+    if (rawLine.startsWith("@@ ")) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk || !currentFile || !rawLine.startsWith("+")) continue;
     const addedLine = rawLine.slice(1);
     if (ADDED_SUPPRESSION_RE.test(addedLine)) {
       suppressionCount += 1;
@@ -202,10 +226,6 @@ function buildReviewCalloutsHeader(nameStatusZ: string, unifiedDiff: string): st
     }
   }
 
-  const parts: Array<string> = [];
-  if (addedNonDocsMd.length > 0) {
-    parts.push(`added_non_docs_md=${formatCalloutFileList(new Set(addedNonDocsMd))}`);
-  }
   if (suppressionCount > 0) {
     parts.push(
       `added_suppressions=${suppressionCount} (${formatCalloutFileList(suppressionFiles)})`,
@@ -214,6 +234,12 @@ function buildReviewCalloutsHeader(nameStatusZ: string, unifiedDiff: string): st
   if (deferralCount > 0) {
     parts.push(
       `added_deferral_comments=${deferralCount} (${formatCalloutFileList(deferralFiles)})`,
+    );
+  }
+  if (testDiffViolations.length > 0) {
+    const violationTags = new Set(testDiffViolations.map((v) => `${v.kind}@${v.file}`));
+    parts.push(
+      `test_diff_violations=${testDiffViolations.length} (${formatCalloutFileList(violationTags)})`,
     );
   }
   return parts.length > 0 ? `REVIEW_CALLOUTS: ${parts.join("; ")}` : undefined;
@@ -684,7 +710,9 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     );
   }
 
-  let preReviewHeader: string | undefined;
+  let preReviewSummary:
+    | { readonly passedNames: ReadonlyArray<string>; readonly totalDurationMs: number }
+    | undefined;
   const preReviewScripts = options?.preReviewScripts ?? [];
   if (preReviewScripts.length > 0) {
     const totalBudgetMs = Math.min(
@@ -718,26 +746,41 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
       }
       passedNames.push(safeName);
     }
-    const protectedPaths = findProtectedDiffPaths(diffRes.stdout);
-    const protectedNote =
-      protectedPaths.length === 0
-        ? "protected_paths_changed: none"
-        : `WARNING: protected verifier/test/config paths modified: ${protectedPaths.join(", ")}`;
-    preReviewHeader = `PRE_REVIEW_CHECK: PASS (scripts: ${passedNames.join(", ")}; duration: ${totalDurationMs}ms; ${protectedNote})`;
+    preReviewSummary = { passedNames, totalDurationMs };
   }
 
   const patchRes = yield* execGitRo(toplevelRealPath, [
     "diff",
     "--no-ext-diff",
     "--no-textconv",
+    "--no-color",
     "--src-prefix=a/",
     "--dst-prefix=b/",
     "--unified=0",
     `${baseShaResolved}..${headShaResolved}`,
   ]);
+  const unifiedDiff = patchRes.code === 0 ? patchRes.stdout : undefined;
+  const testDiffViolations =
+    unifiedDiff !== undefined ? checkNonWeakeningTestDiff(unifiedDiff).violations : [];
+
+  let preReviewHeader: string | undefined;
+  if (preReviewSummary !== undefined) {
+    const protectedPaths = findProtectedDiffPaths(diffRes.stdout);
+    const protectedNote =
+      protectedPaths.length === 0
+        ? "protected_paths_changed: none"
+        : `WARNING: protected verifier/test/config paths modified: ${protectedPaths.join(", ")}`;
+    const testDiffNote =
+      testDiffViolations.length > 0
+        ? `; test_diff_guard: WARNING (${testDiffViolations.length} violation(s))`
+        : "";
+    preReviewHeader = `PRE_REVIEW_CHECK: PASS (scripts: ${preReviewSummary.passedNames.join(", ")}; duration: ${preReviewSummary.totalDurationMs}ms; ${protectedNote}${testDiffNote})`;
+  }
+
   const reviewCalloutsHeader = buildReviewCalloutsHeader(
     diffRes.stdout,
-    patchRes.code === 0 ? patchRes.stdout : "",
+    unifiedDiff,
+    testDiffViolations,
   );
 
   const envGuardPath: Option.Option<string> = yield* Config.option(

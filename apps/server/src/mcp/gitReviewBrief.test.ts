@@ -1200,4 +1200,116 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
         }
       }),
   );
+
+  it.live(
+    "surfaces test_diff_violations in REVIEW_CALLOUTS and PRE_REVIEW_CHECK while keeping additive-only test commits clean",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeFixtureRepo();
+        const prevGuardEnv = setGuardEnv(GUARD_SCRIPT);
+        const nodeExe = `"${process.execPath.replaceAll("\\", "/")}"`;
+        const passScript = [
+          { id: "ok", name: "Typecheck", command: `${nodeExe} -e "process.exit(0)"` },
+        ];
+        try {
+          NodeFS.writeFileSync(
+            NodePath.join(fx.repoDir, "app.test.ts"),
+            'it("checks a", () => {\n  expect(a).toBe(1);\n});\n',
+            "utf8",
+          );
+          runGit(fx.repoDir, ["add", "app.test.ts"]);
+          runGit(fx.repoDir, ["commit", "-m", "seed baseline test"]);
+          const testBaseSha = runGit(fx.repoDir, ["rev-parse", "HEAD"]);
+          const input = {
+            repo: fx.repoDir,
+            baseSha: testBaseSha,
+            finishLinePath: fx.finishLinePath,
+            baseRecord: "decisions.md",
+          };
+
+          // Additive-only test commit produces no test_diff_violations and no test_diff_guard WARNING
+          NodeFS.writeFileSync(
+            NodePath.join(fx.repoDir, "app.test.ts"),
+            [
+              'it("checks a", () => {',
+              "  expect(a).toBe(1);",
+              "});",
+              'it("checks b", () => {',
+              "  expect(a).toBe(1);",
+              "});",
+              "",
+            ].join("\n"),
+            "utf8",
+          );
+          runGit(fx.repoDir, ["add", "app.test.ts"]);
+          runGit(fx.repoDir, ["commit", "-m", "add test case"]);
+          const additiveSha = runGit(fx.repoDir, ["rev-parse", "HEAD"]);
+
+          const additiveBrief = yield* assembleGitReviewBrief(input, [fx.root], {
+            preReviewScripts: passScript,
+          });
+          assert.notInclude(additiveBrief, "REVIEW_CALLOUTS:");
+          assert.notInclude(additiveBrief, "test_diff_violations");
+          assert.include(additiveBrief, "PRE_REVIEW_CHECK: PASS (");
+          assert.notInclude(additiveBrief, "test_diff_guard: WARNING");
+
+          // Weakening a strict matcher + introducing .skip (in a space-named file) surfaces both headers without trailing tabs
+          NodeFS.writeFileSync(
+            NodePath.join(fx.repoDir, "app.test.ts"),
+            [
+              'it("checks a", () => {',
+              "  expect(a).toBeDefined();",
+              "});",
+              'it("checks b", () => {',
+              "  expect(a).toBe(1);",
+              "});",
+              "",
+            ].join("\n"),
+            "utf8",
+          );
+          NodeFS.writeFileSync(
+            NodePath.join(fx.repoDir, "my spec.test.ts"),
+            '// @ts-ignore test\nit.skip("skipped", () => {});\n',
+            "utf8",
+          );
+          runGit(fx.repoDir, ["add", "app.test.ts", "my spec.test.ts"]);
+          runGit(fx.repoDir, ["commit", "-m", "weaken test assertions"]);
+
+          const weakenedInput = { ...input, baseSha: additiveSha };
+          const weakenedBrief = yield* assembleGitReviewBrief(weakenedInput, [fx.root]);
+          assert.include(weakenedBrief, "REVIEW_CALLOUTS:");
+          assert.include(weakenedBrief, "added_suppressions=1 (my spec.test.ts)");
+          assert.include(
+            weakenedBrief,
+            "test_diff_violations=2 (matcher_weakened@app.test.ts, test_skipped_or_focused@my spec.test.ts)",
+          );
+
+          const weakenedPreReviewBrief = yield* assembleGitReviewBrief(weakenedInput, [fx.root], {
+            preReviewScripts: passScript,
+          });
+          assert.include(weakenedPreReviewBrief, "PRE_REVIEW_CHECK: PASS (");
+          assert.include(weakenedPreReviewBrief, "test_diff_guard: WARNING (2 violation(s))");
+          assert.include(
+            weakenedPreReviewBrief,
+            "test_diff_violations=2 (matcher_weakened@app.test.ts, test_skipped_or_focused@my spec.test.ts)",
+          );
+
+          // Unavailable patch diff surfaces diff_scan=unavailable instead of silently passing
+          const baseBlob = runGit(fx.repoDir, ["rev-parse", `${additiveSha}:app.test.ts`]);
+          const blobPath = NodePath.join(
+            fx.repoDir,
+            ".git",
+            "objects",
+            baseBlob.slice(0, 2),
+            baseBlob.slice(2),
+          );
+          NodeFS.renameSync(blobPath, `${blobPath}.hidden`);
+          const unavailableBrief = yield* assembleGitReviewBrief(weakenedInput, [fx.root]);
+          assert.include(unavailableBrief, "REVIEW_CALLOUTS: diff_scan=unavailable");
+        } finally {
+          setGuardEnv(prevGuardEnv);
+          fx.cleanup();
+        }
+      }),
+  );
 });
