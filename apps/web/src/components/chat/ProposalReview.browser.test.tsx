@@ -186,6 +186,19 @@ describe("Proposal card", () => {
       .toBeEnabled();
   });
 
+  it("shows an honest fresh-context same-family badge distinct from cross-family review", async () => {
+    const base = card("READY", true);
+    await using screen = await render(
+      view({
+        ...base,
+        gate: { ...base.gate, families: ["claude"], reviewMode: "fresh-context" },
+      }),
+    );
+    await expect
+      .element(screen.getByText("Fresh-context review (same family · Claude)"))
+      .toBeVisible();
+  });
+
   it("an answered card shows its answer and no buttons", async () => {
     await using screen = await render(
       view(card("NO_REVIEW", false, { decision: "approved", approvedWithoutAcceptedReview: true })),

@@ -901,6 +901,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("output token paragraph buffered wait turn legacy")],
   },
   {
+    id: "proposal-review-policy",
+    title: msg("Proposal review policy"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("proposal gate cross-family fresh-context single-provider review")],
+  },
+  {
     id: "hide-whitespace-changes",
     title: msg("Hide whitespace changes"),
     to: "/settings/diffs",

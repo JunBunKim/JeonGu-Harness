@@ -24,10 +24,15 @@ import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
-import { canonicalSha256, splitHashedBody } from "../orchestration-v2/ProposalGate.ts";
+import {
+  canonicalSha256,
+  checkDraftText,
+  splitHashedBody,
+} from "../orchestration-v2/ProposalGate.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Projects from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ProposalCards from "./ProposalCardService.ts";
 
 const THREAD = ThreadId.make("parent");
@@ -220,7 +225,7 @@ const makeWorld = Effect.gen(function* () {
   return { root, cards, dispatched, sent } satisfies World;
 });
 
-const servicesFor = (world: World) => {
+const servicesFor = (world: World, settings?: Parameters<typeof ServerSettings.layerTest>[0]) => {
   // In-file fakes: only the calls the card service makes are implemented.
   const threads = Layer.succeed(Threads.ThreadManagementService, {
     getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId, { activeRunId: RUN })),
@@ -274,7 +279,13 @@ const servicesFor = (world: World) => {
   > as unknown as Projects.ProjectService["Service"]);
   return ProposalCards.layer.pipe(
     Layer.provide(
-      Layer.mergeAll(threads, projects, SecureRandom.layerWebCrypto, NodeServices.layer),
+      Layer.mergeAll(
+        threads,
+        projects,
+        ServerSettings.layerTest(settings),
+        SecureRandom.layerWebCrypto,
+        NodeServices.layer,
+      ),
     ),
   );
 };
@@ -283,11 +294,12 @@ const run = <A, E>(
   body: (
     world: World,
   ) => Effect.Effect<A, E, ProposalCards.ProposalCardService | SqlClient.SqlClient>,
+  settings?: Parameters<typeof ServerSettings.layerTest>[0],
 ) =>
   Effect.gen(function* () {
     const world = yield* makeWorld;
     yield* parentRun;
-    return yield* body(world).pipe(Effect.provide(servicesFor(world)));
+    return yield* body(world).pipe(Effect.provide(servicesFor(world, settings)));
   }).pipe(Effect.provide(Sqlite.layerMemory));
 
 const writeDraft = (world: World, name: string, text: string) => {
@@ -1038,5 +1050,139 @@ describe("t3_propose cards", () => {
         assert.include(message, "Requested changes");
       }),
     ),
+  );
+
+  it.effect(
+    "proposalReviewPolicy: fresh-context lets same-family delegated children satisfy READY/SPLIT/2-round cap while default cross-family blocks SAME_FAMILY",
+    () =>
+      Effect.gen(function* () {
+        // Default cross-family policy blocks same-family delegated review
+        yield* run((world) =>
+          Effect.gen(function* () {
+            const draftPath = writeDraft(world, "same-family-default.md", VALID);
+            yield* review(shaOf(VALID), {
+              instance: "claudeAgent_2",
+              model: "claude-opus-5-5",
+              reply: "VERDICT: ACCEPT",
+              proposalPath: draftPath,
+              createdAt: "2026-12-18T11:00:00Z",
+              completedAt: "2026-12-18T11:01:00Z",
+            });
+            assert.strictEqual(yield* refusalAt(draftPath), "SAME_FAMILY");
+          }),
+        );
+
+        // Opt-in fresh-context policy accepts same-family delegated review with honest reviewMode
+        yield* run(
+          (world) =>
+            Effect.gen(function* () {
+              const draftPath = writeDraft(world, "same-family-fresh.md", VALID);
+              yield* review(shaOf(VALID), {
+                instance: "claudeAgent_2",
+                model: "claude-opus-5-5",
+                reply: "VERDICT: ACCEPT",
+                proposalPath: draftPath,
+                createdAt: "2026-12-18T11:02:00Z",
+                completedAt: "2026-12-18T11:03:00Z",
+              });
+              const shown = yield* propose(world, "same-family-fresh.md", VALID);
+              assert.strictEqual(shown.gate, "READY");
+              const card = yield* cardOf(world, shown.turnItemId);
+              assert.strictEqual(card.gate.reviewMode, "fresh-context");
+              assert.deepStrictEqual(card.gate.families, ["claude"]);
+              assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
+              const [msg] = yield* Ref.get(world.sent);
+              assert.include(msg, "fresh-context, same family");
+
+              // Self-review on the parent thread itself (threadId === parentThreadId) stays refused
+              const selfGate = yield* checkDraftText(
+                VALID,
+                () =>
+                  Effect.succeed([
+                    {
+                      threadId: THREAD,
+                      projectId: "project",
+                      title: "Self review",
+                      createdAt: "2026-12-18T11:04:00Z",
+                      parentThreadId: THREAD,
+                      runId: "self-run",
+                      provider: "claudeAgent",
+                      providerInstanceId: "claudeAgent_2",
+                      model: "claude-opus-5-5",
+                      requestedAt: "2026-12-18T11:04:00Z",
+                      completedAt: "2026-12-18T11:05:00Z",
+                      parentRun: {
+                        runId: RUN,
+                        provider: "claudeAgent",
+                        providerInstanceId: "claudeAgent_2",
+                        model: "claude-opus-5-5",
+                        requestedAt: "2026-12-18T11:00:00Z",
+                        completedAt: null,
+                      },
+                      status: "completed",
+                      userText: `PROPOSAL_SHA256: ${shaOf(VALID)}\nReview it.`,
+                      assistantText: "VERDICT: ACCEPT",
+                    },
+                  ]),
+                { draftPath, allowSameFamily: true },
+              );
+              assert.isFalse(selfGate.ok);
+              assert.strictEqual(selfGate.code, "SAME_FAMILY");
+            }),
+          { proposalReviewPolicy: "fresh-context" },
+        );
+
+        // Fresh-context still enforces 2-round cap and SPLIT on same-family rejections
+        yield* run(
+          (world) =>
+            Effect.gen(function* () {
+              const r1Text = `${VALID}\nRound 1 attempt.\n`;
+              const r1Sha = shaOf(r1Text);
+              const r1Path = writeDraft(world, "fresh-cap.md", r1Text);
+              yield* review(r1Sha, {
+                instance: "claudeAgent_2",
+                model: "claude-opus-5-5",
+                reply: "VERDICT: REJECT",
+                proposalPath: r1Path,
+                createdAt: "2026-12-18T11:10:00Z",
+                completedAt: "2026-12-18T11:11:00Z",
+              });
+              const r2Text = `${VALID}\n## Split positions\nPrior ${r1Sha}: both sides summarized clearly for owner choice.\n`;
+              const r2Sha = shaOf(r2Text);
+              const r2Path = writeDraft(world, "fresh-cap.md", r2Text);
+              yield* review(r2Sha, {
+                instance: "claudeAgent_2",
+                model: "claude-opus-5-5",
+                priorHash: r1Sha,
+                reply: "VERDICT: REJECT",
+                proposalPath: r2Path,
+                createdAt: "2026-12-18T11:12:00Z",
+                completedAt: "2026-12-18T11:13:00Z",
+              });
+              const splitShown = yield* propose(world, "fresh-cap.md", r2Text);
+              assert.strictEqual(splitShown.gate, "SPLIT");
+              assert.strictEqual(
+                (yield* cardOf(world, splitShown.turnItemId)).gate.reviewMode,
+                "fresh-context",
+              );
+
+              // Third rejection in same lineage hits TWO_ROUND_CAP_REACHED even in fresh-context
+              const r3Text = `${VALID}\nRound 3 attempt.\n`;
+              const r3Sha = shaOf(r3Text);
+              const r3Path = writeDraft(world, "fresh-cap.md", r3Text);
+              yield* review(r3Sha, {
+                instance: "claudeAgent_2",
+                model: "claude-opus-5-5",
+                priorHash: r2Sha,
+                reply: "VERDICT: REJECT",
+                proposalPath: r3Path,
+                createdAt: "2026-12-18T11:14:00Z",
+                completedAt: "2026-12-18T11:15:00Z",
+              });
+              assert.strictEqual(yield* refusalAt(r3Path), "TWO_ROUND_CAP_REACHED");
+            }),
+          { proposalReviewPolicy: "fresh-context" },
+        );
+      }),
   );
 });

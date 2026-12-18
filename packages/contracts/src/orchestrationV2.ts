@@ -2188,6 +2188,7 @@ export const OrchestrationV2ProposalGateStatus = Schema.Struct({
   line: Schema.String,
   families: Schema.Array(Schema.String),
   reviewThreadIds: Schema.Array(Schema.String),
+  reviewMode: Schema.optional(Schema.Literals(["cross-family", "fresh-context"])),
   checkedAt: Schema.String,
 });
 export type OrchestrationV2ProposalGateStatus = typeof OrchestrationV2ProposalGateStatus.Type;
