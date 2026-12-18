@@ -207,7 +207,11 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { buildWorkspaceInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildWorkspaceInstructions,
+  cwdHasGitRemote,
+} from "@t3tools/provider-core/server/runtimeInstructions";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 
 import {
   CODEX_DRIVER_KIND,
@@ -985,6 +989,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
     readonly homeWidgetsAvailable?: boolean;
+    readonly peerLinksAvailable?: boolean;
+    readonly pullRequestLinking?: boolean;
     readonly subscriptionSharing?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
@@ -1025,12 +1031,18 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               model: input.modelSelection.model,
               reasoningEffort: effort ?? undefined,
               agentFeedback: input.agentFeedback ?? "off",
+              ...(input.pullRequestLinking === undefined
+                ? {}
+                : { pullRequestLinking: input.pullRequestLinking }),
             },
             {
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
               nativeSubagents: input.subscriptionSharing !== true,
               homeWidgets: input.homeWidgetsAvailable === true,
+              ...(input.peerLinksAvailable === undefined
+                ? {}
+                : { peerLinks: input.peerLinksAvailable }),
             },
           )
         : undefined;
@@ -2377,6 +2389,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const capturedPeerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  const pathService = yield* Effect.serviceOption(Path.Path);
   // The elicitation handler shows T3 Code's own requests and passes on the person's answer to each.
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
@@ -9061,6 +9075,22 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
             }
+            const peerLinks = Option.orElse(
+              yield* Effect.serviceOption(PeerLinks.PeerLinks),
+              () => capturedPeerLinks,
+            );
+            const peerLinksAvailable = Option.isSome(peerLinks)
+              ? yield* peerLinks.value.list.pipe(
+                  Effect.map((links) => links.length > 0),
+                  Effect.orElseSucceed(() => true),
+                )
+              : undefined;
+            const pullRequestLinking = yield* cwdHasGitRemote(turnInput.runtimePolicy).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Option.isSome(pathService)
+                ? Effect.provideService(Path.Path, pathService.value)
+                : (effect) => effect,
+            );
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
               models,
@@ -9076,6 +9106,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
                 (flags) => flags.homeWidgets,
               ),
+              ...(peerLinksAvailable === undefined ? {} : { peerLinksAvailable }),
+              pullRequestLinking,
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),

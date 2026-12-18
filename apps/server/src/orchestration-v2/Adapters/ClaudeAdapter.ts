@@ -263,7 +263,11 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   t3CodeOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  cwdHasGitRemote,
+} from "@t3tools/provider-core/server/runtimeInstructions";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import {
   mcpToolPresentation,
   normalizeMcpText,
@@ -2769,6 +2773,8 @@ export function makeClaudeQueryOptions(input: {
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
   readonly homeWidgetsAvailable?: boolean;
+  readonly peerLinksAvailable?: boolean;
+  readonly pullRequestLinking?: boolean;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -2941,12 +2947,21 @@ export function makeClaudeQueryOptions(input: {
         buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,
+          ...(input.pullRequestLinking === undefined
+            ? {}
+            : { pullRequestLinking: input.pullRequestLinking }),
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
             : t3CodeOrchestrationInstructions({
                 widgetRouting: input.homeWidgetsAvailable === true,
+                ...(input.browserToolsAvailable === undefined
+                  ? {}
+                  : { browserTools: input.browserToolsAvailable }),
+                ...(input.peerLinksAvailable === undefined
+                  ? {}
+                  : { peerLinks: input.peerLinksAvailable }),
               }) +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS +
@@ -6648,6 +6663,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const capturedPeerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
@@ -15631,6 +15647,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
+          const peerLinks = Option.orElse(
+            yield* Effect.serviceOption(PeerLinks.PeerLinks),
+            () => capturedPeerLinks,
+          );
+          const peerLinksAvailable = Option.isSome(peerLinks)
+            ? yield* peerLinks.value.list.pipe(
+                Effect.map((links) => links.length > 0),
+                Effect.orElseSucceed(() => true),
+              )
+            : undefined;
+          const pullRequestLinking = yield* cwdHasGitRemote(turnInput.runtimePolicy).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
           const queryOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
@@ -15670,6 +15700,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
               (flags) => flags.homeWidgets,
             ),
+            ...(peerLinksAvailable === undefined ? {} : { peerLinksAvailable }),
+            pullRequestLinking,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}

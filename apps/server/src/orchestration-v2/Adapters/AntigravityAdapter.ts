@@ -9,6 +9,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -17,7 +18,11 @@ import * as Scope from "effect/Scope";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  cwdHasGitRemote,
+  PULL_REQUEST_LINKING_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/runtimeInstructions";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
@@ -155,6 +160,7 @@ interface AntigravityFlavorServices {
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
   readonly host: ProviderHost.ProviderHost["Service"];
+  readonly peerLinks?: Option.Option<PeerLinks.PeerLinks["Service"]>;
 }
 
 export function makeAntigravityAcpAdapterFlavor(
@@ -180,6 +186,10 @@ export function makeAntigravityAcpAdapterFlavor(
             );
       let profileMcpChecked = false;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
+      const gitHasRemote = yield* cwdHasGitRemote(input.runtimePolicy).pipe(
+        Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+        Effect.provideService(Path.Path, options.path),
+      );
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
@@ -187,7 +197,9 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            ...(gitHasRemote
+              ? { sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS }
+              : {}),
             eagerMcpServers: ["t3-code"],
           }),
         )
@@ -366,6 +378,17 @@ export function makeAntigravityAcpAdapterFlavor(
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),
     // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.
     mcpOverHttp: true,
+    hasPeerLinks: Effect.gen(function* () {
+      const live = Option.orElse(
+        yield* Effect.serviceOption(PeerLinks.PeerLinks),
+        () => options.peerLinks ?? Option.none(),
+      );
+      if (Option.isNone(live)) return undefined;
+      return yield* live.value.list.pipe(
+        Effect.map((links) => links.length > 0),
+        Effect.orElseSucceed(() => true),
+      );
+    }),
     // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
     deferMcpTools: "proxy",
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
@@ -525,6 +548,7 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     fileSystem: yield* FileSystem.FileSystem,
     path: yield* Path.Path,
     host: yield* ProviderHost.ProviderHost,
+    peerLinks: yield* Effect.serviceOption(PeerLinks.PeerLinks),
   };
   return yield* makeAcpAdapter({
     instanceId: options.instanceId,

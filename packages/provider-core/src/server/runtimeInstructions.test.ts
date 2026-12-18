@@ -1,7 +1,14 @@
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
 import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 
 import {
   buildRuntimeInstructions,
+  cwdHasGitRemote,
   PULL_REQUEST_LINKING_INSTRUCTIONS,
 } from "./runtimeInstructions.ts";
 
@@ -86,4 +93,35 @@ describe("buildRuntimeInstructions", () => {
     assert.include(block, `\n- Not listed: ${128 - shown} more\n</workspace_folders>`);
     assert.isBelow(new TextEncoder().encode(block).length, 4000);
   });
+
+  it.effect("gates pullRequestLinking by whether cwd is a Git repo with a configured remote", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-git-remote-gate-" });
+      const repo = path.join(root, "repo");
+      const nested = path.join(repo, "apps", "web");
+      const wt = path.join(root, "wt");
+      const wtGitDir = path.join(repo, ".git", "worktrees", "wt");
+      yield* fs.makeDirectory(nested, { recursive: true });
+      yield* fs.makeDirectory(wt, { recursive: true });
+      yield* fs.makeDirectory(wtGitDir, { recursive: true });
+      yield* fs.writeFileString(path.join(repo, ".git", "config"), "[core]\n\tbare = false\n");
+      yield* fs.writeFileString(path.join(wt, ".git"), `gitdir: ${wtGitDir}\n`);
+      yield* fs.writeFileString(path.join(wtGitDir, "commondir"), "../..\n");
+
+      assert.isFalse(yield* cwdHasGitRemote({ cwd: null }));
+      assert.isTrue(yield* cwdHasGitRemote({ cwd: path.join(root, "does-not-exist") }));
+      for (const dir of [root, repo, nested, wt]) {
+        assert.isFalse(yield* cwdHasGitRemote({ cwd: dir }));
+      }
+      yield* fs.writeFileString(
+        path.join(repo, ".git", "config"),
+        '[remote "origin"]\n\turl = https://example.com/repo.git\n',
+      );
+      for (const dir of [repo, nested, wt]) {
+        assert.isTrue(yield* cwdHasGitRemote({ cwd: dir }));
+      }
+    }).pipe(Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer))),
+  );
 });

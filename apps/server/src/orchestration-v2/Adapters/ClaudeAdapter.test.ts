@@ -913,6 +913,29 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.include(systemPrompt.append ?? "", "Use `delegate_task`");
     assert.include(systemPrompt.append ?? "", "call `t3_background_wait`");
     assert.notInclude(systemPrompt.append ?? "", "## T3 Code devices");
+    const appendFor = (enabled: boolean) =>
+      (
+        ClaudeAdapter.makeClaudeQueryOptions({
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          nativeThreadId: `native-thread-claude-gate-${enabled}`,
+          resume: false,
+          cwd: "/workspace",
+          mcpServers: overrides.mcpServers ?? {},
+          browserToolsAvailable: enabled,
+          peerLinksAvailable: enabled,
+          pullRequestLinking: enabled,
+          environment: {},
+        }).systemPrompt as { readonly append?: string }
+      ).append ?? "";
+    const gated = appendFor(false);
+    assert.notInclude(gated, "preview_*");
+    assert.include(gated, "html_preview");
+    assert.notInclude(gated, "t3_environment_links");
+    assert.notInclude(gated, "<pull_request_linking>");
+    const enabled = appendFor(true);
+    assert.include(enabled, "preview_*");
+    assert.include(enabled, "t3_environment_links");
+    assert.include(enabled, "<pull_request_linking>");
 
     const logged = ClaudeAdapter.loggedClaudeQueryOptions(options);
     assert.equal(logged.hasMcpServers, true);

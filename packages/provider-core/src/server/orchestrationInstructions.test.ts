@@ -5,6 +5,7 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
+  t3CodeOrchestrationInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
@@ -124,5 +125,32 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+
+    assert.include(t3CodeOrchestrationInstructions(), "preview_*");
+    assert.include(t3CodeOrchestrationInstructions(), "t3_environment_links");
+    const gated = t3CodeOrchestrationInstructions({ browserTools: false, peerLinks: false });
+    assert.notInclude(gated, "preview_*");
+    assert.include(gated, "html_preview");
+    assert.include(gated, "html_render");
+    assert.notInclude(gated, "t3_environment_links");
+    assert.notInclude(gated, "t3_environment_link");
+    assert.notInclude(t3OrchestrationSystemPrompt(true, false, false), "preview_*");
+    assert.include(t3OrchestrationSystemPrompt(true, false, true), "preview_*");
+
+    const httpAcp = t3AcpPromptWithInstructions({
+      prompt: "Hi.",
+      state: { ...state, mcpOverHttp: true, hasPeerLinks: false },
+    });
+    assert.notInclude(httpAcp, "ACP fallback:");
+    assert.notInclude(httpAcp, "preview_*");
+    assert.include(httpAcp, "html_preview");
+    assert.notInclude(httpAcp, "t3_environment_links");
+    const stdioAcp = t3AcpPromptWithInstructions({
+      prompt: "Hi.",
+      state: { ...state, hasBrowserTools: true, mcpOverHttp: false, hasPeerLinks: true },
+    });
+    assert.include(stdioAcp, "ACP fallback:");
+    assert.include(stdioAcp, "preview_*");
+    assert.include(stdioAcp, "t3_environment_links");
   });
 });

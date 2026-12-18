@@ -24,7 +24,28 @@ describe("buildCodexAdditionalContext", () => {
             `${key}: ${bytes} UTF-8 bytes exceeds Codex's ${limit}-byte per-entry cap by ${bytes - limit} bytes; split the instructions into separate entries to avoid silent truncation`,
           );
         }
+        const joined = Object.values(context)
+          .map((entry) => entry.value)
+          .join("\n");
+        NodeAssert.match(joined, /preview_\*/);
+        NodeAssert.match(joined, /t3_environment_links/);
+        NodeAssert.match(joined, /<pull_request_linking>/);
       },
     );
+
+    it("omits preview_*, peer-link, and PR-linking blocks when gated off", () => {
+      const context = buildCodexAdditionalContext(
+        { ...runtime, pullRequestLinking: false },
+        { browser: false, device: false, peerLinks: false },
+      );
+      const joined = Object.values(context)
+        .map((entry) => entry.value)
+        .join("\n");
+      NodeAssert.doesNotMatch(joined, /preview_\*/);
+      NodeAssert.match(joined, /html_preview/);
+      NodeAssert.doesNotMatch(joined, /t3_environment_links/);
+      NodeAssert.doesNotMatch(joined, /t3_environment_link/);
+      NodeAssert.doesNotMatch(joined, /<pull_request_linking>/);
+    });
   });
 });
