@@ -384,7 +384,7 @@ export function makeAntigravityAcpAdapterFlavor(
         () => options.peerLinks ?? Option.none(),
       );
       if (Option.isNone(live)) return undefined;
-      return yield* live.value.list.pipe(
+      return yield* live.value.names.pipe(
         Effect.map((links) => links.length > 0),
         Effect.orElseSucceed(() => true),
       );

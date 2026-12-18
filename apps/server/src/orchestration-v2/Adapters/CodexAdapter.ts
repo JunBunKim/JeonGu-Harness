@@ -9080,7 +9080,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               () => capturedPeerLinks,
             );
             const peerLinksAvailable = Option.isSome(peerLinks)
-              ? yield* peerLinks.value.list.pipe(
+              ? yield* peerLinks.value.names.pipe(
                   Effect.map((links) => links.length > 0),
                   Effect.orElseSucceed(() => true),
                 )
