@@ -101,8 +101,9 @@ function Picker(props: ComponentProps<typeof WorkspacePromptsPicker>) {
   );
 }
 
-it("opens by task, preserves the draft on Escape, and inserts only the chosen prompt", async () => {
-  const onInsert = vi.fn((_text: string) => true);
+it("opens directly into the catalog, preserves the draft on Escape, and inserts only the chosen resource", async () => {
+  let allowInsert = true;
+  const onInsert = vi.fn((_text: string) => allowInsert);
   const onSubmit = vi.fn((event: React.FormEvent) => event.preventDefault());
   const cancelHeldSend = vi.fn();
   const props = {
@@ -134,7 +135,7 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
       <Picker {...props} />
     </form>,
   );
-  const trigger = screen.getByRole("button", { name: "Workspace prompts" });
+  const trigger = screen.getByRole("button", { name: "Skills & tools" });
   query.inputs.length = 0;
   await trigger.click();
   expect(props.checkWorkspaceSkills).toHaveBeenCalledTimes(1);
@@ -145,13 +146,17 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
     acrossProjects: true,
   });
   expect(query.inputs.some((input) => input.refresh)).toBe(false);
+  await expect.element(page.getByRole("heading", { name: "Skills & tools" })).toBeVisible();
   await expect.element(page.getByText("Fixture · Provider: Codex")).toBeVisible();
+  expect(page.getByRole("button", { name: "Browse skills, plugins and tools" }).query()).toBeNull();
+  expect(page.getByRole("button", { name: /Resume this thread/ }).query()).toBeNull();
+  await expect.element(page.getByRole("button", { name: /superpowers Plugin/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /blender MCP connection/ })).toBeVisible();
   await page.getByRole("textbox").fill("archive");
   await userEvent.keyboard("{Escape}");
   expect(onInsert).not.toHaveBeenCalled();
   expect(cancelHeldSend).not.toHaveBeenCalled();
   await trigger.click();
-  await page.getByRole("button", { name: "Browse skills, plugins and tools" }).click();
   await page.getByRole("button", { name: "Refresh catalog" }).click();
   expect(query.rescan).toHaveBeenCalledTimes(1);
   expect(query.rescan).toHaveBeenCalledWith({
@@ -176,24 +181,26 @@ it("opens by task, preserves the draft on Escape, and inserts only the chosen pr
     .toBeVisible();
   expect(onInsert).not.toHaveBeenCalled();
   expect(onSubmit).not.toHaveBeenCalled();
-  await expect.element(page.getByRole("button", { name: /superpowers Plugin/ })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: /blender MCP connection/ })).toBeVisible();
-  await page.getByRole("textbox").fill("im confused");
-  const explain = page.getByRole("button", { name: /Explain that plainly/ });
-  (explain.element() as HTMLButtonElement).focus();
+  await page.getByRole("textbox").fill("blender");
+  const blender = page.getByRole("button", { name: /blender MCP connection/ });
+  (blender.element() as HTMLButtonElement).focus();
   await userEvent.keyboard("{Enter}");
   expect(onInsert).toHaveBeenCalledTimes(1);
-  expect(onInsert.mock.calls[0]?.[0]).toContain("summarize the last answer in plain words.");
+  expect(onInsert.mock.calls[0]?.[0]).toBe(
+    "Check which tools the blender connection makes available for this task.",
+  );
   expect(onSubmit).not.toHaveBeenCalled();
+  allowInsert = false;
   await trigger.click();
-  await page.getByRole("textbox").fill("is it useful or not?");
-  await page.getByRole("button", { name: /Is this worth it\?/ }).click();
+  await page.getByRole("button", { name: /superpowers Plugin/ }).click();
   expect(onInsert).toHaveBeenCalledTimes(2);
-  expect(onInsert.mock.calls[1]?.[0]).toMatch(/^Is this worth continuing\?/);
+  await expect
+    .element(page.getByText("The draft changed. Open Skills & tools again."))
+    .toBeVisible();
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
-it("keeps starters usable while loading and appends a user-selected skill to an occupied draft", async () => {
+it("shows loading status immediately on open and appends a user-selected skill to an occupied draft", async () => {
   const cached = query.data;
   let draft = "Review this branch";
   const onInsert = (text: string) => {
@@ -225,9 +232,11 @@ it("keeps starters usable while loading and appends a user-selected skill to an 
       />
     );
     await using screen = await render(picker(true));
-    await screen.getByRole("button", { name: "Workspace prompts" }).click();
-    await expect.element(page.getByRole("button", { name: /Resume this thread/ })).toBeEnabled();
-    await page.getByRole("button", { name: "Browse skills, plugins and tools" }).click();
+    await screen.getByRole("button", { name: "Skills & tools" }).click();
+    expect(
+      page.getByRole("button", { name: "Browse skills, plugins and tools" }).query(),
+    ).toBeNull();
+    expect(page.getByRole("button", { name: /Resume this thread/ }).query()).toBeNull();
     await expect.element(page.getByText(/Reading inventory/)).toBeVisible();
     expect(page.getByRole("button", { name: /deslop Skill/ }).query()).toBeNull();
     query.data = cached;
@@ -321,7 +330,7 @@ it("shows this provider's unconfirmed skill as Checking… until the workspace s
 
     // Scanning: neither ready nor a stale reference, and nothing to insert.
     await using screen = await render(picker(true, false));
-    await screen.getByRole("button", { name: "Workspace prompts" }).click();
+    await screen.getByRole("button", { name: "Skills & tools" }).click();
     await page.getByRole("textbox").fill("lemo");
     await expect.element(scanStatus).toBeVisible();
     await expect.element(lemoRow).toBeVisible();
@@ -441,7 +450,7 @@ it("searches the environment's catalog, routes elsewhere, and keeps disabled ent
         skills={[]}
       />,
     );
-    await screen.getByRole("button", { name: "Workspace prompts" }).click();
+    await screen.getByRole("button", { name: "Skills & tools" }).click();
     await page.getByRole("textbox").fill("thumb");
     await expect
       .element(page.getByText(/Incomplete, not reported yet: WNT 3D Shorts \(Codex\)/))
