@@ -223,10 +223,12 @@ def main():
             b64_val = item["b64"]
             rel_name = item.get("pathName")
             cap_cutoff = item.get("capCutoff")
+            schema_cutoff = item.get("schemaCutoff")
         else:
             b64_val = item
             rel_name = None
             cap_cutoff = None
+            schema_cutoff = None
         if rel_name:
             path = work / rel_name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -242,13 +244,18 @@ def main():
             continue
         body, err = proposal_gate.split_hashed_body(raw)
         ok, msg = proposal_gate.validate_summary(body)
+        schema_ok, schema_msg = proposal_gate.validate_factual_schema(body)
         entry.update({
             "splitError": err,
             "summaryOk": ok,
             "summaryMessage": msg,
+            "factualSchemaOk": schema_ok,
+            "factualSchemaMessage": schema_msg,
             "sha256": proposal_gate.canonical_sha256(body),
         })
-        rc, text = proposal_gate.check_proposal(str(path), db_path=db_arg, cap_cutoff=cap_cutoff)
+        rc, text = proposal_gate.check_proposal(
+            str(path), db_path=db_arg, cap_cutoff=cap_cutoff, schema_cutoff=schema_cutoff
+        )
         entry.update({"rc": rc, "out": text})
         out["drafts"][name] = entry
     for name, text in spec.get("verdicts", {}).items():

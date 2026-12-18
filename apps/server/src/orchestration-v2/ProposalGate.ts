@@ -16,6 +16,12 @@ export const PREMISE_CHECK_ROUNDS = 2;
 export const MAX_PROPOSAL_REJECTED_ROUNDS = 2;
 export const MAX_BUILD_REJECTED_ROUNDS = 5;
 export const PROPOSAL_CAP_CUTOFF_UTC = "2026-12-12T20:00:00Z";
+export const SCHEMA_CUTOFF_UTC = "2026-12-17T21:49:45Z";
+export const LEGACY_PINNED_DRAFT_PATHS = [
+  "t3-setup/reports/obligation-gap-20261212/finish-line-stage3.md",
+  "t3-setup/reports/bot-teams-redesign-20261211/proposal-jbk-bots-hmas-v1-20261213.md",
+  "research_notes/blind-trial-records-20261215/successor-fixed-input.md",
+] as const;
 export const CHAT_REPLY_REMINDER =
   "CHAT_REPLY: End your chat reply at the bottom with ## Summary " +
   "(You want: jbk's goal/problem in your own words, not what you did; Changes:; Decision:).";
@@ -46,12 +52,14 @@ export type GateCode =
   | "CHANGES_NEED_CONFIRMATION"
   | "HEADING_AFTER_REVIEW_HISTORY"
   | "MISSING_SUMMARY"
+  | "MISSING_FACTUAL_SCHEMA"
   | "DB_UNAVAILABLE"
   | "INVALID_UTF8"
   | "TWO_ROUND_CAP_REACHED"
   | "FIVE_ROUND_CAP_REACHED"
   | "PREMISE_CHECK_REQUIRED"
-  | "INVALID_CAP_CUTOFF";
+  | "INVALID_CAP_CUTOFF"
+  | "INVALID_SCHEMA_CUTOFF";
 
 export type Family = "claude" | "codex" | "gemini";
 export type Verdict = "ACCEPT" | "ACCEPT WITH CHANGES" | "REJECT";
@@ -63,6 +71,7 @@ const PY_SPACE_RUN = new RegExp(`[${PY_SPACE}]+`, "gu");
 const PY_TRIM_RE = new RegExp(`^[${PY_SPACE}]+|[${PY_SPACE}]+$`, "gu");
 const QUOTE_TRIM_RE = /^[`"']+|[`"']+$/gu;
 const PY_RECAP_STRIP = new RegExp(`[${PY_SPACE}*_\`]+`, "gu");
+const PY_FACTUAL_STRIP = new RegExp(`[${PY_SPACE}*_\`#|>-]+`, "gu");
 /**
  * Compile a single-line regex with Python 3.15 `re.IGNORECASE` parity (and `/s` `dotAll` so `.`
  * matches `U+2028`/`U+2029` just like Python's `.`). Across all 1,112,064 Unicode scalars and all
@@ -114,11 +123,26 @@ const PRIOR_PROPOSAL_SHA_LINE_RE = pyIgnoreCaseLineRe(
 );
 const PROPOSAL_PATH_LINE_RE = pyIgnoreCaseLineRe("^[ \\t]*PROPOSAL_PATH:[ \\t]*(.+?)[ \\t]*$");
 
+export const FACTUAL_SCHEMA_SECTIONS = [
+  "Observed facts & file paths",
+  "Exact change",
+  "Rejected alternatives",
+  "Not covered",
+  "Undo / cost",
+] as const;
+
 const HEADING_LINES: Record<string, RegExp> = {
   Summary: pyIgnoreCaseLineRe("^##[ \\t]+Summary[ \\t]*$"),
   "In my own words": pyIgnoreCaseLineRe("^##[ \\t]+In my own words[ \\t]*$"),
   "Split positions": pyIgnoreCaseLineRe("^##[ \\t]+Split positions[ \\t]*$"),
   "Premise check": pyIgnoreCaseLineRe("^##[ \\t]+Premise check[ \\t]*$"),
+  "Observed facts & file paths": pyIgnoreCaseLineRe(
+    "^##[ \\t]+Observed facts & file paths[ \\t]*$",
+  ),
+  "Exact change": pyIgnoreCaseLineRe("^##[ \\t]+Exact change[ \\t]*$"),
+  "Rejected alternatives": pyIgnoreCaseLineRe("^##[ \\t]+Rejected alternatives[ \\t]*$"),
+  "Not covered": pyIgnoreCaseLineRe("^##[ \\t]+Not covered[ \\t]*$"),
+  "Undo / cost": pyIgnoreCaseLineRe("^##[ \\t]+Undo \\/ cost[ \\t]*$"),
 };
 const SUMMARY_LABELS = ["You want", "Changes", "Decision"] as const;
 const PREMISE_LABELS = ["Assumed", "Alternative", "Why stay/pivot"] as const;
@@ -164,6 +188,9 @@ const SUMMARY_FORM =
 const PREMISE_FORM =
   "`## Premise check` with `Assumed:`, `Alternative:`, and `Why stay/pivot:` " +
   `(each >= ${MIN_RECAP_CHARS} non-space chars)`;
+const FACTUAL_SCHEMA_FORM = FACTUAL_SCHEMA_SECTIONS.map((heading) => `\`## ${heading}\``).join(
+  ", ",
+);
 
 const ASCII_TRIM_RE = /^[ \t\r\n]+|[ \t\r\n]+$/g;
 const ISO_UTC_RE =
@@ -523,6 +550,48 @@ export function validateSummary(body: string): {
     };
   }
   return { ok: true, message: null };
+}
+
+export function validateFactualSchema(body: string): {
+  readonly ok: boolean;
+  readonly message: string | null;
+} {
+  const missing: Array<string> = [];
+  for (const heading of FACTUAL_SCHEMA_SECTIONS) {
+    const section = extractSection(body, heading);
+    if (section === null) {
+      missing.push(`\`## ${heading}\` (missing)`);
+      continue;
+    }
+    const value = section.replace(PY_FACTUAL_STRIP, "");
+    if (codePoints(value) < MIN_RECAP_CHARS) {
+      missing.push(`\`## ${heading}\` (too short, need >= ${MIN_RECAP_CHARS} content chars)`);
+    }
+  }
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      message: `Missing or incomplete factual sections: ${missing.join(", ")}. Required above \`## Review History\`: ${FACTUAL_SCHEMA_FORM}.`,
+    };
+  }
+  return { ok: true, message: null };
+}
+
+export function isLegacyPinnedDraft(draftPath: string | null | undefined): boolean {
+  if (!draftPath) return false;
+  const norm = pyCasefold(draftPath.replaceAll("\\", "/"));
+  const resolvedNorm = pyCasefold(pyNtNormpath(draftPath).replaceAll("\\", "/"));
+  for (const key of LEGACY_PINNED_DRAFT_PATHS) {
+    if (
+      norm === key ||
+      norm.endsWith(`/${key}`) ||
+      resolvedNorm === key ||
+      resolvedNorm.endsWith(`/${key}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function validatePremiseCheckBody(body: string): {
@@ -1301,6 +1370,7 @@ export type ReviewLookup = () => Effect.Effect<ReadonlyArray<ReviewRecord>, Prop
 export interface CheckDraftOptions {
   readonly draftPath?: string | undefined;
   readonly capCutoff?: string | undefined;
+  readonly schemaCutoff?: string | undefined;
 }
 
 const ids = (records: ReadonlyArray<ReviewRecord>) => records.map((record) => record.threadId);
@@ -1374,6 +1444,15 @@ export const checkDraftText: (
       `BLOCKED: INVALID_CAP_CUTOFF ${DASH} Invalid ISO-8601 UTC cutoff: ${pyRepr(rawCutoff)}`,
     );
   }
+  const rawSchemaCutoff =
+    options?.schemaCutoff === undefined ? SCHEMA_CUTOFF_UTC : options.schemaCutoff;
+  const schemaCutoffUs = parseIsoUtcMicros(rawSchemaCutoff);
+  if (schemaCutoffUs === null) {
+    return blocked(
+      "INVALID_SCHEMA_CUTOFF",
+      `BLOCKED: INVALID_SCHEMA_CUTOFF ${DASH} Invalid ISO-8601 UTC schema cutoff: ${pyRepr(rawSchemaCutoff)}`,
+    );
+  }
   if (error !== null) {
     return blocked(
       error,
@@ -1398,6 +1477,17 @@ export const checkDraftText: (
     else list.push(m.rec);
   }
   const postCutoff = isPostCutoffLineage(lineageMetas, cutoffUs);
+  const schemaApplies =
+    !isLegacyPinnedDraft(options?.draftPath) && isPostCutoffLineage(lineageMetas, schemaCutoffUs);
+  if (schemaApplies) {
+    const schema = validateFactualSchema(body);
+    if (!schema.ok) {
+      return blocked(
+        "MISSING_FACTUAL_SCHEMA",
+        `BLOCKED: MISSING_FACTUAL_SCHEMA ${DASH} ${schema.message}`,
+      );
+    }
+  }
   let nonAcceptedPreCutoff: Map<string, Array<ReviewRecord>> = new Map();
 
   if (postCutoff) {

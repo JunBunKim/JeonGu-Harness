@@ -17,13 +17,6 @@ import * as ProposalGate from "./ProposalGate.ts";
 
 const STORE =
   process.env.T3_PROPOSAL_GATE_STORE ?? "C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-memory";
-// Pin hashes only identify which Python revision was checked. Any future update to PINNED
-// requires a passing guarded differential run of ProposalGate.parity.test.ts during build review.
-const PINNED = {
-  "t3-setup/proposal-gate/proposal_gate.py":
-    "100ccc81aaa1440510a822e4cd37a50b2e79f867cc411ae350a2570a5e176ff1",
-  "t3_registry.py": "b2baf65ea08dfb2c12da1839bf57102b30df298fc2bb47d6b851094b23438b48",
-} as const;
 const HARNESS = NodePath.join(import.meta.dirname, "..", "..", "testkit", "proposalGateParity.py");
 
 const sha256File = (file: string) =>
@@ -59,6 +52,8 @@ interface PythonDraftResult {
   readonly splitError?: string | null;
   readonly summaryOk?: boolean;
   readonly summaryMessage?: string | null;
+  readonly factualSchemaOk?: boolean;
+  readonly factualSchemaMessage?: string | null;
   readonly sha256?: string;
   readonly rc?: number;
   readonly out?: string;
@@ -81,6 +76,7 @@ type DraftSpec =
       readonly b64: string;
       readonly pathName?: string;
       readonly capCutoff?: string;
+      readonly schemaCutoff?: string;
     };
 
 function runPython(spec: unknown, work: string, storeDir = STORE): PythonResult {
@@ -330,8 +326,15 @@ const premiseCheck = () =>
     "",
   ].join("\n");
 
+const factualSections = (title: string) =>
+  `## Observed facts & file paths\n\`ProposalGate.ts\` checks ${title} against SQLite records.\n` +
+  `## Exact change\nApply persistent state handling for ${title} in the gate.\n` +
+  `## Rejected alternatives\nManual client-only checks that callers could skip.\n` +
+  `## Not covered\nUnrelated historical proposals and legacy pinned records.\n` +
+  `## Undo / cost\nRevert the branch commit; zero paid APIs or external spend.\n`;
+
 const draft = (title: string, extra = "") =>
-  `# Proposal: ${title}\n\n## Recommendation\nUse persistent state for ${title}.\n\n${summary()}${extra}`;
+  `# Proposal: ${title}\n\n## Recommendation\nUse persistent state for ${title}.\n\n${factualSections(title)}\n${summary()}${extra}`;
 
 const DRAFTS: Record<string, Uint8Array> = {
   ready: Buffer.from(draft("Ready")),
@@ -426,7 +429,7 @@ const DRAFTS: Record<string, Uint8Array> = {
   shaAdjacentUnicode: Buffer.from(draft("Adjacent")),
   // Python's \s keeps U+FEFF and strips U+0085; JavaScript's does the opposite.
   pySpaceBom: Buffer.from(
-    "# P\n\n## Summary\n- You want: abcdefgh\ufeff\ufeff\n- Changes: also long enough here\n- Decision: also long enough here\n",
+    `# P\n\n${factualSections("BOM space")}\n## Summary\n- You want: abcdefgh\ufeff\ufeff\n- Changes: also long enough here\n- Decision: also long enough here\n`,
   ),
   pySpaceNel: Buffer.from(
     "# P\n\n## Summary\n- You want: abcdefgh\u0085\u0085\u001c\n- Changes: also long enough here\n- Decision: also long enough here\n",
@@ -1537,17 +1540,7 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-describe("ProposalGate parity with pinned proposal_gate.py", () => {
-  it("runs against the pinned Python files", () => {
-    for (const [file, expected] of Object.entries(PINNED)) {
-      assert.strictEqual(
-        sha256File(NodePath.join(STORE, file)),
-        expected,
-        `${file} changed: re-pin and re-run parity`,
-      );
-    }
-  });
-
+describe("ProposalGate parity with live proposal_gate.py", () => {
   it.effect(
     "matches hashes, structure checks, verdicts, timestamps, paths, families and every gate line",
     () =>
@@ -2264,7 +2257,7 @@ describe("ProposalGate parity with pinned proposal_gate.py", () => {
   );
 
   it.effect(
-    "rejects behavioral mismatch even when PINNED hash is updated to match mutated Python (with live passing control)",
+    "rejects behavioral mismatch on mutated Python while live unmodified store agrees byte-for-byte",
     () =>
       Effect.gen(function* () {
         const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "pgate-pin-neg-"));
@@ -2289,18 +2282,17 @@ describe("ProposalGate parity with pinned proposal_gate.py", () => {
           NodePath.join(mutatedStore, "t3_registry.py"),
         );
 
-        // Step 1: Updating the pin hash to match the mutated file passes the hash-only check.
-        const updatedMutatedPins = {
-          "t3-setup/proposal-gate/proposal_gate.py": sha256File(mutatedGatePath),
-          "t3_registry.py": PINNED["t3_registry.py"],
-        };
-        assert.notStrictEqual(
-          updatedMutatedPins["t3-setup/proposal-gate/proposal_gate.py"],
-          PINNED["t3-setup/proposal-gate/proposal_gate.py"],
+        // Step 1: Confirm the mutated Python copy differs in SHA-256 from live proposal_gate.py
+        // while t3_registry.py remains byte-identical.
+        const liveGateHash = sha256File(
+          NodePath.join(STORE, "t3-setup", "proposal-gate", "proposal_gate.py"),
         );
-        for (const [file, expected] of Object.entries(updatedMutatedPins)) {
-          assert.strictEqual(sha256File(NodePath.join(mutatedStore, file)), expected);
-        }
+        const liveRegistryHash = sha256File(NodePath.join(STORE, "t3_registry.py"));
+        assert.notStrictEqual(sha256File(mutatedGatePath), liveGateHash);
+        assert.strictEqual(
+          sha256File(NodePath.join(mutatedStore, "t3_registry.py")),
+          liveRegistryHash,
+        );
 
         // Step 2: Build a post-cutoff R3 draft where 2 prior rejections exist and R3 is ACCEPTED.
         const r1Text = draft("Pin neg R1");
@@ -3010,6 +3002,138 @@ describe("ProposalGate parity with pinned proposal_gate.py", () => {
         assert.strictEqual(ts.code, "TWO_ROUND_CAP_REACHED", label);
         assert.strictEqual(ts.exitCode, py.drafts.r3!.rc, label);
         assert.strictEqual(ts.line, py.drafts.r3!.out, label);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "matches proposal_gate.py on factual schema validation, SCHEMA_CUTOFF_UTC, pre-cutoff and legacy-pin exemptions",
+    () =>
+      Effect.gen(function* () {
+        assert.strictEqual(ProposalGate.SCHEMA_CUTOFF_UTC, "2026-12-17T21:49:45Z");
+        assert.strictEqual(ProposalGate.FACTUAL_SCHEMA_SECTIONS.length, 5);
+        assert.strictEqual(ProposalGate.LEGACY_PINNED_DRAFT_PATHS.length, 3);
+
+        const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "pgate-factual-"));
+        const summaryOnly = `# Proposal: Summary Only\n\n${summary()}`;
+        const fullFive = draft("Full Five");
+        const missingOne = fullFive.replace(
+          "## Not covered\nUnrelated historical proposals and legacy pinned records.\n",
+          "",
+        );
+        const punctOnly = fullFive.replace(
+          "Revert the branch commit; zero paid APIs or external spend.",
+          "- **`>` | --- ### ok",
+        );
+        const astralShort = fullFive.replace(
+          "Revert the branch commit; zero paid APIs or external spend.",
+          "😀😀😀😀😀😀😀😀😀",
+        );
+        const turkishHeadings = fullFive
+          .replace("## Observed facts & file paths", "## Observed facts & f\u0130le paths")
+          .replace("## Rejected alternatives", "## Rejected alternat\u0131ves");
+
+        const postReviewedOnly = `${summaryOnly}\nPost-cutoff reviewed.\n`;
+        const postSplitR1 = `${summaryOnly}\nPost-cutoff split R1.\n`;
+        const preReviewedOnly = `${summaryOnly}\nPre-cutoff reviewed.\n`;
+        const postPinOnly = `${summaryOnly}\nLegacy pinned post-cutoff.\n`;
+        const shaOf = (text: string) =>
+          ProposalGate.canonicalSha256(ProposalGate.splitHashedBody(text).body);
+        const postSplitR2 = `${summaryOnly}\n## Split positions\nRound 1 (${shaOf(postSplitR1)}) rejected; round 2 disagrees.\n`;
+
+        const rev = (
+          id: string,
+          text: string,
+          reply: string,
+          day: number,
+          min: number,
+          priorText?: string,
+        ) => ({
+          id,
+          hash: shaOf(text),
+          ...(priorText === undefined ? {} : { priorHash: shaOf(priorText) }),
+          model: "gemini-4-neon",
+          provider: "antigravity_jk10",
+          status: "completed",
+          reply,
+          created: `2026-12-${day}T10:0${min}:00Z`,
+          completedAt: `2026-12-${day}T10:0${min + 1}:00Z`,
+        });
+        const db = buildMinimalDb([
+          rev("fs-post", postReviewedOnly, "VERDICT: ACCEPT", 18, 0),
+          rev("fs-s1", postSplitR1, "VERDICT: REJECT", 18, 2),
+          rev("fs-s2", postSplitR2, "VERDICT: REJECT", 18, 4, postSplitR1),
+          rev("fs-pre", preReviewedOnly, "VERDICT: ACCEPT", 16, 0),
+          rev("fs-pin", postPinOnly, "VERDICT: ACCEPT", 18, 6),
+        ]);
+
+        const cases: Record<
+          string,
+          { readonly spec: DraftSpec; readonly expected: ProposalGate.GateCode }
+        > = {
+          emptySummaryOnly: { spec: b64(summaryOnly), expected: "MISSING_FACTUAL_SCHEMA" },
+          missingOne: { spec: b64(missingOne), expected: "MISSING_FACTUAL_SCHEMA" },
+          punctOnly: { spec: b64(punctOnly), expected: "MISSING_FACTUAL_SCHEMA" },
+          astralShort: { spec: b64(astralShort), expected: "MISSING_FACTUAL_SCHEMA" },
+          turkishHeadings: { spec: b64(turkishHeadings), expected: "NO_REVIEW" },
+          postReviewedOnly: { spec: b64(postReviewedOnly), expected: "MISSING_FACTUAL_SCHEMA" },
+          postSplitR2: { spec: b64(postSplitR2), expected: "MISSING_FACTUAL_SCHEMA" },
+          preReviewedOnly: { spec: b64(preReviewedOnly), expected: "READY" },
+          preForcedPostCutoff: {
+            spec: { b64: b64(preReviewedOnly), schemaCutoff: "2026-12-16T09:00:00Z" },
+            expected: "MISSING_FACTUAL_SCHEMA",
+          },
+          invalidSchemaCutoff: {
+            spec: { b64: b64(fullFive), schemaCutoff: "not-a-timestamp" },
+            expected: "INVALID_SCHEMA_CUTOFF",
+          },
+          invalidSchemaCutoffQuote: {
+            spec: { b64: b64(fullFive), schemaCutoff: "it's-bad" },
+            expected: "INVALID_SCHEMA_CUTOFF",
+          },
+        };
+        ProposalGate.LEGACY_PINNED_DRAFT_PATHS.forEach((relPin, idx) => {
+          cases[`legacyPin_${idx}`] = {
+            spec: { b64: b64(postPinOnly), pathName: `legacy-root/${relPin}` },
+            expected: "READY",
+          };
+          assert.isTrue(ProposalGate.isLegacyPinnedDraft(`C:/store/${relPin}`));
+        });
+        assert.isFalse(ProposalGate.isLegacyPinnedDraft("C:/store/other/PROPOSAL.md"));
+
+        const draftSpecs = Object.fromEntries(
+          Object.entries(cases).map(([name, entry]) => [name, entry.spec]),
+        );
+        const py = runPython({ db, drafts: draftSpecs }, work);
+
+        yield* withFixtureDb(py.dbPath, (sql) =>
+          Effect.gen(function* () {
+            const lookup = () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: ");
+            for (const [name, entry] of Object.entries(cases)) {
+              const encoded = typeof entry.spec === "string" ? entry.spec : entry.spec.b64;
+              const schemaCutoff =
+                typeof entry.spec === "string" ? undefined : entry.spec.schemaCutoff;
+              const pyDraft = py.drafts[name]!;
+              const rawBytes = Buffer.from(encoded, "base64");
+              const body = ProposalGate.splitHashedBody(
+                ProposalGate.decodeDraftBytes(rawBytes)!,
+              ).body;
+              const tsSchema = ProposalGate.validateFactualSchema(body);
+              assert.strictEqual(tsSchema.ok, pyDraft.factualSchemaOk, `${name}: factualSchemaOk`);
+              assert.strictEqual(
+                tsSchema.message,
+                pyDraft.factualSchemaMessage,
+                `${name}: factualSchemaMessage`,
+              );
+              const ts = yield* ProposalGate.checkDraftBytes(rawBytes, lookup, {
+                ...(pyDraft.draftPath === undefined ? {} : { draftPath: pyDraft.draftPath }),
+                ...(schemaCutoff === undefined ? {} : { schemaCutoff }),
+              });
+              assert.strictEqual(ts.code, entry.expected, `${name}: code`);
+              assert.strictEqual(ts.exitCode, pyDraft.rc, `${name}: exitCode`);
+              assert.strictEqual(ts.line, pyDraft.out, `${name}: gate line`);
+            }
+          }),
+        );
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

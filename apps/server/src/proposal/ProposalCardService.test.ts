@@ -35,7 +35,7 @@ const RUN = RunId.make("run:1");
 const iso = (minute: number, day = 10) =>
   `2026-12-${String(day).padStart(2, "0")}T18:${String(minute).padStart(2, "0")}:00.000Z`;
 
-const VALID = `# Proposal: Wire the gate
+const SUMMARY_ONLY = `# Proposal: Wire the gate
 
 ## Recommendation
 Ship it.
@@ -45,6 +45,23 @@ Ship it.
 - **Changes:** Adds a proposal card that checks T3's own records for the review.
 - **Decision:** Reply approve to install the candidate build after its checks pass.
 `;
+
+const VALID = SUMMARY_ONLY.replace(
+  "## Summary\n",
+  `## Observed facts & file paths
+\`ProposalCardService.ts\` checks proposal structure before storing cards.
+## Exact change
+Wire server-side gate validation into \`ProposalCardService.propose\`.
+## Rejected alternatives
+Client-only checks that callers can bypass.
+## Not covered
+Historical pre-cutoff lineages and pinned legacy drafts.
+## Undo / cost
+Revert this commit; zero paid APIs or external spend.
+
+## Summary
+`,
+);
 
 const shaOf = (text: string) => canonicalSha256(splitHashedBody(text).body);
 
@@ -927,6 +944,18 @@ describe("t3_propose cards", () => {
             writeDraft(world, "after.md", `${VALID}\n## Review History\n- r1\n## Later\n`),
             "HEADING_AFTER_REVIEW_HISTORY",
           ],
+          [writeDraft(world, "summary-only.md", SUMMARY_ONLY), "MISSING_FACTUAL_SCHEMA"],
+          [
+            writeDraft(
+              world,
+              "punct-only.md",
+              VALID.replace(
+                "Revert this commit; zero paid APIs or external spend.",
+                "- **`>` | --- ### ok",
+              ),
+            ),
+            "MISSING_FACTUAL_SCHEMA",
+          ],
           ["reports/draft.md", "RELATIVE_PATH"],
           [NodePath.join(world.root, "reports"), "NOT_A_FILE"],
           [NodePath.join(world.root, "reports", "missing.md"), "NOT_FOUND"],
@@ -948,6 +977,65 @@ describe("t3_propose cards", () => {
         assert.strictEqual(yield* Ref.get(world.dispatched), 0);
       }),
     ),
+  );
+
+  it.effect(
+    "3d: post-cutoff summary-only draft is refused even when reviewed; pre-cutoff and legacy-pinned drafts stay exempt",
+    () =>
+      run((world) =>
+        Effect.gen(function* () {
+          const service = yield* ProposalCards.ProposalCardService;
+          const postOnly = `${SUMMARY_ONLY}\nPost-cutoff bypass attempt.\n`;
+          const postPath = writeDraft(world, "post-summary-only.md", postOnly);
+          yield* review(shaOf(postOnly), {
+            reply: "VERDICT: ACCEPT",
+            proposalPath: postPath,
+            createdAt: "2026-12-18T10:00:00Z",
+            completedAt: "2026-12-18T10:01:00Z",
+          });
+          const postOutcome = yield* service.propose({ draftPath: postPath }, THREAD).pipe(
+            Effect.as("shown"),
+            Effect.catchTags({
+              ProposalDraftError: (error) => Effect.succeed(error.code),
+              ProposalProposeError: (error) => Effect.succeed(error.code),
+            }),
+          );
+          assert.strictEqual(postOutcome, "MISSING_FACTUAL_SCHEMA");
+          assert.strictEqual(yield* Ref.get(world.dispatched), 0);
+
+          const preOnly = `${SUMMARY_ONLY}\nPre-cutoff lineage draft.\n`;
+          const prePath = writeDraft(world, "pre-summary-only.md", preOnly);
+          yield* review(shaOf(preOnly), {
+            reply: "VERDICT: ACCEPT",
+            proposalPath: prePath,
+            createdAt: "2026-12-16T10:00:00Z",
+            completedAt: "2026-12-16T10:01:00Z",
+          });
+          const preShown = yield* service.propose({ draftPath: prePath }, THREAD);
+          assert.strictEqual(preShown.gate, "READY");
+          assert.isFalse(preShown.approvalLocked);
+
+          const pinPath = NodePath.join(
+            world.root,
+            "t3-setup",
+            "reports",
+            "bot-teams-redesign-20261211",
+            "PROPOSAL-JBK-BOTS-HMAS-V1-20261213.md",
+          );
+          NodeFS.mkdirSync(NodePath.dirname(pinPath), { recursive: true });
+          const pinOnly = `${SUMMARY_ONLY}\nLegacy pinned draft.\n`;
+          NodeFS.writeFileSync(pinPath, pinOnly);
+          yield* review(shaOf(pinOnly), {
+            reply: "VERDICT: ACCEPT",
+            proposalPath: pinPath,
+            createdAt: "2026-12-18T10:05:00Z",
+            completedAt: "2026-12-18T10:06:00Z",
+          });
+          const pinShown = yield* service.propose({ draftPath: pinPath }, THREAD);
+          assert.strictEqual(pinShown.gate, "READY");
+          assert.isFalse(pinShown.approvalLocked);
+        }),
+      ),
   );
 
   it.effect("Request changes closes the card and tells the agent", () =>

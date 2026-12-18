@@ -42,6 +42,7 @@ export class ProposalProposeError extends Schema.TaggedError<ProposalProposeErro
     code: Schema.Literals([
       "NO_ACTIVE_TURN",
       "MISSING_SUMMARY",
+      "MISSING_FACTUAL_SCHEMA",
       "HEADING_AFTER_REVIEW_HISTORY",
       "STORAGE",
     ]),
@@ -159,7 +160,11 @@ const make = Effect.gen(function* () {
     const gate = yield* ProposalGate.checkDraftText(draft.text, lookup, {
       draftPath: draft.realPath,
     });
-    if (gate.code === "HEADING_AFTER_REVIEW_HISTORY" || gate.code === "MISSING_SUMMARY") {
+    if (
+      gate.code === "HEADING_AFTER_REVIEW_HISTORY" ||
+      gate.code === "MISSING_SUMMARY" ||
+      gate.code === "MISSING_FACTUAL_SCHEMA"
+    ) {
       return yield* new ProposalProposeError({ code: gate.code, detail: gate.line });
     }
     const runId = thread.activeRunId;
