@@ -898,7 +898,9 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
               clientRequestId: "git-review-req-2",
             });
             assert.strictEqual(checkedRes.taskId, taskId);
-            const checkedCmd = (yield* Ref.get(dispatched))[1]!;
+            const checkedCmds = yield* Ref.get(dispatched);
+            assert.strictEqual(checkedCmds.length, 3);
+            const checkedCmd = checkedCmds[2]!;
             assert.strictEqual(checkedCmd.type, "delegated_task.request");
             if (checkedCmd.type === "delegated_task.request") {
               assert.include(checkedCmd.task, "PRE_REVIEW_CHECK: PASS (scripts: PreCheck;");
