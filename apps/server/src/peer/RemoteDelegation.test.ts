@@ -848,7 +848,7 @@ const boxToolkitLayer = (thread: BoxThread, boxPolicyPath?: string) => {
     ),
     Layer.provide(
       boxPolicyPath === undefined
-        ? Layer.empty
+        ? DispatchPolicy.layerUncheckedForTest
         : DispatchPolicy.layerFromPath(boxPolicyPath).pipe(Layer.provide(NodeServices.layer)),
     ),
     Layer.provide(layerBoxSupport),
@@ -1018,7 +1018,7 @@ const makeLaptop = (
       ),
       Layer.provide(
         policyPath === undefined
-          ? Layer.empty
+          ? DispatchPolicy.layerUncheckedForTest
           : DispatchPolicy.layerFromPath(policyPath).pipe(Layer.provide(NodeServices.layer)),
       ),
       Layer.provide(NodeServices.layer),

@@ -280,9 +280,9 @@ const clientLaunchHarness = (input: {
     }),
     DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
   ).pipe(
-    Layer.provideMerge(
+    Layer.merge(
       input.policyPath === undefined
-        ? Layer.empty
+        ? DispatchPolicy.layerUncheckedForTest
         : DispatchPolicy.layerFromPath(input.policyPath).pipe(Layer.provide(NodeServices.layer)),
     ),
     Layer.provideMerge(
@@ -1827,7 +1827,7 @@ it.effect(
       ]);
       expect(genuineWorkflow.launched[0]?.workflowRun).toEqual(workflowRun);
 
-      // 7. Missing and invalid policy fall back to upstream with one warning each.
+      // 7. Missing and invalid policy fail closed with one warning each.
       for (const mode of ["missing", "invalid"] as const) {
         const altPath = path.join(dir, `policy-${mode}.json`);
         if (mode === "invalid") {
@@ -1859,7 +1859,7 @@ it.effect(
             },
           });
         }
-        expect(launched).toHaveLength(2);
+        expect(launched).toHaveLength(0);
         expect(warnings.filter((w) => w.includes(altPath))).toHaveLength(1);
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

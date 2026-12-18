@@ -32,6 +32,7 @@ import {
   DispatchPolicyReader,
   findCatalogModel,
   policyModel,
+  resolveDispatchPolicy,
 } from "../../../orchestration-v2/DispatchPolicy.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
@@ -624,8 +625,11 @@ const launchesThread = McpToolAccess.startsThreads(
         });
       let modelSelection: ModelSelection = resolvedModelSelection;
       if (!replaying && !isVerifiedRemoteWorkflowStep) {
-        const policyReader = yield* Effect.serviceOption(DispatchPolicyReader);
-        const policy = Option.isNone(policyReader) ? undefined : yield* policyReader.value.read;
+        const policy = yield* resolveDispatchPolicy(yield* DispatchPolicyReader).pipe(
+          Effect.mapError(
+            (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+          ),
+        );
         const cwd =
           workspaceStrategy?.type === "existing_worktree"
             ? workspaceStrategy.worktreePath
