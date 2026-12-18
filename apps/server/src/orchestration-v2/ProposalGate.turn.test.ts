@@ -494,4 +494,54 @@ describe("turnReviewStatus", () => {
       assert.deepStrictEqual(result.reviewThreadIds, ["thread:delegated-task:sf"]);
     }),
   );
+
+  it("familyOf and parseVerdict enforce family attribution and strict final VERDICT lines", () => {
+    for (const [p, i, m, want] of [
+      ["antigravity", "antigravity_jk10", "anthropic/claude-sonnet-5-5", "claude"],
+      ["pi", "pi_default", "openai/gpt-6.3-astra", "codex"],
+      ["pi", "pi_default", "openai/o3-mini", "codex"],
+      ["pi", "pi_default", "google/gemini-4-neon", "gemini"],
+      [null, null, "us.anthropic.claude-sonnet-5-5", "claude"],
+      [null, null, "o365-custom", null],
+    ] as const) {
+      assert.strictEqual(ProposalGate.familyOf(p, i, m), want, String(m));
+    }
+    for (const [text, want] of [
+      ["VERDICT: ACCEPT\nUpdated:\nVERDICT: REJECT (critical bug)", null],
+      ["VERDICT: ACCEPT\nVERDICT: accept", null],
+      ["**VERDICT: ACCEPT", null],
+      ["```VERDICT: ACCEPT```\nVERDICT: REJECT", "REJECT"],
+      ["VERDICT: ACCEPT\nSEALED_EXERCISES: none", "ACCEPT"],
+    ] as const) {
+      assert.strictEqual(ProposalGate.parseVerdict(text), want, text);
+    }
+  });
+
+  it.effect("same-family no-verdict attempts do not lock a clean cross-family ACCEPT", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.all([
+          child({ id: "ok-a", created: 10, brief: brief(HASH_A), reply: "VERDICT: ACCEPT" }),
+          child({
+            id: "sf-cancel",
+            created: 12,
+            brief: brief(HASH_A),
+            model: "anthropic/claude-opus-5-5",
+            instance: "antigravity_jk10",
+            status: "cancelled",
+          }),
+          child({
+            id: "sf-done",
+            created: 13,
+            brief: brief(HASH_A),
+            model: "claude-sonnet-5-5",
+            instance: "claudeAgent_2",
+            reply: "No verdict.",
+          }),
+        ]),
+      );
+      assert.strictEqual(result.state, "accepted");
+      assert.deepStrictEqual(result.reviewThreadIds, ["thread:delegated-task:ok-a"]);
+    }),
+  );
 });

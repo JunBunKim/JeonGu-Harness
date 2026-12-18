@@ -28,6 +28,7 @@ export const CHAT_REPLY_REMINDER =
 /** The em dash `proposal_gate.py` prints between a code and its reason; its lines must match byte for byte. */
 const DASH = String.fromCharCode(0x2014);
 export const PROPOSAL_DRAFT_MAX_BYTES = 256 * 1024;
+export const PROPOSAL_SUMMARY_MAX_BYTES = 4 * 1024;
 
 export class ProposalGateDbError extends Schema.TaggedError<ProposalGateDbError>()(
   "ProposalGateDbError",
@@ -40,6 +41,25 @@ export class ProposalGateDbError extends Schema.TaggedError<ProposalGateDbError>
     return `T3's thread registry could not be read (${detail})`;
   }
 }
+
+export const BLOCKED_GATE_CODES = [
+  "NO_REVIEW",
+  "SAME_FAMILY",
+  "REVIEW_RUNNING",
+  "MISSING_VERDICT_LINE",
+  "REVIEW_REJECTED",
+  "CHANGES_NEED_CONFIRMATION",
+  "HEADING_AFTER_REVIEW_HISTORY",
+  "MISSING_SUMMARY",
+  "MISSING_FACTUAL_SCHEMA",
+  "DB_UNAVAILABLE",
+  "INVALID_UTF8",
+  "TWO_ROUND_CAP_REACHED",
+  "FIVE_ROUND_CAP_REACHED",
+  "PREMISE_CHECK_REQUIRED",
+  "INVALID_CAP_CUTOFF",
+  "INVALID_SCHEMA_CUTOFF",
+] as const;
 
 export type GateCode =
   | "READY"
@@ -113,8 +133,9 @@ export const SHA64_RE = /(?<![\p{L}\p{N}_])([0-9a-fA-F]{64})(?![\p{L}\p{N}_])/gu
 const ANY_H2_LINE = /^##[ \t]+(.+?)[ \t]*$/su;
 const REVIEW_HISTORY_LINE = /^##[ \t]+Review History[ \t]*$/su;
 const VERDICT_LINE =
-  /^[ \t]*(?:\*\*)?VERDICT:[ \t]*(ACCEPT WITH CHANGES|ACCEPT|REJECT)(?:\*\*)?[ \t]*$/su;
-const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})/u;
+  /^[ \t]*(?:(\*\*)VERDICT:[ \t]*(ACCEPT WITH CHANGES|ACCEPT|REJECT)\1|VERDICT:[ \t]*(ACCEPT WITH CHANGES|ACCEPT|REJECT))[ \t]*$/su;
+const ANY_VERDICT_LINE = /^[ \t]*(?:\*\*)?VERDICT:/iu;
+const FENCE_OPEN_RE = /^[ \t]*(?:(`{3,})[^`]*$|(~{3,}).*$)/u;
 const PROPOSAL_SHA_LINE_RE = pyIgnoreCaseLineRe(
   "^[ \\t]*PROPOSAL_SHA256:[ \\t]*([0-9a-f]{64})[ \\t]*$",
 );
@@ -330,7 +351,7 @@ export function stripCodeFences(text: string): string {
     if (fenceChar === null) {
       const m = FENCE_OPEN_RE.exec(line);
       if (m !== null) {
-        const token = m[1]!;
+        const token = m[1] ?? m[2]!;
         fenceChar = token[0] as "`" | "~";
         fenceLen = token.length;
         continue;
@@ -617,39 +638,43 @@ export const canonicalSha256 = (body: string) =>
     .update(Buffer.from(`${body.replace(/\n+$/u, "")}\n`, "utf8"))
     .digest("hex");
 
+const OPENAI_O_SERIES_RE = /^o[134](?:$|[-._])/u;
+const CLAUDE_SLUG_RE = /(?:^|\.)claude(?:$|[-._])/u;
+
 export function familyOf(
   provider: string | null | undefined,
   providerInstanceId: string | null | undefined,
   model: string | null | undefined,
 ): Family | null {
-  const m = (model ?? "").toLowerCase();
-  if (m.startsWith("claude")) return "claude";
-  if (
-    m.startsWith("gpt-") ||
-    m.startsWith("o1") ||
-    m.startsWith("o3") ||
-    m.startsWith("o4") ||
-    m.includes("codex")
-  ) {
+  const raw = (model ?? "").trim().toLowerCase();
+  const slug = raw.split(/[/:]/u).at(-1) ?? "";
+  if (slug.startsWith("claude") || CLAUDE_SLUG_RE.test(slug)) return "claude";
+  if (slug.startsWith("gpt-") || OPENAI_O_SERIES_RE.test(slug) || slug.includes("codex")) {
     return "codex";
   }
-  if (m.startsWith("gemini")) return "gemini";
-  for (const raw of [providerInstanceId, provider]) {
-    const s = (raw ?? "").toLowerCase();
-    if (s.includes("claude")) return "claude";
+  if (slug.startsWith("gemini")) return "gemini";
+  const prefix = raw.includes("/") ? raw.slice(0, raw.lastIndexOf("/")) : "";
+  if (prefix.includes("anthropic") || prefix.includes("claude")) return "claude";
+  if (prefix.includes("openai") || prefix.includes("codex")) return "codex";
+  if (prefix.includes("google") || prefix.includes("gemini")) return "gemini";
+  for (const rawProv of [providerInstanceId, provider]) {
+    const s = (rawProv ?? "").trim().toLowerCase();
+    if (s.includes("claude") || s.includes("anthropic")) return "claude";
     if (s.includes("codex") || s.includes("openai")) return "codex";
-    if (s.includes("antigravity") || s.includes("gemini")) return "gemini";
+    if (s.includes("antigravity") || s.includes("gemini") || s.includes("google")) return "gemini";
   }
   return null;
 }
 
-/** The last standalone `VERDICT:` line, never read from prose or fenced code blocks. */
+/** The final standalone `VERDICT:` line must strictly match; earlier verdicts never override a malformed final one. */
 export function parseVerdict(assistantText: string | null | undefined): Verdict | null {
   if (!assistantText) return null;
   const cleaned = stripCodeFences(assistantText);
   let last: string | undefined;
-  for (const found of lineMatches(cleaned, VERDICT_LINE)) last = found.match[1];
-  return last === undefined ? null : (last.toUpperCase() as Verdict);
+  for (const f of lineMatches(cleaned, ANY_VERDICT_LINE)) last = cleaned.slice(f.start, f.end);
+  const strict = last === undefined ? null : VERDICT_LINE.exec(last);
+  const verdict = strict?.[2] ?? strict?.[3];
+  return verdict === undefined ? null : (verdict.toUpperCase() as Verdict);
 }
 
 export interface ReviewRun {
@@ -1082,6 +1107,7 @@ export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classifie
     cross: [] as Array<ReviewRecord>,
   };
   const abortedNoVerdict: Array<ReviewRecord> = [];
+  const sameNoVerdict = new Set<ReviewRecord>();
   for (const record of records) {
     const status = (record.status || "").toLowerCase();
     const cross = isCrossFamily(record);
@@ -1100,6 +1126,7 @@ export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classifie
     if (verdict === null) {
       out.completedMissingVerdict.push(record);
       out.missingVerdict.push(record);
+      if (!cross) sameNoVerdict.add(record);
       continue;
     }
     if (cross) out.crossCompleted.push(record);
@@ -1113,12 +1140,20 @@ export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classifie
       (cross ? out.acceptedCross : out.acceptedSame).push(record);
     }
   }
+  const hasCross = out.crossCompleted.length > 0;
+  if (hasCross && sameNoVerdict.size > 0) {
+    out.completedMissingVerdict = out.completedMissingVerdict.filter((r) => !sameNoVerdict.has(r));
+    out.missingVerdict = out.missingVerdict.filter((r) => !sameNoVerdict.has(r));
+  }
   const crossDoneTimestamps = out.crossCompleted
     .map(completedDoneTsMicros)
     .filter((us): us is bigint => us !== null);
   for (const ab of abortedNoVerdict) {
     const abMaxUs = abortMaxTsMicros(ab);
-    if (abMaxUs !== null && crossDoneTimestamps.some((okUs) => okUs > abMaxUs)) {
+    if (
+      (!isCrossFamily(ab) && hasCross) ||
+      (abMaxUs !== null && crossDoneTimestamps.some((okUs) => okUs > abMaxUs))
+    ) {
       out.supersededAborts.push(ab);
     } else {
       out.unretriedAborts.push(ab);
