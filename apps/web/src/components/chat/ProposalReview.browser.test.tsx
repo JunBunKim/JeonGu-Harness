@@ -149,7 +149,7 @@ describe("Proposal card", () => {
     ["REVIEW_REJECTED", "Rejected"],
     ["MISSING_VERDICT_LINE", "Review failed / missing verdict"],
   ] as const)(
-    "3a: %s locks Approve and needs an explicit second confirmation",
+    "3a: %s locks Approve with no unreviewed bypass and keeps Request changes usable",
     async (code, label) => {
       const onAnswer = vi.fn();
       await using screen = await render(view(card(code, false), onAnswer));
@@ -157,10 +157,11 @@ describe("Proposal card", () => {
       await expect
         .element(screen.getByRole("button", { name: "Approve", exact: true }))
         .toBeDisabled();
-      await screen.getByRole("button", { name: "Approve without accepted review" }).click();
-      expect(onAnswer).not.toHaveBeenCalled();
-      await screen.getByRole("button", { name: "Confirm" }).click();
-      expect(onAnswer).toHaveBeenCalledWith("approve", true);
+      await expect
+        .element(screen.getByRole("button", { name: /Approve without/i }))
+        .not.toBeInTheDocument();
+      await screen.getByRole("button", { name: "Request changes" }).click();
+      expect(onAnswer).toHaveBeenCalledWith("request_changes");
     },
   );
 
@@ -172,9 +173,9 @@ describe("Proposal card", () => {
     expect(screen.container.querySelector("[data-review-links]")).not.toBeNull();
     expect(screen.container.querySelector("[data-proposal-approve-unreviewed]")).toBeNull();
     await screen.getByRole("button", { name: "Approve", exact: true }).click();
-    expect(onAnswer).toHaveBeenCalledWith("approve", false);
+    expect(onAnswer).toHaveBeenCalledWith("approve");
     await screen.getByRole("button", { name: "Request changes" }).click();
-    expect(onAnswer).toHaveBeenCalledWith("request_changes", false);
+    expect(onAnswer).toHaveBeenCalledWith("request_changes");
   });
 
   it("3e: a two-round split is amber and approvable", async () => {
