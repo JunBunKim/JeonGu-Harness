@@ -13,7 +13,10 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import { getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
@@ -113,6 +116,7 @@ function resultFromThread(input: {
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const sqlClient = yield* Effect.serviceOption(SqlClient.SqlClient);
 
   const update = Effect.fn("ThreadMetadataMcpService.update")(function* (
     scope: McpInvocationScope,
@@ -149,6 +153,26 @@ const make = Effect.gen(function* () {
         threadId,
         `Thread ${threadId} was not found.`,
       );
+    }
+    if (Option.isSome(sqlClient)) {
+      const ownerLock = yield* getOwnerTitleLock(threadId).pipe(
+        Effect.provideService(SqlClient.SqlClient, sqlClient.value),
+        Effect.catchTags({
+          SqlError: (error) =>
+            Effect.fail(
+              failure(
+                "orchestration_error",
+                `Unable to verify owner title lock for thread ${threadId}: ${errorMessage(error)}`,
+              ),
+            ),
+        }),
+      );
+      if (ownerLock !== null) {
+        return yield* failure(
+          "invalid_request",
+          `Thread ${threadId} has an owner-locked title ("${ownerLock.lockedTitle}") and cannot be renamed by an agent.`,
+        );
+      }
     }
     const requestKey =
       input.clientRequestId === undefined ? yield* random.uuidV4() : input.clientRequestId;

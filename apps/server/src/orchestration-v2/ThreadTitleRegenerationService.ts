@@ -20,7 +20,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import { decideAutoRetitle, getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
@@ -89,6 +91,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const fileSystem = yield* FileSystem.FileSystem;
+  const sqlClient = yield* Effect.serviceOption(SqlClient.SqlClient);
 
   const complete = (input: {
     readonly threadId: ThreadId;
@@ -171,6 +174,29 @@ const make = Effect.gen(function* () {
       );
       if (projection.thread.titleRegeneration?.requestId !== input.requestId) {
         return { status: "stale" as const };
+      }
+
+      if (input.kind.type === "initial" && Option.isSome(sqlClient)) {
+        const decision = yield* getOwnerTitleLock(input.threadId).pipe(
+          Effect.provideService(SqlClient.SqlClient, sqlClient.value),
+          Effect.map((ownerLock) =>
+            decideAutoRetitle({
+              ownerLock,
+              isOwnerInitiated: false,
+              titleRegenerationPending: false,
+            }),
+          ),
+          Effect.catchTags({
+            SqlError: (error) =>
+              Effect.logWarning("Failed to read owner title lock; skipping initial auto-title", {
+                threadId: input.threadId,
+                cause: error,
+              }).pipe(Effect.as({ allow: false as const, reason: "owner_locked" as const })),
+          }),
+        );
+        if (!decision.allow) {
+          return { status: "unchanged" as const };
+        }
       }
 
       const project = yield* projects.get(projection.thread.projectId);
