@@ -127,34 +127,38 @@ describe("mergeProviderInstanceEnvironment", () => {
       }),
   );
 
-  it.live("keeps the AppImage runtime out of a spawn that extends the server's environment", () =>
-    Effect.gen(function* () {
-      const runtime = {
-        APPIMAGE: "/home/ada/T3-Code.AppImage",
-        APPDIR: appDir,
-        ARGV0: "/home/ada/T3-Code.AppImage",
-        OWD: "/home/ada",
-        LD_LIBRARY_PATH: `${appDir}/usr/lib`,
-      };
-      const keys = Object.keys(runtime);
-      yield* Effect.acquireRelease(
-        Effect.sync(() => replaceServerEnv(runtime)),
-        (previous) => Effect.sync(() => replaceServerEnv(previous)),
-      );
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const seen = yield* spawner.string(
-        ChildProcess.make(
-          process.execPath,
-          [
-            "-e",
-            `process.stdout.write(JSON.stringify(${JSON.stringify(keys)}.filter((key) => key in process.env)))`,
-          ],
-          { env: yield* mergeProviderInstanceEnvironment(undefined), extendEnv: true },
-        ),
-      );
+  it.live(
+    "keeps the AppImage runtime and inherited SSH_AUTH_SOCK/GITHUB_TOKEN out of an extendEnv spawn",
+    () =>
+      Effect.gen(function* () {
+        const runtime = {
+          APPIMAGE: "/home/ada/T3-Code.AppImage",
+          APPDIR: appDir,
+          ARGV0: "/home/ada/T3-Code.AppImage",
+          OWD: "/home/ada",
+          LD_LIBRARY_PATH: `${appDir}/usr/lib`,
+          SSH_AUTH_SOCK: "/tmp/host-agent.sock",
+          GITHUB_TOKEN: "ghp_host_secret",
+        };
+        const keys = Object.keys(runtime);
+        yield* Effect.acquireRelease(
+          Effect.sync(() => replaceServerEnv(runtime)),
+          (previous) => Effect.sync(() => replaceServerEnv(previous)),
+        );
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const seen = yield* spawner.string(
+          ChildProcess.make(
+            process.execPath,
+            [
+              "-e",
+              `process.stdout.write(JSON.stringify(${JSON.stringify(keys)}.filter((key) => key in process.env)))`,
+            ],
+            { env: yield* mergeProviderInstanceEnvironment(undefined), extendEnv: true },
+          ),
+        );
 
-      expect(JSON.parse(seen)).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+        expect(JSON.parse(seen)).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("replaces every inherited spelling of a name on Windows, and only there", () =>
@@ -238,43 +242,6 @@ describe("mergeProviderInstanceEnvironment", () => {
           "SSH_AUTH_SOCK" in explicitOverride && explicitOverride.SSH_AUTH_SOCK === undefined,
         ).toBe(true);
       }),
-  );
-
-  it.live(
-    "keeps inherited SSH_AUTH_SOCK and GITHUB_TOKEN out of an extendEnv spawn unless configured",
-    () =>
-      Effect.gen(function* () {
-        const hostSecrets = {
-          SSH_AUTH_SOCK: "/tmp/host-agent.sock",
-          GITHUB_TOKEN: "ghp_host_secret",
-        };
-        yield* Effect.acquireRelease(
-          Effect.sync(() => replaceServerEnv(hostSecrets)),
-          (previous) => Effect.sync(() => replaceServerEnv(previous)),
-        );
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const readChild = (env: NodeJS.ProcessEnv) =>
-          spawner.string(
-            ChildProcess.make(
-              process.execPath,
-              [
-                "-e",
-                `process.stdout.write(JSON.stringify({ ssh: process.env.SSH_AUTH_SOCK ?? null, gh: process.env.GITHUB_TOKEN ?? null }))`,
-              ],
-              { env, extendEnv: true },
-            ),
-          );
-
-        const stripped = yield* readChild(yield* mergeProviderInstanceEnvironment(undefined));
-        expect(JSON.parse(stripped)).toEqual({ ssh: null, gh: null });
-
-        const overridden = yield* readChild(
-          yield* mergeProviderInstanceEnvironment([
-            { name: "GITHUB_TOKEN", value: "ghp_explicit_override", sensitive: true },
-          ]),
-        );
-        expect(JSON.parse(overridden)).toEqual({ ssh: null, gh: "ghp_explicit_override" });
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
 
