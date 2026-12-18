@@ -3,9 +3,13 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { SHOWN_THREADS_CTE_SQL } from "../orchestration-v2/ProjectionMaintenance.ts";
+import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { normalizeSettlementHoldIso } from "./settlementHolds.ts";
 
 export const RETENTION_AGE = Duration.days(7);
@@ -13,6 +17,8 @@ export const RETENTION_MIN_OUTPUT_LENGTH = 4096;
 export const RETENTION_BATCH_SIZE = 50;
 export const RETENTION_SWEEP_INTERVAL = Duration.hours(6);
 export const PRUNED_TOOL_OUTPUT_PLACEHOLDER = "[pruned raw tool output >7d]";
+
+const INITIAL_SWEEP_DELAY = Duration.minutes(1);
 
 export interface SqliteRetentionCompactionResult {
   readonly compactedItemCount: number;
@@ -192,3 +198,43 @@ export const compactSettledSubagentToolOutputs = Effect.fn(
     nowIso: normalizedNowIso,
   } satisfies SqliteRetentionCompactionResult;
 });
+
+export const runSqliteRetentionSweepIfEnabled = Effect.fn("SqliteRetention.runSweepIfEnabled")(
+  function* (options?: SqliteRetentionCompactOptions) {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    if (!(yield* settings.getSettings).sqliteRetentionEnabled) return null;
+    const isEnabled = settings.getSettings.pipe(
+      Effect.map((s) => s.sqliteRetentionEnabled),
+      Effect.orElseSucceed(() => false),
+    );
+    const shouldContinue =
+      options?.shouldContinue === undefined
+        ? isEnabled
+        : Effect.flatMap(isEnabled, (ok) => (ok ? options.shouldContinue! : Effect.succeed(false)));
+    return yield* compactSettledSubagentToolOutputs({ ...options, shouldContinue });
+  },
+);
+
+export const layerWorker = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const sweep = runSqliteRetentionSweepIfEnabled().pipe(
+      Effect.tap((r) =>
+        r && r.compactedItemCount > 0
+          ? Effect.logInfo("Compacted settled subagent outputs", r)
+          : Effect.void,
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("Failed to compact settled subagent outputs", { cause }),
+      ),
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.provideService(ServerSettings.ServerSettingsService, settings),
+    );
+    yield* forkParked(
+      Effect.sleep(INITIAL_SWEEP_DELAY).pipe(
+        Effect.andThen(sweep.pipe(Effect.repeat(Schedule.spaced(RETENTION_SWEEP_INTERVAL)))),
+      ),
+    );
+  }),
+);

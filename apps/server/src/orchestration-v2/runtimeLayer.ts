@@ -73,6 +73,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as ProposalCardService from "../proposal/ProposalCardService.ts";
 import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
+import * as SqliteRetention from "../jeongu/sqliteRetention.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 
@@ -463,6 +464,7 @@ export const layerProduction = Layer.mergeAll(
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
+  SqliteRetention.layerWorker,
 ).pipe(
   Layer.provideMerge(JeonGuModeStore.layer),
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
