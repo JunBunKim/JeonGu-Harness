@@ -23,6 +23,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as SettlementHolds from "../jeongu/settlementHolds.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import {
   canonicalSha256,
@@ -1184,5 +1185,58 @@ describe("t3_propose cards", () => {
           { proposalReviewPolicy: "fresh-context" },
         );
       }),
+  );
+
+  it.effect(
+    "propose records a proposal_card settlement hold and answering releases only that card's hold",
+    () =>
+      run((world) =>
+        Effect.gen(function* () {
+          const checkIso = iso(30);
+          assert.strictEqual(yield* proposeRefusal(world, "unreviewed.md"), "NO_REVIEW");
+          assert.deepStrictEqual(
+            yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso),
+            [],
+          );
+
+          yield* review(shaOf(VALID), { reply: "VERDICT: ACCEPT" });
+          const shown1 = yield* propose(world, "hold-1.md");
+          const card1 = yield* cardOf(world, shown1.turnItemId);
+          const holdsAfter1 = yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso);
+          assert.deepStrictEqual(
+            holdsAfter1.map((h) => [h.holdKind, h.holdKey, h.expiresAt]),
+            [["proposal_card", card1.cardId, null]],
+          );
+
+          assert.strictEqual(
+            yield* answer(shown1.turnItemId, "approve", true),
+            "review_not_accepted:ALLOW_UNREVIEWED_DISABLED",
+          );
+          assert.lengthOf(yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso), 1);
+
+          const shown2 = yield* propose(world, "hold-2.md");
+          const card2 = yield* cardOf(world, shown2.turnItemId);
+          assert.deepStrictEqual(
+            (yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso))
+              .map((h) => h.holdKey)
+              .toSorted(),
+            [card1.cardId, card2.cardId].toSorted(),
+          );
+
+          assert.strictEqual(yield* answer(shown1.turnItemId, "approve"), "ok");
+          assert.deepStrictEqual(
+            (yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso)).map(
+              (h) => h.holdKey,
+            ),
+            [card2.cardId],
+          );
+
+          assert.strictEqual(yield* answer(shown2.turnItemId, "request_changes"), "ok");
+          assert.deepStrictEqual(
+            yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso),
+            [],
+          );
+        }),
+      ),
   );
 });
