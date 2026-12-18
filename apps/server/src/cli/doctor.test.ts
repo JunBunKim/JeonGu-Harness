@@ -188,6 +188,108 @@ it.effect("doctor names a settings file the server rejects, and why", () =>
 );
 
 it.effect(
+  "doctor warns when enabled Claude instances share an unset or duplicate homePath, and stays silent on distinct homePaths or systemPromptFile differences",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const runWithSettings = (settingsJson: string) =>
+        Effect.gen(function* () {
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-claude-home-" });
+          const stateDir = path.join(baseDir, "userdata");
+          yield* fs.makeDirectory(stateDir, { recursive: true });
+          yield* fs.writeFileString(path.join(stateDir, "settings.json"), settingsJson);
+          yield* SqlClient.SqlClient.pipe(
+            Effect.flatMap((sql) => sql`CREATE TABLE fixture (id INTEGER)`),
+            Effect.provide(
+              NodeSqliteClient.layer({ filename: path.join(stateDir, "statev2.sqlite") }),
+            ),
+          );
+          yield* Command.runWith(doctorCommand, { version: "0.0.0" })([
+            "--base-dir",
+            baseDir,
+            "--dry-run",
+          ]).pipe(
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    T3CODE_PORT: "3773",
+                    T3CODE_TRACE_FILE: path.join(baseDir, "trace", "trace.ndjson"),
+                  },
+                }),
+              ),
+            ),
+          );
+        });
+
+      const beforeAlias = (yield* TestConsole.logLines).length;
+      yield* runWithSettings(
+        JSON.stringify({
+          providerInstances: {
+            claudeAgent: { driver: "claudeAgent", displayName: "Claude-jk10", config: {} },
+            claudeAgent_2: {
+              driver: "claudeAgent",
+              displayName: "Claude-jk12",
+              enabled: true,
+              config: {},
+            },
+          },
+        }),
+      );
+      const aliasOutput = (yield* TestConsole.logLines).slice(beforeAlias).join("\n");
+      assert.include(aliasOutput, "Claude homePath collision");
+      assert.include(aliasOutput, "claudeAgent");
+      assert.include(aliasOutput, "claudeAgent_2");
+
+      const beforeDistinct = (yield* TestConsole.logLines).length;
+      yield* runWithSettings(
+        JSON.stringify({
+          providerInstances: {
+            claudeAgent: {
+              driver: "claudeAgent",
+              displayName: "Claude-jk10",
+              config: { systemPromptFile: "docs/SYSTEM.md" },
+            },
+            claudeAgent_2: {
+              driver: "claudeAgent",
+              displayName: "Claude-jk12",
+              enabled: true,
+              config: { homePath: "~/.claude-account2" },
+            },
+          },
+        }),
+      );
+      const distinctOutput = (yield* TestConsole.logLines).slice(beforeDistinct).join("\n");
+      assert.notInclude(distinctOutput, "Claude homePath collision");
+      assert.notInclude(distinctOutput, "systemPromptFile");
+
+      const beforeEnvDistinct = (yield* TestConsole.logLines).length;
+      yield* runWithSettings(
+        JSON.stringify({
+          providerInstances: {
+            claudeAgent: {
+              driver: "claudeAgent",
+              displayName: "Claude-jk10",
+              environment: [{ name: "CLAUDE_CONFIG_DIR", value: "~/.claude-env-a" }],
+              config: {},
+            },
+            claudeAgent_2: {
+              driver: "claudeAgent",
+              displayName: "Claude-jk12",
+              enabled: true,
+              environment: [{ name: "CLAUDE_CONFIG_DIR", value: "~/.claude-env-b" }],
+              config: {},
+            },
+          },
+        }),
+      );
+      const envDistinctOutput = (yield* TestConsole.logLines).slice(beforeEnvDistinct).join("\n");
+      assert.notInclude(envDistinctOutput, "Claude homePath collision");
+    }).pipe(Effect.provide(Layer.mergeAll(layerHost, NetService.layer, TestConsole.layer))),
+);
+
+it.effect(
   "--fix locks the home while the service is paused, names a server that holds it, keeps the V1 database, and --dry-run changes nothing",
   () =>
     Effect.gen(function* () {
