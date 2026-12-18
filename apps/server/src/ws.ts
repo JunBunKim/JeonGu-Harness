@@ -175,6 +175,7 @@ import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as ProposalCardService from "./proposal/ProposalCardService.ts";
+import * as JeonGuModeStore from "./jeongu/JeonGuModeStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   SHELL_EVENT_BATCH_SIZE,
@@ -3390,6 +3391,7 @@ const layerWsRpc = (
         const secretRequests = yield* SecretRequests.SecretRequests;
         const feedbackStore = yield* FeedbackStore.FeedbackStore;
         const proposalCards = yield* ProposalCardService.ProposalCardService;
+        const jeonguModes = yield* JeonGuModeStore.JeonGuModeStore;
         const guestShares = yield* GuestShareService.GuestShareService;
         const pullRequests = yield* PullRequestService.PullRequestService;
         const issues = yield* IssueService.IssueService;
@@ -4013,6 +4015,14 @@ const layerWsRpc = (
           [WS_METHODS.proposalCardRefresh]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(proposalCards.refresh(input)),
+            ),
+          [WS_METHODS.jeonguModeGet]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(jeonguModes.get(input.threadId)),
+            ),
+          [WS_METHODS.jeonguModeSet]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(jeonguModes.set(input)),
             ),
           [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(

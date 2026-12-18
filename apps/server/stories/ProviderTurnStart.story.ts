@@ -39,6 +39,29 @@ describe("Spec: Provider turn startup", () => {
     },
   );
 
+  it.effect("delivers JeonGu mode directive on startTurn and omits it on manual resume", () => {
+    const thread = Thread.ref("jeongu-mode-resume");
+    return Story.make({
+      name: "jeongu-mode-resume",
+      providers: { codex: { supportsResumeTurn: true } },
+      jeonguModeStore: true,
+    })(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "Original request")),
+      Story.call(Provider.startTurn, {
+        threadId: thread,
+        text: /\[JeonGu mode: Guarded\][\s\S]*Original request/,
+      }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(thread)),
+      Story.emit(Provider.turnInterrupted(thread)),
+      Story.when(Thread.continue(thread)),
+      Story.call(Provider.resumeTurn, { threadId: thread }),
+      Story.succeed(Provider.resumeTurn),
+      Story.emit(Provider.turnRunning(thread)),
+    );
+  });
+
   it.effect("gives actionable guidance when native resume needs a new message", () => {
     const thread = Thread.ref("resume-unsupported");
     return Story.make({ name: "resume-unsupported" })(
