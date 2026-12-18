@@ -6,6 +6,10 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import {
+  isJeonGuInterrogateHookEntry,
+  JEONGU_ANTIGRAVITY_HOOK_NAME,
+} from "../../jeongu/antigravityInterrogateHook.ts";
 
 export function parseAntigravityVersion(version: string | null | undefined) {
   const match = /^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)/.exec(version?.trim() ?? "");
@@ -119,7 +123,14 @@ export const isAntigravityTextGenerationAvailable = Effect.fn(
                   configuration[name === "hooks.json" ? "hooks" : "mcpServers"] ?? configuration,
                 ),
               ),
-              Effect.map((configuration) => Object.keys(configuration).length === 0),
+              Effect.map((configuration) =>
+                name === "hooks.json"
+                  ? Object.entries(configuration).every(
+                      ([key, value]) =>
+                        key === JEONGU_ANTIGRAVITY_HOOK_NAME && isJeonGuInterrogateHookEntry(value),
+                    )
+                  : Object.keys(configuration).length === 0,
+              ),
             ),
       ),
       Effect.orElseSucceed(() => false),

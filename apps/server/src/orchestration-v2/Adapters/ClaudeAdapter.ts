@@ -106,6 +106,7 @@ import {
 } from "@t3tools/shared/mcpApp";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
+import { INTERROGATE_DENY_MESSAGE, isInterrogateMode } from "../../jeongu/interrogatePolicy.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -14634,14 +14635,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
-          if (
-            context.input.runtimePolicy.interactionMode === "plan" &&
-            context.input.runtimePolicy.approvalPolicy === "never"
-          ) {
+          if (isInterrogateMode(context.input.runtimePolicy.interactionMode)) {
             return {
               behavior: "deny",
-              message:
-                "This tool requires approval in Plan mode, but approvals are disabled for this thread.",
+              message: INTERROGATE_DENY_MESSAGE,
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }

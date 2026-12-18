@@ -265,6 +265,38 @@ describe("CodexAdapter runtime policy", () => {
     }),
   );
 
+  it.effect("forces readOnly + never in plan mode on turn/start and thread/resume", () =>
+    Effect.gen(function* () {
+      const runtimePolicy = {
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+        cwd: "/work/app",
+      } as const;
+      const turn = yield* CodexAdapter.buildCodexTurnStartParams({
+        nativeThreadId: "native-plan",
+        codexInput: [{ type: "text", text: "Plan only." }],
+        runtimePolicy,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+      });
+      assert.deepEqual([turn.sandboxPolicy, turn.approvalPolicy], [{ type: "readOnly" }, "never"]);
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario: "codex-plan-resume",
+        runtimePolicy,
+      });
+      yield* harness.session.resumeThread({
+        providerThread: thread.currentProviderThread(),
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy,
+        restartContinuationRunId: RunId.make("run-plan-resume"),
+      });
+      const resume = controller.requests().findLast((r) => r.method === "thread/resume")?.params;
+      assert.include(resume as Record<string, unknown>, {
+        sandbox: "read-only",
+        approvalPolicy: "never",
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("grants a multi-folder thread's other folders only to a writable sandbox", () =>
     Effect.gen(function* () {
       const workspace = {

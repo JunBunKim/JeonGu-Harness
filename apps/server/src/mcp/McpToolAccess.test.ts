@@ -44,6 +44,7 @@ const codexInstanceId = ProviderInstanceId.make("codex");
 const claudeInstanceId = ProviderInstanceId.make("claude");
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
+const planFullAccessThreadId = ThreadId.make("thread:plan-full-access");
 const fullAccessThreadId = ThreadId.make("thread:full-access");
 const endedThreadId = ThreadId.make("thread:ended");
 const backgroundThreadId = ThreadId.make("thread:background");
@@ -202,6 +203,12 @@ const makeSeededThreadsLayer = () => {
       });
       yield* seedRun(projections, planThreadId, "running");
 
+      yield* seedThread(projections, planFullAccessThreadId, {
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+      });
+      yield* seedRun(projections, planFullAccessThreadId, "running");
+
       yield* seedThread(projections, fullAccessThreadId);
       yield* seedRun(projections, fullAccessThreadId, "running");
 
@@ -279,6 +286,10 @@ const ProbeToolkit = Toolkit.make(
     McpSchema.EnabledWhen,
     McpInvocationContext.hiddenFromOutsideClients,
   ),
+  Tool.make("writes_as_caller", probe).annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  ),
   Tool.make("writes", probe),
   Tool.make("writes_with_capability", probe),
   Tool.make("writes_threads", {
@@ -300,6 +311,7 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   reads: McpToolAccess.reads(() => ran),
   reads_as_caller: McpToolAccess.readsAsCaller(() => ran),
   acts_as_caller: McpToolAccess.actsAsCaller(() => ran),
+  writes_as_caller: McpToolAccess.writesAsCaller(() => ran),
   writes: McpToolAccess.writes(() => ran, { linkedCallers: { refused: "drive the probe" } }),
   writes_with_capability: McpToolAccess.writesWithCapability(() => ran),
   writes_threads: McpToolAccess.writesThreads(
@@ -347,6 +359,7 @@ export const refusedAtCompileTime = () => {
       reads: unchecked,
       reads_as_caller: unchecked,
       acts_as_caller: unchecked,
+      writes_as_caller: unchecked,
       writes: unchecked,
       writes_with_capability: unchecked,
       writes_threads: unchecked,
@@ -386,6 +399,7 @@ const call = (
 
 const supervised = threadCaller(supervisedThreadId);
 const plan = threadCaller(planThreadId);
+const planFullAccess = threadCaller(planFullAccessThreadId);
 const fullAccess = threadCaller(fullAccessThreadId);
 const ended = threadCaller(endedThreadId);
 const background = threadCaller(backgroundThreadId);
@@ -439,12 +453,17 @@ it.layer(probeServer())("local tool access", (it) => {
     ["acts_as_caller", unknownOwnerBackground, {}, "parent_not_active"],
 
     ["writes", supervised, {}, "ran"],
+    ["writes", planFullAccess, {}, "capability_denied"],
     ["writes", ended, {}, "parent_not_active"],
     ["writes", supervisedClient, {}, "ran"],
     ["writes", previewOnly, {}, "capability_denied"],
     ["writes_environment", previewOnly, {}, "capability_denied"],
 
     ["writes_with_capability", previewOnly, {}, "ran"],
+    ["writes_with_capability", planFullAccess, {}, "capability_denied"],
+    ["writes_as_caller", fullAccess, {}, "ran"],
+    ["writes_as_caller", planFullAccess, {}, "capability_denied"],
+    ["acts_as_caller", planFullAccess, {}, "ran"],
     ["writes_with_capability", readOnlyClient, {}, "capability_denied"],
     ["writes_with_capability", ended, {}, "parent_not_active"],
     ["writes", linkedClient, {}, "capability_denied"],
@@ -659,8 +678,10 @@ it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
 
     // The caller is checked here before anything goes.
     ["writes", readOnlyClient, { environmentId: box }, "capability_denied"],
+    ["writes", planFullAccess, { environmentId: box }, "capability_denied"],
     ["writes", supervised, { environmentId: box }, "writes in environment-box"],
     ["writes_with_capability", readOnlyClient, { environmentId: box }, "capability_denied"],
+    ["writes_with_capability", planFullAccess, { environmentId: box }, "capability_denied"],
     [
       "starts_threads",
       plan,
