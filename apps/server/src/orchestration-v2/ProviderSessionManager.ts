@@ -74,6 +74,7 @@ import {
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { isBackgroundCompactionAllowed } from "./BackgroundCompaction.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -582,7 +583,7 @@ export const layerWithOptions = (
       const backgroundCompactionEnabled = Option.isNone(serverSettings)
         ? Effect.succeed(false)
         : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => settings.backgroundCompactionEnabled),
+            Effect.map(isBackgroundCompactionAllowed),
             Effect.orElseSucceed(() => false),
           );
       // Read per turn, so the feedback instruction follows the setting without a restart.

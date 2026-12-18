@@ -49,7 +49,10 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import { ThreadViewers } from "./ThreadViewers.ts";
 import { makeTurnUsageCheckpoints } from "./turnUsageCheckpoints.ts";
-import { shouldPrepareBackgroundCompaction } from "./BackgroundCompaction.ts";
+import {
+  isBackgroundCompactionAllowed,
+  shouldPrepareBackgroundCompaction,
+} from "./BackgroundCompaction.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -807,7 +810,7 @@ export const layer: Layer.Layer<
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const backgroundCompactionEnabled = serverSettings.getSettings.pipe(
-      Effect.map((settings) => settings.backgroundCompactionEnabled),
+      Effect.map(isBackgroundCompactionAllowed),
       Effect.orElseSucceed(() => true),
     );
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;

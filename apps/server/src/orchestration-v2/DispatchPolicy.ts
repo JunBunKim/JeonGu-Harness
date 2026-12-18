@@ -61,10 +61,51 @@ const PolicyRow = Schema.Struct({
   }),
 );
 
+const PolicyTierNumber = Schema.Literals([1, 2, 3, 4]);
+const NonEmptyString = Schema.String.check(Schema.isMinLength(1));
+
+const PolicyTierRoute = Schema.Struct({
+  model: NonEmptyString,
+  effort: EffortName,
+  fallbackModel: Schema.optionalKey(NonEmptyString),
+  fallbackEffort: Schema.optionalKey(EffortName),
+});
+
+const PolicyTierEntry = Schema.Struct({
+  tier: PolicyTierNumber,
+  models: Schema.Record(Schema.String, PolicyTierRoute),
+});
+
+const PolicyTiers = Schema.Record(Schema.String, PolicyTierEntry).check(
+  Schema.makeFilter((tiers) => {
+    const entries = Object.values(tiers);
+    return (
+      new Set(entries.map((entry) => entry.tier)).size === entries.length ||
+      "tiers lists a tier number twice"
+    );
+  }),
+);
+
 const PolicyFile = Schema.Struct({
   crossProviderOmittedModel: Schema.Literals(["refuse", "upstream"]),
   models: Schema.Record(Schema.String, PolicyRow),
+  tiers: Schema.optionalKey(PolicyTiers),
 });
+
+export type DispatchPolicyTierNumber = 1 | 2 | 3 | 4;
+
+export interface DispatchPolicyTierRoute {
+  readonly model: string;
+  readonly effort: string;
+  readonly fallbackModel?: string;
+  readonly fallbackEffort?: string;
+}
+
+export interface DispatchPolicyTier {
+  readonly name: string;
+  readonly tier: DispatchPolicyTierNumber;
+  readonly models: ReadonlyMap<string, DispatchPolicyTierRoute>;
+}
 
 export interface DispatchPolicyModel {
   readonly providerDriver: string;
@@ -78,6 +119,7 @@ export interface DispatchPolicyModel {
 export interface DispatchPolicy {
   readonly crossProviderOmittedModel: "refuse" | "upstream";
   readonly models: ReadonlyMap<string, DispatchPolicyModel>;
+  readonly tiers?: ReadonlyMap<DispatchPolicyTierNumber, DispatchPolicyTier>;
 }
 
 /**
@@ -94,6 +136,32 @@ const effectiveAllowedEfforts = (slug: string, row: typeof PolicyRow.Type): Read
     ? [...row.allowedEfforts, "persistent"]
     : row.allowedEfforts;
 
+const toTiers = (
+  tiers: NonNullable<(typeof PolicyFile.Type)["tiers"]>,
+): ReadonlyMap<DispatchPolicyTierNumber, DispatchPolicyTier> =>
+  new Map(
+    Object.entries(tiers).map(([name, entry]) => [
+      entry.tier,
+      {
+        name,
+        tier: entry.tier,
+        models: new Map(
+          Object.entries(entry.models).map(([slot, route]) => [
+            slot,
+            {
+              model: route.model,
+              effort: route.effort,
+              ...(route.fallbackModel === undefined ? {} : { fallbackModel: route.fallbackModel }),
+              ...(route.fallbackEffort === undefined
+                ? {}
+                : { fallbackEffort: route.fallbackEffort }),
+            },
+          ]),
+        ),
+      },
+    ]),
+  );
+
 const toPolicy = (file: typeof PolicyFile.Type): DispatchPolicy => ({
   crossProviderOmittedModel: file.crossProviderOmittedModel,
   models: new Map(
@@ -109,6 +177,7 @@ const toPolicy = (file: typeof PolicyFile.Type): DispatchPolicy => ({
       },
     ]),
   ),
+  ...(file.tiers === undefined ? {} : { tiers: toTiers(file.tiers) }),
 });
 
 const decodePolicyFile = Schema.decodeUnknownResult(PolicyFile);

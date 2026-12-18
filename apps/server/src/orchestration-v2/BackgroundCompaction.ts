@@ -8,6 +8,7 @@ import type {
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
+  ServerSettings,
   ThreadId,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -39,6 +40,12 @@ export interface BackgroundCompactionStart {
 
 export interface PreparedBackgroundCompaction extends BackgroundCompactionSource {
   readonly prepared: ProviderAdapter.ProviderAdapterPreparedCompaction;
+}
+
+export function isBackgroundCompactionAllowed(
+  settings: Pick<ServerSettings, "backgroundCompactionEnabled" | "nativeContextRollover">,
+): boolean {
+  return settings.backgroundCompactionEnabled && !settings.nativeContextRollover;
 }
 
 /**

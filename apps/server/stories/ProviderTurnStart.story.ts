@@ -1,11 +1,21 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
+import { ProviderInstanceId, ServerSettings, type ThreadId } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import { latestRolloverEpoch } from "../src/jeongu/ContextRolloverService.ts";
+import { resolveCrossThreadHandoffDefaultSelection } from "../src/jeongu/handoffIntegrity.ts";
+import { decodeDispatchPolicy } from "../src/orchestration-v2/DispatchPolicy.ts";
+import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
+import { rawLivePolicy } from "../testkit/DispatchPolicyFixture.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+
+const decodeServerSettings = Schema.decodeEffect(ServerSettings);
 
 describe("Spec: Provider turn startup", () => {
   const story = Story.make({
@@ -406,4 +416,84 @@ describe("Regressions: Provider turn startup", () => {
       }),
     );
   });
+
+  it.effect.each([true, false])(
+    "gates background compaction and turn-boundary rollover by nativeContextRollover = %s (default false)",
+    (nativeContextRollover) =>
+      Effect.gen(function* () {
+        assert.isFalse((yield* decodeServerSettings({})).nativeContextRollover);
+
+        const sql = yield* SqlClient.SqlClient;
+        const thread = Thread.ref(`rollover-readiness-${nativeContextRollover}`);
+        const initialNativeId = `native:codex:${thread}`;
+        const rolledNativeId = `${initialNativeId}:epoch-1`;
+        const rolloverStory = Story.make({
+          name: `rollover-readiness-${nativeContextRollover}`,
+          databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+          providers: {
+            codex: {
+              driver: "codex",
+              scriptOpenSession: true,
+              prepareCompaction: true,
+              supportsFreshNativeThread: true,
+            },
+          },
+          settings: { backgroundCompactionEnabled: true, nativeContextRollover },
+        });
+
+        yield* rolloverStory(
+          Story.when(Thread.create(thread)),
+          Story.when(Thread.send(thread, "Turn one")),
+          Story.call(Provider.openSession, {
+            threadId: thread,
+            backgroundCompactionAllowed: !nativeContextRollover,
+          }),
+          Story.succeed(Provider.openSession),
+          Story.turnStarts(thread, "Turn one"),
+          Story.emit(Provider.noWait(Provider.usageTicks(thread, 162_460, 80, 250_000))),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.runs(thread, ["completed"]),
+          Story.events(thread, (events) => {
+            const stored = events.flatMap((event) =>
+              event.type === "provider-turn.updated" &&
+              event.payload.status === "running" &&
+              event.payload.tokenUsage
+                ? [event.payload.tokenUsage.usedTokens]
+                : [],
+            );
+            assert.deepStrictEqual(
+              stored,
+              nativeContextRollover ? [162_460, 162_539] : [162_460, 162_500, 162_539],
+            );
+          }),
+
+          Story.when(Thread.send(thread, "Turn two")),
+          Story.turnStarts(thread, nativeContextRollover ? /Turn two/ : "Turn two"),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.projection(thread, ({ providerThreads }) => {
+            assert.equal(
+              providerThreads[0]?.nativeThreadRef?.nativeId,
+              nativeContextRollover ? rolledNativeId : initialNativeId,
+            );
+          }),
+        );
+
+        const epoch = yield* latestRolloverEpoch(thread);
+        if (nativeContextRollover) {
+          assert.isNotNull(epoch);
+          assert.equal(epoch?.epoch, 1);
+          assert.equal(epoch?.previousNativeThreadId, initialNativeId);
+          assert.equal(epoch?.newNativeThreadId, rolledNativeId);
+          assert.equal(epoch?.triggerTokens, 162_539);
+          assert.equal(epoch?.thresholdTokens, 150_000);
+          assert.isTrue(epoch?.handoffVerified);
+          const policy = decodeDispatchPolicy(rawLivePolicy());
+          const reset = resolveCrossThreadHandoffDefaultSelection(policy, "codex", 1);
+          assert.equal(reset?.model, "gpt-6.2-astra");
+          assert.deepEqual(reset?.options, [{ id: "reasoningEffort", value: "ultra" }]);
+        } else {
+          assert.isNull(epoch);
+        }
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
 });

@@ -5,7 +5,6 @@ import type {
   ProviderTurnId,
   RunAttemptId,
   RunId,
-  ServerSettings,
   ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -24,6 +23,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
 import {
   invalidatesBackgroundCompaction,
+  isBackgroundCompactionAllowed,
   shouldPrepareBackgroundCompaction,
   type BackgroundCompactionSource,
   type BackgroundCompactionStart,
@@ -198,11 +198,7 @@ export const layer = Layer.sync(BackgroundCompactions, () => {
   });
 });
 
-export function isBackgroundCompactionAllowed(
-  settings: Pick<ServerSettings, "backgroundCompactionEnabled" | "nativeContextRollover">,
-): boolean {
-  return settings.backgroundCompactionEnabled && !settings.nativeContextRollover;
-}
+export { isBackgroundCompactionAllowed };
 
 /**
  * Prepares a provider's native compaction on a copy of a session while its turn keeps working,
