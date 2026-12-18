@@ -1,5 +1,10 @@
-import { assert, describe } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 
+import legacyMockSoupAllowlist from "../legacy-mock-soup-allowlist.json" with { type: "json" };
+import {
+  findAllowlistAdditions,
+  LEGACY_MOCK_SOUP_ALLOWLIST_CEILING,
+} from "../allowlistMonotonic.ts";
 import { createOxlintRuleHarness } from "../test/utils.ts";
 
 const rule = createOxlintRuleHarness("t3code/no-mock-soup-in-tests", {
@@ -378,4 +383,17 @@ describe("t3code/no-mock-soup-in-tests with maxOccurrences", () => {
       assert.equal(output.match(/no-mock-soup-in-tests/g)?.length, 1);
     },
   );
+});
+
+describe("legacy-mock-soup-allowlist monotonic lock", () => {
+  it("stays at or below the frozen ceiling with unique sorted paths", () => {
+    assert.isAtMost(legacyMockSoupAllowlist.length, LEGACY_MOCK_SOUP_ALLOWLIST_CEILING);
+    assert.equal(new Set(legacyMockSoupAllowlist).size, legacyMockSoupAllowlist.length);
+  });
+
+  it("rejects any added path even when another path is removed", () => {
+    const base = ["a.test.ts", "b.test.ts"];
+    assert.deepStrictEqual(findAllowlistAdditions(base, ["a.test.ts"]), []);
+    assert.deepStrictEqual(findAllowlistAdditions(base, ["a.test.ts", "c.test.ts"]), ["c.test.ts"]);
+  });
 });

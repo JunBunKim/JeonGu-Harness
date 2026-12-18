@@ -3,6 +3,7 @@
 // `t3_registry.review_children_matching`, read from T3's own database. ProposalGate.parity.test.ts
 // runs both on the same fixtures. Python's `re` treats only "\n" as a line break and has its own
 // whitespace and word classes, so lines are split by hand and those classes are spelled out here.
+import { reportsRequestedModel } from "@t3tools/provider-core/server/subagentProjection";
 import * as NodeCrypto from "node:crypto";
 import { OrchestrationV2ReviewStatus, type OrchestrationV2TurnItem } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -48,6 +49,7 @@ export const BLOCKED_GATE_CODES = [
   "REVIEW_RUNNING",
   "MISSING_VERDICT_LINE",
   "REVIEW_REJECTED",
+  "MODEL_MISMATCH",
   "CHANGES_NEED_CONFIRMATION",
   "HEADING_AFTER_REVIEW_HISTORY",
   "MISSING_SUMMARY",
@@ -69,6 +71,7 @@ export type GateCode =
   | "REVIEW_RUNNING"
   | "MISSING_VERDICT_LINE"
   | "REVIEW_REJECTED"
+  | "MODEL_MISMATCH"
   | "CHANGES_NEED_CONFIRMATION"
   | "HEADING_AFTER_REVIEW_HISTORY"
   | "MISSING_SUMMARY"
@@ -641,18 +644,30 @@ export const canonicalSha256 = (body: string) =>
 const OPENAI_O_SERIES_RE = /^o[134](?:$|[-._])/u;
 const CLAUDE_SLUG_RE = /(?:^|\.)claude(?:$|[-._])/u;
 
+function familyFromSlug(slug: string): Family | null {
+  if (slug.startsWith("claude") || CLAUDE_SLUG_RE.test(slug)) return "claude";
+  if (slug.startsWith("gpt-") || OPENAI_O_SERIES_RE.test(slug) || slug.includes("codex")) {
+    return "codex";
+  }
+  if (slug.startsWith("gemini")) return "gemini";
+  return null;
+}
+
 export function familyOf(
   provider: string | null | undefined,
   providerInstanceId: string | null | undefined,
   model: string | null | undefined,
 ): Family | null {
   const raw = (model ?? "").trim().toLowerCase();
-  const slug = raw.split(/[/:]/u).at(-1) ?? "";
-  if (slug.startsWith("claude") || CLAUDE_SLUG_RE.test(slug)) return "claude";
-  if (slug.startsWith("gpt-") || OPENAI_O_SERIES_RE.test(slug) || slug.includes("codex")) {
-    return "codex";
+  const tail = raw.split("/").at(-1) ?? "";
+  const colonIdx = tail.indexOf(":");
+  const primarySlug = colonIdx === -1 ? tail : tail.slice(0, colonIdx);
+  const byPrimary = familyFromSlug(primarySlug);
+  if (byPrimary !== null) return byPrimary;
+  if (colonIdx !== -1) {
+    const byTrailing = familyFromSlug(tail.slice(tail.lastIndexOf(":") + 1));
+    if (byTrailing !== null) return byTrailing;
   }
-  if (slug.startsWith("gemini")) return "gemini";
   const prefix = raw.includes("/") ? raw.slice(0, raw.lastIndexOf("/")) : "";
   if (prefix.includes("anthropic") || prefix.includes("claude")) return "claude";
   if (prefix.includes("openai") || prefix.includes("codex")) return "codex";
@@ -682,6 +697,7 @@ export interface ReviewRun {
   readonly provider: string | null;
   readonly providerInstanceId: string | null;
   readonly model: string | null;
+  readonly executedModel?: string | null;
   readonly requestedAt: string | null;
   readonly completedAt: string | null;
 }
@@ -826,6 +842,30 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
       };
     }
   }
+  const [hasProviderTurnsTable] = yield* query(
+    sql,
+    `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_v2_projection_provider_turns' LIMIT 1`,
+    [],
+  );
+  let executedModel: string | null = asText(rpayload.executedModel);
+  if (hasProviderTurnsTable !== undefined) {
+    const activeAttemptId = asText(rpayload.activeAttemptId);
+    const turnRows = yield* query(
+      sql,
+      `SELECT
+         json_extract(payload_json, '$.model') AS model,
+         json_extract(payload_json, '$.runAttemptId') AS run_attempt_id
+       FROM orchestration_v2_projection_provider_turns
+       WHERE thread_id = ?
+       ORDER BY COALESCE(json_extract(payload_json, '$.ordinal'), rowid) DESC`,
+      [childId],
+    );
+    const matchedRow =
+      activeAttemptId !== null
+        ? (turnRows.find((row) => asText(row.run_attempt_id) === activeAttemptId) ?? turnRows[0])
+        : turnRows[0];
+    executedModel = asText(matchedRow?.model) ?? executedModel;
+  }
   const record: ReviewRecord = {
     threadId: childId,
     projectId: asText(thread.project_id),
@@ -838,6 +878,7 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
     provider: rprov,
     providerInstanceId: rprov,
     model: modelOf(rpayload),
+    ...(executedModel === null ? {} : { executedModel }),
     requestedAt: asText(rpayload.requestedAt),
     completedAt: asText(rpayload.completedAt),
     userText,
@@ -1043,6 +1084,7 @@ export function turnStatusFromRecords(records: ReadonlyArray<ReviewRecord>): Tur
   const changesNeeded: Array<ReviewRecord> = [];
   const acceptedCross: Array<ReviewRecord> = [];
   const acceptedSame: Array<ReviewRecord> = [];
+  const modelMismatch: Array<ReviewRecord> = [];
   for (const group of groups.values()) {
     const cls = classifyRecords(group);
     cross.push(...cls.cross);
@@ -1052,12 +1094,14 @@ export function turnStatusFromRecords(records: ReadonlyArray<ReviewRecord>): Tur
     changesNeeded.push(...cls.changesNeeded);
     acceptedCross.push(...cls.acceptedCross);
     acceptedSame.push(...cls.acceptedSame);
+    modelMismatch.push(...cls.modelMismatch);
   }
   if (running.length > 0) return status("running", running);
   if (missingVerdict.length > 0) return status("missing_verdict", missingVerdict);
   if (rejected.length > 0) return status("rejected", rejected);
   if (changesNeeded.length > 0) return status("changes_pending", changesNeeded);
   if (acceptedCross.length > 0) return status("accepted", acceptedCross);
+  if (modelMismatch.length > 0) return status("none", modelMismatch);
   if (acceptedSame.length > 0 || cross.length === 0) {
     return status("same_family_only", acceptedSame.length > 0 ? acceptedSame : records);
   }
@@ -1074,6 +1118,7 @@ export interface Classified {
   readonly changesNeeded: ReadonlyArray<ReviewRecord>;
   readonly acceptedCross: ReadonlyArray<ReviewRecord>;
   readonly acceptedSame: ReadonlyArray<ReviewRecord>;
+  readonly modelMismatch: ReadonlyArray<ReviewRecord>;
   readonly crossCompleted: ReadonlyArray<ReviewRecord>;
   readonly crossNonAccept: ReadonlyArray<ReviewRecord>;
   /** Every record whose reviewer and dispatching run are known, different families. */
@@ -1102,6 +1147,7 @@ export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classifie
     changesNeeded: [] as Array<ReviewRecord>,
     acceptedCross: [] as Array<ReviewRecord>,
     acceptedSame: [] as Array<ReviewRecord>,
+    modelMismatch: [] as Array<ReviewRecord>,
     crossCompleted: [] as Array<ReviewRecord>,
     crossNonAccept: [] as Array<ReviewRecord>,
     cross: [] as Array<ReviewRecord>,
@@ -1110,7 +1156,11 @@ export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classifie
   const sameNoVerdict = new Set<ReviewRecord>();
   for (const record of records) {
     const status = (record.status || "").toLowerCase();
-    const cross = isCrossFamily(record);
+    const mismatch =
+      record.model !== null &&
+      record.executedModel != null &&
+      !reportsRequestedModel(record.model, record.executedModel);
+    const cross = isCrossFamily(record) && !mismatch;
     if (cross) out.cross.push(record);
     const verdict = parseVerdict(record.assistantText || "");
     if (status !== "completed" && status !== "done") {
@@ -1136,6 +1186,8 @@ export function classifyRecords(records: ReadonlyArray<ReviewRecord>): Classifie
     } else if (verdict === "ACCEPT WITH CHANGES") {
       out.changesNeeded.push(record);
       if (cross) out.crossNonAccept.push(record);
+    } else if (mismatch) {
+      out.modelMismatch.push(record);
     } else {
       (cross ? out.acceptedCross : out.acceptedSame).push(record);
     }
@@ -1683,6 +1735,19 @@ export const checkDraftText: (
       reviewThreadIds: ids(cls.acceptedCross),
       families: uniqueFamilies(cls.acceptedCross),
     } satisfies GateResult;
+  }
+  if (cls.modelMismatch.length > 0) {
+    const details = cls.modelMismatch
+      .map(
+        (r) =>
+          `${r.threadId} (requested ${r.model ?? "unknown"}, executed ${r.executedModel ?? "unknown"})`,
+      )
+      .join(", ");
+    return blocked(
+      "MODEL_MISMATCH",
+      `BLOCKED: MODEL_MISMATCH ${DASH} Review(s) ${details} did not execute the requested model.`,
+      cls.modelMismatch,
+    );
   }
   if (cls.acceptedSame.length > 0) {
     return blocked(

@@ -158,6 +158,13 @@ import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { assembleGitReviewBrief, containsReservedBriefSourceHeader } from "./gitReviewBrief.ts";
+
+const HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE =
+  /^[ \t]*(?:PROPOSAL_SHA256|PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
+
+function isHashBoundProposalReviewTask(task: string): boolean {
+  return HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE.test(task.replace(/^\ufeff+/u, ""));
+}
 import {
   interactionModeRank,
   refuseAgentModePick,
@@ -3619,6 +3626,27 @@ const make = Effect.gen(function* () {
           dispatchedTask = taskPrompt({ task: assembledBrief, role: "review" });
         }
       } else {
+        if (
+          !isRetryOfAcceptedDelegation &&
+          input.role === "review" &&
+          !isHashBoundProposalReviewTask(input.task!)
+        ) {
+          const isGitWorkspace =
+            !(yield* threadLaunch.isNonGitProject(parent.thread.projectId)) ||
+            (parent.thread.worktreePath !== null &&
+              (yield* gitDriver
+                .resolveCommit({ cwd: parent.thread.worktreePath, revision: "HEAD" })
+                .pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                )));
+          if (isGitWorkspace) {
+            return yield* failure(
+              "invalid_request",
+              'Git workspace reviews (`role: "review"`) require structured `gitReview` instead of freeform `task` (only proposal/packet reviews with a `PROPOSAL_SHA256:`, `PACKET_SHA256:`, or `FINISH_LINE_SHA256:` header may use `task`).',
+            );
+          }
+        }
         dispatchedTask = taskPrompt({ task: input.task!, role: input.role });
       }
       const parentNodeId = parentRun.rootNodeId;
