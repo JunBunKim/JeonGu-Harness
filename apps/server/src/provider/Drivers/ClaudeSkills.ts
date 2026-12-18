@@ -916,7 +916,9 @@ export function claudeLaunchArgDirectories(launchArgs?: string): ReadonlyArray<s
 }
 
 // The Claude CLI takes the next token as this flag's value even when it starts with `--`.
-export const claudeLaunchArgParseOptions = { valueFlags: ["append-system-prompt"] };
+export const claudeLaunchArgParseOptions = {
+  valueFlags: ["append-system-prompt", "system-prompt"],
+};
 
 // Claude's --plugin-dir is repeatable; parseCliArgs keeps only the last one.
 export function claudeLaunchArgPluginDirectories(launchArgs?: string): ReadonlyArray<string> {

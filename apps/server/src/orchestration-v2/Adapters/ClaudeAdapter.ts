@@ -73,6 +73,7 @@ import {
   type McpServerStatus as ClaudeMcpServerStatus,
   query,
   resolveSettings as resolveClaudeSettings,
+  SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
   type Options as ClaudeQueryOptions,
   type PermissionMode,
   type PermissionResult,
@@ -949,6 +950,47 @@ export class ClaudeAppendSystemPromptMissingValueError extends Schema.TaggedErro
     return `The ${this.flag} launch argument has no ${this.flag === "--append-system-prompt" ? "text" : "file path"}. Add it after the flag in the Claude launch arguments, then send the message again.`;
   }
 }
+
+export class ClaudeSystemPromptLaunchArgError extends Schema.TaggedError<ClaudeSystemPromptLaunchArgError>()(
+  "ClaudeSystemPromptLaunchArgError",
+  { flag: Schema.Literals(["--system-prompt", "--system-prompt-file"]) },
+) {
+  override get message(): string {
+    return `Claude launch arguments cannot use ${this.flag}. Configure System prompt file (systemPromptFile) in Claude provider settings instead, then remove ${this.flag} from Launch arguments.`;
+  }
+}
+
+export const CLAUDE_SYSTEM_PROMPT_MAX_BYTES = 16_384;
+
+export class ClaudeSystemPromptFileError extends Schema.TaggedError<ClaudeSystemPromptFileError>()(
+  "ClaudeSystemPromptFileError",
+  {
+    path: Schema.String,
+    reason: Schema.Literals(["not_absolute", "unreadable", "empty", "too_large"]),
+    bytes: Schema.optional(Schema.Number),
+    maxBytes: Schema.optional(Schema.Number),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "not_absolute":
+        return `Claude systemPromptFile must be an absolute or ~/ path (got "${this.path}"). Update System prompt file in Claude provider settings.`;
+      case "empty":
+        return `Claude systemPromptFile at ${this.path} is empty. Add prompt text or clear System prompt file in Claude provider settings.`;
+      case "too_large":
+        return `Claude systemPromptFile at ${this.path} is ${this.bytes ?? "over"} UTF-8 bytes, exceeding the ${this.maxBytes ?? CLAUDE_SYSTEM_PROMPT_MAX_BYTES}-byte limit. Shorten the file and try again.`;
+      case "unreadable":
+        return `Claude could not read systemPromptFile at ${this.path}. Fix the path in Claude provider settings, then send the message again.`;
+    }
+  }
+}
+
+export const CLAUDE_CUSTOM_SYSTEM_PROMPT_MEMORY_CUE = `# Memory
+- Save durable user preferences, explicit feedback, non-obvious project context, and external reference pointers as concise files in your auto-memory directory with a short index line in \`MEMORY.md\`.
+- Update or remove stale entries instead of duplicating notes, and verify referenced files or symbols exist before relying on a memory.
+- Do not save ephemeral task state, code facts derivable from git or source files, or secrets/credentials.
+- When the user asks you to remember or forget something, write or remove it immediately.`;
 
 const isClaudeAgentSdkQueryRunnerError = Schema.is(ClaudeAgentSdkQueryRunnerError);
 
@@ -2737,6 +2779,7 @@ export function makeClaudeQueryOptions(input: {
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
+  readonly systemPromptFileText?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
   /**
@@ -2755,6 +2798,8 @@ export function makeClaudeQueryOptions(input: {
     "dangerously-skip-permissions": launchArgSkipPermissions,
     "append-system-prompt": launchArgAppendSystemPrompt,
     "append-system-prompt-file": _launchArgAppendSystemPromptFile,
+    "system-prompt": _launchArgSystemPrompt,
+    "system-prompt-file": _launchArgSystemPromptFile,
     // The SDK replaces this flag with options.settings, so it arrives read as sdkSettings.
     settings: _launchArgSettings,
     ...extraArgs
@@ -2890,10 +2935,8 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(environment === undefined ? {} : { env: environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
-    systemPrompt: {
-      type: "preset" as const,
-      preset: "claude_code" as const,
-      append: [
+    systemPrompt: (() => {
+      const dynamicAppend = [
         buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,
@@ -2911,8 +2954,23 @@ export function makeClaudeQueryOptions(input: {
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
         ...launchAppendSystemPrompt,
-      ].join("\n\n"),
-    },
+      ].join("\n\n");
+      return input.systemPromptFileText === undefined
+        ? {
+            type: "preset" as const,
+            preset: "claude_code" as const,
+            append: dynamicAppend,
+          }
+        : {
+            type: "custom" as const,
+            prompt: [
+              input.systemPromptFileText,
+              SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
+              [dynamicAppend, CLAUDE_CUSTOM_SYSTEM_PROMPT_MEMORY_CUE].join("\n\n"),
+            ],
+            snapshot: true,
+          };
+    })(),
     ...(deviceInstructions || browserInstructions || input.onStop !== undefined
       ? {
           hooks: {
@@ -2992,6 +3050,72 @@ const readClaudeAppendSystemPromptFile = Effect.fnUntraced(function* (input: {
     .pipe(
       Effect.mapError((cause) => new ClaudeAppendSystemPromptFileError({ path: filePath, cause })),
     );
+});
+
+const WINDOWS_DRIVE_ABSOLUTE_RE = /^[a-zA-Z]:[\\/]/;
+const WINDOWS_UNC_ABSOLUTE_RE = /^\\\\[^\\]+\\[^\\]+/;
+
+function isAbsoluteOrHomeSystemPromptPath(raw: string): boolean {
+  return (
+    raw.startsWith("~/") ||
+    raw.startsWith("~\\") ||
+    raw.startsWith("/") ||
+    WINDOWS_DRIVE_ABSOLUTE_RE.test(raw) ||
+    WINDOWS_UNC_ABSOLUTE_RE.test(raw)
+  );
+}
+
+const readClaudeSystemPromptFile = Effect.fnUntraced(function* (input: {
+  readonly settings: ClaudeSettings | undefined;
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly path: Path.Path;
+}) {
+  if (input.settings === undefined) return undefined;
+  const flags = parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags;
+  if (flags["system-prompt"] !== undefined) {
+    return yield* new ClaudeSystemPromptLaunchArgError({ flag: "--system-prompt" });
+  }
+  if (flags["system-prompt-file"] !== undefined) {
+    return yield* new ClaudeSystemPromptLaunchArgError({ flag: "--system-prompt-file" });
+  }
+  const configured = input.settings.systemPromptFile.trim();
+  if (configured.length === 0) return undefined;
+  if (!isAbsoluteOrHomeSystemPromptPath(configured)) {
+    return yield* new ClaudeSystemPromptFileError({ path: configured, reason: "not_absolute" });
+  }
+  const filePath = input.path.normalize(
+    expandHomePath(configured, yield* HostProcess.HomeDirectory),
+  );
+  const unreadable = (cause?: unknown) =>
+    new ClaudeSystemPromptFileError({
+      path: filePath,
+      reason: "unreadable",
+      ...(cause === undefined ? {} : { cause }),
+    });
+  const tooLarge = (bytes: number) =>
+    new ClaudeSystemPromptFileError({
+      path: filePath,
+      reason: "too_large",
+      bytes,
+      maxBytes: CLAUDE_SYSTEM_PROMPT_MAX_BYTES,
+    });
+  const info = yield* input.fileSystem.stat(filePath).pipe(Effect.mapError(unreadable));
+  if (info.type !== "File") return yield* unreadable();
+  if (Number(info.size) > CLAUDE_SYSTEM_PROMPT_MAX_BYTES) {
+    return yield* tooLarge(Number(info.size));
+  }
+  const rawBytes = yield* input.fileSystem.readFile(filePath).pipe(Effect.mapError(unreadable));
+  if (rawBytes.byteLength > CLAUDE_SYSTEM_PROMPT_MAX_BYTES) {
+    return yield* tooLarge(rawBytes.byteLength);
+  }
+  const text = yield* Effect.try({
+    try: () => new TextDecoder("utf-8", { fatal: true }).decode(rawBytes),
+    catch: unreadable,
+  });
+  if (text.trim().length === 0) {
+    return yield* new ClaudeSystemPromptFileError({ path: filePath, reason: "empty" });
+  }
+  return text.replace(/\r?\n$/, "");
 });
 
 export const CLAUDE_T3_MCP_TOOL_WILDCARD = "mcp__t3-code__*";
@@ -15443,23 +15567,32 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
 
           // Read before closing the live process so a bad path leaves it running.
-          const [appendSystemPromptFileText, toolSearchOverride, claudeInChrome] =
-            yield* Effect.all(
-              [
-                readClaudeAppendSystemPromptFile({
-                  settings: adapterOptions.settings,
-                  cwd: turnInput.runtimePolicy.cwd,
-                  fileSystem,
-                  path,
-                }),
-                resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
-                resolveClaudeInChrome(
-                  mcpSession?.capabilities?.has("preview") === true,
-                  turnInput.runtimePolicy.cwd,
-                ),
-              ],
-              { concurrency: "unbounded" },
-            );
+          const [
+            appendSystemPromptFileText,
+            systemPromptFileText,
+            toolSearchOverride,
+            claudeInChrome,
+          ] = yield* Effect.all(
+            [
+              readClaudeAppendSystemPromptFile({
+                settings: adapterOptions.settings,
+                cwd: turnInput.runtimePolicy.cwd,
+                fileSystem,
+                path,
+              }),
+              readClaudeSystemPromptFile({
+                settings: adapterOptions.settings,
+                fileSystem,
+                path,
+              }),
+              resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
+              resolveClaudeInChrome(
+                mcpSession?.capabilities?.has("preview") === true,
+                turnInput.runtimePolicy.cwd,
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
           const closingExisting =
             existing !== null && (yield* Ref.get(queryContext)) === existing ? existing : null;
           const closedExistingNativeThreadId =
@@ -15552,6 +15685,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onStop,
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
+            ...(systemPromptFileText === undefined ? {} : { systemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
           });

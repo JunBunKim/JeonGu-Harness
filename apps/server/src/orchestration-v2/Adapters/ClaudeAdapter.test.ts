@@ -1054,14 +1054,13 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
 
         const plain = yield* openWith("");
         const appended = yield* openWith(
-          '--append-system-prompt "Inline sentinel" --append-system-prompt-file rules.md --system-prompt Replacement',
+          '--append-system-prompt "Inline sentinel" --append-system-prompt-file rules.md',
         );
         const appendOf = (opts: ClaudeAdapter.ClaudeAgentSdkQueryOptions) =>
           (opts.systemPrompt as { readonly append?: string } | undefined)?.append;
         assert.equal(appendOf(appended), `${appendOf(plain)}\n\nFile sentinel\n\nInline sentinel`);
         assert.isUndefined(appended.extraArgs?.["append-system-prompt"]);
         assert.isUndefined(appended.extraArgs?.["append-system-prompt-file"]);
-        assert.equal(appended.extraArgs?.["system-prompt"], "Replacement");
 
         // regression: #15073 --settings merges beneath T3's settings and user tools
         const merged = yield* openWith(
@@ -1098,6 +1097,17 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       `--settings '{"env":{"ANTHROPIC_API_KEY":"secret-settings-key"},'`,
       () => new ClaudeAdapter.ClaudeSettingsLaunchArgError({}).message,
     ],
+    [
+      "--system-prompt Replacement",
+      () => new ClaudeAdapter.ClaudeSystemPromptLaunchArgError({ flag: "--system-prompt" }).message,
+    ],
+    [
+      "--system-prompt-file /abs/SYSTEM.md",
+      () =>
+        new ClaudeAdapter.ClaudeSystemPromptLaunchArgError({
+          flag: "--system-prompt-file",
+        }).message,
+    ],
   ] as const)("fails before opening Claude for %s", ([launchArgs, expectedMessage]) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1115,6 +1125,116 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         expectedMessage(cwd),
       );
     }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "replaces Claude preset with custom SYSTEM.md, dynamic boundary, and memory cue when systemPromptFile is set",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-sysprompt-" });
+        const home = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-claude-sysprompt-home-",
+        });
+        const absPath = NodePath.join(home, "SYSTEM.md");
+        const exactLimitPath = NodePath.join(home, "LIMIT.md");
+        yield* fileSystem.writeFileString(absPath, "# System\n\nFix root causes.\n");
+        yield* fileSystem.writeFileString(exactLimitPath, "a".repeat(16_384));
+
+        const expectCustom = (opts: ClaudeAdapter.ClaudeAgentSdkQueryOptions) => {
+          const sp = opts.systemPrompt;
+          if (
+            typeof sp !== "object" ||
+            sp === null ||
+            !("type" in sp) ||
+            sp.type !== "custom" ||
+            !Array.isArray(sp.prompt)
+          ) {
+            return assert.fail("expected custom array systemPrompt");
+          }
+          return { snapshot: sp.snapshot, prompt: sp.prompt };
+        };
+        const openWith = (systemPromptFile: string, launchArgs = "") =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const h = yield* makeClaudeHarness({
+                settings: { ...DEFAULT_CLAUDE_SETTINGS, systemPromptFile, launchArgs },
+                runtimePolicy: { cwd },
+              });
+              yield* h.startTurn("Check custom prompt");
+              return expectCustom(h.claude.latestOptions()!);
+            }),
+          );
+
+        const fromAbs = yield* openWith(absPath, '--append-system-prompt "Extra tail"');
+        assert.equal(fromAbs.snapshot, true);
+        assert.equal(fromAbs.prompt.length, 3);
+        assert.equal(fromAbs.prompt[0], "# System\n\nFix root causes.");
+        assert.equal(fromAbs.prompt[1], "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__");
+        assert.include(fromAbs.prompt[2]!, "<runtime_info>");
+        assert.include(fromAbs.prompt[2]!, "Extra tail");
+        assert.include(fromAbs.prompt[2]!, ClaudeAdapter.CLAUDE_CUSTOM_SYSTEM_PROMPT_MEMORY_CUE);
+
+        const fromHome = yield* openWith("~/SYSTEM.md").pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+        );
+        assert.equal(fromHome.snapshot, true);
+        assert.equal(fromHome.prompt[0], "# System\n\nFix root causes.");
+
+        const atLimit = yield* openWith(exactLimitPath);
+        assert.equal(atLimit.prompt[0]!.length, 16_384);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "fails closed before opening Claude on relative, missing, empty, or oversized systemPromptFile",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-claude-sysprompt-bad-",
+        });
+        const emptyPath = NodePath.join(cwd, "EMPTY.md");
+        const oversizedPath = NodePath.join(cwd, "TOO_BIG.md");
+        const missingPath = NodePath.join(cwd, "MISSING.md");
+        yield* fileSystem.writeFileString(emptyPath, "   \r\n\t ");
+        yield* fileSystem.writeFileString(oversizedPath, "b".repeat(16_385));
+
+        const err = (
+          path: string,
+          reason: "not_absolute" | "unreadable" | "empty" | "too_large",
+          bytes?: number,
+        ) =>
+          new ClaudeAdapter.ClaudeSystemPromptFileError({
+            path,
+            reason,
+            ...(bytes === undefined ? {} : { bytes, maxBytes: 16_384 }),
+          }).message;
+        const cases = [
+          ["SYSTEM.md", err("SYSTEM.md", "not_absolute")],
+          ["./SYSTEM.md", err("./SYSTEM.md", "not_absolute")],
+          ["\\SYSTEM.md", err("\\SYSTEM.md", "not_absolute")],
+          [missingPath, err(missingPath, "unreadable")],
+          [cwd, err(cwd, "unreadable")],
+          [emptyPath, err(emptyPath, "empty")],
+          [oversizedPath, err(oversizedPath, "too_large", 16_385)],
+        ] as const;
+
+        for (const [systemPromptFile, expected] of cases) {
+          const h = yield* makeClaudeHarness({
+            settings: { ...DEFAULT_CLAUDE_SETTINGS, systemPromptFile },
+            runtimePolicy: { cwd },
+          });
+          const exit = yield* h.startTurn("Hello").pipe(Effect.exit);
+          assert.equal(h.claude.processCount(), 0);
+          assert.isTrue(Exit.isFailure(exit));
+          if (!Exit.isFailure(exit)) continue;
+          assert.equal(
+            makeProviderFailure({ cause: exit.cause, class: "provider_error" }).message,
+            expected,
+          );
+        }
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect(

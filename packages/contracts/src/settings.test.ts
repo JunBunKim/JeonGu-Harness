@@ -141,6 +141,13 @@ describe("custom model settings", () => {
       { slug: "named", name: "Named", capabilities },
     ]);
   });
+
+  it("defaults systemPromptFile to empty string and trims configured paths", () => {
+    expect(decodeClaudeSettings({}).systemPromptFile).toBe("");
+    expect(
+      decodeClaudeSettings({ systemPromptFile: "  ~/.jeongu/SYSTEM.md  " }).systemPromptFile,
+    ).toBe("~/.jeongu/SYSTEM.md");
+  });
 });
 
 describe("resolveIdleCompaction", () => {
