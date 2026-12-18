@@ -21,6 +21,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -527,5 +528,125 @@ describe("BackgroundCompactionService", () => {
       yield* Deferred.await(finished);
       expect({ reads, gets }).toEqual({ reads: 2, gets: 2 });
     }).pipe(Effect.provide(BackgroundCompactionService.layer), Effect.scoped),
+  );
+
+  it.effect(
+    "fences preparation and drops prepared compactions when nativeContextRollover is enabled",
+    () =>
+      Effect.gen(function* () {
+        expect(
+          BackgroundCompactionService.isBackgroundCompactionAllowed({
+            backgroundCompactionEnabled: true,
+            nativeContextRollover: false,
+          }),
+        ).toBe(true);
+        expect(
+          BackgroundCompactionService.isBackgroundCompactionAllowed({
+            backgroundCompactionEnabled: true,
+            nativeContextRollover: true,
+          }),
+        ).toBe(false);
+        expect(
+          BackgroundCompactionService.isBackgroundCompactionAllowed({
+            backgroundCompactionEnabled: false,
+            nativeContextRollover: false,
+          }),
+        ).toBe(false);
+
+        const activeRun = run(2, { status: "running" });
+        const turnUsageEvent: OrchestrationV2DomainEvent = {
+          id: EventId.make("event-turn-usage"),
+          type: "provider-turn.updated",
+          threadId,
+          runId: activeRun.id,
+          occurredAt: now,
+          payload: {
+            id: ProviderTurnId.make("turn-2"),
+            providerThreadId,
+            runAttemptId: activeRun.activeAttemptId,
+            status: "running",
+            tokenUsage: usage(60_000, 1),
+          },
+        } as unknown as OrchestrationV2DomainEvent;
+
+        const makeProjections = () =>
+          ({
+            getRun: () => Effect.succeed(activeRun),
+            getThreadRecords: () => Effect.succeed({ providerThreads: [providerThread] }),
+          }) as never;
+
+        // When nativeContextRollover is enabled up front, background compaction never prepares.
+        let fencedPrepares = 0;
+        const fencedDone = yield* Deferred.make<void>();
+        const fencedService = yield* BackgroundCompactionService.make.pipe(
+          Effect.provideService(ProjectionStoreV2, makeProjections()),
+          Effect.provideService(ProviderSessionManagerV2, {
+            get: () =>
+              Effect.succeedSome({
+                prepareCompaction: () =>
+                  Effect.sync(() => {
+                    fencedPrepares++;
+                    return compaction.prepared;
+                  }),
+              }),
+          } as never),
+          Effect.provideService(ServerSettingsService, {
+            streamChanges: Stream.never,
+            getSettings: Effect.succeed({
+              backgroundCompactionEnabled: true,
+              nativeContextRollover: true,
+            }),
+          } as never),
+        );
+        yield* fencedService.start(
+          Stream.make(turnUsageEvent).pipe(
+            Stream.concat(
+              Stream.fromEffect(Deferred.succeed(fencedDone, undefined)).pipe(Stream.drain),
+            ),
+          ),
+        );
+        yield* Deferred.await(fencedDone);
+        const compactions = yield* BackgroundCompactionService.BackgroundCompactions;
+        expect(fencedPrepares).toBe(0);
+        expect(yield* compactions.has(providerThreadId)).toBe(false);
+
+        // When nativeContextRollover starts false, preparation succeeds; turning it on drops and discards it.
+        const settingsChanges = yield* Queue.unbounded<{
+          readonly backgroundCompactionEnabled: boolean;
+          readonly nativeContextRollover: boolean;
+        }>();
+        let currentSettings = {
+          backgroundCompactionEnabled: true,
+          nativeContextRollover: false,
+        };
+        const preparedStarted = yield* Deferred.make<void>();
+        const discarded = yield* Deferred.make<void>();
+        const liveService = yield* BackgroundCompactionService.make.pipe(
+          Effect.provideService(ProjectionStoreV2, makeProjections()),
+          Effect.provideService(ProviderSessionManagerV2, {
+            get: () =>
+              Effect.succeedSome({
+                compactionRequiresUnpinnedHead: true,
+                prepareCompaction: () =>
+                  Deferred.succeed(preparedStarted, undefined).pipe(Effect.as(compaction.prepared)),
+                discardPreparedCompaction: () =>
+                  Deferred.succeed(discarded, undefined).pipe(Effect.asVoid),
+              }),
+          } as never),
+          Effect.provideService(ServerSettingsService, {
+            streamChanges: Stream.fromQueue(settingsChanges),
+            getSettings: Effect.sync(() => currentSettings),
+          } as never),
+        );
+        yield* liveService.start(Stream.make(turnUsageEvent));
+        yield* Deferred.await(preparedStarted);
+        yield* compactions.settled(providerThreadId);
+        expect(yield* compactions.ready(providerThreadId)).toBeDefined();
+
+        currentSettings = { backgroundCompactionEnabled: true, nativeContextRollover: true };
+        yield* Queue.offer(settingsChanges, currentSettings);
+        yield* Deferred.await(discarded);
+        expect(yield* compactions.has(providerThreadId)).toBe(false);
+      }).pipe(Effect.provide(BackgroundCompactionService.layer), Effect.scoped),
   );
 });

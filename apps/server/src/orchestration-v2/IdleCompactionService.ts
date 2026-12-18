@@ -6,6 +6,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   scheduledTaskThreadMode,
   type RunId,
+  type ServerSettings,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -17,11 +18,17 @@ import * as Stream from "effect/Stream";
 
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked } from "../serverActivation.ts";
-import * as ServerSettings from "../serverSettings.ts";
+import * as Settings from "../serverSettings.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+
+export function isIdleCompactionFenced(
+  settings: Pick<ServerSettings, "nativeContextRollover">,
+): boolean {
+  return settings.nativeContextRollover === true;
+}
 
 /**
  * Sends `/compact` to an idle Claude thread shortly before its prompt cache expires, or right
@@ -31,7 +38,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const settings = yield* ServerSettings.ServerSettingsService;
+  const settings = yield* Settings.ServerSettingsService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const backgroundCompactions = yield* BackgroundCompactions;
 
@@ -72,6 +79,7 @@ export const make = Effect.gen(function* () {
           : thread.providerInstanceId === "claudeAgent";
         const mode = resolveIdleCompaction(current, thread.providerInstanceId);
         if (
+          isIdleCompactionFenced(current) ||
           !claudeInstance ||
           mode === "off" ||
           !resolveProjectProviderInstanceEnabled(
@@ -113,6 +121,7 @@ export const make = Effect.gen(function* () {
         );
         const recordsMode = resolveIdleCompaction(current, records.thread.providerInstanceId);
         if (
+          isIdleCompactionFenced(current) ||
           recordsMode === "off" ||
           (recordsMode !== "beforeCacheExpires" && nextRunMs === null) ||
           !resolveProjectProviderInstanceEnabled(

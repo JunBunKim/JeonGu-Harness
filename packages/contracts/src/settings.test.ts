@@ -399,6 +399,19 @@ describe("server model preferences", () => {
   });
 });
 
+describe("nativeContextRollover", () => {
+  it("defaults to false and preserves explicit boolean values in settings and patches", () => {
+    expect(decodeServerSettings({}).nativeContextRollover).toBe(false);
+    expect(decodeServerSettings({ nativeContextRollover: true }).nativeContextRollover).toBe(true);
+    expect(decodeServerSettingsPatch({ nativeContextRollover: true })).toEqual({
+      nativeContextRollover: true,
+    });
+    expect(decodeServerSettingsPatch({ nativeContextRollover: false })).toEqual({
+      nativeContextRollover: false,
+    });
+  });
+});
+
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {

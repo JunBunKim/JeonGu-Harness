@@ -5,6 +5,7 @@ import type {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  ServerSettings,
   ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -20,7 +21,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import { forkParked } from "../serverActivation.ts";
-import * as ServerSettings from "../serverSettings.ts";
+import * as Settings from "../serverSettings.ts";
 import {
   invalidatesBackgroundCompaction,
   shouldPrepareBackgroundCompaction,
@@ -197,6 +198,12 @@ export const layer = Layer.sync(BackgroundCompactions, () => {
   });
 });
 
+export function isBackgroundCompactionAllowed(
+  settings: Pick<ServerSettings, "backgroundCompactionEnabled" | "nativeContextRollover">,
+): boolean {
+  return settings.backgroundCompactionEnabled && !settings.nativeContextRollover;
+}
+
 /**
  * Prepares a provider's native compaction on a copy of a session while its turn keeps working,
  * once the session nears the provider's own compaction point. Turn start applies it.
@@ -205,9 +212,9 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const compactions = yield* BackgroundCompactions;
-  const settings = yield* ServerSettings.ServerSettingsService;
+  const settings = yield* Settings.ServerSettingsService;
   const enabled = settings.getSettings.pipe(
-    Effect.map((current) => current.backgroundCompactionEnabled),
+    Effect.map(isBackgroundCompactionAllowed),
     Effect.orElseSucceed(() => false),
   );
 
@@ -517,7 +524,7 @@ export const make = Effect.gen(function* () {
     yield* forkParked(Stream.runForEach(events, onEvent));
     yield* forkParked(
       settings.streamChanges.pipe(
-        Stream.map((current) => current.backgroundCompactionEnabled),
+        Stream.map(isBackgroundCompactionAllowed),
         Stream.changes,
         Stream.filter((on) => !on),
         Stream.runForEach(() => drop(() => true, "turned off")),
