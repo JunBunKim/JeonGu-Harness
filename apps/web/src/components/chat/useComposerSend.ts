@@ -449,6 +449,8 @@ export function useComposerSend(input: ComposerSendInput) {
     composerRef,
     promptRef,
     runtimeMode,
+    interactionMode: jeonguMode.interactionMode,
+    providerInstanceEntries,
     startFromOrigin,
     worktreeRepositories,
     resetLocalDispatch,
@@ -1644,8 +1646,8 @@ export function useComposerSend(input: ComposerSendInput) {
 
     const needsJeonGuModeSync =
       jeonguModeDirty ||
-      jeonguMode.stickyGovernance !== "guarded" ||
-      jeonguMode.oneShotGovernance !== null;
+      (isLocalDraftThread &&
+        (jeonguMode.stickyGovernance !== "guarded" || jeonguMode.oneShotGovernance !== null));
     if (failure === null && needsJeonGuModeSync) {
       const modeResult = await setJeonGuMode({
         environmentId,

@@ -6,10 +6,11 @@ import { Toggle } from "../ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import {
   activeJeonGuModeStop,
-  CODEX_INTERROGATE_DISABLED_REASON,
-  isInterrogateSupportedForProvider,
+  interrogateDisabledReasonForProvider,
   isJeonGuOneShotActive,
+  isJeonGuOneShotDisabled,
   ONE_SHOT_INTERROGATE_DISABLED_REASON,
+  ONE_SHOT_STICKY_DIRECT_DISABLED_REASON,
   selectJeonGuModeStop,
   toggleJeonGuOneShot,
   type JeonGuComposerMode,
@@ -64,8 +65,8 @@ export function JeonGuModeControl({
 }) {
   const activeStop = activeJeonGuModeStop(mode);
   const oneShot = isJeonGuOneShotActive(mode);
-  const canInterrogate = isInterrogateSupportedForProvider(provider);
-  const oneShotDisabled = disabled || activeStop === "interrogate";
+  const interrogateDisabledReason = interrogateDisabledReasonForProvider(provider);
+  const oneShotDisabled = disabled || isJeonGuOneShotDisabled(mode);
   const onStop = (values: ReadonlyArray<string>) => {
     const picked = values[0] ?? (oneShot ? activeStop : undefined);
     if (picked !== "interrogate" && picked !== "guarded" && picked !== "direct") return;
@@ -75,7 +76,7 @@ export function JeonGuModeControl({
   const interrogateItem = (
     <ToggleGroupItem
       value="interrogate"
-      disabled={disabled || !canInterrogate}
+      disabled={disabled || interrogateDisabledReason !== null}
       aria-label="Interrogate mode"
       data-jeongu-mode-stop="interrogate"
     >
@@ -85,9 +86,11 @@ export function JeonGuModeControl({
   const oneShotTip =
     activeStop === "interrogate"
       ? ONE_SHOT_INTERROGATE_DISABLED_REASON
-      : oneShot
-        ? "Direct applies to this turn only; next turn reverts to Guarded."
-        : "Apply Direct for this turn only (reverts to Guarded).";
+      : activeStop === "direct" && !oneShot
+        ? ONE_SHOT_STICKY_DIRECT_DISABLED_REASON
+        : oneShot
+          ? "Direct applies to this turn only; next turn reverts to Guarded."
+          : "Apply Direct for this turn only (reverts to Guarded).";
   return (
     <div
       data-jeongu-mode-control="true"
@@ -102,11 +105,11 @@ export function JeonGuModeControl({
         onValueChange={onStop}
         aria-label="JeonGu execution mode"
       >
-        {canInterrogate ? (
+        {interrogateDisabledReason === null ? (
           interrogateItem
         ) : (
           <SharedTooltipTrigger
-            label={CODEX_INTERROGATE_DISABLED_REASON}
+            label={interrogateDisabledReason}
             side="top"
             render={<span className="inline-flex" />}
           >

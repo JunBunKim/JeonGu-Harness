@@ -21,12 +21,33 @@ export const DEFAULT_JEONGU_COMPOSER_MODE: JeonGuComposerMode = {
 
 export const CODEX_INTERROGATE_DISABLED_REASON =
   "Interrogate is disabled on Codex threads until sandbox and external MCP verification passes.";
+export const UNVERIFIED_PROVIDER_INTERROGATE_DISABLED_REASON =
+  "Interrogate is currently enabled only on verified providers (Claude and Antigravity).";
 export const ONE_SHOT_INTERROGATE_DISABLED_REASON =
   "One-turn override (1×) is disabled in Interrogate mode.";
+export const ONE_SHOT_STICKY_DIRECT_DISABLED_REASON =
+  "Already in sticky Direct mode. Switch to Guarded to use a one-turn Direct (1×) override.";
 
 export const isInterrogateSupportedForProvider = (
   provider: ProviderDriverKind | null | undefined,
-): boolean => provider !== "codex";
+): boolean => provider === "claudeAgent" || provider === "antigravity";
+
+export const interrogateDisabledReasonForProvider = (
+  provider: ProviderDriverKind | null | undefined,
+): string | null =>
+  isInterrogateSupportedForProvider(provider)
+    ? null
+    : provider === "codex"
+      ? CODEX_INTERROGATE_DISABLED_REASON
+      : UNVERIFIED_PROVIDER_INTERROGATE_DISABLED_REASON;
+
+export const clampInteractionModeForProvider = (
+  interactionMode: ProviderInteractionMode,
+  provider: ProviderDriverKind | null | undefined,
+): ProviderInteractionMode =>
+  interactionMode === "plan" && !isInterrogateSupportedForProvider(provider)
+    ? "default"
+    : interactionMode;
 
 export function resolveJeonGuComposerMode(input: {
   readonly interactionMode: ProviderInteractionMode;
@@ -35,10 +56,7 @@ export function resolveJeonGuComposerMode(input: {
   readonly provider: ProviderDriverKind | null | undefined;
 }): JeonGuComposerMode {
   const gov = input.localOverride ?? input.serverState ?? DEFAULT_JEONGU_COMPOSER_MODE;
-  const clamped: ProviderInteractionMode =
-    input.interactionMode === "plan" && !isInterrogateSupportedForProvider(input.provider)
-      ? "default"
-      : input.interactionMode;
+  const clamped = clampInteractionModeForProvider(input.interactionMode, input.provider);
   return {
     interactionMode: clamped,
     stickyGovernance: gov.stickyGovernance,
@@ -56,6 +74,10 @@ export const activeJeonGuModeStop = (mode: JeonGuComposerMode): JeonGuModeStop =
 export const isJeonGuOneShotActive = (mode: JeonGuComposerMode): boolean =>
   mode.interactionMode !== "plan" && mode.oneShotGovernance !== null;
 
+export const isJeonGuOneShotDisabled = (mode: JeonGuComposerMode): boolean =>
+  mode.interactionMode === "plan" ||
+  (mode.oneShotGovernance === null && mode.stickyGovernance === "direct");
+
 export const selectJeonGuModeStop = (
   current: JeonGuComposerMode,
   stop: JeonGuModeStop,
@@ -72,7 +94,7 @@ export const selectJeonGuModeStop = (
     : { interactionMode: "default", stickyGovernance: stop, oneShotGovernance: null };
 
 export const toggleJeonGuOneShot = (current: JeonGuComposerMode): JeonGuComposerMode =>
-  current.interactionMode === "plan"
+  isJeonGuOneShotDisabled(current)
     ? current
     : current.oneShotGovernance !== null
       ? {
