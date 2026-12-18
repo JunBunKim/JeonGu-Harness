@@ -3488,11 +3488,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         })
         .pipe(Effect.flip);
       assert.instanceOf(staleAutoSettle, Orchestrator.OrchestratorDispatchError);
+      const lifecycleSnapshotAt =
+        preAutoProjection.thread.lastVisitedAt === null
+          ? preAutoProjection.thread.updatedAt
+          : DateTime.max(
+              preAutoProjection.thread.updatedAt,
+              preAutoProjection.thread.lastVisitedAt,
+            );
       yield* orchestrator.dispatch({
         type: "thread.auto-settle",
         commandId: CommandId.make("runtime-layer-lifecycle-auto-settle"),
         threadId,
-        snapshotAt: preAutoProjection.thread.updatedAt,
+        snapshotAt: lifecycleSnapshotAt,
       });
       const autoSettledProjection = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(autoSettledProjection.thread.settledOverride, "settled");
@@ -3537,7 +3544,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         type: "thread.auto-settle",
         commandId: CommandId.make("runtime-layer-lifecycle-settle"),
         threadId,
-        snapshotAt: thread.updatedAt,
+        snapshotAt: DateTime.max(thread.updatedAt, lifecycleSnapshotAt),
         settledAt,
       });
       const settledProjection = yield* orchestrator.getThreadProjection(threadId);
