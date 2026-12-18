@@ -406,6 +406,16 @@ describe("nativeContextRollover", () => {
   });
 });
 
+describe("sqliteRetentionEnabled", () => {
+  it("defaults to false and preserves explicit boolean values", () => {
+    expect(DEFAULT_SERVER_SETTINGS.sqliteRetentionEnabled).toBe(false);
+    expect(decodeServerSettings({}).sqliteRetentionEnabled).toBe(false);
+    expect(decodeServerSettings({ sqliteRetentionEnabled: true }).sqliteRetentionEnabled).toBe(
+      true,
+    );
+  });
+});
+
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {

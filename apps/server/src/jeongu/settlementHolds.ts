@@ -63,7 +63,7 @@ interface SettlementHoldDbRow {
   readonly expires_at: string | null;
 }
 
-const normalizeIso = (iso: string): string => {
+export const normalizeSettlementHoldIso = (iso: string): string => {
   const parsed = DateTime.make(iso);
   return Option.isSome(parsed) ? DateTime.formatIso(parsed.value) : iso;
 };
@@ -75,8 +75,8 @@ export const upsertSettlementHold = Effect.fn("SettlementHolds.upsert")(function
   const createdAt =
     input.createdAt === undefined
       ? DateTime.formatIso(yield* DateTime.now)
-      : normalizeIso(input.createdAt);
-  const expiresAt = input.expiresAt == null ? null : normalizeIso(input.expiresAt);
+      : normalizeSettlementHoldIso(input.createdAt);
+  const expiresAt = input.expiresAt == null ? null : normalizeSettlementHoldIso(input.expiresAt);
   yield* sql`
     INSERT INTO jeongu_settlement_holds (thread_id, hold_kind, hold_key, reason, created_at, expires_at)
     VALUES (${input.threadId}, ${input.holdKind}, ${input.holdKey}, ${input.reason}, ${createdAt}, ${expiresAt})
@@ -100,7 +100,7 @@ export const listActiveSettlementHolds = Effect.fn("SettlementHolds.listActive")
   nowIso: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const normalizedNow = normalizeIso(nowIso);
+  const normalizedNow = normalizeSettlementHoldIso(nowIso);
   const rows = yield* sql<SettlementHoldDbRow>`
     SELECT thread_id, hold_kind, hold_key, reason, created_at, expires_at
     FROM jeongu_settlement_holds
