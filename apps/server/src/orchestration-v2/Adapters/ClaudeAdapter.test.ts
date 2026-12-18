@@ -3998,6 +3998,95 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "defers skill frontmatter with skills: [] and inline SKILL.md dispatch when deferSkillFrontmatter is enabled",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-defer-skills-" });
+        const reviewSkillPath = path.join(homePath, "skills", "review", "SKILL.md");
+        yield* fs.makeDirectory(path.dirname(reviewSkillPath), { recursive: true });
+        yield* fs.writeFileString(reviewSkillPath, "---\nname: review\n---\nReview the diff.\n");
+
+        const defaultOpts = ClaudeAdapter.makeClaudeQueryOptions({
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          nativeThreadId: "native-defer-default",
+          resume: false,
+          cwd: homePath,
+          settings: DEFAULT_CLAUDE_SETTINGS,
+        });
+        assert.isFalse("skills" in defaultOpts);
+
+        const deferredOpts = ClaudeAdapter.makeClaudeQueryOptions({
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          nativeThreadId: "native-defer-enabled",
+          resume: false,
+          cwd: homePath,
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, deferSkillFrontmatter: true },
+        });
+        assert.deepStrictEqual(deferredOpts.skills, []);
+
+        const policy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy({
+          cwd: homePath,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        assert.equal(
+          ClaudeAdapter.claudeEffectiveQueryPolicyKey(policy, {}, undefined, false),
+          ClaudeAdapter.claudeEffectiveQueryPolicyKey(policy, {}),
+        );
+        assert.notEqual(
+          ClaudeAdapter.claudeEffectiveQueryPolicyKey(policy, {}, undefined, true),
+          ClaudeAdapter.claudeEffectiveQueryPolicyKey(policy, {}, undefined, false),
+        );
+
+        const skills = new Map([["review", { path: reviewSkillPath }]]);
+        assert.deepEqual(
+          ClaudeAdapter.makeClaudeUserMessage({
+            text: "$review focus on auth",
+            skills,
+            deferSkillFrontmatter: true,
+          }).message.content,
+          [
+            {
+              type: "text",
+              text: `$review [The user invoked this skill. Follow the instructions at: ${reviewSkillPath}] focus on auth`,
+            },
+          ],
+        );
+        assert.equal(
+          ClaudeAdapter.makeClaudeUserMessage({
+            text: "/goal finish with $review",
+            skills,
+            deferSkillFrontmatter: true,
+          }).message.content,
+          `/goal finish with $review [The user invoked this skill. Follow the instructions at: ${reviewSkillPath}]`,
+        );
+
+        const h = yield* makeClaudeHarness({
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath, deferSkillFrontmatter: true },
+          runtimePolicy: { cwd: homePath },
+        });
+        const attachment = ChatFileAttachment.make({
+          type: "file",
+          id: ChatAttachmentId.make("defer-skill-12345678-1234-1234-1234-123456789abc"),
+          name: "spec.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 4,
+        });
+        yield* h.startTurn("$review check auth", { attachments: [attachment] });
+        const note = `\n\n[Attached file "spec.pdf" is saved at: ${path.join(h.attachmentsDir, attachmentRelativePath(attachment)!)}]`;
+        assert.deepStrictEqual(h.claude.latestOptions()?.skills, []);
+        assert.deepEqual(h.claude.offers()[0]?.message.content, [
+          {
+            type: "text",
+            text: `Ultrathink:\n$review [The user invoked this skill. Follow the instructions at: ${reviewSkillPath}] check auth${note}`,
+          },
+        ]);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #48542 #34393 installed skills decline steering and ignore handoff history
   it.effect(
     "declines steering an installed skill and ignores skills inside inline handoff history",

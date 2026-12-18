@@ -893,6 +893,15 @@ export const ClaudeSettings = makeProviderSettingsSchema(
         providerSettingsForm: { control: "switch" },
       }),
     ),
+    deferSkillFrontmatter: Schema.Boolean.pipe(
+      Schema.withDecodingDefault(Effect.succeed(false)),
+      Schema.annotateKey({
+        title: "Defer skill frontmatter",
+        description:
+          "Omit eager skill frontmatter on turn 1 (~7,400 tokens). Explicit $skill mentions still load SKILL.md on demand. Off by default.",
+        providerSettingsForm: { control: "switch" },
+      }),
+    ),
     customModels: Schema.Array(CustomModelSetting).pipe(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
@@ -942,6 +951,7 @@ export const ClaudeSettings = makeProviderSettingsSchema(
       "homePath",
       "systemPromptFile",
       "enableArtifact",
+      "deferSkillFrontmatter",
       "autoCompactWindow",
       "idleCompaction",
       "launchArgs",
