@@ -55,6 +55,7 @@ const clientLaunchHarness = (input: {
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly fallbackModel?: ModelSelection;
   readonly providers?: readonly ServerProvider[];
+  readonly defaultProjectScripts?: ReadonlyArray<import("@t3tools/contracts").ProjectScript>;
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
   readonly defaultAutoPull?: boolean;
@@ -97,6 +98,9 @@ const clientLaunchHarness = (input: {
       ...(input.defaultThreadEnvMode === undefined
         ? {}
         : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
+      ...(input.defaultProjectScripts === undefined
+        ? {}
+        : { defaultProjectScripts: [...input.defaultProjectScripts] }),
       ...(input.overrideModel === undefined
         ? {}
         : {
@@ -1862,5 +1866,73 @@ it.effect(
         expect(launched).toHaveLength(0);
         expect(warnings.filter((w) => w.includes(altPath))).toHaveLength(1);
       }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "refuses MCP t3_project_create and t3_project_update attempts to add, change, or clear runBeforeReview scripts",
+  () =>
+    Effect.gen(function* () {
+      const ownerGate = {
+        id: "pre-check",
+        name: "PreCheck",
+        command: "vp run check",
+        icon: "lint" as const,
+        runOnWorktreeCreate: false,
+        runBeforeReview: true,
+      };
+      const regular = {
+        id: "dev",
+        name: "Dev",
+        command: "vp dev",
+        icon: "play" as const,
+        runOnWorktreeCreate: false,
+      };
+      const { projectId, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+        defaultProjectScripts: [ownerGate],
+      });
+
+      const invalidReq = [{ isFailure: true, result: { code: "invalid_request" } }];
+      // 1. t3_project_create cannot register a runBeforeReview script
+      expect(
+        yield* call("t3_project_create", {
+          title: "Injected",
+          workspaceRoot: "/projects/injected",
+          scripts: [ownerGate],
+        }),
+      ).toMatchObject(invalidReq);
+
+      // 2. t3_project_update cannot clear/drop the owner's runBeforeReview script
+      expect(yield* call("t3_project_update", { projectId, scripts: [regular] })).toMatchObject(
+        invalidReq,
+      );
+      // 3. t3_project_update cannot swap the owner's command or name
+      expect(
+        yield* call("t3_project_update", {
+          projectId,
+          scripts: [{ ...ownerGate, command: "exit 0" }],
+        }),
+      ).toMatchObject(invalidReq);
+      expect(
+        yield* call("t3_project_update", {
+          projectId,
+          scripts: [{ ...ownerGate, name: "Renamed" }],
+        }),
+      ).toMatchObject(invalidReq);
+      // 4. t3_project_update cannot add an extra fake runBeforeReview script
+      expect(
+        yield* call("t3_project_update", {
+          projectId,
+          scripts: [ownerGate, { ...regular, id: "fake", runBeforeReview: true }],
+        }),
+      ).toMatchObject(invalidReq);
+      // 5. Preserving the owner's runBeforeReview script intact allows editing other scripts
+      const okUpdate = yield* call("t3_project_update", {
+        projectId,
+        scripts: [ownerGate, regular],
+      });
+      expect(okUpdate).toMatchObject([{ isFailure: false }]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

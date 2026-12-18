@@ -157,7 +157,12 @@ import {
 import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
-import { assembleGitReviewBrief, containsReservedBriefSourceHeader } from "./gitReviewBrief.ts";
+import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import {
+  assembleGitReviewBrief,
+  containsReservedBriefSourceHeader,
+  containsReservedPreReviewHeader,
+} from "./gitReviewBrief.ts";
 import {
   interactionModeRank,
   refuseAgentModePick,
@@ -3429,6 +3434,12 @@ const make = Effect.gen(function* () {
           "Caller-supplied `task` cannot contain a `BRIEF_SOURCE:` header line; `BRIEF_SOURCE:` headers are reserved for server-assembled `gitReview` briefs.",
         );
       }
+      if (input.task !== undefined && containsReservedPreReviewHeader(input.task)) {
+        return yield* failure(
+          "invalid_request",
+          "Caller-supplied `task` cannot contain a `PRE_REVIEW_CHECK:` header line; `PRE_REVIEW_CHECK:` headers are reserved for server-assembled `gitReview` briefs.",
+        );
+      }
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined
@@ -3615,7 +3626,23 @@ const make = Effect.gen(function* () {
             project?.workspaceRoot,
             parent.thread.worktreePath ?? undefined,
           ].filter((root): root is string => typeof root === "string" && root.length > 0);
-          const assembledBrief = yield* assembleGitReviewBrief(input.gitReview, allowedRoots);
+          const preReviewScripts =
+            project === undefined
+              ? []
+              : resolveProjectScripts(
+                  yield* serverSettings.getSettings.pipe(
+                    Effect.mapError((error) =>
+                      failure(
+                        "orchestration_error",
+                        `Unable to read server settings for pre-review checks: ${error.message}`,
+                      ),
+                    ),
+                  ),
+                  project,
+                ).filter((script) => script.runBeforeReview === true);
+          const assembledBrief = yield* assembleGitReviewBrief(input.gitReview, allowedRoots, {
+            preReviewScripts,
+          });
           dispatchedTask = taskPrompt({ task: assembledBrief, role: "review" });
         }
       } else {

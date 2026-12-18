@@ -9,6 +9,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
+  type ProjectScript,
   type TaskFolderError,
   type Project as ProjectRecord,
   type RunId,
@@ -254,6 +255,37 @@ const withSavedProjectSettings = Effect.gen(function* () {
 const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
   Effect.orElseSucceed(() => (project: ProjectRecord) => project),
 );
+
+const preReviewScriptKey = (script: ProjectScript) =>
+  `${script.id}\0${script.name}\0${script.command}`;
+
+/** Owner-configured `runBeforeReview` scripts are immutable through MCP. */
+const assertPreReviewScriptsUnchanged = (
+  existing: ReadonlyArray<ProjectScript>,
+  incoming: ReadonlyArray<ProjectScript>,
+): Effect.Effect<void, OrchestratorMcpFailure> => {
+  const existingKeys = existing
+    .filter((s) => s.runBeforeReview === true)
+    .map(preReviewScriptKey)
+    .sort();
+  const incomingKeys = incoming
+    .filter((s) => s.runBeforeReview === true)
+    .map(preReviewScriptKey)
+    .sort();
+  if (
+    existingKeys.length === incomingKeys.length &&
+    existingKeys.every((key, i) => key === incomingKeys[i])
+  ) {
+    return Effect.void;
+  }
+  return Effect.fail(
+    new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message:
+        "MCP cannot add, modify, or remove project scripts marked runBeforeReview; only the owner can configure pre-review scripts in Settings.",
+    }),
+  );
+};
 
 const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
 
@@ -1037,6 +1069,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message:
               "Creating a project does not set its default model; set defaultModelSelection afterwards with t3_project_update.",
           });
+        if (input.scripts?.some((script) => script.runBeforeReview === true)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "MCP cannot set runBeforeReview on project scripts; only the owner can configure pre-review scripts in Settings.",
+          });
+        }
         const commandId = yield* newCommandId();
         const created = yield* projects
           .create({ ...input, workspaceRoot, commandId, projectId: ProjectId.make(commandId) })
@@ -1050,6 +1089,22 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_project_update: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
       const projects = yield* Project.ProjectService;
+      if (input.scripts !== undefined) {
+        const existingProject = Option.getOrUndefined(
+          yield* projects.getById(input.projectId).pipe(Effect.mapError(unavailable)),
+        );
+        const existingScripts =
+          existingProject === undefined
+            ? []
+            : resolveProjectScripts(
+                yield* ServerSettings.ServerSettingsService.pipe(
+                  Effect.flatMap((service) => service.getSettings),
+                  Effect.mapError(unavailable),
+                ),
+                existingProject,
+              );
+        yield* assertPreReviewScriptsUnchanged(existingScripts, input.scripts);
+      }
       const updated = yield* projects
         .update({ ...input, commandId: yield* newCommandId() })
         .pipe(Effect.mapError(projectFailure));
