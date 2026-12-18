@@ -14,6 +14,7 @@ import { extractedTextPath } from "../attachmentPaths.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import { lockOwnerThreadTitle } from "../jeongu/ownerTitleLock.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
@@ -238,8 +239,36 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
   if (
     command.type !== "message.dispatch" &&
     (command.type !== "queued-run.edit" || command.attachments === undefined)
-  )
-    return yield* threads.dispatch(command);
+  ) {
+    const result = yield* threads.dispatch(command);
+    if (
+      command.type === "thread.metadata.update" &&
+      command.title !== undefined &&
+      !result.replayed
+    ) {
+      const metadataEvent = result.storedEvents.find(
+        (stored) => stored.event.type === "thread.metadata-updated",
+      );
+      const lockedTitle =
+        metadataEvent?.event.type === "thread.metadata-updated"
+          ? metadataEvent.event.payload.title
+          : command.title;
+      yield* lockOwnerThreadTitle({
+        threadId: command.threadId,
+        title: lockedTitle,
+        lockedBy: "owner",
+      }).pipe(
+        Effect.catchTags({
+          SqlError: (error) =>
+            Effect.logWarning("Failed to persist owner title lock", {
+              threadId: command.threadId,
+              cause: error,
+            }),
+        }),
+      );
+    }
+    return result;
+  }
   // An accepted edit's retry replays its receipt even if a later cleanup removed its files.
   if (command.type === "queued-run.edit" && !(yield* threads.hasReceipt(command.commandId))) {
     const config = yield* ServerConfig.ServerConfig;

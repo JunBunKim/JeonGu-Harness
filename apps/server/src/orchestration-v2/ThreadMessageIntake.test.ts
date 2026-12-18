@@ -56,10 +56,11 @@ const layerIntakeTest = ServerConfig.layerTest(process.cwd(), {
 );
 
 function makeIntakeRuntime(captured: Array<OrchestrationV2ServerCommand>) {
+  const databaseLayer = SqlitePersistence.layerMemory;
   const baseRuntime = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-message-intake" },
     ProviderAdapterRegistry.layerFromAdapters([]),
-    { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+    { databaseLayer, runEffectWorker: false },
   );
   const decoratedThreads = Layer.effect(
     ThreadManagementService.ThreadManagementService,
@@ -80,7 +81,7 @@ function makeIntakeRuntime(captured: Array<OrchestrationV2ServerCommand>) {
       });
     }),
   ).pipe(Layer.provide(baseRuntime));
-  return Layer.merge(baseRuntime, decoratedThreads);
+  return Layer.mergeAll(baseRuntime, decoratedThreads, databaseLayer);
 }
 
 it.effect("claims question uploads and passes readable paths through the V2 request command", () =>
