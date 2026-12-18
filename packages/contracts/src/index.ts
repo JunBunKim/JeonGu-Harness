@@ -79,6 +79,7 @@ export * from "./worktreeSetup.ts";
 export * from "./secretRequest.ts";
 export * from "./agentFeedback.ts";
 export * from "./proposalCard.ts";
+export * from "./jeonguMode.ts";
 export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";

@@ -35,6 +35,7 @@ import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
 import * as ProviderInstallationGate from "../src/provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../src/provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
+import * as JeonGuModeStore from "../src/jeongu/JeonGuModeStore.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
@@ -225,6 +226,8 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
+  /** Provides `JeonGuModeStore.layer` so story tests can exercise production mode directives. */
+  readonly jeonguModeStore?: boolean;
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -410,8 +413,11 @@ export function layerWithRegistry<Error>(
           ),
         ).pipe(Layer.provide(layerThreadWorktreeRestore)),
   );
+  const layerRuntimeCore = options.jeonguModeStore
+    ? RuntimeLayer.layerCore.pipe(Layer.provide(JeonGuModeStore.layer))
+    : RuntimeLayer.layerCore;
   const layerReplayRuntime = Layer.mergeAll(
-    RuntimeLayer.layerCore,
+    layerRuntimeCore,
     RuntimeLayer.layerEventSink,
     EffectOutbox.layer,
     // The same memoized instances the orchestrator and run execution service use.

@@ -40,6 +40,11 @@ import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
+import {
+  resolveJeonGuComposerMode,
+  type JeonGuComposerMode,
+  type JeonGuGovernanceSelection,
+} from "./chat/jeonguMode.logic";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
@@ -304,6 +309,7 @@ import { type TerminalContextDraft } from "../lib/terminalContext";
 import { collectInlineContextIds } from "../lib/composerContextReferences";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
+import { jeonguModeGet, jeonguModeSet } from "../state/jeonguMode";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
@@ -826,6 +832,12 @@ export default function ChatView(props: ChatViewProps) {
   const { resolvedTheme } = useTheme();
   const composerRuntimeMode = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.runtimeMode ?? null,
+  );
+  const composerInteractionMode = useComposerDraftStore(
+    (store) => store.getComposerDraft(composerDraftTarget)?.interactionMode ?? null,
+  );
+  const setComposerDraftInteractionMode = useComposerDraftStore(
+    (store) => store.setInteractionMode,
   );
   const composerActiveProvider = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.activeProvider ?? null,
@@ -2960,6 +2972,78 @@ export default function ChatView(props: ChatViewProps) {
     onDiffPanelOpen,
   });
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
+  const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
+  const jeonguModeQuery = useEnvironmentQuery(
+    isServerThread && activeThreadId !== null
+      ? jeonguModeGet({ environmentId, input: { threadId: activeThreadId } })
+      : null,
+  );
+  const { refresh: refreshJeonGuMode } = jeonguModeQuery;
+  const activeLatestRunModeKey = activeLatestRun
+    ? `${activeLatestRun.runId}:${activeLatestRun.status}`
+    : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads server mode state when a run starts or settles so consumed 1x overrides clear
+  useEffect(() => {
+    if (isServerThread && activeThreadId !== null && activeLatestRunModeKey !== null) {
+      refreshJeonGuMode();
+    }
+  }, [activeLatestRunModeKey, activeThreadId, isServerThread, refreshJeonGuMode]);
+  const setJeonGuModeCommand = useAtomCommand(jeonguModeSet, { reportFailure: false });
+  const [jeonguGovernanceByTargetKey, setJeonguGovernanceByTargetKey] = useState<
+    Record<string, JeonGuGovernanceSelection>
+  >({});
+  const localJeonGuGovernance = jeonguGovernanceByTargetKey[composerDraftTargetKey] ?? null;
+  const jeonguMode = resolveJeonGuComposerMode({
+    interactionMode:
+      composerInteractionMode ??
+      (isServerThread ? activeThread?.interactionMode : undefined) ??
+      DEFAULT_INTERACTION_MODE,
+    serverState: isServerThread ? jeonguModeQuery.data : null,
+    localOverride: localJeonGuGovernance,
+    provider: selectedProvider,
+  });
+  const handleJeonGuModeChangeStable = useStableCallback((next: JeonGuComposerMode) => {
+    const targetKey = composerDraftTargetKey;
+    const nextGovernance: JeonGuGovernanceSelection = {
+      stickyGovernance: next.stickyGovernance,
+      oneShotGovernance: next.oneShotGovernance,
+    };
+    setComposerDraftInteractionMode(composerDraftTarget, next.interactionMode);
+    if (isLocalDraftThread) {
+      setDraftThreadContext(composerDraftTarget, { interactionMode: next.interactionMode });
+    }
+    setJeonguGovernanceByTargetKey((current) => ({ ...current, [targetKey]: nextGovernance }));
+    if (isServerThread && activeThreadId !== null) {
+      void setJeonGuModeCommand({
+        environmentId,
+        input: {
+          threadId: activeThreadId,
+          stickyGovernance: next.stickyGovernance,
+          oneShotGovernance: next.oneShotGovernance,
+        },
+      }).then((result) => {
+        if (result._tag === "Success") {
+          setJeonguGovernanceByTargetKey((current) => {
+            if (current[targetKey] !== nextGovernance) return current;
+            const updated = { ...current };
+            delete updated[targetKey];
+            return updated;
+          });
+          refreshJeonGuMode();
+        }
+      });
+    }
+  });
+  const handleJeonGuModeSentStable = useStableCallback(() => {
+    setJeonguGovernanceByTargetKey((current) => {
+      if (!(composerDraftTargetKey in current)) return current;
+      const next = { ...current };
+      delete next[composerDraftTargetKey];
+      return next;
+    });
+    refreshJeonGuMode();
+  });
+
   const {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
@@ -2994,6 +3078,7 @@ export default function ChatView(props: ChatViewProps) {
     activeProjectCwd,
     serverConfig,
     runtimeMode,
+    interactionMode: jeonguMode.interactionMode,
     isWorking,
     // A waiting run is checkpoint drain; Stop there reaches its background work.
     runIsLive: (isWorking && activeRuntime?.status !== "waiting") || phase === "connecting",
@@ -3100,7 +3185,6 @@ export default function ChatView(props: ChatViewProps) {
     activePendingApproval === null &&
     pendingUserInputs.length === 0 &&
     !queuedRunEdit.isEditing;
-  const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
   const cancelHeldSendStable = useStableCallback(() => {
     cancelHeldComposerSend(composerDraftTargetKey);
@@ -3576,6 +3660,7 @@ export default function ChatView(props: ChatViewProps) {
     threadDetailLoading,
     activeEnvironmentUnavailable,
     runtimeMode,
+    interactionMode: jeonguMode.interactionMode,
     localCheckoutBranchMismatch,
     composerRef,
     persistThreadSettingsForNextTurn,
@@ -3603,6 +3688,9 @@ export default function ChatView(props: ChatViewProps) {
     knownIsGitRepo,
     phase,
     runtimeMode,
+    jeonguMode,
+    jeonguModeDirty: localJeonGuGovernance !== null,
+    onJeonGuModeSent: handleJeonGuModeSentStable,
     sendEnvMode,
     worktreeRepositories,
     startFromOrigin,
@@ -4520,6 +4608,8 @@ export default function ChatView(props: ChatViewProps) {
                                 respondingRequestIds={respondingRequestIds}
                                 runtimeMode={runtimeMode}
                                 defaultRuntimeMode={defaultRuntimeMode}
+                                jeonguMode={jeonguMode}
+                                onJeonGuModeChange={handleJeonGuModeChangeStable}
                                 lockedProvider={modelPickerLockedProvider}
                                 providerStatuses={providerStatuses as ServerProvider[]}
                                 providerCatalogKnown={serverConfig !== null}

@@ -2307,27 +2307,18 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       approvalPolicy: undefined,
       toolName: "Edit",
       toolInput: { file_path: "/workspace/target.txt", old_string: "before", new_string: "after" },
-      kind: "file-change",
-      decision: "accept" as const,
-      behavior: "allow",
     },
     {
       runtimeMode: "full-access" as const,
       approvalPolicy: undefined,
       toolName: "Bash",
       toolInput: { command: "echo after > target.txt" },
-      kind: "command",
-      decision: "cancel" as const,
-      behavior: "deny",
     },
     {
       runtimeMode: "full-access" as const,
       approvalPolicy: "never" as const,
       toolName: "Bash",
       toolInput: { command: "echo after > target.txt" },
-      kind: "command",
-      decision: undefined,
-      behavior: "deny",
     },
   ])("Plan-mode tool approval: $toolName in $runtimeMode (policy=$approvalPolicy)", (row) =>
     Effect.gen(function* () {
@@ -2352,24 +2343,8 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         h.harness.awaitRequest().pipe(Effect.map((req) => ({ type: "request", req }) as const)),
         Fiber.join(perm).pipe(Effect.map((result) => ({ type: "decision", result }) as const)),
       );
-      if (row.approvalPolicy === "never") {
-        assert.equal(first.type, "decision");
-        if (first.type === "decision") assert.equal(first.result?.behavior, "deny");
-        return;
-      }
-      assert.equal(first.type, "request");
-      if (first.type !== "request") return;
-      assert.equal(first.req.kind, row.kind);
-      yield* h.runtime.respondToRuntimeRequest({
-        requestId: first.req.id,
-        decision: row.decision!,
-      });
-      const result = yield* Fiber.join(perm);
-      assert.equal(result?.behavior, row.behavior);
-      if (result?.behavior === "allow") {
-        assert.deepEqual(result.updatedInput, row.toolInput);
-        assert.equal(result.toolUseID, "tool-plan-write");
-      }
+      assert.equal(first.type, "decision");
+      if (first.type === "decision") assert.equal(first.result?.behavior, "deny");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -2377,7 +2352,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     "returns approval feedback to requesting tool (incl. subagent) without sending a parent prompt",
     () =>
       Effect.gen(function* () {
-        const h = yield* makeClaudeHarness({ runtimePolicy: { interactionMode: "plan" } });
+        const h = yield* makeClaudeHarness({ runtimePolicy: { runtimeMode: "approval-required" } });
         yield* h.startTurn("Investigate.");
         const parentPerm = yield* h.claude
           .requestToolPermission({

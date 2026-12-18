@@ -458,6 +458,24 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
       available: false,
     },
     { name: "hooks.json", value: "{}", available: true },
+    {
+      name: "hooks.json",
+      value:
+        '{"jeongu-interrogate-guard":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"set \\"ELECTRON_RUN_AS_NODE=1\\" && \\"C:\\\\app\\\\electron.exe\\" \\"C:\\\\state\\\\jeongu-antigravity-guard.mjs\\"","timeout":10}]}]}}',
+      available: true,
+    },
+    {
+      name: "hooks.json",
+      value:
+        '{"jeongu-interrogate-guard":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"set \\"ELECTRON_RUN_AS_NODE=1\\" && \\"C:\\\\app\\\\electron.exe\\" \\"C:\\\\state\\\\jeongu-antigravity-guard.mjs\\"","timeout":10}]}]},"other":{"PreInvocation":[{"command":"do-not-run"}]}}',
+      available: false,
+    },
+    {
+      name: "hooks.json",
+      value:
+        '{"jeongu-interrogate-guard":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"do-not-run","timeout":10}]}]}}',
+      available: false,
+    },
   ])("checks $name before starting a helper, available=$available", ({ name, value, available }) =>
     Effect.gen(function* () {
       const fixture = yield* makeFixture();

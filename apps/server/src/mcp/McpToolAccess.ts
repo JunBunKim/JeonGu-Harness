@@ -19,6 +19,7 @@ import type * as Scope from "effect/Scope";
 import { McpSchema } from "effect/ai";
 import type { Tool, Toolkit } from "effect/ai";
 
+import { INTERROGATE_DENY_MESSAGE, isInterrogateMode } from "../jeongu/interrogatePolicy.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -166,11 +167,32 @@ export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
 
+const assertNotInterrogateCaller = (caller: Caller) =>
+  isInterrogateMode(caller.limits.interactionMode)
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: INTERROGATE_DENY_MESSAGE,
+        }),
+      )
+    : Effect.void;
+
 export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
     (params: P) =>
       requireThreadCaller.pipe(
         Effect.andThen(writingCaller),
+        Effect.flatMap(() => handle(params)),
+      ),
+    undefined,
+  );
+
+export const writesAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+  declare(
+    (params: P) =>
+      requireThreadCaller.pipe(
+        Effect.andThen(writingCaller),
+        Effect.tap(assertNotInterrogateCaller),
         Effect.flatMap(() => handle(params)),
       ),
     undefined,
@@ -191,6 +213,7 @@ export const writes = <P, A, E, R>(
   declare(
     (params: P) =>
       orchestratingCaller.pipe(
+        Effect.tap(assertNotInterrogateCaller),
         Effect.tap((caller) =>
           options?.linkedCallers === "allowed"
             ? Effect.void
@@ -201,7 +224,7 @@ export const writes = <P, A, E, R>(
         ),
         Effect.flatMap(() => handle(params)),
       ),
-    () => orchestratingCaller,
+    () => orchestratingCaller.pipe(Effect.tap(assertNotInterrogateCaller)),
   );
 
 /**
@@ -227,10 +250,11 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
   declare(
     (params: P) =>
       writingCaller.pipe(
+        Effect.tap(assertNotInterrogateCaller),
         Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
         Effect.flatMap(() => handle(params)),
       ),
-    () => writingCaller,
+    () => writingCaller.pipe(Effect.tap(assertNotInterrogateCaller)),
   );
 
 export const writesThreads = <P, A, E, R>(

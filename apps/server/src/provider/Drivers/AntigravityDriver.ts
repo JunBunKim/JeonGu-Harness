@@ -86,6 +86,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type { AntigravityAdapterRuntimeInput } from "../../orchestration-v2/Adapters/AntigravityAdapter.ts";
+import * as AntigravityInterrogateHook from "../../jeongu/antigravityInterrogateHook.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import {
   AntigravityProbeIncompatibility,
@@ -421,6 +422,7 @@ export const AntigravityDriver: ProviderDriver<
       yield* mergeProviderInstanceEnvironment(environment),
     );
     const hostPlatform = yield* HostProcess.Platform;
+    const hostExecutablePath = yield* HostProcess.ExecutablePath;
     const userHome = resolveAntigravityUserHome(
       hostPlatform,
       processEnvironment,
@@ -617,6 +619,7 @@ export const AntigravityDriver: ProviderDriver<
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
       profileMcpLogFile?: string,
+      installInterrogateHook = false,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -665,6 +668,21 @@ export const AntigravityDriver: ProviderDriver<
             : cause,
         ),
       );
+      if (installInterrogateHook) {
+        const detail = "Antigravity Interrogate hook setup failed.";
+        yield* AntigravityInterrogateHook.ensureAntigravityInterrogateHook({
+          stateDir: host.paths.stateDir,
+          geminiHome: profile.geminiHome,
+          platform: hostPlatform,
+          nodeExecutablePath: hostExecutablePath,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.mapError(
+            (cause) => new ProviderSetupError({ instanceId, operation: "start", detail, cause }),
+          ),
+        );
+      }
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
       const { readAntigravityProfileMcpNames } = yield* loadAcpSupport;
       const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
@@ -758,10 +776,16 @@ export const AntigravityDriver: ProviderDriver<
       const { processEnvironment: threadEnvironment, profileMcpLogFile, ...runtimeInput } = input;
       const { executable, spawn, profileMcpNames } = yield* prepareSpawn(
         runtimeInput.cwd,
-        threadEnvironment === undefined
-          ? processEnvironment
-          : { ...processEnvironment, ...threadEnvironment },
+        {
+          ...processEnvironment,
+          ...threadEnvironment,
+          [AntigravityInterrogateHook.JEONGU_INTERROGATE_STATE_ENV]: path.join(
+            host.paths.stateDir,
+            AntigravityInterrogateHook.JEONGU_INTERROGATE_STATE_FILENAME,
+          ),
+        },
         profileMcpLogFile,
+        true,
       );
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;
       const runtime = yield* makeAntigravityAcpRuntime({

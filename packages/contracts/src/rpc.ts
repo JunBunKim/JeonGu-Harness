@@ -510,6 +510,12 @@ import {
   ProposalCardRefreshResult,
 } from "./proposalCard.ts";
 import {
+  JeonguModeError,
+  JeonguModeGetInput,
+  JeonguModeSetInput,
+  JeonguModeState,
+} from "./jeonguMode.ts";
+import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
   ProjectCloneListEvent,
@@ -728,6 +734,8 @@ export const WS_METHODS = {
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
   proposalCardAnswerRequest: "proposalCard.answerRequest",
   proposalCardRefresh: "proposalCard.refresh",
+  jeonguModeGet: "jeonguMode.get",
+  jeonguModeSet: "jeonguMode.set",
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
@@ -2739,6 +2747,18 @@ const WsProposalCardRefreshRpc = Rpc.make(WS_METHODS.proposalCardRefresh, {
   error: Schema.Union([ProposalCardAnswerError, EnvironmentAuthorizationError]),
 });
 
+const WsJeonguModeGetRpc = Rpc.make(WS_METHODS.jeonguModeGet, {
+  payload: JeonguModeGetInput,
+  success: JeonguModeState,
+  error: Schema.Union([JeonguModeError, EnvironmentAuthorizationError]),
+});
+
+const WsJeonguModeSetRpc = Rpc.make(WS_METHODS.jeonguModeSet, {
+  payload: JeonguModeSetInput,
+  success: JeonguModeState,
+  error: Schema.Union([JeonguModeError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksListWebhookDeliveriesRpc = Rpc.make(
   WS_METHODS.scheduledTasksListWebhookDeliveries,
   {
@@ -2889,6 +2909,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsAgentFeedbackAnswerRequestRpc,
   WsProposalCardAnswerRequestRpc,
   WsProposalCardRefreshRpc,
+  WsJeonguModeGetRpc,
+  WsJeonguModeSetRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsServerReportClientActivityRpc,

@@ -280,6 +280,8 @@ import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
 import { getComposerPromptInjectionState, getComposerReasoningStep } from "./composerProviderState";
 import { WorkspacePromptsPicker } from "./WorkspacePromptsPicker";
+import { JeonGuModeBadge, JeonGuModeControl } from "./JeonGuModeControl";
+import { jeonGuComposerSurfaceTintClass, type JeonGuComposerMode } from "./jeonguMode.logic";
 import { workspacePromptParagraph } from "./workspacePrompts";
 import { readPromptUltrathink } from "./TraitsPicker";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
@@ -536,6 +538,8 @@ export interface ChatComposerProps {
 
   runtimeMode: RuntimeMode;
   defaultRuntimeMode?: RuntimeMode;
+  jeonguMode?: JeonGuComposerMode;
+  onJeonGuModeChange?: (next: JeonGuComposerMode) => void;
 
   lockedProvider: ProviderDriverKind | null;
   providerStatuses: ServerProvider[];
@@ -746,6 +750,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activePendingIsResponding: incomingPendingIsResponding,
     respondingRequestIds,
     runtimeMode,
+    jeonguMode,
+    onJeonGuModeChange,
     lockedProvider,
     providerStatuses,
     providerCatalogKnown,
@@ -4760,6 +4766,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               isDragOverComposer ? "bg-accent/45 ring-1 ring-inset ring-primary/70" : null,
               projectSelectionRequired ? "opacity-75" : null,
               composerProviderState.composerSurfaceClassName,
+              jeonguMode ? jeonGuComposerSurfaceTintClass(jeonguMode) : null,
             )}
           >
             {showCollapsedMobilePromptRow ? (
@@ -4844,6 +4851,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   </button>
                 </CollapsedComposerStopAction>
               </div>
+            ) : null}
+
+            {jeonguMode && !isComposerCollapsedMobile ? (
+              <JeonGuModeBadge mode={jeonguMode} />
             ) : null}
 
             <div
@@ -5117,6 +5128,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           workspacePromptParagraph(promptRef.current, text),
                         )
                       }
+                    />
+                  )}
+                {jeonguMode &&
+                  onJeonGuModeChange &&
+                  !activePendingApproval &&
+                  !activePendingUserInput && (
+                    <JeonGuModeControl
+                      mode={jeonguMode}
+                      provider={selectedProvider}
+                      disabled={!canOperateThread}
+                      onModeChange={onJeonGuModeChange}
                     />
                   )}
                 <div

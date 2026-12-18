@@ -53,6 +53,7 @@ import {
 } from "./Adapters/ClaudeAdapterSupport.ts";
 import { withTurnStartLease, withTurnStartReservation } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
@@ -511,6 +512,7 @@ export const layer: Layer.Layer<
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const outdatedModelCheck = yield* makeOutdatedModelCheck;
     const dispatchPolicyReader = yield* Effect.serviceOption(DispatchPolicyReader);
+    const jeonguModeStore = yield* Effect.serviceOption(JeonGuModeStore.JeonGuModeStore);
     const builtWithRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
 
     /** Why an agent run of an app-owned delegated child may not start on `selection`. */
@@ -2074,7 +2076,52 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
+      const jeonguModeProvenance: JeonGuModeStore.JeonguTurnProvenance = {
+        createdBy: providerMessage.createdBy,
+        creationSource: providerMessage.creationSource,
+        scheduledTaskId: providerMessage.scheduledTaskId,
+        notification: providerMessage.notification,
+        senderThreadId: providerMessage.senderThreadId,
+        linkedSender: providerMessage.linkedSender,
+        restartContinuationOfRunId: run.restartContinuationOfRunId,
+        usageLimitContinuationOfRunId: run.usageLimitContinuationOfRunId,
+        relationshipToParent: projection.thread.lineage.relationshipToParent,
+      };
+      // Native resume turns must stay unprompted so session.resumeTurn runs instead of startTurn.
+      const skipJeonguModeDirective =
+        slashCommand || manualResume || compactionMessageIds().has(run.userMessageId);
+      const jeonguModeDirective = Option.isSome(jeonguModeStore)
+        ? (yield* jeonguModeStore.value
+            .prepareTurn({
+              threadId: run.threadId,
+              runId: run.id,
+              provenance: jeonguModeProvenance,
+              interactionMode: projection.thread.interactionMode,
+              slashCommand: skipJeonguModeDirective,
+            })
+            .pipe(
+              Effect.catchCauseIf(
+                (cause) => !Cause.hasInterruptsOnly(cause),
+                (cause) =>
+                  Effect.logWarning("JeonGuModeStore.prepareTurn failed; falling back to default", {
+                    threadId: run.threadId,
+                    cause,
+                  }).pipe(
+                    Effect.as({
+                      directive: JeonGuModeStore.resolveTurnGovernance(
+                        JeonGuModeStore.DEFAULT_JEONGU_MODE_ROW,
+                        jeonguModeProvenance,
+                        projection.thread.interactionMode,
+                        skipJeonguModeDirective,
+                        run.id,
+                      ).directive,
+                    }),
+                  ),
+              ),
+            )).directive
+        : "";
       const turnContext = [
+        jeonguModeDirective,
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE

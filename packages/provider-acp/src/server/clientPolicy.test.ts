@@ -464,6 +464,25 @@ describe("client terminal disposition", () => {
       );
     }
   });
+
+  it("denies non-read kinds in plan mode even under full-access", () => {
+    const p: AcpRuntimePolicy = {
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+      cwd,
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "dangerFullAccess" },
+    };
+    for (const k of ["edit", "delete", "move", "execute", "other", undefined] as const) {
+      assert.equal(
+        acpPermissionDisposition(p, permissionRequest(k, [{ path: "src/a.ts" }])),
+        "deny",
+      );
+    }
+    assert.equal(acpClientExecuteDisposition(p), "deny");
+    for (const k of ["read", "search", "think"] as const)
+      assert.equal(acpPermissionDisposition(p, permissionRequest(k)), "allow");
+  });
 });
 
 describe("makeAcpClientPolicyGrants", () => {

@@ -64,7 +64,7 @@ import {
   type ComposerSubmissionIntent,
   collapseExpandedComposerCursor,
 } from "../../composer-logic";
-import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
+import { type ChatMessage } from "../../types";
 import { recordPromptSent } from "../GitHubStarPrompt";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
@@ -108,6 +108,7 @@ import {
 } from "../../lib/composerContextRecords";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { jeonguModeSet } from "../../state/jeonguMode";
 import { startComposerTurn, threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
@@ -121,6 +122,7 @@ import {
   multipleModelSendBlock,
   referencedThreadContexts,
 } from "./composerSend.logic";
+import type { JeonGuComposerMode } from "./jeonguMode.logic";
 import { useMultipleModelSend } from "./useMultipleModelSend";
 import type { SideChatMessage } from "./useSideChat";
 import { type ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -249,6 +251,9 @@ interface ComposerSendInput {
   readonly knownIsGitRepo: boolean | undefined;
   readonly phase: SessionPhase;
   readonly runtimeMode: RuntimeMode;
+  readonly jeonguMode: JeonGuComposerMode;
+  readonly jeonguModeDirty: boolean;
+  readonly onJeonGuModeSent?: (() => void) | undefined;
   readonly sendEnvMode: DraftThreadEnvMode;
   /** Tracked repositories a new worktree takes; undefined leaves the choice to the server. */
   readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
@@ -354,6 +359,9 @@ export function useComposerSend(input: ComposerSendInput) {
     knownIsGitRepo,
     phase,
     runtimeMode,
+    jeonguMode,
+    jeonguModeDirty,
+    onJeonGuModeSent,
     sendEnvMode,
     worktreeRepositories,
     startFromOrigin,
@@ -427,6 +435,9 @@ export function useComposerSend(input: ComposerSendInput) {
   const refreshLocalStatus = useAtomCommand(vcsEnvironment.refreshLocalStatusForPicker, {
     reportFailure: false,
   });
+  const setJeonGuMode = useAtomCommand(jeonguModeSet, {
+    reportFailure: false,
+  });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const clearComposerDraftContent = useComposerDraftStore((store) => store.clearComposerContent);
   const sendToMultipleModels = useMultipleModelSend({
@@ -438,6 +449,8 @@ export function useComposerSend(input: ComposerSendInput) {
     composerRef,
     promptRef,
     runtimeMode,
+    interactionMode: jeonguMode.interactionMode,
+    providerInstanceEntries,
     startFromOrigin,
     worktreeRepositories,
     resetLocalDispatch,
@@ -1573,6 +1586,7 @@ export function useComposerSend(input: ComposerSendInput) {
       ctxSelectedModelSelection.options,
     );
 
+    const activeInteractionMode = jeonguMode.interactionMode;
     let failure: AtomCommandResult<unknown, unknown> | null = null;
 
     if (failure === null && isServerThread) {
@@ -1583,7 +1597,7 @@ export function useComposerSend(input: ComposerSendInput) {
           ? { branch: localCheckoutBranchMismatch.currentBranch }
           : {}),
         runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
+        interactionMode: activeInteractionMode,
       });
       if (settingsResult._tag === "Failure") {
         failure = settingsResult;
@@ -1622,11 +1636,29 @@ export function useComposerSend(input: ComposerSendInput) {
           },
           modelSelection: ctxSelectedModelSelection,
           runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
+          interactionMode: activeInteractionMode,
         },
       });
       if (compactResult._tag === "Failure") {
         failure = compactResult;
+      }
+    }
+
+    const needsJeonGuModeSync =
+      jeonguModeDirty ||
+      (isLocalDraftThread &&
+        (jeonguMode.stickyGovernance !== "guarded" || jeonguMode.oneShotGovernance !== null));
+    if (failure === null && needsJeonGuModeSync) {
+      const modeResult = await setJeonGuMode({
+        environmentId,
+        input: {
+          threadId: threadIdForSend,
+          stickyGovernance: jeonguMode.stickyGovernance,
+          oneShotGovernance: jeonguMode.oneShotGovernance,
+        },
+      });
+      if (modeResult._tag === "Failure") {
+        failure = modeResult;
       }
     }
 
@@ -1644,7 +1676,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       title,
                       modelSelection: threadCreateModelSelection,
                       runtimeMode,
-                      interactionMode: DEFAULT_INTERACTION_MODE,
+                      interactionMode: activeInteractionMode,
                       branch: activeThreadBranch,
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
@@ -1706,7 +1738,7 @@ export function useComposerSend(input: ComposerSendInput) {
           modelSelection: ctxSelectedModelSelection,
           titleSeed: title,
           runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
+          interactionMode: activeInteractionMode,
           dispatchMode: turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
@@ -1742,6 +1774,7 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        onJeonGuModeSent?.();
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,
