@@ -344,6 +344,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
             branch: packed.branch,
             tip: packed.tip,
             snapshot: packed.snapshot,
+            submodules: "recursive",
           });
           assert.equal(yield* sh(path.join(worktree, "module"), ["rev-parse", "HEAD"]), bumped);
           assert.equal(
@@ -543,6 +544,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
             branch: packed.branch,
             tip: packed.tip,
             snapshot: packed.snapshot,
+            submodules: "recursive",
           }),
         );
         assert.match(refusedApply.message, /Git LFS files/);
@@ -688,6 +690,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
               branch: packed.branch,
               tip: packed.tip,
               snapshot: packed.snapshot,
+              submodules: "recursive",
             }),
           );
           assert.match(
@@ -732,6 +735,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
           branch: packed.branch,
           tip: packed.tip,
           snapshot: packed.snapshot,
+          submodules: "recursive",
         });
         assert.equal(yield* sh(path.join(worktree, "first"), ["rev-parse", "HEAD"]), subSha);
         assert.equal(
@@ -808,6 +812,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
               branch: packedNew.branch,
               tip: packedNew.tip,
               snapshot: packedNew.snapshot,
+              submodules: "recursive",
               fenced: true,
             }),
           );
@@ -835,6 +840,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
               branch: packedUrlChange.branch,
               tip: packedUrlChange.tip,
               snapshot: packedUrlChange.snapshot,
+              submodules: "recursive",
               fenced: true,
             }),
           );
@@ -863,6 +869,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
             branch: packedRename.branch,
             tip: packedRename.tip,
             snapshot: packedRename.snapshot,
+            submodules: "recursive",
             fenced: true,
           });
           assert.equal(
@@ -894,6 +901,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
               branch: packedNested.branch,
               tip: packedNested.tip,
               snapshot: packedNested.snapshot,
+              submodules: "recursive",
               fenced: true,
             }),
           );
@@ -990,6 +998,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
                 branch: packed.branch,
                 tip: packed.tip,
                 snapshot: packed.snapshot,
+                submodules: "recursive",
               }),
             ),
             Effect.provide(HandoffGit.layer.pipe(Layer.provide(templateVcsLayer))),
@@ -1053,6 +1062,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
               branch: packedFile.branch,
               tip: packedFile.tip,
               snapshot: packedFile.snapshot,
+              submodules: "recursive",
             }),
           );
           assert.match(refusedFile.message, /Submodule localmod/);
@@ -1123,6 +1133,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
               branch: overlapPacked.branch,
               tip: overlapPacked.tip,
               snapshot: overlapPacked.snapshot,
+              submodules: "recursive",
             }),
           );
           assert.match(refusedOverlap.message, /overlapping Git metadata names/);
@@ -1171,6 +1182,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
             branch: validPacked.branch,
             tip: validPacked.tip,
             snapshot: validPacked.snapshot,
+            submodules: "recursive",
           });
           assert.equal(
             yield* sh(path.join(validWorktree, "..vendor"), ["rev-parse", "HEAD"]),

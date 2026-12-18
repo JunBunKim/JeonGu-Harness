@@ -8290,6 +8290,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             newRefName: "feature/broken-submodules",
           },
           {
+            submodules: "recursive",
             progress: {
               onSubmodulesFinished: (result) => Ref.update(finished, (items) => [...items, result]),
             },
@@ -8305,7 +8306,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         // A submodule that did clone must not be left as a bare gitdir that reads as modified.
         assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "");
         // Resuming is best effort too: an unreachable submodule must not fail every later turn.
-        yield* driver.updateWorktreeSubmodules(worktreePath);
+        yield* driver.updateWorktreeSubmodules(worktreePath, { submodules: "recursive" });
       }).pipe(withGitFileProtocol),
     );
 
@@ -8333,12 +8334,15 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* git(cwd, ["commit", "-m", "add submodules"]);
         const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "resume");
         const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* driver.createWorktree({
-          cwd,
-          path: worktreePath,
-          refName: initialBranch,
-          newRefName: "feature/resume-submodules",
-        });
+        yield* driver.createWorktree(
+          {
+            cwd,
+            path: worktreePath,
+            refName: initialBranch,
+            newRefName: "feature/resume-submodules",
+          },
+          { submodules: "recursive" },
+        );
         // What a clone stopped before checkout leaves: HEAD at the gitlink, no index, no files.
         const stopBeforeCheckout = (submoduleDir: string) =>
           Effect.gen(function* () {
@@ -8355,7 +8359,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const edit = pathService.join(worktreePath, "lib1", "README.md");
         yield* fileSystem.writeFileString(edit, "local edit\n");
 
-        yield* driver.updateWorktreeSubmodules(worktreePath);
+        yield* driver.updateWorktreeSubmodules(worktreePath, { submodules: "recursive" });
 
         assert.equal(yield* fileSystem.exists(pathService.join(stopped, "README.md")), true);
         assert.equal(yield* fileSystem.exists(pathService.join(nested, "README.md")), true);
@@ -8496,6 +8500,48 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             ),
           };
         });
+
+        const defaultDisabled = yield* Ref.make<"settings" | "t3.json" | false>(false);
+        const defaultWorktree = pathService.join(worktreesDir, "default-none");
+        yield* driver.createWorktree(
+          { cwd, path: defaultWorktree, refName: initialBranch, newRefName: "default-none" },
+          {
+            progress: { onSubmodulesDisabled: ({ source }) => Ref.set(defaultDisabled, source) },
+          },
+        );
+        assert.deepEqual(
+          {
+            disabled: yield* Ref.get(defaultDisabled),
+            inner: yield* fileSystem.exists(pathService.join(defaultWorktree, "inner", "INNER.md")),
+            nested: yield* fileSystem.exists(
+              pathService.join(defaultWorktree, "inner", "nested", "NESTED.md"),
+            ),
+          },
+          { disabled: "settings", inner: false, nested: false },
+        );
+
+        // Invalid t3.json also fails closed to the built-in "none" default.
+        yield* writeTextFile(cwd, "t3.json", "{ not valid json");
+        yield* git(cwd, ["add", "t3.json"]);
+        yield* git(cwd, ["commit", "-m", "invalid t3.json"]);
+        const invalidDisabled = yield* Ref.make<"settings" | "t3.json" | false>(false);
+        const invalidWorktree = pathService.join(worktreesDir, "invalid-t3-json");
+        yield* driver.createWorktree(
+          { cwd, path: invalidWorktree, refName: initialBranch, newRefName: "invalid-t3-json" },
+          {
+            progress: { onSubmodulesDisabled: ({ source }) => Ref.set(invalidDisabled, source) },
+          },
+        );
+        assert.deepEqual(
+          {
+            disabled: yield* Ref.get(invalidDisabled),
+            inner: yield* fileSystem.exists(pathService.join(invalidWorktree, "inner", "INNER.md")),
+            nested: yield* fileSystem.exists(
+              pathService.join(invalidWorktree, "inner", "nested", "NESTED.md"),
+            ),
+          },
+          { disabled: "settings", inner: false, nested: false },
+        );
 
         assert.deepEqual(yield* createWithMode("recursive", "recursive"), {
           disabled: false,

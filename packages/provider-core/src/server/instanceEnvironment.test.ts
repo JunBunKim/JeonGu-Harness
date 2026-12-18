@@ -159,6 +159,7 @@ describe("mergeProviderInstanceEnvironment", () => {
 
   it.effect("replaces every inherited spelling of a name on Windows, and only there", () =>
     Effect.gen(function* () {
+      const path = yield* Path.Path;
       const merge = (platform: NodeJS.Platform) =>
         mergeProviderInstanceEnvironment(
           [{ name: "Https_Proxy", value: "http://gateway", sensitive: false }],
@@ -173,7 +174,7 @@ describe("mergeProviderInstanceEnvironment", () => {
           Effect.provideService(HostProcess.Platform, "win32"),
           Effect.provideService(HostProcess.HomeDirectory, "/home/ada"),
         ),
-      ).toEqual({ CODEX_HOME: "/home/ada/corp" });
+      ).toEqual({ CODEX_HOME: path.join("/home/ada", "corp") });
       // Upper case sorts first, so it also wins where a spawn merges the parent environment back.
       expect(yield* merge("win32")).toEqual({ HTTPS_PROXY: "http://gateway", PATH: "/bin" });
       expect(yield* merge("linux")).toEqual({
@@ -181,7 +182,99 @@ describe("mergeProviderInstanceEnvironment", () => {
         Https_Proxy: "http://gateway",
         PATH: "/bin",
       });
-    }),
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "strips inherited SSH_AUTH_SOCK and GITHUB_TOKEN while keeping explicit overrides",
+    () =>
+      Effect.gen(function* () {
+        const base = {
+          PATH: "/bin",
+          SSH_AUTH_SOCK: "/tmp/host-agent.sock",
+          GITHUB_TOKEN: "ghp_host",
+          ssh_auth_sock: "/tmp/lower-agent.sock",
+          GitHub_Token: "ghp_mixed",
+        };
+        const posixDefault = yield* mergeProviderInstanceEnvironment(undefined, base).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+        );
+        expect(posixDefault).toEqual({
+          PATH: "/bin",
+          ssh_auth_sock: "/tmp/lower-agent.sock",
+          GitHub_Token: "ghp_mixed",
+        });
+        expect("SSH_AUTH_SOCK" in posixDefault && posixDefault.SSH_AUTH_SOCK === undefined).toBe(
+          true,
+        );
+        expect("GITHUB_TOKEN" in posixDefault && posixDefault.GITHUB_TOKEN === undefined).toBe(
+          true,
+        );
+
+        const winDefault = yield* mergeProviderInstanceEnvironment(undefined, base).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+        expect(winDefault).toEqual({ PATH: "/bin" });
+        for (const key of ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "ssh_auth_sock", "GitHub_Token"]) {
+          expect(key in winDefault && winDefault[key] === undefined).toBe(true);
+        }
+
+        const explicitOverride = yield* mergeProviderInstanceEnvironment(
+          [
+            { name: "GitHub_Token", value: "ghp_explicit", sensitive: true },
+            {
+              name: "SSH_AUTH_SOCK",
+              value: {
+                provider: SecretProviderId.make("personal"),
+                reference: "op://Private/SSH/sock",
+              },
+              sensitive: true,
+            },
+          ],
+          base,
+        ).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+        expect(explicitOverride).toEqual({ PATH: "/bin", GITHUB_TOKEN: "ghp_explicit" });
+        expect(
+          "SSH_AUTH_SOCK" in explicitOverride && explicitOverride.SSH_AUTH_SOCK === undefined,
+        ).toBe(true);
+      }),
+  );
+
+  it.live(
+    "keeps inherited SSH_AUTH_SOCK and GITHUB_TOKEN out of an extendEnv spawn unless configured",
+    () =>
+      Effect.gen(function* () {
+        const hostSecrets = {
+          SSH_AUTH_SOCK: "/tmp/host-agent.sock",
+          GITHUB_TOKEN: "ghp_host_secret",
+        };
+        yield* Effect.acquireRelease(
+          Effect.sync(() => replaceServerEnv(hostSecrets)),
+          (previous) => Effect.sync(() => replaceServerEnv(previous)),
+        );
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const readChild = (env: NodeJS.ProcessEnv) =>
+          spawner.string(
+            ChildProcess.make(
+              process.execPath,
+              [
+                "-e",
+                `process.stdout.write(JSON.stringify({ ssh: process.env.SSH_AUTH_SOCK ?? null, gh: process.env.GITHUB_TOKEN ?? null }))`,
+              ],
+              { env, extendEnv: true },
+            ),
+          );
+
+        const stripped = yield* readChild(yield* mergeProviderInstanceEnvironment(undefined));
+        expect(JSON.parse(stripped)).toEqual({ ssh: null, gh: null });
+
+        const overridden = yield* readChild(
+          yield* mergeProviderInstanceEnvironment([
+            { name: "GITHUB_TOKEN", value: "ghp_explicit_override", sensitive: true },
+          ]),
+        );
+        expect(JSON.parse(overridden)).toEqual({ ssh: null, gh: "ghp_explicit_override" });
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
 

@@ -9686,7 +9686,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   if (result.exitCode !== 0) return Effect.succeed(null);
                   const file = parseT3ProjectFile(result.stdout);
                   return file === null
-                    ? Effect.logWarning("t3.json is invalid; initializing submodules recursively", {
+                    ? Effect.logWarning("t3.json is invalid; skipping submodule initialization", {
                         worktreePath,
                       }).pipe(Effect.as(null))
                     : Effect.succeed(file);

@@ -8,6 +8,7 @@ import {
   ProviderInstanceEnvironment,
   ProviderInstanceId,
 } from "./providerInstance.ts";
+import { PROJECT_FILE_BACKED_SETTINGS } from "./t3ProjectFile.ts";
 import {
   ClientSettingsSchema,
   ClaudeSettings,
@@ -403,6 +404,13 @@ describe("nativeContextRollover", () => {
   it("defaults to false and preserves explicit boolean values", () => {
     expect(decodeServerSettings({}).nativeContextRollover).toBe(false);
     expect(decodeServerSettings({ nativeContextRollover: true }).nativeContextRollover).toBe(true);
+  });
+});
+
+describe("worktreeSubmodules default", () => {
+  it("decodes null on ServerSettings and fails closed to none as the built-in default", () => {
+    expect(decodeServerSettings({}).worktreeSubmodules).toBeNull();
+    expect(PROJECT_FILE_BACKED_SETTINGS.worktreeSubmodules.builtIn).toBe("none");
   });
 });
 
