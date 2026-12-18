@@ -45,6 +45,7 @@ const ANSI_ESCAPE_RE = /\u001b\[[0-9;]*m/g;
 const PRIMARY_DIAG_RE = /(?:^|\s)(?:FAIL\b|×\s|✕\s|✗\s|error\s+TS\d+:)/;
 const FALLBACK_DIAG_RE =
   /(?:^|\s)(?:Error:|AssertionError|SyntaxError|TypeError|ReferenceError|ERR_[A-Z0-9_]+|error:)/;
+// Mirrors protected test/verifier/config/safety paths in T3-memory/_tools/git_diff_guard.py.
 const PROTECTED_SEGMENTS = new Set(
   "tests test __tests__ testkit fixtures evals checks probes .github .vite-hooks patches oxlint-plugin-t3code .claude .codex .agents skills".split(
     " ",

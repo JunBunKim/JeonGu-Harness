@@ -820,6 +820,7 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
             assert.strictEqual(preCheckFail.code, "invalid_request");
             assert.include(preCheckFail.message, "PreCheck");
             assert.include(preCheckFail.message, "error TS2322: broken");
+            assert.strictEqual((yield* Ref.get(dispatched)).length, 0);
             projectScripts = [];
 
             // 2. Both task and gitReview, or neither
