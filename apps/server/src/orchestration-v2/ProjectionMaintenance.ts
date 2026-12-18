@@ -94,6 +94,33 @@ type MetadataRow = {
   readonly updated_at: string;
 };
 
+// A run fork shows its source's history without copying it, through any chain of forks, and a
+// pending merge-back still reads its source. Such a deleted thread keeps its content until
+// every live thread that shows it is deleted too.
+export const SHOWN_THREADS_CTE_SQL = `shown(thread_id) AS (
+  -- Seed from what live run forks show and pending merge-back transfers still read.
+  SELECT CASE WHEN json_valid(payload_json)
+    THEN json_extract(payload_json, '$.forkedFrom.threadId') END
+  FROM orchestration_v2_projection_threads
+  WHERE deleted_at IS NULL
+    AND (CASE WHEN json_valid(payload_json)
+      THEN json_extract(payload_json, '$.forkedFrom.type') END) = 'run'
+  UNION
+  SELECT transfer.source_thread_id
+  FROM orchestration_v2_projection_context_transfers AS transfer
+  JOIN orchestration_v2_projection_threads AS target
+    ON target.thread_id = transfer.target_thread_id
+  WHERE transfer.type = 'merge_back' AND transfer.status = 'pending'
+    AND target.deleted_at IS NULL
+  UNION
+  SELECT CASE WHEN json_valid(fork.payload_json)
+    THEN json_extract(fork.payload_json, '$.forkedFrom.threadId') END
+  FROM shown
+  JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = shown.thread_id
+  WHERE (CASE WHEN json_valid(fork.payload_json)
+    THEN json_extract(fork.payload_json, '$.forkedFrom.type') END) = 'run'
+)`;
+
 export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlClient> = Layer.effect(
   ProjectionMaintenanceV2,
   Effect.gen(function* () {
@@ -473,34 +500,11 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       );
     });
 
-    // A run fork shows its source's history without copying it, through any chain of forks, and a
-    // pending merge-back still reads its source. Such a deleted thread keeps its content until
-    // every live thread that shows it is deleted too.
     const purgeableThreads = (deletedThreadId: ThreadId | undefined) =>
       sql<{
         readonly thread_id: string;
       }>`
-      WITH RECURSIVE shown(thread_id) AS (
-        -- Only deleted threads are candidates, so seed from what live run forks show.
-        SELECT CASE WHEN json_valid(payload_json)
-          THEN json_extract(payload_json, '$.forkedFrom.threadId') END
-        FROM orchestration_v2_projection_threads
-        WHERE deleted_at IS NULL
-          AND (CASE WHEN json_valid(payload_json)
-            THEN json_extract(payload_json, '$.forkedFrom.type') END) = 'run'
-        UNION
-        SELECT transfer.source_thread_id
-        FROM orchestration_v2_projection_context_transfers AS transfer
-        JOIN orchestration_v2_projection_threads AS target
-          ON target.thread_id = transfer.target_thread_id
-        WHERE transfer.type = 'merge_back' AND transfer.status = 'pending'
-          AND target.deleted_at IS NULL
-        UNION
-        SELECT json_extract(fork.payload_json, '$.forkedFrom.threadId')
-        FROM shown
-        JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = shown.thread_id
-        WHERE json_extract(fork.payload_json, '$.forkedFrom.type') = 'run'
-      ),
+      WITH RECURSIVE ${sql.literal(SHOWN_THREADS_CTE_SQL)},
       candidate(thread_id) AS (${
         deletedThreadId === undefined
           ? sql`SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NOT NULL`
