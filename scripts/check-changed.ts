@@ -42,7 +42,16 @@ import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
+import {
+  findAllowlistAdditions,
+  LEGACY_MOCK_SOUP_ALLOWLIST_CEILING,
+} from "../oxlint-plugin-t3code/allowlistMonotonic.ts";
 import { vitePlusCommand } from "./check-changed-command.ts";
+
+const ALLOWLIST_PATH = "oxlint-plugin-t3code/legacy-mock-soup-allowlist.json";
+const decodeAllowlistJson = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
 
 const GiB = 1024 ** 3;
 
@@ -651,7 +660,43 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         ];
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
+  const checkAllowlistMonotonic = Effect.gen(function* () {
+    const currentRaw = yield* fs.readFileString(inRoot(ALLOWLIST_PATH));
+    const current = decodeAllowlistJson(currentRaw);
+    const uniqueCount = new Set(current).size;
+    if (uniqueCount !== current.length) {
+      return { ok: false, output: `${ALLOWLIST_PATH} contains duplicate entries.` };
+    }
+    if (current.length > LEGACY_MOCK_SOUP_ALLOWLIST_CEILING) {
+      return {
+        ok: false,
+        output: `${ALLOWLIST_PATH} exceeds frozen ceiling ${LEGACY_MOCK_SOUP_ALLOWLIST_CEILING} (${current.length}). Only removals are permitted.`,
+      };
+    }
+    const baseRaw = yield* git(root, ["show", `${base}:${ALLOWLIST_PATH}`]).pipe(
+      Effect.map((stdout) => stdout.toString("utf8")),
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (baseRaw !== undefined) {
+      const baseEntries = decodeAllowlistJson(baseRaw);
+      const added = findAllowlistAdditions(baseEntries, current);
+      if (added.length > 0) {
+        return {
+          ok: false,
+          output: `${ALLOWLIST_PATH} is monotonic-downward only; remove added entries:\n${added.join("\n")}`,
+        };
+      }
+    }
+    return { ok: true, output: `${ALLOWLIST_PATH}: ${current.length} entries (monotonic ok).` };
+  }).pipe(
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    Effect.catch((error) => Effect.succeed({ ok: false, output: String(error) })),
+  );
+
   const steps: Array<Step<never>> = [
+    ...(files.includes(ALLOWLIST_PATH)
+      ? [{ name: "mock-soup allowlist", run: checkAllowlistMonotonic }]
+      : []),
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...(preResults.length === 0 && present.length > 0
       ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]

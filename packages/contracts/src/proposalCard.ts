@@ -5,7 +5,7 @@ import { ThreadId, TurnItemId } from "./baseSchemas.ts";
 /**
  * The user's answer to a proposal card. Plain `approve` is refused unless the server's live
  * check finds an accepted cross-family review (or a two-round split) for the card's exact hash;
- * `allowUnreviewed` is the explicit "Approve without accepted review" override.
+ * `allowUnreviewed` is retained only for wire compatibility and refused server-side.
  */
 export const ProposalCardAnswerInput = Schema.Struct({
   threadId: ThreadId,
@@ -36,7 +36,7 @@ const PROPOSAL_CARD_FAILURE_MESSAGES = {
   not_found: "This proposal no longer exists.",
   already_answered: "This proposal was already answered.",
   review_not_accepted:
-    "No accepted cross-family review covers this exact proposal now. Approve without accepted review to go ahead anyway.",
+    "No accepted cross-family review covers this exact proposal now. Complete a qualifying review before approving.",
   record_failed: "Could not record your answer.",
 } as const;
 

@@ -502,6 +502,8 @@ describe("turnReviewStatus", () => {
       ["pi", "pi_default", "openai/o3-mini", "codex"],
       ["pi", "pi_default", "google/gemini-4-neon", "gemini"],
       [null, null, "us.anthropic.claude-sonnet-5-5", "claude"],
+      [null, null, "claude-opus-5-5:thinking", "claude"],
+      [null, null, "openai:gpt-6.3-astra", "codex"],
       [null, null, "o365-custom", null],
     ] as const) {
       assert.strictEqual(ProposalGate.familyOf(p, i, m), want, String(m));
@@ -543,5 +545,87 @@ describe("turnReviewStatus", () => {
       assert.strictEqual(result.state, "accepted");
       assert.deepStrictEqual(result.reviewThreadIds, ["thread:delegated-task:ok-a"]);
     }),
+  );
+
+  it.effect(
+    "blocks review credit on executedModel mismatch while allowing thinking-level suffixes",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const draftBody = [
+          "# Proposal",
+          "## Observed facts & file paths",
+          "Observed in `apps/server/src/orchestration-v2/ProposalGate.ts`.",
+          "## Exact change",
+          "Block cross-family review credit when executedModel mismatches requested model.",
+          "## Rejected alternatives",
+          "Allowing silent model downgrades without verification.",
+          "## Not covered",
+          "UI copy changes outside server proposal gating.",
+          "## Undo / cost",
+          "Revert the commit; zero runtime spend.",
+          "## Summary",
+          "- **You want:** Honest review model verification.",
+          "- **Changes:** Enforce executedModel matching in ProposalGate.",
+          "- **Decision:** Approve or request changes.",
+        ].join("\n\n");
+        const sha = ProposalGate.canonicalSha256(draftBody);
+
+        yield* parent;
+        const badTid = yield* child({
+          id: "downgraded",
+          created: 10,
+          brief: brief(sha),
+          model: "gemini-4-neon",
+          instance: "antigravity_jk10",
+          reply: "VERDICT: ACCEPT",
+        });
+        yield* insert("orchestration_v2_projection_provider_turns", {
+          provider_turn_id: "pt-bad-1",
+          thread_id: badTid,
+          provider_thread_id: "pthr-bad",
+          node_id: "node-bad",
+          run_attempt_id: "att-bad",
+          ordinal: 1,
+          status: "completed",
+          payload_json: { model: "gemini-4-carbon" },
+        });
+
+        const lookup = () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: ");
+        const blocked = yield* ProposalGate.checkDraftText(draftBody, lookup);
+        assert.strictEqual(blocked.ok, false);
+        assert.strictEqual(blocked.code, "MODEL_MISMATCH");
+        assert.include(blocked.line, "gemini-4-neon");
+        assert.include(blocked.line, "gemini-4-carbon");
+        const blockedTurn = yield* status;
+        assert.notStrictEqual(blockedTurn.state, "accepted");
+
+        const okTid = yield* child({
+          id: "thinking-suffix",
+          created: 12,
+          brief: brief(sha),
+          model: "gemini-4-neon",
+          instance: "antigravity_jk10",
+          reply: "VERDICT: ACCEPT",
+        });
+        yield* insert("orchestration_v2_projection_provider_turns", {
+          provider_turn_id: "pt-ok-1",
+          thread_id: okTid,
+          provider_thread_id: "pthr-ok",
+          node_id: "node-ok",
+          run_attempt_id: "att-ok",
+          ordinal: 1,
+          status: "completed",
+          payload_json: { model: "gemini-4-neon-high" },
+        });
+
+        const ready = yield* ProposalGate.checkDraftText(draftBody, lookup);
+        assert.strictEqual(ready.ok, true);
+        assert.strictEqual(ready.code, "READY");
+        assert.deepStrictEqual(ready.reviewThreadIds, [okTid]);
+        const readyTurn = yield* status;
+        assert.strictEqual(readyTurn.state, "accepted");
+        assert.deepStrictEqual(readyTurn.reviewThreadIds, [okTid]);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
   );
 });

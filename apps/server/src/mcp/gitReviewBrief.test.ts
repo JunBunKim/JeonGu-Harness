@@ -851,9 +851,24 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
               .pipe(Effect.flip);
             assert.strictEqual(badIsoErr.code, "invalid_request");
 
+            // 3b. Freeform role: "review" without gitReview fails closed in Git workspaces
+            const freeformReviewErr = yield* service
+              .delegateTask(scope, { role: "review", task: "Review this commit please." })
+              .pipe(Effect.flip);
+            assert.strictEqual(freeformReviewErr.code, "invalid_request");
+            assert.include(freeformReviewErr.message, "gitReview");
+
             // Zero child threads or remote calls created by any refusal above
             assert.strictEqual((yield* Ref.get(dispatched)).length, 0);
             assert.strictEqual(yield* Ref.get(remoteCalls), 0);
+
+            // 3c. Proposal-hash review briefs (PROPOSAL_SHA256) remain allowed under role: "review"
+            const proposalRes = yield* service.delegateTask(scope, {
+              role: "review",
+              task: `PROPOSAL_SHA256: ${"a".repeat(64)}\nReview this proposal draft.`,
+              clientRequestId: "proposal-review-req-1",
+            });
+            assert.strictEqual(proposalRes.taskId, taskId);
 
             // 4. Valid local gitReview dispatches server-assembled brief under review role
             const res = yield* service.delegateTask(scope, {
@@ -862,8 +877,8 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
             });
             assert.strictEqual(res.taskId, taskId);
             const cmds = yield* Ref.get(dispatched);
-            assert.strictEqual(cmds.length, 1);
-            const cmd = cmds[0]!;
+            assert.strictEqual(cmds.length, 2);
+            const cmd = cmds[1]!;
             assert.strictEqual(cmd.type, "delegated_task.request");
             if (cmd.type === "delegated_task.request") {
               assert.isTrue(

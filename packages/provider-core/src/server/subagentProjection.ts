@@ -192,7 +192,7 @@ export function makeSubagentConversationArtifacts(input: {
 const THINKING_LEVEL_SUFFIXES = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
 
 /** Some agents (e.g. Antigravity) report the model ID with its thinking level appended. */
-function reportsRequestedModel(requestedModel: string, executedModel: string): boolean {
+export function reportsRequestedModel(requestedModel: string, executedModel: string): boolean {
   if (executedModel === requestedModel) return true;
   const prefix = `${requestedModel}-`;
   return (
