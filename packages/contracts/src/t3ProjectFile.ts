@@ -100,7 +100,7 @@ export const T3ProjectFile = Schema.Struct({
   worktreeSubmodules: Schema.optionalKey(
     WorktreeSubmodules.annotate({
       description:
-        'How new worktrees populate git submodules: "recursive" (the default) initializes nested submodules too, "top-level" initializes only those declared by this repository, and "none" leaves every submodule empty for a setup script to handle. A project or environment setting in T3 Code overrides this.',
+        'How new worktrees populate git submodules: "none" (the default) leaves every submodule empty for a setup script to handle, "top-level" initializes only those declared by this repository, and "recursive" initializes nested submodules too. A project or environment setting in T3 Code overrides this.',
     }),
   ),
   ignoreRepositories: Schema.optionalKey(
@@ -158,7 +158,7 @@ export type T3ProjectFile = typeof T3ProjectFile.Type;
 /** Keys must be nullable in ServerSettings so both environment and project overrides can inherit t3.json. */
 export const PROJECT_FILE_BACKED_SETTINGS = {
   defaultThreadEnvMode: { field: "defaultThreadEnvMode", builtIn: "local" },
-  worktreeSubmodules: { field: "worktreeSubmodules", builtIn: "recursive" },
+  worktreeSubmodules: { field: "worktreeSubmodules", builtIn: "none" },
 } as const satisfies {
   // providerInstances overrides individual fields, so it cannot use whole-setting file inheritance.
   readonly [K in ProjectScopedServerSettingKey & keyof ServerSettings]?: {

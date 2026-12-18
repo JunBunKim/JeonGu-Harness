@@ -39,33 +39,66 @@ export const withVendorCliInstallPath = Effect.fnUntraced(function* (
   return { ...env, [key]: [current, ...missing].join(delimiter) };
 });
 
+const STRIPPED_INHERITED_PROVIDER_ENV_KEYS = ["SSH_AUTH_SOCK", "GITHUB_TOKEN"] as const;
+const STRIPPED_INHERITED_PROVIDER_ENV_KEY_SET = new Set<string>(
+  STRIPPED_INHERITED_PROVIDER_ENV_KEYS,
+);
+
+function stripInheritedProviderSecretEnv(
+  env: NodeJS.ProcessEnv,
+  windows: boolean,
+): NodeJS.ProcessEnv {
+  // Removed keys stay as undefined so spawns with extendEnv drop them from process.env too.
+  const scrubbed: NodeJS.ProcessEnv = { ...env };
+  if (windows) {
+    for (const inherited of Object.keys(scrubbed)) {
+      if (STRIPPED_INHERITED_PROVIDER_ENV_KEY_SET.has(inherited.toUpperCase())) {
+        scrubbed[inherited] = undefined;
+      }
+    }
+  }
+  for (const key of STRIPPED_INHERITED_PROVIDER_ENV_KEYS) {
+    scrubbed[key] = undefined;
+  }
+  return scrubbed;
+}
+
 export const mergeProviderInstanceEnvironment = Effect.fn(function* (
   environment: ProviderInstanceEnvironment | undefined,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ) {
-  // Commands the agent runs inherit this env; the AppImage mount's libraries would shadow the system's.
-  const hostEnv = stripAppImageRuntimeEnv(baseEnv);
+  const windows = (yield* HostProcess.Platform) === "win32";
+  // Commands the agent runs inherit this env; AppImage libraries would shadow the system's,
+  // and ambient SSH agent sockets / GitHub tokens must not leak into provider children.
+  const hostEnv = stripInheritedProviderSecretEnv(stripAppImageRuntimeEnv(baseEnv), windows);
   if (!environment || environment.length === 0) {
     return hostEnv;
   }
 
   const home = yield* HostProcess.HomeDirectory;
-  const windows = (yield* HostProcess.Platform) === "win32";
   const next: NodeJS.ProcessEnv = { ...hostEnv };
   for (const variable of environment) {
     // Windows reads names without regard to case, and a child gets the first spelling in sort
     // order. Upper case sorts first, so the configured value wins even where a spawn merges the
     // parent environment back in.
     const name = windows ? variable.name.toUpperCase() : variable.name;
+    const isStrippedKey = STRIPPED_INHERITED_PROVIDER_ENV_KEY_SET.has(name);
     if (windows) {
       for (const inherited of Object.keys(next)) {
-        if (inherited.toUpperCase() === name) delete next[inherited];
+        if (inherited.toUpperCase() === name) {
+          if (isStrippedKey) next[inherited] = undefined;
+          else delete next[inherited];
+        }
       }
     }
     // An unresolved secret reference carries no value (the registry resolves it for the
     // provider), and an inherited value of the same name must not stand in for it.
-    if (typeof variable.value !== "string") delete next[name];
-    else next[name] = expandHomeVariable(name, variable.value, home);
+    if (typeof variable.value !== "string") {
+      if (isStrippedKey) next[name] = undefined;
+      else delete next[name];
+    } else {
+      next[name] = expandHomeVariable(name, variable.value, home);
+    }
   }
   return next;
 });

@@ -127,38 +127,43 @@ describe("mergeProviderInstanceEnvironment", () => {
       }),
   );
 
-  it.live("keeps the AppImage runtime out of a spawn that extends the server's environment", () =>
-    Effect.gen(function* () {
-      const runtime = {
-        APPIMAGE: "/home/ada/T3-Code.AppImage",
-        APPDIR: appDir,
-        ARGV0: "/home/ada/T3-Code.AppImage",
-        OWD: "/home/ada",
-        LD_LIBRARY_PATH: `${appDir}/usr/lib`,
-      };
-      const keys = Object.keys(runtime);
-      yield* Effect.acquireRelease(
-        Effect.sync(() => replaceServerEnv(runtime)),
-        (previous) => Effect.sync(() => replaceServerEnv(previous)),
-      );
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const seen = yield* spawner.string(
-        ChildProcess.make(
-          process.execPath,
-          [
-            "-e",
-            `process.stdout.write(JSON.stringify(${JSON.stringify(keys)}.filter((key) => key in process.env)))`,
-          ],
-          { env: yield* mergeProviderInstanceEnvironment(undefined), extendEnv: true },
-        ),
-      );
+  it.live(
+    "keeps the AppImage runtime and inherited SSH_AUTH_SOCK/GITHUB_TOKEN out of an extendEnv spawn",
+    () =>
+      Effect.gen(function* () {
+        const runtime = {
+          APPIMAGE: "/home/ada/T3-Code.AppImage",
+          APPDIR: appDir,
+          ARGV0: "/home/ada/T3-Code.AppImage",
+          OWD: "/home/ada",
+          LD_LIBRARY_PATH: `${appDir}/usr/lib`,
+          SSH_AUTH_SOCK: "/tmp/host-agent.sock",
+          GITHUB_TOKEN: "ghp_host_secret",
+        };
+        const keys = Object.keys(runtime);
+        yield* Effect.acquireRelease(
+          Effect.sync(() => replaceServerEnv(runtime)),
+          (previous) => Effect.sync(() => replaceServerEnv(previous)),
+        );
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const seen = yield* spawner.string(
+          ChildProcess.make(
+            process.execPath,
+            [
+              "-e",
+              `process.stdout.write(JSON.stringify(${JSON.stringify(keys)}.filter((key) => key in process.env)))`,
+            ],
+            { env: yield* mergeProviderInstanceEnvironment(undefined), extendEnv: true },
+          ),
+        );
 
-      expect(JSON.parse(seen)).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+        expect(JSON.parse(seen)).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("replaces every inherited spelling of a name on Windows, and only there", () =>
     Effect.gen(function* () {
+      const path = yield* Path.Path;
       const merge = (platform: NodeJS.Platform) =>
         mergeProviderInstanceEnvironment(
           [{ name: "Https_Proxy", value: "http://gateway", sensitive: false }],
@@ -173,7 +178,7 @@ describe("mergeProviderInstanceEnvironment", () => {
           Effect.provideService(HostProcess.Platform, "win32"),
           Effect.provideService(HostProcess.HomeDirectory, "/home/ada"),
         ),
-      ).toEqual({ CODEX_HOME: "/home/ada/corp" });
+      ).toEqual({ CODEX_HOME: path.join("/home/ada", "corp") });
       // Upper case sorts first, so it also wins where a spawn merges the parent environment back.
       expect(yield* merge("win32")).toEqual({ HTTPS_PROXY: "http://gateway", PATH: "/bin" });
       expect(yield* merge("linux")).toEqual({
@@ -181,7 +186,62 @@ describe("mergeProviderInstanceEnvironment", () => {
         Https_Proxy: "http://gateway",
         PATH: "/bin",
       });
-    }),
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "strips inherited SSH_AUTH_SOCK and GITHUB_TOKEN while keeping explicit overrides",
+    () =>
+      Effect.gen(function* () {
+        const base = {
+          PATH: "/bin",
+          SSH_AUTH_SOCK: "/tmp/host-agent.sock",
+          GITHUB_TOKEN: "ghp_host",
+          ssh_auth_sock: "/tmp/lower-agent.sock",
+          GitHub_Token: "ghp_mixed",
+        };
+        const posixDefault = yield* mergeProviderInstanceEnvironment(undefined, base).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+        );
+        expect(posixDefault).toEqual({
+          PATH: "/bin",
+          ssh_auth_sock: "/tmp/lower-agent.sock",
+          GitHub_Token: "ghp_mixed",
+        });
+        expect("SSH_AUTH_SOCK" in posixDefault && posixDefault.SSH_AUTH_SOCK === undefined).toBe(
+          true,
+        );
+        expect("GITHUB_TOKEN" in posixDefault && posixDefault.GITHUB_TOKEN === undefined).toBe(
+          true,
+        );
+
+        const winDefault = yield* mergeProviderInstanceEnvironment(undefined, base).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+        expect(winDefault).toEqual({ PATH: "/bin" });
+        for (const key of ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "ssh_auth_sock", "GitHub_Token"]) {
+          expect(key in winDefault && winDefault[key] === undefined).toBe(true);
+        }
+
+        const explicitOverride = yield* mergeProviderInstanceEnvironment(
+          [
+            { name: "GitHub_Token", value: "ghp_explicit", sensitive: true },
+            {
+              name: "SSH_AUTH_SOCK",
+              value: {
+                provider: SecretProviderId.make("personal"),
+                reference: "op://Private/SSH/sock",
+              },
+              sensitive: true,
+            },
+          ],
+          base,
+        ).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+        expect(explicitOverride).toEqual({ PATH: "/bin", GITHUB_TOKEN: "ghp_explicit" });
+        expect(
+          "SSH_AUTH_SOCK" in explicitOverride && explicitOverride.SSH_AUTH_SOCK === undefined,
+        ).toBe(true);
+      }),
   );
 });
 

@@ -175,6 +175,13 @@ describe("resolveProjectSettings with a t3.json", () => {
     const builtIn = resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId, null, null);
     expect(builtIn.settings.defaultThreadEnvMode).toBe("local");
     expect(builtIn.sources.defaultThreadEnvMode).toBe("environment");
+    expect(builtIn.settings.worktreeSubmodules).toBe("none");
+    expect(builtIn.sources.worktreeSubmodules).toBe("environment");
+    const optInSubmodules = resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId, null, {
+      worktreeSubmodules: "recursive",
+    });
+    expect(optInSubmodules.settings.worktreeSubmodules).toBe("recursive");
+    expect(optInSubmodules.sources.worktreeSubmodules).toBe("t3.json");
     const nullOverride = resolveProjectSettings(
       {
         ...DEFAULT_SERVER_SETTINGS,

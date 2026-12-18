@@ -1022,9 +1022,13 @@ it.live("stops a multi-repository folder when interrupted while a submodule clon
               path.join(app, ".gitmodules"),
               `[submodule "big"]\n\tpath = vendor/big\n\turl = http://127.0.0.1:${port}/big.git\n`,
             );
+            yield* fileSystem.writeFileString(
+              path.join(app, "t3.json"),
+              `{ "worktreeSubmodules": "recursive" }\n`,
+            );
             const head = yield* run(app, "rev-parse", "HEAD");
             yield* run(app, "update-index", "--add", "--cacheinfo", `160000,${head},vendor/big`);
-            yield* run(app, "add", ".gitmodules");
+            yield* run(app, "add", ".gitmodules", "t3.json");
             yield* run(app, "commit", "-m", "big submodule");
             state.workspaceRoot = path.join(tmp, "shop");
             state.trackedFolders = tracked(api, app);
