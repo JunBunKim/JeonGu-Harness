@@ -263,6 +263,29 @@ it.effect(
       const distinctOutput = (yield* TestConsole.logLines).slice(beforeDistinct).join("\n");
       assert.notInclude(distinctOutput, "Claude homePath collision");
       assert.notInclude(distinctOutput, "systemPromptFile");
+
+      const beforeEnvDistinct = (yield* TestConsole.logLines).length;
+      yield* runWithSettings(
+        JSON.stringify({
+          providerInstances: {
+            claudeAgent: {
+              driver: "claudeAgent",
+              displayName: "Claude-jk10",
+              environment: [{ name: "CLAUDE_CONFIG_DIR", value: "~/.claude-env-a" }],
+              config: {},
+            },
+            claudeAgent_2: {
+              driver: "claudeAgent",
+              displayName: "Claude-jk12",
+              enabled: true,
+              environment: [{ name: "CLAUDE_CONFIG_DIR", value: "~/.claude-env-b" }],
+              config: {},
+            },
+          },
+        }),
+      );
+      const envDistinctOutput = (yield* TestConsole.logLines).slice(beforeEnvDistinct).join("\n");
+      assert.notInclude(envDistinctOutput, "Claude homePath collision");
     }).pipe(Effect.provide(Layer.mergeAll(layerHost, NetService.layer, TestConsole.layer))),
 );
 

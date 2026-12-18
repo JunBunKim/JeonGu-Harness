@@ -1,8 +1,10 @@
 import {
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
+  type ProviderInstanceEnvironment,
   type ServerSettings,
 } from "@t3tools/contracts";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
@@ -31,6 +33,7 @@ export const findDuplicateClaudeHomeWarnings = Effect.fn(
   "claudeHomeSanity.findDuplicateClaudeHomeWarnings",
 )(function* (settings: Pick<ServerSettings, "providerInstances">, environment?: NodeJS.ProcessEnv) {
   const platform = yield* HostProcess.Platform;
+  const hostEnvironment = environment ?? (yield* HostProcess.Environment);
   const isWin = platform === "win32";
   const resolvedGroups = new Map<
     string,
@@ -48,6 +51,7 @@ export const findDuplicateClaudeHomeWarnings = Effect.fn(
     readonly id: string;
     readonly label: string;
     readonly homePath: string;
+    readonly environment: ProviderInstanceEnvironment | undefined;
   }> = [];
   let hasExplicitDefault = false;
 
@@ -58,6 +62,7 @@ export const findDuplicateClaudeHomeWarnings = Effect.fn(
       id: instanceId,
       label: instance.displayName?.trim() || instanceId,
       homePath: readConfiguredHomePath(instance.config),
+      environment: instance.environment,
     });
   }
 
@@ -66,17 +71,22 @@ export const findDuplicateClaudeHomeWarnings = Effect.fn(
       id: DEFAULT_CLAUDE_INSTANCE_ID,
       label: DEFAULT_CLAUDE_INSTANCE_ID,
       homePath: "",
+      environment: undefined,
     });
   }
 
   for (const candidate of candidates) {
-    const resolved = yield* resolveClaudeHomePath({ homePath: candidate.homePath }, environment);
+    const instanceEnv = yield* mergeProviderInstanceEnvironment(
+      candidate.environment,
+      hostEnvironment,
+    );
+    const resolved = yield* resolveClaudeHomePath({ homePath: candidate.homePath }, instanceEnv);
     const key = isWin ? resolved.toLowerCase() : resolved;
     const existing = resolvedGroups.get(key);
     const member = {
       id: candidate.id,
       label: candidate.label,
-      unset: candidate.homePath.length === 0,
+      unset: candidate.homePath.length === 0 && !instanceEnv.CLAUDE_CONFIG_DIR?.trim(),
     };
     if (existing) existing.members.push(member);
     else resolvedGroups.set(key, { displayPath: resolved, members: [member] });

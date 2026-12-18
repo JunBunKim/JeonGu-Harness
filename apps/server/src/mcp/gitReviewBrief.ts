@@ -193,10 +193,12 @@ function buildReviewCalloutsHeader(nameStatusZ: string, unifiedDiff: string): st
       suppressionCount += 1;
       suppressionFiles.add(currentFile);
     }
-    const commentText = extractCommentText(addedLine);
-    if (commentText !== undefined && DEFERRAL_CUE_RE.test(commentText)) {
-      deferralCount += 1;
-      deferralFiles.add(currentFile);
+    if (!currentFile.toLowerCase().endsWith(".md")) {
+      const commentText = extractCommentText(addedLine);
+      if (commentText !== undefined && DEFERRAL_CUE_RE.test(commentText)) {
+        deferralCount += 1;
+        deferralFiles.add(currentFile);
+      }
     }
   }
 
@@ -728,6 +730,8 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     "diff",
     "--no-ext-diff",
     "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
     "--unified=0",
     `${baseShaResolved}..${headShaResolved}`,
   ]);
