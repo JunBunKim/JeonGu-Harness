@@ -341,14 +341,16 @@ describe("IdleCompactionService", () => {
   it.effect.each([
     { mode: "onReturn", reads: 0 },
     { mode: "beforeCacheExpires", reads: 1 },
+    { mode: "beforeCacheExpires", nativeContextRollover: true, reads: 0 },
     { mode: "beforeCacheExpires", override: "off", reads: 0 },
     { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
     { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
   ] as const)(
-    "loads history only for eligible idle compaction: $mode/$override/$projectDisabled/$instance/$unconfigured",
+    "loads history only for eligible idle compaction: $mode/$nativeContextRollover/$override/$projectDisabled/$instance/$unconfigured",
     (scenario) => {
       const test = {
+        nativeContextRollover: false,
         override: "default",
         projectDisabled: false,
         ...scenario,
@@ -397,6 +399,7 @@ describe("IdleCompactionService", () => {
         const runtimeLayer = makeIdleCompactionRuntime({
           settings: {
             idleCompaction: test.mode,
+            nativeContextRollover: test.nativeContextRollover,
             providerInstances:
               "unconfigured" in test
                 ? {}
