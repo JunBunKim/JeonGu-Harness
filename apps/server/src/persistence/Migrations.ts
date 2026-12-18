@@ -15,6 +15,7 @@ import {
   reconciledV2PreviewHistory,
   reconcileV2PreviewMigration,
 } from "./reconcileV2PreviewMigration.ts";
+import { checkJeonGuMigrations, runJeonGuMigrations } from "../jeongu/JeonGuMigrations.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", () => import("./Migrations/001_OrchestrationEvents.ts")],
@@ -529,6 +530,14 @@ export function checkMigrationHistory(
 
 export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
   const sql = yield* SqlClient.SqlClient;
+  if (throughId === undefined) {
+    yield* checkJeonGuMigrations().pipe(
+      Effect.catchTags({
+        JeonGuMigrationError: (error) =>
+          Effect.fail(new Migrator.MigrationError({ kind: "BadState", message: error.message })),
+      }),
+    );
+  }
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
@@ -621,6 +630,14 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   }).pipe(
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
+  if (toMigrationInclusive === undefined) {
+    yield* runJeonGuMigrations().pipe(
+      Effect.catchTags({
+        JeonGuMigrationError: (error) =>
+          Effect.fail(new Migrator.MigrationError({ kind: "BadState", message: error.message })),
+      }),
+    );
+  }
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
   yield* migrations.length === 0
     ? Effect.logDebug("Database schema is current")
