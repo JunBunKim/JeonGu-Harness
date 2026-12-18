@@ -3516,7 +3516,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           type: "thread.auto-settle",
           commandId: CommandId.make("runtime-layer-lifecycle-auto-settle-overridden"),
           threadId,
-          snapshotAt: postUnsettleProjection.thread.updatedAt,
+          snapshotAt: DateTime.max(postUnsettleProjection.thread.updatedAt, lifecycleSnapshotAt),
         })
         .pipe(Effect.flip);
       assert.instanceOf(overriddenAutoSettle, Orchestrator.OrchestratorDispatchError);

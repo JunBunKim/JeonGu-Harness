@@ -428,20 +428,25 @@ export const make = Effect.gen(function* () {
         isAutoSettlementCandidate(thread, nowMs),
     );
 
+    const hasActiveHold = (id: ThreadId) =>
+      Option.isNone(sqlOption)
+        ? Effect.succeed(false)
+        : Effect.gen(function* () {
+            const holds = yield* listActiveSettlementHolds(
+              id,
+              DateTime.formatIso(yield* DateTime.now),
+            ).pipe(Effect.provideService(SqlClient.SqlClient, sqlOption.value));
+            return holds.length > 0;
+          });
+
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
     const settleThread = Effect.fnUntraced(
       function* (thread: (typeof candidates)[number], pullRequest: SettlementPullRequest | null) {
-        if (Option.isSome(sqlOption)) {
-          const activeHolds = yield* listActiveSettlementHolds(
-            thread.id,
-            DateTime.formatIso(yield* DateTime.now),
-          ).pipe(Effect.provideService(SqlClient.SqlClient, sqlOption.value));
-          if (activeHolds.length > 0) return null;
-        }
         const snapshotAt = DateTime.max(thread.updatedAt, sweepSnapshotAt);
         if (settlesWithoutTimer(thread)) {
           if (isSnoozed(thread, nowMs)) return null;
           if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+          if (yield* hasActiveHold(thread.id)) return null;
           // The store returns a subagent once its parent is done, or once its own run ended and
           // the parent holds its result. A task delegated from a linked environment has no parent
           // here, so it settles once its own work is done. Neither runs its own lookup.
@@ -471,6 +476,7 @@ export const make = Effect.gen(function* () {
         if (settledAt === null) return thread;
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        if (yield* hasActiveHold(thread.id)) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
