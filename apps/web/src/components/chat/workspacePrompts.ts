@@ -9,71 +9,6 @@ import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 
-const workspaceStarters = [
-  {
-    title: msg("Resume this thread"),
-    terms: "continue resume retry pick up where this stopped carry on keep going",
-    detail: msg("Continue from the last verified step."),
-    prompt:
-      "Continue the last authorized work in this thread. Check which jobs, delegates and edits already finished. Reuse their results, retry only work that stopped, and tell me about any remaining blocker.",
-  },
-  {
-    title: msg("Test it and show me proof"),
-    terms:
-      "test it prove verify proof really done check it from gemini too codex fresh session another project every provider",
-    detail: msg("Check the result where I use it and show what passed."),
-    prompt:
-      "Test the behavior I named, or the consequential claims in your last report, where I use the result. Show the check and what it established. Use fresh sessions on the providers or projects that matter to the claim. Correct any overstatement and list failures and unchecked targets.",
-  },
-  {
-    title: msg("Check or add a skill or tool"),
-    terms:
-      "install add skill plugin tool github link repo did we not already have installed review evaluate worth it shared uninstall",
-    detail: msg("See what we already have. Install when requested."),
-    prompt:
-      "Check whether we already have this, including under another name. Tell me what it adds and whether it is worth using. If I ask to install it, use the approved route for that kind of capability. Verify an installed skill by name from outside this workspace on each enabled provider that supports skills, using a harmless check. Name or link:",
-  },
-  {
-    title: msg("Settle this thread"),
-    terms: "settle close thread wrap up finished are we all done outdated",
-    detail: msg("Check what's open, then settle if clear."),
-    prompt:
-      "Check my requests here against the record, including side requests. If any result, active job, watch, claim or decision still needs this thread, tell me what's open. Otherwise record the outcome, release any claim this thread holds and settle this top-level thread. Tell me when it takes effect.",
-  },
-  {
-    title: msg("Cross-check this"),
-    terms:
-      "cross verify cross review this with codex claude astra at ultra second opinion independent",
-    detail: msg("Get an independent review of the exact proposal."),
-    prompt:
-      "Use the cross-review skill on the proposal we're discussing. Link the exchange that covers this exact choice, give the strongest objection and say what changed. If the required review is unavailable, tell me what is missing. Carry out an agreed step only when I've authorized it and its approval requirements are met.",
-  },
-  {
-    title: msg("Explain that plainly"),
-    terms:
-      "im confused i dont understand get it what is proposed then what does it mean by what do you mean what is your definition of explain clarify simple english too technical jargon",
-    detail: msg("Say the last answer, or the part I point to, in plain words."),
-    prompt:
-      "Explain the part I quoted or named. If I didn't name one, summarize the last answer in plain words. Define the terms that matter and tell me if I need to decide anything.",
-  },
-  {
-    title: msg("Are we using the right tools?"),
-    terms:
-      "right tools plugins skills why just pstack why not ecc ponytail catalog everything installed skill not available everywhere show up",
-    detail: msg("Check which installed options fit and which are callable here."),
-    prompt:
-      "For this task, check whether we missed an installed capability that would materially help. Tell me what fits, what you can actually call here and whether that changes your approach. Continue the authorized task using the choice already made or the usual selection rules.",
-  },
-  {
-    title: msg("Is this worth it?"),
-    terms:
-      "worth it blunt honest answer are these rounds even useful is it or not should i keep going verdict",
-    detail: msg("Get a direct verdict with the evidence that could change it."),
-    prompt:
-      "Is this worth continuing? Give me your verdict first, including what it depends on. Say what it has produced, what it has cost if you can verify that, and what would change your answer.",
-  },
-] as const;
-
 export function workspacePromptParagraph(current: string, text: string): string {
   if (!current || current.endsWith("\n\n")) return text;
   return (current.endsWith("\n") ? "\n" : "\n\n") + text;
@@ -125,22 +60,6 @@ export function matchesSearch(query: string, text: string): boolean {
     words.every((word) => haystack.some((candidate) => candidate.startsWith(word))) ||
     haystack.join("").includes(words.join(""))
   );
-}
-
-export function findWorkspaceStarters(query: string, resolve: MessageResolver = mSource) {
-  if (!query.trim()) return workspaceStarters;
-  return workspaceStarters
-    .filter((row) =>
-      matchesSearch(
-        query,
-        [resolve(row.title), row.terms, resolve(row.detail), row.prompt].join(" "),
-      ),
-    )
-    .sort(
-      (a, b) =>
-        Number(matchesSearch(query, resolve(b.title))) -
-        Number(matchesSearch(query, resolve(a.title))),
-    );
 }
 
 /**

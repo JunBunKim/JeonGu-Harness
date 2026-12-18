@@ -5,60 +5,7 @@ import {
   type AgentToolsList,
 } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
-import { mSource as m } from "gt-react";
-import {
-  findWorkspaceStarters,
-  matchesSearch,
-  resourceRows,
-  workspacePromptParagraph,
-} from "./workspacePrompts";
-
-it("offers the eight approved starters in order and none of the retired ones", () => {
-  expect(findWorkspaceStarters("").map((row) => m(row.title))).toEqual([
-    "Resume this thread",
-    "Test it and show me proof",
-    "Check or add a skill or tool",
-    "Settle this thread",
-    "Cross-check this",
-    "Explain that plainly",
-    "Are we using the right tools?",
-    "Is this worth it?",
-  ]);
-  const everything = findWorkspaceStarters("")
-    .map((row) => [m(row.title), m(row.detail), row.prompt].join(" "))
-    .join(" ");
-  for (const retired of [
-    "Fix what broke",
-    "Hand off this task to a fresh thread",
-    "Use existing tools and prior work",
-    "Plan a file reorganization",
-  ]) {
-    expect(everything).not.toContain(retired);
-  }
-});
-
-it("finds each starter by the owner's own words", () => {
-  const rows = findWorkspaceStarters("");
-  for (const [query, index] of [
-    ["continue", 0],
-    ["retry", 0],
-    ["pick up where this stopped", 0],
-    ["test it", 1],
-    ["check it from gemini too", 1],
-    ["did we not already install", 2],
-    ["settle this thread", 3],
-    ["are we all done", 3],
-    ["cross review this with codex astra at ultra", 4],
-    ["im confused", 5],
-    ["what is proposed then", 5],
-    ["why just pstack", 6],
-    ["skill not available everywhere", 6],
-    ["is it useful or not?", 7],
-    ["are these rounds even useful", 7],
-  ] as const) {
-    expect([query, findWorkspaceStarters(query)[0]]).toEqual([query, rows[index]]);
-  }
-});
+import { matchesSearch, resourceRows, workspacePromptParagraph } from "./workspacePrompts";
 
 it("appends a separate paragraph while preserving existing line endings", () => {
   for (const [before, insertion] of [
