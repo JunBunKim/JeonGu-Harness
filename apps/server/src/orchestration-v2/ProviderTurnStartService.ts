@@ -43,6 +43,7 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Struct from "effect/Struct";
 import * as EffectAcpErrors from "effect-acp/errors";
 
@@ -53,6 +54,10 @@ import {
 } from "./Adapters/ClaudeAdapterSupport.ts";
 import { withTurnStartLease, withTurnStartReservation } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import {
+  evaluateTurnBoundaryRollover,
+  recordRolloverEpoch,
+} from "../jeongu/ContextRolloverService.ts";
 import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -515,6 +520,7 @@ export const layer: Layer.Layer<
     const dispatchPolicyReader = yield* DispatchPolicyReader;
     const jeonguModeStore = yield* Effect.serviceOption(JeonGuModeStore.JeonGuModeStore);
     const builtWithRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+    const builtWithSql = yield* Effect.serviceOption(SqlClient.SqlClient);
 
     /** Why an agent run of an app-owned delegated child may not start on `selection`. */
     const delegatedRunRefusal = Effect.fn("orchestrationV2.providerTurnStart.delegatedRunRefusal")(
@@ -880,7 +886,7 @@ export const layer: Layer.Layer<
         providerThreadId: providerThread.id,
       };
       const enabled = serverSettings.getSettings.pipe(
-        Effect.map((settings) => settings.backgroundCompactionEnabled),
+        Effect.map(BackgroundCompactionService.isBackgroundCompactionAllowed),
         Effect.orElseSucceed(() => false),
       );
       // A delivery still pending on the source is settled by a turn on the source; moving now
@@ -2850,10 +2856,39 @@ export const layer: Layer.Layer<
             retryRunId: run.id,
           });
         }
+        const rolloverEnabled =
+          !uncertainDelivery &&
+          !rejectedHistory &&
+          !nativeSessionLacksKeptTurns &&
+          run.restartContinuationOfRunId === undefined &&
+          (yield* serverSettings.getSettings.pipe(
+            Effect.map((s) => s.nativeContextRollover),
+            Effect.orElseSucceed(() => false),
+          ));
+        const rolloverUsage = rolloverEnabled
+          ? latestNativeContextUsage(projection, providerThread)
+          : undefined;
+        const rolloverCandidate = evaluateTurnBoundaryRollover({
+          enabled: rolloverEnabled,
+          driver: session.driver,
+          usedTokens: rolloverUsage?.usage.usedTokens,
+          modelContextWindow:
+            rolloverUsage === undefined
+              ? undefined
+              : (session.getModelContextWindow?.(run.modelSelection, resolvedRuntimePolicy.cwd) ??
+                rolloverUsage.usage.maxTokens ??
+                providerThread.contextUsage?.maxTokens),
+        });
+        const nativeContextRollover =
+          rolloverCandidate.shouldRollover && !(yield* hasPendingWork(providerThread))
+            ? rolloverCandidate
+            : undefined;
+        const triggerNativeRollover = nativeContextRollover !== undefined;
         const resumed = yield* Effect.result(
           uncertainDelivery ||
             (nativeSessionLacksKeptTurns && !nativeSessionUnprompted) ||
-            rejectedHistory
+            rejectedHistory ||
+            triggerNativeRollover
             ? Effect.fail(
                 new ProviderAdapter.ProviderAdapterTurnStartError({
                   driver: session.driver,
@@ -2864,7 +2899,9 @@ export const layer: Layer.Layer<
                     ? "Uncertain native history injection"
                     : nativeSessionLacksKeptTurns
                       ? "Native session holds none of the kept conversation"
-                      : "Rejected native history",
+                      : rejectedHistory
+                        ? "Rejected native history"
+                        : "Turn-boundary native context rollover",
                 }),
               )
             : session.resumeThread({
@@ -2953,10 +2990,16 @@ export const layer: Layer.Layer<
               ? "native_session_lacks_kept_turns"
               : rejectedHistory
                 ? "rejected_native_history"
-                : resumed._tag === "Success"
-                  ? "handoff_budget_exhausted"
-                  : "resume_failed",
-          errorTag: resumed._tag === "Failure" ? resumed.failure._tag : "ContextHandoffBudgetError",
+                : triggerNativeRollover
+                  ? "native_context_rollover"
+                  : resumed._tag === "Success"
+                    ? "handoff_budget_exhausted"
+                    : "resume_failed",
+          errorTag: triggerNativeRollover
+            ? "NativeContextRollover"
+            : resumed._tag === "Failure"
+              ? resumed.failure._tag
+              : "ContextHandoffBudgetError",
         });
         // Until a replacement starts, a retry must not resume or prompt the abandoned native
         // session, even when opening the replacement fails (an initialize timeout).
@@ -2998,7 +3041,7 @@ export const layer: Layer.Layer<
             // Clear the native ref to force a fresh session while preserving row identity.
             existingProviderThread: { ...providerThread, nativeThreadRef: null },
             // A fresh session that never loaded the broken history needs no replacement.
-            ...(opensFreshSession && resumed._tag === "Failure"
+            ...(opensFreshSession && resumed._tag === "Failure" && !triggerNativeRollover
               ? {}
               : { forceNewNativeThread: true }),
           }),
@@ -3042,6 +3085,46 @@ export const layer: Layer.Layer<
           events: recoveryEventList,
         });
         if (!replacementWrite.committed) return undefined;
+        if (nativeContextRollover !== undefined) {
+          const sqlOption = Option.orElse(
+            yield* Effect.serviceOption(SqlClient.SqlClient),
+            () => builtWithSql,
+          );
+          if (Option.isSome(sqlOption)) {
+            const prevId = providerThread.nativeThreadRef?.nativeId ?? null;
+            const nextId = replacement.nativeThreadRef?.nativeId ?? null;
+            const cwd = resolvedRuntimePolicy.cwd;
+            yield* recordRolloverEpoch({
+              threadId: projection.thread.id,
+              providerThreadId: providerThread.id,
+              previousNativeThreadId: prevId,
+              newNativeThreadId: nextId,
+              triggerTokens: nativeContextRollover.triggerTokens,
+              thresholdTokens: nativeContextRollover.thresholdTokens,
+              integrity:
+                prevId !== null && nextId !== null && cwd !== null
+                  ? {
+                      sourceWorkspacePath: cwd,
+                      targetWorkspacePath: cwd,
+                      sourceRuntimeMode: projection.thread.runtimeMode,
+                      targetRuntimeMode: projection.thread.runtimeMode,
+                      sourceInteractionMode: projection.thread.interactionMode,
+                      targetInteractionMode: projection.thread.interactionMode,
+                      senderThreadId: prevId,
+                      recipientThreadId: nextId,
+                    }
+                  : undefined,
+            }).pipe(
+              Effect.provideService(SqlClient.SqlClient, sqlOption.value),
+              Effect.catchTags({
+                RolloverIntegrityError: (error) =>
+                  Effect.logWarning("Rollover epoch integrity check failed", { runId, error }),
+                SqlError: (cause) =>
+                  Effect.logWarning("Failed to persist rollover epoch", { runId, cause }),
+              }),
+            );
+          }
+        }
         effectiveHandoffs = withRecoveryHandoff(handoff);
         resumeFellBack = true;
         recoveryTurnItem = handoffTurnItem;
