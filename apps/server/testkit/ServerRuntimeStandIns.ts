@@ -81,7 +81,7 @@ export const layerRuntimeStandIns = Layer.mergeAll(
   Layer.mock(ProjectCloneTracker)({}),
   Layer.mock(ProjectEnrichmentService)({}),
   ProviderInstallationGate.layer,
-  Layer.mock(RepositoryIdentityResolver)({}),
+  Layer.mock(RepositoryIdentityResolver)({ resolve: () => Effect.succeed(null) }),
   Layer.mock(SecretResolver.SecretResolver)({}),
   Layer.mock(TerminalManager)({}),
   Layer.mock(UsageLimitSources)({}),

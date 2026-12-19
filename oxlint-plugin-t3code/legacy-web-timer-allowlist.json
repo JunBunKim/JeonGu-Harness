@@ -34,7 +34,6 @@
   "apps/web/src/components/chat/ThreadVisitWatermark.tsx",
   "apps/web/src/components/chat/mcpAppDocumentLink.ts",
   "apps/web/src/components/chat/threadFindHighlights.ts",
-  "apps/web/src/components/chat/timelineMinimapWheel.ts",
   "apps/web/src/components/chat/useComposerMultilinePrompt.ts",
   "apps/web/src/components/chat/useComposerRestingTransition.ts",
   "apps/web/src/components/chat/useComposerStash.ts",
@@ -103,7 +102,6 @@
   "apps/web/src/components/sidebar/useThreadIntentPrefetch.ts",
   "apps/web/src/components/ui/shared-tooltip.tsx",
   "apps/web/src/components/ui/toast.tsx",
-  "apps/web/src/composer-rich-text-doc.ts",
   "apps/web/src/connection/useDesktopLocalBootstraps.ts",
   "apps/web/src/contextMenuFallback.ts",
   "apps/web/src/environments/primary/auth.ts",
@@ -127,7 +125,6 @@
   "apps/web/src/lib/safePolygon.ts",
   "apps/web/src/lib/snapShotAnimation.ts",
   "apps/web/src/lib/workspaceFocus.ts",
-  "apps/web/src/openVsxThemes.ts",
   "apps/web/src/panelAnimations.ts",
   "apps/web/src/previewStateStore.ts",
   "apps/web/src/promptStashStore.ts",
@@ -140,6 +137,5 @@
   "apps/web/src/state/previewStream.ts",
   "apps/web/src/state/queries.ts",
   "apps/web/src/state/waitForAtomValue.ts",
-  "apps/web/src/terminal/ghostty/surface.ts",
   "apps/web/src/themeBackground.ts"
 ]

@@ -92,6 +92,7 @@ import { GitManager } from "../git/GitManager.ts";
 import { GitWorkflowService } from "../git/GitWorkflowService.ts";
 import { IssueService } from "../issue/IssueService.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import { PullRequestSyncReactor } from "../orchestration-v2/PullRequestSyncReactor.ts";
 import { ThreadImportService } from "../orchestration-v2/ThreadImportService.ts";
 import { ThreadIssueService } from "../orchestration-v2/ThreadIssueService.ts";
 import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
@@ -801,7 +802,11 @@ const layerProductionMcp = (fixture: PolicyFixture, forwarded: Array<string>) =>
         Layer.mock(ProjectCloneTracker)({}),
         Layer.mock(ProjectSetupScriptRunner)({}),
         Layer.mock(PullRequestReviewGuideService)({}),
-        Layer.mock(PullRequestService)({ servesProject: () => Effect.succeed(false) }),
+        Layer.mock(PullRequestService)({
+          servesProject: () => Effect.succeed(false),
+          pollsChecks: () => false,
+        }),
+        Layer.mock(PullRequestSyncReactor)({}),
         Layer.mock(RepositoryIdentityResolver)({}),
         layerServerEnvironment,
         Layer.mock(SourceControlRepositoryService)({}),
