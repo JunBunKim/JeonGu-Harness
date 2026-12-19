@@ -41,6 +41,7 @@ import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import {
   assembleGitReviewBrief,
+  compactPreReviewOutput,
   containsReservedBriefSourceHeader,
   containsReservedPreReviewHeader,
 } from "./gitReviewBrief.ts";
@@ -129,6 +130,48 @@ function runPythonBrief(args: ReadonlyArray<string>): string {
     .replace(/\r\n/g, "\n")
     .trimEnd();
 }
+
+describe("compactPreReviewOutput", () => {
+  it("collapses bare CR progress bars while preserving CRLF line breaks", () => {
+    assert.strictEqual(
+      compactPreReviewOutput("10%\r50%\r100%\r\na\rb\nc\r\nd\r\nprogress\r"),
+      "100%\nb\nc\nd\nprogress",
+    );
+  });
+
+  it("caps oversized output to 1/3 head + 2/3 tail within maxChars and surrogate-pair safety", () => {
+    const body = `${"H".repeat(2000)}${"M".repeat(2000)}${"T".repeat(2000)}`;
+    const capped = compactPreReviewOutput(body, 40, 4000);
+    assert.isAtMost(capped.length, 4000);
+    assert.include(capped, "... (output truncated)");
+    const [head = "", tail = ""] = capped.split("\n... (output truncated)\n");
+    assert.isTrue(head.startsWith("H".repeat(1000)));
+    assert.isTrue(tail.endsWith("T".repeat(2000)));
+    assert.isAbove(tail.length, head.length * 1.9);
+    assert.isBelow(tail.length, head.length * 2.1);
+
+    // Surrogate pairs placed directly across both the 1/3 head cut and 2/3 tail cut
+    const emojiBody = `${"a".repeat(4)}😀${"b".repeat(40)}🚀${"c".repeat(10)}`;
+    const emojiCapped = compactPreReviewOutput(emojiBody, 40, 40);
+    assert.strictEqual(emojiCapped, `${"a".repeat(4)}\n... (output truncated)\n${"c".repeat(10)}`);
+  });
+
+  it("preserves first-error-centered windowing and 50/50 line split before char capping", () => {
+    const withDiag = Array.from({ length: 60 }, (_, i) =>
+      i === 35 ? "app.ts(1,1): error TS2322: bad type" : `line ${i}`,
+    ).join("\n");
+    const diagCompacted = compactPreReviewOutput(withDiag, 10, 4000);
+    assert.include(diagCompacted, "... (33 earlier lines omitted)");
+    assert.include(diagCompacted, "error TS2322: bad type");
+    assert.include(diagCompacted, "... (17 more lines omitted)");
+
+    const noDiag = Array.from({ length: 30 }, (_, i) => `row ${i}`).join("\n");
+    const splitCompacted = compactPreReviewOutput(noDiag, 10, 4000);
+    assert.include(splitCompacted, "row 4");
+    assert.include(splitCompacted, "... (20 lines omitted)");
+    assert.include(splitCompacted, "row 25");
+  });
+});
 
 describe("containsReservedBriefSourceHeader", () => {
   it("detects BRIEF_SOURCE header lines across case, whitespace, BOM, and line-separator variants", () => {

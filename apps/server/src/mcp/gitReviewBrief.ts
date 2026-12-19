@@ -5,6 +5,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { OrchestratorMcpFailure, type OrchestratorMcpGitReviewInput } from "@t3tools/contracts";
+import { collapseCarriageReturns } from "@t3tools/shared/carriageReturn";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import * as Clock from "effect/Clock";
@@ -75,8 +76,31 @@ export function containsReservedPreReviewHeader(task: string): boolean {
   return RESERVED_PRE_REVIEW_RE.test(task.replace(/^\ufeff+/u, ""));
 }
 
-function compactPreReviewOutput(output: string, maxLines = 40, maxChars = 4000): string {
-  const raw = output.trimEnd().split(/\r?\n/);
+const OUTPUT_TRUNCATED_MARKER = "\n... (output truncated)\n";
+
+function isSplitSurrogatePair(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return false;
+  const prev = text.charCodeAt(index - 1);
+  const next = text.charCodeAt(index);
+  return prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+}
+
+function truncateHeadTail(body: string, maxChars: number): string {
+  if (body.length <= maxChars) return body;
+  if (maxChars <= 0) return "";
+  const withMarker = maxChars > OUTPUT_TRUNCATED_MARKER.length;
+  const budget = withMarker ? maxChars - OUTPUT_TRUNCATED_MARKER.length : maxChars;
+  const headBudget = Math.floor(budget / 3);
+  const tailBudget = budget - headBudget;
+  const headEnd = isSplitSurrogatePair(body, headBudget) ? headBudget - 1 : headBudget;
+  const rawTailStart = body.length - tailBudget;
+  const tailStart = isSplitSurrogatePair(body, rawTailStart) ? rawTailStart + 1 : rawTailStart;
+  const marker = withMarker ? OUTPUT_TRUNCATED_MARKER : "";
+  return `${body.slice(0, headEnd)}${marker}${body.slice(tailStart)}`;
+}
+
+export function compactPreReviewOutput(output: string, maxLines = 40, maxChars = 4000): string {
+  const raw = collapseCarriageReturns(output).trimEnd().split("\n");
   const first = raw.findIndex((line) => line.trim() !== "");
   const lines = first >= 0 ? raw.slice(first) : [];
   let body = lines.join("\n");
@@ -101,7 +125,7 @@ function compactPreReviewOutput(output: string, maxLines = 40, maxChars = 4000):
       ].join("\n");
     }
   }
-  return body.length <= maxChars ? body : `${body.slice(0, maxChars)}\n... (output truncated)`;
+  return truncateHeadTail(body, maxChars);
 }
 
 function findProtectedDiffPaths(nameStatusZ: string): Array<string> {
