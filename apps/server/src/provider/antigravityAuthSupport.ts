@@ -406,7 +406,7 @@ const hasManagedStandingRulesMarkers = (text: string): boolean => {
   return begin !== -1 && end > begin;
 };
 
-/** Copies refresh each launch; the recorded copy keeps a file the profile owns or edited untouched. */
+/** Copies refresh each launch; bespoke profile edits stay untouched, while matching or managed standing-rules GEMINI.md copies stay synced. */
 const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles")(
   function* (input: {
     readonly profileDirectory: string;

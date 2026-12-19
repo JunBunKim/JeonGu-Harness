@@ -73,6 +73,8 @@ describe("evaluateClaudeSafetyFloor", () => {
     ["Bash", { command: 'Remove-Item -Recurse -Force "$env:TEMP\\jeongu-scratch"' }],
     ["Bash", { command: "rmdir /s /q %TEMP%\\scratch-dir" }],
     ["Bash", { command: "rm -rf $TMPDIR/build-cache" }],
+    ["Bash", { command: 'rm -rf "$TEMP/jeongu-scratch"' }],
+    ["Bash", { command: 'git commit -m "stop loading .env in tests"' }],
     ["Bash", { command: `python -c "import shutil; shutil.rmtree('${TMP_WIN}')"` }],
   ] as const)("allows safe call: %s %j", (toolName, toolInput) => {
     expect(run(toolName, toolInput)).toBeNull();

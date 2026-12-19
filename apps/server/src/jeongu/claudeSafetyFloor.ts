@@ -16,7 +16,7 @@ const INLINE_DEL_RE =
 const STMT_RE = /(?:[^"';|\r\n&]|"(?:\\"|[^"])*"|'[^']*'|(?<=[<>])&)+/g;
 const TOKEN_RE = /(?:"(?:\\"|[^"])*"|'[^']*'|[^\s"'])+/g;
 const TEMP_CI_RE =
-  /^(?:%temp%|\$(?:env:temp|\{env:temp\}|tmpdir|\{tmpdir\})|(?:.*\/)?appdata\/local\/temp)\/.+$/i;
+  /^(?:%temp%|\$(?:env:temp|\{env:temp\}|temp|\{temp\}|tmp|\{tmp\}|tmpdir|\{tmpdir\})|(?:.*\/)?appdata\/local\/temp)\/.+$/i;
 
 const SECRET_DENY = { reason: "Safety floor blocked secret or credential access." } as const;
 const DOCS_DENY = {
@@ -199,10 +199,22 @@ export function evaluateClaudeSafetyFloor(input: {
     if (input.cwd && isSecretPath(input.cwd, normHome, undefined, ci || winLike(input.cwd))) {
       return SECRET_DENY;
     }
-    for (const raw of command.split(/[\s;|&<>(),'"`]+/)) {
-      const tok = raw.replace(/^\w+=/, "").replace(/[:;]+$/, "");
-      const withCwd = tok.includes("/") || tok.includes("\\") ? input.cwd : undefined;
-      if (tok && isSecretPath(tok, normHome, withCwd, ci || winLike(tok))) return SECRET_DENY;
+    for (const stmt of command.match(STMT_RE) ?? []) {
+      const toks = (stmt.match(TOKEN_RE) ?? []).map(unquote);
+      const isGit = base(slash(toks[0] ?? "")).toLowerCase() === "git";
+      for (let i = 0; i < toks.length; i += 1) {
+        const rawTok = toks[i]!;
+        if (isGit && (rawTok === "-m" || rawTok === "--message")) {
+          i += 1;
+          continue;
+        }
+        if (isGit && rawTok.startsWith("--message=")) continue;
+        for (const piece of rawTok.split(/[;|&<>(),]+/)) {
+          const tok = piece.replace(/^\w+=/, "").replace(/[:;]+$/, "");
+          const withCwd = tok.includes("/") || tok.includes("\\") ? input.cwd : undefined;
+          if (tok && isSecretPath(tok, normHome, withCwd, ci || winLike(tok))) return SECRET_DENY;
+        }
+      }
     }
     return checkBashDelete(command);
   }

@@ -2789,6 +2789,7 @@ export function makeClaudeQueryOptions(input: {
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
+  readonly onPreToolUse?: HookCallback;
   readonly onStop?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
@@ -3009,7 +3010,10 @@ export function makeClaudeQueryOptions(input: {
             snapshot: true,
           };
     })(),
-    ...(deviceInstructions || browserInstructions || input.onStop !== undefined
+    ...(deviceInstructions ||
+    browserInstructions ||
+    input.onPreToolUse !== undefined ||
+    input.onStop !== undefined
       ? {
           hooks: {
             ...(deviceInstructions || browserInstructions
@@ -3030,6 +3034,9 @@ export function makeClaudeQueryOptions(input: {
                   ],
                 }
               : {}),
+            ...(input.onPreToolUse === undefined
+              ? {}
+              : { PreToolUse: [{ hooks: [input.onPreToolUse] }] }),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
           },
         }
@@ -15434,6 +15441,33 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const onPreToolUse: HookCallback = (hookInput) => {
+            if (hookInput.hook_event_name !== "PreToolUse") return Promise.resolve({});
+            const toolInput =
+              hookInput.tool_input !== null &&
+              typeof hookInput.tool_input === "object" &&
+              !Array.isArray(hookInput.tool_input)
+                ? (hookInput.tool_input as Record<string, unknown>)
+                : {};
+            const cwd = hookInput.cwd || turnInput.runtimePolicy.cwd || undefined;
+            const safety = evaluateClaudeSafetyFloor({
+              toolName: hookInput.tool_name,
+              toolInput,
+              userHome: hostHome,
+              ...(cwd === undefined ? {} : { cwd }),
+            });
+            return Promise.resolve(
+              safety === null
+                ? {}
+                : {
+                    hookSpecificOutput: {
+                      hookEventName: "PreToolUse" as const,
+                      permissionDecision: "deny" as const,
+                      permissionDecisionReason: safety.reason,
+                    },
+                  },
+            );
+          };
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
           const onStop: HookCallback = (hookInput) =>
@@ -15777,6 +15811,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             canUseTool,
             onUserDialog,
             onElicitation,
+            onPreToolUse,
             onStop,
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
