@@ -35,7 +35,12 @@ import {
 const MAX_NOTE_CHARS = 2_000;
 const MAX_BOT_ID_CHARS = 128;
 
-const failInput = (problem: string) => Effect.fail(new Workflows.WorkflowInputError({ problem }));
+export type WorkflowTeamRoomError = RoomDomainError;
+
+const failInput = (problem: string) => Effect.fail(new RoomDomainError({ problem }));
+
+const boundLogId = (id: string): string =>
+  id.length <= 64 ? id : `${id.slice(0, 64)}...(${id.length})`;
 
 const tryRoomOp = <A>(
   operation: string,
@@ -53,11 +58,10 @@ const tryRoomOp = <A>(
         ? Effect.void
         : Effect.logWarning("WorkflowTeamRoom operation failed", {
             operation,
-            projectId,
+            projectId: boundLogId(projectId),
             code: getFsErrorCode(err.cause) ?? "unknown",
           }),
     ),
-    Effect.mapError((err) => new Workflows.WorkflowInputError({ problem: err.problem })),
   );
 
 export class WorkflowTeamRoom extends Context.Service<
@@ -65,10 +69,10 @@ export class WorkflowTeamRoom extends Context.Service<
   {
     readonly startRoomRun: (
       input: WorkflowStartInput,
-    ) => Effect.Effect<WorkflowStartResult, Workflows.WorkflowError>;
+    ) => Effect.Effect<WorkflowStartResult, Workflows.WorkflowError | WorkflowTeamRoomError>;
     readonly appendRoomNote: (
       input: WorkflowAppendRoomNoteInput,
-    ) => Effect.Effect<WorkflowAppendRoomNoteResult, Workflows.WorkflowInputError>;
+    ) => Effect.Effect<WorkflowAppendRoomNoteResult, WorkflowTeamRoomError>;
     readonly getThreadEnforcement: (
       input: WorkflowGetThreadEnforcementInput,
     ) => Effect.Effect<WorkflowEnforcementStatus, Workflows.WorkflowInputError>;
@@ -87,14 +91,17 @@ const make = Effect.gen(function* () {
   const requireProject = (projectId: WorkflowStartInput["projectId"]) =>
     projects.getById(projectId).pipe(
       Effect.tapError((cause) =>
-        Effect.logWarning("Could not read project", { projectId, errorTag: cause._tag }),
+        Effect.logWarning("Could not read project", {
+          projectId: boundLogId(projectId),
+          errorTag: cause._tag,
+        }),
       ),
       Effect.mapError(
-        () => new Workflows.WorkflowInputError({ problem: `Could not read project ${projectId}.` }),
+        (cause) => new RoomDomainError({ problem: "Could not read project.", cause }),
       ),
       Effect.flatMap(
         Option.match({
-          onNone: () => failInput(`Project ${projectId} was not found.`),
+          onNone: () => failInput("Project was not found."),
           onSome: Effect.succeed,
         }),
       ),
@@ -169,11 +176,12 @@ const make = Effect.gen(function* () {
       const serialized = yield* Effect.try({
         try: () => serializeRoomLogEntry(entry),
         catch: (cause) =>
-          new Workflows.WorkflowInputError({
-            problem: isRoomDomainError(cause)
-              ? cause.problem
-              : `Could not serialize room note for ${ROOM_LOG_REL}.`,
-          }),
+          isRoomDomainError(cause)
+            ? cause
+            : new RoomDomainError({
+                problem: `Could not serialize room note for ${ROOM_LOG_REL}.`,
+                cause,
+              }),
       });
       // Uninterruptible inside the lock so client cancellation never lets a second append race.
       const write = tryRoomOp(

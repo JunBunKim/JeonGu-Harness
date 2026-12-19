@@ -3390,8 +3390,12 @@ const layerWsRpc = (
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
-        const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
-          new WorkflowRequestError({ message: error.message });
+        const toWorkflowRequestError = (
+          error: Workflows.WorkflowError | WorkflowTeamRoom.WorkflowTeamRoomError,
+        ) =>
+          new WorkflowRequestError({
+            message: error._tag === "RoomDomainError" ? error.problem : error.message,
+          });
         const secretRequests = yield* SecretRequests.SecretRequests;
         const feedbackStore = yield* FeedbackStore.FeedbackStore;
         const proposalCards = yield* ProposalCardService.ProposalCardService;

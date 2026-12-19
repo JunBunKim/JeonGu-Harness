@@ -74,22 +74,32 @@ describe("WorkflowTeamRoom", () => {
           const room = yield* WorkflowTeamRoom.WorkflowTeamRoom;
           const go = (projectId: ProjectId, idempotencyKey: string) =>
             room.startRoomRun({ projectId, prompt: "draft", idempotencyKey });
-          const fail = <A>(effect: Effect.Effect<A, Workflows.WorkflowError>) =>
-            Effect.map(Effect.flip(effect), (err) => err.message);
+          const failErr = <A, E>(effect: Effect.Effect<A, E>) => Effect.flip(effect);
+          const fail = <A, E extends { readonly message: string }>(effect: Effect.Effect<A, E>) =>
+            Effect.map(Effect.flip(effect), (e) =>
+              "problem" in e ? String(e.problem) : e.message,
+            );
           const setTeam = (r: string, teamWorkflow: string) =>
             fs.writeFileString(path.join(r, "team", "team.json"), JSON.stringify({ teamWorkflow }));
+          assert.strictEqual(
+            yield* fail(go(ProjectId.make(`p:${"z".repeat(10_003)}`), "k-huge")),
+            "Project was not found.",
+          );
 
-          // Bounded safe errors for missing, invalid JSON, and oversized mismatched teamWorkflow.
+          // Bounded safe errors for missing, invalid JSON (preserving cause), and oversized teamWorkflow.
           assert.include(yield* fail(go(pA, "k0")), "team/team.json");
           yield* fs.writeFileString(path.join(rA, "team", "team.json"), '{"secret":"DO_NOT_LEAK"');
-          const badJson = yield* fail(go(pA, "k-json"));
-          assert.include(badJson, "not valid JSON");
-          assert.notInclude(badJson, "DO_NOT_LEAK");
+          const badJsonErr = yield* failErr(go(pA, "k-json"));
+          assert.strictEqual(badJsonErr._tag, "RoomDomainError");
+          if (badJsonErr._tag === "RoomDomainError") {
+            assert.include(badJsonErr.problem, "not valid JSON");
+            assert.notInclude(badJsonErr.problem, "DO_NOT_LEAK");
+            assert.isDefined(badJsonErr.cause);
+          }
           yield* setTeam(rA, "x".repeat(10_000));
           const badName = yield* fail(go(pA, "k1"));
           assert.include(badName, "ig-demo-team");
           assert.isBelow(badName.length, 200);
-
           // Enforce 128-char botId cap before touching disk.
           assert.include(
             yield* fail(room.appendRoomNote({ projectId: pA, botId: "b".repeat(129), note: "hi" })),
@@ -139,10 +149,15 @@ describe("WorkflowTeamRoom", () => {
           yield* Effect.promise(() =>
             NodeFS.promises.symlink(outside, path.join(dirB, "room-log.ndjson"), "junction"),
           );
-          const readErr = yield* fail(go(pB, "k3"));
-          const writeErr = yield* fail(room.appendRoomNote({ projectId: pB, note: "x" }));
-          assert.strictEqual(readErr, "Could not read room log.");
-          assert.strictEqual(writeErr, "Could not append to .jeongu/room-log.ndjson.");
+          const readErr = yield* failErr(go(pB, "k3"));
+          const writeErr = yield* failErr(room.appendRoomNote({ projectId: pB, note: "x" }));
+          assert.strictEqual(readErr._tag, "RoomDomainError");
+          if (readErr._tag === "RoomDomainError") {
+            assert.strictEqual(readErr.problem, "Could not read room log.");
+            assert.isDefined(readErr.cause);
+          }
+          assert.strictEqual(writeErr.problem, "Could not append to .jeongu/room-log.ndjson.");
+          assert.isDefined(writeErr.cause);
           assert.isFalse(yield* fs.exists(outside));
           assert.strictEqual(runs.length, 2);
         }).pipe(Effect.provide(layer));
