@@ -25,9 +25,12 @@ import * as ProviderProcesses from "./providerProcesses.ts";
 import { make, makeWindows, ownedAgentSlice } from "./agentScope.ts";
 import {
   ANTIGRAVITY_JOB_LIMITS,
+  CLAUDE_JOB_LIMITS,
+  CODEX_JOB_LIMITS,
   type WindowsJobHoldOptions,
   type WindowsJobManager,
   type WindowsJobManagerOptions,
+  type WindowsJobStopDetails,
 } from "./windowsJob.ts";
 
 const GiB = 1024 ** 3;
@@ -383,6 +386,7 @@ const withFakeJobs = <A, E>(
     readonly scope: Effect.Success<ReturnType<typeof makeWindows>>;
     readonly holds: Array<FakeHold>;
     readonly warn: (message: string) => void;
+    readonly stopLog: (details: WindowsJobStopDetails) => void;
     readonly logs: Array<{ readonly level: string; readonly message: string }>;
   }) => Effect.Effect<A, E>,
   env: NodeJS.ProcessEnv = {},
@@ -420,6 +424,7 @@ const withFakeJobs = <A, E>(
       holds,
       logs,
       warn: (message) => managerOptions?.onWarning?.({ message }),
+      stopLog: (details) => managerOptions?.onStop?.(details),
     });
   }).pipe(
     Effect.provideService(HostProcess.Environment, env),
@@ -440,29 +445,35 @@ const launchAndHold = (
   });
 
 describe("AgentScope on Windows", () => {
-  it.effect("caps only Antigravity's own ACP agents and leaves every other launch stock", () =>
-    withFakeJobs(({ scope, holds }) =>
-      Effect.gen(function* () {
-        const cases = [
-          [{ name: "antigravity" }, true],
-          [{ name: "antigravity", shared: true }, false],
-          [{ name: "antigravity", survivesRestart: true }, false],
-          // Kiro, FX and the ACP Registry launch through AcpSessionRuntime's default name.
-          [{ name: "acp" }, false],
-          [{ name: "claude" }, false],
-          [{ name: "codex", shared: true }, false],
-          [{ name: "terminal", survivesRestart: true }, false],
-          [{ name: "preview-browser" }, false],
-        ] as const;
-        for (const [input, cappedExpected] of cases) {
-          yield* launchAndHold(scope, { command: "agent", args: [], ...input });
-          expect(holds.at(-1)?.options?.limits, input.name).toEqual(
-            cappedExpected ? ANTIGRAVITY_JOB_LIMITS : undefined,
-          );
-        }
-        expect(ANTIGRAVITY_JOB_LIMITS).toEqual({ processMemoryMiB: 8192, jobMemoryMiB: 16384 });
-      }),
-    ),
+  it.effect(
+    "caps Antigravity, Claude and shared Codex while keeping terminals and others uncapped",
+    () =>
+      withFakeJobs(({ scope, holds }) =>
+        Effect.gen(function* () {
+          const cases = [
+            [{ name: "antigravity" }, ANTIGRAVITY_JOB_LIMITS, undefined],
+            [{ name: "antigravity", shared: true }, undefined, undefined],
+            [{ name: "antigravity", survivesRestart: true }, undefined, false],
+            [{ name: "claude" }, CLAUDE_JOB_LIMITS, undefined],
+            [{ name: "claude", shared: true }, undefined, undefined],
+            [{ name: "claude", survivesRestart: true }, undefined, false],
+            [{ name: "codex", shared: true }, CODEX_JOB_LIMITS, undefined],
+            [{ name: "codex", survivesRestart: true }, undefined, false],
+            // Kiro, FX and the ACP Registry launch through AcpSessionRuntime's default name.
+            [{ name: "acp" }, undefined, undefined],
+            [{ name: "terminal", survivesRestart: true }, undefined, false],
+            [{ name: "preview-browser" }, undefined, undefined],
+          ] as const;
+          for (const [input, expectedLimits, expectedKillOnClose] of cases) {
+            yield* launchAndHold(scope, { command: "agent", args: [], ...input });
+            expect(holds.at(-1)?.options?.limits, input.name).toEqual(expectedLimits);
+            expect(holds.at(-1)?.options?.killOnClose, input.name).toBe(expectedKillOnClose);
+          }
+          expect(ANTIGRAVITY_JOB_LIMITS).toEqual({ processMemoryMiB: 8192, jobMemoryMiB: 16384 });
+          expect(CLAUDE_JOB_LIMITS).toEqual({ processMemoryMiB: 8192, jobMemoryMiB: 16384 });
+          expect(CODEX_JOB_LIMITS).toEqual({ processMemoryMiB: 8192, jobMemoryMiB: 20480 });
+        }),
+      ),
   );
 
   it.effect.each(["off", " OFF ", "0", "Off\n"])(
@@ -472,7 +483,19 @@ describe("AgentScope on Windows", () => {
         ({ scope, holds, logs }) =>
           Effect.gen(function* () {
             yield* launchAndHold(scope, { command: "agy", args: [], name: "antigravity" });
-            expect(holds[0]?.options?.limits).toBeUndefined();
+            yield* launchAndHold(scope, { command: "claude", args: [], name: "claude" });
+            yield* launchAndHold(scope, {
+              command: "codex",
+              args: [],
+              name: "codex",
+              shared: true,
+            });
+            expect(holds.map((h) => h.options?.limits)).toEqual([undefined, undefined, undefined]);
+            expect(holds.map((h) => h.options?.killOnClose)).toEqual([
+              undefined,
+              undefined,
+              undefined,
+            ]);
             expect(logs.filter((log) => /Windows job memory limits/.test(log.message))).toEqual([
               {
                 level: "Info",
@@ -542,13 +565,18 @@ describe("AgentScope on Windows", () => {
     ),
   );
 
-  it.effect("logs the job layer's warnings where the server's logs go", () =>
-    withFakeJobs(({ warn, logs }) =>
+  it.effect("logs the job layer's warnings and stop details where the server's logs go", () =>
+    withFakeJobs(({ warn, stopLog, logs }) =>
       Effect.sync(() => {
         warn("Could not adopt pid 7 into a capped job");
+        stopLog({ pid: 4242, pids: [4242], capped: true, peakProcessMiB: 64, peakJobMiB: 128 });
         expect(logs).toContainEqual({
           level: "Warn",
           message: "Could not adopt pid 7 into a capped job",
+        });
+        expect(logs).toContainEqual({
+          level: "Info",
+          message: "Stopped Windows agent job",
         });
       }),
     ),
@@ -575,8 +603,10 @@ describe("AgentScope on Windows in the server's trace", () => {
         },
       });
       let onWarning: WindowsJobManagerOptions["onWarning"];
+      let onStop: WindowsJobManagerOptions["onStop"];
       const makeManager = (options: WindowsJobManagerOptions): WindowsJobManager => {
         onWarning = options.onWarning;
+        onStop = options.onStop;
         return { hold: () => undefined, polling: () => false, pollNow: () => undefined };
       };
       const config = {
@@ -599,6 +629,7 @@ describe("AgentScope on Windows in the server's trace", () => {
       );
       // The poll's timer fires after the scope's own span has ended, outside any fiber.
       onWarning?.({ message: "Could not adopt pid 7 into a capped job", details: { pid: 7 } });
+      onStop?.({ pid: 7, pids: [7], capped: true, peakProcessMiB: 64, peakJobMiB: 128 });
       return records.flatMap((record) => record.events.map((event) => event.name));
     }).pipe(Effect.provide(NodeServices.layer));
 
@@ -609,6 +640,7 @@ describe("AgentScope on Windows in the server's trace", () => {
         "Windows job memory limits are on for Antigravity: 8192 MiB per process, 16384 MiB per job",
       );
       expect(events).toContain("Could not adopt pid 7 into a capped job");
+      expect(events).toContain("Stopped Windows agent job");
     }),
   );
 
@@ -647,7 +679,11 @@ describe.runIf(HostProcess.Platform.defaultValue() === "win32")(
   "AgentScope on real Windows",
   () => {
     // The agent reads its own job from the inside: what Windows enforces, not what we asked for.
-    const ownJob = (name: string, env: NodeJS.ProcessEnv) =>
+    const ownJob = (
+      name: string,
+      env: NodeJS.ProcessEnv,
+      options: { readonly shared?: boolean; readonly survivesRestart?: boolean } = {},
+    ) =>
       Effect.gen(function* () {
         const scope = yield* makeWindows().pipe(
           Effect.provideService(HostProcess.Environment, env),
@@ -661,6 +697,7 @@ describe.runIf(HostProcess.Platform.defaultValue() === "win32")(
           command: python,
           args: ["-I", "-c", JOB_QUERY_PY],
           name,
+          ...options,
         });
         const child = NodeChildProcess.spawn(launch.command, [...launch.args], {
           stdio: ["ignore", "pipe", "inherit"],
@@ -684,26 +721,42 @@ describe.runIf(HostProcess.Platform.defaultValue() === "win32")(
         };
       });
 
-    it.effect(
-      "puts an Antigravity agent in a job Windows reports as kill-on-close with 8 GiB / 16 GiB",
-      () =>
-        Effect.gen(function* () {
-          expect(yield* ownJob("antigravity", {})).toEqual({
-            ok: 1,
-            flags: 0x2300,
-            processMiB: 8192,
-            jobMiB: 16384,
-          });
-        }),
+    it.effect("puts Antigravity, Claude and shared Codex in kill-on-close capped jobs", () =>
+      Effect.gen(function* () {
+        expect(yield* ownJob("antigravity", {})).toEqual({
+          ok: 1,
+          flags: 0x2300,
+          processMiB: 8192,
+          jobMiB: 16384,
+        });
+        expect(yield* ownJob("claude", {})).toEqual({
+          ok: 1,
+          flags: 0x2300,
+          processMiB: 8192,
+          jobMiB: 16384,
+        });
+        expect(yield* ownJob("codex", {}, { shared: true })).toEqual({
+          ok: 1,
+          flags: 0x2300,
+          processMiB: 8192,
+          jobMiB: 20480,
+        });
+      }),
     );
 
     it.effect(
-      "leaves other ACP agents, and Antigravity with the switch off, in the stock limitless job",
+      "keeps stock launches kill-on-close uncapped and terminals without kill-on-close",
       () =>
         Effect.gen(function* () {
-          const stock = { ok: 1, flags: 0, processMiB: 0, jobMiB: 0 };
+          const stock = { ok: 1, flags: 0x2000, processMiB: 0, jobMiB: 0 };
           expect(yield* ownJob("acp", {})).toEqual(stock);
           expect(yield* ownJob("antigravity", { T3CODE_WINDOWS_JOB_LIMITS: "off" })).toEqual(stock);
+          expect(yield* ownJob("terminal", {}, { survivesRestart: true })).toEqual({
+            ok: 1,
+            flags: 0,
+            processMiB: 0,
+            jobMiB: 0,
+          });
         }),
     );
   },

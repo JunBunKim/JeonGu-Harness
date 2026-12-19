@@ -49,13 +49,31 @@ export const ANTIGRAVITY_JOB_LIMITS: WindowsJobLimits = {
   jobMemoryMiB: 16384,
 };
 
+/** SPIKE-1 (18 Dec 2026): matches Antigravity's zero-false-OOM envelope on a 32 GiB host. */
+export const CLAUDE_JOB_LIMITS: WindowsJobLimits = { processMemoryMiB: 8192, jobMemoryMiB: 16384 };
+
+/** SPIKE-1 (18 Dec 2026): 20 GiB job cap fits two concurrent turns in shared Codex app-server. */
+export const CODEX_JOB_LIMITS: WindowsJobLimits = { processMemoryMiB: 8192, jobMemoryMiB: 20480 };
+
 const POLL_INTERVAL_MS = 250;
 const WARNING_INTERVAL_MS = 60_000;
 const MiB = 1024n * 1024n;
+const FILETIME_EPOCH_DIFF_100NS = 116_444_736_000_000_000n;
 
 export interface WindowsJobWarning {
   readonly message: string;
   readonly details?: Readonly<Record<string, unknown>>;
+}
+
+export interface WindowsJobStopDetails {
+  readonly pid: number;
+  readonly started?: string | undefined;
+  readonly parent?: number | undefined;
+  readonly parentImage?: string | undefined;
+  readonly pids: ReadonlyArray<number>;
+  readonly peakProcessMiB?: number | undefined;
+  readonly peakJobMiB?: number | undefined;
+  readonly capped: boolean;
 }
 
 export interface WindowsJobLimitReadback {
@@ -83,6 +101,8 @@ export interface WindowsJobNative {
   readonly processTimes: (process: bigint) => { created: bigint; exited: bigint } | undefined;
   /** What the kernel says this handle is: its pid and the pid it inherited from. */
   readonly processIdentity: (process: bigint) => { pid: number; parentPid: number } | undefined;
+  /** Full Win32 image path for a pid, or undefined when inaccessible. */
+  readonly processImage?: (pid: number) => string | undefined;
   readonly isProcessInJob: (process: bigint, job: bigint) => boolean | undefined;
   /** 0 when assigned, otherwise the Win32 error. */
   readonly assign: (job: bigint, process: bigint) => number;
@@ -248,6 +268,29 @@ export function windowsJobNative(): WindowsJobNative {
         parentPid: Number(info.readBigUInt64LE(40)),
       };
     },
+    processImage: (pid) => {
+      const handle = invoke(
+        KERNEL32,
+        "OpenProcess",
+        [PROCESS_QUERY_LIMITED_INFORMATION, 0, pid],
+        "handle",
+      ) as bigint;
+      if (!validHandle(handle)) return undefined;
+      try {
+        const size = Buffer.alloc(4);
+        size.writeUInt32LE(4096, 0);
+        const buffer = Buffer.alloc(8192);
+        if (!callOk(KERNEL32, "QueryFullProcessImageNameW", [handle, 0, buffer, size])) {
+          return undefined;
+        }
+        const length = size.readUInt32LE(0);
+        return length > 0 && length <= 4096
+          ? buffer.subarray(0, length * 2).toString("utf16le")
+          : undefined;
+      } finally {
+        invoke(KERNEL32, "CloseHandle", [handle], "i32");
+      }
+    },
     isProcessInJob: (process, job) => {
       const result = Buffer.alloc(4);
       return callOk(KERNEL32, "IsProcessInJob", [process, job, result])
@@ -305,6 +348,10 @@ export function windowsJobNative(): WindowsJobNative {
 export interface WindowsJobHoldOptions {
   /** Memory limits, kill-on-close and escapee adoption; without them the job only ends work on stop. */
   readonly limits?: WindowsJobLimits | undefined;
+  /** Kill job processes when the job handle closes; defaults to true on stock jobs, false for survivesRestart launches. */
+  readonly killOnClose?: boolean | undefined;
+  /** Scan existing descendants via Toolhelp snapshot on stock hold; false skips the snapshot for freshly spawned commands. */
+  readonly adoptExisting?: boolean | undefined;
 }
 
 export interface WindowsJobTracked {
@@ -318,6 +365,8 @@ export interface WindowsJobSession {
   readonly capped: boolean;
   /** Ends every process in the session's jobs. Safe to call more than once. */
   readonly end: () => void;
+  /** Clears kill-on-close and closes the job handle without terminating surviving children. */
+  readonly release?: () => void;
   /** Processes in the session's jobs now, or none once it has been ended. */
   readonly pids: () => ReadonlyArray<number>;
   readonly inspect: () => {
@@ -340,6 +389,7 @@ export interface WindowsJobManagerOptions {
   readonly native?: WindowsJobNative;
   readonly pollIntervalMs?: number;
   readonly onWarning?: (warning: WindowsJobWarning) => void;
+  readonly onStop?: (details: WindowsJobStopDetails) => void;
 }
 
 interface Tracked {
@@ -357,10 +407,23 @@ interface CappedSession {
   readonly limits: WindowsJobLimits;
   readonly escapeJobs: Array<bigint>;
   readonly known: Map<number, Tracked>;
+  rootCreated?: bigint | undefined;
+  readonly parent?: number | undefined;
+  readonly parentImage?: string | undefined;
   ended: boolean;
 }
 
 const describeError = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const formatStarted = (created: bigint | undefined): string | undefined => {
+  if (created === undefined || created <= 0n) return undefined;
+  const ms = Number((created - FILETIME_EPOCH_DIFF_100NS) / 10_000n);
+  if (!Number.isFinite(ms) || ms <= 0) return String(created);
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? String(created) : date.toISOString();
+};
+
+const bytesToMiB = (bytes: bigint): number => Math.round((Number(bytes) / (1024 * 1024)) * 10) / 10;
 
 /** A Win32 error code, or the message of a call that threw. */
 type Failure = number | string;
@@ -398,6 +461,69 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
   const closeQuietly = (handle: bigint) => {
     try {
       native.closeHandle(handle);
+    } catch {}
+  };
+
+  const readParentMeta = (handle: bigint) => {
+    if (options.onStop === undefined) return {};
+    let parent: number | undefined;
+    let parentImage: string | undefined;
+    try {
+      const parentPid = native.processIdentity(handle)?.parentPid;
+      if (parentPid !== undefined && parentPid > 0) parent = parentPid;
+    } catch {}
+    if (parent !== undefined) {
+      try {
+        parentImage = native.processImage?.(parent);
+      } catch {}
+    }
+    return { parent, parentImage };
+  };
+
+  const collectStopDetails = (
+    rootPid: number,
+    jobs: ReadonlyArray<bigint>,
+    capped: boolean,
+    meta: {
+      readonly created?: bigint | undefined;
+      readonly parent?: number | undefined;
+      readonly parentImage?: string | undefined;
+    },
+  ): WindowsJobStopDetails | undefined => {
+    if (options.onStop === undefined) return undefined;
+    const pidSet = new Set<number>();
+    let peakProcessBytes: bigint | undefined;
+    let peakJobBytes: bigint | undefined;
+    for (const job of jobs) {
+      try {
+        for (const p of native.jobPids?.(job) ?? []) pidSet.add(p);
+      } catch {}
+      try {
+        const readback = native.queryLimits(job);
+        if (readback === undefined) continue;
+        if (peakProcessBytes === undefined || readback.peakProcessMemoryUsed > peakProcessBytes) {
+          peakProcessBytes = readback.peakProcessMemoryUsed;
+        }
+        peakJobBytes = (peakJobBytes ?? 0n) + readback.peakJobMemoryUsed;
+      } catch {}
+    }
+    const started = formatStarted(meta.created);
+    return {
+      pid: rootPid,
+      ...(started !== undefined ? { started } : {}),
+      ...(meta.parent !== undefined ? { parent: meta.parent } : {}),
+      ...(meta.parentImage !== undefined ? { parentImage: meta.parentImage } : {}),
+      pids: [...pidSet],
+      ...(peakProcessBytes !== undefined ? { peakProcessMiB: bytesToMiB(peakProcessBytes) } : {}),
+      ...(peakJobBytes !== undefined ? { peakJobMiB: bytesToMiB(peakJobBytes) } : {}),
+      capped,
+    };
+  };
+
+  const emitStop = (details: WindowsJobStopDetails | undefined) => {
+    if (details === undefined) return;
+    try {
+      options.onStop?.(details);
     } catch {}
   };
 
@@ -439,9 +565,25 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
   const holdStock = (
     pid: number,
     verify: boolean,
+    killOnClose: boolean,
+    adoptExisting = true,
   ): { readonly session?: WindowsJobSession; readonly failure?: Record<string, unknown> } => {
     const job = native.createJob();
     if (job === 0n) return { failure: { error: "CreateJobObjectW failed" } };
+    if (killOnClose) {
+      let killOnCloseFailure: Failure;
+      try {
+        killOnCloseFailure = native.setLimits(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0n, 0n);
+      } catch (error) {
+        killOnCloseFailure = describeError(error);
+      }
+      if (killOnCloseFailure !== 0) {
+        warn(
+          "Could not set kill-on-close on a stock Windows job; it will still terminate on stop",
+          { pid, ...failureDetails(killOnCloseFailure) },
+        );
+      }
+    }
     let target = 0n;
     let assignFailure: Failure = -1;
     try {
@@ -455,12 +597,25 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
       closeQuietly(job);
       return { failure: failureDetails(assignFailure, "assignError") };
     }
+    let rootCreated: bigint | undefined;
+    let parentMeta: {
+      readonly parent?: number | undefined;
+      readonly parentImage?: string | undefined;
+    } = {};
     try {
-      const created = native.processTimes(target)?.created;
-      if (created !== undefined && created !== 0n) {
-        holdStockDescendants(job, { handle: target, created, job: "main" }, pid, verify);
-      } else if (verify) {
-        missedStarted(pid, "could not read the agent's start time");
+      if (adoptExisting) {
+        parentMeta = readParentMeta(target);
+        const created = native.processTimes(target)?.created;
+        if (created !== undefined && created !== 0n) {
+          rootCreated = created;
+          holdStockDescendants(job, { handle: target, created, job: "main" }, pid, verify);
+        } else if (verify) {
+          missedStarted(pid, "could not read the agent's start time");
+        }
+      } else {
+        parentMeta = { parent: process.pid, parentImage: process.execPath };
+        const created = native.processTimes(target)?.created;
+        if (created !== undefined && created !== 0n) rootCreated = created;
       }
     } catch (error) {
       if (verify) missedStarted(pid, describeError(error));
@@ -474,9 +629,24 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
         end: () => {
           if (ended) return;
           ended = true;
+          const stopDetails = collectStopDetails(pid, [job], false, {
+            created: rootCreated,
+            ...parentMeta,
+          });
           try {
             native.terminateJob(job);
           } catch {}
+          closeQuietly(job);
+          emitStop(stopDetails);
+        },
+        release: () => {
+          if (ended) return;
+          ended = true;
+          if (killOnClose) {
+            try {
+              native.setLimits(job, 0, 0n, 0n);
+            } catch {}
+          }
           closeQuietly(job);
         },
         pids: () => (ended ? [] : (native.jobPids?.(job) ?? [])),
@@ -653,7 +823,10 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     const root = session.known.get(session.rootPid);
     if (root === undefined || root.created !== 0n) return;
     const created = native.processTimes(root.handle)?.created;
-    if (created !== undefined) root.created = created;
+    if (created !== undefined) {
+      root.created = created;
+      if (created !== 0n) session.rootCreated = created;
+    }
   };
 
   const stopPolling = () => {
@@ -719,6 +892,12 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     sessions.delete(session);
     for (const pid of session.known.keys()) if (owner.get(pid) === session) owner.delete(pid);
     if (sessions.size === 0) stopPolling();
+    const jobs = [session.mainJob, ...session.escapeJobs];
+    const stopDetails = collectStopDetails(session.rootPid, jobs, true, {
+      created: session.known.get(session.rootPid)?.created || session.rootCreated,
+      parent: session.parent,
+      parentImage: session.parentImage,
+    });
     // Each step stands alone: one throwing call must not leave other jobs or handles open.
     const failures: Array<string> = [];
     const step = (name: string, run: () => void) => {
@@ -728,7 +907,6 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
         failures.push(`${name}: ${describeError(error)}`);
       }
     };
-    const jobs = [session.mainJob, ...session.escapeJobs];
     for (const job of jobs) step("terminate", () => native.terminateJob(job));
     for (const job of jobs) step("close job", () => native.closeHandle(job));
     for (const tracked of session.known.values())
@@ -738,6 +916,7 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     for (const key of lastWarning.keys()) {
       if (key.endsWith(`:${session.rootPid}`)) lastWarning.delete(key);
     }
+    emitStop(stopDetails);
     if (failures.length > 0) {
       warn("Ending a capped session's jobs partly failed", {
         rootPid: session.rootPid,
@@ -760,7 +939,7 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     }
     if (limitsFailure !== 0) {
       closeQuietly(job);
-      const fallback = holdStock(pid, true);
+      const fallback = holdStock(pid, true, true);
       if (fallback.session !== undefined) {
         warn(
           "Windows refused the job memory limits; this agent runs uncapped in a kill-on-stop job",
@@ -794,18 +973,22 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
       });
       return undefined;
     }
+    const parentMeta = readParentMeta(root);
     const session: CappedSession = {
       rootPid: pid,
       mainJob: job,
       limits,
       escapeJobs: [],
       known: new Map(),
+      parent: parentMeta.parent,
+      parentImage: parentMeta.parentImage,
       ended: false,
     };
     let created: bigint | undefined;
     try {
       created = native.processTimes(root)?.created;
     } catch {}
+    if (created !== undefined && created !== 0n) session.rootCreated = created;
     session.known.set(pid, { handle: root, created: created ?? 0n, job: "main" });
     owner.set(pid, session);
     sessions.add(session);
@@ -863,7 +1046,12 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     hold: (pid, holdOptions = {}) => {
       try {
         return holdOptions.limits === undefined
-          ? holdStock(pid, false).session
+          ? holdStock(
+              pid,
+              false,
+              holdOptions.killOnClose !== false,
+              holdOptions.adoptExisting !== false,
+            ).session
           : holdCapped(pid, holdOptions.limits);
       } catch (error) {
         warn("Could not put an agent in a Windows job; it runs without one", {
