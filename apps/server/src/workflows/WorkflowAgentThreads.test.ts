@@ -19,7 +19,6 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { editRow, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
-import * as api from "./api.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import { type AgentModel, WorkflowAgents } from "./WorkflowAgents.ts";
 import { unavailable, WorkflowForge } from "./WorkflowForge.ts";
@@ -140,17 +139,20 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
       assert.include((yield* fail("f2", custom, "anthropic")).reason, "unrecognized family");
       yield* agents.start(step("f3", gemini, "anthropic"));
       assert.strictEqual(launched.at(-1)?.modelSelection.model, "gemini-4-neon");
-      assert.strictEqual(api.modelFamilyOf("claudeAgent", "claudeAgent", opus.model), "claude");
-      const diff = yield* api.assertDifferentFamily("anthropic", {
-        driver: "antigravity",
-        model: gemini.model,
-      });
-      assert.strictEqual(diff, "gemini");
+      const remoteSame = yield* agents
+        .start({ ...step("rf1", opusHigh, "anthropic"), environment: "env-remote" })
+        .pipe(Effect.flip);
+      assert.include(remoteSame.reason, 'excluded family "claude"');
+      const remoteOmitted = yield* agents
+        .start({
+          ...baseStep,
+          key: "rf2",
+          model: undefined,
+          excludeFamily: "anthropic",
+          environment: "env-remote",
+        })
+        .pipe(Effect.flip);
+      assert.include(remoteOmitted.reason, "requires an explicit `model`");
     }).pipe(Effect.provide(layer));
-
-    const unchecked = makeHarness(DispatchPolicy.layerUncheckedForTest);
-    const launchUnchecked = Effect.flatMap(WorkflowAgents, (a) => a.start(step("u", opus)));
-    yield* Effect.provide(launchUnchecked, unchecked.layer);
-    assert.lengthOf(unchecked.launched, 1);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

@@ -184,7 +184,26 @@ const make = Effect.gen(function* () {
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = yield* idOf(input.key);
       const environment = elsewhere(input.environment);
-      if (environment !== undefined) return yield* linked.start(input, environment, id, here);
+      if (environment !== undefined) {
+        if (input.excludeFamily !== undefined) {
+          if (input.thread !== undefined) {
+            return yield* new WorkflowAgentError({
+              reason: "`excludeFamily` shapes a new thread. A continued `thread` keeps its model.",
+            });
+          }
+          if (input.model === undefined) {
+            return yield* new WorkflowAgentError({
+              reason:
+                "`excludeFamily` on a linked environment requires an explicit `model` so the target family can be verified.",
+            });
+          }
+          yield* assertDifferentFamily(input.excludeFamily, {
+            instanceId: input.model.instanceId,
+            model: input.model.model,
+          });
+        }
+        return yield* linked.start(input, environment, id, here);
+      }
       const commandId = CommandId.make(id);
       const messageId = MessageId.make(id);
       const outputSchema =
