@@ -7,7 +7,7 @@ import { verifyHandoffIntegrity, type HandoffIntegrityInput } from "./handoffInt
 
 const DRIVER_ROLLOVER_DEFAULTS: Readonly<Record<string, number>> = {
   claudeAgent: 300_000,
-  codex: 150_000,
+  codex: 180_000,
   antigravity: 200_000,
 };
 const DEFAULT_ROLLOVER_THRESHOLD = 200_000;
