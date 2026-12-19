@@ -1,26 +1,38 @@
-// oxlint-disable effecttsgo/node-builtin-import -- synchronous SHA-256 digest & realpath containment over staged review files.
+// oxlint-disable effecttsgo/node-builtin-import -- async chunked SHA-256 streaming & realpath containment over staged review files.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { WorkflowReviewCardData } from "@t3tools/contracts";
 import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { isPathWithinRoot } from "./claudeSafetyFloor.ts";
 import { resolveReviewCheckProvenance, type WorkflowStepAuditRecord } from "./workflowStepAudit.ts";
 
-const decodeReviewCard = Schema.decodeUnknownSync(WorkflowReviewCardData);
+const decodeReviewCardOption = Schema.decodeUnknownOption(WorkflowReviewCardData);
+const HASH_CHUNK_BYTES = 1024 * 1024;
+
+export class WorkflowReviewHashError extends Schema.TaggedError<WorkflowReviewHashError>()(
+  "WorkflowReviewHashError",
+  { reason: Schema.String },
+) {
+  override get message() {
+    return this.reason;
+  }
+}
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Decodes `request.data.review` when present, returning `null` for non-review asks. */
+/** Decodes `request.data.review` when present and valid, returning `null` otherwise. */
 export function extractReviewCardData(request: unknown): WorkflowReviewCardData | null {
   if (!isPlainObject(request)) return null;
   const data = request["data"];
   if (!isPlainObject(data) || !Object.prototype.hasOwnProperty.call(data, "review")) return null;
   if (data["review"] === undefined) return null;
-  return decodeReviewCard(data["review"]);
+  return Option.getOrNull(decodeReviewCardOption(data["review"]));
 }
 
 /** Fail-closed: any choice without explicit `approves: false` counts as approving. */
@@ -32,23 +44,37 @@ export function isApprovingChoice(request: unknown, choice: string): boolean {
   return !(isPlainObject(match) && match["approves"] === false);
 }
 
-const tryRealpath = (filePath: string): string | null => {
+const tryRealpath = async (filePath: string): Promise<string | null> => {
   try {
-    return NodeFS.realpathSync.native(filePath);
-  } catch {
-    return null;
+    return await NodeFS.promises.realpath(filePath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
   }
 };
 
-/**
- * Deterministic SHA-256 digest covering all safe `items[].path` and `pinnedInputs[].path` files
- * inside `review.projectRoot`. Escaped symlinks and missing files hash distinct sentinels so any
- * appearance, deletion, or edit changes the digest.
- */
-export function computeReviewRevisionHash(review: WorkflowReviewCardData): string {
+const hashFileStreaming = (filePath: string): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const fileHash = NodeCrypto.createHash("sha256");
+    const stream = NodeFS.createReadStream(filePath, { highWaterMark: HASH_CHUNK_BYTES });
+    stream.on("data", (chunk) => fileHash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(fileHash.digest("hex")));
+  });
+
+const feedRecord = (hash: NodeCrypto.Hash, ...parts: ReadonlyArray<string>): void => {
+  hash.update(`${parts.length}:`);
+  for (const part of parts) {
+    hash.update(`${Buffer.byteLength(part)}:${part}\0`);
+  }
+  hash.update("\n");
+};
+
+const computeDigestAsync = async (review: WorkflowReviewCardData): Promise<string> => {
   const hash = NodeCrypto.createHash("sha256");
   const rootRaw = review.projectRoot.trim();
-  const realRoot = rootRaw ? tryRealpath(rootRaw) : null;
+  const realRoot = rootRaw ? await tryRealpath(rootRaw) : null;
   const paths = [
     ...new Set([
       ...review.items.map((item) => item.path),
@@ -58,38 +84,48 @@ export function computeReviewRevisionHash(review: WorkflowReviewCardData): strin
     .filter((candidate) => isSafeRelativeSourcePath(candidate))
     .toSorted();
 
-  hash.update(JSON.stringify(["review-v1", realRoot === null ? "missing-root" : "ok"]));
+  feedRecord(hash, "review-v1", realRoot === null ? "missing-root" : "ok");
   for (const relPath of paths) {
     if (realRoot === null) {
-      hash.update(JSON.stringify([relPath, "missing"]));
+      feedRecord(hash, relPath, "missing");
       continue;
     }
     const candidate = NodePath.resolve(realRoot, relPath);
-    const realTarget = tryRealpath(candidate);
+    const realTarget = await tryRealpath(candidate);
     if (realTarget === null) {
-      hash.update(JSON.stringify([relPath, "missing"]));
+      feedRecord(hash, relPath, "missing");
       continue;
     }
     if (!isPathWithinRoot(realTarget, realRoot)) {
-      hash.update(JSON.stringify([relPath, "escaped"]));
+      feedRecord(hash, relPath, "escaped");
       continue;
     }
-    try {
-      const stat = NodeFS.statSync(realTarget);
-      if (!stat.isFile()) {
-        hash.update(JSON.stringify([relPath, "non-file"]));
-        continue;
-      }
-      const fileDigest = NodeCrypto.createHash("sha256")
-        .update(NodeFS.readFileSync(realTarget))
-        .digest("hex");
-      hash.update(JSON.stringify([relPath, "file", fileDigest]));
-    } catch {
-      hash.update(JSON.stringify([relPath, "unreadable"]));
+    const stat = await NodeFS.promises.stat(realTarget);
+    if (!stat.isFile()) {
+      feedRecord(hash, relPath, "non-file");
+      continue;
     }
+    const fileDigest = await hashFileStreaming(realTarget);
+    feedRecord(hash, relPath, "file", fileDigest);
   }
   return hash.digest("hex");
-}
+};
+
+/**
+ * Deterministic async chunked SHA-256 digest covering all safe `items[].path` and
+ * `pinnedInputs[].path` files inside `review.projectRoot`. Handles files of any size (>2 GiB)
+ * without blocking the event loop, and fails closed on I/O errors instead of hashing a constant.
+ */
+export const computeReviewRevisionHash = (
+  review: WorkflowReviewCardData,
+): Effect.Effect<string, WorkflowReviewHashError> =>
+  Effect.tryPromise({
+    try: () => computeDigestAsync(review),
+    catch: (cause) =>
+      new WorkflowReviewHashError({
+        reason: `Could not hash review files: ${cause instanceof Error ? cause.message : String(cause)}`,
+      }),
+  });
 
 /** Stamps non-spoofable provenance and status onto every check in a review card. */
 export function stampReviewProvenance(

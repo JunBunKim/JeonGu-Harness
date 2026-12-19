@@ -1398,7 +1398,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           : "";
       const approving = review === null || isApprovingChoice(reqObj, choice);
       if (review !== null && approving) {
-        const liveHash = computeReviewRevisionHash(review);
+        const liveHash = yield* computeReviewRevisionHash(review).pipe(
+          Effect.mapError((cause) => new WorkflowInputError({ problem: cause.message })),
+        );
         if (liveHash !== meta.revisionHash) {
           return yield* new WorkflowInputError({
             problem: `REVISION_MISMATCH: "${wait.name}" staged files drifted on disk (expected ${meta.revisionHash ?? "(none)"}, live ${liveHash}).`,
@@ -1438,7 +1440,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         problem: `Question "${name}" has no review card to rehash.`,
       });
     }
-    const revisionHash = computeReviewRevisionHash(review);
+    const revisionHash = yield* computeReviewRevisionHash(review).pipe(
+      Effect.mapError((cause) => new WorkflowInputError({ problem: cause.message })),
+    );
     const updated = WorkflowStore.jsonText({ ...reqObj, revisionHash });
     if (!(yield* store.waitRequestUpdated(runId, name, updated))) {
       return yield* new WorkflowInputError({ problem: `Question "${name}" is no longer open.` });

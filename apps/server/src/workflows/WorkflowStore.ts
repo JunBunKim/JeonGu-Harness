@@ -1167,7 +1167,7 @@ export const make = Effect.gen(function* () {
       function* (runId, name, requestJson) {
         const updated = yield* sql`
         UPDATE workflow_waits SET request_json = ${requestJson}
-        WHERE run_id = ${runId} AND name = ${name} AND request_json IS NOT NULL
+        WHERE run_id = ${runId} AND name = ${name} AND request_json IS NOT NULL AND signalled_at IS NULL
         RETURNING name
       `.pipe(Effect.orDie);
         if (updated.length === 0) return false;

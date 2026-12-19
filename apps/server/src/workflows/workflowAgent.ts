@@ -895,7 +895,7 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
         let finalRev = revisionHash;
         if (rawReview !== null) {
           const stampedReview = stampReviewProvenance(rawReview, yield* run.listStepAudits);
-          finalRev = computeReviewRevisionHash(stampedReview);
+          finalRev = yield* Effect.orDie(computeReviewRevisionHash(stampedReview));
           data = {
             ...(options.data as Record<string, Schema.Json>),
             review: stampedReview as unknown as Schema.Json,
