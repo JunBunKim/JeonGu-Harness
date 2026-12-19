@@ -158,10 +158,11 @@ const directoryHasGitRemote = Effect.fnUntraced(function* (
   }
 });
 
-/** Suppresses PR linking only for `cwd === null` or an existing directory verified to lack Git remotes. */
+/** Suppresses PR linking only for missing `runtimePolicy`, `cwd === null`, or an existing directory verified to lack Git remotes. */
 export const cwdHasGitRemote = Effect.fn("runtimeInstructions.cwdHasGitRemote")(function* (
-  runtimePolicy: Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace">,
+  runtimePolicy: Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace"> | undefined,
 ) {
+  if (runtimePolicy === undefined) return false;
   const fs = yield* FileSystem.FileSystem;
   const pathOpt = yield* Effect.serviceOption(Path.Path);
   const path = Option.isSome(pathOpt)

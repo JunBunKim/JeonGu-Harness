@@ -28,6 +28,7 @@ import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as BackgroundPolicy from "../../../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../../../background/HostPowerMonitor.ts";
 import * as GitWorkflowService from "../../../git/GitWorkflowService.ts";
+import { INTERROGATE_DENY_MESSAGE } from "../../../jeongu/interrogatePolicy.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import type * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -324,7 +325,11 @@ it.live.each(belowFullAccess)(
 
         const result = yield* handoff;
 
-        assert.include(result.message, "only have run from a thread in Full access");
+        if (modes.interactionMode === "plan") {
+          assert.include(result.message, INTERROGATE_DENY_MESSAGE);
+        } else {
+          assert.include(result.message, "only have run from a thread in Full access");
+        }
         assert.isUndefined(result.worktreePath);
         assert.isFalse(yield* layoutRan);
         assert.deepEqual(setupScriptRuns, []);
@@ -339,9 +344,14 @@ it.live.each(belowFullAccess)(
       Effect.gen(function* () {
         const result = yield* handoff;
 
-        assert.isString(result.worktreePath);
-        assert.deepEqual(result.setupScript, { status: "skipped" });
-        assert.include(result.note, "Project setup scripts do not run");
+        if (modes.interactionMode === "plan") {
+          assert.include(result.message, INTERROGATE_DENY_MESSAGE);
+          assert.isUndefined(result.worktreePath);
+        } else {
+          assert.isString(result.worktreePath);
+          assert.deepEqual(result.setupScript, { status: "skipped" });
+          assert.include(result.note, "Project setup scripts do not run");
+        }
         assert.deepEqual(setupScriptRuns, []);
       }),
     ),
