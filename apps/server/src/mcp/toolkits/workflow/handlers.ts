@@ -111,7 +111,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           const by =
             scope.thread !== undefined
               ? `thread ${scope.thread.threadId}`
-              : (scope.client?.label ?? "a person");
+              : (scope.client?.label ?? "mcp-client");
           const withdrawal = yield* workflows
             .withdraw(runId, wait, { by, reason: input.reason })
             .pipe(Effect.mapError(refused));

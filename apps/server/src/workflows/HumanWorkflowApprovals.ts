@@ -1,0 +1,43 @@
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as Workflows from "./Workflows.ts";
+
+/** Records a human session answer; only `ws.ts` and `server.ts` import this. */
+export class HumanWorkflowApprovals extends Context.Service<
+  HumanWorkflowApprovals,
+  {
+    readonly answer: (input: {
+      readonly runId: string;
+      readonly name: string;
+      readonly choice: string;
+      readonly reason?: string | undefined;
+      readonly revisionHash?: string | undefined;
+      readonly answeredBy: { readonly label: string; readonly sessionId: string };
+    }) => Effect.Effect<void, Workflows.WorkflowInputError>;
+  }
+>()("t3/workflows/HumanWorkflowApprovals") {}
+
+export const layer = Layer.effect(
+  HumanWorkflowApprovals,
+  Effect.map(Workflows.Workflows, (workflows) =>
+    HumanWorkflowApprovals.of({
+      answer: Effect.fn("HumanWorkflowApprovals.answer")(function* (input) {
+        const sessionId = input.answeredBy.sessionId.trim();
+        if (!sessionId) {
+          return yield* new Workflows.WorkflowInputError({
+            problem: `HUMAN_ONLY_WAIT: "${input.name}" requires a human session.`,
+          });
+        }
+        yield* workflows.answer(
+          input.runId,
+          input.name,
+          { choice: input.choice, ...(input.reason === undefined ? {} : { reason: input.reason }) },
+          { label: input.answeredBy.label, sessionId },
+          input.revisionHash === undefined ? undefined : { revisionHash: input.revisionHash },
+        );
+      }),
+    }),
+  ),
+);

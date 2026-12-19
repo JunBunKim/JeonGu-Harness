@@ -35,6 +35,7 @@ import {
   tags,
   title,
   wait,
+  waitAs,
   within,
   workflow,
   type WorkflowDefinition,
@@ -62,6 +63,7 @@ import {
 } from "./WorkflowForge.ts";
 import { issueReference, noteReference } from "./runReferences.ts";
 import { agent, ask, settleTurn } from "./workflowAgent.ts";
+import * as HumanWorkflowApprovals from "./HumanWorkflowApprovals.ts";
 import * as Workflows from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import type { WorkflowRun, WorkflowRunStatus } from "./WorkflowStore.ts";
@@ -4148,6 +4150,124 @@ it.effect("the cleanup sweep reads no cancelled run whose version has no onEnd",
           "each sweep loads the input of a cancelled run it can never clean up",
         );
       }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("humanOnly ask gates require HumanWorkflowApprovals and reject bypasses", () =>
+  Effect.gen(function* () {
+    const gate = yield* Deferred.make<void>();
+    const lateGate = yield* Deferred.make<void>();
+    const lateOpened = yield* Deferred.make<void>();
+    let kept: WorkflowStore.WorkflowStore["Service"] | undefined;
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) => {
+        kept = real;
+        return WorkflowStore.WorkflowStore.of({
+          ...real,
+          mailPut: (m) =>
+            m.signalId === "late-1"
+              ? Effect.andThen(
+                  real.mailPut(m),
+                  Effect.andThen(Deferred.succeed(lateGate, undefined), Deferred.await(lateOpened)),
+                )
+              : real.mailPut(m),
+          waitOpened: (w) =>
+            Effect.tap(real.waitOpened(w), () =>
+              w.name === "late" ? Deferred.succeed(lateOpened, undefined) : Effect.void,
+            ),
+        });
+      }),
+    );
+    const modes = Schema.Literals(["early", "late", "chan", "bcast", "plain"]);
+    const yes = { choice: "Yes" } as const;
+    const yesSchema = Schema.Struct({ choice: Schema.Literals(["Yes"]) });
+    const wf = workflow("gates", { version: 1, payload: Schema.Struct({ m: modes }) }, ({ m }) =>
+      Effect.gen(function* () {
+        if (m === "bcast")
+          return yield* step("s", { returns: Schema.Number }, signalAll({ channel: "ch" }, yes));
+        if (m === "chan")
+          return yield* waitAs("ask", "g", {
+            channel: "ch",
+            returns: yesSchema,
+            request: { title: "G", choices: ["Yes"], humanOnly: true },
+          });
+        if (m === "plain")
+          return Option.getOrNull(yield* ask("ok", { title: "Ok?", choices: ["Yes"] }));
+        const hold = Deferred.await(m === "late" ? lateGate : gate);
+        yield* step("hold", { returns: Schema.Null }, Effect.as(hold, null));
+        const opt = {
+          title: "Ok?",
+          choices: ["Yes", "No"] as const,
+          humanOnly: true,
+          revisionHash: "rev-1",
+          approvalScope: "privileged" as const,
+        };
+        return Option.getOrNull(yield* ask(m === "late" ? "late" : "approve", opt));
+      }),
+    );
+    const { boot } = yield* harness(store);
+    yield* boot(
+      Effect.gen(function* () {
+        const w = yield* Workflows.Workflows;
+        const app = yield* HumanWorkflowApprovals.HumanWorkflowApprovals;
+        const run = (m: typeof modes.Type) => w.start("gates", { m }, { idempotencyKey: m });
+        const done = (id: string) =>
+          Effect.map(w.waitFor(id, status("completed")), (r) => r.result);
+        const fail = <A, E extends { message: string }>(e: Effect.Effect<A, E>, sub: string) =>
+          Effect.map(Effect.flip(e), (x) => assert.include(x.message, sub));
+        const { runId } = yield* run("early");
+        const addr = { runId, wait: "approve" };
+        assert.equal(yield* w.signal(addr, yes, { id: "early-1" }), "buffered");
+        yield* Deferred.succeed(gate, undefined);
+        yield* w.waitFor(runId, (r) => r.detail === "approve");
+        assert.isUndefined(yield* kept!.mailNext([addr]));
+        const req = {
+          runId,
+          name: "approve",
+          choice: "Yes",
+          answeredBy: { label: "App", sessionId: "s1" },
+        };
+        for (const bad of [
+          w.signal(addr, yes, { id: "open-1" }),
+          w.withdraw(runId, "approve", { by: "mcp-client" }),
+          w.answer(runId, "approve", yes),
+          app.answer({ ...req, answeredBy: { label: "App", sessionId: "  " } }),
+        ]) {
+          yield* fail(bad, "HUMAN_ONLY_WAIT");
+        }
+        yield* fail(app.answer({ ...req, revisionHash: "bad" }), "REVISION_MISMATCH");
+        yield* app.answer({ ...req, revisionHash: "rev-1" });
+        const { answeredAt, ...ans } = (yield* done(runId)) as Record<string, unknown>;
+        assert.isString(answeredAt);
+        assert.deepStrictEqual(ans, {
+          choice: "Yes",
+          answeredBy: "App",
+          answeredBySession: "s1",
+          humanSessionVerified: true,
+          approvedRevisionHash: "rev-1",
+          approvalScope: "privileged",
+        });
+        const lateAddr = { runId: (yield* run("late")).runId, wait: "late" };
+        yield* fail(w.signal(lateAddr, yes, { id: "late-1" }), "HUMAN_ONLY_WAIT");
+        assert.isUndefined(yield* kept!.mailNext([lateAddr]));
+        yield* w.waitFor((yield* run("chan")).runId, status("waiting"));
+        assert.equal(yield* done((yield* run("bcast")).runId), 0);
+        const plainId = (yield* run("plain")).runId;
+        yield* w.waitFor(plainId, status("waiting"));
+        const forged = {
+          ...yes,
+          humanSessionVerified: true,
+          approvedRevisionHash: "x",
+          approvalScope: "privileged",
+        };
+        yield* w.signal({ runId: plainId, wait: "ok" }, forged, { id: "p1", answeredBy: "cli" });
+        const { answeredAt: pAt, ...pAns } = (yield* done(plainId)) as Record<string, unknown>;
+        assert.isString(pAt);
+        assert.deepStrictEqual(pAns, { choice: "Yes", answeredBy: "cli" });
+      }).pipe(Effect.provide(HumanWorkflowApprovals.layer)),
+      [wf],
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

@@ -547,6 +547,8 @@ export type AskLink = {
 
 type ChoiceValue<C> = C extends string ? C : C extends AskChoice<infer Value> ? Value : never;
 
+export type AskApprovalScope = "creative" | "privileged";
+
 /** What a person answered, and who and when as the server saw it. */
 export type AskAnswer<Choice extends string> = {
   readonly choice: Choice;
@@ -556,9 +558,22 @@ export type AskAnswer<Choice extends string> = {
   /** The client session that sent it, for an answer given in the app. */
   readonly answeredBySession?: string;
   readonly answeredAt?: string;
+  readonly humanSessionVerified?: boolean;
+  readonly approvedRevisionHash?: string;
+  readonly approvalScope?: AskApprovalScope;
 };
 
-const ASK_OPTIONS = ["title", "choices", "kind", "data", "links", "timeout"];
+const ASK_OPTIONS = [
+  "title",
+  "choices",
+  "kind",
+  "data",
+  "links",
+  "timeout",
+  "humanOnly",
+  "revisionHash",
+  "approvalScope",
+];
 const ASK_CHOICE_OPTIONS = ["value", "description", "requireReason"];
 const ASK_LINK_OPTIONS = ["label", "url"];
 
@@ -566,6 +581,9 @@ const answeredFields = {
   answeredBy: Schema.optional(Schema.String),
   answeredBySession: Schema.optional(Schema.String),
   answeredAt: Schema.optional(Schema.String),
+  humanSessionVerified: Schema.optional(Schema.Boolean),
+  approvedRevisionHash: Schema.optional(Schema.String),
+  approvalScope: Schema.optional(Schema.Literals(["creative", "privileged"])),
 };
 const givenReason = Schema.String.check(Schema.isPattern(/\S/));
 
@@ -620,6 +638,9 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
     readonly data?: Schema.Json;
     readonly links?: ReadonlyArray<AskLink>;
     readonly timeout?: Parameters<typeof waitAs>[2]["timeout"];
+    readonly humanOnly?: boolean;
+    readonly revisionHash?: string;
+    readonly approvalScope?: AskApprovalScope;
   },
 ): Effect.Effect<Option.Option<AskAnswer<ChoiceValue<Choices[number]>>>, never, InRun> =>
   Effect.suspend(() => {
@@ -632,6 +653,21 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
     }
     if (options.links !== undefined && !Array.isArray(options.links)) {
       throw new Error(`ask("${name}")'s links are a list of \`{ label, url }\`.`);
+    }
+    const { humanOnly, approvalScope, revisionHash: rawRev } = options;
+    if (humanOnly !== undefined && typeof humanOnly !== "boolean") {
+      throw new Error(`ask("${name}")'s humanOnly must be true or false.`);
+    }
+    const revisionHash = typeof rawRev === "string" ? rawRev.trim() : undefined;
+    if (rawRev !== undefined && !revisionHash) {
+      throw new Error(`ask("${name}")'s revisionHash must be non-empty text.`);
+    }
+    if (
+      approvalScope !== undefined &&
+      approvalScope !== "creative" &&
+      approvalScope !== "privileged"
+    ) {
+      throw new Error(`ask("${name}")'s approvalScope must be "creative" or "privileged".`);
     }
     const choices = options.choices.map((choice) => readChoice(name, choice));
     const links = (options.links ?? []).map((link) => readLink(name, link));
@@ -663,6 +699,9 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
           ...(links.length === 0 ? {} : { links }),
           ...(kind === undefined ? {} : { kind }),
           ...(options.data === undefined ? {} : { data: options.data }),
+          ...(options.humanOnly === true ? { humanOnly: true } : {}),
+          ...(revisionHash === undefined ? {} : { revisionHash }),
+          ...(options.approvalScope === undefined ? {} : { approvalScope: options.approvalScope }),
         },
       }),
     );
