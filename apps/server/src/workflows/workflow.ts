@@ -509,6 +509,28 @@ interface WaitOptions<A, I> {
   readonly pool?: { readonly name: string; readonly size: number } | undefined;
 }
 
+export type TrustedApprovalStamp = {
+  readonly humanSessionVerified?: boolean;
+  readonly approvedRevisionHash?: string;
+  readonly approvalScope?: "creative" | "privileged";
+};
+
+export const askRequestMeta = (request: unknown) => {
+  const o =
+    typeof request === "object" && request !== null && !Array.isArray(request)
+      ? (request as Record<string, unknown>)
+      : undefined;
+  const rev = typeof o?.["revisionHash"] === "string" ? o["revisionHash"].trim() : "";
+  const s = o?.["approvalScope"];
+  const approvalScope: "creative" | "privileged" | undefined =
+    s === "creative" || s === "privileged" ? s : undefined;
+  return {
+    humanOnly: o?.["humanOnly"] === true,
+    revisionHash: rev || undefined,
+    approvalScope,
+  };
+};
+
 /**
  * A signal's value as a question's wait receives it: with who sent it and when, as the server saw
  * them. What the value itself says of those is the sender's word and is dropped. Undefined for a
@@ -519,6 +541,7 @@ export const answerStamped = (
   wait: { readonly request: boolean; readonly schemaJson: string },
   value: Schema.Json,
   sender: WorkflowStore.SignalSender,
+  trusted?: TrustedApprovalStamp,
 ): Schema.JsonObject | undefined => {
   if (!wait.request || typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined;
@@ -528,9 +551,12 @@ export const answerStamped = (
     answeredBy: _by,
     answeredBySession: _session,
     answeredAt: _at,
+    humanSessionVerified: _v,
+    approvedRevisionHash: _r,
+    approvalScope: _s,
     ...given
   } = value as Schema.JsonObject;
-  return {
+  const stamped: Record<string, Schema.Json> = {
     ...given,
     ...(sender.answeredBy === undefined ? {} : { answeredBy: sender.answeredBy }),
     // A question asked before answers kept the session has a closed schema without it.
@@ -539,6 +565,10 @@ export const answerStamped = (
       : { answeredBySession: sender.answeredBySession }),
     answeredAt: sender.answeredAt,
   };
+  for (const [k, v] of Object.entries(trusted ?? {})) {
+    if (v !== undefined && wait.schemaJson.includes(`"${k}"`)) stamped[k] = v;
+  }
+  return stamped;
 };
 
 const sameAddress = (left: WorkflowStore.SignalAddress, right: WorkflowStore.SignalAddress) =>
@@ -565,12 +595,21 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     options.channel === undefined
       ? [here]
       : [here, { workflow: run.workflow, channel: options.channel }];
+  const humanOnly = askRequestMeta(options.request).humanOnly;
   // Whatever arrived early is delivered now, checked as this wait reads it. The mail goes only
   // after the wake: waking twice is harmless, and losing the signal is not.
   const deliverEarly = Effect.fnUntraced(function* (
     wake: ReturnType<typeof wakeOf>,
     token: DurableDeferred.Token,
   ) {
+    if (humanOnly) {
+      // Drop pre-buffered direct mail so it can never auto-approve a human-only question.
+      while (true) {
+        const early = yield* run.store.mailNext([here]);
+        if (early === undefined) return;
+        yield* run.store.mailDelete(early.signalId);
+      }
+    }
     const passed = new Set<string>();
     while (true) {
       const early = yield* run.store.mailNext(addresses, passed);
@@ -627,13 +666,14 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
         yield* run.store.stepDetail(run.runId, name, options.pool.name);
         yield* run.placeAsked(name, options.pool.name, options.pool.size);
       }
+      if (humanOnly && options.pool === undefined) yield* deliverEarly(first, firstToken);
       yield* run.store.runStatus(
         run.runId,
         "waiting",
         options.pool === undefined ? name : `queue ${options.pool.name}`,
       );
       // Only the pool lets a queued step in, so no signal kept for its name is delivered.
-      if (options.pool === undefined) yield* deliverEarly(first, firstToken);
+      if (!humanOnly && options.pool === undefined) yield* deliverEarly(first, firstToken);
     }),
   });
   // A value that fit the wait's JSON Schema can still fail its codec. It was not for this wait,

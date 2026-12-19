@@ -48,12 +48,14 @@ import { currentScheduleId } from "./triggers.ts";
 import { constantTimeEquals } from "../scheduledTasks/webhookVerification.ts";
 import {
   answerStamped,
+  askRequestMeta,
   END_STEP,
   type EngineWorkflow,
   engineTag,
   engineWorkflow,
   layerDefinition,
   text,
+  type TrustedApprovalStamp,
   wakeOf,
   type Woke,
   type WorkflowDefinition,
@@ -1220,23 +1222,26 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     wait: { readonly request_json: string | null; readonly schema_json: string },
     value: Schema.Json,
     sender: WorkflowStore.SignalSender,
+    trusted?: TrustedApprovalStamp,
   ) {
     if (wait.request_json === null || typeof value !== "object" || value === null) return undefined;
     if (Array.isArray(value)) return undefined;
     const problem = answerProblem(WorkflowStore.jsonValue(wait.request_json), value);
     if (problem !== undefined) return yield* new WorkflowInputError({ problem });
-    return stamped(wait, value, sender);
+    return stamped(wait, value, sender, trusted);
   });
   /** `answerOf` without the words for an answer that lacks its reason, which the schema refuses too. */
   const stamped = (
     wait: { readonly request_json: string | null; readonly schema_json: string },
     value: Schema.Json,
     sender: WorkflowStore.SignalSender,
+    trusted?: TrustedApprovalStamp,
   ) => {
     const answer = answerStamped(
       { request: wait.request_json !== null, schemaJson: wait.schema_json },
       value,
       sender,
+      trusted,
     );
     return answer === undefined ? undefined : { expired: false, value: answer };
   };
@@ -1244,12 +1249,21 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     new WorkflowInputError({
       problem: `${name} waits for a place in a pool, and only the pool lets it in.`,
     });
+  const humanOnlyError = (name: string) =>
+    new WorkflowInputError({ problem: `HUMAN_ONLY_WAIT: "${name}" requires a human session.` });
+  const waitMeta = (wait: { readonly request_json: string | null }) =>
+    wait.request_json === null
+      ? { humanOnly: false, revisionHash: undefined, approvalScope: undefined }
+      : askRequestMeta(WorkflowStore.jsonValue(wait.request_json));
   /** With `grant`, the pool letting a queued step in; nothing else wakes one. */
   const signalWait = Effect.fn("WorkflowEngine.signalWait")(function* (
     address: Parameters<Workflows["Service"]["signal"]>[0],
     value: Parameters<Workflows["Service"]["signal"]>[1],
     options: Parameters<Workflows["Service"]["signal"]>[2],
-    source: "signal" | "grant" | { readonly questionToken: string } = "signal",
+    source:
+      | "signal"
+      | "grant"
+      | { readonly questionToken: string; readonly trusted?: TrustedApprovalStamp } = "signal",
   ): Effect.fn.Return<"delivered" | "buffered" | "already_delivered", WorkflowInputError> {
     // A sender's retry of a signal that already woke a wait is not a second signal.
     if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
@@ -1276,7 +1290,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (source !== "grant" && (yield* store.queuesForPlace(wait.run_id, wait.name))) {
         return yield* notForQueue(wait.name);
       }
-      const answered = yield* answerOf(wait, value, sender);
+      if (typeof source !== "object" && waitMeta(wait).humanOnly) {
+        return yield* humanOnlyError(wait.name);
+      }
+      const answered = yield* answerOf(
+        wait,
+        value,
+        sender,
+        typeof source === "object" ? source.trusted : undefined,
+      );
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
       const checked = yield* checkOutput(
         schema,
@@ -1315,6 +1337,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         yield* store.mailDelete(options.id);
         return yield* notForQueue(late.name);
       }
+      if (waitMeta(late).humanOnly) {
+        yield* store.mailDelete(options.id);
+        return yield* humanOnlyError(late.name);
+      }
       const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
       // Kept for a wait it fits; this one, the oldest on the channel, is not it.
       const answered = stamped(late, value, sender) ?? woke;
@@ -1343,10 +1369,28 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     },
   );
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
-    function* (runId, name, value, answeredBy) {
+    function* (runId, name, value, answeredBy, options) {
       const wait = yield* store.waitAt({ runId, wait: name });
       // Answered already, or never asked: kept, it would answer whatever asks there next.
       if (wait === undefined || wait.request_json === null) return;
+      const meta = waitMeta(wait);
+      const sessionId = answeredBy?.sessionId?.trim();
+      if (meta.humanOnly && !sessionId) return yield* humanOnlyError(wait.name);
+      const rev = options?.revisionHash?.trim();
+      if (
+        meta.revisionHash !== undefined &&
+        options?.revisionHash !== undefined &&
+        rev !== meta.revisionHash
+      ) {
+        return yield* new WorkflowInputError({
+          problem: `REVISION_MISMATCH: "${wait.name}" expects ${meta.revisionHash}, got ${rev || "(empty)"}.`,
+        });
+      }
+      const trusted: TrustedApprovalStamp = {
+        ...(meta.humanOnly && sessionId ? { humanSessionVerified: true } : {}),
+        ...(meta.revisionHash ? { approvedRevisionHash: meta.revisionHash } : {}),
+        ...(meta.approvalScope ? { approvalScope: meta.approvalScope } : {}),
+      };
       // Named by this asking of the question, so every answer to it is one signal.
       yield* signalWait(
         { runId, wait: name },
@@ -1354,9 +1398,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         {
           id: `answer:${wait.token}`,
           answeredBy: answeredBy?.label,
-          answeredBySession: answeredBy?.sessionId,
+          answeredBySession: sessionId || undefined,
         },
-        { questionToken: wait.token },
+        { questionToken: wait.token, trusted },
       );
     },
   );
@@ -1366,6 +1410,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const wait = yield* store.waitAt({ runId, wait: name });
       // Only a question: a plain wait is something a run sleeps on, not something it asked.
       if (wait === undefined || wait.request_json === null) return "not_open" as const;
+      if (waitMeta(wait).humanOnly) return yield* humanOnlyError(wait.name);
       const woke = {
         expired: true,
         value: null,
@@ -1383,6 +1428,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const valueJson = WorkflowStore.jsonText(value);
     let woken = 0;
     for (const wait of yield* store.waitsOn(address.channel, address.workflow)) {
+      if (waitMeta(wait).humanOnly) continue;
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
       // A wait this value does not fit was not waiting for it; the others are still woken.
       if (Result.isFailure(yield* checkOutput(schema, valueJson))) continue;

@@ -371,6 +371,7 @@ export const WorkflowAnswerInput = Schema.Struct({
   name: Schema.String,
   choice: Schema.String,
   reason: Schema.optional(Schema.String),
+  revisionHash: Schema.optional(Schema.String),
 });
 
 export const WorkflowRunResumeInput = Schema.Struct({ runId: Schema.String });
