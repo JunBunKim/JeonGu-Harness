@@ -73,6 +73,7 @@ const makeInMemoryAgents = () => {
           reply: "",
         }).pipe(Effect.map((stopped) => (stopped ? ("stopped" as const) : ("ended" as const))));
       }),
+    humanWaitIntervals: () => Effect.succeed([]),
   });
 };
 
@@ -613,6 +614,7 @@ it.effect(
             }),
           result: () => Deferred.await(ended),
           interrupt: () => Effect.succeed("stopped" as const),
+          humanWaitIntervals: () => Effect.succeed([]),
         },
       });
       yield* fileSystem.writeFileString(
@@ -701,6 +703,7 @@ it.effect("cancellation stops linked launches and corrections acknowledged late"
               stops.push(turn);
               return "stopped" as const;
             }),
+          humanWaitIntervals: () => Effect.succeed([]),
         },
         store,
       });

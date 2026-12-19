@@ -124,6 +124,9 @@ const world = Effect.fn("gradeWorkflow.world")(function* (
     interrupt: Effect.fn("gradeWorkflow.agents.interrupt")(function* () {
       return yield* Effect.succeed("ended" as const);
     }),
+    humanWaitIntervals: Effect.fn("gradeWorkflow.agents.humanWaitIntervals")(function* () {
+      return yield* Effect.succeed([]);
+    }),
   });
   const engine = (loaded: ReadonlyArray<WorkflowDefinition>) =>
     WorkflowEngine.layer(loaded).pipe(

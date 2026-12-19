@@ -52,6 +52,7 @@ import {
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
 import { noteReference } from "./runReferences.ts";
+import { extractHumanWaitIntervals } from "./humanWaitBudget.ts";
 import { type IssueAddress, linkedPullRequestReferences, WorkflowForge } from "./WorkflowForge.ts";
 import { withoutRoutineSpans } from "@t3tools/shared/observability";
 
@@ -493,6 +494,19 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(failed("Could not stop the thread")));
       return stopped.type === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
     }),
+    humanWaitIntervals: Effect.fn("WorkflowAgentThreads.humanWaitIntervals")(
+      function* (turn, startedAtMs) {
+        const environment = elsewhere(turn.environment);
+        if (environment !== undefined) return yield* linked.humanWaitIntervals();
+        const threadId = ThreadId.make(turn.threadId);
+        const records = yield* threads
+          .getThreadRecords(threadId, ["runs", "nodes", "runtimeRequests", "turnItems"], {
+            turnItemTypes: ["secret_request", "system_notice"],
+          })
+          .pipe(Effect.mapError(failed("Could not read the thread's human waits")));
+        return extractHumanWaitIntervals(records, startedAtMs);
+      },
+    ),
   });
   // Thread launches and sends are user work, not engine bookkeeping, so they are never sampled.
   return WorkflowAgents.of({
@@ -504,6 +518,9 @@ const make = Effect.gen(function* () {
     }),
     interrupt: Effect.fnUntraced(function* (target, options) {
       return yield* withoutRoutineSpans(agents.interrupt(target, options));
+    }),
+    humanWaitIntervals: Effect.fnUntraced(function* (turn, startedAtMs) {
+      return yield* withoutRoutineSpans(agents.humanWaitIntervals(turn, startedAtMs));
     }),
   });
 });

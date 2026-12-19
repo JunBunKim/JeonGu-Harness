@@ -47,8 +47,15 @@ const providers = [
 
 const getById = () => Effect.succeedSome({ id: projectId, workspaceRoot: "/tmp/wf" });
 const getEnvironmentId = Effect.succeed(EnvironmentId.make("env-local"));
+const recordReads: Array<ReadonlyArray<string>> = [];
 const staticDeps = Layer.mergeAll(
-  provide(ThreadManagement.ThreadManagementService, {}),
+  provide(ThreadManagement.ThreadManagementService, {
+    getThreadRecords: (_id: ThreadId, fields: ReadonlyArray<string>) =>
+      Effect.sync(() => {
+        recordReads.push(fields);
+        return { runs: [], nodes: [], runtimeRequests: [], turnItems: [] };
+      }),
+  }),
   provide(ProjectService.ProjectService, { getById }),
   provide(ProviderRegistry.ProviderRegistry, { getProviders: Effect.succeed(providers) }),
   ServerSettings.layerTest(),
@@ -177,6 +184,14 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
       assert.strictEqual(launched.at(-1)?.interactionMode, "plan");
       const stored = yield* (yield* WorkflowRolePolicyStore).get(ThreadId.make(turn.threadId));
       assert.deepStrictEqual(stored, { ...rp, writeRoots: ["/tmp/wf/drafts"] });
+      assert.deepStrictEqual(
+        [
+          yield* agents.humanWaitIntervals(turn, 1_000),
+          yield* agents.humanWaitIntervals({ ...turn, environment: "env-remote" }, 1_000),
+          recordReads,
+        ],
+        [[], [], [["runs", "nodes", "runtimeRequests", "turnItems"]]],
+      );
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

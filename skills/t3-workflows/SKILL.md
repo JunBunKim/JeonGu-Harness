@@ -167,7 +167,8 @@ Call these directly in the workflow body with `yield*`. Every named primitive st
 | `title`           | New thread | Thread title. Defaults to `<workflow>: <step>`.                                                                                                     |
 | `environment`     | New thread | Linked environment id (`t3 environment list`). Folder paths not yet registered there are registered automatically.                                  |
 | `issue`           | Local only | `Issue` or `{ project, url }`. Links the thread to that issue (not applied in linked environments).                                                 |
-| `timeout`         | All        | Time limit for each attempt (e.g. `"2 hours"`); an automatic retry or a resume starts a new one. Past it, the turn is stopped and the step fails.   |
+| `timeout`         | All        | Active time limit per attempt (e.g. `"2 hours"`); human approval, secret & proposal waits pause it up to `maxPause` (`"24 hours"`). Past it, fails. |
+| `maxPause`        | All        | Ceiling on how long human waits can pause `timeout` on an attempt (default `"24 hours"`). Set `"0 seconds"` to disable pause extension.             |
 | `quiet`           | All        | Idle grace period (e.g. `"45 minutes"`) for agents that wait across turns before submitting `returns`.                                              |
 
 - **Worktrees:** Use a `worktree` workspace whenever two agents can edit the same repo at once (concurrent runs or parallel `agent` calls).

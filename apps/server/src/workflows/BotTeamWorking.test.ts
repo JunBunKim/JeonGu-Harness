@@ -83,6 +83,7 @@ it.effect(
               };
             }),
           interrupt: () => Effect.succeed("stopped" as const),
+          humanWaitIntervals: () => Effect.succeed([]),
         }),
       );
 

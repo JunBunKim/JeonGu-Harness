@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import type { WorkflowRolePolicy } from "../jeongu/workflowRolePolicy.ts";
 import { type Family, familyOf } from "../orchestration-v2/ProposalGate.ts";
 import type { IssueAddress } from "./WorkflowForge.ts";
+import type { HumanWaitInterval } from "./humanWaitBudget.ts";
 
 export class WorkflowAgentError extends Schema.TaggedError<WorkflowAgentError>()(
   "WorkflowAgentError",
@@ -151,5 +152,10 @@ export class WorkflowAgents extends Context.Service<
       },
       options?: { readonly once?: boolean },
     ) => Effect.Effect<"stopped" | "ended", WorkflowAgentError>;
+    /** Human approval, secret, and proposal wait intervals recorded on the turn's thread. */
+    readonly humanWaitIntervals: (
+      turn: AgentTurn,
+      startedAtMs: number,
+    ) => Effect.Effect<ReadonlyArray<HumanWaitInterval>, WorkflowAgentError>;
   }
 >()("t3/workflows/WorkflowAgents") {}

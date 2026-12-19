@@ -8,7 +8,8 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Activity, DurableDeferred } from "effect/workflow";
 
-import { checkOptions } from "./options.ts";
+import { checkOptions, durationOf } from "./options.ts";
+import { computePauseAwareDeadline, OPEN_WAIT_RECHECK_MS } from "./humanWaitBudget.ts";
 import { stepReferences } from "./runReferences.ts";
 import {
   claim,
@@ -38,6 +39,15 @@ export interface AgentThread {
 }
 
 const CORRECTIONS = 2;
+const DEFAULT_MAX_PAUSE_MS = Duration.toMillis("24 hours");
+
+const nonNegativeFiniteMillis = (label: string, input: Duration.Input): number => {
+  const ms =
+    typeof input === "number" && input < 0 ? -1 : Duration.toMillis(durationOf(label, input));
+  if (!Number.isFinite(ms) || ms < 0)
+    throw new Error(`${label} must be a non-negative finite duration.`);
+  return ms;
+};
 
 export interface AgentOptions<A, I> extends AgentLaunch {
   readonly brief: string;
@@ -55,6 +65,8 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   readonly issue?: IssueAddress;
   /** How long the agent has. Past it the thread is stopped and the step has failed. */
   readonly timeout?: Duration.Input;
+  /** Maximum time human approval, secret, and proposal waits can pause `timeout`. Default `"24 hours"`. */
+  readonly maxPause?: Duration.Input;
   /**
    * Let the agent end a turn without its `returns` and answer from a later one, as an agent does
    * that waits to be woken: by a pull request it watches, by work it left running. Only when
@@ -81,6 +93,7 @@ const AGENT_OPTIONS = [
   "thread",
   "issue",
   "timeout",
+  "maxPause",
   "quiet",
   "title",
   "workspace",
@@ -111,6 +124,7 @@ export const TurnWatch = Schema.Struct({
     turn: AgentTurn,
     startedAt: Schema.optional(Schema.Number),
     timeoutMs: Schema.optional(Schema.Number),
+    maxPauseMs: Schema.optional(Schema.Number),
     quietMs: Schema.optional(Schema.Number),
     owesOutput: Schema.Boolean,
     onFailure: Schema.Literals(["pause", "return"]),
@@ -147,12 +161,55 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
       return yield* resultOf(watch.quietMs);
     }
     const limit = Duration.millis(watch.timeoutMs);
-    const left = startedAt + watch.timeoutMs - (yield* Clock.currentTimeMillis);
-    if (left > 0) {
-      const result = yield* resultOf(watch.quietMs).pipe(
-        Effect.timeoutOption(Duration.millis(left)),
-      );
-      if (Option.isSome(result)) return result.value;
+    if (watch.maxPauseMs === undefined) {
+      const left = startedAt + watch.timeoutMs - (yield* Clock.currentTimeMillis);
+      if (left > 0) {
+        const result = yield* resultOf(watch.quietMs).pipe(
+          Effect.timeoutOption(Duration.millis(left)),
+        );
+        if (Option.isSome(result)) return result.value;
+      }
+    } else {
+      const { timeoutMs, maxPauseMs } = watch;
+      const deadlineBudget = Effect.fnUntraced(function* () {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const wallLeft = startedAt + timeoutMs - nowMs;
+        if (wallLeft > 0) return wallLeft;
+        const hardLeft = startedAt + timeoutMs + maxPauseMs - nowMs;
+        if (hardLeft <= 0) return 0;
+        const intervals = yield* agents.humanWaitIntervals(turn, startedAt).pipe(
+          Effect.asSome,
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not read workflow agent human waits", {
+              threadId: turn.threadId,
+              cause,
+            }).pipe(Effect.as(Option.none())),
+          ),
+        );
+        if (Option.isNone(intervals)) return Math.max(1, Math.min(hardLeft, OPEN_WAIT_RECHECK_MS));
+        const budget = computePauseAwareDeadline({
+          startedAtMs: startedAt,
+          timeoutMs,
+          maxPauseMs,
+          nowMs,
+          intervals: intervals.value,
+        });
+        return budget.expired ? 0 : budget.nextWakeMs;
+      });
+      let wakeMs = yield* deadlineBudget();
+      if (wakeMs > 0) {
+        const deadline = Effect.gen(function* () {
+          while (wakeMs > 0) {
+            yield* Effect.sleep(Duration.millis(wakeMs));
+            wakeMs = yield* deadlineBudget();
+          }
+        });
+        const res = yield* resultOf(watch.quietMs).pipe(
+          Effect.asSome,
+          Effect.raceFirst(Effect.as(deadline, Option.none<AgentResult>())),
+        );
+        if (Option.isSome(res)) return res.value;
+      }
     }
     // A stop that still fails pauses the run, so resuming tries the stop again. A step that
     // returns its failure says the turn may still be running.
@@ -241,7 +298,13 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   const timeoutMs =
     options.timeout === undefined
       ? undefined
-      : Duration.toMillis(Duration.fromInputUnsafe(options.timeout));
+      : nonNegativeFiniteMillis(`agent("${name}")'s \`timeout\``, options.timeout);
+  const maxPauseOptionMs =
+    options.maxPause === undefined
+      ? undefined
+      : nonNegativeFiniteMillis(`agent("${name}")'s \`maxPause\``, options.maxPause);
+  const maxPauseMs =
+    timeoutMs === undefined ? undefined : (maxPauseOptionMs ?? DEFAULT_MAX_PAUSE_MS);
   const threadOf = (turn: AgentTurn): AgentThread => ({
     threadId: turn.threadId,
     ...(turn.environment === undefined ? {} : { environment: turn.environment }),
@@ -318,6 +381,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           turn,
           startedAt,
           timeoutMs,
+          maxPauseMs,
           quietMs: quiet === undefined ? undefined : Duration.toMillis(quiet),
           owesOutput: outputSchema !== undefined,
           onFailure,

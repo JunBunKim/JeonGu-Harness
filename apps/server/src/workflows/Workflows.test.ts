@@ -62,7 +62,12 @@ import {
   WorkflowForgeError,
 } from "./WorkflowForge.ts";
 import { issueReference, noteReference } from "./runReferences.ts";
-import { agent, ask, settleTurn } from "./workflowAgent.ts";
+import {
+  computePauseAwareDeadline,
+  extractHumanWaitIntervals,
+  type HumanWaitInterval,
+} from "./humanWaitBudget.ts";
+import { agent, ask, settleTurn, type TurnEnd } from "./workflowAgent.ts";
 import * as HumanWorkflowApprovals from "./HumanWorkflowApprovals.ts";
 import * as Workflows from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -714,6 +719,7 @@ const fakeAgents = () => {
               : false;
           return ended ? ("ended" as const) : ("stopped" as const);
         }),
+      humanWaitIntervals: () => Effect.succeed([]),
     }),
     interrupted,
     /** The next read of a turn with this key fails. */
@@ -2140,6 +2146,7 @@ it.effect("honors the step deadline while a restarted agent turn is still runnin
         Effect.andThen(Deferred.succeed(waiting, undefined), Deferred.await(continuation)),
       // A stop by the original turn's ID sees that the original already ended.
       interrupt: () => Effect.succeed("ended"),
+      humanWaitIntervals: () => Effect.succeed([]),
     });
     const settling = yield* settleTurn({
       agent: {
@@ -2159,6 +2166,138 @@ it.effect("honors the step deadline while a restarted agent turn is still runnin
     yield* TestClock.adjust("2 minutes");
     const end = Option.getOrUndefined(yield* Fiber.join(settling));
     expect(end && "result" in end ? end.result.ending : undefined).toBe("stopped");
+  }),
+);
+
+it.effect("pauses agent deadlines during human waits", () =>
+  Effect.gen(function* () {
+    const ts = DateTime.makeUnsafe;
+    const iv = (startMs: number, endMs: number | null = null) => ({ startMs, endMs });
+    const b = (s: number, maxPauseMs: number, nowMs: number, intervals: HumanWaitInterval[]) =>
+      computePauseAwareDeadline({
+        startedAtMs: s,
+        timeoutMs: 60_000,
+        maxPauseMs,
+        nowMs,
+        intervals,
+      });
+    const c = b(10_000, 50_000, 100_000, [iv(0, 25_000), iv(20_000, 40_000), iv(60_000)]);
+    const z = b(0, 100_000, 60_000, [iv(60_000)]);
+    expect([c.pausedMs, c.remainingActiveMs, c.hasOpenWait, z.hasOpenWait, z.nextWakeMs]).toEqual([
+      50_000,
+      20_000,
+      false,
+      true,
+      15_000,
+    ]);
+
+    const req = (nodeId: string, kind: string, status: string, s: number, r?: number) =>
+      ({ nodeId, kind, status, createdAt: ts(s), resolvedAt: r ? ts(r) : null }) as never;
+    const sec = (runId: string, secretStatus: string, s: number, e?: number) =>
+      ({
+        type: "secret_request",
+        runId,
+        nodeId: null,
+        secretStatus,
+        startedAt: ts(s),
+        completedAt: e ? ts(e) : null,
+      }) as never;
+    const prop = (s: number, decision: string, d?: number) =>
+      ({
+        type: "system_notice",
+        startedAt: ts(s),
+        proposalCard: { decision, decidedAt: d ? DateTime.formatIso(ts(d)) : undefined },
+      }) as never;
+    expect(
+      extractHumanWaitIntervals(
+        {
+          runs: [
+            { id: "r0" as never, status: "running" },
+            { id: "r1" as never, status: "completed" },
+            { id: "r2" as never, status: "queued" },
+          ],
+          nodes: [0, 1, 2].map((i) => ({ id: `n${i}` as never, runId: `r${i}` as never })),
+          runtimeRequests: [
+            req("n0", "command", "pending", 2_000),
+            req("n1", "permission", "pending", 2_100),
+            req("n2", "user_input", "pending", 2_200),
+            req("n0", "dynamic_tool_call", "pending", 2_300),
+            req("n1", "auth_refresh", "resolved", 1_500, 2_500),
+          ],
+          turnItems: [
+            sec("r0", "pending", 3_000),
+            sec("r1", "pending", 3_100),
+            sec("r1", "saved", 3_200, 3_800),
+            prop(500, "pending"),
+            prop(900, "approved", 2_000),
+            prop(4_000, "pending"),
+            prop(4_100, "approved", 4_900),
+          ],
+        },
+        1_000,
+      )
+        .map((x) => `${x.startMs}:${x.endMs}`)
+        .join(","),
+    ).toBe("2000:null,1500:2500,3000:null,3200:3800,4000:null,4100:4900");
+    const ok: AgentResult = { ending: "completed", detail: "", reply: "ok" };
+    const endOf = (f: Fiber.Fiber<TurnEnd>) =>
+      Fiber.join(f).pipe(Effect.map((e) => ("result" in e ? e.result.ending : undefined)));
+    const settle = (
+      startedAt: number,
+      maxPauseMs: number | undefined,
+      humanWaitIntervals: WorkflowAgents["Service"]["humanWaitIntervals"],
+    ) =>
+      Effect.gen(function* () {
+        const done = yield* Deferred.make<AgentResult>();
+        const waiting = yield* Deferred.make<void>();
+        const service = WorkflowAgents.of({
+          start: () => Effect.die("started"),
+          result: () => Effect.andThen(Deferred.succeed(waiting, undefined), Deferred.await(done)),
+          interrupt: () => Effect.succeed("stopped"),
+          humanWaitIntervals,
+        });
+        const fiber = yield* settleTurn({
+          agent: {
+            step: "b",
+            turn: { threadId: "t", turnId: "1" },
+            startedAt,
+            timeoutMs: 60_000,
+            maxPauseMs,
+            owesOutput: false,
+            onFailure: "return",
+          },
+        }).pipe(Effect.provideService(WorkflowAgents, service), Effect.forkChild);
+        yield* Deferred.await(waiting);
+        return { done, fiber };
+      });
+    const t0 = DateTime.toEpochMillis(yield* DateTime.now);
+    let waits: ReadonlyArray<HumanWaitInterval> = [iv(t0 + 20_000)];
+    let failOnce = true;
+    const resumed = yield* settle(t0, 120_000, () =>
+      failOnce
+        ? ((failOnce = false), Effect.fail(new WorkflowAgentError({ reason: "busy" })))
+        : Effect.succeed(waits),
+    );
+    yield* TestClock.adjust("90 seconds");
+    waits = [iv(t0 + 20_000, t0 + 90_000)];
+    yield* TestClock.adjust("30 seconds");
+    yield* Deferred.succeed(resumed.done, ok);
+    expect(yield* endOf(resumed.fiber)).toBe("completed");
+    const restarted = yield* settle(t0 + 30_000, 120_000, () => Effect.succeed([iv(t0 + 50_000)]));
+    yield* TestClock.adjust("20 seconds");
+    yield* Deferred.succeed(restarted.done, ok);
+    expect(yield* endOf(restarted.fiber)).toBe("completed");
+    const capped = yield* settle(t0 + 140_000, 120_000, () => Effect.succeed([iv(t0 + 160_000)]));
+    yield* TestClock.adjust("179 seconds");
+    expect(capped.fiber.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust("1 second");
+    expect(yield* endOf(capped.fiber)).toBe("stopped");
+    let reads = 0;
+    const legacy = yield* settle(t0 + 320_000, undefined, () =>
+      Effect.sync(() => ((reads += 1), [iv(t0 + 320_000)])),
+    );
+    yield* TestClock.adjust("60 seconds");
+    expect([yield* endOf(legacy.fiber), reads]).toEqual(["stopped", 0]);
   }),
 );
 

@@ -367,5 +367,5 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  return { start, result, interrupt };
+  return { start, result, interrupt, humanWaitIntervals: () => Effect.succeed([]) };
 });
