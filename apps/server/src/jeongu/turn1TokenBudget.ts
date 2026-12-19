@@ -77,13 +77,14 @@ export const FORBIDDEN_MINIMAL_DYNAMIC_MARKERS = [
   "t3_widget_set",
 ] as const;
 
-// Ceilings give ~10-15% headroom above M2a baseline measurements while catching
-// re-bloated prompt sections or re-enabled gated prose well below pre-M2a sizes.
+// Ceilings give ~10-15% headroom above baseline measurements (updated for upstream
+// T3_CODE_ORCHESTRATION_INSTRUCTIONS +477B reviewer guidance in v0.1.18-nightly.20261219.6465)
+// while catching re-bloated prompt sections or re-enabled gated prose well below pre-M2a sizes.
 export const TURN1_TOKEN_CEILINGS: Turn1TokenCeilings = {
   systemPrompt: { maxBytes: 2_760, maxEstimatedTokens: 690 },
   memoryCue: { maxBytes: 620, maxEstimatedTokens: 155 },
-  minimalDynamicAppend: { maxBytes: 4_400, maxEstimatedTokens: 1_100 },
-  combinedCustomTurn1Prompt: { maxBytes: 7_600, maxEstimatedTokens: 1_900 },
+  minimalDynamicAppend: { maxBytes: 4_880, maxEstimatedTokens: 1_220 },
+  combinedCustomTurn1Prompt: { maxBytes: 8_080, maxEstimatedTokens: 2_020 },
   requireEnableArtifactFalse: true,
   forbiddenMinimalDynamicMarkers: FORBIDDEN_MINIMAL_DYNAMIC_MARKERS,
 };

@@ -140,7 +140,7 @@ export function handoffBudget(input: {
   );
 }
 
-const HANDOFF_COMMAND_OUTPUT_CHARS = 2_000;
+export const HANDOFF_COMMAND_OUTPUT_CHARS = 2_000;
 const HANDOFF_FAILED_COMMAND_OUTPUT_CHARS = 3_000;
 const FAILURE_LINE_PATTERN =
   /(?:\b[a-z]*error\b|\berr_[a-z0-9_]+\b|\b(?:fail(?:ed|ure)?|fatal|exception|traceback|panic|blocked|rejected|denied|enoent|eacces|sigsegv|sigkill)\b|^\s*(?:[✖×✘]|at\s+.+:\d+|file\s+"[^"]+",\s+line\s+\d+|expected:|received:))/i;
