@@ -1890,6 +1890,122 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("starts Interrogate with only the two T3 MCP registrations", () =>
+    Effect.gen(function* () {
+      const scenario = "interrogate";
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-codex-mcp"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: `provider-session-${scenario}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "test",
+        browserToolsAvailable: true,
+        tools: {
+          servers: [
+            { name: "managed", transport: { type: "stdio", command: "node", args: [], env: [] } },
+          ],
+          disabledSkills: [],
+          fingerprint: "a",
+        },
+      });
+      const { controller } = yield* openCodexHarness({
+        scenario,
+        runtimePolicy: { interactionMode: "plan" },
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "config/read"
+              ? Effect.succeed({
+                  config: {
+                    mcp_servers: {
+                      node_repl: { command: "node" },
+                      remote: { url: "https://example.com" },
+                      "t3-code": { command: "old" },
+                    },
+                    plugins: { "graphify@local": { enabled: true } },
+                  },
+                  origins: {},
+                })
+              : fallback(),
+        },
+      });
+      const { config } = controller.requests().find((r) => r.method === "thread/start")!.params as {
+        config: Record<string, unknown>;
+      };
+      assert.include(config, {
+        "features.apps": false,
+        "mcp_servers.node_repl.enabled": false,
+        "mcp_servers.remote.enabled": false,
+        "plugins.graphify@local.enabled": false,
+      });
+      assert.sameMembers(
+        Object.keys(config).filter((key) => key.startsWith("mcp_servers.")),
+        [
+          "mcp_servers.t3-code",
+          "mcp_servers.t3-code-direct",
+          "mcp_servers.node_repl.enabled",
+          "mcp_servers.remote.enabled",
+        ],
+      );
+      assert.notProperty(config, T3_THREAD_ENV_KEY);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("reloads Codex tools both entering and leaving Interrogate", () =>
+    Effect.gen(function* () {
+      const { controller, thread } = yield* openCodexHarness({
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "config/read"
+              ? Effect.succeed({ config: { plugins: { blender: { enabled: true } } }, origins: {} })
+              : fallback(),
+        },
+      });
+      yield* thread.turn("Inspect", { runtimePolicy: { interactionMode: "plan" } });
+      yield* thread.turn("Continue inspecting", { runtimePolicy: { interactionMode: "plan" } });
+      yield* thread.turn("Implement", { runtimePolicy: { interactionMode: "default" } });
+      const reloads = controller
+        .requests()
+        .filter((r) => r.method === "thread/unsubscribe" || r.method === "thread/resume");
+      assert.deepEqual(
+        reloads.map((r) => r.method),
+        ["thread/unsubscribe", "thread/resume", "thread/unsubscribe", "thread/resume"],
+      );
+      const { config: plan } = reloads[1]!.params as { config: Record<string, unknown> };
+      const { config: restored } = reloads[3]!.params as { config: Record<string, unknown> };
+      assert.include(plan, { "features.apps": false, "plugins.blender.enabled": false });
+      assert.notProperty(restored, "features.apps");
+      assert.notProperty(restored, "plugins.blender.enabled");
+      assert.property(restored, T3_THREAD_ENV_KEY);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["unavailable", "dotted"] as const)(
+    "refuses Interrogate when tool overrides cannot be applied (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        const { controller, harness } = yield* openCodexHarness({
+          ensureThread: false,
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) => {
+              if (method !== "config/read") return fallback();
+              return scenario === "unavailable"
+                ? Effect.fail(codexRpcError(method, -32603, "unavailable"))
+                : Effect.succeed({
+                    config: { mcp_servers: { "dotted.name": { command: "node" } } },
+                    origins: {},
+                  });
+            },
+          },
+        });
+        const failure = yield* Effect.flip(
+          harness.ensureThread({ runtimePolicy: { interactionMode: "plan" } }),
+        );
+        assert.equal(failure._tag, "ProviderAdapterEnsureThreadError");
+        assert.isFalse(controller.requests().some((r) => r.method === "thread/start"));
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("waits for native start before interrupting an acknowledged queued turn", () =>
     Effect.gen(function* () {
       let interruptSent = false;

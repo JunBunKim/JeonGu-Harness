@@ -1809,6 +1809,7 @@ interface CodexMcpServerNames {
   readonly stdio: ReadonlyArray<string>;
   /** Every server, the ones a per-name override can reach. */
   readonly all: ReadonlyArray<string>;
+  readonly plugins: ReadonlyArray<string>;
   /**
    * The config was read and leaves `model_auto_compact_token_limit` unset. Codex stops the turn
    * to compact at that limit, so a background start above it would never run.
@@ -1819,19 +1820,39 @@ interface CodexMcpServerNames {
 const NO_CODEX_MCP_SERVER_NAMES: CodexMcpServerNames = {
   stdio: [],
   all: [],
+  plugins: [],
   defaultCompactLimit: false,
 };
 
-/** Names of the MCP servers in a `config/read` config. */
+// Codex splits override keys on every dot, so a dotted name cannot be disabled this way.
+function hasEnabledDottedName(entries: unknown): boolean {
+  return (
+    entries !== null &&
+    typeof entries === "object" &&
+    Object.entries(entries).some(
+      ([name, entry]) =>
+        name.includes(".") &&
+        entry !== null &&
+        typeof entry === "object" &&
+        Reflect.get(entry, "enabled") !== false,
+    )
+  );
+}
+
+/** Names of the MCP servers and plugins in a `config/read` config. */
 function codexMcpServerNames(config: {
   readonly mcp_servers?: unknown;
+  readonly plugins?: unknown;
   readonly model_auto_compact_token_limit?: number | null;
 }): CodexMcpServerNames {
   const defaultCompactLimit = config.model_auto_compact_token_limit == null;
+  const plugins =
+    config.plugins !== null && typeof config.plugins === "object" && !Array.isArray(config.plugins)
+      ? Object.keys(config.plugins).filter((name) => !name.includes("."))
+      : [];
   const mcpServers = config.mcp_servers;
   if (mcpServers === null || typeof mcpServers !== "object")
-    return { ...NO_CODEX_MCP_SERVER_NAMES, defaultCompactLimit };
-  // Codex splits config override keys on every dot.
+    return { ...NO_CODEX_MCP_SERVER_NAMES, plugins, defaultCompactLimit };
   const entries = Object.entries(mcpServers).filter(
     ([name, server]) => !name.includes(".") && server !== null && typeof server === "object",
   );
@@ -1840,6 +1861,7 @@ function codexMcpServerNames(config: {
       .filter(([, server]) => typeof Reflect.get(server, "command") === "string")
       .map(([name]) => name),
     all: entries.map(([name]) => name),
+    plugins,
     defaultCompactLimit,
   };
 }
@@ -1858,7 +1880,8 @@ function codexThreadRuntimeParams(input: {
   readonly model?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
-  const { mcpSession } = input;
+  const { mcpSession, mcpServerNames } = input;
+  const interrogate = isInterrogateMode(input.runtimePolicy?.interactionMode);
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -1872,9 +1895,7 @@ function codexThreadRuntimeParams(input: {
     t3Server === undefined
       ? {}
       : {
-          // Override only T3's servers so launch-argument MCP servers survive;
-          // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, input.threadId),
+          ...(interrogate ? {} : codexUserMcpServers(tools.servers, input.threadId)),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -1896,16 +1917,25 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      // External tools run outside the read-only shell sandbox.
+      ...(interrogate
+        ? {
+            "features.apps": false,
+            ...Object.fromEntries(
+              (mcpServerNames?.plugins ?? []).map((name) => [`plugins.${name}.enabled`, false]),
+            ),
+          }
+        : {}),
       ...(!input.backgroundCompaction
         ? {}
-        : input.lateBackgroundCompaction && input.mcpServerNames?.defaultCompactLimit === true
+        : input.lateBackgroundCompaction && mcpServerNames?.defaultCompactLimit === true
           ? CODEX_LATE_BACKGROUND_COMPACTION_CONFIG
           : CODEX_BACKGROUND_COMPACTION_CONFIG),
       ...(input.reasoningEffort === undefined
         ? {}
         : { model_reasoning_effort: input.reasoningEffort }),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
-      ...(input.threadId === null
+      ...(interrogate || input.threadId === null
         ? {}
         : {
             [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
@@ -1918,7 +1948,7 @@ function codexThreadRuntimeParams(input: {
             ),
             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
             ...Object.fromEntries(
-              (input.mcpServerNames?.stdio ?? [])
+              (mcpServerNames?.stdio ?? [])
                 // Codex can apply overlapping parent and child overrides in either order.
                 .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
                 .flatMap((name) => [
@@ -1932,10 +1962,10 @@ function codexThreadRuntimeParams(input: {
       // A partial entry for a server Codex has no definition of fails the thread, so only the
       // names its config defines are switched off.
       ...Object.fromEntries(
-        (tools.disabledAgentMcpServers ?? [])
+        (mcpServerNames?.all ?? [])
           .filter(
             (name) =>
-              (input.mcpServerNames?.all ?? []).includes(name) &&
+              (interrogate || tools.disabledAgentMcpServers?.includes(name)) &&
               !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`),
           )
           .map((name) => [`mcp_servers.${name}.enabled`, false]),
@@ -2632,7 +2662,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }),
             );
         // Read per thread: a workspace's project config can add its own servers.
-        const readMcpServerNames = (cwd: string | null | undefined) =>
+        const readThreadConfig = (
+          cwd: string | null | undefined,
+          interrogate: boolean,
+          wasHardened = false,
+        ) =>
           ensureInitialized.pipe(
             Effect.andThen(
               client.request("config/read", {
@@ -2640,13 +2674,34 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 includeLayers: false,
               }),
             ),
-            Effect.map((response) => codexMcpServerNames(response.config)),
-            Effect.catch(() =>
-              Effect.logDebug("Codex config read failed.").pipe(
-                Effect.as(NO_CODEX_MCP_SERVER_NAMES),
-              ),
+            Effect.map((response) => response.config),
+            // An unknown tool list cannot be safely treated as empty in Interrogate.
+            Effect.catch((cause) =>
+              interrogate || wasHardened
+                ? Effect.fail(cause)
+                : Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
+            ),
+            Effect.tap((config) =>
+              interrogate &&
+              (hasEnabledDottedName(config?.["mcp_servers"]) ||
+                hasEnabledDottedName(config?.["plugins"]))
+                ? Effect.fail(
+                    toProtocolError(
+                      "Interrogate cannot disable a Codex MCP server or plugin with a dot in its name.",
+                    ),
+                  )
+                : Effect.void,
             ),
             withAppServerDeadline("config/read"),
+          );
+        const readMcpServerNames = (
+          cwd: string | null | undefined,
+          policy?: ProviderAdapter.ProviderAdapterRuntimePolicy,
+        ) =>
+          readThreadConfig(cwd, isInterrogateMode(policy?.interactionMode)).pipe(
+            Effect.map((config) =>
+              config === undefined ? NO_CODEX_MCP_SERVER_NAMES : codexMcpServerNames(config),
+            ),
           );
         const now = yield* DateTime.now;
         const session = providerSession({
@@ -2733,7 +2788,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // fails every turn once one names a stdio MCP server the config no longer defines.
         const loadedConfig = new Map<
           string,
-          { servers: ReadonlySet<string>; backgroundCompaction: boolean; hasT3Mcp: boolean }
+          {
+            servers: ReadonlySet<string>;
+            plugins: ReadonlySet<string>;
+            backgroundCompaction: boolean;
+            hasT3Mcp: boolean;
+            interrogateHardened: boolean;
+          }
         >();
         // Codex answers thread/archive for an archived thread with "no rollout found".
         const archivedThreads = new Set<string>();
@@ -2742,11 +2803,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           names: CodexMcpServerNames,
           backgroundCompaction: boolean,
           hasT3Mcp: boolean,
+          interrogateHardened: boolean,
         ) => {
           const previous = loadedConfig.get(id);
           loadedConfig.set(id, {
-            servers: new Set([...(previous?.servers ?? []), ...names.all]),
-            // An in-place resume cannot change async compaction.
+            // An in-place resume keeps the original tool restrictions and async compaction.
+            servers: previous?.interrogateHardened
+              ? previous.servers
+              : new Set([...(previous?.servers ?? []), ...names.all]),
+            plugins: previous?.plugins ?? new Set(names.plugins),
+            interrogateHardened: previous?.interrogateHardened ?? interrogateHardened,
             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
             hasT3Mcp: previous?.hasT3Mcp ?? hasT3Mcp,
           });
@@ -8973,6 +9039,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   mcpServerNames,
                   Object.hasOwn(params.config, "features.async_compaction"),
                   Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
+                  params.config["features.apps"] === false,
                 );
               }),
             ),
@@ -9050,36 +9117,39 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
-            const config = yield* client
-              .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
-              .pipe(
-                Effect.map((response) => response.config),
-                Effect.catch(() =>
-                  Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
-                ),
-                withAppServerDeadline("config/read"),
-              );
+            const pinned = loadedConfig.get(threadId);
+            const interrogate = isInterrogateMode(turnInput.runtimePolicy.interactionMode);
+            const config = yield* readThreadConfig(
+              turnInput.runtimePolicy.cwd,
+              interrogate,
+              pinned?.interrogateHardened,
+            );
             const configuredReasoningSummary = config?.model_reasoning_summary ?? undefined;
             const mcpServerNames = config === undefined ? undefined : codexMcpServerNames(config);
-            const pinned = loadedConfig.get(threadId);
             const asyncCompaction = yield* backgroundCompactionEnabled;
-            // Reloading without the server list would lose the user's disabled MCP overrides.
-            if (
-              pinned !== undefined &&
-              mcpServerNames !== undefined &&
-              (pinned.backgroundCompaction !== asyncCompaction ||
-                [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)))
-            ) {
-              // Only a fresh load drops the removed server's override or changes async compaction.
-              // Like withLoadedThread, resume with the thread's saved model and cwd.
+            // Only a fresh load replaces thread-level overrides, including when leaving Interrogate.
+            const needsReload = (names: CodexMcpServerNames) => {
+              if (pinned === undefined) return interrogate;
+              if (pinned.interrogateHardened !== interrogate) return true;
+              if (pinned.backgroundCompaction !== asyncCompaction) return true;
+              if ([...pinned.servers].some((name) => !names.all.includes(name))) return true;
+              return (
+                interrogate &&
+                (names.all.some((name) => !pinned.servers.has(name)) ||
+                  names.plugins.some((name) => !pinned.plugins.has(name)))
+              );
+            };
+            if (mcpServerNames !== undefined && needsReload(mcpServerNames)) {
               yield* unsubscribeNativeThread(threadId);
               loadedConfig.delete(threadId);
               yield* resumeNativeThread(threadId, mcpServerNames, {
                 excludeTurns: true,
+                ...(interrogate ? yield* codexLoadPermissions(turnInput.runtimePolicy) : {}),
                 ...codexThreadRuntimeParams({
                   backgroundCompaction: asyncCompaction,
                   lateBackgroundCompaction: supportsCompactionThreshold,
                   threadId: turnInput.threadId,
+                  runtimePolicy: turnInput.runtimePolicy,
                   mcpSession,
                   mcpServerNames,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
@@ -9749,7 +9819,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               Effect.andThen(
                 Effect.all([
                   mcpSessions.read(threadInput.threadId),
-                  readMcpServerNames(threadInput.runtimePolicy.cwd),
+                  readMcpServerNames(threadInput.runtimePolicy.cwd, threadInput.runtimePolicy),
                   adapterOptions.models ?? Effect.succeed([]),
                   backgroundCompactionEnabled,
                 ]),
@@ -9779,6 +9849,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           mcpServerNames,
                           backgroundCompaction,
                           mcpSession !== undefined,
+                          isInterrogateMode(threadInput.runtimePolicy.interactionMode),
                         );
                       }),
                     ),
@@ -9816,8 +9887,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
-              const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
+              const mcpServerNames = yield* readMcpServerNames(
+                threadInput.runtimePolicy?.cwd,
+                threadInput.runtimePolicy,
+              );
               const asyncCompaction = yield* backgroundCompactionEnabled;
+              const pinned = loadedConfig.get(nativeThreadId);
+              const interrogate = isInterrogateMode(threadInput.runtimePolicy?.interactionMode);
+              if (
+                pinned &&
+                threadInput.runtimePolicy &&
+                pinned.interrogateHardened !== interrogate
+              ) {
+                yield* unsubscribeNativeThread(nativeThreadId);
+                loadedConfig.delete(nativeThreadId);
+              }
               const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
@@ -9840,8 +9924,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
                 }),
-                ...(threadInput.restartContinuationRunId === undefined ||
-                threadInput.runtimePolicy === undefined
+                ...(threadInput.runtimePolicy === undefined ||
+                (threadInput.restartContinuationRunId === undefined && !interrogate)
                   ? {}
                   : yield* codexLoadPermissions(threadInput.runtimePolicy)),
               });
@@ -11207,7 +11291,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
-              const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
+              const mcpServerNames = yield* readMcpServerNames(
+                threadInput.runtimePolicy?.cwd,
+                threadInput.runtimePolicy,
+              );
               const forkBackgroundCompaction = yield* backgroundCompactionEnabled;
               const mcpSession = yield* mcpSessions.read(threadInput.targetThreadId);
               const fork = client.request("thread/fork", {
@@ -11262,6 +11349,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 mcpServerNames,
                 forkBackgroundCompaction,
                 mcpSession !== undefined,
+                isInterrogateMode(threadInput.runtimePolicy?.interactionMode),
               );
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {
