@@ -864,6 +864,7 @@ export type ClaudeAgentSdkQueryTools = ClaudeAgentSdkQueryToolList | ClaudeAgent
 export const CLAUDE_READ_ONLY_ALLOWED_TOOLS = ["Read", "Glob", "Grep"] as const;
 export const CLAUDE_INTERROGATE_DISALLOWED_TOOLS = [
   "Bash",
+  "PowerShell",
   "Edit",
   "Write",
   "NotebookEdit",

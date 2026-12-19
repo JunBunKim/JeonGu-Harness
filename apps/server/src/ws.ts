@@ -276,6 +276,7 @@ import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as HumanWorkflowApprovals from "./workflows/HumanWorkflowApprovals.ts";
+import * as WorkflowTeamRoom from "./jeongu/WorkflowTeamRoom.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
@@ -3463,6 +3464,7 @@ const layerWsRpc = (
         const layoutCommandApprovalWrites =
           yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
         const humanWorkflowApprovals = yield* HumanWorkflowApprovals.HumanWorkflowApprovals;
+        const workflowTeamRoom = yield* WorkflowTeamRoom.WorkflowTeamRoom;
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
@@ -3942,6 +3944,10 @@ const layerWsRpc = (
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsListByTag]: (input) =>
             workflows.listByTag(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsGetThreadEnforcement]: (input) =>
+            workflowTeamRoom
+              .getThreadEnforcement(input)
+              .pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsAbout]: (input) =>
             workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsAnswer]: (input) =>
@@ -5239,6 +5245,7 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const humanWorkflowApprovals = yield* HumanWorkflowApprovals.HumanWorkflowApprovals;
+    const workflowTeamRoom = yield* WorkflowTeamRoom.WorkflowTeamRoom;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5291,9 +5298,12 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
               Layer.provide(
-                Layer.succeed(
-                  HumanWorkflowApprovals.HumanWorkflowApprovals,
-                  humanWorkflowApprovals,
+                Layer.merge(
+                  Layer.succeed(
+                    HumanWorkflowApprovals.HumanWorkflowApprovals,
+                    humanWorkflowApprovals,
+                  ),
+                  Layer.succeed(WorkflowTeamRoom.WorkflowTeamRoom, workflowTeamRoom),
                 ),
               ),
               Layer.provide(

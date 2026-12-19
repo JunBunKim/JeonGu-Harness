@@ -112,6 +112,9 @@ describe("RPC authorization scopes", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.workflowsListByTag)).toBe(
       AuthOrchestrationReadScope,
     );
+    expect(requiredScopeForRpcMethod(WS_METHODS.workflowsGetThreadEnforcement)).toBe(
+      AuthOrchestrationReadScope,
+    );
     for (const method of [
       WS_METHODS.workflowsAnswer,
       WS_METHODS.workflowsRehashQuestion,

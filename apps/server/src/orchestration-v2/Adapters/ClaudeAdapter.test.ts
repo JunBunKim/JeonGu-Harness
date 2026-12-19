@@ -1326,7 +1326,13 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         assert.deepInclude(launchOverrideOpts.settings, { enableArtifact: true });
 
         const planOpts = yield* openTurn({ interactionMode: "plan" });
-        assert.deepStrictEqual(planOpts.disallowedTools, ["Bash", "Edit", "Write", "NotebookEdit"]);
+        assert.deepStrictEqual(planOpts.disallowedTools, [
+          "Bash",
+          "PowerShell",
+          "Edit",
+          "Write",
+          "NotebookEdit",
+        ]);
         assert.deepInclude(planOpts.settings, { enableArtifact: false });
 
         const defaultPolicy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy({
