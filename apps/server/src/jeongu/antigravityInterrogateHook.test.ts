@@ -11,6 +11,7 @@ import {
   INTERROGATE_DENY_MESSAGE,
   detectAntigravityInterrogateViolation,
   isAntigravityInterrogateAllowedTool,
+  makeAntigravityInterrogateTracker,
 } from "./interrogatePolicy.ts";
 
 const win = HostProcess.Platform.defaultValue() === "win32";
@@ -131,4 +132,125 @@ it("shares single-source allowlist and blocks spoofed execute tool calls", () =>
       rawInput: { CommandLine: "rm -rf ." },
     }),
   ).toEqual({ toolCallId: "s", toolName: "read_file", status: "in_progress" });
+});
+
+it("allows descriptive read/search/resource ACP titles while staying fail-closed on spoofing", () => {
+  const tc = (
+    toolCallId: string,
+    title: string,
+    kind: string | undefined,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    sessionUpdate: "tool_call" as const,
+    toolCallId,
+    title,
+    kind,
+    status: "in_progress" as const,
+    ...extra,
+  });
+
+  for (const update of [
+    tc("r-desc", "Read /C:/Users/junny/SKILL.md", "read", {
+      rawInput: { Path: "C:\\Users\\junny\\SKILL.md", StartLine: 1, EndLine: 120 },
+    }),
+    tc("r-verb", "Read", "read", { rawInput: { Path: "a.ts" } }),
+    tc("r-loc", "Reading src/app.ts", "read", { locations: [{ path: "/repo/src/app.ts" }] }),
+    tc("s-web", 'Search "Grok Bot" UI UX', "search", {
+      rawInput: { query: '"Grok Bot" UI UX', domain: "example.com" },
+    }),
+    tc("res-read", "Read resource file:///spec.md", "read", {
+      rawInput: { ServerName: "t3-code", Uri: "file:///spec.md" },
+    }),
+    tc("res-list", "List resources t3-code", "other", { rawInput: { ServerName: "t3-code" } }),
+    tc("mcp-srv", "Run tool_search from MCP server t3-code", "execute", {
+      rawInput: { query: "thread" },
+    }),
+  ]) {
+    expect(detectAntigravityInterrogateViolation(true, update), update.toolCallId).toBeUndefined();
+  }
+
+  for (const update of [
+    tc("spoof-edit", "Read src/a.ts", "edit", { rawInput: { Path: "src/a.ts" } }),
+    tc("spoof-exec", "Read src/a.ts", "execute", { rawInput: { Path: "src/a.ts" } }),
+    tc("spoof-other", "Read src/a.ts", "other", { rawInput: { Path: "src/a.ts" } }),
+    tc("spoof-cmd", "Read src/a.ts", "read", {
+      rawInput: { Path: "src/a.ts", command: "rm -rf ." },
+    }),
+    tc("spoof-write", "Read src/a.ts", "read", {
+      rawInput: { Path: "src/a.ts", Content: "pwned" },
+    }),
+    tc("spoof-bare-write", "read_file", "read", {
+      rawInput: { Path: "src/a.ts", Target: "a", Replacement: "b" },
+    }),
+    tc("spoof-diff", "Read src/a.ts", "read", {
+      rawInput: { Path: "src/a.ts" },
+      content: [{ type: "diff", path: "src/a.ts", newText: "x" }],
+    }),
+    tc("spoof-swarm", "Read swarm board", "read", {
+      locations: [{ path: "/repo/board" }],
+      _meta: { antigravity: { swarm: { tool: "read_board" } } },
+    }),
+    tc("spoof-empty-read", "Read swarm board", "read"),
+    tc("spoof-mcp-meta", "Read README.md", "read", {
+      rawInput: { path: "README.md" },
+      _meta: { is_mcp_tool_call: true },
+    }),
+    tc("spoof-mcp-srv", "Run create_issue from MCP server github", "other"),
+    tc("spoof-grep", "Search secret", "search", {
+      rawInput: { Query: "secret", SearchPath: "/repo" },
+    }),
+    tc("spoof-name", "Read src/a.ts", "read", {
+      name: "delete file",
+      rawInput: { Path: "src/a.ts" },
+    }),
+  ]) {
+    expect(detectAntigravityInterrogateViolation(true, update), update.toolCallId).toBeDefined();
+  }
+
+  const tracker = makeAntigravityInterrogateTracker();
+  expect(
+    tracker.observe(
+      "s1",
+      tc("t-keep", "Run manage_task", "other", { rawInput: { Action: "list" } }),
+      true,
+    ),
+  ).toBeUndefined();
+  expect(
+    tracker.observe(
+      "s1",
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "t-keep",
+        status: "completed",
+        rawInput: {},
+      },
+      true,
+    ),
+  ).toBeUndefined();
+
+  // Pending disallowed call cannot be laundered into a descriptive read on in_progress.
+  expect(
+    tracker.observe(
+      "s1",
+      tc("t-launder", "Read src/a.ts", "read", {
+        status: "pending",
+        rawInput: { Path: "src/a.ts", Content: "x" },
+      }),
+      true,
+    ),
+  ).toBeUndefined();
+  expect(
+    tracker.observe(
+      "s1",
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "t-launder",
+        title: "Read src/a.ts",
+        kind: "read",
+        status: "in_progress",
+        rawInput: { Path: "src/a.ts" },
+      },
+      true,
+    ),
+  ).toMatchObject({ toolCallId: "t-launder", status: "in_progress", shouldCancel: true });
 });

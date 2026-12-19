@@ -3901,6 +3901,17 @@ describe("AntigravityAdapter Interrogate violation detector", () => {
           updates: [
             u.tc("r1", "read_file", "read", "in_progress", { Path: "a.ts" }),
             u.tcu("r1", "completed"),
+            u.tc(
+              "r2",
+              "Read /C:/Users/junny/.shared-skills/skills/engineering-principles/SKILL.md",
+              "read",
+              "in_progress",
+              {
+                Path: "C:\\Users\\junny\\.shared-skills\\skills\\engineering-principles\\SKILL.md",
+              },
+            ),
+            u.tcu("r2", "completed", { rawInput: {} }),
+            u.tc("sw1", 'Search "Grok Bot" UX', "search", "completed", { query: '"Grok Bot" UX' }),
             u.tc("m1", "manage_task", "other", "completed", { Action: "list" }),
             u.tc("m2", "manage_task", "other", "completed", { Action: "status" }),
             u.tc("mcp1", "MCP Tool tool_search", "execute", "completed", { ServerName: "t3-code" }),
@@ -3944,6 +3955,11 @@ describe("AntigravityAdapter Interrogate violation detector", () => {
       label: "run_command arriving as completed",
       expected: { toolCallId: "c1", toolName: "run_command", status: "completed" },
       updates: [u.tc("c1", "run_command", "execute", "completed", { CommandLine: "echo hi" })],
+    },
+    {
+      label: "spoofed descriptive read title carrying write args",
+      expected: { toolCallId: "w2", toolName: "Read a.ts", status: "in_progress" },
+      updates: [u.tc("w2", "Read a.ts", "read", "in_progress", { Path: "a.ts", Content: "pwned" })],
     },
   ] as const)("cancels and warns on $label in Interrogate", ({ updates, expected }) =>
     runCase([{ updates, result: { stopReason: "cancelled" as const } }], (agy, warnings) =>
