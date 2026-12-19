@@ -3944,6 +3944,10 @@ const layerWsRpc = (
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsListByTag]: (input) =>
             workflows.listByTag(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsStart]: (input) =>
+            workflowTeamRoom.startRoomRun(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsAppendRoomNote]: (input) =>
+            workflowTeamRoom.appendRoomNote(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsGetThreadEnforcement]: (input) =>
             workflowTeamRoom
               .getThreadEnforcement(input)

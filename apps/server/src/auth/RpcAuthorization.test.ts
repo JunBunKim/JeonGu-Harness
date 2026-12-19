@@ -118,6 +118,8 @@ describe("RPC authorization scopes", () => {
     for (const method of [
       WS_METHODS.workflowsAnswer,
       WS_METHODS.workflowsRehashQuestion,
+      WS_METHODS.workflowsStart,
+      WS_METHODS.workflowsAppendRoomNote,
       WS_METHODS.workflowsResume,
       WS_METHODS.workflowsCancel,
     ]) {

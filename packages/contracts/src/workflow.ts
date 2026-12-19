@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, ThreadId } from "./baseSchemas.ts";
+import { EnvironmentId, ProjectId, ThreadId } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
@@ -408,6 +408,32 @@ export const WorkflowRehashQuestionInput = Schema.Struct({
 export const WorkflowRehashQuestionResult = Schema.Struct({
   revisionHash: Schema.String,
 });
+
+export const WorkflowStartInput = Schema.Struct({
+  projectId: ProjectId,
+  prompt: Schema.String,
+  idempotencyKey: Schema.String,
+});
+export type WorkflowStartInput = typeof WorkflowStartInput.Type;
+
+export const WorkflowStartResult = Schema.Struct({
+  runId: Schema.String,
+});
+export type WorkflowStartResult = typeof WorkflowStartResult.Type;
+
+export const WorkflowAppendRoomNoteInput = Schema.Struct({
+  projectId: ProjectId,
+  note: Schema.String,
+  botId: Schema.optional(Schema.String),
+  threadId: Schema.optional(ThreadId),
+});
+export type WorkflowAppendRoomNoteInput = typeof WorkflowAppendRoomNoteInput.Type;
+
+export const WorkflowAppendRoomNoteResult = Schema.Struct({
+  at: Schema.String,
+  path: Schema.String,
+});
+export type WorkflowAppendRoomNoteResult = typeof WorkflowAppendRoomNoteResult.Type;
 
 export const WorkflowEnforcementTier = Schema.Literals([
   "host_enforced",
