@@ -18,8 +18,6 @@ const SECRET_NAME_RE = /^(?:\.env(?:\..+)?|id_(?:rsa|ed25519)|\.dpapi|[^/]+\.(?:
 const PROVIDER_CRED_RE =
   /^(?:\.claude[^/]*\/\.credentials\.json|\.codex\/auth\.json|\.gemini\/oauth_creds\.json)$/;
 const KEY_PEM_EXT_RE = /\.(?:key|pem)$/i;
-const CHAINED_PROP_RE =
-  /^(?:\.[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?(?:\??\.[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)*|[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?(?:\??\.[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)+|[a-zA-Z_$][\w$]*\[[^\]]*\])\??\.(?:key|pem)$/i;
 const PROP_IDENT_RE =
   /^(?:\.?[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)(?:\??\.[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)*\??\.(?:key|pem)$/i;
 const CODE_PIECE_RE = /'(?:\\'|[^'])*'|"(?:\\"|[^"])*"|[^\s;|&<>(),]+/g;
@@ -186,7 +184,9 @@ function isEchoToGitignore(
   cwd: string | undefined,
   ci: boolean,
 ): boolean {
-  if (stmt.includes("$(") || stmt.includes("`")) return false;
+  if (stmt.includes("$(") || stmt.includes("`") || stmt.includes("<(") || stmt.includes(">(")) {
+    return false;
+  }
   let sawGitignore = false;
   for (let i = cmdIdx + 1; i < rawToks.length; i += 1) {
     const raw = rawToks[i]!;
@@ -366,7 +366,6 @@ export function evaluateClaudeSafetyFloor(input: {
           if (!quoted && !hasSep && KEY_PEM_EXT_RE.test(tok)) {
             if (codeKind === "jq") continue;
             if (codeKind === "eval" && PROP_IDENT_RE.test(tok)) continue;
-            if (CHAINED_PROP_RE.test(tok)) continue;
           }
           if (isSecretPath(tok, normHome, input.cwd, ci || winLike(tok))) return SECRET_DENY;
         }

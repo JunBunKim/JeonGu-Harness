@@ -609,6 +609,13 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       );
       yield* fs.writeFileString(userGemini, `Global preamble\n${nextRules}\nGlobal footer\n`);
       yield* prepareAntigravityProfile({
+        profileDirectory: managed.profileDirectory,
+        ...opts,
+      });
+      expect(yield* fs.readFileString(managed.file)).toBe(
+        `Global preamble\n${nextRules}\nGlobal footer\n`,
+      );
+      yield* prepareAntigravityProfile({
         profileDirectory: outerWrapped.profileDirectory,
         ...opts,
       });

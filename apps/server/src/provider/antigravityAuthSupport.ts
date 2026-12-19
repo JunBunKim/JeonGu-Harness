@@ -440,11 +440,12 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
       yield* Effect.gen(function* () {
         const source = yield* readOptional(target);
         const current = yield* readOptional(link);
+        const profileEdited = current !== undefined && current !== "" && current !== copies[key];
         const mergedGemini =
-          key === "GEMINI.md" && current !== undefined && source !== undefined
+          profileEdited && key === "GEMINI.md" && source !== undefined
             ? replaceStandingRulesBlock(current, source)
             : undefined;
-        if (current !== undefined && current !== "" && current !== copies[key]) {
+        if (profileEdited) {
           if (source !== undefined && current === source) {
             copies[key] = source;
             return;
@@ -464,7 +465,11 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
         if (next !== current) {
           yield* fs.writeFileString(link, next);
         }
-        copies[key] = next;
+        if (next === source) {
+          copies[key] = source;
+        } else {
+          delete copies[key];
+        }
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Antigravity user configuration is not copied into the profile.", {
