@@ -4,6 +4,7 @@ import {
   ProviderInstanceId,
   type ProviderSetupError,
 } from "@t3tools/contracts";
+import { AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -23,6 +24,11 @@ import {
   PULL_REQUEST_LINKING_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import {
+  ANTIGRAVITY_INTERROGATE_VIOLATION_WARNING,
+  isInterrogateMode,
+  makeAntigravityInterrogateTracker,
+} from "../../jeongu/interrogatePolicy.ts";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
@@ -167,6 +173,7 @@ export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterOptions & AntigravityFlavorServices,
 ): AcpAdapterFlavor {
   const { profileDirectory } = options;
+  const interrogateByThread = new Map<string, boolean>();
   const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
     ...(cwd === null ? [] : [cwd]),
     ...extraRoots,
@@ -175,6 +182,8 @@ export function makeAntigravityAcpAdapterFlavor(
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
     function* (input: AcpAdapterRuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
+      const threadId = (yield* AgentScopeThreadId) ?? input.processEnvironment?.T3CODE_THREAD_ID;
+      const initialInterrogate = isInterrogateMode(input.runtimePolicy?.interactionMode);
       const profileMcpLogFile =
         profileDirectory === undefined
           ? undefined
@@ -207,6 +216,7 @@ export function makeAntigravityAcpAdapterFlavor(
       // Repair keeps state across updates, so each runtime must have one session-update handler.
       const reads = makeAntigravityReadRepair();
       const plans = makeAntigravityUpdateStepsPlans();
+      const interrogateTracker = makeAntigravityInterrogateTracker();
       // Served reads are reported from the read handler, so they take turns with agent updates.
       const updates = yield* Semaphore.make(1);
       const startOrder = yield* Semaphore.make(1);
@@ -214,6 +224,12 @@ export function makeAntigravityAcpAdapterFlavor(
       let startupDone = false;
       let cancels = 0;
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
+      const cancelRuntime = Effect.suspend(() => {
+        cancels += 1;
+        return stopProfileMcpWait === undefined
+          ? Effect.void
+          : Deferred.succeed(stopProfileMcpWait, undefined);
+      }).pipe(Effect.andThen(runtime.cancel));
       return {
         ...runtime,
         handleReadTextFile: (handler) =>
@@ -249,6 +265,7 @@ export function makeAntigravityAcpAdapterFlavor(
         ) {
           if (startupDone || profileDirectory === undefined || profileMcpLogFile === undefined) {
             reads.reset();
+            interrogateTracker.reset();
             return yield* runtime.prompt(payload, promptOptions);
           }
           // A steer sent while the first prompt starts up must reach agy after that prompt.
@@ -282,6 +299,7 @@ export function makeAntigravityAcpAdapterFlavor(
                 profileMcpChecked = true;
               }
               reads.reset();
+              interrogateTracker.reset();
               const first = startupDone ? undefined : yield* Deferred.make<void>();
               startupActivity = first;
               const sending = yield* runtime
@@ -303,12 +321,7 @@ export function makeAntigravityAcpAdapterFlavor(
           if (sending === undefined) return { stopReason: "cancelled" as const };
           return yield* Fiber.join(sending);
         }),
-        cancel: Effect.suspend(() => {
-          cancels += 1;
-          return stopProfileMcpWait === undefined
-            ? Effect.void
-            : Deferred.succeed(stopProfileMcpWait, undefined);
-        }).pipe(Effect.andThen(runtime.cancel)),
+        cancel: cancelRuntime,
         handleSessionUpdate: (handler) => {
           projectUpdate = handler;
           return runtime.handleSessionUpdate((notification) => {
@@ -320,8 +333,37 @@ export function makeAntigravityAcpAdapterFlavor(
             // Read repair still tracks child file reads so their fs/read_text_file RPCs stay paired.
             const repaired = reads.repair(notification);
             if (isAntigravityForwardedChildToolUpdate(repaired)) return started;
+            const interrogateActive =
+              threadId === undefined
+                ? initialInterrogate
+                : (interrogateByThread.get(threadId) ?? initialInterrogate);
+            const violation = interrogateTracker.observe(
+              repaired.sessionId,
+              repaired.update,
+              interrogateActive,
+            );
+            const enforce =
+              violation === undefined
+                ? Effect.void
+                : Effect.logWarning(ANTIGRAVITY_INTERROGATE_VIOLATION_WARNING, {
+                    threadId: threadId ?? null,
+                    toolCallId: violation.toolCallId,
+                    toolName: violation.toolName,
+                    status: violation.status,
+                  }).pipe(
+                    Effect.andThen(
+                      violation.shouldCancel
+                        ? cancelRuntime.pipe(
+                            Effect.ignore,
+                            Effect.forkIn(scope, { startImmediately: true }),
+                            Effect.asVoid,
+                          )
+                        : Effect.void,
+                    ),
+                  );
             const update = plans(repaired);
             return started.pipe(
+              Effect.andThen(enforce),
               Effect.andThen(
                 update === undefined ? Effect.void : updates.withPermit(handler(update)),
               ),
@@ -392,6 +434,15 @@ export function makeAntigravityAcpAdapterFlavor(
     // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
     deferMcpTools: "proxy",
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
+    rewriteUserText: (text, turnInput) =>
+      Effect.sync(() => {
+        if (interrogateByThread.size > 1024) interrogateByThread.clear();
+        interrogateByThread.set(
+          turnInput.threadId,
+          isInterrogateMode(turnInput.runtimePolicy.interactionMode),
+        );
+        return text;
+      }),
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
       buildAntigravityPrompt({

@@ -5,6 +5,8 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import {
   ANTIGRAVITY_INTERROGATE_ALWAYS_ALLOWED_TOOLS,
+  ANTIGRAVITY_INTERROGATE_CONDITIONAL_ALLOWED_TOOLS,
+  ANTIGRAVITY_T3_MCP_TOOL_PATTERN,
   INTERROGATE_DENY_MESSAGE,
 } from "./interrogatePolicy.ts";
 
@@ -32,28 +34,40 @@ class AntigravityInterrogateHookError extends Schema.TaggedError<AntigravityInte
 
 function guardSource(): string {
   const always = JSON.stringify(ANTIGRAVITY_INTERROGATE_ALWAYS_ALLOWED_TOOLS);
+  const conditional = JSON.stringify(ANTIGRAVITY_INTERROGATE_CONDITIONAL_ALLOWED_TOOLS);
+  const t3McpPattern = JSON.stringify(ANTIGRAVITY_T3_MCP_TOOL_PATTERN.source);
   const deny = JSON.stringify(
     JSON.stringify({ decision: "deny", reason: INTERROGATE_DENY_MESSAGE }),
   );
   return `import fs from "node:fs";
-const ALWAYS = new Set(${always}), PASS = '{}', DENY = ${deny};
-const emit = (j) => { process.stdout.write(j + "\\n"); process.exit(0); };
+const ALWAYS = new Set(${always}), COND = ${conditional}, T3_MCP = new RegExp(${t3McpPattern}), PASS = '{}', DENY = ${deny};
+let done = false;
+const emit = (j) => {
+  if (done) return;
+  done = true;
+  try { process.stdout.write(j + "\\n"); } catch {}
+  process.exit(0);
+};
+process.on("uncaughtException", () => emit(DENY));
+process.on("unhandledRejection", () => emit(DENY));
 try {
   const sp = process.env.${JEONGU_INTERROGATE_STATE_ENV}, tid = process.env.T3CODE_THREAD_ID;
   if (!sp || !tid) emit(PASS);
   let raw;
   try { raw = fs.readFileSync(sp, "utf8"); } catch (e) { if (e?.code === "ENOENT") emit(PASS); throw e; }
   const st = JSON.parse(raw);
-  if (!st || typeof st !== "object" || Array.isArray(st)) throw new Error("bad state");
-  if (st.threads?.[tid] !== true) emit(PASS);
+  if (!st || typeof st !== "object" || Array.isArray(st) || !st.threads || typeof st.threads !== "object" || Array.isArray(st.threads)) throw new Error("bad state");
+  if (st.threads[tid] !== true) emit(PASS);
   const p = JSON.parse(fs.readFileSync(0, "utf8"));
-  const c = p && typeof p === "object" && p.toolCall && typeof p.toolCall === "object" ? p.toolCall : p;
-  const n = typeof c?.name === "string" ? c.name : typeof c?.tool_name === "string" ? c.tool_name : "";
-  const a = c?.args && typeof c.args === "object" ? c.args : c?.tool_input && typeof c.tool_input === "object" ? c.tool_input : {};
-  const ok = ALWAYS.has(n) || (n === "manage_task" && (a.Action === "list" || a.Action === "status")) ||
-    (n === "call_mcp_tool" && a.ServerName === "t3-code") || (n === "invoke_subagent" && a.TypeName === "research");
+  if (!p || typeof p !== "object" || Array.isArray(p)) emit(DENY);
+  const c = "toolCall" in p ? p.toolCall : p;
+  if (!c || typeof c !== "object" || Array.isArray(c)) emit(DENY);
+  const n = typeof c.name === "string" ? c.name : typeof c.tool_name === "string" ? c.tool_name : "";
+  const a = c.args && typeof c.args === "object" && !Array.isArray(c.args) ? c.args : c.tool_input && typeof c.tool_input === "object" && !Array.isArray(c.tool_input) ? c.tool_input : {};
+  const rule = Object.hasOwn(COND, n) ? COND[n] : null;
+  const ok = ALWAYS.has(n) || T3_MCP.test(n) || (rule !== null && typeof a[rule.arg] === "string" && rule.values.includes(a[rule.arg]));
   emit(ok ? PASS : DENY);
-} catch { emit('{"decision":"deny"}'); }
+} catch { emit(DENY); }
 `;
 }
 

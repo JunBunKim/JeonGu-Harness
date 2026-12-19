@@ -7,6 +7,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Hook from "./antigravityInterrogateHook.ts";
+import {
+  INTERROGATE_DENY_MESSAGE,
+  detectAntigravityInterrogateViolation,
+  isAntigravityInterrogateAllowedTool,
+} from "./interrogatePolicy.ts";
 
 const win = HostProcess.Platform.defaultValue() === "win32";
 const runHook = (cmd: string, env: NodeJS.ProcessEnv, input: string) =>
@@ -56,24 +61,33 @@ it.effect("materializes <60-LOC guard, merges hooks.json idempotently, and runs 
       ...process.env,
       [Hook.JEONGU_INTERROGATE_STATE_ENV]: statePath,
     };
-    const check = (tid: string | undefined, name: string, args: Record<string, unknown> = {}) => {
+    const runRaw = (tid: string | undefined, stdin: string, stateOverride = statePath) => {
       const { T3CODE_THREAD_ID: _ignored, ...cleanEnv } = env;
       const r = runHook(
         cmd,
-        tid === undefined ? cleanEnv : { ...cleanEnv, T3CODE_THREAD_ID: tid },
-        JSON.stringify({ toolCall: { id: "t1", name, args } }),
+        {
+          ...cleanEnv,
+          [Hook.JEONGU_INTERROGATE_STATE_ENV]: stateOverride,
+          ...(tid === undefined ? {} : { T3CODE_THREAD_ID: tid }),
+        },
+        stdin,
       );
       expect(r.status, r.stderr ?? "").toBe(0);
-      const parsedOut = JSON.parse((r.stdout ?? "").trim()) as { decision?: string };
-      return parsedOut.decision ?? "pass";
+      return JSON.parse((r.stdout ?? "").trim()) as { decision?: string; reason?: string };
     };
-    for (const t of "read_file read_resource list_resources search_web ask_question update_steps tool_search".split(
+    const check = (tid: string | undefined, name: string, args: Record<string, unknown> = {}) =>
+      runRaw(tid, JSON.stringify({ toolCall: { id: "t1", name, args } }));
+    const denied = { decision: "deny", reason: INTERROGATE_DENY_MESSAGE };
+    const readStdin = '{"toolCall":{"name":"read_file"}}';
+    for (const t of "read_file read_resource list_resources search_web ask_question update_steps tool_search mcp_t3-code_tool_search".split(
       " ",
     )) {
-      expect(check("plan", t), t).toBe("pass");
+      expect(check("plan", t), t).toEqual({});
     }
-    for (const t of "write_file edit_file run_command swarm run_workflow".split(" ")) {
-      expect(check("plan", t), t).toBe("deny");
+    for (const t of "write_file edit_file run_command swarm run_workflow mcp_github_create_issue".split(
+      " ",
+    )) {
+      expect(check("plan", t), t).toEqual(denied);
     }
     expect([
       check("plan", "manage_task", { Action: "list" }),
@@ -85,9 +99,36 @@ it.effect("materializes <60-LOC guard, merges hooks.json idempotently, and runs 
       check("plan", "invoke_subagent", { TypeName: "self" }),
       check("norm", "write_file"),
       check(undefined, "write_file"),
-    ]).toEqual(["pass", "pass", "deny", "pass", "deny", "pass", "deny", "pass", "pass"]);
-    yield* fs.writeFileString(statePath, "{bad");
-    const bad = runHook(cmd, { ...env, T3CODE_THREAD_ID: "plan" }, "{}");
-    expect([bad.status, JSON.parse((bad.stdout ?? "").trim())]).toEqual([0, { decision: "deny" }]);
+      runRaw("plan", '{"toolCall":{"name":"write_file"}}', at("state dir", "missing.json")),
+    ]).toEqual([{}, {}, denied, {}, denied, {}, denied, {}, {}, {}]);
+    for (const badInput of ["", "{bad", "null", "[]", "{}", '{"toolCall":null}']) {
+      expect(runRaw("plan", badInput), badInput).toEqual(denied);
+    }
+    for (const badState of ["{bad", "{}", '{"threads":null}']) {
+      yield* fs.writeFileString(statePath, badState);
+      expect(runRaw("plan", readStdin), badState).toEqual(denied);
+    }
+    expect(runRaw("plan", readStdin, at("state dir"))).toEqual(denied);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it("shares single-source allowlist and blocks spoofed execute tool calls", () => {
+  expect([
+    isAntigravityInterrogateAllowedTool("read_file"),
+    isAntigravityInterrogateAllowedTool("manage_task", { Action: "list" }),
+    isAntigravityInterrogateAllowedTool("manage_task", { Action: "kill" }),
+    isAntigravityInterrogateAllowedTool("call_mcp_tool", { ServerName: "t3-code" }),
+    isAntigravityInterrogateAllowedTool("invoke_subagent", { TypeName: "research" }),
+    isAntigravityInterrogateAllowedTool("write_file"),
+  ]).toEqual([true, true, false, true, true, false]);
+  expect(
+    detectAntigravityInterrogateViolation(true, {
+      sessionUpdate: "tool_call",
+      toolCallId: "s",
+      title: "read_file",
+      kind: "execute",
+      status: "in_progress",
+      rawInput: { CommandLine: "rm -rf ." },
+    }),
+  ).toEqual({ toolCallId: "s", toolName: "read_file", status: "in_progress" });
+});
