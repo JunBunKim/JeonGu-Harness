@@ -40,6 +40,11 @@ import {
 import { subjectSet } from "./runReferences.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { withoutRoutineSpans } from "@t3tools/shared/observability";
+import * as ProcessRunner from "../processRunner.ts";
+import {
+  type WorkflowStepAuditRecord,
+  WorkflowStepAuditStore,
+} from "../jeongu/workflowStepAudit.ts";
 
 /** A step that could not be completed. Its run is paused until someone resumes it. */
 export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
@@ -82,6 +87,12 @@ export class RunContext extends Context.Service<
     readonly placeLeft: (name: string) => Effect.Effect<void>;
     /** Hands out the places a pause gave back. */
     readonly placesFreed: Effect.Effect<void>;
+    /** Persists one step-audit row into `jeongu_workflow_step_audit` when the store is wired. */
+    readonly recordStepAudit: (record: WorkflowStepAuditRecord) => Effect.Effect<void>;
+    /** Lists persisted step-audit rows for this run (empty when store is unwired). */
+    readonly listStepAudits: Effect.Effect<ReadonlyArray<WorkflowStepAuditRecord>>;
+    /** ProcessRunner entry point for deterministic `check()` steps when wired. */
+    readonly runCheckProcess?: ProcessRunner.ProcessRunner["Service"]["run"] | undefined;
   }
 >()("t3/workflows/workflow/RunContext") {}
 
@@ -1153,6 +1164,12 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       const keyValues = yield* KeyValues;
       const link = yield* EngineLink;
       const forge = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
+      const stepAuditStore = Option.getOrUndefined(
+        yield* Effect.serviceOption(WorkflowStepAuditStore),
+      );
+      const processRunner = Option.getOrUndefined(
+        yield* Effect.serviceOption(ProcessRunner.ProcessRunner),
+      );
       yield* Activity.make({
         name: "run/begin",
         execute: store.runStarted({
@@ -1243,6 +1260,16 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
               if (link.current !== undefined) yield* link.current.placeLeft(runId, name);
             }),
             placesFreed: Effect.suspend(() => link.current?.placesFreed ?? Effect.void),
+            recordStepAudit: Effect.fn("RunContext.recordStepAudit")(function* (record) {
+              if (stepAuditStore !== undefined) {
+                yield* stepAuditStore.record(record).pipe(Effect.orDie);
+              }
+            }),
+            listStepAudits:
+              stepAuditStore === undefined
+                ? Effect.succeed([])
+                : stepAuditStore.listForRun(runId).pipe(Effect.orDie),
+            runCheckProcess: processRunner?.run,
           }),
         ),
       );

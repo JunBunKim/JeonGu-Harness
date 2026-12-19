@@ -25,4 +25,4 @@ export {
   workflow,
 } from "./workflow.ts";
 export { assertDifferentFamily, modelFamilyOf } from "./WorkflowAgents.ts";
-export { agent, ask } from "./workflowAgent.ts";
+export { agent, ask, check } from "./workflowAgent.ts";
