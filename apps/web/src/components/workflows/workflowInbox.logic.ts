@@ -18,12 +18,40 @@ import { parseUrl } from "@t3tools/shared/url";
 
 /** A question open on a run: what a row is decided by. */
 export interface WorkflowInboxAsk {
-  /** The question's own key, which its draft, answer and progress are kept under. */
+  /** The question's own key, which its answer and progress are kept under. */
   readonly key: string;
+  /** Draft key scoped to this asking (`runId:name:askedAt`). */
+  readonly draftKey: string;
   readonly question: WorkflowQuestion;
   readonly view: WorkflowQuestionView;
   /** The question's kind, or "" for one asked without one. */
   readonly kind: string;
+}
+
+/** Draft key includes `askedAt` so a re-asked step starts with a clean note. */
+export const workflowInboxDraftKey = (question: {
+  readonly runId: string;
+  readonly name: string;
+  readonly askedAt: string;
+}) => `${question.runId}:${question.name}:${question.askedAt}`;
+
+export const isRevisionMismatchError = (error: string | null): boolean =>
+  error !== null && error.includes("REVISION_MISMATCH");
+
+/** Copies only the typed draft note to the latest revision's key when that target has no draft. */
+export function retargetWorkflowDraft(
+  reasons: ReadonlyMap<string, string>,
+  sourceDraftKey: string,
+  targetDraftKey: string,
+): ReadonlyMap<string, string> {
+  if (sourceDraftKey === targetDraftKey) return reasons;
+  const source = reasons.get(sourceDraftKey);
+  if (source === undefined || source === "") return reasons;
+  const target = reasons.get(targetDraftKey);
+  if (target !== undefined && target.trim() !== "") return reasons;
+  const next = new Map(reasons);
+  next.set(targetDraftKey, source);
+  return next;
 }
 
 /**
@@ -41,6 +69,7 @@ export interface WorkflowInboxRow {
 
 const workflowInboxAsk = (question: WorkflowQuestion): WorkflowInboxAsk => ({
   key: workflowQuestionKey(question),
+  draftKey: workflowInboxDraftKey(question),
   question,
   view: readWorkflowQuestion(question),
   kind: question.kind ?? "",

@@ -1,7 +1,13 @@
 import type { WorkflowRunsSnapshot } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { workflowInboxNext, workflowInboxRows } from "./workflowInbox.logic";
+import {
+  isRevisionMismatchError,
+  retargetWorkflowDraft,
+  workflowInboxDraftKey,
+  workflowInboxNext,
+  workflowInboxRows,
+} from "./workflowInbox.logic";
 
 const run = (runId: string, title: string, url: string) => ({
   runId,
@@ -79,5 +85,29 @@ describe("workflow inbox queue", () => {
     // The last row resolved: the nearest open one before it.
     expect(workflowInboxNext(rows, c, (key) => key === a)).toBe(a);
     expect(workflowInboxNext(rows, c, () => false)).toBeNull();
+  });
+
+  it("keys drafts by askedAt and retargets only onto an empty latest revision", () => {
+    const first = workflowInboxDraftKey(question("a", "2026-12-01T10:00:00.000Z", "review"));
+    const second = workflowInboxDraftKey(question("a", "2026-12-01T10:05:00.000Z", "review"));
+    expect(first).toBe("a:ask:2026-12-01T10:00:00.000Z");
+    expect(second).toBe("a:ask:2026-12-01T10:05:00.000Z");
+    expect(isRevisionMismatchError('REVISION_MISMATCH: "ask" expects rev-2, got rev-1.')).toBe(
+      true,
+    );
+    expect(isRevisionMismatchError("HUMAN_ONLY_WAIT")).toBe(false);
+
+    const copied = retargetWorkflowDraft(new Map([[first, "Check slide 3"]]), first, second);
+    expect(copied.get(second)).toBe("Check slide 3");
+
+    const preserved = retargetWorkflowDraft(
+      new Map([
+        [first, "Old note"],
+        [second, "Newer note"],
+      ]),
+      first,
+      second,
+    );
+    expect(preserved.get(second)).toBe("Newer note");
   });
 });
