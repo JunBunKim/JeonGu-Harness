@@ -41,6 +41,7 @@ import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import {
   assembleGitReviewBrief,
+  compactPreReviewOutput,
   containsReservedBriefSourceHeader,
   containsReservedPreReviewHeader,
 } from "./gitReviewBrief.ts";
@@ -129,6 +130,23 @@ function runPythonBrief(args: ReadonlyArray<string>): string {
     .replace(/\r\n/g, "\n")
     .trimEnd();
 }
+
+describe("compactPreReviewOutput", () => {
+  it("collapses bare CR progress redraws while preserving CRLF and caps oversized output with 1/3 head + 2/3 tail", () => {
+    assert.strictEqual(
+      compactPreReviewOutput("10%\r50%\r100%\r\na\rb\nc\r\nd\r\nprogress\r"),
+      "100%\nb\nc\nd\nprogress",
+    );
+
+    const body = `${"H".repeat(2000)}${"M".repeat(2000)}${"T".repeat(2000)}`;
+    const capped = compactPreReviewOutput(body, 40, 4000);
+    assert.isAtMost(capped.length, 4000);
+    const [head = "", tail = ""] = capped.split("\n... (output truncated)\n");
+    assert.isTrue(head.startsWith("H".repeat(1000)));
+    assert.isTrue(tail.endsWith("T".repeat(2000)));
+    assert.isAbove(tail.length, head.length);
+  });
+});
 
 describe("containsReservedBriefSourceHeader", () => {
   it("detects BRIEF_SOURCE header lines across case, whitespace, BOM, and line-separator variants", () => {

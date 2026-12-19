@@ -769,6 +769,10 @@
     "./jeonguBrand": {
       "types": "./src/jeonguBrand.ts",
       "import": "./src/jeonguBrand.ts"
+    },
+    "./carriageReturn": {
+      "types": "./src/carriageReturn.ts",
+      "import": "./src/carriageReturn.ts"
     }
   },
   "scripts": {
