@@ -1,3 +1,5 @@
+import type { WorkflowRolePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+
 type Violation = { readonly reason: string };
 
 const words = (s: string) => new Set(s.split(" "));
@@ -52,7 +54,7 @@ const unquote = (tok: string) =>
     d !== undefined ? d.replaceAll('\\"', '"') : (s ?? ""),
   );
 
-function resolvePath(raw: string, normHome: string, cwd?: string): string {
+export function resolvePath(raw: string, normHome: string, cwd?: string): string {
   const exp = normHome ? slash(stripQ(raw)).replace(HOME_RE, normHome) : slash(stripQ(raw));
   const abs = /^[a-zA-Z]:(?:\/|$)/.test(exp) || exp.startsWith("/");
   const s = !abs && cwd ? `${slash(cwd).replace(HOME_RE, normHome)}/${exp}` : exp;
@@ -277,12 +279,28 @@ function checkBashDelete(command: string): Violation | null {
   return null;
 }
 
+export function isPathWithinRoot(a: string, b: string, home = "", cwd?: string, ci = false) {
+  const n = (s: string) => resolvePath(s, home, cwd) || (stripQ(s) ? "." : "");
+  const fold = ci || winLike(a) || winLike(b);
+  const [t, r] = fold ? [n(a).toLowerCase(), n(b).toLowerCase()] : [n(a), n(b)];
+  if (!t || !r) return false;
+  if (r === ".") return t === "." || !/^(?:\/|[a-zA-Z]:|\.\.(?:\/|$))/.test(t);
+  return r === "/" || /^[a-zA-Z]:\/$/.test(r) ? t.startsWith(r) : t === r || t.startsWith(`${r}/`);
+}
+
 export function evaluateClaudeSafetyFloor(input: {
   readonly toolName: string;
   readonly toolInput: Record<string, unknown>;
   readonly userHome: string;
   readonly cwd?: string;
+  readonly rolePolicy?: WorkflowRolePolicy | undefined;
 }): Violation | null {
+  const rp = input.rolePolicy;
+  if (rp?.disallowedTools?.includes(input.toolName))
+    return { reason: `Role policy blocked "${input.toolName}".` };
+  if (rp?.readOnly && (WRITE_TOOLS.has(input.toolName) || input.toolName === "Bash"))
+    return { reason: `Role policy readOnly blocked "${input.toolName}".` };
+
   const normHome = input.userHome ? resolvePath(input.userHome, "").replace(/\/+$/, "") : "";
   const ci = winLike(input.userHome);
 
@@ -310,6 +328,11 @@ export function evaluateClaudeSafetyFloor(input: {
       });
       if (hit) return DOCS_DENY;
     }
+    const roots = rp?.writeRoots;
+    const inRoot = (p: string) =>
+      roots!.some((r) => isPathWithinRoot(p, r, normHome, input.cwd, ci));
+    if (WRITE_TOOLS.has(input.toolName) && roots && (!paths.length || !paths.every(inRoot)))
+      return { reason: "Role policy blocked write outside allowed writeRoots." };
     return null;
   }
 

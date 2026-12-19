@@ -4278,6 +4278,7 @@ export interface ClaudeRuntimeQueryPolicy {
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
+  readonly rolePolicy?: ProviderAdapter.WorkflowRolePolicy;
   readonly allowDangerouslySkipPermissions?: true;
   readonly installPermissionCallback: boolean;
 }
@@ -4316,12 +4317,21 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
         runtimePolicy.runtimeMode === "auto-accept-edits"
       : runtimePolicy.approvalPolicy !== "never");
 
+  const rp = runtimePolicy.rolePolicy;
+  const disList = [
+    ...(permissionMode === "plan" && !readOnlyTools ? CLAUDE_INTERROGATE_DISALLOWED_TOOLS : []),
+    ...(rp?.disallowedTools ?? []),
+    ...(rp?.readOnly ? [...CLAUDE_INTERROGATE_DISALLOWED_TOOLS, "MultiEdit"] : []),
+  ];
+  const dis = disList.length ? { disallowedTools: [...new Set(disList)] } : {};
+  const role = rp ? { rolePolicy: rp } : {};
+
   if (permissionMode === "plan") {
     return {
       permissionMode,
-      ...(readOnlyTools === undefined
-        ? { disallowedTools: CLAUDE_INTERROGATE_DISALLOWED_TOOLS }
-        : { tools: readOnlyTools }),
+      ...(readOnlyTools === undefined ? {} : { tools: readOnlyTools }),
+      ...dis,
+      ...role,
       ...(allowedTools === undefined ? {} : { allowedTools }),
       // Claude routes Plan-mode writes to the callback even in Auto or Full access.
       installPermissionCallback: true,
@@ -4331,6 +4341,8 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
   return {
     permissionMode,
     ...(readOnlyTools === undefined ? {} : { tools: readOnlyTools }),
+    ...dis,
+    ...role,
     ...(allowedTools === undefined ? {} : { allowedTools }),
     ...(permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
     installPermissionCallback,
@@ -4441,6 +4453,7 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
     tools: policy.tools,
     allowedTools: policy.allowedTools,
     disallowedTools: policy.disallowedTools,
+    rolePolicy: policy.rolePolicy,
     allowDangerouslySkipPermissions: policy.allowDangerouslySkipPermissions,
     installPermissionCallback: policy.installPermissionCallback,
   });
@@ -14832,6 +14845,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(context.input.runtimePolicy.cwd === null
               ? {}
               : { cwd: context.input.runtimePolicy.cwd }),
+            rolePolicy: context.input.runtimePolicy.rolePolicy,
           });
           if (safety !== null) {
             return {
@@ -15455,6 +15469,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               toolInput,
               userHome: hostHome,
               ...(cwd === undefined ? {} : { cwd }),
+              rolePolicy: turnInput.runtimePolicy.rolePolicy,
             });
             return Promise.resolve(
               safety === null

@@ -76,6 +76,7 @@ import {
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -85,6 +86,11 @@ import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
 import { fileChangeOperation } from "@t3tools/shared/toolActivity";
+import {
+  assertRolePolicyAllowsMcp,
+  inheritRolePolicyForChild,
+  WorkflowRolePolicyStore,
+} from "../jeongu/workflowRolePolicy.ts";
 import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
@@ -1632,6 +1638,7 @@ const make = Effect.gen(function* () {
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const dispatchPolicyReader = yield* DispatchPolicyReader;
   const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+  const rolePolicies = Option.getOrUndefined(yield* Effect.serviceOption(WorkflowRolePolicyStore));
   const quotaSources = () =>
     Option.isSome(usageLimitSources) ? usageLimitSources.value.current : Effect.succeed([]);
 
@@ -3461,6 +3468,7 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        yield* assertRolePolicyAllowsMcp(scope.thread.threadId, "remoteStart", rolePolicies);
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -3487,6 +3495,7 @@ const make = Effect.gen(function* () {
         }
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      yield* assertRolePolicyAllowsMcp(scope.thread.threadId, "start", rolePolicies);
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -3709,6 +3718,11 @@ const make = Effect.gen(function* () {
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          yield* inheritRolePolicyForChild(
+            scope.thread.threadId,
+            IdAllocator.derive.delegatedTaskThread({ commandId }),
+            rolePolicies,
+          );
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
           // receipt-replay exemption, so no separate assert runs here.
@@ -4004,6 +4018,7 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
+        yield* assertRolePolicyAllowsMcp(scope.thread.threadId, "start", rolePolicies);
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||
@@ -4083,6 +4098,7 @@ const make = Effect.gen(function* () {
                       text: request.prompt,
                       attachments: [],
                     };
+              yield* inheritRolePolicyForChild(scope.thread.threadId, threadId, rolePolicies);
               const created = yield* threadManagement
                 .dispatch({
                   type: "thread.create",

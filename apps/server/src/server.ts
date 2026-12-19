@@ -101,6 +101,7 @@ import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRe
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as DispatchPolicy from "./orchestration-v2/DispatchPolicy.ts";
+import { WorkflowRolePolicyStore } from "./jeongu/workflowRolePolicy.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
@@ -997,6 +998,7 @@ export const layerMcpHttpServer = McpHttpServer.layer.pipe(
   Layer.provide(McpOAuth.layerMcpClientAuthenticator),
   Layer.provide(ProjectionStoreV2.layer),
   Layer.provide(layerDispatchPolicy),
+  Layer.provide(WorkflowRolePolicyStore.layer),
 );
 
 /** delegate_task to a linked environment, with the policy reader. */

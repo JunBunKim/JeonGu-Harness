@@ -1,7 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, RunId, type ServerProvider } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId, type ServerProvider } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -9,6 +10,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { runJeonGuMigrations } from "../jeongu/JeonGuMigrations.ts";
+import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as DispatchPolicy from "../orchestration-v2/DispatchPolicy.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
@@ -57,6 +60,9 @@ const staticDeps = Layer.mergeAll(
   NodeCrypto.layer,
 );
 
+const db = NodeSqliteClient.layer({ filename: ":memory:" });
+const storeLayer = WorkflowRolePolicyStore.layer.pipe(Layer.provideMerge(db), Layer.orDie);
+
 const makeHarness = (policyLayer: Layer.Layer<never>) => {
   const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
   const launch = (input: ThreadLaunch.ThreadLaunchInput) =>
@@ -68,10 +74,12 @@ const makeHarness = (policyLayer: Layer.Layer<never>) => {
     });
   const deps = Layer.mergeAll(
     policyLayer,
+    storeLayer,
     provide(ThreadLaunch.ThreadLaunchService, { launch }),
     staticDeps,
   );
-  return { launched, layer: WorkflowAgentThreads.layer.pipe(Layer.provide(deps)) };
+  const layer = WorkflowAgentThreads.layer.pipe(Layer.provide(deps), Layer.merge(storeLayer));
+  return { launched, layer };
 };
 
 const baseStep = {
@@ -153,6 +161,22 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
         })
         .pipe(Effect.flip);
       assert.include(remoteOmitted.reason, "requires an explicit `model`");
+
+      yield* runJeonGuMigrations();
+      const rp = { readOnly: true, writeRoots: ["drafts/"], allowDelegation: false } as const;
+      const launch = { interactionMode: "default" as const, rolePolicy: rp };
+      const rErr = yield* agents
+        .start({ ...step("r", opusHigh), environment: "env-remote", launch })
+        .pipe(Effect.flip);
+      assert.include(rErr.reason, "linked");
+      const nonClaude = yield* agents
+        .start({ ...step("nc", gemini), launch: { rolePolicy: { writeRoots: ["drafts/"] } } })
+        .pipe(Effect.flip);
+      assert.include(nonClaude.reason, "claudeAgent");
+      const turn = yield* agents.start({ ...step("l", opusHigh), launch });
+      assert.strictEqual(launched.at(-1)?.interactionMode, "plan");
+      const stored = yield* (yield* WorkflowRolePolicyStore).get(ThreadId.make(turn.threadId));
+      assert.deepStrictEqual(stored, { ...rp, writeRoots: ["/tmp/wf/drafts"] });
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

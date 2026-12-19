@@ -63,6 +63,15 @@ export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
 });
 export type ProviderAdapterRuntimeWorkspace = typeof ProviderAdapterRuntimeWorkspace.Type;
 
+export const WorkflowRolePolicy = Schema.Struct({
+  readOnly: Schema.optional(Schema.Boolean),
+  writeRoots: Schema.optional(Schema.Array(Schema.String)),
+  disallowedTools: Schema.optional(Schema.Array(Schema.String)),
+  allowDelegation: Schema.optional(Schema.Boolean),
+  allowWorkflowControl: Schema.optional(Schema.Boolean),
+});
+export type WorkflowRolePolicy = typeof WorkflowRolePolicy.Type;
+
 export const ProviderAdapterRuntimePolicy = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -75,6 +84,7 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterRuntimeWorkspace),
+  rolePolicy: Schema.optional(WorkflowRolePolicy),
 });
 export type ProviderAdapterRuntimePolicy = typeof ProviderAdapterRuntimePolicy.Type;
 
