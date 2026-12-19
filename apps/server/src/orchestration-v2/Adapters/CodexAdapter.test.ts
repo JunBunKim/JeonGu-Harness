@@ -59,6 +59,8 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -692,6 +694,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly attachmentsDir?: string;
     readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
     readonly ensureThread?: boolean;
+    readonly systemPromptFile?: string;
   } = {},
 ) {
   const scenario = options.scenario ?? "codex-test";
@@ -708,7 +711,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     : baseServerConfig;
   const adapter = yield* CodexAdapter.makeCodexAdapter({
     instanceId: CODEX_DEFAULT_INSTANCE_ID,
-    settings: DEFAULT_CODEX_SETTINGS,
+    settings: { ...DEFAULT_CODEX_SETTINGS, systemPromptFile: options.systemPromptFile ?? "" },
     environment: {},
     clientFactory: {
       open: () =>
@@ -776,6 +779,58 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
 });
 
 describe("CodexAdapter session lifecycle & initialize", () => {
+  it.effect("loads systemPromptFile from the host home for each new thread", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const file = (yield* Path.Path).join(home, "SYSTEM.md");
+      const { harness, controller } = yield* openCodexHarness({
+        systemPromptFile: "~/SYSTEM.md",
+        ensureThread: false,
+      });
+      const prompts = ["  keep whitespace \n", "é".repeat(8_191)];
+      for (const prompt of prompts) {
+        yield* fs.writeFileString(file, prompt + "\r\n");
+        yield* harness.ensureThread().pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+      }
+      const starts = controller.requests().filter((r) => r.method === "thread/start");
+      assert.deepEqual(
+        starts.map(({ params }) =>
+          Predicate.hasProperty(params, "baseInstructions") ? params.baseInstructions : undefined,
+        ),
+        prompts,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("rejects invalid systemPromptFile before opening a Codex thread", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const file = (yield* Path.Path).join(dir, "SYSTEM.md");
+      for (const [systemPromptFile, contents, reason] of [
+        ["SYSTEM.md", undefined, "not_absolute"],
+        [file, undefined, "unreadable"],
+        [dir, undefined, "unreadable"],
+        [file, Buffer.from(" \r\n"), "empty"],
+        [file, Buffer.from([0xff]), "unreadable"],
+        [file, Buffer.from("é".repeat(8_192) + "\n"), "too_large"],
+      ] as const) {
+        if (contents !== undefined) yield* fs.writeFile(file, contents);
+        const { harness, controller } = yield* openCodexHarness({
+          systemPromptFile,
+          ensureThread: false,
+        });
+        const error = yield* Effect.flip(harness.ensureThread());
+        assert.instanceOf(error, ProviderAdapter.ProviderAdapterEnsureThreadError);
+        assert.instanceOf(error.cause, CodexAdapter.CodexSystemPromptFileError);
+        assert.equal(error.cause.reason, reason);
+        assert.include(knownProviderFailureMessage(error) ?? "", "systemPromptFile");
+        assert.isFalse(controller.requests().some((r) => r.method === "thread/start"));
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("keeps the shared Windows job alive only while a thread's shell worker remains", () =>
     Effect.gen(function* () {
       const workers = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -3058,6 +3113,7 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
           readonly config?: Record<string, unknown>;
         };
         assert.equal(threadStart.config?.["model_reasoning_effort"], "medium");
+        assert.notProperty(threadStart, "baseInstructions");
         assert.notProperty(threadStart.config, "features.async_compaction");
         yield* thread.turn("work");
         const turnStart = controller.requests().find((r) => r.method === "turn/start")?.params as {
@@ -3196,9 +3252,18 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
   );
 
   // regression: a thread loaded without its effort ignored a higher turn/start effort
-  it.effect("resumes and forks a thread at the selected reasoning effort", () =>
+  it.effect("resumes and forks with the selected effort without replacing base instructions", () =>
     Effect.gen(function* () {
-      const { thread, controller } = yield* openCodexHarness({ scenario: "codex-load-effort" });
+      const fs = yield* FileSystem.FileSystem;
+      const systemPromptFile = yield* fs.makeTempFileScoped();
+      yield* fs.writeFileString(systemPromptFile, "custom base\n");
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "codex-load-effort",
+        systemPromptFile,
+      });
+      const start = controller.requests().find((r) => r.method === "thread/start");
+      assert.propertyVal(start?.params, "baseInstructions", "custom base");
+      yield* fs.writeFileString(systemPromptFile, "");
       const modelSelection = {
         ...CODEX_TEST_MODEL_SELECTION,
         options: [{ id: "reasoningEffort", value: "high" }],
@@ -3222,6 +3287,7 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
           readonly config?: Record<string, unknown>;
         };
         assert.equal(req?.config?.["model_reasoning_effort"], "high");
+        assert.notProperty(req, "baseInstructions");
       }
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
