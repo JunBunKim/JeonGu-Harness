@@ -1863,6 +1863,63 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
   );
 
   it.effect(
+    "enforces the in-process PreToolUse and canUseTool safety floor in full-access mode",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness({ runtimePolicy: { runtimeMode: "full-access" } });
+        yield* h.startTurn("Inspect workspace.");
+        const opts = h.claude.latestOptions();
+        assert.equal(opts?.permissionMode, "bypassPermissions");
+        const preToolHooks = (opts?.hooks?.PreToolUse ?? []).flatMap((m) => m.hooks);
+        assert.isAtLeast(preToolHooks.length, 1);
+        const invokePreTool = (
+          tool_name: string,
+          tool_input: Record<string, unknown>,
+          id: string,
+        ) =>
+          Effect.promise(() =>
+            preToolHooks[0]!(
+              {
+                hook_event_name: "PreToolUse",
+                session_id: "s1",
+                transcript_path: "/tmp/t.jsonl",
+                cwd: "C:\\Users\\tester\\repo",
+                tool_name,
+                tool_input,
+                tool_use_id: id,
+              },
+              id,
+              { signal: new AbortController().signal },
+            ),
+          );
+        for (const [toolName, toolInput, id] of [
+          ["Read", { file_path: ".env" }, "sf-env"],
+          ["Write", { file_path: "C:\\Users\\tester\\Documents\\loose.md" }, "sf-docs"],
+          ["Bash", { command: "rm -rf build" }, "sf-rm"],
+        ] as const) {
+          const res = yield* invokePreTool(toolName, { ...toolInput }, id);
+          assert.isTrue("hookSpecificOutput" in res);
+          if ("hookSpecificOutput" in res && res.hookSpecificOutput !== undefined) {
+            assert.deepInclude(res.hookSpecificOutput, {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+            });
+          }
+          assert.equal(
+            (yield* h.claude.requestToolPermission({ toolName, toolInput, toolUseID: id }))
+              ?.behavior,
+            "deny",
+          );
+        }
+        assert.deepEqual(yield* invokePreTool("Bash", { command: "git status" }, "sf-ok"), {});
+        assert.lengthOf(h.harness.eventsOf("runtime_request.updated"), 0);
+      }).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, "C:\\Users\\tester"),
+        Effect.provide(layerAdapterTest),
+      ),
+  );
+
+  it.effect(
     "handles full-access safety checks, AskUserQuestion, ExitPlanMode, and SDK resume dialog",
     () =>
       Effect.gen(function* () {
@@ -2456,7 +2513,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         const childPerm = yield* h.claude
           .requestToolPermission({
             toolName: "Bash",
-            toolInput: { command: "rm -f $W/*/*.obj" },
+            toolInput: { command: "npm run build" },
             toolUseID: "child-command",
             agentID: "child-worker",
           })
