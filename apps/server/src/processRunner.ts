@@ -345,6 +345,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
       Effect.catchDefect((cause) => Effect.fail(toSpawnError(cause))),
     );
   const isWin32 = HostProcess.Platform.defaultValue() === "win32";
+  let completedNormally = false;
   const child = yield* isWin32 || input.onSpawn !== undefined
     ? Effect.uninterruptible(
         Effect.gen(function* () {
@@ -357,7 +358,15 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
           ) {
             const session = getWindowsJobs().hold(handle.pid);
             if (session !== undefined) {
-              yield* Effect.addFinalizer(() => Effect.sync(() => session.end()));
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  if (completedNormally && session.release !== undefined) {
+                    session.release();
+                  } else {
+                    session.end();
+                  }
+                }),
+              );
             }
           }
           input.onSpawn?.();
@@ -430,6 +439,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
     ),
   );
 
+  completedNormally = true;
   return {
     stdout: stdout.text,
     stderr: stderr.text,
@@ -445,8 +455,25 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
 /** @public */
 export const make = Effect.fn("ProcessRunner.make")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const runSync = Effect.runSyncWith(yield* Effect.context<never>());
   let windowsJobs: WindowsJobManager | undefined;
-  const getWindowsJobs = () => (windowsJobs ??= makeWindowsJobManager());
+  const getWindowsJobs = () =>
+    (windowsJobs ??= makeWindowsJobManager({
+      onWarning: ({ message, details }) =>
+        runSync(
+          Effect.logWarning(message).pipe(
+            Effect.annotateLogs(details ?? {}),
+            Effect.withSpan("processRunner.windowsJobWarning", { root: true }),
+          ),
+        ),
+      onStop: (details) =>
+        runSync(
+          Effect.logInfo("Stopped Windows shell job").pipe(
+            Effect.annotateLogs({ ...details }),
+            Effect.withSpan("processRunner.windowsJobStop", { root: true }),
+          ),
+        ),
+    }));
 
   const run: ProcessRunner["Service"]["run"] = (input) =>
     finalizeRunProcess(runProcessCore(spawner, input, getWindowsJobs), input);

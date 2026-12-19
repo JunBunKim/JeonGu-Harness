@@ -363,6 +363,8 @@ export interface WindowsJobSession {
   readonly capped: boolean;
   /** Ends every process in the session's jobs. Safe to call more than once. */
   readonly end: () => void;
+  /** Clears kill-on-close and closes the job handle without terminating surviving children. */
+  readonly release?: () => void;
   /** Processes in the session's jobs now, or none once it has been ended. */
   readonly pids: () => ReadonlyArray<number>;
   readonly inspect: () => {
@@ -627,6 +629,16 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
           } catch {}
           closeQuietly(job);
           emitStop(stopDetails);
+        },
+        release: () => {
+          if (ended) return;
+          ended = true;
+          if (killOnClose) {
+            try {
+              native.setLimits(job, 0, 0n, 0n);
+            } catch {}
+          }
+          closeQuietly(job);
         },
         pids: () => (ended ? [] : (native.jobPids?.(job) ?? [])),
         inspect: () => ({ mainJob: job, escapeJobs: [], tracked: [] }),

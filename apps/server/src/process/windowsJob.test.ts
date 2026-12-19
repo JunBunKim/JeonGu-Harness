@@ -321,6 +321,13 @@ describe("Windows job limits (modelled Win32)", () => {
     expect(fake.jobOf(term.inspect().mainJob).flags).toBe(0);
     term.end();
 
+    const survivor = fake.spawn(1);
+    const released = manager.hold(survivor.pid)!;
+    const releasedJob = fake.jobOf(released.inspect().mainJob);
+    released.release?.();
+    expect(releasedJob.flags).toBe(0);
+    expect(fake.alive(survivor.pid)).toBe(true);
+
     fake.setLimitsError = 87;
     const refused = fake.spawn(1);
     manager.hold(refused.pid)!.end();

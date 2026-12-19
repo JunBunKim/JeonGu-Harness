@@ -497,4 +497,44 @@ describe("ProcessRunner.layer", () => {
         );
       }).pipe(Effect.scoped, Effect.provide(layerLaunched.pipe(Layer.provide(NodeServices.layer)))),
   );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
+    "lets a detached background child survive a successful Windows run",
+    () =>
+      Effect.gen(function* () {
+        const native = windowsJobNative();
+        const runner = yield* ProcessRunner.ProcessRunner;
+        let detachedPid: number | undefined;
+        let detachedHandle = 0n;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (detachedHandle !== 0n) {
+              if (!native.hasExited(detachedHandle) && detachedPid !== undefined) {
+                try {
+                  NodeChildProcess.execFileSync(
+                    "taskkill.exe",
+                    ["/PID", String(detachedPid), "/T", "/F"],
+                    { stdio: "ignore" },
+                  );
+                } catch {}
+              }
+              native.closeHandle(detachedHandle);
+            }
+          }),
+        );
+        const script =
+          "const c=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},60000)'],{detached:true,stdio:'ignore'});c.unref();console.log(c.pid)";
+        const result = yield* runner.run({
+          command: process.execPath,
+          args: ["-e", script],
+          timeout: "5 seconds",
+        });
+        expect(result.code).toBe(0);
+        detachedPid = Number(result.stdout.trim());
+        expect(detachedPid).toBeGreaterThan(0);
+        detachedHandle = native.openProcess(detachedPid);
+        expect(detachedHandle).not.toBe(0n);
+        expect(native.hasExited(detachedHandle)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(layerLaunched.pipe(Layer.provide(NodeServices.layer)))),
+  );
 });
