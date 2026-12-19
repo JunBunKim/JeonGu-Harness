@@ -13,10 +13,12 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-
 import {
   ANTIGRAVITY_JOB_LIMITS,
   JOB_LIMIT_FLAGS,
+  JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
   makeWindowsJobManager,
   type WindowsJobManager,
   type WindowsJobNative,
   type WindowsJobSession,
+  type WindowsJobStopDetails,
   type WindowsJobWarning,
   windowsJobNative,
 } from "./windowsJob.ts";
@@ -36,6 +38,7 @@ interface FakeProcess {
   readonly foreign: boolean;
   /** What NtQueryInformationProcess reports, when it differs from the snapshot. */
   identity?: { readonly pid: number; readonly parentPid: number };
+  image?: string;
   denyOpen?: boolean;
 }
 
@@ -44,6 +47,8 @@ interface FakeJob {
   flags: number;
   processBytes: bigint;
   jobBytes: bigint;
+  peakProcessBytes: bigint;
+  peakJobBytes: bigint;
   readonly members: Set<FakeProcess>;
   handles: number;
 }
@@ -84,7 +89,7 @@ class FakeWindows implements WindowsJobNative {
 
   spawn(
     parentPid: number,
-    options: { foreign?: boolean; pid?: number; created?: bigint } = {},
+    options: { foreign?: boolean; pid?: number; created?: bigint; image?: string } = {},
   ): FakeProcess {
     const parent = this.processes.get(parentPid);
     const process: FakeProcess = {
@@ -94,6 +99,7 @@ class FakeWindows implements WindowsJobNative {
       exited: 0n,
       jobs: options.foreign === true || parent === undefined ? new Set() : new Set(parent.jobs),
       foreign: options.foreign === true,
+      ...(options.image !== undefined ? { image: options.image } : {}),
     };
     for (const job of process.jobs) job.members.add(process);
     this.processes.set(process.pid, process);
@@ -126,6 +132,8 @@ class FakeWindows implements WindowsJobNative {
       flags: 0,
       processBytes: 0n,
       jobBytes: 0n,
+      peakProcessBytes: 0n,
+      peakJobBytes: 0n,
       members: new Set(),
       handles: 1,
     };
@@ -150,9 +158,15 @@ class FakeWindows implements WindowsJobNative {
       flags: target.flags,
       processMemoryLimit: target.processBytes,
       jobMemoryLimit: target.jobBytes,
-      peakProcessMemoryUsed: 0n,
-      peakJobMemoryUsed: 0n,
+      peakProcessMemoryUsed: target.peakProcessBytes,
+      peakJobMemoryUsed: target.peakJobBytes,
     };
+  }
+
+  jobPids(job: bigint) {
+    return [...this.jobOf(job).members]
+      .filter((process) => process.exited === 0n)
+      .map((p) => p.pid);
   }
 
   activeProcesses(job: bigint) {
@@ -184,6 +198,11 @@ class FakeWindows implements WindowsJobNative {
     this.hit("NtQueryInformationProcess");
     const process = this.processOf(handle);
     return process.identity ?? { pid: process.pid, parentPid: process.parentPid };
+  }
+
+  processImage(pid: number) {
+    this.hit("QueryFullProcessImageNameW");
+    return this.processes.get(pid)?.image;
   }
 
   isProcessInJob(handle: bigint, job: bigint) {
@@ -243,12 +262,17 @@ class FakeWindows implements WindowsJobNative {
   }
 }
 
-const fakeManager = (fake: FakeWindows, warnings: Array<WindowsJobWarning> = []) =>
+const fakeManager = (
+  fake: FakeWindows,
+  warnings: Array<WindowsJobWarning> = [],
+  stops?: Array<WindowsJobStopDetails>,
+) =>
   makeWindowsJobManager({
     native: fake,
     // The tests drive every poll themselves.
     pollIntervalMs: 60_000,
     onWarning: (warning) => warnings.push(warning),
+    ...(stops === undefined ? {} : { onStop: (details) => stops.push(details) }),
   });
 
 const trackedPids = (session: WindowsJobSession) =>
@@ -275,19 +299,88 @@ describe("Windows job limits (modelled Win32)", () => {
     expect(fake.alive(root.pid)).toBe(false);
   });
 
-  it("keeps stock behaviour without limits: no memory limits, no kill-on-close and no poller", () => {
+  it("sets kill-on-close on stock jobs without memory limits or poller, warns if refused, and skips killOnClose: false", () => {
     const fake = new FakeWindows();
-    const manager = fakeManager(fake);
+    const warnings: Array<WindowsJobWarning> = [];
+    const manager = fakeManager(fake, warnings);
     const root = fake.spawn(1);
     const child = fake.spawn(root.pid);
-    const session = manager.hold(root.pid);
-    expect(session?.capped).toBe(false);
-    expect(fake.calls).not.toContain("SetInformationJobObject");
+    const session = manager.hold(root.pid)!;
+    expect(session.capped).toBe(false);
     expect(manager.polling()).toBe(false);
-    const job = fake.jobs[0]!;
-    expect(job.members.has(child)).toBe(true);
-    session!.end();
+    expect(fake.jobs[0]).toMatchObject({
+      flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+      processBytes: 0n,
+      jobBytes: 0n,
+    });
+    expect(fake.jobs[0]!.members.has(child)).toBe(true);
+    session.end();
     expect(fake.alive(child.pid)).toBe(false);
+
+    const term = manager.hold(fake.spawn(1).pid, { killOnClose: false })!;
+    expect(fake.jobOf(term.inspect().mainJob).flags).toBe(0);
+    term.end();
+
+    fake.setLimitsError = 87;
+    const refused = fake.spawn(1);
+    manager.hold(refused.pid)!.end();
+    expect(
+      warnings.some((w) => /kill-on-close/i.test(w.message) && w.details?.["win32Error"] === 87),
+    ).toBe(true);
+    expect(fake.alive(refused.pid)).toBe(false);
+    expect(fake.openHandleCount()).toBe(0);
+  });
+
+  it("emits structured stop details with parent image and peak memory without blocking teardown", () => {
+    const fake = new FakeWindows();
+    const stops: Array<WindowsJobStopDetails> = [];
+    const manager = fakeManager(fake, [], stops);
+    const parent = fake.spawn(0, { pid: 1, image: "C:\\Program Files\\JeonGu\\JeonGu.exe" });
+    const stockRoot = fake.spawn(parent.pid, { created: 134_106_000_000_000_000n });
+    const stockChild = fake.spawn(stockRoot.pid, { created: stockRoot.created + 10n });
+    const stockSession = manager.hold(stockRoot.pid)!;
+    Object.assign(fake.jobOf(stockSession.inspect().mainJob), {
+      peakProcessBytes: 128n * MiB,
+      peakJobBytes: 256n * MiB,
+    });
+    stockSession.end();
+    expect(stops[0]).toEqual({
+      pid: stockRoot.pid,
+      started: "2025-12-19T06:40:00.000Z",
+      parent: parent.pid,
+      parentImage: parent.image,
+      pids: [stockRoot.pid, stockChild.pid],
+      peakProcessMiB: 128,
+      peakJobMiB: 256,
+      capped: false,
+    });
+
+    const cappedRoot = fake.spawn(parent.pid);
+    const cappedSession = manager.hold(cappedRoot.pid, { limits: LIMITS })!;
+    Object.assign(fake.jobOf(cappedSession.inspect().mainJob), {
+      peakProcessBytes: 512n * MiB,
+      peakJobBytes: 1024n * MiB,
+    });
+    cappedSession.end();
+    expect(stops[1]).toMatchObject({
+      pid: cappedRoot.pid,
+      started: String(cappedRoot.created),
+      parent: parent.pid,
+      parentImage: parent.image,
+      pids: [cappedRoot.pid],
+      peakProcessMiB: 512,
+      peakJobMiB: 1024,
+      capped: true,
+    });
+
+    const resilientRoot = fake.spawn(parent.pid);
+    const resilient = manager.hold(resilientRoot.pid)!;
+    fake.throwOn.add("QueryInformationJobObject");
+    resilient.end();
+    fake.throwOn.clear();
+    expect(fake.alive(resilientRoot.pid)).toBe(false);
+    expect(stops[2]).toMatchObject({ pid: resilientRoot.pid, capped: false });
+    expect(stops[2]?.peakProcessMiB).toBeUndefined();
     expect(fake.openHandleCount()).toBe(0);
   });
 
@@ -1195,7 +1288,8 @@ describe.runIf(onWindows)("Windows job limits (real Windows)", () => {
   });
 
   it("reads back kill-on-close with 8 GiB per process and 16 GiB per job", async () => {
-    const manager = realManager();
+    const stops: Array<WindowsJobStopDetails> = [];
+    const manager = makeWindowsJobManager({ onStop: (details) => stops.push(details) });
     const child = launch(python, ["-I", file("probe.py"), file("limits.jsonl"), "-", "none", "60"]);
     const session = capped(manager, child.pid!);
     expect(native!.queryLimits(session.inspect().mainJob)).toMatchObject({
@@ -1208,6 +1302,10 @@ describe.runIf(onWindows)("Windows job limits (real Windows)", () => {
     await expect.poll(() => gone(handle), WITHIN_5S).toBe(true);
     native!.closeHandle(handle);
     expect(manager.polling()).toBe(false);
+    expect(stops[0]).toMatchObject({ pid: child.pid, parent: process.pid, capped: true });
+    expect(stops[0]?.started).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(stops[0]?.parentImage?.toLowerCase()).toContain("node");
+    expect(stops[0]?.peakJobMiB).toBeGreaterThan(0);
   });
 
   it.runIf(aliasesPresent)(
