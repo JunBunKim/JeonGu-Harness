@@ -52,12 +52,14 @@ import {
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
 import { noteReference } from "./runReferences.ts";
-import { extractHumanWaitIntervals } from "./humanWaitBudget.ts";
+import { extractHumanWaitIntervals, OPEN_WAIT_RECHECK_MS } from "./humanWaitBudget.ts";
 import { type IssueAddress, linkedPullRequestReferences, WorkflowForge } from "./WorkflowForge.ts";
 import { withoutRoutineSpans } from "@t3tools/shared/observability";
 
 // A turn can run for hours. Each look is bounded so a wait that lost its event is asked again.
 const WAIT_SLICE = Duration.minutes(10);
+// Brief window after a human wait closes so a follow-up message (e.g. proposal answer) can land.
+const HUMAN_WAIT_FOLLOWUP_GRACE = Duration.seconds(5);
 const ISSUE_LINK_TIMEOUT = Duration.seconds(30);
 
 // A message refused before it was stored says why (such as its length), so the script can fix it.
@@ -139,6 +141,22 @@ const make = Effect.gen(function* () {
       ),
       Effect.ignore,
     );
+  const readHumanWaitRecords = (threadId: ThreadId, startedAtMs: number) =>
+    threads
+      .getThreadRecords(threadId, ["runs", "nodes", "runtimeRequests", "turnItems"], {
+        turnItemTypes: ["secret_request", "system_notice"],
+      })
+      .pipe(
+        Effect.mapError(failed("Could not read the thread's human waits")),
+        Effect.map((records) => {
+          const intervals = extractHumanWaitIntervals(records, startedAtMs);
+          return {
+            runs: records.runs,
+            intervals,
+            hasOpenWait: intervals.some((interval) => interval.endMs === null),
+          };
+        }),
+      );
   const here = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -403,29 +421,57 @@ const make = Effect.gen(function* () {
             timeoutMs: Duration.toMillis(WAIT_SLICE),
           })
           .pipe(Effect.mapError(failed("Could not wait for the turn")));
+        if (waited.timedOut || waited.run === null) continue;
         let run = waited.run;
-        if (waited.timedOut || run === null) continue;
         // The agent may have ended its turn to wait for something that will wake it.
         const quiet = options?.quiet;
         const owes = (candidate: NonNullable<typeof waited.run>) =>
           candidate.status === "completed" &&
           candidate.outputSchema !== undefined &&
           candidate.output === undefined;
-        while (owes(run)) {
-          if (quiet === undefined) break;
-          const owed: ThreadManagement.ThreadManagementWaitResult = yield* threads
+        const waitOutput = (timeoutMs: number) =>
+          threads
             .waitForThread({
               projectId: shell.projectId,
               threadId,
               runId: run.id,
               untilOutput: true,
-              timeoutMs: Duration.toMillis(quiet),
+              timeoutMs,
             })
             .pipe(Effect.mapError(failed("Could not wait for the turn's result")));
-          if (owed.run === null) break;
-          run = owed.run;
-          if (!owed.timedOut) continue;
-          // Quiet is counted from the thread's last turn, so one under way is waited out first.
+        let waitingAfterHumanWait = false;
+        let graceRemaining = false;
+        while (owes(run)) {
+          let state = yield* readHumanWaitRecords(threadId, turn.startedAt ?? 0);
+          run = state.runs.find((c) => c.id === run.id) ?? run;
+          if (!owes(run)) break;
+          if (state.hasOpenWait || !waitingAfterHumanWait) {
+            const waitMs = state.hasOpenWait
+              ? OPEN_WAIT_RECHECK_MS
+              : quiet === undefined
+                ? undefined
+                : Duration.toMillis(quiet);
+            if (waitMs === undefined) break;
+            if (state.hasOpenWait) {
+              waitingAfterHumanWait = graceRemaining = true;
+              for (const c of state.runs) {
+                if (c.ordinal > quietSince && ThreadManagement.isTerminalRunStatus(c.status))
+                  quietSince = c.ordinal;
+              }
+            }
+            const owed = yield* waitOutput(waitMs);
+            if (owed.run === null) break;
+            run = owed.run;
+            if (state.hasOpenWait || !owed.timedOut) continue;
+            state = yield* readHumanWaitRecords(threadId, turn.startedAt ?? 0);
+            run = state.runs.find((c) => c.id === run.id) ?? run;
+            if (!owes(run)) break;
+            if (state.hasOpenWait) {
+              waitingAfterHumanWait = graceRemaining = true;
+              continue;
+            }
+          }
+          // Quiet and resolved human waits count from the thread's last turn, so one under way is waited out first.
           const latest = yield* threads
             .waitForThread({
               projectId: shell.projectId,
@@ -433,9 +479,27 @@ const make = Effect.gen(function* () {
               timeoutMs: Duration.toMillis(WAIT_SLICE),
             })
             .pipe(Effect.mapError(failed("Could not wait for the thread")));
-          if (latest.run === null || latest.run.id === run.id) break;
-          if (!latest.timedOut && latest.run.ordinal <= quietSince) break;
-          quietSince = latest.timedOut ? quietSince : latest.run.ordinal;
+          if (latest.run === null) break;
+          if (latest.run.id !== run.id && (latest.timedOut || latest.run.ordinal > quietSince)) {
+            graceRemaining = false;
+            if (!latest.timedOut) {
+              quietSince = latest.run.ordinal;
+              if (quiet !== undefined) waitingAfterHumanWait = false;
+            }
+            continue;
+          }
+          if (waitingAfterHumanWait && graceRemaining) {
+            graceRemaining = false;
+            const grace = yield* waitOutput(Duration.toMillis(HUMAN_WAIT_FOLLOWUP_GRACE));
+            if (grace.run === null) break;
+            run = grace.run;
+            continue;
+          }
+          if (waitingAfterHumanWait && quiet !== undefined) {
+            waitingAfterHumanWait = false;
+            continue;
+          }
+          break;
         }
         yield* noteLinked(threadId, turn.startedAt);
         if (run.status !== "completed") {
@@ -498,13 +562,7 @@ const make = Effect.gen(function* () {
       function* (turn, startedAtMs) {
         const environment = elsewhere(turn.environment);
         if (environment !== undefined) return yield* linked.humanWaitIntervals();
-        const threadId = ThreadId.make(turn.threadId);
-        const records = yield* threads
-          .getThreadRecords(threadId, ["runs", "nodes", "runtimeRequests", "turnItems"], {
-            turnItemTypes: ["secret_request", "system_notice"],
-          })
-          .pipe(Effect.mapError(failed("Could not read the thread's human waits")));
-        return extractHumanWaitIntervals(records, startedAtMs);
+        return (yield* readHumanWaitRecords(ThreadId.make(turn.threadId), startedAtMs)).intervals;
       },
     ),
   });

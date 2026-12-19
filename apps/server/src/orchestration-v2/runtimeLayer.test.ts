@@ -56,6 +56,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -4868,6 +4869,90 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
       yield* complete("before-fresh");
       yield* send("fresh", undefined, true);
       yield* refused("fresh");
+      yield* complete("fresh");
+
+      // Open proposal cards suppress immediate correction and quiet expiry until resolved.
+      const setCard = Effect.fn(function* (id: string, run: OrchestrationV2Run, decision: string) {
+        const at = DateTime.formatIso(yield* DateTime.now);
+        const gate = {
+          code: "READY",
+          ok: true,
+          line: "",
+          families: ["g"],
+          reviewThreadIds: [],
+          checkedAt: at,
+        };
+        const decidedAt = decision === "pending" ? {} : { decidedAt: at };
+        yield* orchestrator.dispatch({
+          type: "proposal_card.record",
+          commandId: CommandId.make(`${threadId}:card:${id}:${decision}`),
+          threadId,
+          runId: run.id,
+          nodeId: run.rootNodeId!,
+          turnItemId: TurnItemId.make(`proposal-card:${id}`),
+          card: {
+            cardId: id,
+            title: "Approve",
+            draftPath: "/d",
+            sha256: "a".repeat(64),
+            body: "x",
+            gate,
+            decision,
+            ...decidedAt,
+          },
+        });
+      });
+      yield* Effect.gen(function* () {
+        const agents = yield* WorkflowAgents;
+        const nowMs = () => DateTime.now.pipe(Effect.map(DateTime.toEpochMillis));
+        const res = (run: OrchestrationV2Run, startedAt: number, quiet?: Duration.Duration) =>
+          agents.result({ threadId, turnId: run.id, startedAt }, quiet ? { quiet } : undefined);
+
+        // No open human wait and no quiet: returns immediately without output.
+        yield* send("hw-plain", { type: "object" });
+        const hwPlain = yield* runOf("hw-plain");
+        yield* complete("hw-plain");
+        const pRes = yield* res(hwPlain, yield* nowMs());
+        assert.deepStrictEqual([pRes.ending, pRes.output], ["completed", undefined]);
+
+        // No quiet + pending proposal card -> resolved before follow-up turn -> real submitRunOutput attaches.
+        const t1 = yield* nowMs();
+        yield* send("hw-nq", { type: "object" });
+        const hwNq = yield* runOf("hw-nq");
+        yield* setCard("nq", hwNq, "pending");
+        yield* complete("hw-nq");
+        const nqFiber = yield* res(hwNq, t1).pipe(Effect.forkChild);
+        yield* TestClock.adjust("20 seconds");
+        assert.isUndefined(nqFiber.pollUnsafe());
+        yield* setCard("nq", hwNq, "approved");
+        yield* TestClock.adjust("10 seconds");
+        assert.isUndefined(nqFiber.pollUnsafe());
+        yield* send("hw-nq-followup");
+        yield* TestClock.adjust("5 seconds");
+        assert.isUndefined(nqFiber.pollUnsafe());
+        assert.strictEqual((yield* submit("hw-nq-out", '{"ok":true}')).runId, hwNq.id);
+        yield* complete("hw-nq-followup");
+        const nqRes = yield* Fiber.join(nqFiber);
+        assert.deepStrictEqual([nqRes.ending, nqRes.output], ["completed", { ok: true }]);
+
+        // Quiet + pending proposal card: open human wait is not quiet; quiet counts after resolution.
+        const t2 = yield* nowMs();
+        yield* send("hw-q", { type: "object" });
+        const hwQ = yield* runOf("hw-q");
+        yield* setCard("q", hwQ, "pending");
+        yield* complete("hw-q");
+        const qFiber = yield* res(hwQ, t2, Duration.seconds(5)).pipe(Effect.forkChild);
+        yield* TestClock.adjust("20 seconds");
+        assert.isUndefined(qFiber.pollUnsafe());
+        yield* setCard("q", hwQ, "approved");
+        yield* send("hw-q-followup");
+        yield* complete("hw-q-followup");
+        yield* TestClock.adjust("10 seconds");
+        assert.isUndefined(qFiber.pollUnsafe());
+        yield* TestClock.adjust("5 seconds");
+        const qRes = yield* Fiber.join(qFiber);
+        assert.deepStrictEqual([qRes.ending, qRes.output], ["completed", undefined]);
+      }).pipe(Effect.provide(layerWorkflowAgentThreads));
     }),
   );
 });

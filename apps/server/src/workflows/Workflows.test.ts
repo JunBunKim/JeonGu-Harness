@@ -11,6 +11,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
@@ -2272,17 +2273,26 @@ it.effect("pauses agent deadlines during human waits", () =>
       });
     const t0 = DateTime.toEpochMillis(yield* DateTime.now);
     let waits: ReadonlyArray<HumanWaitInterval> = [iv(t0 + 20_000)];
-    let failOnce = true;
+    let failures = 2;
+    let warnings = 0;
     const resumed = yield* settle(t0, 120_000, () =>
-      failOnce
-        ? ((failOnce = false), Effect.fail(new WorkflowAgentError({ reason: "busy" })))
+      failures-- > 0
+        ? Effect.fail(new WorkflowAgentError({ reason: "busy" }))
         : Effect.succeed(waits),
+    ).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.make((o) => {
+            if (o.logLevel === "Warn") warnings += 1;
+          }),
+        ]),
+      ),
     );
     yield* TestClock.adjust("90 seconds");
     waits = [iv(t0 + 20_000, t0 + 90_000)];
     yield* TestClock.adjust("30 seconds");
     yield* Deferred.succeed(resumed.done, ok);
-    expect(yield* endOf(resumed.fiber)).toBe("completed");
+    expect([yield* endOf(resumed.fiber), warnings]).toEqual(["completed", 1]);
     const restarted = yield* settle(t0 + 30_000, 120_000, () => Effect.succeed([iv(t0 + 50_000)]));
     yield* TestClock.adjust("20 seconds");
     yield* Deferred.succeed(restarted.done, ok);

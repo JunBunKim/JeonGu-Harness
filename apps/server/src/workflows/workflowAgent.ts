@@ -171,6 +171,7 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
       }
     } else {
       const { timeoutMs, maxPauseMs } = watch;
+      let warnedReadError = false;
       const deadlineBudget = Effect.fnUntraced(function* () {
         const nowMs = yield* Clock.currentTimeMillis;
         const wallLeft = startedAt + timeoutMs - nowMs;
@@ -179,12 +180,14 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
         if (hardLeft <= 0) return 0;
         const intervals = yield* agents.humanWaitIntervals(turn, startedAt).pipe(
           Effect.asSome,
-          Effect.catch((cause) =>
-            Effect.logWarning("Could not read workflow agent human waits", {
+          Effect.catch((cause) => {
+            if (warnedReadError) return Effect.succeedNone;
+            warnedReadError = true;
+            return Effect.logWarning("Could not read workflow agent human waits", {
               threadId: turn.threadId,
               cause,
-            }).pipe(Effect.as(Option.none())),
-          ),
+            }).pipe(Effect.as(Option.none()));
+          }),
         );
         if (Option.isNone(intervals)) return Math.max(1, Math.min(hardLeft, OPEN_WAIT_RECHECK_MS));
         const budget = computePauseAwareDeadline({
