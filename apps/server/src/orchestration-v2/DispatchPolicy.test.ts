@@ -22,6 +22,7 @@ import {
   type DispatchPolicy,
   DispatchPolicyReader,
   isAppOwnedDelegatedChild,
+  isWorkflowAgentThread,
   layerFromPath,
   layerUncheckedForTest,
   policyModel,
@@ -689,6 +690,19 @@ describe("DispatchPolicy", () => {
 
   it.each(childRows)("isAppOwnedDelegatedChild: %s", (_name, thread, expected) => {
     assert.strictEqual(isAppOwnedDelegatedChild(thread), expected);
+  });
+
+  it("isWorkflowAgentThread identifies workflowRun and lineage.workflowStep threads", () => {
+    const workflowRun = {
+      environmentId: EnvironmentId.make("env-local"),
+      runId: "r",
+      workflow: "w",
+      step: "s",
+    };
+    assert.isTrue(isWorkflowAgentThread({ lineage: lineage(null), workflowRun }));
+    assert.isTrue(isWorkflowAgentThread({ lineage: lineage("subagent", true) }));
+    assert.isFalse(isWorkflowAgentThread({ lineage: lineage("subagent") }));
+    assert.isFalse(isWorkflowAgentThread({ lineage: lineage(null) }));
   });
 
   it.each(persistentDecideRows)("decideDispatch Persistent: %s", (_name, input, expected) => {

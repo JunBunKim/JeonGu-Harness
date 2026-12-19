@@ -628,3 +628,8 @@ export const isAppOwnedDelegatedChild = (
     thread.lineage.workflowStep !== true) ||
   // MCP-launched threads store `delegatedFrom: null` at runtime.
   thread.delegatedFrom != null;
+
+/** A thread created for a workflow agent step. */
+export const isWorkflowAgentThread = (
+  thread: Pick<OrchestrationV2AppThread, "lineage" | "workflowRun">,
+): boolean => thread.workflowRun != null || thread.lineage.workflowStep === true;

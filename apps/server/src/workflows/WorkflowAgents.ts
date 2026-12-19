@@ -7,9 +7,10 @@ import type {
 import { isWindowsDrivePath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { type Family, familyOf } from "../orchestration-v2/ProposalGate.ts";
 import type { IssueAddress } from "./WorkflowForge.ts";
 
 export class WorkflowAgentError extends Schema.TaggedError<WorkflowAgentError>()(
@@ -71,6 +72,34 @@ export const launchOnContinue = new WorkflowAgentError({
 export const isProjectPath = (project: string) =>
   project.startsWith("/") || isWindowsDrivePath(project);
 
+/** Canonical model family (`claude`, `codex`, `gemini`) for a driver/instance/model, or `null`. */
+export const modelFamilyOf = (
+  driver: string | null | undefined,
+  instanceId: string | null | undefined,
+  model: string | null | undefined,
+): Family | null => familyOf(driver, instanceId, model);
+
+/** Fail-closed check that `target` resolves to a recognized family distinct from `excludeFamily`. */
+export const assertDifferentFamily = (
+  excludeFamily: string,
+  target: {
+    readonly driver?: string | null | undefined;
+    readonly instanceId?: string | null | undefined;
+    readonly model?: string | null | undefined;
+  },
+): Effect.Effect<Family, WorkflowAgentError> => {
+  const refuse = (reason: string) => Effect.fail(new WorkflowAgentError({ reason }));
+  const excluded = familyOf(excludeFamily, null, excludeFamily);
+  if (excluded === null)
+    return refuse(`Unrecognized excludeFamily "${excludeFamily}" (fail-closed).`);
+  const actual = familyOf(target.driver, target.instanceId, target.model);
+  const label = `${target.model ?? ""} (${target.instanceId ?? target.driver ?? "unknown"})`;
+  if (actual === null) return refuse(`Target ${label} has an unrecognized family (fail-closed).`);
+  if (actual === excluded)
+    return refuse(`Target ${label} belongs to excluded family "${excluded}".`);
+  return Effect.succeed(actual);
+};
+
 /** Where agent steps run. The server implements it with threads; tests stand in for it. */
 export class WorkflowAgents extends Context.Service<
   WorkflowAgents,
@@ -94,6 +123,8 @@ export class WorkflowAgents extends Context.Service<
       readonly issue?: IssueAddress | undefined;
       /** How a new thread starts. Refused with `thread`, which keeps how it started. */
       readonly launch?: AgentLaunch | undefined;
+      /** Refuse launching when the resolved target family matches this family or is unrecognized. */
+      readonly excludeFamily?: string | undefined;
     }) => Effect.Effect<AgentTurn, WorkflowAgentError>;
     /**
      * Wait for the turn to end and return what it produced. With `quiet`, a turn that ended

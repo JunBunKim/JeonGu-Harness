@@ -1209,8 +1209,8 @@ const delegateChild = (
 interface RunStartCase {
   readonly label: string;
   readonly parent: ModelSelection;
-  /** The `delegate_task` target, or `unrecorded` for a task accepted before dispatch records. */
-  readonly target?: Record<string, unknown> | "unrecorded";
+  /** The `delegate_task` target, `"unrecorded"`, or `"workflow"` for a workflow agent thread. */
+  readonly target?: Record<string, unknown> | "unrecorded" | "workflow";
   /** The policy loads only after the child's first run. */
   readonly policyLater?: true;
   /** The selection `t3_thread_configure` moves the child to before the parent's follow-up. */
@@ -1235,6 +1235,13 @@ const runStartCases: ReadonlyArray<RunStartCase> = [
     label: "sol-configured-medium",
     parent: opusParent,
     target: { providerInstanceId: codexInstanceId, model: solModel },
+    configure: codexRun(solModel, reasoningEffort("medium")),
+    refusal: solRunRefusal,
+  },
+  {
+    label: "workflow-sol-configured-medium",
+    parent: opusParent,
+    target: "workflow",
     configure: codexRun(solModel, reasoningEffort("medium")),
     refusal: solRunRefusal,
   },
@@ -1969,7 +1976,40 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
             parent,
           );
           let child: ThreadId;
-          if (target === "unrecorded") {
+          if (target === "workflow") {
+            child = ThreadId.make(`thread:${label}:workflow`);
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              createdBy: "system",
+              creationSource: "server",
+              commandId: CommandId.make(`command:${label}:wf-create`),
+              threadId: child,
+              projectId,
+              title: "Workflow step",
+              modelSelection: codexRun(solModel, reasoningEffort("ultra")),
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              workflowRun: {
+                environmentId: EnvironmentId.make("environment:dispatch"),
+                runId: "run-1",
+                workflow: "wf",
+                step: "verify",
+              },
+            });
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "system",
+              creationSource: "server",
+              commandId: CommandId.make(`command:${label}:wf-msg`),
+              threadId: child,
+              messageId: MessageId.make(`message:${label}:wf-msg`),
+              text: "Initial workflow turn.",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+            });
+          } else if (target === "unrecorded") {
             const task = `Report for ${label}.`;
             yield* orchestrator.dispatch({
               type: "delegated_task.request",
