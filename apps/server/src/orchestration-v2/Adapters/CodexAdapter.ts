@@ -605,6 +605,76 @@ const MCP_APP_CAPTURE_TIMEOUT = "20 seconds";
 // Session setup and turn start requests answer promptly; silence this long means a wedged app-server.
 const CODEX_APP_SERVER_REQUEST_DEADLINE = "2 minutes";
 
+export const CODEX_SYSTEM_PROMPT_MAX_BYTES = 16_384;
+
+export class CodexSystemPromptFileError extends Schema.TaggedError<CodexSystemPromptFileError>()(
+  "CodexSystemPromptFileError",
+  {
+    path: Schema.String,
+    reason: Schema.Literals(["not_absolute", "unreadable", "empty", "too_large"]),
+    bytes: Schema.optional(Schema.Number),
+    maxBytes: Schema.optional(Schema.Number),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "not_absolute":
+        return `Codex systemPromptFile must be an absolute or ~/ path (got "${this.path}"). Update System prompt file in Codex provider settings.`;
+      case "empty":
+        return `Codex systemPromptFile at ${this.path} is empty. Add prompt text or clear System prompt file in Codex provider settings.`;
+      case "too_large":
+        return `Codex systemPromptFile at ${this.path} is ${this.bytes ?? "over"} UTF-8 bytes, exceeding the ${this.maxBytes ?? CODEX_SYSTEM_PROMPT_MAX_BYTES}-byte limit. Shorten the file and try again.`;
+      case "unreadable":
+        return `Codex could not read systemPromptFile at ${this.path}. Check the path, file permissions and UTF-8 encoding.`;
+    }
+  }
+}
+
+const WINDOWS_DRIVE_ABSOLUTE_RE = /^[a-zA-Z]:[\\/]/;
+const WINDOWS_UNC_ABSOLUTE_RE = /^\\\\[^\\]+\\[^\\]+/;
+
+const readCodexSystemPromptFile = Effect.fn("CodexAdapter.readCodexSystemPromptFile")(function* (
+  configured: string,
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path | undefined,
+) {
+  if (!configured) return undefined;
+  if (
+    !configured.startsWith("~/") &&
+    !configured.startsWith("~\\") &&
+    !configured.startsWith("/") &&
+    !WINDOWS_DRIVE_ABSOLUTE_RE.test(configured) &&
+    !WINDOWS_UNC_ABSOLUTE_RE.test(configured)
+  ) {
+    return yield* new CodexSystemPromptFileError({ path: configured, reason: "not_absolute" });
+  }
+  const expanded = expandHomePath(configured, yield* HostProcess.HomeDirectory);
+  const filePath = path?.normalize(expanded) ?? expanded;
+  const unreadable = (cause?: unknown) =>
+    new CodexSystemPromptFileError({ path: filePath, reason: "unreadable", cause });
+  const tooLarge = (bytes: number) =>
+    new CodexSystemPromptFileError({
+      path: filePath,
+      reason: "too_large",
+      bytes,
+      maxBytes: CODEX_SYSTEM_PROMPT_MAX_BYTES,
+    });
+  const info = yield* fileSystem.stat(filePath).pipe(Effect.mapError(unreadable));
+  if (info.type !== "File") return yield* unreadable();
+  if (Number(info.size) > CODEX_SYSTEM_PROMPT_MAX_BYTES) return yield* tooLarge(Number(info.size));
+  const bytes = yield* fileSystem.readFile(filePath).pipe(Effect.mapError(unreadable));
+  if (bytes.byteLength > CODEX_SYSTEM_PROMPT_MAX_BYTES) return yield* tooLarge(bytes.byteLength);
+  const text = yield* Effect.try({
+    try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    catch: unreadable,
+  });
+  if (!text.trim()) {
+    return yield* new CodexSystemPromptFileError({ path: filePath, reason: "empty" });
+  }
+  return text.replace(/\r?\n$/, "");
+});
+
 class CodexAppServerUnresponsiveError extends Schema.TaggedError<CodexAppServerUnresponsiveError>()(
   "CodexAppServerUnresponsiveError",
   { method: Schema.String },
@@ -9752,9 +9822,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   readMcpServerNames(threadInput.runtimePolicy.cwd),
                   adapterOptions.models ?? Effect.succeed([]),
                   backgroundCompactionEnabled,
+                  readCodexSystemPromptFile(
+                    adapterOptions.settings.systemPromptFile,
+                    fileSystem,
+                    Option.getOrUndefined(pathService),
+                  ),
                 ]),
               ),
-              Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction]) =>
+              Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction, prompt]) =>
                 client
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
@@ -9767,6 +9842,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       runtimePolicy: threadInput.runtimePolicy,
                       reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
                     }),
+                    ...(prompt === undefined ? {} : { baseInstructions: prompt }),
                     threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
                       ? "subagent"
                       : "user",

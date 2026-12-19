@@ -11,6 +11,7 @@ import {
 import {
   ClientSettingsSchema,
   ClaudeSettings,
+  CodexSettings,
   DEFAULT_SERVER_SETTINGS,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
@@ -143,10 +144,12 @@ describe("custom model settings", () => {
   });
 
   it("defaults systemPromptFile to empty string and trims configured paths", () => {
-    expect(decodeClaudeSettings({}).systemPromptFile).toBe("");
-    expect(
-      decodeClaudeSettings({ systemPromptFile: "  ~/.jeongu/SYSTEM.md  " }).systemPromptFile,
-    ).toBe("~/.jeongu/SYSTEM.md");
+    for (const decode of [decodeClaudeSettings, Schema.decodeUnknownSync(CodexSettings)]) {
+      expect(decode({}).systemPromptFile).toBe("");
+      expect(decode({ systemPromptFile: "  ~/.jeongu/SYSTEM.md  " }).systemPromptFile).toBe(
+        "~/.jeongu/SYSTEM.md",
+      );
+    }
   });
 
   it("defaults enableArtifact to false and preserves opt-in true", () => {

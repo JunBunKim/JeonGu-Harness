@@ -815,6 +815,15 @@ export const CodexSettings = makeProviderSettingsSchema(
         },
       }),
     ),
+    systemPromptFile: TrimmedString.pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({
+        title: "System prompt file",
+        description:
+          "Absolute or ~/ path to a custom SYSTEM.md replacing Codex's default base instructions on new threads. Leave empty to use Codex's default instructions.",
+        providerSettingsForm: { placeholder: "~/.jeongu/SYSTEM.md", clearWhenEmpty: "omit" },
+      }),
+    ),
     launchArgs: CliArgsString.pipe(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
@@ -828,7 +837,7 @@ export const CodexSettings = makeProviderSettingsSchema(
     ),
   },
   {
-    order: ["binaryPath", "homePath", "shadowHomePath", "launchArgs"],
+    order: ["binaryPath", "homePath", "shadowHomePath", "systemPromptFile", "launchArgs"],
   },
 );
 export type CodexSettings = typeof CodexSettings.Type;
