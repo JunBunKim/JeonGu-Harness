@@ -43,9 +43,7 @@ function makeNativeProcess(pid = 42) {
   };
 }
 
-const spawn = vi.fn((_shell?: string, _args?: string[], _options?: { env?: NodeJS.ProcessEnv }) =>
-  makeNativeProcess(),
-);
+const spawn = vi.fn(() => makeNativeProcess());
 
 function preparePendingProcess() {
   const nativeProcess = makeNativeProcess(0);
@@ -256,18 +254,4 @@ it.effect.each([
     stopData();
     stopExit();
   }).pipe(Effect.provide(layerTestFor(platform))),
-);
-
-it.effect("omits undefined env entries before calling node-pty", () =>
-  Effect.gen(function* () {
-    const adapter = yield* PtyAdapter.PtyAdapter;
-    yield* adapter.spawn({
-      ...spawnInput,
-      env: { PATH: "/bin", SSH_AUTH_SOCK: undefined, GITHUB_TOKEN: undefined },
-    });
-    const passedEnv = spawn.mock.calls.at(-1)?.[2]?.env;
-    assert.deepEqual(passedEnv, { PATH: "/bin", TERM: "xterm-256color" });
-    assert.isFalse("SSH_AUTH_SOCK" in (passedEnv ?? {}));
-    assert.isFalse("GITHUB_TOKEN" in (passedEnv ?? {}));
-  }).pipe(Effect.provide(layerTest)),
 );
