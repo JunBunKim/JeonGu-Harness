@@ -19,23 +19,19 @@ export const DEFAULT_JEONGU_COMPOSER_MODE: JeonGuComposerMode = {
   oneShotGovernance: null,
 };
 
-export const CODEX_INTERROGATE_DISABLED_REASON =
-  "Interrogate is disabled on Codex threads until sandbox and external MCP verification passes.";
 export const UNVERIFIED_PROVIDER_INTERROGATE_DISABLED_REASON =
-  "Interrogate is currently enabled only on verified providers (Claude and Antigravity).";
+  "Interrogate is currently enabled only on verified providers (Claude, Codex, and Antigravity).";
 
 export const isInterrogateSupportedForProvider = (
   provider: ProviderDriverKind | null | undefined,
-): boolean => provider === "claudeAgent" || provider === "antigravity";
+): boolean => provider === "claudeAgent" || provider === "codex" || provider === "antigravity";
 
 export const interrogateDisabledReasonForProvider = (
   provider: ProviderDriverKind | null | undefined,
 ): string | null =>
   isInterrogateSupportedForProvider(provider)
     ? null
-    : provider === "codex"
-      ? CODEX_INTERROGATE_DISABLED_REASON
-      : UNVERIFIED_PROVIDER_INTERROGATE_DISABLED_REASON;
+    : UNVERIFIED_PROVIDER_INTERROGATE_DISABLED_REASON;
 
 export const clampInteractionModeForProvider = (
   interactionMode: ProviderInteractionMode,

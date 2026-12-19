@@ -3,7 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   activeJeonGuModeStop,
   clampInteractionModeForProvider,
-  CODEX_INTERROGATE_DISABLED_REASON,
   DEFAULT_JEONGU_COMPOSER_MODE,
   interrogateDisabledReasonForProvider,
   isInterrogateSupportedForProvider,
@@ -89,7 +88,7 @@ describe("jeonguMode.logic", () => {
     expect(selectJeonGuModeStop(directPinned, "interrogate", claude)).toEqual(inter);
   });
 
-  it("allows Interrogate only on verified providers (Claude, Antigravity) and clamps Codex + unverified drivers", () => {
+  it("allows Interrogate on Claude, Codex and Antigravity and clamps unverified drivers", () => {
     expect([
       isInterrogateSupportedForProvider(driver("claudeAgent")),
       isInterrogateSupportedForProvider(driver("antigravity")),
@@ -98,21 +97,17 @@ describe("jeonguMode.logic", () => {
       isInterrogateSupportedForProvider(driver("opencode")),
       isInterrogateSupportedForProvider(driver("pi")),
       isInterrogateSupportedForProvider(driver("muse")),
-    ]).toEqual([true, true, false, false, false, false, false]);
+    ]).toEqual([true, true, true, false, false, false, false]);
     expect([
       interrogateDisabledReasonForProvider(driver("claudeAgent")),
       interrogateDisabledReasonForProvider(driver("codex")),
       interrogateDisabledReasonForProvider(driver("pi")),
-    ]).toEqual([
-      null,
-      CODEX_INTERROGATE_DISABLED_REASON,
-      UNVERIFIED_PROVIDER_INTERROGATE_DISABLED_REASON,
-    ]);
+    ]).toEqual([null, null, UNVERIFIED_PROVIDER_INTERROGATE_DISABLED_REASON]);
     expect(
       selectJeonGuModeStop(DEFAULT_JEONGU_COMPOSER_MODE, "interrogate", driver("codex")),
-    ).toEqual(DEFAULT_JEONGU_COMPOSER_MODE);
+    ).toEqual({ ...DEFAULT_JEONGU_COMPOSER_MODE, interactionMode: "plan" });
     expect(clampInteractionModeForProvider("plan", driver("pi"))).toBe("default");
-    const clamped = resolveJeonGuComposerMode({
+    const restored = resolveJeonGuComposerMode({
       interactionMode: "plan",
       serverState: {
         threadId: ThreadId.make("codex-thread"),
@@ -123,9 +118,9 @@ describe("jeonguMode.logic", () => {
       localOverride: null,
       provider: driver("codex"),
     });
-    expect([clamped.interactionMode, activeJeonGuModeStop(clamped)]).toEqual([
-      "default",
-      "guarded",
+    expect([restored.interactionMode, activeJeonGuModeStop(restored)]).toEqual([
+      "plan",
+      "interrogate",
     ]);
   });
 });
