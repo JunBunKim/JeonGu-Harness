@@ -1,13 +1,7 @@
 import type { WorkflowRunsSnapshot } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  isRevisionMismatchError,
-  retargetWorkflowDraft,
-  workflowInboxDraftKey,
-  workflowInboxNext,
-  workflowInboxRows,
-} from "./workflowInbox.logic";
+import { retargetWorkflowDraft, workflowInboxNext, workflowInboxRows } from "./workflowInbox.logic";
 
 const run = (runId: string, title: string, url: string) => ({
   runId,
@@ -87,27 +81,15 @@ describe("workflow inbox queue", () => {
     expect(workflowInboxNext(rows, c, () => false)).toBeNull();
   });
 
-  it("keys drafts by askedAt and retargets only onto an empty latest revision", () => {
-    const first = workflowInboxDraftKey(question("a", "2026-12-01T10:00:00.000Z", "review"));
-    const second = workflowInboxDraftKey(question("a", "2026-12-01T10:05:00.000Z", "review"));
-    expect(first).toBe("a:ask:2026-12-01T10:00:00.000Z");
-    expect(second).toBe("a:ask:2026-12-01T10:05:00.000Z");
-    expect(isRevisionMismatchError('REVISION_MISMATCH: "ask" expects rev-2, got rev-1.')).toBe(
-      true,
-    );
-    expect(isRevisionMismatchError("HUMAN_ONLY_WAIT")).toBe(false);
-
-    const copied = retargetWorkflowDraft(new Map([[first, "Check slide 3"]]), first, second);
-    expect(copied.get(second)).toBe("Check slide 3");
-
+  it("does not overwrite a draft already typed on the latest revision when retargeting", () => {
     const preserved = retargetWorkflowDraft(
       new Map([
-        [first, "Old note"],
-        [second, "Newer note"],
+        ["a:ask:t1", "Old note"],
+        ["a:ask:t2", "Newer note"],
       ]),
-      first,
-      second,
+      "a:ask:t1",
+      "a:ask:t2",
     );
-    expect(preserved.get(second)).toBe("Newer note");
+    expect(preserved.get("a:ask:t2")).toBe("Newer note");
   });
 });

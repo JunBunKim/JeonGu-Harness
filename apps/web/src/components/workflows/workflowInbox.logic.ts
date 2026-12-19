@@ -35,8 +35,8 @@ export const workflowInboxDraftKey = (question: {
   readonly askedAt: string;
 }) => `${question.runId}:${question.name}:${question.askedAt}`;
 
-export const isRevisionMismatchError = (error: string | null): boolean =>
-  error !== null && error.includes("REVISION_MISMATCH");
+export const isRevisionMismatchError = (error: string): boolean =>
+  error.includes("REVISION_MISMATCH");
 
 /** Copies only the typed draft note to the latest revision's key when that target has no draft. */
 export function retargetWorkflowDraft(
