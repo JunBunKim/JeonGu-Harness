@@ -356,7 +356,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
             Number.isInteger(handle.pid) &&
             handle.pid > 0
           ) {
-            const session = getWindowsJobs().hold(handle.pid);
+            const session = getWindowsJobs().hold(handle.pid, { adoptExisting: false });
             if (session !== undefined) {
               yield* Effect.addFinalizer(() =>
                 Effect.sync(() => {

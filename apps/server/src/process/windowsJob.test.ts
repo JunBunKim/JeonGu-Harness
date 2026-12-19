@@ -322,7 +322,7 @@ describe("Windows job limits (modelled Win32)", () => {
     term.end();
 
     const survivor = fake.spawn(1);
-    const released = manager.hold(survivor.pid)!;
+    const released = manager.hold(survivor.pid, { adoptExisting: false })!;
     const releasedJob = fake.jobOf(released.inspect().mainJob);
     released.release?.();
     expect(releasedJob.flags).toBe(0);

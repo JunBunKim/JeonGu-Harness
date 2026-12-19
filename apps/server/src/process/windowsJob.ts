@@ -350,6 +350,8 @@ export interface WindowsJobHoldOptions {
   readonly limits?: WindowsJobLimits | undefined;
   /** Kill job processes when the job handle closes; defaults to true on stock jobs, false for survivesRestart launches. */
   readonly killOnClose?: boolean | undefined;
+  /** Scan existing descendants via Toolhelp snapshot on stock hold; false skips the snapshot for freshly spawned commands. */
+  readonly adoptExisting?: boolean | undefined;
 }
 
 export interface WindowsJobTracked {
@@ -564,6 +566,7 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     pid: number,
     verify: boolean,
     killOnClose: boolean,
+    adoptExisting = true,
   ): { readonly session?: WindowsJobSession; readonly failure?: Record<string, unknown> } => {
     const job = native.createJob();
     if (job === 0n) return { failure: { error: "CreateJobObjectW failed" } };
@@ -600,13 +603,19 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
       readonly parentImage?: string | undefined;
     } = {};
     try {
-      parentMeta = readParentMeta(target);
-      const created = native.processTimes(target)?.created;
-      if (created !== undefined && created !== 0n) {
-        rootCreated = created;
-        holdStockDescendants(job, { handle: target, created, job: "main" }, pid, verify);
-      } else if (verify) {
-        missedStarted(pid, "could not read the agent's start time");
+      if (adoptExisting) {
+        parentMeta = readParentMeta(target);
+        const created = native.processTimes(target)?.created;
+        if (created !== undefined && created !== 0n) {
+          rootCreated = created;
+          holdStockDescendants(job, { handle: target, created, job: "main" }, pid, verify);
+        } else if (verify) {
+          missedStarted(pid, "could not read the agent's start time");
+        }
+      } else {
+        parentMeta = { parent: process.pid, parentImage: process.execPath };
+        const created = native.processTimes(target)?.created;
+        if (created !== undefined && created !== 0n) rootCreated = created;
       }
     } catch (error) {
       if (verify) missedStarted(pid, describeError(error));
@@ -1037,7 +1046,12 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     hold: (pid, holdOptions = {}) => {
       try {
         return holdOptions.limits === undefined
-          ? holdStock(pid, false, holdOptions.killOnClose !== false).session
+          ? holdStock(
+              pid,
+              false,
+              holdOptions.killOnClose !== false,
+              holdOptions.adoptExisting !== false,
+            ).session
           : holdCapped(pid, holdOptions.limits);
       } catch (error) {
         warn("Could not put an agent in a Windows job; it runs without one", {
