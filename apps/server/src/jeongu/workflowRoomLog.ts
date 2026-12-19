@@ -145,9 +145,10 @@ export const readTeamWorkflowName = async (workspaceRoot: string): Promise<strin
   if (stat.size > 65_536) {
     throw new RoomDomainError({ problem: "team/team.json exceeds maximum allowed size." });
   }
+  const rawText = await fsP.readFile(realFile, "utf8");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await fsP.readFile(realFile, "utf8"));
+    parsed = JSON.parse(rawText);
   } catch (cause) {
     throw new RoomDomainError({ problem: "team/team.json is not valid JSON.", cause });
   }
