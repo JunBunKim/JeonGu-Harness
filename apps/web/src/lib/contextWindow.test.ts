@@ -8,7 +8,14 @@ import {
   resolveContextWindowThreshold,
 } from "../components/chat/compaction.logic";
 import * as DateTime from "effect/DateTime";
-import { ContextTransferId, ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  ContextTransferId,
+  ProviderDriverKind,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { makeThreadProjectionFixture } from "../test-fixtures";
 import { formatContextWindowTokens } from "./contextWindow";
 import {
@@ -153,6 +160,54 @@ describe("latestProviderTurnTokenUsage", () => {
       usage(90_000, "2026-06-20T09:00:00.000Z"),
     ]);
     expect(latest?.usedTokens).toBe(300_000);
+  });
+
+  it("ignores turns from an earlier native session after rollover reuses the provider thread", () => {
+    const providerThreadId = ProviderThreadId.make("provider-thread");
+    const epoch0Attempt = RunAttemptId.make("attempt-epoch-0");
+    const epoch1Attempt = RunAttemptId.make("attempt-epoch-1");
+    const baseProjection = makeThreadProjectionFixture();
+    const projection = {
+      thread: baseProjection.thread,
+      contextTransfers: [],
+      attempts: [
+        { id: epoch0Attempt, nativeThreadId: "native:epoch-0" },
+        { id: epoch1Attempt, nativeThreadId: "native:epoch-1" },
+      ],
+    };
+    const rolledProviderThread = {
+      id: providerThreadId,
+      contextUsage: null,
+      nativeThreadRef: {
+        driver: ProviderDriverKind.make("antigravity"),
+        nativeId: "native:epoch-1",
+        strength: "strong" as const,
+      },
+    };
+    const oldTurn = {
+      providerThreadId,
+      runAttemptId: epoch0Attempt,
+      tokenUsage: {
+        usedTokens: 250_000,
+        maxTokens: 1_048_576,
+        updatedAt: "2026-06-20T12:00:00.000Z",
+      },
+    };
+    expect(latestProviderTurnTokenUsage([oldTurn], projection, rolledProviderThread)).toBeNull();
+
+    const newTurn = {
+      providerThreadId,
+      runAttemptId: epoch1Attempt,
+      tokenUsage: {
+        usedTokens: 18_000,
+        maxTokens: 1_048_576,
+        updatedAt: "2026-06-20T12:05:00.000Z",
+      },
+    };
+    expect(
+      latestProviderTurnTokenUsage([oldTurn, newTurn], projection, rolledProviderThread)
+        ?.usedTokens,
+    ).toBe(18_000);
   });
 
   const sourceUsage = {

@@ -11,6 +11,7 @@ import type {
 import { isCompactionCommandMessage, withMessageSenderNote } from "@t3tools/contracts";
 
 import * as Config from "effect/Config";
+import * as DateTime from "effect/DateTime";
 
 export const DEFAULT_HANDOFF_TOKEN_CAP = 16_000;
 const HANDOFF_BYTE_CAP = 64_000;
@@ -35,13 +36,9 @@ export function latestNativeContextUsage(
         reportedAt: string;
       }
     | undefined;
+  let latestAcceptedRun: OrchestrationV2ThreadProjection["runs"][number] | undefined;
   for (const turn of projection.providerTurns) {
-    if (
-      turn.providerThreadId !== providerThread.id ||
-      turn.runAttemptId === null ||
-      !turn.tokenUsage
-    )
-      continue;
+    if (turn.providerThreadId !== providerThread.id || turn.runAttemptId === null) continue;
     const attempt = attempts.get(turn.runAttemptId);
     if (
       attempt?.nativeThreadId !== nativeId ||
@@ -50,12 +47,14 @@ export function latestNativeContextUsage(
     )
       continue;
     const run = runs.get(attempt.runId);
+    if (!run || run.status === "rolled_back") continue;
     if (
-      !run ||
-      run.status === "rolled_back" ||
-      (latest && latest.reportedAt >= turn.tokenUsage.updatedAt)
-    )
-      continue;
+      turn.promptDropped !== true &&
+      (latestAcceptedRun === undefined || run.ordinal > latestAcceptedRun.ordinal)
+    ) {
+      latestAcceptedRun = run;
+    }
+    if (!turn.tokenUsage || (latest && latest.reportedAt >= turn.tokenUsage.updatedAt)) continue;
     latest = {
       usage: {
         usedTokens: turn.tokenUsage.usedTokens,
@@ -65,6 +64,23 @@ export function latestNativeContextUsage(
       },
       modelSelection: run.modelSelection,
       reportedAt: turn.tokenUsage.updatedAt,
+    };
+  }
+  if (
+    latest === undefined &&
+    latestAcceptedRun !== undefined &&
+    providerThread.contextUsage != null
+  ) {
+    return {
+      usage: {
+        usedTokens: providerThread.contextUsage.usedTokens,
+        ...(providerThread.contextUsage.maxTokens != null &&
+        providerThread.contextUsage.maxTokens > 0
+          ? { maxTokens: providerThread.contextUsage.maxTokens }
+          : {}),
+      },
+      modelSelection: latestAcceptedRun.modelSelection,
+      reportedAt: DateTime.formatIso(providerThread.updatedAt),
     };
   }
   return latest;

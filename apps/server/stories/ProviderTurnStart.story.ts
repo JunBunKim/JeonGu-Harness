@@ -527,4 +527,59 @@ describe("Regressions: Provider turn startup", () => {
       ),
     );
   });
+
+  it.effect(
+    "rolls over Antigravity at >= 200K tokens and does not falsely re-trigger from stale prior-epoch usage",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const thread = Thread.ref("rollover-antigravity-epoch");
+        const initialNativeId = `native:antigravity:${thread}`;
+        const rolledNativeId = `${initialNativeId}:epoch-1`;
+        const agyStory = Story.make({
+          name: "rollover-antigravity-epoch",
+          databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+          providers: {
+            antigravity: {
+              driver: "antigravity",
+              supportsFreshNativeThread: true,
+            },
+          },
+          settings: { nativeContextRollover: true },
+        });
+
+        yield* agyStory(
+          Story.when(Thread.create(thread)),
+          Story.when(Thread.send(thread, "Turn one")),
+          Story.turnStarts(thread, "Turn one"),
+          Story.emit(Provider.contextUsage(thread, { usedTokens: 227_000, maxTokens: 1_048_576 })),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.runs(thread, ["completed"]),
+
+          Story.when(Thread.send(thread, "Turn two")),
+          Story.turnStarts(thread, /Turn two/),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.projection(thread, ({ providerThreads }) => {
+            assert.equal(providerThreads[0]?.nativeThreadRef?.nativeId, rolledNativeId);
+            assert.isNull(providerThreads[0]?.contextUsage);
+          }),
+
+          Story.when(Thread.send(thread, "Turn three")),
+          Story.turnStarts(thread, "Turn three"),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.projection(thread, ({ providerThreads }) => {
+            assert.equal(providerThreads[0]?.nativeThreadRef?.nativeId, rolledNativeId);
+          }),
+        );
+
+        const epoch = yield* latestRolloverEpoch(thread);
+        assert.isNotNull(epoch);
+        assert.equal(epoch?.epoch, 1);
+        assert.equal(epoch?.previousNativeThreadId, initialNativeId);
+        assert.equal(epoch?.newNativeThreadId, rolledNativeId);
+        assert.equal(epoch?.triggerTokens, 227_000);
+        assert.equal(epoch?.thresholdTokens, 200_000);
+        assert.isTrue(epoch?.handoffVerified);
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
 });

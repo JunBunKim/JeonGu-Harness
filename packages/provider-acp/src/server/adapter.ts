@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2ProviderTurnTokenUsage,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
@@ -2108,6 +2109,7 @@ interface ActiveAcpTurn {
       }
     | undefined;
   contextUsage: ThreadTokenUsageSnapshot | null;
+  tokenUsage: OrchestrationV2ProviderTurnTokenUsage | undefined;
   nativeMetadata: OrchestrationV2ProviderThreadNativeMetadata | null;
   readonly tools: Map<string, AcpToolCallState & { readonly backgroundCommandTaskId?: string }>;
   /** Confirmed T3 MCP tool outputs keyed by `${toolCallId}\0${tool}\0${inputHash}`. */
@@ -3768,6 +3770,31 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const maxTokens = flavor.getModelContextWindow?.(selection, setup);
           return maxTokens === undefined ? usage : { ...usage, maxTokens };
         });
+        const acpTurnTokenUsage = (
+          usage: ThreadTokenUsageSnapshot,
+          updatedAt: DateTime.Utc,
+        ): OrchestrationV2ProviderTurnTokenUsage => ({
+          usedTokens: usage.usedTokens,
+          ...(usage.maxTokens === undefined ? {} : { maxTokens: usage.maxTokens }),
+          ...(usage.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
+          ...(usage.cachedInputTokens === undefined
+            ? {}
+            : { cachedInputTokens: usage.cachedInputTokens }),
+          ...(usage.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
+          ...(usage.reasoningOutputTokens === undefined
+            ? {}
+            : { reasoningOutputTokens: usage.reasoningOutputTokens }),
+          ...(usage.autoCompactThreshold === undefined
+            ? {}
+            : { autoCompactThreshold: usage.autoCompactThreshold }),
+          updatedAt: DateTime.formatIso(updatedAt),
+        });
+        let recordTurnContextUsage: (
+          context: ActiveAcpTurn | null,
+          sessionId: string,
+          usage: ThreadTokenUsageSnapshot,
+          live: boolean,
+        ) => Effect.Effect<void> = () => Effect.void;
         const publishProviderThreadState = Effect.fnUntraced(function* (
           sessionId: string,
           context: ActiveAcpTurn | null,
@@ -3830,7 +3857,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             new Map(current).set(notification.sessionId, usage),
           );
           const context = yield* Ref.get(activeTurn);
-          if (context?.nativeThreadId === notification.sessionId) context.contextUsage = usage;
+          yield* recordTurnContextUsage(context, notification.sessionId, usage, live);
           if (live) yield* publishProviderThreadState(notification.sessionId, context);
         });
         let scheduleDeferredFinalize: (context: ActiveAcpTurn) => Effect.Effect<void> = () =>
@@ -7180,6 +7207,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             };
             if (status === "completed") {
               context.contextUsage = null;
+              context.tokenUsage = undefined;
               yield* Ref.update(contextUsageBySessionId, (current) => {
                 const updated = new Map(current);
                 updated.delete(context.nativeThreadId);
@@ -8412,9 +8440,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* Ref.update(contextUsageBySessionId, (current) =>
                 new Map(current).set(notification.sessionId, stateEvent.usage),
               );
-              if (context?.nativeThreadId === notification.sessionId) {
-                context.contextUsage = stateEvent.usage;
-              }
+              yield* recordTurnContextUsage(
+                context,
+                notification.sessionId,
+                stateEvent.usage,
+                true,
+              );
             } else {
               const metadata = yield* Ref.modify(nativeMetadataBySessionId, (current) => {
                 const merged = {
@@ -11258,6 +11289,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           status,
           startedAt: context.startedAt,
           completedAt,
+          ...(context.tokenUsage === undefined ? {} : { tokenUsage: context.tokenUsage }),
           ...(status === "running" || status === "pending"
             ? {}
             : {
@@ -11270,6 +11302,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   flavor.geminiPromptUsage,
                 ),
               }),
+        });
+        recordTurnContextUsage = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn | null,
+          sessionId: string,
+          usage: ThreadTokenUsageSnapshot,
+          live: boolean,
+        ) {
+          if (context?.nativeThreadId !== sessionId) return;
+          context.contextUsage = usage;
+          if (!live || context.finalized) return;
+          context.tokenUsage = acpTurnTokenUsage(usage, yield* DateTime.now);
+          yield* emitProviderEvent({
+            type: "provider_turn.updated",
+            driver,
+            threadId: context.input.threadId,
+            providerTurn: providerTurnPayload(context, "running", null),
+          });
         });
 
         const terminalizeOpenSubagents = Effect.fnUntraced(function* (
@@ -11491,6 +11540,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             !context.tools.keys().some((id) => id.startsWith("acp-compaction:"))
           ) {
             context.contextUsage = null;
+            context.tokenUsage = undefined;
             yield* Ref.update(contextUsageBySessionId, (current) => {
               const updated = new Map(current);
               updated.delete(context.nativeThreadId);
@@ -12970,6 +13020,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               reasoning: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
               closingAssistantSegments: [],
               contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
+              tokenUsage: undefined,
               nativeMetadata: initialNativeMetadata,
               tools: new Map(),
               claimedToolResults: new Map(),

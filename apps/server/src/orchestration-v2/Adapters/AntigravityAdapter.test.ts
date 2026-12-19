@@ -3102,6 +3102,62 @@ describe("AntigravityAdapter executed model", () => {
       );
     }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "stamps providerTurn.tokenUsage from live usage_update without leaking across turns or child sessions",
+    () =>
+      Effect.gen(function* () {
+        let promptCalls = 0;
+        const agy = yield* openAgyHarness({
+          runtime: {
+            onPrompt: (_prompt, _opts, ctrl) =>
+              Effect.gen(function* () {
+                promptCalls += 1;
+                if (promptCalls === 1) {
+                  yield* ctrl.emitSessionUpdate(u.msg("First reply"));
+                  yield* ctrl.emitSessionUpdate({
+                    sessionUpdate: "usage_update",
+                    used: 225_000,
+                    size: 1_048_576,
+                  });
+                } else {
+                  yield* ctrl.emitSessionUpdate(
+                    { sessionUpdate: "usage_update", used: 999_000, size: 1_048_576 },
+                    "child-session-1",
+                  );
+                  yield* ctrl.emitSessionUpdate(u.msg("Second reply"));
+                }
+                return END_TURN;
+              }),
+          },
+        });
+
+        const first = yield* agy.thread.turn("turn one");
+        assert.equal(first.terminal.status, "completed");
+        const firstUpdates = agy.harness
+          .eventsOf("provider_turn.updated")
+          .filter((e) => e.providerTurn.id === first.terminal.providerTurnId);
+        const firstRunningUsage = firstUpdates.find(
+          (e) => e.providerTurn.status === "running" && e.providerTurn.tokenUsage !== undefined,
+        )?.providerTurn.tokenUsage;
+        const firstCompletedUsage = firstUpdates.find((e) => e.providerTurn.status === "completed")
+          ?.providerTurn.tokenUsage;
+        assert.equal(firstRunningUsage?.usedTokens, 225_000);
+        assert.equal(firstRunningUsage?.maxTokens, 1_048_576);
+        assert.equal(firstCompletedUsage?.usedTokens, 225_000);
+        assert.equal(firstCompletedUsage?.maxTokens, 1_048_576);
+
+        const second = yield* agy.thread.turn("turn two");
+        assert.equal(second.terminal.status, "completed");
+        const secondUpdates = agy.harness
+          .eventsOf("provider_turn.updated")
+          .filter((e) => e.providerTurn.id === second.terminal.providerTurnId);
+        assert.isUndefined(
+          secondUpdates.find((e) => e.providerTurn.tokenUsage !== undefined)?.providerTurn
+            .tokenUsage,
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 describe("AntigravityAdapter runtime mode ceiling", () => {

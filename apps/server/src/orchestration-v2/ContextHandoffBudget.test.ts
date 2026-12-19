@@ -4,15 +4,20 @@ import {
   type ChatAttachment,
   ContextHandoffId,
   MessageId,
+  NodeId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
   OrchestrationV2ContextHandoff,
   type OrchestrationV2HistoricalMessage,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2Run,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -25,6 +30,7 @@ import {
   handoffCoverage,
   historyCost,
   historyResponseItems,
+  latestNativeContextUsage,
   limitCommandOutput,
   selectHistory,
   historicalMessage,
@@ -1085,5 +1091,90 @@ describe("handoff integrity and tier defaults", () => {
     ]);
     // Tier 2 is omitted from policy.tiers: must fail closed instead of falling back to TIER_DEFAULTS.
     assert.isNull(resolveCrossThreadHandoffDefaultSelection(policy, "codex", 2));
+  });
+});
+
+describe("latestNativeContextUsage", () => {
+  const selection = { instanceId: ProviderInstanceId.make("antigravity"), model: "gemini-4-neon" };
+  const agy = ProviderDriverKind.make("antigravity");
+  const runId = RunId.make("run:1");
+  const attemptId = RunAttemptId.make("attempt:1");
+  const nodeId = NodeId.make("node:1");
+  const usageFor = (input: {
+    readonly threadNativeId: string;
+    readonly attemptNativeId?: string;
+    readonly contextUsage?: OrchestrationV2ProviderThread["contextUsage"];
+    readonly runStatus?: OrchestrationV2Run["status"];
+    readonly tokenUsage?: OrchestrationV2ProviderTurn["tokenUsage"];
+    readonly promptDropped?: true;
+  }) => {
+    const pt: OrchestrationV2ProviderThread = {
+      ...providerThread,
+      driver: agy,
+      providerInstanceId: selection.instanceId,
+      nativeThreadRef: { driver: agy, strength: "strong", nativeId: input.threadNativeId },
+      contextUsage: input.contextUsage ?? null,
+    };
+    const projection = {
+      runs: [
+        {
+          id: runId,
+          ordinal: 1,
+          status: input.runStatus ?? "completed",
+          modelSelection: selection,
+        },
+      ],
+      attempts: [
+        {
+          id: attemptId,
+          runId,
+          providerThreadId: pt.id,
+          rootNodeId: nodeId,
+          nativeThreadId: input.attemptNativeId ?? "native:epoch-0",
+        },
+      ],
+      providerTurns: [
+        {
+          id: ProviderTurnId.make("turn:1"),
+          providerThreadId: pt.id,
+          nodeId,
+          runAttemptId: attemptId,
+          ...(input.tokenUsage === undefined ? {} : { tokenUsage: input.tokenUsage }),
+          ...(input.promptDropped ? { promptDropped: true as const } : {}),
+        },
+      ],
+    } as unknown as Parameters<typeof latestNativeContextUsage>[0];
+    return latestNativeContextUsage(projection, pt)?.usage;
+  };
+
+  it("prefers turn.tokenUsage and falls back to providerThread.contextUsage only on the same native session", () => {
+    const legacy = { usedTokens: 466_677, maxTokens: 1_048_576 };
+    const stamped = { usedTokens: 225_000, maxTokens: 1_048_576 };
+    assert.deepEqual(
+      usageFor({
+        threadNativeId: "native:epoch-0",
+        contextUsage: { usedTokens: 100_000, maxTokens: 1_048_576 },
+        tokenUsage: { ...stamped, updatedAt: "2026-09-17T00:00:00Z" },
+      }),
+      stamped,
+    );
+    assert.deepEqual(usageFor({ threadNativeId: "native:epoch-0", contextUsage: legacy }), legacy);
+    assert.isUndefined(
+      usageFor({
+        threadNativeId: "native:epoch-1",
+        contextUsage: legacy,
+        tokenUsage: { ...legacy, updatedAt: "2026-09-17T00:00:00Z" },
+      }),
+    );
+    assert.isUndefined(
+      usageFor({
+        threadNativeId: "native:epoch-0",
+        runStatus: "rolled_back",
+        contextUsage: legacy,
+      }),
+    );
+    assert.isUndefined(
+      usageFor({ threadNativeId: "native:epoch-0", promptDropped: true, contextUsage: legacy }),
+    );
   });
 });

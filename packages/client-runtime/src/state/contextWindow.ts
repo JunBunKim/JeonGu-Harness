@@ -65,15 +65,38 @@ export function keptProviderTurns(
  * the previous provider's report behind. Without an active provider thread, every turn is a candidate.
  */
 export function latestProviderTurnTokenUsage(
-  turns: ReadonlyArray<Pick<OrchestrationV2ProviderTurn, "providerThreadId" | "tokenUsage">>,
-  projection?: Pick<ThreadStructure, "thread" | "contextTransfers"> | null,
-  providerThread?: Pick<OrchestrationV2ProviderThread, "id" | "contextUsage"> | null,
+  turns: ReadonlyArray<
+    Pick<OrchestrationV2ProviderTurn, "providerThreadId" | "tokenUsage"> & {
+      readonly runAttemptId?: OrchestrationV2ProviderTurn["runAttemptId"];
+    }
+  >,
+  projection?:
+    | (Pick<ThreadStructure, "thread" | "contextTransfers"> & {
+        readonly attempts?: ReadonlyArray<
+          Pick<ThreadStructure["attempts"][number], "id" | "nativeThreadId">
+        >;
+      })
+    | null,
+  providerThread?:
+    | (Pick<OrchestrationV2ProviderThread, "id" | "contextUsage"> & {
+        readonly nativeThreadRef?: OrchestrationV2ProviderThread["nativeThreadRef"];
+      })
+    | null,
 ): OrchestrationV2ProviderTurnTokenUsage | null {
+  const activeNativeId = providerThread?.nativeThreadRef?.nativeId;
+  const attemptsById =
+    activeNativeId !== undefined && projection?.attempts !== undefined
+      ? new Map(projection.attempts.map((attempt) => [attempt.id, attempt]))
+      : undefined;
   let latest: OrchestrationV2ProviderTurnTokenUsage | null = null;
   let latestMs = 0;
-  for (const { providerThreadId, tokenUsage } of turns) {
+  for (const { providerThreadId, runAttemptId, tokenUsage } of turns) {
     if (tokenUsage === undefined) continue;
     if (providerThread != null && providerThreadId !== providerThread.id) continue;
+    if (activeNativeId !== undefined && attemptsById !== undefined && runAttemptId != null) {
+      const attemptNativeId = attemptsById.get(runAttemptId)?.nativeThreadId;
+      if (attemptNativeId !== undefined && attemptNativeId !== activeNativeId) continue;
+    }
     const ms = Date.parse(tokenUsage.updatedAt);
     // Ties go to the later entry, since live upserts append.
     if (latest === null || ms >= latestMs) {
