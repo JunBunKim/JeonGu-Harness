@@ -254,8 +254,7 @@ export function tailLogLines(
   text: string,
   lines: number,
 ): { readonly log: string; readonly truncated: boolean } {
-  const hasCr = text.includes("\r");
-  const all = text.replace(hasCr ? /\r?\n$/ : /\n$/, "").split(hasCr ? /\r?\n/ : "\n");
+  const all = text.replace(/\n$/, "").split("\n");
   const log = collapseCarriageReturns(all.slice(-lines).join("\n"));
   if (log.length <= LOG_TAIL_MAX_CHARS) return { log, truncated: all.length > lines };
   const start = log.length - LOG_TAIL_MAX_CHARS;
