@@ -86,6 +86,7 @@ const AGENT_OPTIONS = [
   "workspace",
   "runtimeMode",
   "interactionMode",
+  "rolePolicy",
   "excludeFamily",
   "retryDeadTurn",
 ];
@@ -99,6 +100,7 @@ const NEW_THREAD_OPTIONS = [
   "workspace",
   "runtimeMode",
   "interactionMode",
+  "rolePolicy",
   "excludeFamily",
 ] as const;
 
@@ -247,12 +249,14 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   const launch: AgentLaunch | undefined =
     options.workspace === undefined &&
     options.runtimeMode === undefined &&
-    options.interactionMode === undefined
+    options.interactionMode === undefined &&
+    options.rolePolicy === undefined
       ? undefined
       : {
           workspace: options.workspace,
           runtimeMode: options.runtimeMode,
           interactionMode: options.interactionMode,
+          rolePolicy: options.rolePolicy,
         };
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);

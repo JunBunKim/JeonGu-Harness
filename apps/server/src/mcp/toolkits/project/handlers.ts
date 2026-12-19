@@ -63,6 +63,7 @@ import {
   refuseAgentModePick,
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
+import { inheritRolePolicyForChild } from "../../../jeongu/workflowRolePolicy.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
@@ -751,6 +752,9 @@ const launchesThread = McpToolAccess.startsThreads(
             (provider) => provider.instanceId === modelSelection.instanceId,
           )?.supportedRuntimeModes,
         });
+      }
+      if (caller !== undefined) {
+        yield* inheritRolePolicyForChild(caller.id, threadId);
       }
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,

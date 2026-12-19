@@ -24,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import {
   decideDispatch,
   DispatchPolicyReader,
@@ -79,6 +80,7 @@ const make = Effect.gen(function* () {
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const settings = yield* ServerSettings.ServerSettingsService;
   const dispatchPolicyReader = yield* DispatchPolicyReader;
+  const rolePolicies = yield* Effect.serviceOption(WorkflowRolePolicyStore);
   const digest = yield* Digest.Digest;
   const linked = yield* WorkflowAgentLinks.make;
   const forge = yield* WorkflowForge;
@@ -185,6 +187,8 @@ const make = Effect.gen(function* () {
       const id = yield* idOf(input.key);
       const environment = elsewhere(input.environment);
       if (environment !== undefined) {
+        if (input.launch?.rolePolicy)
+          return yield* new WorkflowAgentError({ reason: "`rolePolicy` refused on linked env." });
         if (input.excludeFamily !== undefined) {
           if (input.thread !== undefined) {
             return yield* new WorkflowAgentError({
@@ -327,16 +331,28 @@ const make = Effect.gen(function* () {
           };
         }
       }
+      const threadId = ThreadId.make(id);
+      const rp = input.launch?.rolePolicy;
+      if (rp && Option.isNone(rolePolicies))
+        return yield* new WorkflowAgentError({
+          reason: "`rolePolicy` requires store (fail-closed).",
+        });
+      const bound =
+        rp && Option.isSome(rolePolicies)
+          ? yield* rolePolicies.value
+              .bindImmutable(threadId, rp)
+              .pipe(Effect.mapError((e) => new WorkflowAgentError({ reason: e.message })))
+          : undefined;
       const launched = yield* launches
         .launch({
           commandId,
-          threadId: ThreadId.make(id),
+          threadId,
           projectId,
           title: input.title,
           titleRenamed: true,
           modelSelection,
           runtimeMode: input.launch?.runtimeMode ?? defaults.defaultRuntimeMode,
-          interactionMode: input.launch?.interactionMode ?? "default",
+          interactionMode: bound?.readOnly ? "plan" : (input.launch?.interactionMode ?? "default"),
           workspaceStrategy: input.launch?.workspace ?? { type: "root" },
           initialMessage: { messageId, text: input.prompt, attachments: [], ...outputSchema },
           createdBy: "system",

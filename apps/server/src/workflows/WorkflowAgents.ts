@@ -10,6 +10,7 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import type { WorkflowRolePolicy } from "../jeongu/workflowRolePolicy.ts";
 import { type Family, familyOf } from "../orchestration-v2/ProposalGate.ts";
 import type { IssueAddress } from "./WorkflowForge.ts";
 
@@ -35,6 +36,7 @@ export interface AgentLaunch {
   readonly workspace?: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
   readonly runtimeMode?: RuntimeMode | undefined;
   readonly interactionMode?: ProviderInteractionMode | undefined;
+  readonly rolePolicy?: WorkflowRolePolicy | undefined;
 }
 
 export const AgentTurn = Schema.Struct({
@@ -65,7 +67,7 @@ export type AgentResult = typeof AgentResult.Type;
 /** What a continued thread says to options that only shape a new one. */
 export const launchOnContinue = new WorkflowAgentError({
   reason:
-    "`workspace`, `runtimeMode` and `interactionMode` shape a new thread. A continued `thread` keeps how it started.",
+    "`workspace`, `runtimeMode`, `interactionMode` and `rolePolicy` shape a new thread. A continued `thread` keeps how it started.",
 });
 
 /** A project named by its folder instead of its id. */

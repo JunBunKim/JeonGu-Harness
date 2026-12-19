@@ -65,6 +65,7 @@ describe("JeonGuMigrations", () => {
         "jeongu_owner_title_locks",
         "jeongu_rollover_epochs",
         "jeongu_settlement_holds",
+        "jeongu_workflow_role_policies",
       ]);
       const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
         SELECT name, sql FROM sqlite_master
@@ -95,6 +96,7 @@ describe("JeonGuMigrations", () => {
       yield* sql`INSERT INTO jeongu_rollover_epochs (thread_id, epoch, provider_thread_id, previous_native_thread_id, new_native_thread_id, trigger_tokens, threshold_tokens, created_at) VALUES ('thread-1', 1, 'prov-1', 'native-0', 'native-1', 280000, 250000, '2026-12-18T12:00:00.000Z')`;
       yield* sql`INSERT INTO jeongu_settlement_holds (thread_id, hold_kind, hold_key, reason, created_at, expires_at) VALUES ('thread-1', 'child_task', 'task-1', 'waiting on child', '2026-12-18T12:00:00.000Z', NULL)`;
       yield* sql`INSERT INTO jeongu_owner_title_locks (thread_id, locked_title, locked_by, locked_at) VALUES ('thread-1', 'Pinned title', 'owner', '2026-12-18T12:00:00.000Z')`;
+      yield* sql`INSERT INTO jeongu_workflow_role_policies (thread_id, policy_json, created_at) VALUES ('thread-1', '{"readOnly":true}', '2026-12-18T12:00:00.000Z')`;
 
       assert.deepStrictEqual(yield* runJeonGuMigrations(), []);
       const [epoch] = yield* sql<{

@@ -26,6 +26,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
+import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -729,4 +730,19 @@ it.effect("refuses to build a thread-bound tool that outside clients would be of
       "reads_as_caller acts as its calling thread",
     );
   }),
+);
+
+it.effect("enforces caller rolePolicy across McpToolAccess gates", () =>
+  Effect.gen(function* () {
+    const store = yield* WorkflowRolePolicyStore;
+    yield* store.bindImmutable(fullAccessThreadId, { allowWorkflowControl: false });
+    yield* store.bindImmutable(supervisedThreadId, { allowDelegation: false });
+    yield* store.bindImmutable(backgroundThreadId, { readOnly: true });
+    expect(yield* call("writes_owner_work", fullAccess)).toBe("capability_denied");
+    expect(yield* call("writes_as_caller", fullAccess)).toBe("ran");
+    expect(yield* call("starts_threads", supervised)).toBe("capability_denied");
+    expect(yield* call("writes_threads", supervised)).toBe("capability_denied");
+    expect(yield* call("writes_as_caller", background)).toBe("capability_denied");
+    expect(yield* call("acts_as_caller", background)).toBe("ran");
+  }).pipe(Effect.provide(WorkflowRolePolicyStore.layer.pipe(Layer.provideMerge(probeServer())))),
 );

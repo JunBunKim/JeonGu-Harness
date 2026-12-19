@@ -74,6 +74,7 @@ import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as ProposalCardService from "../proposal/ProposalCardService.ts";
 import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
 import * as SqliteRetention from "../jeongu/sqliteRetention.ts";
+import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 
@@ -89,6 +90,7 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
 const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
   Layer.provide(layerWorkspaceFoldersProvided),
   Layer.provide(ProjectStore.layer),
+  Layer.provide(WorkflowRolePolicyStore.layer),
 );
 
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(
@@ -467,6 +469,7 @@ export const layerProduction = Layer.mergeAll(
   SqliteRetention.layerWorker,
 ).pipe(
   Layer.provideMerge(JeonGuModeStore.layer),
+  Layer.provideMerge(WorkflowRolePolicyStore.layer),
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),

@@ -20,6 +20,7 @@ import { McpSchema } from "effect/ai";
 import type { Tool, Toolkit } from "effect/ai";
 
 import { INTERROGATE_DENY_MESSAGE, isInterrogateMode } from "../jeongu/interrogatePolicy.ts";
+import { assertRolePolicyAllowsMcp, type RolePolicyMcpGate } from "../jeongu/workflowRolePolicy.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -177,6 +178,9 @@ const assertNotInterrogateCaller = (caller: Caller) =>
       )
     : Effect.void;
 
+const role = (gate: RolePolicyMcpGate) => (caller: Caller) =>
+  assertRolePolicyAllowsMcp(caller.scope.thread?.threadId, gate);
+
 export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
     (params: P) =>
@@ -193,6 +197,7 @@ export const writesAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<
       requireThreadCaller.pipe(
         Effect.andThen(writingCaller),
         Effect.tap(assertNotInterrogateCaller),
+        Effect.tap(role("write")),
         Effect.flatMap(() => handle(params)),
       ),
     undefined,
@@ -214,6 +219,7 @@ export const writes = <P, A, E, R>(
     (params: P) =>
       orchestratingCaller.pipe(
         Effect.tap(assertNotInterrogateCaller),
+        Effect.tap(role("control")),
         Effect.tap((caller) =>
           options?.linkedCallers === "allowed"
             ? Effect.void
@@ -224,7 +230,8 @@ export const writes = <P, A, E, R>(
         ),
         Effect.flatMap(() => handle(params)),
       ),
-    () => orchestratingCaller.pipe(Effect.tap(assertNotInterrogateCaller)),
+    () =>
+      orchestratingCaller.pipe(Effect.tap(assertNotInterrogateCaller), Effect.tap(role("control"))),
   );
 
 /**
@@ -236,6 +243,7 @@ export const writesOwnerWork = <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => {
   const check = orchestratingCaller.pipe(
+    Effect.tap(role("control")),
     Effect.tap((caller) => assertNotLinked(caller, what)),
     Effect.tap((caller) => assertBroadestAccess(caller, what)),
   );
@@ -251,10 +259,11 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
     (params: P) =>
       writingCaller.pipe(
         Effect.tap(assertNotInterrogateCaller),
+        Effect.tap(role("write")),
         Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
         Effect.flatMap(() => handle(params)),
       ),
-    () => writingCaller.pipe(Effect.tap(assertNotInterrogateCaller)),
+    () => writingCaller.pipe(Effect.tap(assertNotInterrogateCaller), Effect.tap(role("write"))),
   );
 
 export const writesThreads = <P, A, E, R>(
@@ -264,7 +273,7 @@ export const writesThreads = <P, A, E, R>(
   declare(
     (params: P) =>
       Effect.gen(function* () {
-        const caller = yield* writingCaller;
+        const caller = yield* writingCaller.pipe(Effect.tap(role("delegate")));
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
           const target = yield* caller.threads
@@ -288,7 +297,7 @@ export const writesThreads = <P, A, E, R>(
           ),
         );
       }),
-    () => writingCaller,
+    () => writingCaller.pipe(Effect.tap(role("delegate"))),
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
@@ -334,11 +343,14 @@ export const startsThreads = <P, A, E, R>(
   return declare(
     (params: P) =>
       Effect.gen(function* () {
-        const caller = yield* writingCaller;
+        const caller = yield* writingCaller.pipe(Effect.tap(role("start")));
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
         return yield* handle(params, yield* started(caller, params));
       }),
-    (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
+    (params: P) =>
+      Effect.flatMap(writingCaller.pipe(Effect.tap(role("remoteStart"))), (caller) =>
+        started(caller, params),
+      ),
   );
 };
 
@@ -398,6 +410,7 @@ export const writesEnvironment = <P, A, E, R>(
   },
 ) => {
   const check = orchestratingCaller.pipe(
+    Effect.tap(role("control")),
     Effect.tap((caller) =>
       options?.linkedCallers === "allowed"
         ? Effect.void
@@ -412,6 +425,7 @@ export const writesEnvironment = <P, A, E, R>(
     // Linked work never reaches a link at all; that is checked as the call goes.
     () =>
       orchestratingCaller.pipe(
+        Effect.tap(role("control")),
         Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
       ),
   );
