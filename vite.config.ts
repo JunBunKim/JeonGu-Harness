@@ -5,6 +5,7 @@ import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
 import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
+import legacyWebTimerAllowlist from "./oxlint-plugin-t3code/legacy-web-timer-allowlist.json" with { type: "json" };
 
 const TEST_EXCLUDE = [
   "**/.repos/**",
@@ -577,6 +578,17 @@ export default defineConfig({
         ],
         excludeFiles: legacyMockSoupAllowlist,
         rules: { "t3code/no-mock-soup-in-tests": "error" },
+      },
+      {
+        files: ["apps/web/src/**/*.{ts,tsx}"],
+        excludeFiles: [
+          "**/*.{test,spec,story,testkit}.{ts,tsx}",
+          "**/test/**",
+          "**/tests/**",
+          "**/testkit/**",
+          ...legacyWebTimerAllowlist,
+        ],
+        rules: { "t3code/no-imperative-timers-in-web": "error" },
       },
       {
         files: ["apps/web/src/**", "apps/mobile/src/**", "apps/desktop/src/**"],

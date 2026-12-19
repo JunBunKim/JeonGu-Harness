@@ -45,10 +45,12 @@ import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import {
   findAllowlistAdditions,
   LEGACY_MOCK_SOUP_ALLOWLIST_CEILING,
+  LEGACY_WEB_TIMER_ALLOWLIST_CEILING,
 } from "../oxlint-plugin-t3code/allowlistMonotonic.ts";
 import { vitePlusCommand } from "./check-changed-command.ts";
 
 const ALLOWLIST_PATH = "oxlint-plugin-t3code/legacy-mock-soup-allowlist.json";
+const WEB_TIMER_ALLOWLIST_PATH = "oxlint-plugin-t3code/legacy-web-timer-allowlist.json";
 const decodeAllowlistJson = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Array(Schema.String)),
 );
@@ -394,6 +396,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // Ignored generated sources, declarations, env files, and install state affect check results.
   // Hash each category separately so a post-run mismatch names which kind of input changed.
   const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
+  // Set T3_ALLOW_UPSTREAM_ALLOWLIST_REFRESH=1 for upstream Nightly imports that refresh the web-timer allowlist.
+  const allowUpstreamAllowlistRefresh =
+    Option.getOrElse(
+      yield* Config.option(Config.String("T3_ALLOW_UPSTREAM_ALLOWLIST_REFRESH")),
+      () => "",
+    ) === "1";
   const hashFiles = Effect.fn("checkChanged.hashFiles")(function* (
     fileList: ReadonlyArray<string>,
     prefix?: Uint8Array,
@@ -448,7 +456,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     };
     const keyHash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
-    keyHash.update(`${process.version}\0${base}\0${ci}\0`);
+    keyHash.update(
+      `${process.version}\0${base}\0${ci}\0${allowUpstreamAllowlistRefresh ? "1" : ""}\0`,
+    );
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
       keyHash.update(`${category}:${categories[category]}\0`);
     }
@@ -660,42 +670,63 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         ];
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
-  const checkAllowlistMonotonic = Effect.gen(function* () {
-    const currentRaw = yield* fs.readFileString(inRoot(ALLOWLIST_PATH));
-    const current = decodeAllowlistJson(currentRaw);
-    const uniqueCount = new Set(current).size;
-    if (uniqueCount !== current.length) {
-      return { ok: false, output: `${ALLOWLIST_PATH} contains duplicate entries.` };
-    }
-    if (current.length > LEGACY_MOCK_SOUP_ALLOWLIST_CEILING) {
-      return {
-        ok: false,
-        output: `${ALLOWLIST_PATH} exceeds frozen ceiling ${LEGACY_MOCK_SOUP_ALLOWLIST_CEILING} (${current.length}). Only removals are permitted.`,
-      };
-    }
-    const baseRaw = yield* git(root, ["show", `${base}:${ALLOWLIST_PATH}`]).pipe(
-      Effect.map((stdout) => stdout.toString("utf8")),
-      Effect.orElseSucceed(() => undefined),
-    );
-    if (baseRaw !== undefined) {
-      const baseEntries = decodeAllowlistJson(baseRaw);
-      const added = findAllowlistAdditions(baseEntries, current);
-      if (added.length > 0) {
+  const checkAllowlistMonotonic = Effect.fnUntraced(
+    function* (allowlistPath: string, ceiling: number, allowRefresh = false) {
+      const currentRaw = yield* fs.readFileString(inRoot(allowlistPath));
+      const current = decodeAllowlistJson(currentRaw);
+      if (new Set(current).size !== current.length) {
+        return { ok: false, output: `${allowlistPath} contains duplicate entries.` };
+      }
+      if (!allowRefresh && current.length > ceiling) {
         return {
           ok: false,
-          output: `${ALLOWLIST_PATH} is monotonic-downward only; remove added entries:\n${added.join("\n")}`,
+          output: `${allowlistPath} exceeds frozen ceiling ${ceiling} (${current.length}). Only removals are permitted.`,
         };
       }
-    }
-    return { ok: true, output: `${ALLOWLIST_PATH}: ${current.length} entries (monotonic ok).` };
-  }).pipe(
+      if (!allowRefresh) {
+        const baseRaw = yield* git(root, ["show", `${base}:${allowlistPath}`]).pipe(
+          Effect.map((stdout) => stdout.toString("utf8")),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (baseRaw !== undefined) {
+          const added = findAllowlistAdditions(decodeAllowlistJson(baseRaw), current);
+          if (added.length > 0) {
+            return {
+              ok: false,
+              output: `${allowlistPath} is monotonic-downward only; remove added entries:\n${added.join("\n")}`,
+            };
+          }
+        }
+      }
+      return {
+        ok: true,
+        output: `${allowlistPath}: ${current.length} entries (${allowRefresh ? "upstream refresh allowed" : "monotonic ok"}).`,
+      };
+    },
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     Effect.catch((error) => Effect.succeed({ ok: false, output: String(error) })),
   );
 
   const steps: Array<Step<never>> = [
     ...(files.includes(ALLOWLIST_PATH)
-      ? [{ name: "mock-soup allowlist", run: checkAllowlistMonotonic }]
+      ? [
+          {
+            name: "mock-soup allowlist",
+            run: checkAllowlistMonotonic(ALLOWLIST_PATH, LEGACY_MOCK_SOUP_ALLOWLIST_CEILING),
+          },
+        ]
+      : []),
+    ...(files.includes(WEB_TIMER_ALLOWLIST_PATH)
+      ? [
+          {
+            name: "web-timer allowlist",
+            run: checkAllowlistMonotonic(
+              WEB_TIMER_ALLOWLIST_PATH,
+              LEGACY_WEB_TIMER_ALLOWLIST_CEILING,
+              allowUpstreamAllowlistRefresh,
+            ),
+          },
+        ]
       : []),
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...(preResults.length === 0 && present.length > 0
