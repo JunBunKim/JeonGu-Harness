@@ -16,9 +16,10 @@ const PROBE = "windows-job-packaged-probe.mjs";
 const SCHEMA = "t3-windows-job-probe/result@1";
 const RESULT_FILE = "windows-job-result.json";
 const PASS_LINE = "packaged Windows job checks passed";
-const OFF_LINE = "Windows job memory limits are off for Antigravity (T3CODE_WINDOWS_JOB_LIMITS)";
+const OFF_LINE =
+  "Windows job memory limits are off for Antigravity, Claude, and Codex (T3CODE_WINDOWS_JOB_LIMITS)";
 const ON_LINE =
-  "Windows job memory limits are on for Antigravity: 8192 MiB per process, 16384 MiB per job";
+  "Windows job memory limits are on: Antigravity (8192 MiB per process, 16384 MiB per job), Claude (8192 MiB per process, 16384 MiB per job), Codex (8192 MiB per process, 20480 MiB per job)";
 const MiB = 1024n * 1024n;
 const STARTUP_TIMEOUT_MS = 180_000;
 const SELF = NodeURL.fileURLToPath(import.meta.url);

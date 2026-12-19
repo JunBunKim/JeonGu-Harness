@@ -595,9 +595,33 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
 
       const oldRules = "<!-- BEGIN T3 STANDING RULES -->\nold\n<!-- END T3 STANDING RULES -->";
       const newRules = "<!-- BEGIN T3 STANDING RULES -->\nnew\n<!-- END T3 STANDING RULES -->";
+      const nextRules = "<!-- BEGIN T3 STANDING RULES -->\nv3\n<!-- END T3 STANDING RULES -->";
       yield* fs.writeFileString(userGemini, newRules);
       const managed = yield* syncProfile("managed", oldRules);
       expect(yield* fs.readFileString(managed.file)).toBe(newRules);
+
+      const outerWrapped = yield* syncProfile(
+        "outer-text",
+        `# Profile header\n\n${oldRules}\n\nLocal notes\n`,
+      );
+      expect(yield* fs.readFileString(outerWrapped.file)).toBe(
+        `# Profile header\n\n${newRules}\n\nLocal notes\n`,
+      );
+      yield* fs.writeFileString(userGemini, `Global preamble\n${nextRules}\nGlobal footer\n`);
+      yield* prepareAntigravityProfile({
+        profileDirectory: managed.profileDirectory,
+        ...opts,
+      });
+      expect(yield* fs.readFileString(managed.file)).toBe(
+        `Global preamble\n${nextRules}\nGlobal footer\n`,
+      );
+      yield* prepareAntigravityProfile({
+        profileDirectory: outerWrapped.profileDirectory,
+        ...opts,
+      });
+      expect(yield* fs.readFileString(outerWrapped.file)).toBe(
+        `# Profile header\n\n${nextRules}\n\nLocal notes\n`,
+      );
 
       const bespoke = yield* syncProfile("bespoke", "profile custom only");
       expect(yield* fs.readFileString(bespoke.file)).toBe("profile custom only");

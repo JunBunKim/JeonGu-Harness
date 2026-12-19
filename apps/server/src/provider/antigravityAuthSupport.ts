@@ -400,10 +400,22 @@ const encodeRuleCopies = Schema.encodeSync(RuleCopiesJson);
 const STANDING_RULES_BEGIN_MARKER = "<!-- BEGIN T3 STANDING RULES -->";
 const STANDING_RULES_END_MARKER = "<!-- END T3 STANDING RULES -->";
 
-const hasManagedStandingRulesMarkers = (text: string): boolean => {
+const standingRulesSpan = (text: string): readonly [number, number] | undefined => {
   const begin = text.indexOf(STANDING_RULES_BEGIN_MARKER);
-  const end = text.indexOf(STANDING_RULES_END_MARKER);
-  return begin !== -1 && end > begin;
+  if (begin === -1) return undefined;
+  const end = text.indexOf(STANDING_RULES_END_MARKER, begin + STANDING_RULES_BEGIN_MARKER.length);
+  return end === -1 ? undefined : [begin, end + STANDING_RULES_END_MARKER.length];
+};
+
+const replaceStandingRulesBlock = (current: string, source: string): string | undefined => {
+  const currentSpan = standingRulesSpan(current);
+  const sourceSpan = standingRulesSpan(source);
+  if (currentSpan === undefined || sourceSpan === undefined) return undefined;
+  return (
+    current.slice(0, currentSpan[0]) +
+    source.slice(sourceSpan[0], sourceSpan[1]) +
+    current.slice(currentSpan[1])
+  );
 };
 
 /** Copies refresh each launch; bespoke profile edits stay untouched, while matching or managed standing-rules GEMINI.md copies stay synced. */
@@ -428,17 +440,17 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
       yield* Effect.gen(function* () {
         const source = yield* readOptional(target);
         const current = yield* readOptional(link);
-        if (current !== undefined && current !== "" && current !== copies[key]) {
+        const profileEdited = current !== undefined && current !== "" && current !== copies[key];
+        const mergedGemini =
+          profileEdited && key === "GEMINI.md" && source !== undefined
+            ? replaceStandingRulesBlock(current, source)
+            : undefined;
+        if (profileEdited) {
           if (source !== undefined && current === source) {
             copies[key] = source;
             return;
           }
-          const isManagedGeminiRules =
-            key === "GEMINI.md" &&
-            source !== undefined &&
-            hasManagedStandingRulesMarkers(current) &&
-            hasManagedStandingRulesMarkers(source);
-          if (!isManagedGeminiRules) {
+          if (mergedGemini === undefined) {
             delete copies[key];
             return;
           }
@@ -448,9 +460,16 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
           delete copies[key];
           return;
         }
+        const next = mergedGemini ?? source;
         yield* fs.makeDirectory(path.dirname(link), { recursive: true });
-        yield* fs.writeFileString(link, source);
-        copies[key] = source;
+        if (next !== current) {
+          yield* fs.writeFileString(link, next);
+        }
+        if (next === source) {
+          copies[key] = source;
+        } else {
+          delete copies[key];
+        }
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Antigravity user configuration is not copied into the profile.", {
