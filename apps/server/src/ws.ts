@@ -3940,6 +3940,8 @@ const layerWsRpc = (
           [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,
           [WS_METHODS.workflowsGet]: (input) =>
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsListByTag]: (input) =>
+            workflows.listByTag(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsAbout]: (input) =>
             workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsAnswer]: (input) =>

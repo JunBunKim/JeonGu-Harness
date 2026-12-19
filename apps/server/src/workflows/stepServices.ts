@@ -11,12 +11,17 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import {
+  extractReservedWorkflowTags,
+  mergeReservedWorkflowTags,
+} from "../jeongu/workflowReservedTags.ts";
 import { checkOptions } from "./options.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
 import { type SubjectInput, subjectReference, WorkflowForge } from "./WorkflowForge.ts";
 import type { WorkflowError, WorkflowInputError } from "./Workflows.ts";
 import {
+  jsonValue,
   prefixUpperBound,
   type ReferenceInput,
   type RunParent,
@@ -101,6 +106,8 @@ export type StartRun = (
     /** The version the caller was written against. Without it, the newest registered. */
     readonly version?: number;
     readonly subject?: ReferenceInput;
+    /** Server-internal reserved tags (`project:` / `room:`) inherited by child runs. */
+    readonly reservedTags?: ReadonlyArray<string> | undefined;
   },
 ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
 
@@ -263,7 +270,15 @@ export const forStep = (
       Runs.of({
         start: Effect.fn("Runs.start")(function* (workflow, input, options) {
           const engine = yield* engineOf(link);
-          return yield* engine.start(workflow, input, options);
+          const parentRow = yield* store.run(runId);
+          const inherited = parentRow
+            ? extractReservedWorkflowTags(jsonValue(parentRow.tags_json))
+            : [];
+          const reservedTags = mergeReservedWorkflowTags(inherited, options.reservedTags);
+          return yield* engine.start(workflow, input, {
+            ...options,
+            ...(reservedTags.length === 0 ? {} : { reservedTags }),
+          });
         }),
         cancel: Effect.fn("Runs.cancel")(function* (target, reason) {
           // Cancelling interrupts the run, and this step is the run: it would cut itself off

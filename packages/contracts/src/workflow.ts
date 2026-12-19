@@ -69,6 +69,8 @@ export const WorkflowRun = Schema.Struct({
   parentStep: Schema.NullOr(Schema.String),
   /** What the workflow tagged the run with, for filtering. Absent for a run with no tags. */
   tags: Schema.optional(Schema.Array(Schema.String)),
+  /** Bounded prompt summary (<= 512 chars) derived from input_json. Absent when input has no prompt. */
+  promptSummary: Schema.optional(Schema.String),
   /** What the run is about. Absent for a run that declared nothing. */
   subject: Schema.optional(WorkflowRunSubject),
   /** In lists only: where the run is. Absent for a run with no steps yet. */
@@ -211,6 +213,13 @@ export const WorkflowRunsSnapshot = Schema.Struct({
   unlisted: Schema.optional(WorkflowRunsUnlisted),
 });
 
+export const WorkflowProjectCounts = Schema.Struct({
+  needsYou: Schema.Number,
+  active: Schema.Number,
+  total: Schema.Number,
+});
+export type WorkflowProjectCounts = typeof WorkflowProjectCounts.Type;
+
 /** How much is going on, for a badge that must not cost a list of runs to keep current. */
 export const WorkflowCounts = Schema.Struct({
   /** Open questions and paused runs: what waits on a person. */
@@ -219,6 +228,8 @@ export const WorkflowCounts = Schema.Struct({
   active: Schema.Number,
   /** Runs there have ever been, so a client knows whether workflows are in use at all. */
   total: Schema.Number,
+  /** Per-project counts keyed by canonical root from reserved `project:` tags. Absent when none. */
+  byProject: Schema.optional(Schema.Record(Schema.String, WorkflowProjectCounts)),
 });
 export type WorkflowCounts = typeof WorkflowCounts.Type;
 export type WorkflowRunsSnapshot = typeof WorkflowRunsSnapshot.Type;
@@ -307,6 +318,20 @@ export const WorkflowRunsSubscribeInput = Schema.Struct({
 });
 
 export const WorkflowRunGetInput = Schema.Struct({ runId: Schema.String });
+
+export const WorkflowListByTagInput = Schema.Struct({
+  tag: Schema.String,
+  cursor: Schema.optional(Schema.String),
+  limit: Schema.optional(Schema.Number),
+});
+export type WorkflowListByTagInput = typeof WorkflowListByTagInput.Type;
+
+export const WorkflowListByTagResult = Schema.Struct({
+  runs: Schema.Array(WorkflowRun),
+  questions: Schema.Array(WorkflowQuestion),
+  nextCursor: Schema.NullOr(Schema.String),
+});
+export type WorkflowListByTagResult = typeof WorkflowListByTagResult.Type;
 
 /**
  * Runs whose subject is at the web address `subject`, or is the `issue` or `pullRequest` given:

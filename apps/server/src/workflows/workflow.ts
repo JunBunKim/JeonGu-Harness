@@ -45,6 +45,7 @@ import {
   type WorkflowStepAuditRecord,
   WorkflowStepAuditStore,
 } from "../jeongu/workflowStepAudit.ts";
+import { isReservedWorkflowTag } from "../jeongu/workflowReservedTags.ts";
 
 /** A step that could not be completed. Its run is paused until someone resumes it. */
 export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
@@ -878,6 +879,12 @@ export const tags = (
     throw new Error('tags takes one list of words, as in tags(["pr", "backlog"]).');
   }
   const kept = [...new Set(values as ReadonlyArray<string>)];
+  const spoofed = kept.find(isReservedWorkflowTag);
+  if (spoofed !== undefined) {
+    throw new Error(
+      `tags cannot set server-reserved tag "${spoofed}": prefixes "project:" and "room:" are reserved.`,
+    );
+  }
   return Effect.flatMap(RunContext, (current) => {
     // Numbered by how many came before in the body, which a replay walks the same way.
     let n = 0;

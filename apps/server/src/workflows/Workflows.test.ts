@@ -4439,3 +4439,109 @@ it.effect("humanOnly ask gates require HumanWorkflowApprovals and reject bypasse
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect(
+  "reserved tags stamp atomically, reject spoofing, inherit across invoke/start, summarize prompts, count byProject, and page listByTag",
+  () =>
+    Effect.gen(function* () {
+      assert.throws(() => tags(["project:/spoof"]), /reserved/i);
+      assert.throws(() => tags(["  ROOM:/spoof"]), /reserved/i);
+      const startedId = yield* Ref.make<string | null>(null);
+      const child = workflow(
+        "bu3-child",
+        { version: 1, payload: Schema.Struct({ prompt: Schema.String }), returns: Schema.String },
+        (p) => tags(["bot:worker"]).pipe(Effect.as(p.prompt)),
+      );
+      const parent = workflow(
+        "bu3-parent",
+        {
+          version: 1,
+          payload: Schema.Struct({
+            prompt: Schema.String,
+            mode: Schema.Literals(["inherit", "ask", "pause"]),
+          }),
+          returns: Schema.String,
+        },
+        (p) =>
+          Effect.gen(function* () {
+            yield* tags(["bot:coordinator"]);
+            if (p.mode === "pause")
+              yield* step("fail", { returns: Schema.Void, ...once }, Effect.fail("boom"));
+            if (p.mode === "ask") {
+              yield* ask("review", { title: "Check?", choices: ["Yes"] });
+              return "asked";
+            }
+            const inv = yield* invoke("inv", child, { prompt: "from invoke" });
+            const sp = yield* step(
+              "spawn",
+              { returns: Schema.String },
+              Effect.map(start(child, { prompt: "from start" }, { key: "sp1" }), (r) => r.runId),
+            );
+            yield* Ref.set(startedId, sp);
+            return inv.outcome === "completed" ? inv.value : "bad";
+          }),
+      );
+      const { boot } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const w = yield* Workflows.Workflows;
+          const tagsA = ["project:/repo-a", "room:/repo-a"];
+          const p1 = yield* w.start(
+            "bu3-parent",
+            { prompt: `  ${"x".repeat(600)}  `, mode: "inherit" },
+            { idempotencyKey: "p1", reservedTags: tagsA },
+          );
+          const done1 = yield* w.waitFor(p1.runId, status("completed"));
+          assert.deepStrictEqual(done1.tags, [...tagsA, "bot:coordinator"]);
+          assert.equal(done1.promptSummary?.length, 512);
+          assert.isTrue(done1.promptSummary?.endsWith("…"));
+          assert.deepStrictEqual((yield* w.get(p1.runId)).children?.[0]?.tags, [
+            ...tagsA,
+            "bot:worker",
+          ]);
+          const spawned = yield* w.waitFor((yield* Ref.get(startedId))!, status("completed"));
+          assert.deepStrictEqual(spawned.tags, [...tagsA, "bot:worker"]);
+          assert.equal(spawned.promptSummary, "from start");
+          const p2 = yield* w.start(
+            "bu3-parent",
+            { prompt: "second", mode: "ask" },
+            { idempotencyKey: "p2", reservedTags: tagsA },
+          );
+          yield* w.waitFor(p2.runId, (r) => r.detail === "review");
+          const p3 = yield* w.start(
+            "bu3-parent",
+            { prompt: "other", mode: "pause" },
+            { idempotencyKey: "p3", reservedTags: ["project:/repo-b", "room:/repo-b"] },
+          );
+          yield* w.waitFor(p3.runId, status("paused"));
+          const counts = yield* Stream.runHead(w.counts);
+          if (!Option.isSome(counts)) assert.fail("expected counts");
+          assert.deepStrictEqual(counts.value.byProject, {
+            "/repo-a": { needsYou: 1, active: 1, total: 4 },
+            "/repo-b": { needsYou: 1, active: 1, total: 1 },
+          });
+          const page1 = yield* w.listByTag({ tag: "room:/repo-a", limit: 2 });
+          assert.equal(page1.runs.length, 2);
+          assert.isNotNull(page1.nextCursor);
+          assert.deepStrictEqual(
+            page1.questions.map((q) => q.runId),
+            [p2.runId],
+          );
+          const page2 = yield* w.listByTag({
+            tag: "room:/repo-a",
+            cursor: page1.nextCursor!,
+            limit: 2,
+          });
+          assert.equal(page2.runs.length, 2);
+          assert.isNull(page2.nextCursor);
+          assert.equal(new Set([...page1.runs, ...page2.runs].map((r) => r.runId)).size, 4);
+          assert.include((yield* Effect.flip(w.listByTag({ tag: " " }))).message, "empty");
+          assert.include(
+            (yield* Effect.flip(w.listByTag({ tag: "room:/repo-a", cursor: "none" }))).message,
+            "none",
+          );
+        }),
+        [parent, child],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
