@@ -35,13 +35,13 @@ const baseEpoch = {
 describe("ContextRolloverService", () => {
   it("resolves driver thresholds, applies the 75% window cap, and gates turn-boundary triggers", () => {
     assert.strictEqual(resolveRolloverThreshold("claudeAgent"), 300_000);
-    assert.strictEqual(resolveRolloverThreshold("codex"), 150_000);
+    assert.strictEqual(resolveRolloverThreshold("codex"), 180_000);
     assert.strictEqual(resolveRolloverThreshold("antigravity"), 200_000);
     assert.strictEqual(resolveRolloverThreshold("otherDriver"), 200_000);
     assert.strictEqual(resolveRolloverThreshold("claudeAgent", 200_000), 150_000);
     assert.strictEqual(resolveRolloverThreshold("codex", 128_000), 96_000);
-    assert.strictEqual(resolveRolloverThreshold("codex", 400_000), 150_000);
-    assert.strictEqual(resolveRolloverThreshold("codex", 0), 150_000);
+    assert.strictEqual(resolveRolloverThreshold("codex", 400_000), 180_000);
+    assert.strictEqual(resolveRolloverThreshold("codex", 0), 180_000);
 
     const evalRollover = evaluateTurnBoundaryRollover;
     assert.deepStrictEqual(
@@ -51,6 +51,14 @@ describe("ContextRolloverService", () => {
     assert.isFalse(
       evalRollover({ enabled: true, driver: "claudeAgent", usedTokens: 299_999 }).shouldRollover,
     );
+    assert.isFalse(
+      evalRollover({ enabled: true, driver: "codex", usedTokens: 179_999 }).shouldRollover,
+    );
+    assert.deepStrictEqual(evalRollover({ enabled: true, driver: "codex", usedTokens: 180_000 }), {
+      shouldRollover: true,
+      triggerTokens: 180_000,
+      thresholdTokens: 180_000,
+    });
     assert.isFalse(
       evalRollover({ enabled: false, driver: "codex", usedTokens: 200_000 }).shouldRollover,
     );
