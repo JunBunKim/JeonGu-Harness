@@ -2,6 +2,7 @@
 param(
     [Parameter(ParameterSetName = 'Update')][string]$InstallerPath = '',
     [Parameter(ParameterSetName = 'Update')][string]$ReceiptPath = '',
+    [Parameter(ParameterSetName = 'Update')][string]$ReceiptDir = '',
     [Parameter(Mandatory = $true, ParameterSetName = 'Rollback')][string]$Rollback,
     [Parameter(Mandatory = $true, ParameterSetName = 'Retention')][switch]$ArchiveOnly,
     [string]$ProfileDir = (Join-Path $env:USERPROFILE '.jeongu'),
@@ -18,6 +19,7 @@ param(
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 if (-not $ReleaseDir) { $ReleaseDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'release' }
+if (-not $ReceiptDir) { $ReceiptDir = Join-Path $env:USERPROFILE 'Documents\UNIFIED AI DOCUMENTS\T3-memory\research_notes\jeongu-m2b-20261218' }
 $isDryRun = [bool]$DryRun -or [bool]$WhatIfPreference
 $WhatIfPreference = $false
 $nowUtc = [DateTime]::UtcNow
@@ -25,8 +27,37 @@ if (-not $RunStamp) { $RunStamp = $nowUtc.ToString('yyyyMMddTHHmmssZ') }
 $datePrefix = if ($RunStamp -match '^(\d{4})(\d{2})(\d{2})T') { "$($Matches[1])-$($Matches[2])-$($Matches[3])" } else { $nowUtc.ToString('yyyy-MM-dd') }
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $excludedDirs = @('secrets', 'clerk', 'providers', 'logs', 'caches', 'scratch', 'worktrees', 'server-browser', 'acp', 'tools', 'bin')
+$script:logLines = New-Object System.Collections.Generic.List[string]
+$script:logReady = $false
+$script:logPath = ''
 
-function Stop-Fail([string]$Message) { Write-Error $Message; exit 1 }
+function Add-Log([string]$Line) { $script:logLines.Add($Line) }
+function Save-RunLog() {
+    if (-not $script:logReady -or -not $script:logPath) { return }
+    $dir = Split-Path -Parent $script:logPath
+    if (Test-Reparse $dir) { return }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    if (Test-Reparse $script:logPath) { return }
+    [IO.File]::WriteAllText($script:logPath, (($script:logLines -join "`r`n") + "`r`n"), $utf8NoBom)
+}
+function Write-Out([string]$Line) { Add-Log $Line; Write-Output $Line }
+function Stop-Fail([string]$Message) {
+    Add-Log "ERROR: $Message"
+    Save-RunLog
+    if ($script:logReady) { Write-Output "LOG_FILE=$($script:logPath)" }
+    $ErrorActionPreference = 'Continue'
+    Write-Error $Message
+    exit 1
+}
+trap {
+    $msg = if ($_.Exception -and $_.Exception.Message) { $_.Exception.Message } else { [string]$_ }
+    Add-Log "UNEXPECTED_ERROR: $msg"
+    Save-RunLog
+    if ($script:logReady) { Write-Output "LOG_FILE=$($script:logPath)" }
+    $ErrorActionPreference = 'Continue'
+    Write-Error "Unexpected error: $msg"
+    exit 1
+}
 function Get-NormPath([string]$Path) { [IO.Path]::GetFullPath($Path).TrimEnd('\', '/') }
 function Test-UnderPath([string]$Candidate, [string]$Ancestor) {
     $c = (Get-NormPath $Candidate).ToLowerInvariant(); $a = (Get-NormPath $Ancestor).ToLowerInvariant()
@@ -80,19 +111,43 @@ function Get-ReleaseSortKey([IO.FileInfo]$File) {
     }
     return ('0-{0}-{1}' -f $File.LastWriteTimeUtc.ToString('yyyyMMddHHmmssfffffff'), $File.Name.ToLowerInvariant())
 }
-function Verify-WsbReceipt([string]$ExePath, [string]$RecPath) {
-    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { Stop-Fail "Installer not found: $ExePath" }
-    if ((Split-Path -Leaf $ExePath) -notlike 'JeonGu-*.exe') { Stop-Fail "Installer filename must match JeonGu-*.exe: $ExePath" }
-    if (-not $RecPath -or -not (Test-Path -LiteralPath $RecPath -PathType Leaf)) { Stop-Fail "WSB verification receipt not found: $RecPath" }
+function Read-ReceiptMap([string]$RecPath) {
     $map = @{}
     foreach ($line in @(Get-Content -LiteralPath $RecPath)) { if ($line -match '^([A-Z0-9_]+)=(.*)$') { $map[$Matches[1]] = $Matches[2].Trim() } }
+    return $map
+}
+function Assert-InstallerReady([string]$ExePath) {
+    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { Stop-Fail "Installer not found: $ExePath" }
+    if ((Split-Path -Leaf $ExePath) -notlike 'JeonGu-*.exe') { Stop-Fail "Installer filename must match JeonGu-*.exe: $ExePath" }
+    if (Test-Reparse $ExePath) { Stop-Fail "Refusing reparse point installer: $ExePath" }
+    return (Get-Sha256Lower $ExePath)
+}
+function Find-WsbReceipt([string]$ExePath, [string]$ActualSha, [string]$RecDir) {
+    if (-not $RecDir -or -not (Test-Path -LiteralPath $RecDir -PathType Container)) {
+        Stop-Fail "WSB receipt directory not found: $RecDir. Pass -ReceiptPath explicitly."
+    }
+    if (Test-Reparse $RecDir) { Stop-Fail "Refusing reparse point ReceiptDir: $RecDir" }
+    $candidates = @(Get-ChildItem -LiteralPath $RecDir -File -Filter 'WSB-SMOKE-RECEIPT-*.txt' | Sort-Object @{ Expression = 'LastWriteTimeUtc'; Descending = $true }, @{ Expression = 'Name'; Descending = $true })
+    foreach ($c in $candidates) {
+        if (Test-Reparse $c.FullName) { continue }
+        $map = Read-ReceiptMap $c.FullName
+        if ($map['OVERALL_PASS'] -eq 'True' -and $map['WSB_CLEAN_EXIT'] -eq 'True' -and ([string]$map['JEONGU_INSTALLER_SHA256']) -match '^[0-9a-fA-F]{64}$' -and ([string]$map['JEONGU_INSTALLER_SHA256']) -ieq $ActualSha) {
+            return $c.FullName
+        }
+    }
+    Stop-Fail "No passing WSB verification receipt matching $(Split-Path -Leaf $ExePath) (SHA-256 $ActualSha) found in $RecDir. Pass -ReceiptPath explicitly."
+}
+function Verify-WsbReceipt([string]$ExePath, [string]$RecPath, [string]$ActualSha = '') {
+    if (-not $ActualSha) { $ActualSha = Assert-InstallerReady $ExePath }
+    if (-not $RecPath -or -not (Test-Path -LiteralPath $RecPath -PathType Leaf)) { Stop-Fail "WSB verification receipt not found: $RecPath" }
+    if (Test-Reparse $RecPath) { Stop-Fail "Refusing reparse point receipt: $RecPath" }
+    $map = Read-ReceiptMap $RecPath
     if ($map['OVERALL_PASS'] -ne 'True') { Stop-Fail "WSB receipt failed (expected OVERALL_PASS=True): $RecPath" }
     if ($map['WSB_CLEAN_EXIT'] -ne 'True') { Stop-Fail "WSB receipt unclean (expected WSB_CLEAN_EXIT=True): $RecPath" }
     $recSha = [string]$map['JEONGU_INSTALLER_SHA256']
     if ($recSha -notmatch '^[0-9a-fA-F]{64}$') { Stop-Fail "WSB receipt missing valid JEONGU_INSTALLER_SHA256: $RecPath" }
-    $actualSha = Get-Sha256Lower $ExePath
-    if ($actualSha -ine $recSha) { Stop-Fail "Installer SHA-256 mismatch against WSB receipt (actual=$actualSha, receipt=$recSha)." }
-    return $actualSha
+    if ($ActualSha -ine $recSha) { Stop-Fail "Installer SHA-256 mismatch against WSB receipt (actual=$ActualSha, receipt=$recSha)." }
+    return $ActualSha
 }
 function Get-ProfileFileList([string]$ProfDir) {
     if (-not (Test-Path -LiteralPath $ProfDir -PathType Container)) { Stop-Fail "Profile directory not found: $ProfDir" }
@@ -158,12 +213,12 @@ function Get-RetentionPlan([string]$BkpRoot, [string]$RelDir, [int]$Keep, [strin
     return [PSCustomObject]@{ Backups = $moveBkps; Releases = $moveRels.ToArray() }
 }
 function Invoke-ArchiveRetention([object]$Plan, [string]$ArchRoot, [string]$BatchDir, [bool]$Dry) {
-    if ((@($Plan.Backups).Count + @($Plan.Releases).Count) -eq 0) { Write-Output 'ARCHIVE_MOVED=0'; return }
+    if ((@($Plan.Backups).Count + @($Plan.Releases).Count) -eq 0) { Write-Out 'ARCHIVE_MOVED=0'; return }
     Assert-ArchiveReady $ArchRoot $BatchDir
     if ($Dry) {
-        Write-Output "DRY_RUN_ARCHIVE_BATCH=$BatchDir"
-        Write-Output "DRY_RUN_ARCHIVE_BACKUPS=$((@($Plan.Backups) | ForEach-Object { $_.Name }) -join ',')"
-        Write-Output "DRY_RUN_ARCHIVE_RELEASES=$((@($Plan.Releases) | ForEach-Object { $_.Name }) -join ',')"
+        Write-Out "DRY_RUN_ARCHIVE_BATCH=$BatchDir"
+        Write-Out "DRY_RUN_ARCHIVE_BACKUPS=$((@($Plan.Backups) | ForEach-Object { $_.Name }) -join ',')"
+        Write-Out "DRY_RUN_ARCHIVE_RELEASES=$((@($Plan.Releases) | ForEach-Object { $_.Name }) -join ',')"
         return
     }
     New-Item -ItemType Directory -Path $BatchDir | Out-Null
@@ -186,16 +241,25 @@ function Invoke-ArchiveRetention([object]$Plan, [string]$ArchRoot, [string]$Batc
         }
     }
     Write-JsonAtomic (Join-Path $BatchDir 'MANIFEST.json') ([ordered]@{ schema = 'jeongu-update/archive-manifest@1'; createdUtc = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'); items = $records.ToArray() })
-    Write-Output "ARCHIVE_BATCH=$BatchDir"; Write-Output "ARCHIVE_MOVED=$($records.Count)"
+    Write-Out "ARCHIVE_BATCH=$BatchDir"; Write-Out "ARCHIVE_MOVED=$($records.Count)"
 }
 
-$safeCheckPaths = @($ProfileDir, $InstallDir, $BackupRoot, $ArchiveRoot, $ReleaseDir)
+$logDir = if ($PSCmdlet.ParameterSetName -eq 'Rollback' -and -not $PSBoundParameters.ContainsKey('BackupRoot')) {
+    Split-Path -Parent (Get-NormPath $Rollback)
+} else { $BackupRoot }
+$script:logPath = Join-Path $logDir 'last-update.log'
+$safeCheckPaths = @($ProfileDir, $InstallDir, $BackupRoot, $logDir, $ArchiveRoot, $ReleaseDir)
 if ($PSCmdlet.ParameterSetName -eq 'Rollback') { $safeCheckPaths += $Rollback }
 Assert-SafeTargets $safeCheckPaths $ProfileDir $BackupRoot $ArchiveRoot
+if (-not $isDryRun) {
+    $script:logReady = $true
+    Add-Log "STARTED_UTC=$($nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')) MODE=$($PSCmdlet.ParameterSetName) RUN_STAMP=$RunStamp"
+}
 if ($PSCmdlet.ParameterSetName -eq 'Retention') {
     $plan = Get-RetentionPlan $BackupRoot $ReleaseDir $KeepLast '' ''
-    if ($isDryRun) { Write-Output 'DRY_RUN=True' }
+    if ($isDryRun) { Write-Out 'DRY_RUN=True' }
     Invoke-ArchiveRetention $plan $ArchiveRoot (Join-Path $ArchiveRoot "$datePrefix-jeongu-retention-$RunStamp") $isDryRun
+    if ($script:logReady) { Write-Out "LOG_FILE=$($script:logPath)"; Save-RunLog }
     exit 0
 }
 Assert-JeonGuNotRunning $InstallDir
@@ -243,14 +307,21 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
         Write-JsonAtomic (Join-Path $preBatch 'MANIFEST.json') ([ordered]@{ schema = 'jeongu-update/pre-rollback-manifest@1'; createdUtc = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'); files = $archRecs.ToArray() })
     }
     foreach ($v in $verified) { Copy-Verified $v.Src $v.Dst $v.Sha256 $v.Bytes }
-    Write-Output 'ROLLBACK_OK=True'; Write-Output "ROLLBACK_FILES=$($verified.Count)"; exit 0
+    Write-Out 'ROLLBACK_OK=True'; Write-Out "ROLLBACK_FILES=$($verified.Count)"
+    if ($script:logReady) { Write-Out "LOG_FILE=$($script:logPath)"; Save-RunLog }
+    exit 0
 }
 
 if (-not $InstallerPath -and (Test-Path -LiteralPath $ReleaseDir -PathType Container)) {
     $newest = @(Get-ChildItem -LiteralPath $ReleaseDir -File -Filter 'JeonGu-*.exe' | ForEach-Object { [PSCustomObject]@{ File = $_; SortKey = (Get-ReleaseSortKey $_) } } | Sort-Object SortKey -Descending | Select-Object -First 1)
     if ($newest.Count -eq 1) { $InstallerPath = $newest[0].File.FullName }
 }
-$exeSha = Verify-WsbReceipt $InstallerPath $ReceiptPath
+$actualSha = Assert-InstallerReady $InstallerPath
+if (-not $ReceiptPath) { $ReceiptPath = Find-WsbReceipt $InstallerPath $actualSha $ReceiptDir }
+$exeSha = Verify-WsbReceipt $InstallerPath $ReceiptPath $actualSha
+Add-Log "INSTALLER=$InstallerPath"
+Add-Log "RECEIPT=$ReceiptPath"
+Add-Log "INSTALLER_SHA256=$exeSha"
 $profileFiles = @(Get-ProfileFileList $ProfileDir)
 $backupName = "jeongu-backup-$RunStamp"; $backupDir = Join-Path $BackupRoot $backupName
 if (Test-Path -LiteralPath $backupDir) { Stop-Fail "Backup destination already exists: $backupDir" }
@@ -258,7 +329,7 @@ $retPlan = Get-RetentionPlan $BackupRoot $ReleaseDir $KeepLast $InstallerPath $b
 $retBatch = Join-Path $ArchiveRoot "$datePrefix-jeongu-retention-$RunStamp"
 if ((@($retPlan.Backups).Count + @($retPlan.Releases).Count) -gt 0) { Assert-ArchiveReady $ArchiveRoot $retBatch }
 if ($isDryRun) {
-    Write-Output 'DRY_RUN=True'; Write-Output "DRY_RUN_BACKUP_DIR=$backupDir"; Write-Output "DRY_RUN_INSTALLER=$InstallerPath"; Write-Output "DRY_RUN_INSTALLER_SHA256=$exeSha"
+    Write-Out 'DRY_RUN=True'; Write-Out "DRY_RUN_BACKUP_DIR=$backupDir"; Write-Out "DRY_RUN_INSTALLER=$InstallerPath"; Write-Out "DRY_RUN_RECEIPT=$ReceiptPath"; Write-Out "DRY_RUN_INSTALLER_SHA256=$exeSha"
     Invoke-ArchiveRetention $retPlan $ArchiveRoot $retBatch $true; exit 0
 }
 New-Item -ItemType Directory -Force -Path $BackupRoot | Out-Null; New-Item -ItemType Directory -Path $backupDir | Out-Null
@@ -286,4 +357,5 @@ if ($InstallerRunner) {
 }
 if ($instExit -ne 0) { Stop-Fail "Installer exited with code $instExit. Pre-install backup preserved at $backupDir. Rollback: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/jeongu-update.ps1 -Rollback `"$backupDir`"" }
 Invoke-ArchiveRetention (Get-RetentionPlan $BackupRoot $ReleaseDir $KeepLast $InstallerPath '') $ArchiveRoot $retBatch $false
-Write-Output "BACKUP_DIR=$backupDir"; Write-Output 'UPDATE_OK=True'; exit 0
+Write-Out "RECEIPT_PATH=$ReceiptPath"; Write-Out "BACKUP_DIR=$backupDir"; Write-Out "LOG_FILE=$($script:logPath)"; Write-Out 'UPDATE_OK=True'
+Save-RunLog; exit 0

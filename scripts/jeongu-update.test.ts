@@ -8,8 +8,13 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 const SCRIPT = NodePath.resolve(import.meta.dirname, "jeongu-update.ps1");
+const CMD_WRAPPER = NodePath.resolve(import.meta.dirname, "update-jeongu.cmd");
 const sha256 = (data: Buffer | string) =>
   NodeCrypto.createHash("sha256").update(data).digest("hex");
+const backupDirs = (dir: string) =>
+  NodeFS.readdirSync(dir)
+    .filter((name) => name.startsWith("jeongu-backup-"))
+    .sort();
 
 function writeFile(filePath: string, content: string) {
   NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true });
@@ -68,6 +73,7 @@ function makeFixture() {
     invoke({
       Rollback: dir,
       ProfileDir: p("profile"),
+      BackupRoot: p("backups"),
       InstallDir: p("install"),
       ArchiveRoot: p("archive"),
       RunStamp: stamp,
@@ -138,8 +144,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         });
         expect(liveT3.code).not.toBe(0);
         expect(liveT3.output).toMatch(/refus.*live T3/i);
-        expect(NodeFS.readdirSync(fx.p("backups"))).toEqual([]);
+        expect(backupDirs(fx.p("backups"))).toEqual([]);
         expect(NodeFS.existsSync(fx.runnerLog)).toBe(false);
+        expect(NodeFS.readFileSync(fx.p("backups/last-update.log"), "utf8")).toMatch(
+          /ERROR:.*sha-?256 mismatch/i,
+        );
       } finally {
         NodeFS.rmSync(fx.root, { recursive: true, force: true });
       }
@@ -186,10 +195,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         expect(mf.files[1].sha256).toBe(fx.dbHash);
         expect(NodeFS.existsSync(NodePath.join(bkp, "userdata/secrets/token.txt"))).toBe(false);
 
-        expect(NodeFS.readdirSync(fx.p("backups")).sort()).toEqual([
+        expect(backupDirs(fx.p("backups"))).toEqual([
           "jeongu-backup-20261216T010000Z",
           "jeongu-backup-20261218T120000Z",
         ]);
+        expect(NodeFS.readFileSync(fx.p("backups/last-update.log"), "utf8")).toContain(
+          "UPDATE_OK=True",
+        );
         expect(NodeFS.readdirSync(fx.p("release")).sort()).toEqual([
           "JeonGu-0.1.17-nightly.20261217.6386-x64.exe",
           "JeonGu-0.1.17-nightly.20261218.6400-x64.exe",
@@ -238,7 +250,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         const noArch = fx.archive("20261218T121000Z", { ArchiveRoot: fx.p("no-archive") });
         expect(noArch.code).not.toBe(0);
         expect(noArch.output).toMatch(/archive root unavailable/i);
-        expect(NodeFS.readdirSync(fx.p("backups"))).toHaveLength(3);
+        expect(backupDirs(fx.p("backups"))).toHaveLength(3);
 
         NodeFS.mkdirSync(fx.p("archive/2026-12-18-jeongu-retention-20261218T121000Z"), {
           recursive: true,
@@ -246,7 +258,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         const collide = fx.archive("20261218T121000Z");
         expect(collide.code).not.toBe(0);
         expect(collide.output).toMatch(/already exists/i);
-        expect(NodeFS.readdirSync(fx.p("backups"))).toHaveLength(3);
+        expect(backupDirs(fx.p("backups"))).toHaveLength(3);
 
         const failRunner = fx.p("fail-installer.cmd");
         writeFile(failRunner, "@echo off\r\nexit /b 17\r\n");
@@ -261,6 +273,92 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         expect(corrupt.output).toMatch(/sha-?256 mismatch/i);
         expect(fx.fileSha("profile/userdata/settings.json")).toBe(fx.cfgHash);
         expect(NodeFS.readFileSync(SCRIPT, "utf8")).not.toMatch(/\b(Remove-Item|::Delete\s*\()/i);
+      } finally {
+        NodeFS.rmSync(fx.root, { recursive: true, force: true });
+      }
+    });
+
+    it("auto-discovers matching WSB receipt via update-jeongu.cmd and fails closed when none matches", () => {
+      const fx = makeFixture();
+      try {
+        const recDir = fx.p("receipts");
+        writeFile(
+          NodePath.join(recDir, "WSB-SMOKE-RECEIPT-FAILED.txt"),
+          `JEONGU_INSTALLER_SHA256=${fx.exeHash}\r\nOVERALL_PASS=False\r\nWSB_CLEAN_EXIT=True\r\n`,
+        );
+        writeFile(
+          NodePath.join(recDir, "WSB-SMOKE-RECEIPT-OTHER.txt"),
+          `JEONGU_INSTALLER_SHA256=${"a".repeat(64)}\r\nOVERALL_PASS=True\r\nWSB_CLEAN_EXIT=True\r\n`,
+        );
+
+        const noMatch = NodeChildProcess.spawnSync(
+          "cmd.exe",
+          [
+            "/c",
+            CMD_WRAPPER,
+            "-ProfileDir",
+            fx.p("profile"),
+            "-BackupRoot",
+            fx.p("backups"),
+            "-InstallDir",
+            fx.p("install"),
+            "-ReleaseDir",
+            fx.p("release"),
+            "-ArchiveRoot",
+            fx.p("archive"),
+            "-ReceiptDir",
+            recDir,
+            "-InstallerRunner",
+            fx.p("fake-installer.cmd"),
+            "-RunStamp",
+            "20261219T010000Z",
+          ],
+          { encoding: "utf8", env: { ...process.env, JEONGU_UPDATE_NO_PAUSE: "1" } },
+        );
+        expect(noMatch.status).not.toBe(0);
+        expect(`${noMatch.stdout}${noMatch.stderr}`).toMatch(
+          /No passing WSB verification receipt/i,
+        );
+        expect(NodeFS.readFileSync(fx.p("backups/last-update.log"), "utf8")).toMatch(
+          /No passing WSB verification receipt/i,
+        );
+
+        const goodReceipt = NodePath.join(recDir, "WSB-SMOKE-RECEIPT-CUT6.txt");
+        writeFile(
+          goodReceipt,
+          `JEONGU_INSTALLER_SHA256=${fx.exeHash}\r\nOVERALL_PASS=True\r\nWSB_CLEAN_EXIT=True\r\n`,
+        );
+        const ok = NodeChildProcess.spawnSync(
+          "cmd.exe",
+          [
+            "/c",
+            CMD_WRAPPER,
+            "-ProfileDir",
+            fx.p("profile"),
+            "-BackupRoot",
+            fx.p("backups"),
+            "-InstallDir",
+            fx.p("install"),
+            "-ReleaseDir",
+            fx.p("release"),
+            "-ArchiveRoot",
+            fx.p("archive"),
+            "-ReceiptDir",
+            recDir,
+            "-InstallerRunner",
+            fx.p("fake-installer.cmd"),
+            "-RunStamp",
+            "20261219T010500Z",
+          ],
+          { encoding: "utf8", env: { ...process.env, JEONGU_UPDATE_NO_PAUSE: "1" } },
+        );
+        const okOut = `${ok.stdout}${ok.stderr}`;
+        expect(ok.status, okOut).toBe(0);
+        expect(okOut).toContain(`RECEIPT_PATH=${goodReceipt}`);
+        expect(okOut).toContain("UPDATE_OK=True");
+        expect(NodeFS.readFileSync(fx.p("backups/last-update.log"), "utf8")).toContain(
+          "UPDATE_OK=True",
+        );
       } finally {
         NodeFS.rmSync(fx.root, { recursive: true, force: true });
       }
