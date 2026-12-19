@@ -54,6 +54,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -64,6 +65,10 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../../config.ts";
+import {
+  ANTIGRAVITY_INTERROGATE_VIOLATION_WARNING,
+  INTERROGATE_DENY_MESSAGE,
+} from "../../jeongu/interrogatePolicy.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
@@ -3808,5 +3813,106 @@ describe("AntigravityAdapter forwarded child tool calls", () => {
         );
         assert.deepEqual(rootReadStatuses, ["running", "completed"]);
       }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapter Interrogate violation detector", () => {
+  const runCase = <E, R>(
+    turns: ReadonlyArray<{
+      readonly updates: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
+      readonly result: EffectAcpSchema.PromptResponse;
+    }>,
+    body: (
+      agy: Effect.Success<ReturnType<typeof openAgyHarness>>,
+      warnings: Array<ReadonlyArray<unknown>>,
+    ) => Effect.Effect<void, E, R>,
+  ) => {
+    const warnings: Array<ReadonlyArray<unknown>> = [];
+    const logger = Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Warn") warnings.push(Array.isArray(message) ? message : [message]);
+    });
+    let i = 0;
+    return openAgyHarness({
+      interactionMode: "plan",
+      runtime: {
+        onPrompt: Effect.fn("interrogateDetector.onPrompt")(function* (_p, _o, ctrl) {
+          const turn = turns[i++]!;
+          for (const update of turn.updates) yield* ctrl.emitSessionUpdate(update);
+          return turn.result;
+        }),
+      },
+    }).pipe(
+      Effect.flatMap((agy) => body(agy, warnings)),
+      Effect.provide(
+        Layer.mergeAll(layerSession, Logger.layer([logger], { mergeWithExisting: false })),
+      ),
+    );
+  };
+
+  it.effect("allows read/allowlisted tools, PreToolUse denials, and non-Interrogate turns", () =>
+    runCase(
+      [
+        {
+          result: END_TURN,
+          updates: [
+            u.tc("r1", "read_file", "read", "in_progress", { Path: "a.ts" }),
+            u.tcu("r1", "completed"),
+            u.tc("m1", "manage_task", "other", "completed", { Action: "list" }),
+            u.tc("m2", "manage_task", "other", "completed", { Action: "status" }),
+            u.tc("mcp1", "MCP Tool tool_search", "execute", "completed", { ServerName: "t3-code" }),
+            u.tc("sub1", "Run invoke_subagent", "other", "completed", { TypeName: "research" }),
+            u.tc("d1", "write_file", "edit", "pending", { Path: "a.ts" }),
+            u.tcu("d1", "failed", { rawOutput: INTERROGATE_DENY_MESSAGE }),
+            u.tc(
+              "d2",
+              "run_command",
+              "execute",
+              "failed",
+              { CommandLine: "x" },
+              INTERROGATE_DENY_MESSAGE,
+            ),
+          ],
+        },
+        { result: END_TURN, updates: [u.tc("w-ok", "write_file", "edit", "completed")] },
+      ],
+      (agy, warnings) =>
+        Effect.gen(function* () {
+          assert.equal((yield* agy.thread.turn("inspect")).terminal.status, "completed");
+          assert.equal(
+            (yield* agy.thread.turn("execute", {
+              runtimePolicy: { runtimeMode: "full-access", interactionMode: "default" },
+            })).terminal.status,
+            "completed",
+          );
+          assert.equal(agy.controller().cancels(), 0);
+          assert.deepEqual(warnings, []);
+        }),
+    ),
+  );
+
+  it.effect.each([
+    {
+      label: "write_file via pending -> ID-only in_progress",
+      expected: { toolCallId: "w1", toolName: "write_file", status: "in_progress" },
+      updates: [u.tc("w1", "write_file", "edit", "pending"), u.tcu("w1", "in_progress")],
+    },
+    {
+      label: "run_command arriving as completed",
+      expected: { toolCallId: "c1", toolName: "run_command", status: "completed" },
+      updates: [u.tc("c1", "run_command", "execute", "completed", { CommandLine: "echo hi" })],
+    },
+  ] as const)("cancels and warns on $label in Interrogate", ({ updates, expected }) =>
+    runCase([{ updates, result: { stopReason: "cancelled" as const } }], (agy, warnings) =>
+      Effect.gen(function* () {
+        const turn = yield* agy.thread.startTurn("check repo");
+        yield* Queue.take(agy.promptCallbacks);
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "cancelled");
+        assert.equal(agy.controller().cancels(), 1);
+        assert.deepEqual(warnings, [
+          [ANTIGRAVITY_INTERROGATE_VIOLATION_WARNING, { threadId: agy.threadId, ...expected }],
+        ]);
+      }),
+    ),
   );
 });
