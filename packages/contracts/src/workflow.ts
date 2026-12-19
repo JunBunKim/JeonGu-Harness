@@ -374,6 +374,15 @@ export const WorkflowAnswerInput = Schema.Struct({
   revisionHash: Schema.optional(Schema.String),
 });
 
+export const WorkflowRehashQuestionInput = Schema.Struct({
+  runId: Schema.String,
+  name: Schema.String,
+});
+
+export const WorkflowRehashQuestionResult = Schema.Struct({
+  revisionHash: Schema.String,
+});
+
 export const WorkflowRunResumeInput = Schema.Struct({ runId: Schema.String });
 
 export const WorkflowRunCancelInput = Schema.Struct({

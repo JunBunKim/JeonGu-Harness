@@ -8,6 +8,11 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Activity, DurableDeferred } from "effect/workflow";
 
+import {
+  computeReviewRevisionHash,
+  extractReviewCardData,
+  stampReviewProvenance,
+} from "../jeongu/workflowReview.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import { computePauseAwareDeadline, OPEN_WAIT_RECHECK_MS } from "./humanWaitBudget.ts";
 import { stepReferences } from "./runReferences.ts";
@@ -688,7 +693,7 @@ export const check = (
             executedModel: null,
             executedFamily: null,
             excludedFamily: null,
-            readOnly: true,
+            readOnly: false,
             threadInherited: false,
             structuredVerdictJson: null,
             exitCode,
@@ -867,22 +872,53 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
         choice.requireReason === true ||
         choice.approves !== undefined,
     );
-    return Effect.orDie(
-      waitAs("ask", name, {
-        returns: returns as unknown as Schema.Codec<AskAnswer<ChoiceValue<Choices[number]>>>,
-        timeout: options.timeout,
-        request: {
-          title: options.title,
-          // Plain values, so a client that knows no `choiceDetails` still offers every choice.
-          choices: values,
-          ...(described.length === 0 ? {} : { choiceDetails: described }),
-          ...(links.length === 0 ? {} : { links }),
-          ...(kind === undefined ? {} : { kind }),
-          ...(options.data === undefined ? {} : { data: options.data }),
-          ...(options.humanOnly === true ? { humanOnly: true } : {}),
-          ...(revisionHash === undefined ? {} : { revisionHash }),
-          ...(options.approvalScope === undefined ? {} : { approvalScope: options.approvalScope }),
-        },
+    const hasReview =
+      typeof options.data === "object" &&
+      options.data !== null &&
+      !Array.isArray(options.data) &&
+      Object.prototype.hasOwnProperty.call(options.data, "review") &&
+      (options.data as Record<string, unknown>)["review"] !== undefined;
+    const rawReview = hasReview ? extractReviewCardData({ data: options.data }) : null;
+    if (hasReview) {
+      if (options.humanOnly !== true || approvalScope === undefined) {
+        throw new Error(
+          `ask("${name}") with data.review requires humanOnly: true and approvalScope ("creative" | "privileged").`,
+        );
+      }
+      if (rawReview === null) {
+        throw new Error(`ask("${name}")'s data.review is invalid.`);
+      }
+    }
+    return Effect.flatMap(RunContext, (run) =>
+      Effect.gen(function* () {
+        let data = options.data;
+        let finalRev = revisionHash;
+        if (rawReview !== null) {
+          const stampedReview = stampReviewProvenance(rawReview, yield* run.listStepAudits);
+          finalRev = computeReviewRevisionHash(stampedReview);
+          data = {
+            ...(options.data as Record<string, Schema.Json>),
+            review: stampedReview as unknown as Schema.Json,
+          };
+        }
+        return yield* Effect.orDie(
+          waitAs("ask", name, {
+            returns: returns as unknown as Schema.Codec<AskAnswer<ChoiceValue<Choices[number]>>>,
+            timeout: options.timeout,
+            request: {
+              title: options.title,
+              // Plain values, so a client that knows no `choiceDetails` still offers every choice.
+              choices: values,
+              ...(described.length === 0 ? {} : { choiceDetails: described }),
+              ...(links.length === 0 ? {} : { links }),
+              ...(kind === undefined ? {} : { kind }),
+              ...(data === undefined ? {} : { data }),
+              ...(options.humanOnly === true ? { humanOnly: true } : {}),
+              ...(finalRev === undefined ? {} : { revisionHash: finalRev }),
+              ...(approvalScope === undefined ? {} : { approvalScope }),
+            },
+          }),
+        );
       }),
     );
   });

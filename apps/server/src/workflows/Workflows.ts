@@ -120,6 +120,11 @@ export class Workflows extends Context.Service<
       answeredBy?: { readonly label: string; readonly sessionId?: string | undefined },
       options?: { readonly revisionHash?: string | undefined },
     ) => Effect.Effect<void, WorkflowInputError>;
+    readonly rehashQuestion: (
+      runId: string,
+      name: string,
+      answeredBy: { readonly label: string; readonly sessionId: string },
+    ) => Effect.Effect<{ readonly revisionHash: string }, WorkflowInputError>;
     /** Run a paused run's failed step again. */
     readonly resume: (runId: string) => Effect.Effect<void, WorkflowError>;
     readonly cancel: (runId: string, reason?: string) => Effect.Effect<void, WorkflowError>;
@@ -226,6 +231,7 @@ export const disabled = Workflows.of({
   start: refuse,
   signal: refuse,
   answer: refuse,
+  rehashQuestion: refuse,
   resume: refuse,
   cancel: refuse,
   withdraw: refuse,
@@ -285,6 +291,7 @@ export const off = Workflows.of({
   start: refuseOff,
   signal: refuseOff,
   answer: refuseOff,
+  rehashQuestion: refuseOff,
   resume: refuseOff,
   cancel: refuseOff,
   withdraw: refuseOff,

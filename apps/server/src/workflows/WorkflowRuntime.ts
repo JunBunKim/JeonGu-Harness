@@ -711,6 +711,9 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     answer: Effect.fn("Workflows.answer")(function* (...input) {
       return yield* (yield* current).answer(...input);
     }),
+    rehashQuestion: Effect.fn("Workflows.rehashQuestion")(function* (...input) {
+      return yield* (yield* current).rehashQuestion(...input);
+    }),
     resume: Effect.fn("Workflows.resume")(function* (...input) {
       return yield* (yield* current).resume(...input);
     }),
@@ -983,6 +986,9 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
     }),
     answer: Effect.fn("Workflows.answer")(function* (...input) {
       return yield* (yield* current).answer(...input);
+    }),
+    rehashQuestion: Effect.fn("Workflows.rehashQuestion")(function* (...input) {
+      return yield* (yield* current).rehashQuestion(...input);
     }),
     resume: Effect.fn("Workflows.resume")(function* (...input) {
       return yield* (yield* current).resume(...input);

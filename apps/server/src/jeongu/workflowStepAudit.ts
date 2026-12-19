@@ -1,3 +1,4 @@
+import type { WorkflowReviewCheck } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -37,6 +38,74 @@ type AuditRow = {
 
 const canonicalFamily = (value: string | null | undefined): Family | null =>
   value ? familyOf(value, null, value) : null;
+
+export interface StructuredCriticVerdict {
+  readonly verdict: "pass" | "warn" | "fail";
+  readonly summary: string;
+}
+
+export function parseStructuredCriticVerdict(json: string | null): StructuredCriticVerdict | null {
+  if (!json?.trim()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length !== 2 || !keys.includes("verdict") || !keys.includes("summary")) return null;
+  const { verdict, summary } = obj;
+  if (
+    (verdict !== "pass" && verdict !== "warn" && verdict !== "fail") ||
+    typeof summary !== "string" ||
+    !summary.trim()
+  ) {
+    return null;
+  }
+  return { verdict, summary };
+}
+
+/** Derives non-spoofable provenance/status from persisted `jeongu_workflow_step_audit` rows. */
+export function resolveReviewCheckProvenance(
+  check: WorkflowReviewCheck,
+  audits: ReadonlyArray<WorkflowStepAuditRecord>,
+  producerSteps?: ReadonlyArray<string>,
+): Pick<WorkflowReviewCheck, "provenance" | "status"> {
+  const selfClaim = { provenance: "self_claim" as const, status: check.status };
+  const stepName = check.stepName?.trim();
+  const row = stepName ? audits.find((entry) => entry.stepName === stepName) : undefined;
+  if (row === undefined) return selfClaim;
+  if (row.role === "cli") {
+    return row.exitCode === null
+      ? selfClaim
+      : { provenance: "cli", status: row.exitCode === 0 ? "pass" : "fail" };
+  }
+  if (row.role !== "critic" || !row.readOnly || row.threadInherited) return selfClaim;
+  const criticFamily = canonicalFamily(row.executedFamily);
+  const verdict = parseStructuredCriticVerdict(row.structuredVerdictJson);
+  if (criticFamily === null || verdict === null) return selfClaim;
+
+  const byName = new Map(audits.map((entry) => [entry.stepName, entry]));
+  // `producerSteps` only adds to recorded same-run Maker steps and never narrows them.
+  const makers = audits.filter((entry) => entry.role === "maker");
+  const seen = new Set(makers.map((entry) => entry.stepName));
+  for (const name of producerSteps ?? []) {
+    const trimmed = name.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    const extra = byName.get(trimmed);
+    if (extra === undefined) return selfClaim;
+    seen.add(trimmed);
+    makers.push(extra);
+  }
+  if (makers.length === 0) return selfClaim;
+  for (const maker of makers) {
+    const family = canonicalFamily(maker.executedFamily);
+    if (family === null || family === criticFamily) return selfClaim;
+  }
+  return { provenance: "blind_critic", status: verdict.verdict };
+}
 
 const toRecord = (row: AuditRow): WorkflowStepAuditRecord => ({
   runId: row.run_id,
@@ -90,7 +159,7 @@ const makeStore = Effect.gen(function* () {
       const rows = yield* sql<AuditRow>`
         SELECT run_id, step_name, role, executed_model, executed_family, excluded_family,
                read_only, thread_inherited, structured_verdict_json, exit_code
-        FROM jeongu_workflow_step_audit WHERE run_id = ${runId} ORDER BY recorded_at ASC, step_name ASC
+        FROM jeongu_workflow_step_audit WHERE run_id = ${runId} ORDER BY rowid ASC
       `.pipe(mapErr);
       return rows.map(toRecord);
     }),

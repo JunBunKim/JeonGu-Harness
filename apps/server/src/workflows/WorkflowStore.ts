@@ -327,6 +327,11 @@ export class WorkflowStore extends Context.Service<
       readonly deadline: string | null;
     }) => Effect.Effect<void>;
     readonly waitClosed: (runId: string, name: string) => Effect.Effect<void>;
+    readonly waitRequestUpdated: (
+      runId: string,
+      name: string,
+      requestJson: string,
+    ) => Effect.Effect<boolean>;
     /** The wait takes signals again, under a fresh wake: what woke it was not for it. */
     readonly waitReopened: (runId: string, name: string, token: string) => Effect.Effect<void>;
     /** Takes the wait for one signal. False when another signal already has it. */
@@ -1158,6 +1163,18 @@ export const make = Effect.gen(function* () {
         question: questionTitle({ name: wait.name, request_json: wait.requestJson }),
       });
     }),
+    waitRequestUpdated: Effect.fn("WorkflowStore.waitRequestUpdated")(
+      function* (runId, name, requestJson) {
+        const updated = yield* sql`
+        UPDATE workflow_waits SET request_json = ${requestJson}
+        WHERE run_id = ${runId} AND name = ${name} AND request_json IS NOT NULL
+        RETURNING name
+      `.pipe(Effect.orDie);
+        if (updated.length === 0) return false;
+        yield* PubSub.publish(changes, runId);
+        return true;
+      },
+    ),
     waitClosed: Effect.fn("WorkflowStore.waitClosed")(function* (runId, name) {
       yield* write(
         runId,

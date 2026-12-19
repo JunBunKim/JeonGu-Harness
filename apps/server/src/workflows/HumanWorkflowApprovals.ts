@@ -16,6 +16,11 @@ export class HumanWorkflowApprovals extends Context.Service<
       readonly revisionHash?: string | undefined;
       readonly answeredBy: { readonly label: string; readonly sessionId: string };
     }) => Effect.Effect<void, Workflows.WorkflowInputError>;
+    readonly rehashQuestion: (input: {
+      readonly runId: string;
+      readonly name: string;
+      readonly answeredBy: { readonly label: string; readonly sessionId: string };
+    }) => Effect.Effect<{ readonly revisionHash: string }, Workflows.WorkflowInputError>;
   }
 >()("t3/workflows/HumanWorkflowApprovals") {}
 
@@ -37,6 +42,18 @@ export const layer = Layer.effect(
           { label: input.answeredBy.label, sessionId },
           input.revisionHash === undefined ? undefined : { revisionHash: input.revisionHash },
         );
+      }),
+      rehashQuestion: Effect.fn("HumanWorkflowApprovals.rehashQuestion")(function* (input) {
+        const sessionId = input.answeredBy.sessionId.trim();
+        if (!sessionId) {
+          return yield* new Workflows.WorkflowInputError({
+            problem: `HUMAN_ONLY_WAIT: "${input.name}" requires a human session.`,
+          });
+        }
+        return yield* workflows.rehashQuestion(input.runId, input.name, {
+          label: input.answeredBy.label,
+          sessionId,
+        });
       }),
     }),
   ),
