@@ -5,6 +5,7 @@ type Violation = { readonly reason: string };
 const words = (s: string) => new Set(s.split(" "));
 const FILE_TOOLS = words("Read Write Edit MultiEdit NotebookEdit Glob Grep");
 const WRITE_TOOLS = words("Write Edit MultiEdit NotebookEdit");
+const SHELL_TOOLS = words("Bash PowerShell");
 const ALLOWED_ENV = words(".env.example .env.sample .env.template");
 const DELETE_CMDS = words("rm rmdir rd remove-item ri del erase unlink");
 const SHELL_PREFIX = words("do then else elif ! time command builtin exec nohup sudo env xargs");
@@ -298,7 +299,7 @@ export function evaluateClaudeSafetyFloor(input: {
   const rp = input.rolePolicy;
   if (rp?.disallowedTools?.includes(input.toolName))
     return { reason: `Role policy blocked "${input.toolName}".` };
-  if (rp?.readOnly && (WRITE_TOOLS.has(input.toolName) || input.toolName === "Bash"))
+  if (rp?.readOnly && (WRITE_TOOLS.has(input.toolName) || SHELL_TOOLS.has(input.toolName)))
     return { reason: `Role policy readOnly blocked "${input.toolName}".` };
 
   const normHome = input.userHome ? resolvePath(input.userHome, "").replace(/\/+$/, "") : "";
@@ -336,7 +337,7 @@ export function evaluateClaudeSafetyFloor(input: {
     return null;
   }
 
-  if (input.toolName === "Bash") {
+  if (SHELL_TOOLS.has(input.toolName)) {
     const command = str(input.toolInput, "command");
     if (command === undefined) return null;
     if (input.cwd && isSecretPath(input.cwd, normHome, undefined, ci || winLike(input.cwd))) {

@@ -1,4 +1,8 @@
-import { OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  type ThreadId,
+  type WorkflowEnforcementStatus,
+} from "@t3tools/contracts";
 import { WorkflowRolePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -34,6 +38,90 @@ const uniq = (xs: ReadonlyArray<string>) => [...new Set(xs)].toSorted();
 
 export const requiresClaudeRolePolicyEnforcement = (p: WorkflowRolePolicy): boolean =>
   p.writeRoots !== undefined || (p.disallowedTools?.length ?? 0) > 0;
+
+// Flip only after the post-21 Dec Codex read-only sandbox probe passes.
+export const CODEX_READ_ONLY_VERIFIED = false;
+
+export const computeRolePolicyEnforcementTier = (input: {
+  readonly driver?: string | null | undefined;
+  readonly rolePolicy?: WorkflowRolePolicy | null | undefined;
+  readonly isLinkedEnvironment?: boolean | undefined;
+  readonly codexReadOnlyVerified?: boolean | undefined;
+}): WorkflowEnforcementStatus => {
+  const driver = input.driver ?? null;
+  const rp = input.rolePolicy ?? undefined;
+  const readOnly = rp?.readOnly === true;
+  const writeRoots = [...(rp?.writeRoots ?? [])];
+  const disallowedTools = [...(rp?.disallowedTools ?? [])];
+  // assertRolePolicyAllowsMcp denies all MCP gates on readOnly, so report effective permissions.
+  const base = {
+    driver,
+    readOnly,
+    writeRoots,
+    disallowedTools,
+    allowDelegation: !readOnly && rp?.allowDelegation !== false,
+    allowWorkflowControl: !readOnly && rp?.allowWorkflowControl !== false,
+  };
+  if (input.isLinkedEnvironment && rp !== undefined) {
+    return {
+      ...base,
+      tier: "unsupported",
+      label: "Unsupported / refused",
+      detail: "Role policy is refused on linked or remote environments.",
+    };
+  }
+  if (driver === "claudeAgent") {
+    const shellClosed = disallowedTools.includes("Bash") && disallowedTools.includes("PowerShell");
+    if (readOnly || (writeRoots.length > 0 && shellClosed)) {
+      return {
+        ...base,
+        tier: "host_enforced",
+        label: "Host-enforced",
+        detail: readOnly
+          ? "Claude host safety floor blocks writes and shell tools (Bash, PowerShell)."
+          : "Claude host safety floor enforces writeRoots with Bash and PowerShell disallowed.",
+      };
+    }
+    return {
+      ...base,
+      tier: "advisory",
+      label: "Advisory",
+      detail:
+        writeRoots.length > 0
+          ? "Shell tools are not fully disallowed (requires both Bash and PowerShell disallowed)."
+          : "No host-enforced write containment is active.",
+    };
+  }
+  if (driver === "codex" && readOnly) {
+    return (input.codexReadOnlyVerified ?? CODEX_READ_ONLY_VERIFIED)
+      ? {
+          ...base,
+          tier: "host_enforced",
+          label: "Host-enforced",
+          detail: "Codex read-only sandbox enforces read-only access.",
+        }
+      : {
+          ...base,
+          tier: "advisory",
+          label: "Advisory",
+          detail: "Codex read-only sandbox awaits post-21 Dec verification; treated as advisory.",
+        };
+  }
+  if (driver === "antigravity" && readOnly) {
+    return {
+      ...base,
+      tier: "detect_and_stop",
+      label: "Detect-and-stop (after the fact)",
+      detail: "Read-only uses detect-and-stop; a write can land before the cancel takes effect.",
+    };
+  }
+  return {
+    ...base,
+    tier: "advisory",
+    label: "Advisory",
+    detail: "Provider write containment is advisory.",
+  };
+};
 
 const norm = (p: WorkflowRolePolicy, baseDir?: string): WorkflowRolePolicy => {
   const d = uniq((p.disallowedTools ?? []).map((t) => t.trim()).filter(Boolean));

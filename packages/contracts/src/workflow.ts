@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { EnvironmentId, ThreadId } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
@@ -407,6 +408,33 @@ export const WorkflowRehashQuestionInput = Schema.Struct({
 export const WorkflowRehashQuestionResult = Schema.Struct({
   revisionHash: Schema.String,
 });
+
+export const WorkflowEnforcementTier = Schema.Literals([
+  "host_enforced",
+  "detect_and_stop",
+  "advisory",
+  "unsupported",
+]);
+export type WorkflowEnforcementTier = typeof WorkflowEnforcementTier.Type;
+
+export const WorkflowEnforcementStatus = Schema.Struct({
+  tier: WorkflowEnforcementTier,
+  label: Schema.String,
+  detail: Schema.String,
+  driver: Schema.NullOr(Schema.String),
+  readOnly: Schema.Boolean,
+  writeRoots: Schema.Array(Schema.String),
+  disallowedTools: Schema.Array(Schema.String),
+  allowDelegation: Schema.Boolean,
+  allowWorkflowControl: Schema.Boolean,
+});
+export type WorkflowEnforcementStatus = typeof WorkflowEnforcementStatus.Type;
+
+export const WorkflowGetThreadEnforcementInput = Schema.Struct({
+  threadId: ThreadId,
+  environmentId: Schema.optional(EnvironmentId),
+});
+export type WorkflowGetThreadEnforcementInput = typeof WorkflowGetThreadEnforcementInput.Type;
 
 export const WorkflowRunResumeInput = Schema.Struct({ runId: Schema.String });
 
