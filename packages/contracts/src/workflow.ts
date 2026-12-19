@@ -385,3 +385,50 @@ export class WorkflowRequestError extends Schema.TaggedError<WorkflowRequestErro
   "WorkflowRequestError",
   { message: Schema.String },
 ) {}
+
+export const WorkflowReviewMark = Schema.Struct({
+  at: Schema.optional(Schema.String),
+  frame: Schema.optional(Schema.Number),
+  label: Schema.String,
+  severity: Schema.Literals(["info", "warn", "fail"]),
+});
+export type WorkflowReviewMark = typeof WorkflowReviewMark.Type;
+
+export const WorkflowReviewItem = Schema.Struct({
+  id: Schema.String,
+  path: Schema.String,
+  targetPath: Schema.optional(Schema.String),
+  label: Schema.String,
+  status: Schema.Literals(["changed", "unchanged", "flagged"]),
+  before: Schema.optional(Schema.String),
+  marks: Schema.optional(Schema.Array(WorkflowReviewMark)),
+});
+export type WorkflowReviewItem = typeof WorkflowReviewItem.Type;
+
+export const WorkflowReviewPinnedInput = Schema.Struct({
+  path: Schema.String,
+  label: Schema.optional(Schema.String),
+});
+export type WorkflowReviewPinnedInput = typeof WorkflowReviewPinnedInput.Type;
+
+export const WorkflowReviewCheck = Schema.Struct({
+  label: Schema.String,
+  status: Schema.Literals(["pass", "warn", "fail"]),
+  stepName: Schema.optional(Schema.String),
+  provenance: Schema.Literals(["cli", "blind_critic", "self_claim"]),
+  detail: Schema.optional(Schema.String),
+  targetItemId: Schema.optional(Schema.String),
+  sourcePath: Schema.optional(Schema.String),
+});
+export type WorkflowReviewCheck = typeof WorkflowReviewCheck.Type;
+
+export const WorkflowReviewCardData = Schema.Struct({
+  version: Schema.Literal(1),
+  projectRoot: Schema.String,
+  summary: Schema.String,
+  producerSteps: Schema.optional(Schema.Array(Schema.String)),
+  pinnedInputs: Schema.optional(Schema.Array(WorkflowReviewPinnedInput)),
+  items: Schema.Array(WorkflowReviewItem),
+  checks: Schema.optional(Schema.Array(WorkflowReviewCheck)),
+});
+export type WorkflowReviewCardData = typeof WorkflowReviewCardData.Type;

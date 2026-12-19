@@ -431,7 +431,9 @@ describe("readWorkflowQuestion", () => {
           question("r", {
             title: "Build this?",
             choices: ["Yes", "No"],
-            choiceDetails: [{ value: "No", description: "It is closed", requireReason: true }],
+            choiceDetails: [
+              { value: "No", description: "It is closed", requireReason: true, approves: false },
+            ],
             links: [
               { label: "The request", url: "https://example.com/1" },
               { label: "Script", url: "javascript:alert(1)" },
@@ -444,7 +446,7 @@ describe("readWorkflowQuestion", () => {
         title: "Build this?",
         choices: [
           { value: "Yes", description: null, requireReason: false },
-          { value: "No", description: "It is closed", requireReason: true },
+          { value: "No", description: "It is closed", requireReason: true, approves: false },
         ],
         body: null,
         links: [{ label: "The request", url: "https://example.com/1" }],

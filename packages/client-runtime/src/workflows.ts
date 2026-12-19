@@ -29,6 +29,8 @@ export interface WorkflowQuestionChoice {
   readonly description: string | null;
   /** The server refuses it without a reason. */
   readonly requireReason: boolean;
+  /** Explicit approval flag for review asks; omitted or true counts as approving. */
+  readonly approves?: boolean;
 }
 
 export interface WorkflowQuestionLink {
@@ -75,10 +77,12 @@ export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuesti
           .filter((choice): choice is string => typeof choice === "string")
           .map((value) => {
             const detail = detailOf(value);
+            const approves = field(detail, "approves");
             return {
               value,
               description: text(field(detail, "description")),
               requireReason: field(detail, "requireReason") === true,
+              ...(typeof approves === "boolean" ? { approves } : {}),
             };
           })
       : [],

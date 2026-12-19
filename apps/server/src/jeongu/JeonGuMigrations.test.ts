@@ -66,6 +66,7 @@ describe("JeonGuMigrations", () => {
         "jeongu_rollover_epochs",
         "jeongu_settlement_holds",
         "jeongu_workflow_role_policies",
+        "jeongu_workflow_step_audit",
       ]);
       const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
         SELECT name, sql FROM sqlite_master
