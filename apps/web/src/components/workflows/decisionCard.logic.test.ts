@@ -2,13 +2,13 @@ import type { WorkflowStep } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import f2e1Fixture from "./__fixtures__/f2e1DecisionFixture.json";
+import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
 import {
   buildSafeSourceTarget,
   cleanClaimSourceLabel,
   findQuoteRange,
   formatDecisionCountLine,
   formatTraceStepSummary,
-  isSafeRelativeSourcePath,
   parseDecisionCardData,
 } from "./decisionCard.logic";
 

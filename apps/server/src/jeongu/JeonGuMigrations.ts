@@ -78,6 +78,28 @@ export const JEONGU_MIGRATIONS: ReadonlyArray<JeonGuMigration> = [
       yield* sql`CREATE TABLE jeongu_workflow_role_policies (thread_id TEXT PRIMARY KEY, policy_json TEXT NOT NULL, created_at TEXT NOT NULL)`;
     }),
   },
+  {
+    id: 5,
+    name: "WorkflowStepAudit",
+    apply: Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+      yield* sql`
+        CREATE TABLE jeongu_workflow_step_audit (
+          run_id TEXT NOT NULL,
+          step_name TEXT NOT NULL,
+          role TEXT NOT NULL,
+          executed_model TEXT,
+          executed_family TEXT,
+          excluded_family TEXT,
+          read_only INTEGER NOT NULL DEFAULT 0,
+          thread_inherited INTEGER NOT NULL DEFAULT 0,
+          structured_verdict_json TEXT,
+          exit_code INTEGER,
+          recorded_at TEXT NOT NULL,
+          PRIMARY KEY (run_id, step_name)
+        )
+      `;
+    }),
+  },
 ];
 
 const JEONGU_MIGRATION_HEAD = Math.max(...JEONGU_MIGRATIONS.map((migration) => migration.id));
