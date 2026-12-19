@@ -22,6 +22,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 
 import * as ProcessLauncher from "./process/ProcessLauncher.ts";
+import { windowsJobNative } from "./process/windowsJob.ts";
 import * as ProcessRunner from "./processRunner.ts";
 
 type ChildProcessCommand = {
@@ -440,5 +441,60 @@ describe("ProcessRunner.layer", () => {
 
         expect(result.stdout.trim()).toBe("still launching");
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
+    "times out cleanly on Windows and reaps a sleeping grandchild holding stdout open",
+    () =>
+      Effect.gen(function* () {
+        const native = windowsJobNative();
+        const runner = yield* ProcessRunner.ProcessRunner;
+        let grandchildPid: number | undefined;
+        let grandchildHandle = 0n;
+        let buffered = "";
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (grandchildHandle !== 0n) {
+              if (!native.hasExited(grandchildHandle) && grandchildPid !== undefined) {
+                try {
+                  NodeChildProcess.execFileSync(
+                    "taskkill.exe",
+                    ["/PID", String(grandchildPid), "/T", "/F"],
+                    { stdio: "ignore" },
+                  );
+                } catch {}
+              }
+              native.closeHandle(grandchildHandle);
+            }
+          }),
+        );
+        const grandchildCode = "console.log(process.pid);setInterval(function(){},60000)";
+        const script = `require('node:child_process').spawn(process.execPath,['-e','${grandchildCode}'],{stdio:['ignore','inherit','inherit']});setInterval(function(){},60000)`;
+        const error = yield* runner
+          .run({
+            command: "cmd.exe",
+            args: [`"${process.execPath}" -e "${script}"`],
+            shell: true,
+            timeout: "1500 millis",
+            onStdoutChunk: (chunk) => {
+              buffered += new TextDecoder().decode(chunk);
+              const match = /^\s*(\d+)\s*$/m.exec(buffered);
+              if (match !== null && grandchildPid === undefined) {
+                grandchildPid = Number(match[1]);
+                grandchildHandle = native.openProcess(grandchildPid);
+              }
+            },
+          })
+          .pipe(Effect.flip);
+
+        expect(error._tag).toBe("ProcessTimeoutError");
+        expect(grandchildPid).toBeGreaterThan(0);
+        expect(grandchildHandle).not.toBe(0n);
+        yield* Effect.promise(() =>
+          expect
+            .poll(() => native.hasExited(grandchildHandle), { timeout: 5_000, interval: 50 })
+            .toBe(true),
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerLaunched.pipe(Layer.provide(NodeServices.layer)))),
   );
 });

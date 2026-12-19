@@ -23,7 +23,10 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
 import {
   ANTIGRAVITY_JOB_LIMITS,
+  CLAUDE_JOB_LIMITS,
+  CODEX_JOB_LIMITS,
   makeWindowsJobManager,
+  type WindowsJobHoldOptions,
   type WindowsJobLimits,
   type WindowsJobManager,
   type WindowsJobManagerOptions,
@@ -122,9 +125,8 @@ export function windowsJobLimitsEnabled(env: NodeJS.ProcessEnv): boolean {
 }
 
 /**
- * Only Antigravity's own ACP agents get memory limits and escapee adoption: their shell tool
- * runs bare `py`/`python`, whose WindowsApps aliases start outside the agent's job. Every
- * other launch keeps the stock job that only ends its work on stop.
+ * Profiled per-job memory limits for Antigravity, Claude, and Codex (SPIKE-1). Terminals
+ * (`survivesRestart: true`) and other launches stay uncapped.
  */
 export function windowsJobLimitsFor(
   input: {
@@ -134,12 +136,11 @@ export function windowsJobLimitsFor(
   },
   enabled: boolean,
 ): WindowsJobLimits | undefined {
-  return enabled &&
-    input.name === "antigravity" &&
-    input.shared !== true &&
-    input.survivesRestart !== true
-    ? ANTIGRAVITY_JOB_LIMITS
-    : undefined;
+  if (!enabled || input.survivesRestart === true) return undefined;
+  if (input.name === "antigravity" && input.shared !== true) return ANTIGRAVITY_JOB_LIMITS;
+  if (input.name === "claude" && input.shared !== true) return CLAUDE_JOB_LIMITS;
+  if (input.name === "codex") return CODEX_JOB_LIMITS;
+  return undefined;
 }
 
 // A job is created only once the agent runs, so a unit that is never held costs nothing.
@@ -158,6 +159,13 @@ export const makeWindows = Effect.fn("agentScope.makeWindows")(function* (
           Effect.withSpan("agentScope.windowsJobWarning", { root: true }),
         ),
       ),
+    onStop: (details) =>
+      runSync(
+        Effect.logInfo("Stopped Windows agent job").pipe(
+          Effect.annotateLogs({ ...details }),
+          Effect.withSpan("agentScope.windowsJobStop", { root: true }),
+        ),
+      ),
   });
   yield* enabled
     ? Effect.logInfo(
@@ -166,14 +174,18 @@ export const makeWindows = Effect.fn("agentScope.makeWindows")(function* (
     : Effect.logInfo(
         "Windows job memory limits are off for Antigravity (T3CODE_WINDOWS_JOB_LIMITS)",
       );
-  const pendingByUnit = new Map<string, WindowsJobLimits | undefined>();
+  const pendingByUnit = new Map<string, WindowsJobHoldOptions>();
   const sessionByUnit = new Map<string, WindowsJobSession>();
   return {
     ...AgentScope.defaultValue(),
     wrap: (input) =>
       Effect.sync(() => {
         const unit = unitName(input.name, "job");
-        pendingByUnit.set(unit, windowsJobLimitsFor(input, enabled));
+        const limits = windowsJobLimitsFor(input, enabled);
+        pendingByUnit.set(unit, {
+          ...(limits === undefined ? {} : { limits }),
+          ...(input.survivesRestart === true ? { killOnClose: false } : {}),
+        });
         while (pendingByUnit.size > MAX_PENDING_WINDOWS_UNITS) {
           pendingByUnit.delete(pendingByUnit.keys().next().value!);
         }
@@ -182,7 +194,7 @@ export const makeWindows = Effect.fn("agentScope.makeWindows")(function* (
     hold: Effect.fn("agentScope.hold")(function* (unit: string, pid: number) {
       if (sessionByUnit.has(unit)) return;
       const launched = pendingByUnit.has(unit);
-      const limits = pendingByUnit.get(unit);
+      const holdOptions = pendingByUnit.get(unit);
       pendingByUnit.delete(unit);
       if (!launched) {
         yield* Effect.logWarning("Holding an agent with no launch record; it gets a stock job", {
@@ -190,7 +202,7 @@ export const makeWindows = Effect.fn("agentScope.makeWindows")(function* (
           pid,
         });
       }
-      const session = jobs.hold(pid, limits === undefined ? {} : { limits });
+      const session = jobs.hold(pid, holdOptions ?? {});
       if (session !== undefined) sessionByUnit.set(unit, session);
     }),
     windowsJobPids: (unit) => sessionByUnit.get(unit)?.pids() ?? [],

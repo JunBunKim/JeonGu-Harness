@@ -11,12 +11,14 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   collectUint8StreamText,
   decodeUtf8,
   type CollectedUint8StreamText,
 } from "@t3tools/provider-core/server/collectStreamText";
+import { makeWindowsJobManager, type WindowsJobManager } from "./process/windowsJob.ts";
 
 export interface ProcessRunInput {
   readonly command: string;
@@ -293,6 +295,7 @@ const commandName = (command: string) => command.replace(/^.*[\\/]/, "");
 const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
   input: ProcessRunInput,
+  getWindowsJobs: () => WindowsJobManager,
 ): Effect.fn.Return<ProcessRunOutput, ProcessRunError, Scope.Scope> {
   yield* Effect.annotateCurrentSpan("process.command", commandName(input.command));
   const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
@@ -341,12 +344,27 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
       // Synchronous spawn throws arrive as defects; recover them too so callers see typed spawn failures.
       Effect.catchDefect((cause) => Effect.fail(toSpawnError(cause))),
     );
-  const child = yield* input.onSpawn === undefined
-    ? spawn
-    : spawn.pipe(
-        Effect.tap(() => Effect.sync(() => input.onSpawn?.())),
-        Effect.uninterruptible,
-      );
+  const isWin32 = HostProcess.Platform.defaultValue() === "win32";
+  const child = yield* isWin32 || input.onSpawn !== undefined
+    ? Effect.uninterruptible(
+        Effect.gen(function* () {
+          const handle = yield* spawn;
+          if (
+            isWin32 &&
+            typeof handle.pid === "number" &&
+            Number.isInteger(handle.pid) &&
+            handle.pid > 0
+          ) {
+            const session = getWindowsJobs().hold(handle.pid);
+            if (session !== undefined) {
+              yield* Effect.addFinalizer(() => Effect.sync(() => session.end()));
+            }
+          }
+          input.onSpawn?.();
+          return handle;
+        }),
+      )
+    : spawn;
 
   const stdin = input.stdin;
   const onStdoutChunk = input.onStdoutChunk;
@@ -427,9 +445,11 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
 /** @public */
 export const make = Effect.fn("ProcessRunner.make")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  let windowsJobs: WindowsJobManager | undefined;
+  const getWindowsJobs = () => (windowsJobs ??= makeWindowsJobManager());
 
   const run: ProcessRunner["Service"]["run"] = (input) =>
-    finalizeRunProcess(runProcessCore(spawner, input), input);
+    finalizeRunProcess(runProcessCore(spawner, input, getWindowsJobs), input);
 
   return ProcessRunner.of({
     run,
