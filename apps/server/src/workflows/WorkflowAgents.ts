@@ -62,6 +62,10 @@ export const AgentResult = Schema.Struct({
   reply: Schema.String,
   /** What the agent submitted against the output schema, when it did. */
   output: Schema.optional(Schema.Json),
+  /** Model actually reported by the executed provider turn, when available. */
+  executedModel: Schema.optional(Schema.String),
+  /** Canonical family (`claude` | `codex` | `gemini`) derived from the executed turn. */
+  executedFamily: Schema.optional(Schema.String),
 });
 export type AgentResult = typeof AgentResult.Type;
 

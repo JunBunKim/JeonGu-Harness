@@ -16,6 +16,8 @@ import {
   type InRun,
   journaled,
   jsonSchemaOf,
+  RunContext,
+  step,
   type StepFailed,
   text,
   waitAs,
@@ -27,6 +29,7 @@ import {
   type AgentModel,
   AgentResult,
   AgentTurn,
+  modelFamilyOf,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -436,7 +439,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       );
     }
   });
-  const done = (round: number, produced: Schema.Json, said?: string) =>
+  const done = (round: number, produced: Schema.Json, auditResult: AgentResult, said?: string) =>
     journaled(
       run,
       name,
@@ -446,6 +449,23 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         [
           run.store.stepEnded(run.runId, name, "completed", null),
           run.store.stepResult(run.runId, name, produced, said),
+          run.recordStepAudit({
+            runId: run.runId,
+            stepName: name,
+            role: options.rolePolicy?.readOnly === true ? "critic" : "maker",
+            executedModel: auditResult.executedModel ?? null,
+            executedFamily: modelFamilyOf(
+              auditResult.executedFamily,
+              null,
+              auditResult.executedModel ?? auditResult.executedFamily,
+            ),
+            excludedFamily: options.excludeFamily ?? null,
+            readOnly: options.rolePolicy?.readOnly === true,
+            threadInherited: options.thread !== undefined,
+            structuredVerdictJson:
+              auditResult.output === undefined ? null : WorkflowStore.jsonText(auditResult.output),
+            exitCode: null,
+          }),
           run.store.runResumed(run.runId),
         ],
         { discard: true },
@@ -477,7 +497,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         break;
       }
       if (decodeOutput === undefined) {
-        yield* done(round, result.reply);
+        yield* done(round, result.reply, result);
         return { outcome: "done", value: result.reply as A, thread: threadOf(turn) };
       }
       // What the submitted result got wrong; undefined when nothing was submitted.
@@ -485,7 +505,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       if (result.output !== undefined) {
         const decoded = yield* Effect.result(decodeOutput(result.output));
         if (Result.isSuccess(decoded)) {
-          yield* done(round, result.output, result.reply);
+          yield* done(round, result.output, result, result.reply);
           return { outcome: "done", value: decoded.success, thread: threadOf(turn) };
         }
         misfit = text(decoded.failure);
@@ -602,12 +622,96 @@ export const agent = Object.assign(orPause, {
   ): Effect.Effect<Attempt<A>, never, InRun> => Effect.orDie(attempt(name, options, "return")),
 });
 
+export const CheckResult = Schema.Struct({
+  exitCode: Schema.Number,
+  passed: Schema.Boolean,
+  stdout: Schema.String,
+  stderr: Schema.String,
+  timedOut: Schema.Boolean,
+});
+export type CheckResult = typeof CheckResult.Type;
+
+const CHECK_OPTIONS = ["command", "args", "cwd", "timeout"];
+const CHECK_MAX_OUTPUT_BYTES = 32_768;
+
+/** Deterministic CLI check step run via `ProcessRunner` (never via shell) and audited as `cli`. */
+export const check = (
+  name: string,
+  options: {
+    readonly command: string;
+    readonly args?: ReadonlyArray<string>;
+    readonly cwd: string;
+    readonly timeout?: Duration.Input;
+  },
+): Effect.Effect<CheckResult, never, InRun> =>
+  Effect.suspend(() => {
+    checkOptions(`check("${name}")`, options, CHECK_OPTIONS);
+    if (typeof options.command !== "string" || options.command.trim() === "") {
+      throw new Error(`check("${name}")'s \`command\` must be non-empty text.`);
+    }
+    if (
+      options.args !== undefined &&
+      (!Array.isArray(options.args) || options.args.some((arg) => typeof arg !== "string"))
+    ) {
+      throw new Error(`check("${name}")'s \`args\` must be a list of strings.`);
+    }
+    if (typeof options.cwd !== "string" || options.cwd.trim() === "") {
+      throw new Error(`check("${name}")'s \`cwd\` must be non-empty text.`);
+    }
+    const timeout =
+      options.timeout === undefined
+        ? Duration.minutes(2)
+        : durationOf(`check("${name}")`, options.timeout);
+    return Effect.flatMap(RunContext, (run) =>
+      step(
+        name,
+        { returns: CheckResult, retry: { times: 0 } },
+        Effect.gen(function* () {
+          if (run.runCheckProcess === undefined) {
+            return yield* Effect.fail("ProcessRunner is unavailable for workflow check steps.");
+          }
+          const output = yield* run.runCheckProcess({
+            command: options.command,
+            args: options.args ?? [],
+            cwd: options.cwd,
+            shell: false,
+            timeout,
+            timeoutBehavior: "timedOutResult",
+            outputMode: "truncate",
+            maxOutputBytes: CHECK_MAX_OUTPUT_BYTES,
+          });
+          const exitCode = output.timedOut || output.code === null ? -1 : Number(output.code);
+          yield* run.recordStepAudit({
+            runId: run.runId,
+            stepName: name,
+            role: "cli",
+            executedModel: null,
+            executedFamily: null,
+            excludedFamily: null,
+            readOnly: true,
+            threadInherited: false,
+            structuredVerdictJson: null,
+            exitCode,
+          });
+          return {
+            exitCode,
+            passed: !output.timedOut && exitCode === 0,
+            stdout: output.stdout,
+            stderr: output.stderr,
+            timedOut: output.timedOut,
+          };
+        }),
+      ),
+    );
+  });
+
 /** A choice that says what picking it does, or that takes an answer only with a reason. */
 // Types, not interfaces, so a question's request and its answer are still JSON.
 export type AskChoice<Value extends string = string> = {
   readonly value: Value;
   readonly description?: string;
   readonly requireReason?: boolean;
+  readonly approves?: boolean;
 };
 
 /** Something to look at before answering, shown on the question. */
@@ -645,7 +749,7 @@ const ASK_OPTIONS = [
   "revisionHash",
   "approvalScope",
 ];
-const ASK_CHOICE_OPTIONS = ["value", "description", "requireReason"];
+const ASK_CHOICE_OPTIONS = ["value", "description", "requireReason", "approves"];
 const ASK_LINK_OPTIONS = ["label", "url"];
 
 const answeredFields = {
@@ -662,24 +766,26 @@ const readChoice = (name: string, choice: unknown): AskChoice => {
   if (typeof choice === "string") return { value: choice };
   if (typeof choice !== "object" || choice === null) {
     throw new Error(
-      `ask("${name}")'s choices are text or \`{ value, description?, requireReason? }\`.`,
+      `ask("${name}")'s choices are text or \`{ value, description?, requireReason?, approves? }\`.`,
     );
   }
   checkOptions(`ask("${name}")'s choice`, choice, ASK_CHOICE_OPTIONS);
-  const { value, description, requireReason } = choice as Record<string, unknown>;
+  const { value, description, requireReason, approves } = choice as Record<string, unknown>;
   if (
     typeof value !== "string" ||
     (description !== undefined && typeof description !== "string") ||
-    (requireReason !== undefined && typeof requireReason !== "boolean")
+    (requireReason !== undefined && typeof requireReason !== "boolean") ||
+    (approves !== undefined && typeof approves !== "boolean")
   ) {
     throw new Error(
-      `ask("${name}")'s choice takes \`value\` and \`description\` as text and \`requireReason\` as true or false.`,
+      `ask("${name}")'s choice takes \`value\` and \`description\` as text and \`requireReason\`/\`approves\` as true or false.`,
     );
   }
   return {
     value,
     ...(description === undefined || description.trim() === "" ? {} : { description }),
     ...(requireReason === true ? { requireReason } : {}),
+    ...(approves === undefined ? {} : { approves }),
   };
 };
 
@@ -756,7 +862,10 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
           ? requiredReason
           : Schema.Union([optionalReason, requiredReason]);
     const described = choices.filter(
-      (choice) => choice.description !== undefined || choice.requireReason,
+      (choice) =>
+        choice.description !== undefined ||
+        choice.requireReason === true ||
+        choice.approves !== undefined,
     );
     return Effect.orDie(
       waitAs("ask", name, {

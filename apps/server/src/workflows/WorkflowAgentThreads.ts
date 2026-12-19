@@ -48,6 +48,7 @@ import {
   assertDifferentFamily,
   isProjectPath,
   launchOnContinue,
+  modelFamilyOf,
   WorkflowAgentError,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
@@ -525,11 +526,22 @@ const make = Effect.gen(function* () {
             providerTurnAttemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId],
           })
           .pipe(Effect.mapError(failed("Could not read the turn's reply")));
+        const projected = subagentResultForRun(records, run);
+        const allProviders = yield* providers.getProviders;
+        const provider = allProviders.find((c) => c.instanceId === shell.providerInstanceId);
+        const executedModel = projected.executedModel ?? shell.modelSelection.model;
+        const executedFamily = modelFamilyOf(
+          provider?.driver,
+          shell.providerInstanceId,
+          executedModel,
+        );
         return {
           ending: "completed" as const,
           detail: "",
-          reply: subagentResultForRun(records, run).text,
+          reply: projected.text,
           ...(run.output === undefined ? {} : { output: run.output.value }),
+          ...(executedModel ? { executedModel } : {}),
+          ...(executedFamily === null ? {} : { executedFamily }),
         };
       }
     }),

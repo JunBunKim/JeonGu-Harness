@@ -75,6 +75,7 @@ import * as ProposalCardService from "../proposal/ProposalCardService.ts";
 import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
 import * as SqliteRetention from "../jeongu/sqliteRetention.ts";
 import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
+import { WorkflowStepAuditStore } from "../jeongu/workflowStepAudit.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -317,6 +318,7 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
       layerThreadLaunchProvided,
       layerThreadManagementProvided,
       ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
+      ProcessRunner.layer,
     ).pipe(Layer.provideMerge(layerProjectService)),
   ),
   // Layers memoize by reference, so these are the links Settings and agents use.
@@ -472,6 +474,7 @@ export const layerProduction = Layer.mergeAll(
 ).pipe(
   Layer.provideMerge(JeonGuModeStore.layer),
   Layer.provideMerge(WorkflowRolePolicyStore.layer),
+  Layer.provideMerge(WorkflowStepAuditStore.layer),
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),
