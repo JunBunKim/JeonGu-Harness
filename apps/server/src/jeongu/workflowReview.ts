@@ -9,6 +9,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { isPathWithinRoot } from "./claudeSafetyFloor.ts";
+import { getFsErrorCode } from "./workflowRoomLog.ts";
 import { resolveReviewCheckProvenance, type WorkflowStepAuditRecord } from "./workflowStepAudit.ts";
 
 const decodeReviewCardOption = Schema.decodeUnknownOption(WorkflowReviewCardData);
@@ -16,7 +17,7 @@ const HASH_CHUNK_BYTES = 1024 * 1024;
 
 export class WorkflowReviewHashError extends Schema.TaggedError<WorkflowReviewHashError>()(
   "WorkflowReviewHashError",
-  { reason: Schema.String },
+  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message() {
     return this.reason;
@@ -44,13 +45,18 @@ export function isApprovingChoice(request: unknown, choice: string): boolean {
   return !(isPlainObject(match) && match["approves"] === false);
 }
 
+// Only genuine absence (ENOENT on both realpath and lstat) returns null; dangling links and malformed parents fail.
 const tryRealpath = async (filePath: string): Promise<string | null> => {
   try {
     return await NodeFS.promises.realpath(filePath);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
+    if (getFsErrorCode(error) !== "ENOENT") throw error;
+    const exists = await NodeFS.promises.lstat(filePath).then(
+      () => true,
+      (lstatError) => getFsErrorCode(lstatError) !== "ENOENT",
+    );
+    if (exists) throw error;
+    return null;
   }
 };
 
@@ -123,7 +129,8 @@ export const computeReviewRevisionHash = (
     try: () => computeDigestAsync(review),
     catch: (cause) =>
       new WorkflowReviewHashError({
-        reason: `Could not hash review files: ${cause instanceof Error ? cause.message : String(cause)}`,
+        reason: "Could not hash review files.",
+        cause,
       }),
   });
 

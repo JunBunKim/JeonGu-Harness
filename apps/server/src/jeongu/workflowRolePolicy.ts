@@ -16,7 +16,7 @@ import { isPathWithinRoot, resolvePath } from "./claudeSafetyFloor.ts";
 export { WorkflowRolePolicy };
 export class WorkflowRolePolicyError extends Schema.TaggedError<WorkflowRolePolicyError>()(
   "WorkflowRolePolicyError",
-  { reason: Schema.String },
+  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message() {
     return this.reason;
@@ -24,16 +24,28 @@ export class WorkflowRolePolicyError extends Schema.TaggedError<WorkflowRolePoli
 }
 
 type Row = { readonly policy_json: string };
-type Msg = { readonly message: string };
+const READ_POLICY_ERROR = "Could not read workflow role policy.";
+const SAVE_POLICY_ERROR = "Could not save workflow role policy.";
 const PolicyJson = Schema.fromJsonString(WorkflowRolePolicy);
 const decodePolicy = Schema.decodeUnknownEffect(WorkflowRolePolicy);
 const encodeJson = Schema.encodeEffect(PolicyJson);
 const decodeJson = Schema.decodeUnknownEffect(PolicyJson);
-const err = (c: Msg | string) =>
-  new WorkflowRolePolicyError({ reason: typeof c === "string" ? c : c.message });
+const boundLogId = (id: string): string =>
+  id.length <= 64 ? id : `${id.slice(0, 64)}...(${id.length})`;
 const deny = (m: string) => new OrchestratorMcpFailure({ code: "capability_denied", message: m });
-const mcpErr = (e: Msg) =>
-  new OrchestratorMcpFailure({ code: "orchestration_error", message: e.message });
+const mapMcpPolicyError =
+  (operation: string, threadId: ThreadId, message: string) =>
+  <A, R>(effect: Effect.Effect<A, WorkflowRolePolicyError, R>) =>
+    effect.pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning(message, {
+          operation,
+          threadId: boundLogId(threadId),
+          errorTag: cause._tag,
+        }),
+      ),
+      Effect.mapError(() => new OrchestratorMcpFailure({ code: "orchestration_error", message })),
+    );
 const uniq = (xs: ReadonlyArray<string>) => [...new Set(xs)].toSorted();
 
 export const requiresClaudeRolePolicyEnforcement = (p: WorkflowRolePolicy): boolean =>
@@ -136,10 +148,12 @@ const norm = (p: WorkflowRolePolicy, baseDir?: string): WorkflowRolePolicy => {
 };
 const validate = (input: unknown, baseDir?: string) =>
   decodePolicy(input).pipe(
-    Effect.mapError(err),
+    Effect.mapError(
+      (cause) => new WorkflowRolePolicyError({ reason: "Invalid workflow role policy.", cause }),
+    ),
     Effect.flatMap((p) =>
       p.writeRoots?.some((r) => !r.trim()) || p.disallowedTools?.some((t) => !t.trim())
-        ? Effect.fail(err("Invalid rolePolicy: empty entry."))
+        ? Effect.fail(new WorkflowRolePolicyError({ reason: "Invalid rolePolicy: empty entry." }))
         : Effect.succeed(norm(p, baseDir)),
     ),
   );
@@ -163,7 +177,6 @@ const makeStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const read = (t: ThreadId) =>
     sql<Row>`SELECT policy_json FROM jeongu_workflow_role_policies WHERE thread_id = ${t}`;
-  const failSql = (c: Msg) => Effect.fail(err(c));
   return {
     bindImmutable: Effect.fn("WorkflowRolePolicyStore.bindImmutable")(function* (
       t: ThreadId,
@@ -171,19 +184,40 @@ const makeStore = Effect.gen(function* () {
       baseDir?: string,
     ) {
       const policy = yield* validate(raw, baseDir);
-      const json = yield* encodeJson(policy).pipe(Effect.mapError(err));
+      const json = yield* encodeJson(policy).pipe(
+        Effect.mapError(
+          (cause) => new WorkflowRolePolicyError({ reason: SAVE_POLICY_ERROR, cause }),
+        ),
+      );
       const now = DateTime.formatIso(yield* DateTime.now);
       const tx = Effect.gen(function* () {
         yield* sql`INSERT OR IGNORE INTO jeongu_workflow_role_policies (thread_id, policy_json, created_at) VALUES (${t}, ${json}, ${now})`;
         const [row] = yield* read(t);
-        return row?.policy_json === json ? policy : yield* err(`Thread ${t} rolePolicy immutable.`);
+        return row?.policy_json === json
+          ? policy
+          : yield* new WorkflowRolePolicyError({ reason: "Thread rolePolicy is immutable." });
       });
-      return yield* sql.withTransaction(tx).pipe(Effect.catchTags({ SqlError: failSql }));
+      return yield* sql.withTransaction(tx).pipe(
+        Effect.catchTags({
+          SqlError: (cause) =>
+            Effect.fail(new WorkflowRolePolicyError({ reason: SAVE_POLICY_ERROR, cause })),
+        }),
+      );
     }),
     get: Effect.fn("WorkflowRolePolicyStore.get")(function* (t: ThreadId) {
-      const [row] = yield* read(t).pipe(Effect.catchTags({ SqlError: failSql }));
+      const [row] = yield* read(t).pipe(
+        Effect.catchTags({
+          SqlError: (cause) =>
+            Effect.fail(new WorkflowRolePolicyError({ reason: READ_POLICY_ERROR, cause })),
+        }),
+      );
       return row
-        ? yield* decodeJson(row.policy_json).pipe(Effect.mapError(err), Effect.flatMap(validate))
+        ? yield* decodeJson(row.policy_json).pipe(
+            Effect.mapError(
+              (cause) => new WorkflowRolePolicyError({ reason: READ_POLICY_ERROR, cause }),
+            ),
+            Effect.flatMap((policy) => validate(policy)),
+          )
         : undefined;
     }),
   };
@@ -204,7 +238,10 @@ export const assertRolePolicyAllowsMcp = Effect.fn("WorkflowRolePolicy.assertMcp
   store?: Store,
 ) {
   const s = id ? (store ?? (yield* optStore)) : undefined;
-  const p = s && id ? yield* s.get(id).pipe(Effect.mapError(mcpErr)) : undefined;
+  const p =
+    s && id
+      ? yield* mapMcpPolicyError("assertRolePolicyAllowsMcp", id, READ_POLICY_ERROR)(s.get(id))
+      : undefined;
   if (!p) return undefined;
   if (p.readOnly) return yield* deny("Thread rolePolicy is readOnly.");
   if (p.allowDelegation === false && (gate === "delegate" || gate === "start"))
@@ -221,5 +258,9 @@ export const inheritRolePolicyForChild = Effect.fn("WorkflowRolePolicy.inheritFo
   const s = store ?? (yield* optStore);
   const p = yield* assertRolePolicyAllowsMcp(parentId, "start", s);
   if (!p || !s) return;
-  yield* s.bindImmutable(childId, intersectRolePolicies(p)).pipe(Effect.mapError(mcpErr));
+  yield* mapMcpPolicyError(
+    "inheritRolePolicyForChild",
+    childId,
+    SAVE_POLICY_ERROR,
+  )(s.bindImmutable(childId, intersectRolePolicies(p)));
 });

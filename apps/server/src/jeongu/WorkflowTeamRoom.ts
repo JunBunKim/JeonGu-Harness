@@ -75,7 +75,7 @@ export class WorkflowTeamRoom extends Context.Service<
     ) => Effect.Effect<WorkflowAppendRoomNoteResult, WorkflowTeamRoomError>;
     readonly getThreadEnforcement: (
       input: WorkflowGetThreadEnforcementInput,
-    ) => Effect.Effect<WorkflowEnforcementStatus, Workflows.WorkflowInputError>;
+    ) => Effect.Effect<WorkflowEnforcementStatus, WorkflowTeamRoomError>;
   }
 >()("t3/jeongu/WorkflowTeamRoom") {}
 
@@ -196,11 +196,18 @@ const make = Effect.gen(function* () {
     getThreadEnforcement: Effect.fn("WorkflowTeamRoom.getThreadEnforcement")(function* (input) {
       const here = yield* environment.getEnvironmentId;
       const isLinkedEnvironment = input.environmentId !== undefined && input.environmentId !== here;
-      const rolePolicy = yield* rolePolicies
-        .get(input.threadId)
-        .pipe(
-          Effect.mapError((error) => new Workflows.WorkflowInputError({ problem: error.message })),
-        );
+      const rolePolicy = yield* rolePolicies.get(input.threadId).pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("WorkflowTeamRoom operation failed", {
+            operation: "getThreadEnforcement",
+            threadId: boundLogId(input.threadId),
+            errorTag: cause._tag,
+          }),
+        ),
+        Effect.mapError(
+          (cause) => new RoomDomainError({ problem: "Could not read thread role policy.", cause }),
+        ),
+      );
       if (isLinkedEnvironment) {
         return computeRolePolicyEnforcementTier({ rolePolicy, isLinkedEnvironment: true });
       }

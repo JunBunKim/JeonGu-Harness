@@ -20,6 +20,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import { workflow } from "../workflows/workflow.ts";
 import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { agent, ask, check } from "../workflows/workflowAgent.ts";
+import { computeReviewRevisionHash } from "./workflowReview.ts";
 import { WorkflowStepAuditStore } from "./workflowStepAudit.ts";
 
 describe("workflowReview", () => {
@@ -221,6 +222,36 @@ describe("workflowReview", () => {
           q3.request as { data?: { review?: WorkflowReviewCardData } }
         ).data?.review?.checks?.find((c) => c.label === "Critic");
         assert.strictEqual(criticCheck?.provenance, "self_claim");
+
+        // Genuine absence hashes deterministically; dangling link fails closed with preserved cause & safe message.
+        const card = (path: string): WorkflowReviewCardData => ({
+          version: 1,
+          projectRoot: dir,
+          summary: "Check",
+          items: [{ id: "i1", path, label: "File", status: "changed" }],
+        });
+        assert.isString(yield* computeReviewRevisionHash(card("genuinely-missing.txt")));
+        const hash3 = (q3.request as { revisionHash?: string }).revisionHash!;
+        NodeFS.rmSync(staged);
+        NodeFS.symlinkSync(NodePath.join(dir, "DO_NOT_LEAK_TARGET"), staged, "junction");
+        const directErr = yield* Effect.flip(computeReviewRevisionHash(card("draft.txt")));
+        assert.strictEqual(directErr._tag, "WorkflowReviewHashError");
+        assert.strictEqual(directErr.reason, "Could not hash review files.");
+        assert.notInclude(directErr.message, "DO_NOT_LEAK_TARGET");
+        assert.strictEqual((directErr.cause as NodeJS.ErrnoException | undefined)?.code, "ENOENT");
+        for (const eff of [
+          workflows.answer(r3.runId, "review", { choice: "Ship" }, human, { revisionHash: hash3 }),
+          workflows.rehashQuestion(r3.runId, "review", human),
+        ]) {
+          assert.strictEqual((yield* Effect.flip(eff)).message, "Could not hash review files.");
+        }
+        const r4 = yield* workflows.start(
+          "review-wf",
+          { mode: "rehash" },
+          { idempotencyKey: "k4" },
+        );
+        const askPaused = yield* workflows.waitFor(r4.runId, (r) => r.status === "paused");
+        assert.strictEqual(askPaused.detail, "Could not hash review files.");
       }).pipe(
         Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
         Effect.scoped,

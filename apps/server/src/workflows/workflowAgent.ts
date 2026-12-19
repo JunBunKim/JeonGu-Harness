@@ -13,6 +13,7 @@ import {
   extractReviewCardData,
   stampReviewProvenance,
 } from "../jeongu/workflowReview.ts";
+import { getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import { computePauseAwareDeadline, OPEN_WAIT_RECHECK_MS } from "./humanWaitBudget.ts";
 import { stepReferences } from "./runReferences.ts";
@@ -38,6 +39,7 @@ import {
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import { WorkflowInputError } from "./Workflows.ts";
 
 /** A thread an agent step ran in, to hand to a later step that should continue it. */
 export interface AgentThread {
@@ -895,7 +897,19 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
         let finalRev = revisionHash;
         if (rawReview !== null) {
           const stampedReview = stampReviewProvenance(rawReview, yield* run.listStepAudits);
-          finalRev = yield* Effect.orDie(computeReviewRevisionHash(stampedReview));
+          finalRev = yield* computeReviewRevisionHash(stampedReview).pipe(
+            Effect.tapError((error) =>
+              Effect.logWarning("Could not hash review files", {
+                runId: run.runId,
+                waitName: name,
+                code: getFsErrorCode(error.cause) ?? "unknown",
+              }),
+            ),
+            Effect.mapError(
+              () => new WorkflowInputError({ problem: "Could not hash review files." }),
+            ),
+            Effect.orDie,
+          );
           data = {
             ...(options.data as Record<string, Schema.Json>),
             review: stampedReview as unknown as Schema.Json,
