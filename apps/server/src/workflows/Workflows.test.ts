@@ -4403,6 +4403,8 @@ it.effect("humanOnly ask gates require HumanWorkflowApprovals and reject bypasse
         ]) {
           yield* fail(bad, "HUMAN_ONLY_WAIT");
         }
+        yield* fail(app.answer(req), "REVISION_MISMATCH");
+        yield* fail(app.answer({ ...req, revisionHash: "   " }), "REVISION_MISMATCH");
         yield* fail(app.answer({ ...req, revisionHash: "bad" }), "REVISION_MISMATCH");
         yield* app.answer({ ...req, revisionHash: "rev-1" });
         const { answeredAt, ...ans } = (yield* done(runId)) as Record<string, unknown>;

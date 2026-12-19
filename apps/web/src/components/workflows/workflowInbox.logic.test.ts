@@ -1,7 +1,7 @@
 import type { WorkflowRunsSnapshot } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { workflowInboxNext, workflowInboxRows } from "./workflowInbox.logic";
+import { retargetWorkflowDraft, workflowInboxNext, workflowInboxRows } from "./workflowInbox.logic";
 
 const run = (runId: string, title: string, url: string) => ({
   runId,
@@ -79,5 +79,17 @@ describe("workflow inbox queue", () => {
     // The last row resolved: the nearest open one before it.
     expect(workflowInboxNext(rows, c, (key) => key === a)).toBe(a);
     expect(workflowInboxNext(rows, c, () => false)).toBeNull();
+  });
+
+  it("does not overwrite a draft already typed on the latest revision when retargeting", () => {
+    const preserved = retargetWorkflowDraft(
+      new Map([
+        ["a:ask:t1", "Old note"],
+        ["a:ask:t2", "Newer note"],
+      ]),
+      "a:ask:t1",
+      "a:ask:t2",
+    );
+    expect(preserved.get("a:ask:t2")).toBe("Newer note");
   });
 });

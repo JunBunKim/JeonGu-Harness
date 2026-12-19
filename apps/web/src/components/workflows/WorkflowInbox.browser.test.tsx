@@ -297,4 +297,107 @@ describe("WorkflowInbox", () => {
     await expect.element(screen.getByText("Fallback markdown body text")).toBeVisible();
     expect(document.querySelector('[data-decision-card="true"]')).toBeNull();
   });
+
+  it("scopes draft notes by askedAt and retargets on REVISION_MISMATCH without auto-submitting", async () => {
+    setup();
+    await using _ = await desktop();
+    const askRevision = (minute: number, revisionHash: string): WorkflowQuestion => ({
+      runId: "rev-run",
+      name: "review",
+      askedAt: at(minute),
+      thread: null,
+      request: {
+        title: `Review ${revisionHash}`,
+        choices: ["Approve", "Revise"],
+        revisionHash,
+      },
+    });
+    const renderInbox = () => (
+      <WorkflowInbox
+        environmentId={environmentId}
+        scope="needs-you"
+        selectedRunId={null}
+        runOpen={false}
+        onOpenRunDetail={vi.fn()}
+        onCloseRunDetail={vi.fn()}
+        onOpenRun={vi.fn()}
+        shownTab={null}
+        onOpenReference={vi.fn()}
+        onCloseLinked={vi.fn()}
+        onOpenThread={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />
+    );
+    state.snapshot = {
+      workflows: [],
+      runs: [run("rev-run", "Draft carousel")],
+      questions: [askRevision(1, "rev-1")],
+    };
+    state.fail = 'REVISION_MISMATCH: "review" expects rev-2, got rev-1.';
+    await using screen = await render(renderInbox());
+    const reasonBox = screen.getByRole("textbox", { name: "Reason for Review rev-1" });
+    await expect.element(reasonBox).toBeVisible();
+    await userEvent.type(reasonBox, "Check slide 3 lighting");
+
+    // Submit against stale rev-1 triggers REVISION_MISMATCH.
+    await screen.getByRole("button", { name: /Approve/ }).click();
+    await expect.element(screen.getByRole("button", { name: "Retarget" })).toBeVisible();
+    expect(state.commands).toEqual([
+      {
+        runId: "rev-run",
+        name: "review",
+        choice: "Approve",
+        reason: "Check slide 3 lighting",
+        revisionHash: "rev-1",
+      },
+    ]);
+
+    // Clicking Retarget before the latest revision arrives keeps the mismatch bar open and never submits.
+    await screen.getByRole("button", { name: "Retarget" }).click();
+    await expect.element(screen.getByRole("button", { name: "Retarget" })).toBeVisible();
+    expect(state.commands).toHaveLength(1);
+
+    // Server pushes the new asking (new askedAt + rev-2): old draft must not leak into rev-2.
+    state.snapshot = {
+      workflows: [],
+      runs: [run("rev-run", "Draft carousel")],
+      questions: [askRevision(2, "rev-2")],
+    };
+    await screen.rerender(renderInbox());
+    const latestReasonBox = screen.getByRole("textbox", { name: "Reason for Review rev-2" });
+    await expect.element(latestReasonBox).toHaveValue("");
+
+    // Arm choice 1 (Approve), then click Retarget: copies ONLY the draft note and clears armed choice.
+    await userEvent.keyboard("1");
+    await expect.element(screen.getByText("Answer Approve? Press", { exact: false })).toBeVisible();
+
+    await screen.getByRole("button", { name: "Retarget" }).click();
+    await expect.element(latestReasonBox).toHaveValue("Check slide 3 lighting");
+    expect(document.querySelector('[data-revision-mismatch-bar="true"]')).toBeNull();
+    await expect
+      .element(screen.getByText("Answer Approve? Press", { exact: false }))
+      .not.toBeInTheDocument();
+    // Never auto-submits Approve or any other choice against unseen content.
+    expect(state.commands).toHaveLength(1);
+
+    // Explicit user submission now targets rev-2 with the retargeted draft note.
+    state.fail = null;
+    await screen.getByRole("button", { name: /Revise/ }).click();
+    expect(state.commands).toEqual([
+      {
+        runId: "rev-run",
+        name: "review",
+        choice: "Approve",
+        reason: "Check slide 3 lighting",
+        revisionHash: "rev-1",
+      },
+      {
+        runId: "rev-run",
+        name: "review",
+        choice: "Revise",
+        reason: "Check slide 3 lighting",
+        revisionHash: "rev-2",
+      },
+    ]);
+  });
 });

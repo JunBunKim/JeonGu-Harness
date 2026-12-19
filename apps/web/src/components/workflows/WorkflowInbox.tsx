@@ -76,6 +76,8 @@ import { parseDecisionCardData } from "./decisionCard.logic";
 import { useCardSources } from "./workflowCardSources";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import {
+  isRevisionMismatchError,
+  retargetWorkflowDraft,
   workflowInboxLinks,
   workflowInboxNext,
   workflowInboxPrimaryLink,
@@ -186,6 +188,11 @@ interface Answered {
   readonly choice: string;
 }
 
+interface RevisionMismatch {
+  readonly sourceDraftKey: string;
+  readonly failedRevisionHash: string | null;
+}
+
 export type WorkflowsScope = "needs-you" | "all";
 
 /** Whether `tab` in the pane beside the queue shows `reference`. */
@@ -266,10 +273,13 @@ export function WorkflowInbox({
   const [answered, setAnswered] = useState<ReadonlyMap<string, Answered>>(() => new Map());
   const [pending, setPending] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [revisionMismatches, setRevisionMismatches] = useState<
+    ReadonlyMap<string, RevisionMismatch>
+  >(() => new Map());
   // Read on demand: only the preview shows the draft, so typing re-renders it, not the list.
   const registry = useContext(RegistryContext);
-  const reasonFor = (key: string) =>
-    registry.get(workflowReasonsAtom(environmentId)).get(key)?.trim() ?? "";
+  const reasonFor = (draftKey: string) =>
+    registry.get(workflowReasonsAtom(environmentId)).get(draftKey)?.trim() ?? "";
   const setReasons = useAtomSet(workflowReasonsAtom(environmentId));
   const [armed, setArmed] = useState<{ readonly key: string; readonly choice: string } | null>(
     null,
@@ -683,7 +693,8 @@ export function WorkflowInbox({
   const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
     const question = row.ask;
     if (!askOpen(question) || pending.has(question.key) || !canAnswer) return;
-    const reason = reasonFor(question.key);
+    const draftKey = question.draftKey;
+    const reason = reasonFor(draftKey);
     if (choice.requireReason && reason === "") {
       setArmed({ key: question.key, choice: choice.value });
       reasonInput.current?.focus();
@@ -692,6 +703,7 @@ export function WorkflowInbox({
     setArmed(null);
     const picksAtAnswer = picks.current;
     setErrors((current) => setIn(current, question.key, undefined));
+    setRevisionMismatches((current) => setIn(current, question.key, undefined));
     setPending((current) => setIn(current, question.key, choice.value));
     const revisionHash = question.view.revisionHash;
     const result = await answer({
@@ -707,15 +719,42 @@ export function WorkflowInbox({
     setPending((current) => setIn(current, question.key, undefined));
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) return;
-      setErrors((current) => setIn(current, question.key, failureText(result)));
+      const message = failureText(result);
+      setErrors((current) => setIn(current, question.key, message));
+      if (isRevisionMismatchError(message)) {
+        setRevisionMismatches((current) =>
+          setIn(current, question.key, {
+            sourceDraftKey: draftKey,
+            failedRevisionHash: revisionHash,
+          }),
+        );
+      }
       return;
     }
     // Kept as Needs you lists it, whichever scope it was answered in.
     const listed = open.find((candidate) => candidate.key === question.key) ?? row;
     setAnswered((current) => setIn(current, question.key, { row: listed, choice: choice.value }));
-    setReasons((current) => setIn(current, question.key, undefined));
+    setReasons((current) => setIn(current, draftKey, undefined));
     // Needs you is worked through, so it moves on; All runs stays on the run, which goes on.
     if (!allRuns) advance(question.key, picksAtAnswer);
+  };
+
+  const retarget = (question: WorkflowInboxAsk) => {
+    const mismatch = revisionMismatches.get(question.key);
+    if (mismatch === undefined) return;
+    setArmed(null);
+    const hasLatestRevision =
+      question.draftKey !== mismatch.sourceDraftKey ||
+      question.view.revisionHash !== mismatch.failedRevisionHash;
+    if (!hasLatestRevision) {
+      live.refresh();
+      return;
+    }
+    setReasons((current) =>
+      retargetWorkflowDraft(current, mismatch.sourceDraftKey, question.draftKey),
+    );
+    setErrors((current) => setIn(current, question.key, undefined));
+    setRevisionMismatches((current) => setIn(current, question.key, undefined));
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -760,7 +799,7 @@ export function WorkflowInbox({
       if (choice === undefined || pending.has(ask.key)) return false;
       event.preventDefault();
       setArmed({ key: ask.key, choice: choice.value });
-      if (choice.requireReason && reasonFor(ask.key) === "") {
+      if (choice.requireReason && reasonFor(ask.draftKey) === "") {
         reasonInput.current?.focus();
       } else if (toList) {
         focusList();
@@ -1377,6 +1416,7 @@ export function WorkflowInbox({
               closedElsewhere={!openKeys.has(ask.key) && !answered.has(ask.key)}
               pending={pending.get(ask.key) ?? null}
               error={errors.get(ask.key) ?? null}
+              revisionMismatch={revisionMismatches.has(ask.key)}
               armed={armed?.key === ask.key ? armed.choice : null}
               canAnswer={canAnswer}
               reasonRef={reasonInput}
@@ -1389,8 +1429,11 @@ export function WorkflowInbox({
               narrow={!wide}
               onBack={() => setReading(false)}
               onReason={(value) =>
-                setReasons((current) => setIn(current, ask.key, value === "" ? undefined : value))
+                setReasons((current) =>
+                  setIn(current, ask.draftKey, value === "" ? undefined : value),
+                )
               }
+              onRetarget={() => retarget(ask)}
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
               onSubmit={(choice) => void submit(selected, choice)}
               onOpenRun={(opener) => (runLayer ? closeRun() : openRunDetail(opener))}
@@ -1598,6 +1641,7 @@ function InboxPreview({
   closedElsewhere,
   pending,
   error,
+  revisionMismatch,
   armed,
   canAnswer,
   reasonRef,
@@ -1610,6 +1654,7 @@ function InboxPreview({
   narrow,
   onBack,
   onReason,
+  onRetarget,
   onArm,
   onSubmit,
   onOpenRun,
@@ -1624,6 +1669,7 @@ function InboxPreview({
   readonly closedElsewhere: boolean;
   readonly pending: string | null;
   readonly error: string | null;
+  readonly revisionMismatch: boolean;
   readonly armed: string | null;
   readonly canAnswer: boolean;
   readonly reasonRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -1638,6 +1684,7 @@ function InboxPreview({
   readonly narrow: boolean;
   readonly onBack: () => void;
   readonly onReason: (value: string) => void;
+  readonly onRetarget: () => void;
   readonly onArm: (choice: string | null) => void;
   readonly onSubmit: (choice: WorkflowQuestionChoice) => void;
   readonly onOpenRun: (opener: HTMLButtonElement) => void;
@@ -1646,7 +1693,7 @@ function InboxPreview({
   readonly runDetail: ReactNode;
 }) {
   const gt = useGT();
-  const reason = useAtomValue(workflowReasonsAtom(environmentId)).get(ask.key) ?? "";
+  const reason = useAtomValue(workflowReasonsAtom(environmentId)).get(ask.draftKey) ?? "";
   const [reasonFocused, setReasonFocused] = useState(false);
   const sources = useCardSources(environmentId);
   const { view } = ask;
@@ -1831,6 +1878,28 @@ function InboxPreview({
               onBlur={() => setReasonFocused(false)}
               onChange={(event) => onReason(event.currentTarget.value)}
             />
+            {revisionMismatch && pending === null ? (
+              <div
+                role="alert"
+                data-revision-mismatch-bar="true"
+                className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning-surface px-2.5 py-2 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="font-medium text-foreground">
+                    <T>Revision changed before your answer landed.</T>
+                  </p>
+                  <p className="text-muted-foreground">
+                    <T>
+                      Retarget copies only your draft note to the latest revision and clears any
+                      armed choice. Nothing is submitted.
+                    </T>
+                  </p>
+                </div>
+                <Button size="xs" variant="outline" disabled={locked} onClick={onRetarget}>
+                  <T>Retarget</T>
+                </Button>
+              </div>
+            ) : null}
             <div className="mt-2 flex min-h-5 items-center gap-2 text-xs" aria-live="polite">
               {pending !== null ? (
                 <span className="text-muted-foreground">
@@ -1838,7 +1907,7 @@ function InboxPreview({
                     Sending <Var>{pending}</Var>…
                   </T>
                 </span>
-              ) : error !== null ? (
+              ) : error !== null && !revisionMismatch ? (
                 <span className="text-destructive-foreground">
                   <T>
                     Not answered: <Var>{error}</Var>. Nothing changed; try again.

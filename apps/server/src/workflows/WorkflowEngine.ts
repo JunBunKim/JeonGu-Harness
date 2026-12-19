@@ -1377,11 +1377,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const sessionId = answeredBy?.sessionId?.trim();
       if (meta.humanOnly && !sessionId) return yield* humanOnlyError(wait.name);
       const rev = options?.revisionHash?.trim();
-      if (
-        meta.revisionHash !== undefined &&
-        options?.revisionHash !== undefined &&
-        rev !== meta.revisionHash
-      ) {
+      if (meta.revisionHash !== undefined && rev !== meta.revisionHash) {
         return yield* new WorkflowInputError({
           problem: `REVISION_MISMATCH: "${wait.name}" expects ${meta.revisionHash}, got ${rev || "(empty)"}.`,
         });
