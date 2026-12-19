@@ -3390,8 +3390,12 @@ const layerWsRpc = (
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
-        const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
-          new WorkflowRequestError({ message: error.message });
+        const toWorkflowRequestError = (
+          error: Workflows.WorkflowError | WorkflowTeamRoom.WorkflowTeamRoomError,
+        ) =>
+          new WorkflowRequestError({
+            message: error._tag === "RoomDomainError" ? error.problem : error.message,
+          });
         const secretRequests = yield* SecretRequests.SecretRequests;
         const feedbackStore = yield* FeedbackStore.FeedbackStore;
         const proposalCards = yield* ProposalCardService.ProposalCardService;
@@ -3944,6 +3948,10 @@ const layerWsRpc = (
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsListByTag]: (input) =>
             workflows.listByTag(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsStart]: (input) =>
+            workflowTeamRoom.startRoomRun(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsAppendRoomNote]: (input) =>
+            workflowTeamRoom.appendRoomNote(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsGetThreadEnforcement]: (input) =>
             workflowTeamRoom
               .getThreadEnforcement(input)

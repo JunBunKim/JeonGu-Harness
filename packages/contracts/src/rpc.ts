@@ -459,6 +459,8 @@ import {
 } from "./settings.ts";
 import {
   WorkflowAnswerInput,
+  WorkflowAppendRoomNoteInput,
+  WorkflowAppendRoomNoteResult,
   WorkflowEnforcementStatus,
   WorkflowGetThreadEnforcementInput,
   WorkflowListByTagInput,
@@ -466,6 +468,8 @@ import {
   WorkflowRehashQuestionInput,
   WorkflowRehashQuestionResult,
   WorkflowRequestError,
+  WorkflowStartInput,
+  WorkflowStartResult,
   WorkflowDefinitionChangeResult,
   WorkflowDefinitionDeleteInput,
   WorkflowDefinitionFiles,
@@ -725,6 +729,8 @@ export const WS_METHODS = {
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
   workflowsListByTag: "workflows.listByTag",
+  workflowsStart: "workflows.start",
+  workflowsAppendRoomNote: "workflows.appendRoomNote",
   workflowsGetThreadEnforcement: "workflows.getThreadEnforcement",
   workflowsAbout: "workflows.about",
   workflowsAnswer: "workflows.answer",
@@ -2646,6 +2652,18 @@ const WsWorkflowsListByTagRpc = Rpc.make(WS_METHODS.workflowsListByTag, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsStartRpc = Rpc.make(WS_METHODS.workflowsStart, {
+  payload: WorkflowStartInput,
+  success: WorkflowStartResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsAppendRoomNoteRpc = Rpc.make(WS_METHODS.workflowsAppendRoomNote, {
+  payload: WorkflowAppendRoomNoteInput,
+  success: WorkflowAppendRoomNoteResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsGetThreadEnforcementRpc = Rpc.make(WS_METHODS.workflowsGetThreadEnforcement, {
   payload: WorkflowGetThreadEnforcementInput,
   success: WorkflowEnforcementStatus,
@@ -2932,6 +2950,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
   WsWorkflowsListByTagRpc,
+  WsWorkflowsStartRpc,
+  WsWorkflowsAppendRoomNoteRpc,
   WsWorkflowsGetThreadEnforcementRpc,
   WsWorkflowsAboutRpc,
   WsWorkflowsAnswerRpc,

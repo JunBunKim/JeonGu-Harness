@@ -1,20 +1,78 @@
 import type {
+  WorkflowAppendRoomNoteInput,
+  WorkflowAppendRoomNoteResult,
   WorkflowEnforcementStatus,
   WorkflowGetThreadEnforcementInput,
+  WorkflowStartInput,
+  WorkflowStartResult,
 } from "@t3tools/contracts";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { computeRolePolicyEnforcementTier, WorkflowRolePolicyStore } from "./workflowRolePolicy.ts";
+import {
+  appendRoomLogLine,
+  expectedProjectTeamWorkflowName,
+  getFsErrorCode,
+  isRoomDomainError,
+  readBoundedRoomContext,
+  readTeamWorkflowName,
+  ROOM_LOG_REL,
+  RoomDomainError,
+  serializeRoomLogEntry,
+} from "./workflowRoomLog.ts";
+
+const MAX_NOTE_CHARS = 2_000;
+const MAX_BOT_ID_CHARS = 128;
+
+export type WorkflowTeamRoomError = RoomDomainError;
+
+const failInput = (problem: string) => Effect.fail(new RoomDomainError({ problem }));
+
+const boundLogId = (id: string): string =>
+  id.length <= 64 ? id : `${id.slice(0, 64)}...(${id.length})`;
+
+const tryRoomOp = <A>(
+  operation: string,
+  projectId: WorkflowStartInput["projectId"],
+  fn: () => Promise<A>,
+  fallback: string,
+) =>
+  Effect.tryPromise({
+    try: fn,
+    catch: (cause) =>
+      isRoomDomainError(cause) ? cause : new RoomDomainError({ problem: fallback, cause }),
+  }).pipe(
+    Effect.tapError((err) =>
+      err.cause === undefined
+        ? Effect.void
+        : Effect.logWarning("WorkflowTeamRoom operation failed", {
+            operation,
+            projectId: boundLogId(projectId),
+            code: getFsErrorCode(err.cause) ?? "unknown",
+          }),
+    ),
+  );
 
 export class WorkflowTeamRoom extends Context.Service<
   WorkflowTeamRoom,
   {
+    readonly startRoomRun: (
+      input: WorkflowStartInput,
+    ) => Effect.Effect<WorkflowStartResult, Workflows.WorkflowError | WorkflowTeamRoomError>;
+    readonly appendRoomNote: (
+      input: WorkflowAppendRoomNoteInput,
+    ) => Effect.Effect<WorkflowAppendRoomNoteResult, WorkflowTeamRoomError>;
     readonly getThreadEnforcement: (
       input: WorkflowGetThreadEnforcementInput,
     ) => Effect.Effect<WorkflowEnforcementStatus, Workflows.WorkflowInputError>;
@@ -22,12 +80,119 @@ export class WorkflowTeamRoom extends Context.Service<
 >()("t3/jeongu/WorkflowTeamRoom") {}
 
 const make = Effect.gen(function* () {
+  const workflows = yield* Workflows.Workflows;
+  const projects = yield* ProjectService.ProjectService;
   const rolePolicies = yield* WorkflowRolePolicyStore;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const environment = yield* ServerEnvironment.ServerEnvironment;
+  const roomLogLocks = yield* KeyedLock.make<string>();
+
+  const requireProject = (projectId: WorkflowStartInput["projectId"]) =>
+    projects.getById(projectId).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Could not read project", {
+          projectId: boundLogId(projectId),
+          errorTag: cause._tag,
+        }),
+      ),
+      Effect.mapError(
+        (cause) => new RoomDomainError({ problem: "Could not read project.", cause }),
+      ),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => failInput("Project was not found."),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
 
   return WorkflowTeamRoom.of({
+    startRoomRun: Effect.fn("WorkflowTeamRoom.startRoomRun")(function* (input) {
+      const prompt = input.prompt.trim();
+      if (!prompt) return yield* failInput("Prompt must not be empty.");
+      const key = input.idempotencyKey.trim();
+      if (!key) return yield* failInput("idempotencyKey must not be empty.");
+      const { id, workspaceRoot: root } = yield* requireProject(input.projectId);
+      const expected = expectedProjectTeamWorkflowName(root);
+      const configured = yield* tryRoomOp(
+        "readTeamWorkflowName",
+        id,
+        () => readTeamWorkflowName(root),
+        "Could not read team/team.json.",
+      );
+      if (configured === null) {
+        return yield* failInput(`Project has no team/team.json mapping (expected "${expected}").`);
+      }
+      if (configured !== expected) {
+        return yield* failInput(
+          `team/team.json teamWorkflow does not match expected "${expected}".`,
+        );
+      }
+      const canonical = normalizeProjectPathForComparison(root);
+      const roomContext = yield* roomLogLocks.withLock(
+        canonical,
+        tryRoomOp(
+          "readRoomLog",
+          id,
+          () => readBoundedRoomContext(root),
+          "Could not read room log.",
+        ),
+      );
+      return yield* workflows.start(
+        configured,
+        {
+          projectId: id,
+          projectRoot: root,
+          prompt,
+          ...(roomContext.length > 0 ? { roomContext } : {}),
+        },
+        {
+          // Scope by projectId so two projects sharing a folder basename never collide on one key.
+          idempotencyKey: `room:${encodeURIComponent(id)}:${key}`,
+          reservedTags: [`project:${canonical}`, `room:${canonical}`],
+        },
+      );
+    }),
+    appendRoomNote: Effect.fn("WorkflowTeamRoom.appendRoomNote")(function* (input) {
+      const note = input.note.trim();
+      if (!note) return yield* failInput("Room note must not be empty.");
+      if (note.length > MAX_NOTE_CHARS) {
+        return yield* failInput(`Room note exceeds ${MAX_NOTE_CHARS} characters.`);
+      }
+      const botId = input.botId?.trim();
+      if (botId && botId.length > MAX_BOT_ID_CHARS) {
+        return yield* failInput(`botId exceeds ${MAX_BOT_ID_CHARS} characters.`);
+      }
+      const { id, workspaceRoot: root } = yield* requireProject(input.projectId);
+      const lockKey = normalizeProjectPathForComparison(root);
+      const at = DateTime.formatIso(yield* DateTime.now);
+      const entry: Record<string, string> = {
+        at,
+        ...(botId ? { botId } : {}),
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+        note,
+      };
+      const serialized = yield* Effect.try({
+        try: () => serializeRoomLogEntry(entry),
+        catch: (cause) =>
+          isRoomDomainError(cause)
+            ? cause
+            : new RoomDomainError({
+                problem: `Could not serialize room note for ${ROOM_LOG_REL}.`,
+                cause,
+              }),
+      });
+      // Uninterruptible inside the lock so client cancellation never lets a second append race.
+      const write = tryRoomOp(
+        "appendRoomNote",
+        id,
+        () => appendRoomLogLine(root, serialized),
+        `Could not append to ${ROOM_LOG_REL}.`,
+      );
+      yield* roomLogLocks.withLock(lockKey, Effect.uninterruptible(write));
+      return { at, path: ROOM_LOG_REL };
+    }),
     getThreadEnforcement: Effect.fn("WorkflowTeamRoom.getThreadEnforcement")(function* (input) {
       const here = yield* environment.getEnvironmentId;
       const isLinkedEnvironment = input.environmentId !== undefined && input.environmentId !== here;
