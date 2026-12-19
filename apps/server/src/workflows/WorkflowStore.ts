@@ -23,6 +23,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import {
+  extractReservedWorkflowTags,
+  mergeReservedWorkflowTags,
+  stripReservedWorkflowTags,
+} from "../jeongu/workflowReservedTags.ts";
 import { graphemePrefix } from "../utils/graphemePrefix.ts";
 
 export { WorkflowRun, WorkflowRunStatus, WorkflowStep };
@@ -60,6 +65,8 @@ export interface RunSummaryRow {
   readonly tags_json: string;
   /** What the run is about, as a `WorkflowRunSubject` in JSON; null when it declared nothing. */
   readonly subject_json: string | null;
+  /** Bounded prompt prefix extracted from `input_json` in SQL so list reads never copy large payloads. */
+  readonly prompt_preview?: string | null | undefined;
   readonly status: WorkflowRunStatus;
   readonly detail: string | null;
   readonly result_json: string | null;
@@ -139,7 +146,7 @@ interface ReferenceRow {
 export const jsonText = (value: Schema.Json): string => JSON.stringify(value);
 export const jsonValue = (text: string): Schema.Json => JSON.parse(text) as Schema.Json;
 
-const cutGraphemes = (text: string, maxLength: number): string => {
+export const cutGraphemes = (text: string, maxLength: number): string => {
   const prefix = graphemePrefix(text, maxLength);
   if (prefix || maxLength <= 0 || !text) return prefix;
   // Keep some text even when the first cluster exceeds the whole budget.
@@ -264,6 +271,7 @@ export class WorkflowStore extends Context.Service<
       readonly idempotencyKey: string;
       readonly input: Schema.Json;
       readonly parent?: RunParent | undefined;
+      readonly reservedTags?: ReadonlyArray<string> | undefined;
     }) => Effect.Effect<void>;
     readonly runStatus: (
       runId: string,
@@ -604,8 +612,16 @@ export const make = Effect.gen(function* () {
           WHERE ${sql.in("kind", touchedKinds)} AND kind = ${subject.kind} AND key = ${subject.key}
         ))`;
   const runColumns = sql`run_id, workflow, idempotency_key, version, engine_tag, title, status, detail, parent_run_id, parent_wait, pauses, held, tags_json, subject_json, started_at, updated_at, ended_at`;
-  const summaryColumns = sql`${runColumns}, result_json`;
-  const previewColumns = sql`${runColumns}, COALESCE(
+  const promptPreviewExpr = sql`CASE
+    WHEN input_json IS NOT NULL AND json_type(input_json, '$.prompt') = 'text'
+      THEN substr(json_extract(input_json, '$.prompt'), 1, 1024)
+    WHEN input_json IS NOT NULL AND json_type(input_json) = 'text'
+      THEN substr(json_extract(input_json, '$'), 1, 1024)
+    ELSE NULL
+  END AS prompt_preview`;
+  const outerSummaryColumns = sql`${runColumns}, prompt_preview, result_json`;
+  const summaryColumns = sql`${runColumns}, ${promptPreviewExpr}, result_json`;
+  const previewColumns = sql`${runColumns}, ${promptPreviewExpr}, COALESCE(
     (SELECT preview_json FROM workflow_run_result_previews WHERE run_id = workflow_runs.run_id),
     result_json
   ) AS result_json`;
@@ -907,16 +923,17 @@ export const make = Effect.gen(function* () {
     changes,
     runStarted: Effect.fn("WorkflowStore.runStarted")(function* (run) {
       const at = yield* now;
+      const initialTags = mergeReservedWorkflowTags(run.reservedTags);
       // A start under a key that already has its run changes nothing, and tells nobody.
       const inserted = yield* sql`
           INSERT INTO workflow_runs (
             run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
-            parent_run_id, parent_wait, started_at, updated_at
+            parent_run_id, parent_wait, tags_json, started_at, updated_at
           ) VALUES (
             ${run.runId}, ${run.workflow}, ${run.version}, ${run.engineTag},
             ${run.idempotencyKey}, ${`${run.workflow} ${run.idempotencyKey}`}, 'running',
             ${jsonText(run.input)}, ${run.parent?.runId ?? null}, ${run.parent?.wait ?? null},
-            ${at}, ${at}
+            ${jsonText([...initialTags])}, ${at}, ${at}
           )
           ON CONFLICT DO NOTHING
           RETURNING run_id
@@ -1073,9 +1090,20 @@ export const make = Effect.gen(function* () {
       yield* write(runId, sql`UPDATE workflow_runs SET title = ${kept} WHERE run_id = ${runId}`);
     }),
     runTags: Effect.fn("WorkflowStore.runTags")(function* (runId, tags) {
+      const scriptTags = stripReservedWorkflowTags(tags);
       yield* write(
         runId,
-        sql`UPDATE workflow_runs SET tags_json = ${jsonText([...tags])} WHERE run_id = ${runId}`,
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const [row] = yield* sql<{ readonly tags_json: string }>`
+              SELECT tags_json FROM workflow_runs WHERE run_id = ${runId}
+            `;
+            if (row === undefined) return;
+            const reserved = extractReservedWorkflowTags(jsonValue(row.tags_json));
+            const next = [...new Set([...reserved, ...scriptTags])];
+            yield* sql`UPDATE workflow_runs SET tags_json = ${jsonText(next)} WHERE run_id = ${runId}`;
+          }),
+        ),
       );
     }),
     runSubject: Effect.fn("WorkflowStore.runSubject")(function* (runId, subject) {
@@ -1621,21 +1649,70 @@ export const make = Effect.gen(function* () {
         ]),
       );
     }),
-    counts: sql<{ questions: number; paused: number; active: number; total: number }>`
-      SELECT
-        (SELECT COUNT(*) FROM workflow_waits
-          WHERE request_json IS NOT NULL AND signalled_at IS NULL) AS questions,
-        (SELECT COUNT(*) FROM workflow_runs WHERE status = 'paused') AS paused,
-        (SELECT COUNT(*) FROM workflow_runs WHERE ended_at IS NULL) AS active,
-        (SELECT COUNT(*) FROM workflow_runs) AS total
-    `.pipe(
-      Effect.orDie,
-      Effect.map((rows) => ({
-        needsYou: Number(rows[0]?.questions ?? 0) + Number(rows[0]?.paused ?? 0),
-        active: Number(rows[0]?.active ?? 0),
-        total: Number(rows[0]?.total ?? 0),
-      })),
-    ),
+    counts: Effect.gen(function* () {
+      const [totals] = yield* sql<{
+        questions: number;
+        paused: number;
+        active: number;
+        total: number;
+      }>`
+        SELECT
+          (SELECT COUNT(*) FROM workflow_waits
+            WHERE request_json IS NOT NULL AND signalled_at IS NULL) AS questions,
+          (SELECT COUNT(*) FROM workflow_runs WHERE status = 'paused') AS paused,
+          (SELECT COUNT(*) FROM workflow_runs WHERE ended_at IS NULL) AS active,
+          (SELECT COUNT(*) FROM workflow_runs) AS total
+      `;
+      // Only touches columns in `workflow_runs_status_tags`, keeping the covering index scan.
+      const projectRows = yield* sql<{
+        project: string;
+        paused: number;
+        active: number;
+        total: number;
+      }>`
+        SELECT
+          substr(t.value, 9) AS project,
+          SUM(CASE WHEN r.status = 'paused' THEN 1 ELSE 0 END) AS paused,
+          SUM(CASE WHEN r.status IN ('running', 'waiting', 'paused') THEN 1 ELSE 0 END) AS active,
+          COUNT(*) AS total
+        FROM workflow_runs r, json_each(r.tags_json) t
+        WHERE r.tags_json != '[]' AND t.value >= 'project:' AND t.value < 'project;'
+          AND length(t.value) > 8
+        GROUP BY project
+      `;
+      const questionRows =
+        projectRows.length === 0
+          ? []
+          : yield* sql<{ project: string; questions: number }>`
+              SELECT substr(t.value, 9) AS project, COUNT(*) AS questions
+              FROM workflow_waits w
+              JOIN workflow_runs r ON r.run_id = w.run_id
+              JOIN json_each(r.tags_json) t
+              WHERE w.request_json IS NOT NULL AND w.signalled_at IS NULL
+                AND r.tags_json != '[]' AND t.value >= 'project:' AND t.value < 'project;'
+                AND length(t.value) > 8
+              GROUP BY project
+            `;
+      const questionsByProject = new Map(
+        questionRows.map((row) => [row.project, Number(row.questions)] as const),
+      );
+      const byProject: Record<string, { needsYou: number; active: number; total: number }> = {};
+      for (const row of projectRows.toSorted((left, right) =>
+        left.project.localeCompare(right.project),
+      )) {
+        byProject[row.project] = {
+          needsYou: Number(row.paused) + (questionsByProject.get(row.project) ?? 0),
+          active: Number(row.active),
+          total: Number(row.total),
+        };
+      }
+      return {
+        needsYou: Number(totals?.questions ?? 0) + Number(totals?.paused ?? 0),
+        active: Number(totals?.active ?? 0),
+        total: Number(totals?.total ?? 0),
+        ...(projectRows.length === 0 ? {} : { byProject }),
+      };
+    }).pipe(Effect.orDie),
     stepResult: Effect.fn("WorkflowStore.stepResult")(function* (runId, name, value, said) {
       const full = jsonText(value);
       const kept = full.length <= STEP_RESULT_KEPT ? full : jsonText(stepResultCut(full));
@@ -1841,7 +1918,9 @@ export const make = Effect.gen(function* () {
         filter.subject === undefined
           ? sql`INDEXED BY workflow_runs_status_tags`
           : sql``;
-      const columns = filter.omitResult ? sql`${runColumns}, NULL AS result_json` : summaryColumns;
+      const columns = filter.omitResult
+        ? sql`${runColumns}, ${promptPreviewExpr}, NULL AS result_json`
+        : summaryColumns;
       return yield* sql<RunSummaryRow>`
         SELECT ${columns} FROM workflow_runs r ${index}
         WHERE ${where}
@@ -1857,19 +1936,19 @@ export const make = Effect.gen(function* () {
             // listed however old, up to their own limit, since a busy server has thousands.
             // rowid breaks ties: of a burst of runs sharing one started_at, the newest are kept.
             sql<RunSummaryRow>`
-              SELECT ${summaryColumns} FROM (
+              SELECT ${outerSummaryColumns} FROM (
                 SELECT ${columns} FROM workflow_runs
                 WHERE NOT (status = 'skipped' AND parent_run_id IS NULL)
                 ORDER BY started_at DESC, rowid DESC LIMIT 500
               )
               UNION ALL
-              SELECT ${summaryColumns} FROM (
+              SELECT ${outerSummaryColumns} FROM (
                 SELECT ${columns} FROM workflow_runs
                 WHERE status = 'skipped' AND parent_run_id IS NULL
                 ORDER BY started_at DESC, rowid DESC LIMIT 500
               )
               UNION
-              SELECT ${summaryColumns} FROM (
+              SELECT ${outerSummaryColumns} FROM (
                 SELECT ${columns} FROM workflow_runs
                 WHERE status = 'paused' OR run_id IN (${openQuestionRuns})
                 ORDER BY started_at DESC, rowid DESC LIMIT ${WAITING_LISTED}

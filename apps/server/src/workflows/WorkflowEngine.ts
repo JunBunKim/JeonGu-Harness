@@ -38,6 +38,12 @@ import {
 } from "@t3tools/contracts";
 
 import {
+  extractPromptFromInputJson,
+  extractReservedWorkflowTags,
+  mergeReservedWorkflowTags,
+  summarizeWorkflowPrompt,
+} from "../jeongu/workflowReservedTags.ts";
+import {
   computeReviewRevisionHash,
   extractReviewCardData,
   isApprovingChoice,
@@ -205,6 +211,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const resumes = resumesAt(row);
     return toRunAt(row, resumes === undefined ? null : DateTime.formatIso(resumes));
   };
+  const promptSummaryOf = (row: WorkflowStore.RunSummaryRow) =>
+    summarizeWorkflowPrompt(
+      row.prompt_preview !== undefined
+        ? row.prompt_preview
+        : "input_json" in row
+          ? extractPromptFromInputJson((row as WorkflowStore.RunRow).input_json)
+          : undefined,
+      WorkflowStore.cutGraphemes,
+    );
   const toRunAt = (
     row: WorkflowStore.RunSummaryRow,
     resumes: string | null,
@@ -225,6 +240,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     ...(row.tags_json === "[]"
       ? {}
       : { tags: WorkflowStore.jsonValue(row.tags_json) as ReadonlyArray<string> }),
+    ...(promptSummaryOf(row) === undefined ? {} : { promptSummary: promptSummaryOf(row)! }),
     ...(row.subject_json === null ? {} : { subject: WorkflowStore.subjectOf(row.subject_json) }),
     startedAt: row.started_at,
     updatedAt: row.updated_at,
@@ -413,6 +429,14 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const payload = { idempotencyKey: options.idempotencyKey, input: encoded as Schema.Json };
       // The row is written first, with who waits for it: the run's own first step writes the same
       // row without that, and whichever write lands first is the one that stays.
+      const parentRow =
+        options.parent === undefined ? undefined : yield* store.run(options.parent.runId);
+      const reservedTags = mergeReservedWorkflowTags(
+        parentRow === undefined
+          ? undefined
+          : extractReservedWorkflowTags(WorkflowStore.jsonValue(parentRow.tags_json)),
+        options.reservedTags,
+      );
       const runId = yield* engine.executionId(payload);
       yield* store.runStarted({
         runId,
@@ -422,6 +446,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         idempotencyKey: options.idempotencyKey,
         input: payload.input,
         parent: options.parent,
+        ...(reservedTags.length === 0 ? {} : { reservedTags }),
       });
       // The key is unique, so the row holding it is the run, even one another version started.
       const holder = yield* store.runByKey(name, options.idempotencyKey);
@@ -1725,6 +1750,44 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return [...new Map(rows.map((row) => [row.run_id, row])).values()]
         .toSorted((a, b) => b.started_at.localeCompare(a.started_at))
         .map(toRun);
+    }),
+    listByTag: Effect.fn("Workflows.listByTag")(function* (input) {
+      const tag = input.tag.trim();
+      if (tag === "") {
+        return yield* new WorkflowInputError({ problem: "Tag must not be empty." });
+      }
+      const limit = input.limit ?? 50;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+        return yield* new WorkflowInputError({
+          problem: `Limit must be an integer between 1 and 200, not ${String(input.limit)}.`,
+        });
+      }
+      if (input.cursor !== undefined && !(yield* store.runExists(input.cursor))) {
+        return yield* new WorkflowInputError({
+          problem: `No run ${input.cursor} to list after.`,
+        });
+      }
+      const rows = yield* store.runsWhere({
+        tag,
+        before: input.cursor,
+        limit: limit + 1,
+        skippedTopLevel: false,
+      });
+      const hasMore = rows.length > limit;
+      const page = hasMore ? rows.slice(0, limit) : rows;
+      const runIds = page.map((row) => row.run_id);
+      const progress = yield* store.progress(runIds);
+      const runs = page.map((row) => {
+        const run = toRun(row);
+        const stepProgress = progress.get(row.run_id);
+        return stepProgress === undefined ? run : { ...run, progress: stepProgress };
+      });
+      const open = yield* questionsOf(yield* store.requestsOf(runIds));
+      return {
+        runs,
+        questions: open,
+        nextCursor: hasMore ? (page.at(-1)?.run_id ?? null) : null,
+      };
     }),
     about: Effect.fn("Workflows.about")(function* (item) {
       // Keyed as the subject was kept, so an item named without its address is found too.

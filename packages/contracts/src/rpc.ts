@@ -459,6 +459,8 @@ import {
 } from "./settings.ts";
 import {
   WorkflowAnswerInput,
+  WorkflowListByTagInput,
+  WorkflowListByTagResult,
   WorkflowRehashQuestionInput,
   WorkflowRehashQuestionResult,
   WorkflowRequestError,
@@ -720,6 +722,7 @@ export const WS_METHODS = {
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
+  workflowsListByTag: "workflows.listByTag",
   workflowsAbout: "workflows.about",
   workflowsAnswer: "workflows.answer",
   workflowsRehashQuestion: "workflows.rehashQuestion",
@@ -2634,6 +2637,12 @@ const WsWorkflowsGetRpc = Rpc.make(WS_METHODS.workflowsGet, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsListByTagRpc = Rpc.make(WS_METHODS.workflowsListByTag, {
+  payload: WorkflowListByTagInput,
+  success: WorkflowListByTagResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
   payload: WorkflowRunsAboutInput,
   success: WorkflowRunsAbout,
@@ -2913,6 +2922,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
+  WsWorkflowsListByTagRpc,
   WsWorkflowsAboutRpc,
   WsWorkflowsAnswerRpc,
   WsWorkflowsRehashQuestionRpc,
