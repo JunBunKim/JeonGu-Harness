@@ -2281,6 +2281,122 @@ it.layer(
     }),
   );
 
+  it.effect.each(["win32", "linux"] as const)(
+    "strips ambient SSH_AUTH_SOCK and GITHUB_TOKEN in interactive and provider terminals on %s",
+    (platform) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const { manager, ptyAdapter } = yield* createManager(5, {
+          env: {
+            PATH: "/usr/bin",
+            TEST_TERMINAL_KEEP: "keep-me",
+            SSH_AUTH_SOCK: "/tmp/host-agent.sock",
+            GITHUB_TOKEN: "ghp_host",
+            ssh_auth_sock: "/tmp/lower-agent.sock",
+            Github_Token: "ghp_mixed",
+            OPENAI_API_KEY: "host-openai-key",
+          },
+          resolveProviderInstanceEnvironment: (rawProviderInstanceId, env) =>
+            TerminalManager.resolveProviderInstanceTerminalEnvironment({
+              deriveProviderInstanceConfigMap,
+              serverSettings,
+              path,
+              rawProviderInstanceId,
+              env,
+            }),
+        });
+
+        const defaultId = ProviderInstanceId.make("codex_default");
+        const configuredId = ProviderInstanceId.make("codex_configured");
+        yield* manager.open(openInput({ terminalId: "interactive" }));
+        yield* manager.open(
+          openInput({ terminalId: "interactive-override", env: { GITHUB_TOKEN: "ghp_explicit" } }),
+        );
+        yield* manager.open(
+          openInput({ terminalId: "provider-default", providerInstanceId: defaultId }),
+        );
+        yield* manager.open(
+          openInput({
+            terminalId: "provider-runtime",
+            providerInstanceId: defaultId,
+            env: { GITHUB_TOKEN: "ghp_runtime_only" },
+          }),
+        );
+        yield* manager.open(
+          openInput({
+            terminalId: "provider-configured",
+            providerInstanceId: configuredId,
+            env: {
+              GITHUB_TOKEN: "ghp_runtime",
+              SSH_AUTH_SOCK: "/tmp/runtime.sock",
+              OPENAI_API_KEY: "runtime-openai",
+            },
+          }),
+        );
+
+        const [interactive, interactiveOverride, providerDefault, providerRuntime, configured] =
+          ptyAdapter.spawnInputs;
+        for (const spawned of [interactive, providerDefault]) {
+          expect(spawned?.env.TEST_TERMINAL_KEEP).toBe("keep-me");
+          for (const key of ["SSH_AUTH_SOCK", "GITHUB_TOKEN", "ssh_auth_sock", "Github_Token"]) {
+            expect(spawned?.env).not.toHaveProperty(key);
+          }
+        }
+        for (const [spawned, expectedToken] of [
+          [interactiveOverride, "ghp_explicit"],
+          [providerRuntime, "ghp_runtime_only"],
+        ] as const) {
+          expect(spawned?.env.GITHUB_TOKEN).toBe(expectedToken);
+          for (const key of ["SSH_AUTH_SOCK", "ssh_auth_sock", "Github_Token"]) {
+            expect(spawned?.env).not.toHaveProperty(key);
+          }
+        }
+
+        const configuredTokenKey = platform === "win32" ? "GITHUB_TOKEN" : "Github_Token";
+        expect(configured?.env[configuredTokenKey]).toBe("ghp_instance");
+        if (platform === "win32") expect(configured?.env).not.toHaveProperty("Github_Token");
+        for (const key of ["SSH_AUTH_SOCK", "ssh_auth_sock", "OPENAI_API_KEY"]) {
+          expect(configured?.env).not.toHaveProperty(key);
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerWithHostPlatform(platform),
+            ServerSettings.layerTest({
+              providerInstances: {
+                [ProviderInstanceId.make("codex_default")]: {
+                  driver: ProviderDriverKind.make("codex"),
+                },
+                [ProviderInstanceId.make("codex_configured")]: {
+                  driver: ProviderDriverKind.make("codex"),
+                  environment: [
+                    { name: "Github_Token", value: "ghp_instance", sensitive: true },
+                    {
+                      name: "SSH_AUTH_SOCK",
+                      value: {
+                        provider: SecretProviderId.make("personal"),
+                        reference: "op://Private/SSH/sock",
+                      },
+                      sensitive: true,
+                    },
+                    {
+                      name: "OPENAI_API_KEY",
+                      value: {
+                        provider: SecretProviderId.make("personal"),
+                        reference: "op://Private/OpenAI/credential",
+                      },
+                      sensitive: true,
+                    },
+                  ],
+                },
+              },
+            }),
+          ),
+        ),
+      ),
+  );
+
   it.effect("gives terminal shells a UTF-8 character locale when the server has none", () =>
     Effect.gen(function* () {
       // launchd and systemd start the background service with no LANG or LC_*.

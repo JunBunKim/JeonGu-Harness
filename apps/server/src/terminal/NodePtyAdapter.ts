@@ -349,11 +349,15 @@ const make = Effect.fn("NodePtyAdapter.make")(function* () {
   return PtyAdapter.PtyAdapter.of({
     spawn: Effect.fn("NodePtyAdapter.spawn")(function* (input) {
       yield* ensureSpawnHelperExecutable;
+      // node-pty stringifies undefined values into "KEY=undefined", so omit them before spawning.
+      const definedEnv = Object.fromEntries(
+        Object.entries(input.env).filter(([, value]) => value !== undefined),
+      );
       // ConPTY ignores node-pty's name option for TERM; set it explicitly to avoid missing/16-color values.
       const env =
-        platform === "win32" && input.env["TERM"] === undefined
-          ? { ...input.env, TERM: "xterm-256color" }
-          : input.env;
+        platform === "win32" && definedEnv["TERM"] === undefined
+          ? { ...definedEnv, TERM: "xterm-256color" }
+          : definedEnv;
       const ptyProcess = yield* Effect.try({
         try: () => {
           const nativeProcess = nodePty.spawn(input.shell, input.args ?? [], {

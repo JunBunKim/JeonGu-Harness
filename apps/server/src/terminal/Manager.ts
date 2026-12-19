@@ -82,6 +82,7 @@ import * as ServerConfig from "../config.ts";
 import { writeTerminalBrowserCommand } from "./browserCommand.ts";
 import {
   mergeProviderInstanceEnvironment,
+  STRIPPED_INHERITED_PROVIDER_ENV_KEYS,
   withVendorCliInstallPath,
 } from "@t3tools/provider-core/server/instanceEnvironment";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
@@ -141,7 +142,8 @@ const DEFAULT_OPEN_COLS = 120;
 const DEFAULT_OPEN_ROWS = 30;
 // The tmux/screen/Zellij keys name the multiplexer pane that launched the server,
 // so inheriting them points multiplexer-aware tools at that unrelated pane.
-const TERMINAL_ENV_BLOCKLIST = new Set([
+// Ambient host secret keys are stripped alongside them unless explicitly overridden.
+const TERMINAL_ENV_BLOCKLIST = new Set<string>([
   "PORT",
   "ELECTRON_RENDERER_PORT",
   "ELECTRON_RUN_AS_NODE",
@@ -152,6 +154,7 @@ const TERMINAL_ENV_BLOCKLIST = new Set([
   "ZELLIJ",
   "ZELLIJ_SESSION_NAME",
   "ZELLIJ_PANE_ID",
+  ...STRIPPED_INHERITED_PROVIDER_ENV_KEYS,
 ]);
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const MAX_TERMINAL_LABEL_LENGTH = 128;
@@ -2097,7 +2100,31 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
     return yield* new TerminalProviderInstanceNotFoundError({ providerInstanceId });
   }
 
-  let resolved = yield* mergeProviderInstanceEnvironment(instance.environment, input.env ?? {});
+  const windows = (yield* HostProcess.Platform) === "win32";
+  const envName = (name: string) => (windows ? name.toUpperCase() : name);
+  const unset = (instance.environment ?? []).flatMap((variable) =>
+    typeof variable.value === "string" ? [] : [variable.name],
+  );
+  const unsetSet = new Set(unset.map(envName));
+  // Merge instance variables against an empty base so explicit caller overrides in `input.env`
+  // survive while ambient host keys are still stripped later by `createTerminalSpawnEnv`.
+  const instanceResolved = yield* mergeProviderInstanceEnvironment(instance.environment, {});
+  let resolved: NodeJS.ProcessEnv = {};
+  if (input.env) {
+    for (const [key, value] of Object.entries(input.env)) {
+      if (!unsetSet.has(envName(key))) resolved[key] = value;
+    }
+  }
+  for (const [key, value] of Object.entries(instanceResolved)) {
+    if (value === undefined) continue;
+    if (windows) {
+      const normalized = key.toUpperCase();
+      for (const existing of Object.keys(resolved)) {
+        if (existing.toUpperCase() === normalized) delete resolved[existing];
+      }
+    }
+    resolved[key] = value;
+  }
   let vendorCli = instance.driver === "antigravity";
   if (instance.driver === "codex") {
     const config = decodeCodexSettings(instance.config ?? {});
@@ -2121,7 +2148,6 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   if (vendorCli) {
     // A sign-in terminal must find a CLI Set up just installed; Anthropic's installer leaves PATH
     // alone. The terminal overlays this env on the host's, so start from the host PATH.
-    const windows = (yield* HostProcess.Platform) === "win32";
     const isPath = (name: string) => (windows ? name.toUpperCase() === "PATH" : name === "PATH");
     const hostEnvironment = yield* HostProcess.Environment;
     const hostPath = Object.entries(hostEnvironment).filter(([name]) => isPath(name));
@@ -2137,9 +2163,7 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
     env: Object.fromEntries(
       Object.entries(resolved).filter((entry): entry is [string, string] => entry[1] !== undefined),
     ),
-    unset: (instance.environment ?? []).flatMap((variable) =>
-      typeof variable.value === "string" ? [] : [variable.name],
-    ),
+    unset,
   } satisfies ProviderInstanceTerminalEnvironment;
 });
 

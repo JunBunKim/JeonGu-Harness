@@ -39,7 +39,7 @@ export const withVendorCliInstallPath = Effect.fnUntraced(function* (
   return { ...env, [key]: [current, ...missing].join(delimiter) };
 });
 
-const STRIPPED_INHERITED_PROVIDER_ENV_KEYS = ["SSH_AUTH_SOCK", "GITHUB_TOKEN"] as const;
+export const STRIPPED_INHERITED_PROVIDER_ENV_KEYS = ["SSH_AUTH_SOCK", "GITHUB_TOKEN"] as const;
 const STRIPPED_INHERITED_PROVIDER_ENV_KEY_SET = new Set<string>(
   STRIPPED_INHERITED_PROVIDER_ENV_KEYS,
 );
