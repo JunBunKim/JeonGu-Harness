@@ -1,0 +1,156 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import { EnvironmentId, ProjectId, RunId, type ServerProvider } from "@t3tools/contracts";
+import type * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as DispatchPolicy from "../orchestration-v2/DispatchPolicy.ts";
+import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
+import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { editRow, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
+import * as api from "./api.ts";
+import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
+import { type AgentModel, WorkflowAgents } from "./WorkflowAgents.ts";
+import { unavailable, WorkflowForge } from "./WorkflowForge.ts";
+
+const projectId = ProjectId.make("project:wf-policy");
+const provide = <I, S>(tag: Context.Service<I, S>, impl: unknown) => Layer.succeed(tag, impl as S);
+const opt = (id: string, value: string) => [{ id, value }];
+
+const makeProvider = (id: string, driver: string, slug: string, optId?: string, vals = [""]) => {
+  const options = vals.map((v) => ({ id: v }));
+  const capabilities = optId
+    ? { optionDescriptors: [{ id: optId, type: "select", role: "reasoning", options }] }
+    : null;
+  return { instanceId: id, driver, models: [{ slug, capabilities }] } as unknown as ServerProvider;
+};
+
+const providers = [
+  makeProvider("claudeAgent", "claudeAgent", "claude-opus-5-5", "effort", ["high", "xhigh"]),
+  makeProvider("codex", "codex", "gpt-6.2-sol", "reasoningEffort", ["low", "ultra"]),
+  makeProvider("antigravity", "antigravity", "gemini-4-neon", "thought_level", ["high"]),
+  makeProvider("custom", "acp", "mystery-model-1"),
+];
+
+const getById = () => Effect.succeedSome({ id: projectId, workspaceRoot: "/tmp/wf" });
+const getEnvironmentId = Effect.succeed(EnvironmentId.make("env-local"));
+const staticDeps = Layer.mergeAll(
+  provide(ThreadManagement.ThreadManagementService, {}),
+  provide(ProjectService.ProjectService, { getById }),
+  provide(ProviderRegistry.ProviderRegistry, { getProviders: Effect.succeed(providers) }),
+  ServerSettings.layerTest(),
+  provide(ServerEnvironment.ServerEnvironment, { getEnvironmentId }),
+  provide(PeerMcpClient.PeerMcpClient, {}),
+  provide(PeerLinks.PeerLinks, {}),
+  Layer.succeed(WorkflowForge, unavailable),
+  provide(ThreadIssueService.ThreadIssueService, {}),
+  NodeCrypto.layer,
+);
+
+const makeHarness = (policyLayer: Layer.Layer<never>) => {
+  const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+  const launch = (input: ThreadLaunch.ThreadLaunchInput) =>
+    Effect.sync(() => {
+      launched.push(input);
+      const id = RunId.make(`run:${input.threadId}`);
+      const runs = [{ id, userMessageId: input.initialMessage?.messageId }];
+      return { threadId: input.threadId, resumed: false, projection: { runs } };
+    });
+  const deps = Layer.mergeAll(
+    policyLayer,
+    provide(ThreadLaunch.ThreadLaunchService, { launch }),
+    staticDeps,
+  );
+  return { launched, layer: WorkflowAgentThreads.layer.pipe(Layer.provide(deps)) };
+};
+
+const baseStep = {
+  origin: { runId: "r", workflow: "wf", step: "s" },
+  title: "wf",
+  prompt: "Work.",
+  outputSchema: undefined,
+  project: projectId,
+  environment: undefined,
+  thread: undefined,
+};
+const step = (key: string, model: AgentModel, excludeFamily?: string) => ({
+  ...baseStep,
+  key,
+  model,
+  ...(excludeFamily ? { excludeFamily } : {}),
+});
+
+it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeFamily", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "wf-policy-" });
+    const policyPath = path.join(dir, "orchestration-policy.json");
+    const policyLayer = DispatchPolicy.layerFromPath(policyPath).pipe(
+      Layer.provide(NodeServices.layer),
+    );
+    const { launched, layer } = makeHarness(policyLayer);
+    const opus: AgentModel = { instanceId: "claudeAgent", model: "claude-opus-5-5" };
+    const opusHigh: AgentModel = { ...opus, options: opt("effort", "high") };
+    const sol: AgentModel = { instanceId: "codex", model: "gpt-6.2-sol" };
+    const solLow: AgentModel = { ...sol, options: opt("reasoningEffort", "low") };
+    const gemini: AgentModel = {
+      instanceId: "antigravity",
+      model: "gemini-4-neon",
+      options: opt("thought_level", "high"),
+    };
+    const custom: AgentModel = { instanceId: "custom", model: "mystery-model-1" };
+    yield* Effect.gen(function* () {
+      const agents = yield* WorkflowAgents;
+      const fail = (k: string, m: AgentModel, ex?: string) =>
+        agents.start(step(k, m, ex)).pipe(Effect.flip);
+      assert.include((yield* fail("m", sol)).reason, "fail-closed");
+      yield* fs.writeFileString(policyPath, "{bad");
+      assert.include((yield* fail("inv", sol)).reason, "fail-closed");
+      assert.lengthOf(launched, 0);
+
+      const editOpus = {
+        defaultEffort: null,
+        requireExplicitEffort: true,
+        allowedEfforts: ["high", "xhigh"],
+      };
+      yield* makePolicyWriter(policyPath)((raw) => editRow(raw, "claude-opus-5-5", editOpus));
+      assert.include((yield* fail("o1", opus)).reason, "needs an explicit effort");
+      assert.include((yield* fail("s1", solLow)).reason, 'only at reasoningEffort "ultra"');
+      yield* agents.start(step("s2", sol));
+      assert.deepStrictEqual(
+        launched.at(-1)?.modelSelection.options,
+        opt("reasoningEffort", "ultra"),
+      );
+      yield* agents.start(step("o2", opusHigh));
+      assert.deepStrictEqual(launched.at(-1)?.modelSelection.options, opt("effort", "high"));
+
+      assert.include((yield* fail("f1", opusHigh, "anthropic")).reason, 'excluded family "claude"');
+      assert.include((yield* fail("f2", custom, "anthropic")).reason, "unrecognized family");
+      yield* agents.start(step("f3", gemini, "anthropic"));
+      assert.strictEqual(launched.at(-1)?.modelSelection.model, "gemini-4-neon");
+      assert.strictEqual(api.modelFamilyOf("claudeAgent", "claudeAgent", opus.model), "claude");
+      const diff = yield* api.assertDifferentFamily("anthropic", {
+        driver: "antigravity",
+        model: gemini.model,
+      });
+      assert.strictEqual(diff, "gemini");
+    }).pipe(Effect.provide(layer));
+
+    const unchecked = makeHarness(DispatchPolicy.layerUncheckedForTest);
+    const launchUnchecked = Effect.flatMap(WorkflowAgents, (a) => a.start(step("u", opus)));
+    yield* Effect.provide(launchUnchecked, unchecked.layer);
+    assert.lengthOf(unchecked.launched, 1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

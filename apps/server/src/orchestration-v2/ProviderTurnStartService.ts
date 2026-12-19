@@ -118,6 +118,7 @@ import {
   delegatedRunNeedsAcceptedTask,
   DispatchPolicyReader,
   isAppOwnedDelegatedChild,
+  isWorkflowAgentThread,
   policyModel,
   resolveDispatchPolicy,
 } from "./DispatchPolicy.ts";
@@ -1607,7 +1608,7 @@ export const layer: Layer.Layer<
       const dispatchRefusal =
         isRunHeldToModelFreshness(message) &&
         message.scheduledTaskId === undefined &&
-        isAppOwnedDelegatedChild(projection.thread)
+        (isAppOwnedDelegatedChild(projection.thread) || isWorkflowAgentThread(projection.thread))
           ? yield* delegatedRunRefusal(projection.thread, run.modelSelection)
           : undefined;
       if (dispatchRefusal !== undefined) {

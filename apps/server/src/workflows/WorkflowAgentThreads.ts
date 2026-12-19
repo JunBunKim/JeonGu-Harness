@@ -24,6 +24,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import {
+  decideDispatch,
+  DispatchPolicyReader,
+  findCatalogModel,
+  policyModel,
+  resolveDispatchPolicy,
+} from "../orchestration-v2/DispatchPolicy.ts";
 import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
@@ -34,6 +41,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
+  assertDifferentFamily,
   isProjectPath,
   launchOnContinue,
   WorkflowAgentError,
@@ -70,6 +78,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const dispatchPolicyReader = yield* DispatchPolicyReader;
   const digest = yield* Digest.Digest;
   const linked = yield* WorkflowAgentLinks.make;
   const forge = yield* WorkflowForge;
@@ -152,7 +161,10 @@ const make = Effect.gen(function* () {
     const current = yield* settings.getSettings.pipe(
       Effect.mapError(failed("Could not read settings")),
     );
-    return resolveProjectSettings(current, projectId, project.value).settings;
+    return {
+      project: project.value,
+      settings: resolveProjectSettings(current, projectId, project.value).settings,
+    };
   });
 
   const projectIdOf = Effect.fn("WorkflowAgentThreads.projectIdOf")(function* (project: string) {
@@ -180,6 +192,11 @@ const make = Effect.gen(function* () {
 
       if (input.thread !== undefined) {
         if (input.launch !== undefined) return yield* launchOnContinue;
+        if (input.excludeFamily !== undefined) {
+          return yield* new WorkflowAgentError({
+            reason: "`excludeFamily` shapes a new thread. A continued `thread` keeps its model.",
+          });
+        }
         const threadId = ThreadId.make(input.thread);
         const shell = yield* threads
           .getThreadShell(threadId)
@@ -213,13 +230,14 @@ const make = Effect.gen(function* () {
         });
       }
       const projectId = yield* projectIdOf(input.project);
-      const defaults = yield* projectDefaults(projectId);
-      const modelSelection: ModelSelection | undefined =
+      const { project, settings: defaults } = yield* projectDefaults(projectId);
+      const allProviders = yield* providers.getProviders;
+      const resolvedModelSelection: ModelSelection | undefined =
         input.model === undefined
           ? (resolveNewThreadModelSelection({
               defaultSelection: defaults.defaultModelSelection,
               fallbackSelection: defaults.fallbackModelSelection,
-              providers: yield* providers.getProviders,
+              providers: allProviders,
               settings: defaults,
               projectId,
               now: DateTime.toEpochMillis(yield* DateTime.now),
@@ -229,10 +247,66 @@ const make = Effect.gen(function* () {
               model: input.model.model,
               ...(input.model.options === undefined ? {} : { options: input.model.options }),
             };
-      if (modelSelection === undefined) {
+      if (resolvedModelSelection === undefined) {
         return yield* new WorkflowAgentError({
           reason: `Project ${input.project} has no default model. Give the agent step a \`model\`.`,
         });
+      }
+      let modelSelection: ModelSelection = resolvedModelSelection;
+      const policy = yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
+        Effect.mapError((reason) => new WorkflowAgentError({ reason })),
+      );
+      const provider = allProviders.find((c) => c.instanceId === modelSelection.instanceId);
+      if (input.excludeFamily !== undefined) {
+        yield* assertDifferentFamily(input.excludeFamily, {
+          driver: provider?.driver,
+          instanceId: modelSelection.instanceId,
+          model: modelSelection.model,
+        });
+      }
+      if (policy !== undefined && provider !== undefined) {
+        const cwd =
+          input.launch?.workspace?.type === "existing_worktree"
+            ? input.launch.workspace.worktreePath
+            : project.workspaceRoot;
+        const models =
+          provider.workspaceSnapshots?.find((s) => s.cwd === cwd)?.models ?? provider.models;
+        const descriptors = findCatalogModel(models, modelSelection.model)?.capabilities
+          ?.optionDescriptors;
+        const decision = decideDispatch({
+          policy,
+          surface: "t3_thread_launch",
+          driver: provider.driver,
+          instanceId: modelSelection.instanceId,
+          model: modelSelection.model,
+          canonicalModel: policyModel(
+            policy,
+            { driver: provider.driver, models },
+            modelSelection.model,
+          ).canonicalModel,
+          options: modelSelection.options,
+          explicitOptionIds: new Set((modelSelection.options ?? []).map((o) => o.id)),
+          genuineInheritance: false,
+          reasoningOptionId: descriptors?.find((d) => d.type === "select" && d.role === "reasoning")
+            ?.id,
+          canFill: (id, value) =>
+            descriptors?.some(
+              (d) =>
+                d.type === "select" &&
+                d.role !== "mode" &&
+                d.id === id &&
+                d.options.some((c) => c.id === value),
+            ) ?? false,
+        });
+        if (decision.kind === "refuse")
+          return yield* new WorkflowAgentError({ reason: decision.message });
+        if (decision.warning !== undefined) yield* Effect.logWarning(decision.warning);
+        if (decision.options !== modelSelection.options) {
+          modelSelection = {
+            ...modelSelection,
+            ...(decision.options === undefined ? {} : { options: decision.options }),
+          };
+        }
       }
       const launched = yield* launches
         .launch({

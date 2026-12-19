@@ -62,6 +62,10 @@ export interface AgentOptions<A, I> extends AgentLaunch {
    * that ends without the result is asked at once.
    */
   readonly quiet?: Duration.Input;
+  /** Refuse launching when the target model belongs to this family or an unrecognized family. */
+  readonly excludeFamily?: string;
+  /** Whether a dead turn (`ending: "failed"`) gets one silent retry on a fresh thread. Default `true`. */
+  readonly retryDeadTurn?: boolean;
 }
 
 type Attempt<A> =
@@ -82,6 +86,8 @@ const AGENT_OPTIONS = [
   "workspace",
   "runtimeMode",
   "interactionMode",
+  "excludeFamily",
+  "retryDeadTurn",
 ];
 
 // What only shapes a new thread: a continued one keeps its project, machine, model and modes.
@@ -93,6 +99,7 @@ const NEW_THREAD_OPTIONS = [
   "workspace",
   "runtimeMode",
   "interactionMode",
+  "excludeFamily",
 ] as const;
 
 /** What the engine needs to see one turn of an agent step through to its end. */
@@ -199,6 +206,14 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   onFailure: "pause" | "return",
 ): Effect.fn.Return<Attempt<A>, StepFailed, InRun> {
   checkOptions(`agent("${name}")`, options, AGENT_OPTIONS);
+  if (options.excludeFamily !== undefined && typeof options.excludeFamily !== "string") {
+    return yield* Effect.die(new Error(`agent("${name}")'s \`excludeFamily\` must be text.`));
+  }
+  if (options.retryDeadTurn !== undefined && typeof options.retryDeadTurn !== "boolean") {
+    return yield* Effect.die(
+      new Error(`agent("${name}")'s \`retryDeadTurn\` must be true or false.`),
+    );
+  }
   if (options.thread !== undefined) {
     const shaping = NEW_THREAD_OPTIONS.filter((key) => options[key] !== undefined);
     if (shaping.length > 0) {
@@ -256,6 +271,9 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         environment: thread === undefined ? options.environment : thread.environment,
         thread: thread?.threadId,
         issue: options.issue,
+        ...(thread === undefined && options.excludeFamily !== undefined
+          ? { excludeFamily: options.excludeFamily }
+          : {}),
       })
       .pipe(
         Effect.provideContext(touches),
@@ -450,7 +468,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     // or on the same thread for a step that continues one, since only that thread has its project.
     // Anything else is not tried again behind a person's back: one they stopped, one that never
     // started, or one that did its work and would not give its result, which may have acted.
-    if (round % 2 === 0 && died && !lingers) continue;
+    if (options.retryDeadTurn !== false && round % 2 === 0 && died && !lingers) continue;
     if (onFailure === "return") {
       yield* journaled(
         run,

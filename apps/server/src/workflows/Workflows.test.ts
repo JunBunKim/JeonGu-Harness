@@ -468,6 +468,7 @@ const control = [
         timeout: Schema.optional(Schema.Literal("1 minute")),
         /** Says which thread the first agent's failure came back with. */
         thread: Schema.optional(Schema.Boolean),
+        retryDeadTurn: Schema.optional(Schema.Boolean),
       }),
       returns: Schema.String,
     },
@@ -479,6 +480,7 @@ const control = [
           project: payload.project,
           returns: output,
           ...(payload.timeout === undefined ? {} : { timeout: payload.timeout }),
+          ...(payload.retryDeadTurn === undefined ? {} : { retryDeadTurn: payload.retryDeadTurn }),
         });
         if (first.outcome === "done") return first.value.head;
         const second = yield* agent.try("second", {
@@ -3556,6 +3558,27 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
             ["second", "completed"],
           ],
         );
+
+        // With retryDeadTurn: false, a dead turn returns failed immediately with no silent second thread.
+        const noRetry = yield* workflows.start(
+          "fallback",
+          { project: "p1", retryDeadTurn: false },
+          { idempotencyKey: "no-retry" },
+        );
+        yield* agents.started(noRetry.runId, "first/0");
+        yield* agents.end(noRetry.runId, "first/0", { ending: "failed", detail: "boom" });
+        yield* agents.started(noRetry.runId, "second/0");
+        yield* agents.end(noRetry.runId, "second/0", { output: { head: "ghi" } });
+        const noRetryDone = yield* workflows.waitFor(noRetry.runId, status("completed", "paused"));
+        assert.deepStrictEqual(
+          [noRetryDone.status, noRetryDone.pauses, noRetryDone.result],
+          ["completed", 0, "ghi after: the agent's turn was cut short: boom"],
+        );
+        assert.strictEqual(
+          (yield* workflows.get(noRetry.runId)).steps.find((s) => s.name === "first")?.attempts,
+          1,
+        );
+        assert.strictEqual(agents.interrupted.at(-1)?.turnId, `${noRetry.runId}/first/0`);
 
         // An agent that cannot be started at all is an answer too.
         const lost = yield* workflows.start(
