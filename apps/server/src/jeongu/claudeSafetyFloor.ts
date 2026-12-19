@@ -168,8 +168,10 @@ function jqFilterIndex(toks: ReadonlyArray<string>, cmdIdx: number): number {
     const a = toks[i]!;
     if (a === "--") return !hasFileFilter && i + 1 < toks.length ? i + 1 : -1;
     if (JQ_TWO_ARG_FLAGS.has(a)) i += 2;
-    else if (JQ_ONE_ARG_FLAGS.has(a)) {
-      if (a === "-f" || a === "--from-file") hasFileFilter = true;
+    else if (a === "--from-file" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a)) {
+      hasFileFilter = true;
+      i += 1;
+    } else if (JQ_ONE_ARG_FLAGS.has(a)) {
       i += 1;
     } else if (!a.startsWith("-")) return hasFileFilter ? -1 : i;
   }
@@ -328,6 +330,7 @@ export function evaluateClaudeSafetyFloor(input: {
       const isGit = cmd === "git";
       const jqIdx = cmd === "jq" ? jqFilterIndex(toks, cmdIdx) : -1;
       let nextIsCodeExpr = false;
+      let sawEvalPositional = false;
       for (let i = 0; i < toks.length; i += 1) {
         const rawTok = toks[i]!;
         if (isGit && (rawTok === "-m" || rawTok === "--message")) {
@@ -339,7 +342,7 @@ export function evaluateClaudeSafetyFloor(input: {
           i === jqIdx ? "jq" : nextIsCodeExpr ? "eval" : undefined;
         nextIsCodeExpr = false;
         let exprTok = rawTok;
-        if (codeKind === undefined && i > cmdIdx) {
+        if (codeKind === undefined && i > cmdIdx && !sawEvalPositional) {
           if (NODE_EVAL_CMDS.has(cmd)) {
             if (rawTok === "-e" || rawTok === "--eval" || rawTok === "-p" || rawTok === "--print") {
               nextIsCodeExpr = true;
@@ -348,10 +351,17 @@ export function evaluateClaudeSafetyFloor(input: {
             if (/^--(?:eval|print)=/.test(rawTok)) {
               codeKind = "eval";
               exprTok = rawTok.replace(/^--(?:eval|print)=/, "");
+            } else if (!rawTok.startsWith("-")) {
+              sawEvalPositional = true;
             }
-          } else if (PY_EVAL_CMDS.has(cmd) && rawTok === "-c") {
-            nextIsCodeExpr = true;
-            continue;
+          } else if (PY_EVAL_CMDS.has(cmd)) {
+            if (rawTok === "-c") {
+              nextIsCodeExpr = true;
+              continue;
+            }
+            if (!rawTok.startsWith("-")) {
+              sawEvalPositional = true;
+            }
           }
         }
         const pieces =
