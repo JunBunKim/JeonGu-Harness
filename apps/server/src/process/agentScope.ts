@@ -169,10 +169,10 @@ export const makeWindows = Effect.fn("agentScope.makeWindows")(function* (
   });
   yield* enabled
     ? Effect.logInfo(
-        `Windows job memory limits are on for Antigravity: ${ANTIGRAVITY_JOB_LIMITS.processMemoryMiB} MiB per process, ${ANTIGRAVITY_JOB_LIMITS.jobMemoryMiB} MiB per job`,
+        `Windows job memory limits are on: Antigravity (${ANTIGRAVITY_JOB_LIMITS.processMemoryMiB} MiB per process, ${ANTIGRAVITY_JOB_LIMITS.jobMemoryMiB} MiB per job), Claude (${CLAUDE_JOB_LIMITS.processMemoryMiB} MiB per process, ${CLAUDE_JOB_LIMITS.jobMemoryMiB} MiB per job), Codex (${CODEX_JOB_LIMITS.processMemoryMiB} MiB per process, ${CODEX_JOB_LIMITS.jobMemoryMiB} MiB per job)`,
       )
     : Effect.logInfo(
-        "Windows job memory limits are off for Antigravity (T3CODE_WINDOWS_JOB_LIMITS)",
+        "Windows job memory limits are off for Antigravity, Claude, and Codex (T3CODE_WINDOWS_JOB_LIMITS)",
       );
   const pendingByUnit = new Map<string, WindowsJobHoldOptions>();
   const sessionByUnit = new Map<string, WindowsJobSession>();

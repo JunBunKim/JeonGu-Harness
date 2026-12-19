@@ -677,10 +677,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       if (new Set(current).size !== current.length) {
         return { ok: false, output: `${allowlistPath} contains duplicate entries.` };
       }
+      const refreshHint =
+        allowlistPath === WEB_TIMER_ALLOWLIST_PATH
+          ? " Set T3_ALLOW_UPSTREAM_ALLOWLIST_REFRESH=1 when refreshing from upstream Nightly."
+          : "";
       if (!allowRefresh && current.length > ceiling) {
         return {
           ok: false,
-          output: `${allowlistPath} exceeds frozen ceiling ${ceiling} (${current.length}). Only removals are permitted.`,
+          output: `${allowlistPath} exceeds frozen ceiling ${ceiling} (${current.length}). Only removals are permitted.${refreshHint}`,
         };
       }
       if (!allowRefresh) {
@@ -693,7 +697,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           if (added.length > 0) {
             return {
               ok: false,
-              output: `${allowlistPath} is monotonic-downward only; remove added entries:\n${added.join("\n")}`,
+              output: `${allowlistPath} is monotonic-downward only; remove added entries${refreshHint ? " (or set T3_ALLOW_UPSTREAM_ALLOWLIST_REFRESH=1 when refreshing from upstream Nightly)" : ""}:\n${added.join("\n")}`,
             };
           }
         }

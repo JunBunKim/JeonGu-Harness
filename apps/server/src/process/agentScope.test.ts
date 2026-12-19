@@ -500,7 +500,7 @@ describe("AgentScope on Windows", () => {
               {
                 level: "Info",
                 message:
-                  "Windows job memory limits are off for Antigravity (T3CODE_WINDOWS_JOB_LIMITS)",
+                  "Windows job memory limits are off for Antigravity, Claude, and Codex (T3CODE_WINDOWS_JOB_LIMITS)",
               },
             ]);
           }),
@@ -521,7 +521,7 @@ describe("AgentScope on Windows", () => {
                 .filter((log) => /Windows job memory limits/.test(log.message))
                 .map((log) => log.message),
             ).toEqual([
-              "Windows job memory limits are on for Antigravity: 8192 MiB per process, 16384 MiB per job",
+              "Windows job memory limits are on: Antigravity (8192 MiB per process, 16384 MiB per job), Claude (8192 MiB per process, 16384 MiB per job), Codex (8192 MiB per process, 20480 MiB per job)",
             ]);
           }),
         value === undefined ? {} : { T3CODE_WINDOWS_JOB_LIMITS: value },
@@ -637,7 +637,7 @@ describe("AgentScope on Windows in the server's trace", () => {
     Effect.gen(function* () {
       const events = yield* traceEvents({});
       expect(events).toContain(
-        "Windows job memory limits are on for Antigravity: 8192 MiB per process, 16384 MiB per job",
+        "Windows job memory limits are on: Antigravity (8192 MiB per process, 16384 MiB per job), Claude (8192 MiB per process, 16384 MiB per job), Codex (8192 MiB per process, 20480 MiB per job)",
       );
       expect(events).toContain("Could not adopt pid 7 into a capped job");
       expect(events).toContain("Stopped Windows agent job");
@@ -647,7 +647,7 @@ describe("AgentScope on Windows in the server's trace", () => {
   it.effect("records the off line as a trace event", () =>
     Effect.gen(function* () {
       expect(yield* traceEvents({ T3CODE_WINDOWS_JOB_LIMITS: "off" })).toContain(
-        "Windows job memory limits are off for Antigravity (T3CODE_WINDOWS_JOB_LIMITS)",
+        "Windows job memory limits are off for Antigravity, Claude, and Codex (T3CODE_WINDOWS_JOB_LIMITS)",
       );
     }),
   );

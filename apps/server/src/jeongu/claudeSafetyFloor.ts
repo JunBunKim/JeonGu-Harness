@@ -4,11 +4,25 @@ const words = (s: string) => new Set(s.split(" "));
 const FILE_TOOLS = words("Read Write Edit MultiEdit NotebookEdit Glob Grep");
 const WRITE_TOOLS = words("Write Edit MultiEdit NotebookEdit");
 const ALLOWED_ENV = words(".env.example .env.sample .env.template");
-const DELETE_CMDS = words("rm rmdir remove-item del erase unlink");
+const DELETE_CMDS = words("rm rmdir rd remove-item ri del erase unlink");
 const SHELL_PREFIX = words("do then else elif ! time command builtin exec nohup sudo env xargs");
 const PS_VALUE_FLAGS = words("-erroraction -ea -include -exclude -filter");
+const GIT_VALUE_FLAGS = words("-c --git-dir --work-tree --namespace --config-env");
+const NODE_EVAL_CMDS = words("node bun deno");
+const PY_EVAL_CMDS = words("python python3 py");
+const ECHO_CMDS = words("echo printf");
+const JQ_ONE_ARG_FLAGS = new Set(["-f", "--from-file", "-L", "--indent"]);
+const JQ_TWO_ARG_FLAGS = new Set(["--arg", "--argjson", "--slurpfile", "--rawfile", "--argfile"]);
 const SUBSHELL_RE = /^(?:ba|z)?sh$|^cmd(?:\.exe)?$|^(?:powershell|pwsh)(?:\.exe)?$/;
 const SECRET_NAME_RE = /^(?:\.env(?:\..+)?|id_(?:rsa|ed25519)|\.dpapi|[^/]+\.(?:dpapi|pem|key))$/;
+const PROVIDER_CRED_RE =
+  /^(?:\.claude[^/]*\/\.credentials\.json|\.codex\/auth\.json|\.gemini\/oauth_creds\.json)$/;
+const KEY_PEM_EXT_RE = /\.(?:key|pem)$/i;
+const CHAINED_PROP_RE =
+  /^(?:\.[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?(?:\??\.[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)*|[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?(?:\??\.[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)+|[a-zA-Z_$][\w$]*\[[^\]]*\])\??\.(?:key|pem)$/i;
+const PROP_IDENT_RE =
+  /^(?:\.?[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)(?:\??\.[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)*\??\.(?:key|pem)$/i;
+const CODE_PIECE_RE = /'(?:\\'|[^'])*'|"(?:\\"|[^"])*"|[^\s;|&<>(),]+/g;
 const HOME_RE =
   /^(?:~|%userprofile%|\$(?:env:userprofile|\{env:userprofile\}|home|\{home\}))(?=\/|$)/i;
 const INLINE_DEL_RE =
@@ -79,8 +93,12 @@ function isSecretPath(raw: string, normHome: string, cwd: string | undefined, ci
   }
   if (!normHome) return false;
   const cmp = ci ? res.toLowerCase() : res;
+  const home = ci ? normHome.toLowerCase() : normHome;
+  if (cmp.startsWith(`${home}/`) && PROVIDER_CRED_RE.test(cmp.slice(home.length + 1))) {
+    return true;
+  }
   return [".t3/userdata/secrets", ".jeongu/userdata/secrets"].some((sub) => {
-    const dir = ci ? `${normHome}/${sub}`.toLowerCase() : `${normHome}/${sub}`;
+    const dir = `${home}/${sub}`;
     return cmp === dir || cmp.startsWith(`${dir}/`);
   });
 }
@@ -112,17 +130,18 @@ function deleteTargets(cmd: string, args: ReadonlyArray<string>): Array<string> 
     }
     if (!raw) {
       const l = a.toLowerCase();
-      if (cmd === "remove-item" && (l === "-path" || l === "-literalpath")) {
+      const isPsRemove = cmd === "remove-item" || cmd === "ri";
+      if (isPsRemove && (l === "-path" || l === "-literalpath")) {
         if (i + 1 < args.length) out.push(args[++i]!);
         continue;
       }
-      if (cmd === "remove-item" && PS_VALUE_FLAGS.has(l)) {
+      if (isPsRemove && PS_VALUE_FLAGS.has(l)) {
         i += 1;
         continue;
       }
       if (
         a.startsWith("-") ||
-        (/^(?:del|erase|rmdir)$/.test(cmd) && /^\/[a-zA-Z](?::.*)?$/.test(a))
+        (/^(?:del|erase|rmdir|rd)$/.test(cmd) && /^\/[a-zA-Z](?::.*)?$/.test(a))
       ) {
         continue;
       }
@@ -132,6 +151,86 @@ function deleteTargets(cmd: string, args: ReadonlyArray<string>): Array<string> 
   return out;
 }
 
+function commandHeadIndex(toks: ReadonlyArray<string>): number {
+  let i = 0;
+  while (i < toks.length && (SHELL_PREFIX.has(toks[i]!.toLowerCase()) || /^\w+=/.test(toks[i]!))) {
+    i += 1;
+  }
+  return i;
+}
+
+const commandName = (tok: string) =>
+  base(slash(tok))
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+
+function jqFilterIndex(toks: ReadonlyArray<string>, cmdIdx: number): number {
+  let hasFileFilter = false;
+  for (let i = cmdIdx + 1; i < toks.length; i += 1) {
+    const a = toks[i]!;
+    if (a === "--") return !hasFileFilter && i + 1 < toks.length ? i + 1 : -1;
+    if (JQ_TWO_ARG_FLAGS.has(a)) i += 2;
+    else if (JQ_ONE_ARG_FLAGS.has(a)) {
+      if (a === "-f" || a === "--from-file") hasFileFilter = true;
+      i += 1;
+    } else if (!a.startsWith("-")) return hasFileFilter ? -1 : i;
+  }
+  return -1;
+}
+
+function isEchoToGitignore(
+  stmt: string,
+  rawToks: ReadonlyArray<string>,
+  cmdIdx: number,
+  normHome: string,
+  cwd: string | undefined,
+  ci: boolean,
+): boolean {
+  if (stmt.includes("$(") || stmt.includes("`")) return false;
+  let sawGitignore = false;
+  for (let i = cmdIdx + 1; i < rawToks.length; i += 1) {
+    const raw = rawToks[i]!;
+    if (/^['"]/.test(raw)) continue;
+    if (raw.includes("<")) return false;
+    let target: string | undefined;
+    if (/^\d*>>?$/.test(raw)) {
+      const next = rawToks[++i];
+      if (!next) return false;
+      target = unquote(next);
+    } else {
+      const m = /^(.*?)(\d*>>?)(.+)$/.exec(raw);
+      if (m) target = unquote(m[3]!);
+      else if (raw.includes(">")) return false;
+    }
+    if (target !== undefined) {
+      if (
+        base(slash(target)).toLowerCase() !== ".gitignore" ||
+        isSecretPath(target, normHome, cwd, ci || winLike(target))
+      ) {
+        return false;
+      }
+      sawGitignore = true;
+    }
+  }
+  return sawGitignore;
+}
+
+function isGitCleanForce(args: ReadonlyArray<string>): boolean {
+  let i = 0;
+  while (i < args.length && args[i] !== "--" && args[i]!.startsWith("-")) {
+    i += GIT_VALUE_FLAGS.has(args[i]!.toLowerCase()) ? 2 : 1;
+  }
+  if (args[i]?.toLowerCase() !== "clean") return false;
+  let hasForce = false;
+  let hasDryRun = false;
+  for (let j = i + 1; j < args.length && args[j] !== "--"; j += 1) {
+    const a = args[j]!;
+    if (a === "--force" || (/^-[a-zA-Z]+$/.test(a) && a.includes("f"))) hasForce = true;
+    if (a === "--dry-run" || (/^-[a-zA-Z]+$/.test(a) && a.includes("n"))) hasDryRun = true;
+  }
+  return hasForce && !hasDryRun;
+}
+
 function checkBashDelete(command: string): Violation | null {
   for (const stmt of command.match(STMT_RE) ?? []) {
     INLINE_DEL_RE.lastIndex = 0;
@@ -139,21 +238,34 @@ function checkBashDelete(command: string): Violation | null {
       if (m[2] === undefined || !isSafeTemp(m[2])) return DELETE_DENY;
     }
     const toks = (stmt.match(TOKEN_RE) ?? []).map(unquote);
-    let i = 0;
-    while (
-      i < toks.length &&
-      (SHELL_PREFIX.has(toks[i]!.toLowerCase()) || /^\w+=/.test(toks[i]!))
-    ) {
-      i += 1;
-    }
+    const i = commandHeadIndex(toks);
     if (i >= toks.length) continue;
-    const cmd = base(slash(toks[i]!)).toLowerCase();
+    const cmd = commandName(toks[i]!);
     const args = toks.slice(i + 1);
     if (SUBSHELL_RE.test(cmd)) {
       const fi = args.findIndex((a) => /^[-/](?:c|command)$/i.test(a));
       const inner =
         fi !== -1 && fi + 1 < args.length ? checkBashDelete(args.slice(fi + 1).join(" ")) : null;
       if (inner !== null) return inner;
+      continue;
+    }
+    if (cmd === "find" && args.includes("-delete")) {
+      const roots: Array<string> = [];
+      for (let j = 0; j < args.length; j += 1) {
+        const a = args[j]!;
+        if (a === "-D") {
+          j += 1;
+          continue;
+        }
+        if (/^-(?:[HLP]|O\d?)$/.test(a)) continue;
+        if (a.startsWith("-") || a === "!" || a === "(" || a === ")") break;
+        roots.push(a);
+      }
+      if (roots.length === 0 || !roots.every(isSafeTemp)) return DELETE_DENY;
+      continue;
+    }
+    if (cmd === "git") {
+      if (isGitCleanForce(args)) return DELETE_DENY;
       continue;
     }
     if (!DELETE_CMDS.has(cmd) || (cmd === "rm" && args.length === 0)) continue;
@@ -181,7 +293,13 @@ export function evaluateClaudeSafetyFloor(input: {
     }
     const globKey = input.toolName === "Glob" ? "pattern" : input.toolName === "Grep" ? "glob" : "";
     const glob = globKey ? str(input.toolInput, globKey) : undefined;
-    if (glob !== undefined && isSecretGlob(glob)) return SECRET_DENY;
+    if (
+      glob !== undefined &&
+      (isSecretGlob(glob) ||
+        isSecretPath(glob, normHome, paths[0] ?? input.cwd, ci || winLike(glob)))
+    ) {
+      return SECRET_DENY;
+    }
     if (WRITE_TOOLS.has(input.toolName) && normHome) {
       const docs = `${normHome}/Documents`;
       const hit = paths.some((p) => {
@@ -200,8 +318,16 @@ export function evaluateClaudeSafetyFloor(input: {
       return SECRET_DENY;
     }
     for (const stmt of command.match(STMT_RE) ?? []) {
-      const toks = (stmt.match(TOKEN_RE) ?? []).map(unquote);
-      const isGit = base(slash(toks[0] ?? "")).toLowerCase() === "git";
+      const rawToks = stmt.match(TOKEN_RE) ?? [];
+      const toks = rawToks.map(unquote);
+      const cmdIdx = commandHeadIndex(toks);
+      const cmd = cmdIdx < toks.length ? commandName(toks[cmdIdx]!) : "";
+      if (ECHO_CMDS.has(cmd) && isEchoToGitignore(stmt, rawToks, cmdIdx, normHome, input.cwd, ci)) {
+        continue;
+      }
+      const isGit = cmd === "git";
+      const jqIdx = cmd === "jq" ? jqFilterIndex(toks, cmdIdx) : -1;
+      let nextIsCodeExpr = false;
       for (let i = 0; i < toks.length; i += 1) {
         const rawTok = toks[i]!;
         if (isGit && (rawTok === "-m" || rawTok === "--message")) {
@@ -209,10 +335,40 @@ export function evaluateClaudeSafetyFloor(input: {
           continue;
         }
         if (isGit && rawTok.startsWith("--message=")) continue;
-        for (const piece of rawTok.split(/[;|&<>(),]+/)) {
+        let codeKind: "jq" | "eval" | undefined =
+          i === jqIdx ? "jq" : nextIsCodeExpr ? "eval" : undefined;
+        nextIsCodeExpr = false;
+        let exprTok = rawTok;
+        if (codeKind === undefined && i > cmdIdx) {
+          if (NODE_EVAL_CMDS.has(cmd)) {
+            if (rawTok === "-e" || rawTok === "--eval" || rawTok === "-p" || rawTok === "--print") {
+              nextIsCodeExpr = true;
+              continue;
+            }
+            if (/^--(?:eval|print)=/.test(rawTok)) {
+              codeKind = "eval";
+              exprTok = rawTok.replace(/^--(?:eval|print)=/, "");
+            }
+          } else if (PY_EVAL_CMDS.has(cmd) && rawTok === "-c") {
+            nextIsCodeExpr = true;
+            continue;
+          }
+        }
+        const pieces =
+          codeKind !== undefined
+            ? (exprTok.match(CODE_PIECE_RE) ?? [])
+            : rawTok.split(/[;|&<>(),]+/);
+        for (const piece of pieces) {
           const tok = piece.replace(/^\w+=/, "").replace(/[:;]+$/, "");
-          const withCwd = tok.includes("/") || tok.includes("\\") ? input.cwd : undefined;
-          if (tok && isSecretPath(tok, normHome, withCwd, ci || winLike(tok))) return SECRET_DENY;
+          if (!tok) continue;
+          const quoted = /^['"].*['"]$/.test(tok);
+          const hasSep = tok.includes("/") || tok.includes("\\");
+          if (!quoted && !hasSep && KEY_PEM_EXT_RE.test(tok)) {
+            if (codeKind === "jq") continue;
+            if (codeKind === "eval" && PROP_IDENT_RE.test(tok)) continue;
+            if (CHAINED_PROP_RE.test(tok)) continue;
+          }
+          if (isSecretPath(tok, normHome, input.cwd, ci || winLike(tok))) return SECRET_DENY;
         }
       }
     }

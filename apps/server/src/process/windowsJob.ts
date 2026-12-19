@@ -1054,10 +1054,11 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
             ).session
           : holdCapped(pid, holdOptions.limits);
       } catch (error) {
-        warn("Could not put an agent in a Windows job; it runs without one", {
-          pid,
-          error: describeError(error),
-        });
+        warn(
+          "Could not put a process in a Windows job; it runs without one",
+          { pid, error: describeError(error) },
+          "hold-failure",
+        );
         return undefined;
       }
     },
