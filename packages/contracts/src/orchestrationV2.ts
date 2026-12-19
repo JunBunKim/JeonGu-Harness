@@ -2419,6 +2419,12 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
         "manual_context",
       ]),
       summary: Schema.optional(Schema.String),
+      rollover: Schema.optional(
+        Schema.Struct({
+          triggerTokens: NonNegativeInt,
+          thresholdTokens: NonNegativeInt,
+        }),
+      ),
     }),
     Schema.Struct({
       ...base,

@@ -341,7 +341,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           ) : null,
           context:
             visible.context && props.usage.contextWindow ? (
-              <ThreadDetailsContext usage={props.usage.contextWindow} />
+              <ThreadDetailsContext
+                environmentId={props.environmentId}
+                driver={
+                  props.usage.providers.find(
+                    (provider) => provider.instanceId === props.usage.providerInstanceId,
+                  )?.driver
+                }
+                usage={props.usage.contextWindow}
+              />
             ) : null,
           machineLoad: visible.machineLoad ? (
             <ThreadDetailsMachineLoad environmentId={props.environmentId} />

@@ -2440,7 +2440,9 @@ export const layer: Layer.Layer<
       let portableForkFallback: OrchestrationV2ContextHandoff | undefined;
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
       // The summary handoff, its transfer and the item showing it, for a turn moved to a fresh session.
-      const recoveryRecords = Effect.fn("ProviderTurnStartService.recoveryRecords")(function* () {
+      const recoveryRecords = Effect.fn("ProviderTurnStartService.recoveryRecords")(function* (
+        rollover?: { readonly triggerTokens: number; readonly thresholdTokens: number } | undefined,
+      ) {
         if (rewoundHandoff !== undefined)
           return { handoff: rewoundHandoff, turnItem: undefined, events: [] };
         const { handoff, transferId, createdAt } = yield* recoveryHandoff;
@@ -2473,7 +2475,7 @@ export const layer: Layer.Layer<
             placement: "run_start",
           }),
           status: "completed",
-          title: "Recovered context",
+          title: rollover === undefined ? "Recovered context" : "Context rolled over",
           startedAt: createdAt,
           completedAt: createdAt,
           updatedAt: createdAt,
@@ -2487,6 +2489,7 @@ export const layer: Layer.Layer<
           toModel: run.modelSelection.model,
           strategy: handoff.strategy,
           summary: handoff.summaryText,
+          ...(rollover === undefined ? {} : { rollover }),
         };
         const events: Array<OrchestrationV2DomainEvent> = [
           {
@@ -3077,7 +3080,14 @@ export const layer: Layer.Layer<
           handoff,
           turnItem: handoffTurnItem,
           events: recoveryEventList,
-        } = yield* recoveryRecords();
+        } = yield* recoveryRecords(
+          nativeContextRollover === undefined
+            ? undefined
+            : {
+                triggerTokens: nativeContextRollover.triggerTokens,
+                thresholdTokens: nativeContextRollover.thresholdTokens,
+              },
+        );
         const replacementWrite = yield* eventSink.writeIfRunCurrent({
           threadId: projection.thread.id,
           runId: run.id,

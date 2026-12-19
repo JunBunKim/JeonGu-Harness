@@ -1,3 +1,4 @@
+import { resolveRolloverThreshold } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -5,23 +6,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { verifyHandoffIntegrity, type HandoffIntegrityInput } from "./handoffIntegrity.ts";
 
-const DRIVER_ROLLOVER_DEFAULTS: Readonly<Record<string, number>> = {
-  claudeAgent: 300_000,
-  codex: 180_000,
-  antigravity: 200_000,
-};
-const DEFAULT_ROLLOVER_THRESHOLD = 200_000;
-const MODEL_WINDOW_CAP_RATIO = 0.75;
+export { resolveRolloverThreshold };
 
 const isPositiveFinite = (value: number | undefined): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0;
-
-export function resolveRolloverThreshold(driver: string, modelContextWindow?: number): number {
-  const base = DRIVER_ROLLOVER_DEFAULTS[driver] ?? DEFAULT_ROLLOVER_THRESHOLD;
-  return isPositiveFinite(modelContextWindow)
-    ? Math.min(base, Math.max(1, Math.floor(modelContextWindow * MODEL_WINDOW_CAP_RATIO)))
-    : base;
-}
 
 export interface TurnBoundaryRolloverInput {
   readonly enabled: boolean;

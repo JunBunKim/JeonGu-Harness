@@ -394,20 +394,28 @@ describe("readWorkflowQuestion", () => {
   it("reads the title, the choices and the body, and drops parts of another shape", () => {
     expect(
       readWorkflowQuestion(
-        question("r", { title: "Ship it?", choices: ["yes", 2], data: { body: "Diff is small." } }),
+        question("r", {
+          title: "Ship it?",
+          choices: ["yes", 2],
+          data: { body: "Diff is small." },
+          revisionHash: " rev-1 ",
+        }),
       ),
     ).toEqual({
       title: "Ship it?",
       choices: [{ value: "yes", description: null, requireReason: false }],
       body: "Diff is small.",
       links: [],
+      revisionHash: "rev-1",
     });
     expect(readWorkflowQuestion(question("r", null))).toEqual({
       title: "approve",
       choices: [],
       body: null,
       links: [],
+      revisionHash: null,
     });
+    expect(readWorkflowQuestion(question("r", { revisionHash: "   " })).revisionHash).toBeNull();
   });
 
   it("reads what each choice does, which need a reason, and the links that open on the web even where URL.parse is missing", () => {
@@ -436,6 +444,7 @@ describe("readWorkflowQuestion", () => {
         ],
         body: null,
         links: [{ label: "The request", url: "https://example.com/1" }],
+        revisionHash: null,
       });
     } finally {
       URL.parse = parse;

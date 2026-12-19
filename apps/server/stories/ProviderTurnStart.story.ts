@@ -450,7 +450,7 @@ describe("Regressions: Provider turn startup", () => {
           }),
           Story.succeed(Provider.openSession),
           Story.turnStarts(thread, "Turn one"),
-          Story.emit(Provider.noWait(Provider.usageTicks(thread, 162_460, 80, 250_000))),
+          Story.emit(Provider.noWait(Provider.usageTicks(thread, 181_960, 80, 280_000))),
           Story.emit(Provider.turnCompleted(thread)),
           Story.runs(thread, ["completed"]),
           Story.events(thread, (events) => {
@@ -463,17 +463,24 @@ describe("Regressions: Provider turn startup", () => {
             );
             assert.deepStrictEqual(
               stored,
-              nativeContextRollover ? [162_460, 162_539] : [162_460, 162_500, 162_539],
+              nativeContextRollover ? [181_960, 182_039] : [181_960, 182_000, 182_039],
             );
           }),
 
           Story.when(Thread.send(thread, "Turn two")),
           Story.turnStarts(thread, nativeContextRollover ? /Turn two/ : "Turn two"),
           Story.emit(Provider.turnCompleted(thread)),
-          Story.projection(thread, ({ providerThreads }) => {
+          Story.projection(thread, ({ providerThreads, turnItems }) => {
             assert.equal(
               providerThreads[0]?.nativeThreadRef?.nativeId,
               nativeContextRollover ? rolledNativeId : initialNativeId,
+            );
+            const rolloverHandoff = turnItems.find((item) => item.type === "handoff");
+            assert.deepStrictEqual(
+              rolloverHandoff?.type === "handoff" ? rolloverHandoff.rollover : undefined,
+              nativeContextRollover
+                ? { triggerTokens: 182_039, thresholdTokens: 180_000 }
+                : undefined,
             );
           }),
         );
@@ -484,8 +491,8 @@ describe("Regressions: Provider turn startup", () => {
           assert.equal(epoch?.epoch, 1);
           assert.equal(epoch?.previousNativeThreadId, initialNativeId);
           assert.equal(epoch?.newNativeThreadId, rolledNativeId);
-          assert.equal(epoch?.triggerTokens, 162_539);
-          assert.equal(epoch?.thresholdTokens, 150_000);
+          assert.equal(epoch?.triggerTokens, 182_039);
+          assert.equal(epoch?.thresholdTokens, 180_000);
           assert.isTrue(epoch?.handoffVerified);
           const policy = decodeDispatchPolicy(rawLivePolicy());
           const reset = resolveCrossThreadHandoffDefaultSelection(policy, "codex", 1);

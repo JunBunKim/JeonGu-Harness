@@ -94,6 +94,7 @@ function QuestionCard(props: {
           name: question.name,
           choice,
           ...(given === "" ? {} : { reason: given }),
+          ...(view.revisionHash === null ? {} : { revisionHash: view.revisionHash }),
         },
       },
       { reportFailure: false },

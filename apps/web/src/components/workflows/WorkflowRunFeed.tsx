@@ -2017,6 +2017,7 @@ function WorkflowQuestionCard({
         name: question.name,
         choice: choice.value,
         ...(given === "" ? {} : { reason: given }),
+        ...(view.revisionHash === null ? {} : { revisionHash: view.revisionHash }),
       },
     });
     setBusy(false);

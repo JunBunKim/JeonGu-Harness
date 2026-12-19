@@ -59,6 +59,7 @@ import {
   EraserIcon,
   GitForkIcon,
   MessageSquareIcon,
+  RefreshCwIcon,
 } from "lucide-react";
 
 import { Spinner } from "../ui/spinner";
@@ -73,6 +74,8 @@ import {
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { formatShortTimestamp } from "../../timestampFormat";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
+import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
@@ -125,6 +128,9 @@ export function V2LifecycleRow(props: {
     );
   }
   if (item.type === "handoff") {
+    if (item.rollover !== undefined) {
+      return <RolloverRow rollover={item.rollover} failed={item.status === "failed"} />;
+    }
     return (
       <EnvironmentHandoffRow
         environmentId={props.environmentId}
@@ -773,6 +779,23 @@ function SubagentTimelineTooltip(
       childThread={child}
       parentProject={parentProject ?? undefined}
       childProject={childProject ?? undefined}
+    />
+  );
+}
+
+function RolloverRow(props: {
+  readonly rollover: { readonly triggerTokens: number; readonly thresholdTokens: number };
+  readonly failed: boolean;
+}) {
+  const gt = useGT();
+  const locale = useFormattingLocale();
+  const tokens = formatContextWindowTokens(props.rollover.triggerTokens, locale);
+  return (
+    <TimelineSystemDivider
+      label={gt`Context rolled over`}
+      detail={gt`${{ tokens }} → fresh session`}
+      icon={RefreshCwIcon}
+      tone={props.failed ? "danger" : "neutral"}
     />
   );
 }

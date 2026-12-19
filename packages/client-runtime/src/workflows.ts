@@ -40,6 +40,7 @@ export interface WorkflowQuestionView {
   readonly choices: ReadonlyArray<WorkflowQuestionChoice>;
   readonly body: string | null;
   readonly links: ReadonlyArray<WorkflowQuestionLink>;
+  readonly revisionHash: string | null;
 }
 
 function field(value: unknown, key: string): unknown {
@@ -88,6 +89,7 @@ export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuesti
           return label !== null && typeof url === "string" && isWebUrl(url) ? [{ label, url }] : [];
         })
       : [],
+    revisionHash: text(field(question.request, "revisionHash"))?.trim() ?? null,
   };
 }
 

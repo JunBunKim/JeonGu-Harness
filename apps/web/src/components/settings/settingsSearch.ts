@@ -662,6 +662,15 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "native-context-rollover-beta",
+    title: msg("Native context rollover"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("beta context rollover fresh session threshold epoch handoff claude codex antigravity"),
+    ],
+  },
+  {
     id: "mcp-gateway-beta",
     title: msg("MCP gateway"),
     to: "/settings/labs",

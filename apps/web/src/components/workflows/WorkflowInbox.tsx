@@ -693,6 +693,7 @@ export function WorkflowInbox({
     const picksAtAnswer = picks.current;
     setErrors((current) => setIn(current, question.key, undefined));
     setPending((current) => setIn(current, question.key, choice.value));
+    const revisionHash = question.view.revisionHash;
     const result = await answer({
       environmentId,
       input: {
@@ -700,6 +701,7 @@ export function WorkflowInbox({
         name: question.question.name,
         choice: choice.value,
         ...(reason === "" ? {} : { reason }),
+        ...(revisionHash === null ? {} : { revisionHash }),
       },
     });
     setPending((current) => setIn(current, question.key, undefined));

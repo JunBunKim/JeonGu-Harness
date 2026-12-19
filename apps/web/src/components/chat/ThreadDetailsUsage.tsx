@@ -1,6 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   AuthProvidersManageScope,
   type EnvironmentId,
+  type ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUsageWindow,
@@ -27,6 +29,7 @@ import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useEnvironmentScope } from "../../state/session";
+import { serverEnvironment } from "../../state/server";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
@@ -39,7 +42,11 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
 import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
-import { formatContextWindowCompactionMessage } from "./compaction.logic";
+import {
+  formatContextWindowCompactionMessage,
+  formatContextWindowRolloverMessage,
+  resolveContextWindowThreshold,
+} from "./compaction.logic";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
@@ -336,22 +343,40 @@ function UsageAccessRow({
   );
 }
 
-/** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
-export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowSnapshot }) {
+/** The thread's context window. The bar fills as context is used; the tick marks compaction or rollover. */
+export function ThreadDetailsContext({
+  environmentId,
+  driver,
+  usage,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly driver: ProviderDriverKind | undefined;
+  readonly usage: ContextWindowSnapshot;
+}) {
+  const nativeContextRollover = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (settings) => settings?.nativeContextRollover ?? false,
+  );
+  const gt = useGT();
+  const m = useMessages();
+  const locale = useFormattingLocale();
   const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
   const used =
     maxTokens !== null && usage.usedPercentage !== null
       ? Math.round(Math.max(0, Math.min(100, usage.usedPercentage)))
       : null;
-  const threshold = usage.autoCompactThreshold ?? null;
+  const resolvedThreshold = resolveContextWindowThreshold({
+    autoCompactThreshold: usage.autoCompactThreshold,
+    nativeContextRollover,
+    driver,
+    maxTokens,
+  });
+  const threshold = resolvedThreshold?.threshold ?? null;
   const { inputTokens = null, cachedInputTokens = null, outputTokens = null } = usage;
   const tick =
     maxTokens !== null && threshold !== null && threshold > 0 && threshold < maxTokens
       ? (threshold / maxTokens) * 100
       : null;
-  const gt = useGT();
-  const m = useMessages();
-  const locale = useFormattingLocale();
   const usedTokens = formatContextWindowTokens(usage.usedTokens, locale);
   return (
     <ThreadDetailsSection
@@ -397,9 +422,11 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
                   {gt`Output: ${{ tokens: outputTokens.toLocaleString(locale) }}`}
                 </span>
               ) : null}
-              {threshold !== null && threshold > 0 ? (
+              {resolvedThreshold !== null ? (
                 <span className="text-muted-foreground">
-                  {formatContextWindowCompactionMessage(threshold, m, locale)}
+                  {resolvedThreshold.kind === "rollover"
+                    ? formatContextWindowRolloverMessage(resolvedThreshold.threshold, m, locale)
+                    : formatContextWindowCompactionMessage(resolvedThreshold.threshold, m, locale)}
                 </span>
               ) : null}
             </>
