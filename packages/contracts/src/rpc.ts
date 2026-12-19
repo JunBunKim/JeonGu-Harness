@@ -459,6 +459,8 @@ import {
 } from "./settings.ts";
 import {
   WorkflowAnswerInput,
+  WorkflowRehashQuestionInput,
+  WorkflowRehashQuestionResult,
   WorkflowRequestError,
   WorkflowDefinitionChangeResult,
   WorkflowDefinitionDeleteInput,
@@ -720,6 +722,7 @@ export const WS_METHODS = {
   workflowsGet: "workflows.get",
   workflowsAbout: "workflows.about",
   workflowsAnswer: "workflows.answer",
+  workflowsRehashQuestion: "workflows.rehashQuestion",
   workflowsResume: "workflows.resume",
   workflowsCancel: "workflows.cancel",
   workflowsGetDefinition: "workflows.getDefinition",
@@ -2642,6 +2645,12 @@ const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsRehashQuestionRpc = Rpc.make(WS_METHODS.workflowsRehashQuestion, {
+  payload: WorkflowRehashQuestionInput,
+  success: WorkflowRehashQuestionResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsResumeRpc = Rpc.make(WS_METHODS.workflowsResume, {
   payload: WorkflowRunResumeInput,
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
@@ -2906,6 +2915,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetRpc,
   WsWorkflowsAboutRpc,
   WsWorkflowsAnswerRpc,
+  WsWorkflowsRehashQuestionRpc,
   WsWorkflowsResumeRpc,
   WsWorkflowsCancelRpc,
   WsWorkflowsGetDefinitionRpc,

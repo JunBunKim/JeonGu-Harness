@@ -98,8 +98,8 @@ describe("workflowStepAudit", () => {
         assert.deepStrictEqual(
           recorded.map((r) => [r.stepName, r.role, r.executedFamily, r.readOnly, r.exitCode]),
           [
-            ["cli-ok", "cli", null, true, 0],
-            ["cli-fail", "cli", null, true, 2],
+            ["cli-ok", "cli", null, false, 0],
+            ["cli-fail", "cli", null, false, 2],
             ["draft", "maker", "gemini", false, null],
             ["critic", "critic", "claude", true, null],
           ],

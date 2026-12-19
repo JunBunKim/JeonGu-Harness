@@ -37,6 +37,11 @@ import {
   workflowQuestionKey,
 } from "@t3tools/contracts";
 
+import {
+  computeReviewRevisionHash,
+  extractReviewCardData,
+  isApprovingChoice,
+} from "../jeongu/workflowReview.ts";
 import { checkOutput, rejectionText } from "../orchestration-v2/runOutput.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -1382,9 +1387,29 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           problem: `REVISION_MISMATCH: "${wait.name}" expects ${meta.revisionHash}, got ${rev || "(empty)"}.`,
         });
       }
+      const reqObj = WorkflowStore.jsonValue(wait.request_json);
+      const review = extractReviewCardData(reqObj);
+      const choice =
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
+        typeof (value as Record<string, unknown>)["choice"] === "string"
+          ? ((value as Record<string, unknown>)["choice"] as string)
+          : "";
+      const approving = review === null || isApprovingChoice(reqObj, choice);
+      if (review !== null && approving) {
+        const liveHash = yield* computeReviewRevisionHash(review).pipe(
+          Effect.mapError((cause) => new WorkflowInputError({ problem: cause.message })),
+        );
+        if (liveHash !== meta.revisionHash) {
+          return yield* new WorkflowInputError({
+            problem: `REVISION_MISMATCH: "${wait.name}" staged files drifted on disk (expected ${meta.revisionHash ?? "(none)"}, live ${liveHash}).`,
+          });
+        }
+      }
       const trusted: TrustedApprovalStamp = {
         ...(meta.humanOnly && sessionId ? { humanSessionVerified: true } : {}),
-        ...(meta.revisionHash ? { approvedRevisionHash: meta.revisionHash } : {}),
+        ...(meta.revisionHash && approving ? { approvedRevisionHash: meta.revisionHash } : {}),
         ...(meta.approvalScope ? { approvalScope: meta.approvalScope } : {}),
       };
       // Named by this asking of the question, so every answer to it is one signal.
@@ -1400,6 +1425,30 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       );
     },
   );
+  const rehashQuestion: Workflows["Service"]["rehashQuestion"] = Effect.fn(
+    "Workflows.rehashQuestion",
+  )(function* (runId, name, answeredBy) {
+    if (!answeredBy.sessionId.trim()) return yield* humanOnlyError(name);
+    const wait = yield* store.waitAt({ runId, wait: name });
+    if (wait === undefined || wait.request_json === null) {
+      return yield* new WorkflowInputError({ problem: `Question "${name}" is not open.` });
+    }
+    const reqObj = WorkflowStore.jsonValue(wait.request_json);
+    const review = extractReviewCardData(reqObj);
+    if (review === null || typeof reqObj !== "object" || reqObj === null || Array.isArray(reqObj)) {
+      return yield* new WorkflowInputError({
+        problem: `Question "${name}" has no review card to rehash.`,
+      });
+    }
+    const revisionHash = yield* computeReviewRevisionHash(review).pipe(
+      Effect.mapError((cause) => new WorkflowInputError({ problem: cause.message })),
+    );
+    const updated = WorkflowStore.jsonText({ ...reqObj, revisionHash });
+    if (!(yield* store.waitRequestUpdated(runId, name, updated))) {
+      return yield* new WorkflowInputError({ problem: `Question "${name}" is no longer open.` });
+    }
+    return { revisionHash };
+  });
   const withdraw: Workflows["Service"]["withdraw"] = Effect.fn("Workflows.withdraw")(
     function* (runId, name, options) {
       yield* requireRun(runId);
@@ -1615,6 +1664,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     deliver,
     signal,
     answer,
+    rehashQuestion,
     resume,
     cancel,
     withdraw,

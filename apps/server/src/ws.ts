@@ -3964,6 +3964,23 @@ const layerWsRpc = (
               ),
               Effect.mapError(toWorkflowRequestError),
             ),
+          [WS_METHODS.workflowsRehashQuestion]: (input) =>
+            serverAuth.listClientSessions(currentSessionId).pipe(
+              Effect.map((sessions) =>
+                EnvironmentAuth.clientSessionLabel(
+                  sessions.find((session) => session.current)?.client,
+                ),
+              ),
+              Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
+              Effect.flatMap((label) =>
+                humanWorkflowApprovals.rehashQuestion({
+                  runId: input.runId,
+                  name: input.name,
+                  answeredBy: { label, sessionId: currentSessionId },
+                }),
+              ),
+              Effect.mapError(toWorkflowRequestError),
+            ),
           [WS_METHODS.workflowsResume]: (input) =>
             workflows.resume(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsCancel]: (input) =>
