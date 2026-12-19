@@ -343,7 +343,9 @@ export const startsThreads = <P, A, E, R>(
   return declare(
     (params: P) =>
       Effect.gen(function* () {
-        const caller = yield* writingCaller.pipe(Effect.tap(role("start")));
+        const caller = yield* writingCaller.pipe(
+          Effect.tap(role(linked === "stamped" ? "start" : "remoteStart")),
+        );
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
         return yield* handle(params, yield* started(caller, params));
       }),

@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, RunId, type ServerProvider } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId, type ServerProvider } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -169,10 +169,14 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
         .start({ ...step("r", opusHigh), environment: "env-remote", launch })
         .pipe(Effect.flip);
       assert.include(rErr.reason, "linked");
+      const nonClaude = yield* agents
+        .start({ ...step("nc", gemini), launch: { rolePolicy: { writeRoots: ["drafts/"] } } })
+        .pipe(Effect.flip);
+      assert.include(nonClaude.reason, "claudeAgent");
       const turn = yield* agents.start({ ...step("l", opusHigh), launch });
       assert.strictEqual(launched.at(-1)?.interactionMode, "plan");
-      const stored = yield* (yield* WorkflowRolePolicyStore).get(turn.threadId as never);
-      assert.deepStrictEqual(stored, { ...rp, writeRoots: ["drafts"] });
+      const stored = yield* (yield* WorkflowRolePolicyStore).get(ThreadId.make(turn.threadId));
+      assert.deepStrictEqual(stored, { ...rp, writeRoots: ["/tmp/wf/drafts"] });
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

@@ -160,10 +160,17 @@ export const layerFromProjectStore: Layer.Layer<
           ? yield* rolePolicies.value.get(input.thread.id).pipe(Effect.mapError(resolveErr))
           : undefined;
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
-        const supportedRuntimeModes =
-          instance === undefined
-            ? undefined
-            : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
+        const snapshot = instance === undefined ? undefined : yield* instance.snapshot.getSnapshot;
+        if (
+          rolePolicy &&
+          WorkflowRolePolicy.requiresClaudeRolePolicyEnforcement(rolePolicy) &&
+          snapshot?.driver !== "claudeAgent"
+        ) {
+          return yield* resolveErr(
+            "rolePolicy.writeRoots and disallowedTools require claudeAgent (fail-closed).",
+          );
+        }
+        const supportedRuntimeModes = snapshot?.supportedRuntimeModes;
         const cwd =
           input.thread.worktreePath ??
           (yield* projects.get(input.thread.projectId).pipe(

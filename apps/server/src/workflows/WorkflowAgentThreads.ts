@@ -24,7 +24,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
+import {
+  requiresClaudeRolePolicyEnforcement,
+  WorkflowRolePolicyStore,
+} from "../jeongu/workflowRolePolicy.ts";
 import {
   decideDispatch,
   DispatchPolicyReader,
@@ -287,11 +290,11 @@ const make = Effect.gen(function* () {
           model: modelSelection.model,
         });
       }
+      const cwd =
+        input.launch?.workspace?.type === "existing_worktree"
+          ? input.launch.workspace.worktreePath
+          : project.workspaceRoot;
       if (policy !== undefined && provider !== undefined) {
-        const cwd =
-          input.launch?.workspace?.type === "existing_worktree"
-            ? input.launch.workspace.worktreePath
-            : project.workspaceRoot;
         const models =
           provider.workspaceSnapshots?.find((s) => s.cwd === cwd)?.models ?? provider.models;
         const descriptors = findCatalogModel(models, modelSelection.model)?.capabilities
@@ -333,6 +336,11 @@ const make = Effect.gen(function* () {
       }
       const threadId = ThreadId.make(id);
       const rp = input.launch?.rolePolicy;
+      if (rp && requiresClaudeRolePolicyEnforcement(rp) && provider?.driver !== "claudeAgent")
+        return yield* new WorkflowAgentError({
+          reason:
+            "`rolePolicy.writeRoots` and `disallowedTools` require claudeAgent (fail-closed).",
+        });
       if (rp && Option.isNone(rolePolicies))
         return yield* new WorkflowAgentError({
           reason: "`rolePolicy` requires store (fail-closed).",
@@ -340,7 +348,7 @@ const make = Effect.gen(function* () {
       const bound =
         rp && Option.isSome(rolePolicies)
           ? yield* rolePolicies.value
-              .bindImmutable(threadId, rp)
+              .bindImmutable(threadId, rp, cwd)
               .pipe(Effect.mapError((e) => new WorkflowAgentError({ reason: e.message })))
           : undefined;
       const launched = yield* launches

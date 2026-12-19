@@ -32,9 +32,12 @@ const mcpErr = (e: Msg) =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message: e.message });
 const uniq = (xs: ReadonlyArray<string>) => [...new Set(xs)].toSorted();
 
-const norm = (p: WorkflowRolePolicy): WorkflowRolePolicy => {
+export const requiresClaudeRolePolicyEnforcement = (p: WorkflowRolePolicy): boolean =>
+  p.writeRoots !== undefined || (p.disallowedTools?.length ?? 0) > 0;
+
+const norm = (p: WorkflowRolePolicy, baseDir?: string): WorkflowRolePolicy => {
   const d = uniq((p.disallowedTools ?? []).map((t) => t.trim()).filter(Boolean));
-  const w = p.writeRoots?.map((r) => resolvePath(r.trim(), "") || ".");
+  const w = p.writeRoots?.map((r) => resolvePath(r.trim(), "", baseDir) || ".");
   return {
     ...(p.readOnly ? { readOnly: true } : {}),
     ...(w ? { writeRoots: uniq(w) } : {}),
@@ -43,13 +46,13 @@ const norm = (p: WorkflowRolePolicy): WorkflowRolePolicy => {
     ...(p.allowWorkflowControl === false ? { allowWorkflowControl: false } : {}),
   };
 };
-const validate = (input: unknown) =>
+const validate = (input: unknown, baseDir?: string) =>
   decodePolicy(input).pipe(
     Effect.mapError(err),
     Effect.flatMap((p) =>
       p.writeRoots?.some((r) => !r.trim()) || p.disallowedTools?.some((t) => !t.trim())
         ? Effect.fail(err("Invalid rolePolicy: empty entry."))
-        : Effect.succeed(norm(p)),
+        : Effect.succeed(norm(p, baseDir)),
     ),
   );
 
@@ -77,8 +80,9 @@ const makeStore = Effect.gen(function* () {
     bindImmutable: Effect.fn("WorkflowRolePolicyStore.bindImmutable")(function* (
       t: ThreadId,
       raw: WorkflowRolePolicy,
+      baseDir?: string,
     ) {
-      const policy = yield* validate(raw);
+      const policy = yield* validate(raw, baseDir);
       const json = yield* encodeJson(policy).pipe(Effect.mapError(err));
       const now = DateTime.formatIso(yield* DateTime.now);
       const tx = Effect.gen(function* () {
@@ -119,7 +123,7 @@ export const assertRolePolicyAllowsMcp = Effect.fn("WorkflowRolePolicy.assertMcp
     return yield* deny("rolePolicy: allowDelegation is false.");
   if (p.allowWorkflowControl === false && gate === "control")
     return yield* deny("rolePolicy: allowWorkflowControl is false.");
-  return gate === "remoteStart" ? yield* deny("rolePolicy: remote launch refused.") : p;
+  return gate === "remoteStart" ? yield* deny("rolePolicy: unlinked or remote launch refused.") : p;
 });
 export const inheritRolePolicyForChild = Effect.fn("WorkflowRolePolicy.inheritForChild")(function* (
   parentId: ThreadId | undefined,
