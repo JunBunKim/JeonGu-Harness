@@ -569,6 +569,41 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
     }),
   );
 
+  it.effect("re-adopts matching or managed-rules GEMINI.md and keeps bespoke files", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(dir, "home");
+      const userGemini = path.join(userHome, ".gemini", "GEMINI.md");
+      const opts = { userHome, platform: "win32" as const };
+      yield* fs.makeDirectory(path.dirname(userGemini), { recursive: true });
+      const syncProfile = Effect.fn(function* (name: string, initial: string) {
+        const profileDirectory = path.join(dir, name);
+        const file = path.join(profileDirectory, "GEMINI.md");
+        yield* fs.makeDirectory(profileDirectory, { recursive: true });
+        yield* fs.writeFileString(file, initial);
+        yield* prepareAntigravityProfile({ profileDirectory, ...opts });
+        return { profileDirectory, file };
+      });
+
+      yield* fs.writeFileString(userGemini, "shared v1");
+      const matched = yield* syncProfile("match", "shared v1");
+      yield* fs.writeFileString(userGemini, "shared v2");
+      yield* prepareAntigravityProfile({ profileDirectory: matched.profileDirectory, ...opts });
+      expect(yield* fs.readFileString(matched.file)).toBe("shared v2");
+
+      const oldRules = "<!-- BEGIN T3 STANDING RULES -->\nold\n<!-- END T3 STANDING RULES -->";
+      const newRules = "<!-- BEGIN T3 STANDING RULES -->\nnew\n<!-- END T3 STANDING RULES -->";
+      yield* fs.writeFileString(userGemini, newRules);
+      const managed = yield* syncProfile("managed", oldRules);
+      expect(yield* fs.readFileString(managed.file)).toBe(newRules);
+
+      const bespoke = yield* syncProfile("bespoke", "profile custom only");
+      expect(yield* fs.readFileString(bespoke.file)).toBe("profile custom only");
+    }),
+  );
+
   it.effect("rewrites the GCP block on every launch and never stores the API key", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

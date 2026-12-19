@@ -108,6 +108,7 @@ import {
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import { INTERROGATE_DENY_MESSAGE, isInterrogateMode } from "../../jeongu/interrogatePolicy.ts";
+import { evaluateClaudeSafetyFloor } from "../../jeongu/claudeSafetyFloor.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -14813,6 +14814,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               behavior: "deny",
               message:
                 "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn.",
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
+
+          const safety = evaluateClaudeSafetyFloor({
+            toolName,
+            toolInput,
+            userHome: hostHome,
+            ...(context.input.runtimePolicy.cwd === null
+              ? {}
+              : { cwd: context.input.runtimePolicy.cwd }),
+          });
+          if (safety !== null) {
+            return {
+              behavior: "deny",
+              message: safety.reason,
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }

@@ -397,6 +397,14 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
 const RuleCopiesJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const decodeRuleCopies = Schema.decodeUnknownOption(RuleCopiesJson);
 const encodeRuleCopies = Schema.encodeSync(RuleCopiesJson);
+const STANDING_RULES_BEGIN_MARKER = "<!-- BEGIN T3 STANDING RULES -->";
+const STANDING_RULES_END_MARKER = "<!-- END T3 STANDING RULES -->";
+
+const hasManagedStandingRulesMarkers = (text: string): boolean => {
+  const begin = text.indexOf(STANDING_RULES_BEGIN_MARKER);
+  const end = text.indexOf(STANDING_RULES_END_MARKER);
+  return begin !== -1 && end > begin;
+};
 
 /** Copies refresh each launch; the recorded copy keeps a file the profile owns or edited untouched. */
 const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles")(
@@ -418,12 +426,23 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
       const link = path.join(input.profileDirectory, ...segments);
       const target = path.join(input.userHome, ".gemini", ...segments);
       yield* Effect.gen(function* () {
+        const source = yield* readOptional(target);
         const current = yield* readOptional(link);
         if (current !== undefined && current !== "" && current !== copies[key]) {
-          delete copies[key];
-          return;
+          if (source !== undefined && current === source) {
+            copies[key] = source;
+            return;
+          }
+          const isManagedGeminiRules =
+            key === "GEMINI.md" &&
+            source !== undefined &&
+            hasManagedStandingRulesMarkers(current) &&
+            hasManagedStandingRulesMarkers(source);
+          if (!isManagedGeminiRules) {
+            delete copies[key];
+            return;
+          }
         }
-        const source = yield* readOptional(target);
         if (source === undefined) {
           if (current !== undefined) yield* fs.remove(link);
           delete copies[key];
