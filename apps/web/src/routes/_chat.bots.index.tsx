@@ -113,7 +113,7 @@ function BotsIndexPage() {
         </Button>
       </WorkspacePageHeader>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-muted/15 px-4 py-1.5">
+      <div className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-muted/15 px-4 py-1.5">
         {tabBtn("needs-you", "Needs You")}
         {showBoard && tabBtn("board", "All Board")}
         {showEnvPicker && (
@@ -183,7 +183,7 @@ function BotsIndexPage() {
             <div
               role="region"
               aria-label="Paused runs"
-              className="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-warning/5 px-4 py-1.5 text-xs"
+              className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-warning/5 px-4 py-1.5 text-xs"
             >
               <Badge variant="warning">{pausedRuns.length} paused</Badge>
               <span className="text-muted-foreground">
@@ -195,7 +195,7 @@ function BotsIndexPage() {
                   size="xs"
                   variant={cur.runId === r.runId ? "secondary" : "outline"}
                   onClick={() =>
-                    setV({ runId: r.runId, nonce: cur.nonce + 1, runOpen: true, tab: null })
+                    setV({ runId: r.runId, nonce: cur.nonce + 1, runOpen: false, tab: null })
                   }
                 >
                   <span className="max-w-44 truncate">{r.title || r.workflow}</span>
