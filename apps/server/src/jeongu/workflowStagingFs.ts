@@ -51,13 +51,11 @@ const journaled = <A extends Schema.Json>(
       return o.ok ? Effect.succeed(o.value) : Effect.fail(teamErr(o.code, o.subject));
     }),
   );
-
 const safeRoot = async (root: string) => {
   const real = root.trim() ? await fs.realpath(root.trim()) : "";
   if (!real || !(await fs.stat(real)).isDirectory()) throw teamErr("UNSAFE_PATH", "projectRoot");
   return real;
 };
-
 const walk = async (root: string, rel: string, mode: "dmk" | "dreq") => {
   let cur = root;
   for (const part of rel.split("/").filter(Boolean)) {
@@ -68,39 +66,25 @@ const walk = async (root: string, rel: string, mode: "dmk" | "dreq") => {
       else throw teamErr("MISSING_FILE", rel);
     } else if (st.isSymbolicLink() || !st.isDirectory()) throw teamErr("UNSAFE_PATH", rel);
   }
-  const [abs, out] = [NodePath.resolve(root, rel), await fs.realpath(NodePath.resolve(root, rel))];
+  const abs = NodePath.resolve(root, rel);
+  const out = await fs.realpath(abs);
   if (!isPathWithinRoot(abs, root) || !isPathWithinRoot(out, root))
     throw teamErr("UNSAFE_PATH", rel);
   return out;
 };
-
 const freeDir = async (root: string, base: string) => {
   await walk(root, BACKUP, "dmk");
   for (let i = 0; i < 8; i++) {
     const rel = i === 0 ? base : `${base}-${NodeCrypto.randomUUID().slice(0, 8)}`;
-    try {
-      await fs.mkdir(NodePath.join(root, rel));
-      return rel;
-    } catch (e) {
-      if (getFsErrorCode(e) !== "EEXIST") throw e;
-    }
+    const ok = await fs
+      .mkdir(NodePath.join(root, rel))
+      .then(() => true)
+      .catch((e) => (getFsErrorCode(e) === "EEXIST" ? false : Promise.reject(e)));
+    if (ok) return rel;
   }
   throw teamErr("BACKUP_COLLISION", base);
 };
-
 const rootLocks = new Map<string, Promise<void>>();
-const lockRoot = async (root: string) => {
-  const key = normCmp(root);
-  const prev = rootLocks.get(key) ?? Promise.resolve();
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const tail = prev.then(() => promise);
-  rootLocks.set(key, tail);
-  await prev;
-  return () => {
-    resolve();
-    if (rootLocks.get(key) === tail) rootLocks.delete(key);
-  };
-};
 const withLockedRoot = <A>(
   getRoot: () => Promise<string>,
   code: string,
@@ -109,7 +93,18 @@ const withLockedRoot = <A>(
 ) =>
   Effect.flatMap(wrapFs(getRoot, code, id), (root) =>
     Effect.acquireUseRelease(
-      Effect.promise(() => lockRoot(root)),
+      Effect.promise(async () => {
+        const key = normCmp(root);
+        const prev = rootLocks.get(key) ?? Promise.resolve();
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const tail = prev.then(() => promise);
+        rootLocks.set(key, tail);
+        await prev;
+        return () => {
+          resolve();
+          if (rootLocks.get(key) === tail) rootLocks.delete(key);
+        };
+      }),
       () => fn(root),
       (rel) => Effect.sync(rel),
     ),
@@ -139,17 +134,23 @@ const readPtr = async (ptrAbs: string, exp: Omit<RejectPtr, "version" | "destDir
   const st = await lstatOrNull(ptrAbs);
   if (st === null) return null;
   if (!st.isFile() || st.isSymbolicLink()) throw teamErr("UNSAFE_PATH", ".reject.json");
+  const raw = await fs
+    .readFile(ptrAbs, "utf8")
+    .catch((e) => (getFsErrorCode(e) === "ENOENT" ? null : Promise.reject(e)));
+  if (raw === null) return null;
   try {
-    const p = JSON.parse(await fs.readFile(ptrAbs, "utf8")) as Partial<RejectPtr>;
-    const owned =
+    const p = JSON.parse(raw) as Partial<RejectPtr>;
+    const ok =
       p.version === 1 &&
       p.runId === exp.runId &&
       p.stepKey === exp.stepKey &&
       p.stagingPath === exp.stagingPath;
-    if (owned && typeof p.destDir === "string" && isOwnedRejectDest(p.destDir, exp.runId))
-      return p as RejectPtr;
-  } catch {}
-  return null;
+    return ok && typeof p.destDir === "string" && isOwnedRejectDest(p.destDir, exp.runId)
+      ? (p as RejectPtr)
+      : null;
+  } catch {
+    return null;
+  }
 };
 
 export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging")(
@@ -177,12 +178,12 @@ export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging"
       if (rec && (await lstatOrNull(NodePath.join(root, rec.destDir))) === null) {
         const parRel = NodePath.dirname(rec.destDir).replaceAll("\\", "/");
         const parSt = await lstatOrNull(NodePath.join(root, parRel));
-        const parOk =
+        const emptyPar =
           parSt === null ||
           (!parSt.isSymbolicLink() &&
             parSt.isDirectory() &&
-            (await fs.readdir(NodePath.join(root, parRel))).length === 0);
-        if (parOk) {
+            !(await fs.readdir(NodePath.join(root, parRel))).length);
+        if (emptyPar) {
           await walk(root, parRel, "dmk");
           destDir = rec.destDir;
         }
