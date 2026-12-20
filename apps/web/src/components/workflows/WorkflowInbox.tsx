@@ -1,5 +1,7 @@
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
@@ -36,16 +38,25 @@ import {
   PanelsTopLeftIcon,
   WorkflowIcon,
 } from "lucide-react";
-import { useContext, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinute } from "../../hooks/useNowMinute";
+import * as CS from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { isEditableFocused as isEditable } from "../../lib/editableFocus";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
-import { useEnvironmentQuery } from "../../state/query";
+import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
@@ -78,6 +89,7 @@ import { parseDecisionCardData } from "./decisionCard.logic";
 import { ReviewCard } from "./ReviewCard";
 import * as ReviewPanel from "./ReviewFilePanel";
 import { appendReviewItemTag, parseReviewCardData, pickDefaultTagItem } from "./reviewCard.logic";
+import * as Sn from "./reviewItemPreview.logic";
 import { useCardSources } from "./workflowCardSources";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import {
@@ -250,8 +262,14 @@ export function WorkflowInbox({
   readonly onOpenDefinitions: () => void;
 }) {
   const gt = useGT();
+  const resolveMessages = useMessages();
   const wide = useMediaQuery("md");
   const unsavedFiles = useUnsavedProjectFileKeys();
+  const snoozedMap = CS.useClientSettings((s) => s.snoozedWorkflowQuestions);
+  const restoredMap = CS.useClientSettings((s) => s.restoredWorkflowRuns);
+  const restoredIds = Sn.restoredWorkflowRunIds(restoredMap, environmentId);
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [trayError, setTrayError] = useState<string | null>(null);
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
@@ -313,11 +331,18 @@ export function WorkflowInbox({
   // a run another invoked, or one this scope does not list. Picking a row leaves it.
   const [named, setNamed] = useState(selectedRunId);
   const [seenRunId, setSeenRunId] = useState(selectedRunId);
-  if (selectedRunId !== seenRunId) {
-    setSeenRunId(selectedRunId);
-    setNamed(selectedRunId);
-    if (selectedRunId !== null) setReading(true);
+  const [seenScope, setSeenScope] = useState(scope);
+  const [navSeq, setNavSeq] = useState(0);
+  if (selectedRunId !== seenRunId || scope !== seenScope) {
+    if (selectedRunId !== seenRunId) {
+      setSeenRunId(selectedRunId);
+      setNamed(selectedRunId);
+      if (selectedRunId !== null) setReading(true);
+    }
+    if (scope !== seenScope) setSeenScope(scope);
+    setNavSeq((n) => n + 1);
   }
+  const readNavSeq = useStableCallback(() => navSeq);
   // A run the list leaves out is read on its own: the list holds only the newest runs. Picking it
   // after a link named it keeps it, though the pick lets go of the link.
   const wanted = named ?? picked?.runId ?? null;
@@ -326,13 +351,82 @@ export function WorkflowInbox({
   const unlisted = useEnvironmentQuery(
     lookUp ? serverEnvironment.workflowRun({ environmentId, input: { runId: wanted } }) : null,
   );
-  const snapshot =
+  const liveIds = new Set(live.data?.runs.map((r) => r.runId) ?? []);
+  const [uId, allRuns] = [unlisted.data?.run?.runId ?? null, scope === "all"];
+  const restoredTracked = live.data ? restoredIds.filter((id) => !liveIds.has(id)) : EMPTY_STRINGS;
+  const rawSnU =
+    allRuns || !live.data
+      ? []
+      : Sn.unlistedSnoozedRuns(
+          snoozedMap,
+          environmentId,
+          new Set([...liveIds, ...(uId ? [uId] : [])]),
+        );
+  const syncIds = [...new Set([...restoredTracked, ...rawSnU.map((u) => u.runId)])].toSorted();
+  const syncedById = new Map(
+    useAtomValue(
+      workflowRunsByIdsAtom(syncIds.length ? `${environmentId}\0${syncIds.join("\0")}` : ""),
+    ).map((e) => [e.runId, e.result]),
+  );
+  const readSynced = (id: string) => {
+    const res = syncedById.get(id);
+    const data = res ? AsyncResult.getOrElse(res, () => null) : null;
+    const c = res?._tag === "Failure" ? res.cause : null;
+    const error = c ? formatEnvironmentQueryError(c, resolveMessages) : null;
+    const gone =
+      data === null &&
+      error !== null &&
+      isWorkflowRequestError(Option.getOrNull(Cause.findErrorOption(c!)));
+    return { res, data, error, gone };
+  };
+  const snU = rawSnU.filter(
+    (u) => !(restoredTracked.includes(u.runId) && readSynced(u.runId).data),
+  );
+  const baseSnap =
     live.data === null ||
     (named !== null && lookUp && unlisted.data === null && unlisted.error === null)
       ? undefined
       : withWorkflowRun(live.data, unlisted.data);
-  const allRuns = scope === "all";
+  const snapshot = baseSnap
+    ? restoredTracked.reduce((a, id) => {
+        const d = id === uId ? null : readSynced(id).data;
+        return d ? withWorkflowRun(a, d) : a;
+      }, baseSnap)
+    : undefined;
   const open = snapshot === undefined ? [] : workflowInboxRows(snapshot);
+  const { active: activeOpen, snoozedRows: rawSnoozed } = Sn.partitionSnoozedInboxRows(
+    open,
+    snoozedMap,
+    environmentId,
+  );
+  const snoozedRows = rawSnoozed.filter((r) => !answered.has(r.key));
+  const unlistedTray = snU.flatMap((u) => {
+    const { res, data, error, gone } = readSynced(u.runId);
+    const refresh = () => registry.refresh(wfRunQuery(environmentId, u.runId));
+    if (!res || (!data && !error && !gone))
+      return [{ u, loading: true, rows: [] as WorkflowInboxRow[], error, refresh }];
+    if (gone) return [];
+    const rows = data
+      ? workflowInboxRows({
+          workflows: [],
+          runs: [data.run],
+          questions: data.questions ?? [],
+        }).filter(
+          (r) =>
+            r.ask &&
+            !answered.has(r.key) &&
+            Sn.isWorkflowRowSnoozed(snoozedMap, environmentId, r.ask.draftKey),
+        )
+      : [];
+    return rows.length || error ? [{ u, loading: false, rows, error, refresh }] : [];
+  });
+  const restoredErrors = restoredTracked.flatMap((id) => {
+    const { error, gone } = readSynced(id);
+    return error && !gone ? [{ id, error }] : [];
+  });
+  const snoozedTotal =
+    snoozedRows.length +
+    unlistedTray.reduce((n, x) => n + (x.loading ? x.u.count : x.rows.length || x.u.count), 0);
   const openKeys = new Set(open.map((row) => row.key));
   /** A question still to decide here: open on the server and not answered in this session. */
   const askOpen = (ask: WorkflowInboxAsk | null): ask is WorkflowInboxAsk =>
@@ -380,7 +474,7 @@ export function WorkflowInbox({
         filter.text,
       )
     : workflowInboxQueue(
-        open,
+        activeOpen,
         closedElsewhere === null ? answeredRows : [...answeredRows, closedElsewhere],
         filter,
       );
@@ -390,7 +484,7 @@ export function WorkflowInbox({
   const names = (row: WorkflowInboxRow, runId: string | null) =>
     runId !== null &&
     (row.runId === runId || row.runId === rootOf(runId) || row.ask?.question.runId === runId);
-  const waiting = open.filter((row) => !answered.has(row.key)).length;
+  const waiting = activeOpen.filter((row) => !answered.has(row.key)).length;
   const shownWaiting = allRuns ? 0 : queue.filter((row) => askOpen(row.ask)).length;
   const hiddenWaiting = waiting - shownWaiting;
   const namedNode = named === null ? undefined : nodeById.get(named);
@@ -503,7 +597,7 @@ export function WorkflowInbox({
   const kindLabel = (kind: string) =>
     kindLabels.get(kind) ?? gt({ context: "workflow questions that have no kind" })`Other`;
   const kindCounts = new Map<string, number>();
-  for (const row of open) {
+  for (const row of activeOpen) {
     const kind = row.ask?.kind ?? "";
     if (!answered.has(row.key)) kindCounts.set(kind, (kindCounts.get(kind) ?? 0) + 1);
   }
@@ -731,6 +825,9 @@ export function WorkflowInbox({
     }
     setArmed(null);
     const picksAtAnswer = picks.current;
+    const navAtAnswer = readNavSeq();
+    const ansId = question.question.runId;
+    const preAuth = readRunAuthoritative(ansId, question.key, snoozedMap);
     setErrors((current) => setIn(current, question.key, undefined));
     setRevisionMismatches((current) => setIn(current, question.key, undefined));
     setPending((current) => setIn(current, question.key, choice.value));
@@ -764,9 +861,145 @@ export function WorkflowInbox({
     const listed = open.find((candidate) => candidate.key === question.key) ?? row;
     setAnswered((current) => setIn(current, question.key, { row: listed, choice: choice.value }));
     setReasons((current) => setIn(current, draftKey, undefined));
+    const patch = (c: ReturnType<typeof CS.getClientSettings>) =>
+      patchSnoozeState(c, ansId, question.key, draftKey, null, preAuth.hasOtherActive);
+    const curS = CS.getClientSettings();
+    if (
+      !CS.getClientSettingsHydratedSnapshot() ||
+      persistInFlight.current > 0 ||
+      patch(curS) !== curS
+    )
+      void persistSettings(patch, true);
     // Needs you is worked through, so it moves on; All runs stays on the run, which goes on.
-    if (!allRuns) advance(question.key, picksAtAnswer);
+    if (!allRuns && readNavSeq() === navAtAnswer) advance(question.key, picksAtAnswer);
   };
+
+  const readRunAuthoritative = useStableCallback(
+    (id: string, excludeKey: string, nextSnoozed: SnMap) => {
+      const [liveHas, synced] = [liveIds.has(id), readSynced(id)];
+      if (!liveHas && synced.gone)
+        return { liveHas, gone: true, known: true, hasOtherActive: false };
+      const lr = liveHas ? live.data?.runs.find((r) => r.runId === id) : undefined;
+      const detail = lr
+        ? { run: lr, questions: live.data?.questions.filter((q) => q.runId === id) ?? [] }
+        : unlisted.data?.run?.runId === id
+          ? unlisted.data
+          : synced.data;
+      if (detail === null) return { liveHas, gone: false, known: false, hasOtherActive: false };
+      const hasOtherActive = workflowInboxRows({
+        workflows: [],
+        runs: [detail.run],
+        questions: detail.questions ?? [],
+      }).some(
+        (r) =>
+          r.ask !== null &&
+          r.key !== excludeKey &&
+          !answered.has(r.key) &&
+          !Sn.isWorkflowRowSnoozed(nextSnoozed, environmentId, r.ask.draftKey),
+      );
+      return { liveHas, gone: false, known: true, hasOtherActive };
+    },
+  );
+  const patchSnoozeState = (
+    c: ReturnType<typeof CS.getClientSettings>,
+    id: string,
+    key: string,
+    draftKey: string,
+    snooze: boolean | null,
+    preHas: boolean,
+  ) => {
+    const [sk, rk] = [
+      Sn.workflowSnoozeKey(environmentId, draftKey),
+      Sn.workflowRestoredRunKey(environmentId, id),
+    ];
+    const nextSn =
+      snooze === null && !Object.hasOwn(c.snoozedWorkflowQuestions, sk)
+        ? c.snoozedWorkflowQuestions
+        : Sn.withWorkflowQuestionSnooze(c.snoozedWorkflowQuestions, sk, snooze === true);
+    const [cur, was] = [
+      readRunAuthoritative(id, key, nextSn),
+      Object.hasOwn(c.restoredWorkflowRuns, rk),
+    ];
+    const keep = cur.gone
+      ? false
+      : snooze === false
+        ? !cur.liveHas || was
+        : cur.known
+          ? cur.hasOtherActive && (!cur.liveHas || was)
+          : was || (!cur.liveHas && preHas);
+    const nextRest = Sn.withRestoredWorkflowRun(c.restoredWorkflowRuns, rk, keep);
+    return nextSn === c.snoozedWorkflowQuestions && nextRest === c.restoredWorkflowRuns
+      ? c
+      : { ...c, snoozedWorkflowQuestions: nextSn, restoredWorkflowRuns: nextRest };
+  };
+  const openRow = (row: WorkflowInboxRow, runId: string | null, tray = false) => {
+    if (tray) {
+      picks.current += 1;
+      setArmed(null);
+    }
+    if (shownTab !== null) onCloseLinked();
+    if (runOpen) onCloseRunDetail();
+    setPicked(row);
+    setNamed(runId);
+    setReading(true);
+  };
+  const persistInFlight = useRef(0);
+  const persistSettings = async (
+    up: Parameters<typeof CS.persistClientSettingsUpdate>[0],
+    showErr = false,
+  ) => {
+    if (showErr) setTrayError(null);
+    persistInFlight.current += 1;
+    try {
+      await CS.persistClientSettingsUpdate(up);
+      persistInFlight.current -= 1;
+      return true;
+    } catch (e) {
+      persistInFlight.current -= 1;
+      if (showErr) setTrayError(e instanceof Error && e.message ? e.message : gt`Could not save.`);
+      return false;
+    }
+  };
+  const setAskSnooze = async (q: WorkflowInboxAsk, snooze: boolean, row?: WorkflowInboxRow) => {
+    const [atPick, atNav, id] = [
+      (picks.current += 1),
+      readNavSeq(),
+      row?.runId ?? q.question.runId,
+    ];
+    setArmed(null);
+    const nk =
+      snooze && !allRuns ? workflowInboxNext(queue, q.key, (k) => k !== q.key && stops(k)) : null;
+    const nextRow = nk ? (queue.find((r) => r.key === nk) ?? null) : null;
+    const sk = Sn.workflowSnoozeKey(environmentId, q.draftKey);
+    const preAuth = readRunAuthoritative(
+      id,
+      q.key,
+      Sn.withWorkflowQuestionSnooze(snoozedMap, sk, snooze),
+    );
+    const ok = await persistSettings(
+      (c) => patchSnoozeState(c, id, q.key, q.draftKey, snooze, preAuth.hasOtherActive),
+      true,
+    );
+    if (!ok) return;
+    if (picks.current !== atPick || readNavSeq() !== atNav) return;
+    if (!snooze) return !allRuns && row && openRow(row, row.runId);
+    if (allRuns) return;
+    if (
+      named !== null &&
+      (picked?.runId === named || selected?.runId === named) &&
+      nextRow?.runId !== named
+    )
+      setNamed(null);
+    keepFocusInQueue(nextRow);
+    follow(nextRow);
+    setPicked(nextRow);
+    if (nextRow === null) {
+      if (shownTab !== null) onCloseLinked();
+      setReading(false);
+    }
+  };
+  const toggleAskSnooze = (q: WorkflowInboxAsk, row: WorkflowInboxRow) =>
+    void setAskSnooze(q, !Sn.isWorkflowRowSnoozed(snoozedMap, environmentId, q.draftKey), row);
 
   const retarget = (question: WorkflowInboxAsk) => {
     const mismatch = revisionMismatches.get(question.key);
@@ -778,6 +1011,8 @@ export function WorkflowInbox({
     if (!hasLatestRevision) {
       live.refresh();
       if (lookUp) unlisted.refresh();
+      if (syncedById.has(question.question.runId))
+        registry.refresh(wfRunQuery(environmentId, question.question.runId));
       return;
     }
     setReasons((current) =>
@@ -872,6 +1107,11 @@ export function WorkflowInbox({
       if (event.key === "l" && links !== null && links.inApp.length > 0) {
         event.preventDefault();
         toggleLinked();
+        return true;
+      }
+      if (event.key === "s" && deciding && !allRuns && selected !== null) {
+        event.preventDefault();
+        toggleAskSnooze(ask, selected);
         return true;
       }
       return false;
@@ -979,6 +1219,9 @@ export function WorkflowInbox({
         event.preventDefault();
         if (runLayer) closeRun();
         else openRunDetail(null);
+        return;
+      case "s":
+        navigate();
         return;
       case "Enter":
         return confirm();
@@ -1116,6 +1359,7 @@ export function WorkflowInbox({
       />
     );
   const leaveNamed = () => {
+    picks.current += 1;
     setNamed(null);
     setReading(false);
   };
@@ -1219,6 +1463,20 @@ export function WorkflowInbox({
   return (
     <div ref={root} className="flex min-h-0 min-w-0 flex-1 flex-col">
       {problemAlert}
+      {!allRuns && trayError && (
+        <p role="alert" className="shrink-0 border-b px-3 py-1.5 text-xs text-destructive">
+          {trayError}
+        </p>
+      )}
+      {restoredErrors.map(({ id, error }) => (
+        <ul key={id} className="shrink-0 border-b px-1.5">
+          <SnoozedLi
+            label={`${id}: ${error}`}
+            err
+            act={[gt`Retry`, () => registry.refresh(wfRunQuery(environmentId, id)), id]}
+          />
+        </ul>
+      ))}
       <div className="flex min-h-0 min-w-0 flex-1">
         <section
           aria-label={allRuns ? gt`Workflow runs` : gt`Questions waiting on you`}
@@ -1357,8 +1615,10 @@ export function WorkflowInbox({
                 ? section?.neverRan
                   ? gt`Has not run yet.`
                   : gt`No run matches the filter.`
-                : open.length === 0
-                  ? gt`Nothing waits on you.`
+                : activeOpen.length === 0
+                  ? snoozedTotal > 0
+                    ? gt`All waiting questions are snoozed.`
+                    : gt`Nothing waits on you.`
                   : gt`No question matches the filter.`}
             </p>
           ) : (
@@ -1401,6 +1661,47 @@ export function WorkflowInbox({
                   );
                 }}
               />
+            </div>
+          )}
+          {!allRuns && snoozedTotal > 0 && (
+            <div data-snoozed-tray="true" className="shrink-0 border-t bg-muted/25">
+              <button
+                type="button"
+                aria-expanded={trayOpen}
+                onClick={() => setTrayOpen(!trayOpen)}
+                className="flex w-full cursor-pointer items-center justify-between px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+              >
+                <span>{gt`Snoozed (${snoozedTotal})`}</span>
+                <span>{trayOpen ? gt`Hide` : gt`Show`}</span>
+              </button>
+              {trayOpen && (
+                <ul className="max-h-40 space-y-1 overflow-y-auto border-t px-2 py-1.5">
+                  {[...snoozedRows, ...unlistedTray.flatMap((it) => it.rows)].map((r) =>
+                    r.ask ? (
+                      <SnoozedLi
+                        key={r.ask.draftKey}
+                        label={r.run?.title ?? r.ask.view.title}
+                        onPick={() => openRow(r, r.runId, true)}
+                        act={[gt`Unsnooze`, () => void setAskSnooze(r.ask!, false, r)]}
+                      />
+                    ) : null,
+                  )}
+                  {unlistedTray.map((it) => (
+                    <Fragment key={it.u.runId}>
+                      {it.loading && (
+                        <SnoozedLi label={gt`Loading ${it.u.runId}… (${it.u.count})`} />
+                      )}
+                      {it.error && (
+                        <SnoozedLi
+                          label={`${it.u.runId}: ${it.error}`}
+                          err
+                          act={[gt`Retry`, it.refresh, it.u.runId]}
+                        />
+                      )}
+                    </Fragment>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
           <footer className="flex shrink-0 items-center gap-3 border-t px-3 py-1.5 text-xs text-muted-foreground">
@@ -1492,6 +1793,14 @@ export function WorkflowInbox({
                 )
               }
               savePending={reviewSavePending(ask.question.request)}
+              snoozeAct={
+                !allRuns && deciding
+                  ? [
+                      Sn.isWorkflowRowSnoozed(snoozedMap, environmentId, ask.draftKey),
+                      () => toggleAskSnooze(ask, selected),
+                    ]
+                  : null
+              }
               onRehashed={() => handleRehashed(ask)}
               onRetarget={() => retarget(ask)}
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
@@ -1721,6 +2030,7 @@ function InboxPreview({
   onBack,
   onReason,
   savePending,
+  snoozeAct,
   onRehashed,
   onRetarget,
   onArm,
@@ -1753,6 +2063,7 @@ function InboxPreview({
   readonly onBack: () => void;
   readonly onReason: (value: string) => void;
   readonly savePending: boolean;
+  readonly snoozeAct: readonly [boolean, () => void] | null;
   readonly onRehashed: () => void;
   readonly onRetarget: () => void;
   readonly onArm: (choice: string | null) => void;
@@ -1837,6 +2148,12 @@ function InboxPreview({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {snoozeAct && (
+            <Button size="compact" variant="ghost" onClick={snoozeAct[1]}>
+              {snoozeAct[0] ? gt`Unsnooze` : gt`Snooze`}
+              <Kbd>S</Kbd>
+            </Button>
+          )}
           <Button
             size="compact"
             variant="ghost"
@@ -2450,5 +2767,52 @@ function ShortcutLegend({
         </>
       )}
     </footer>
+  );
+}
+
+type SnMap = Readonly<Record<string, string>>;
+const EMPTY_STRINGS: ReadonlyArray<string> = [];
+const EMPTY_RUNS: ReadonlyArray<{
+  runId: string;
+  result: AsyncResult.AsyncResult<NonNullable<Parameters<typeof withWorkflowRun>[1]>, unknown>;
+}> = [];
+const wfRunQuery = (environmentId: EnvironmentId, runId: string) =>
+  serverEnvironment.workflowRun({ environmentId, input: { runId } });
+const workflowRunsByIdsAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    if (!key) return EMPTY_RUNS;
+    const [envId, ...ids] = key.split("\0");
+    return ids.map((runId) => ({ runId, result: get(wfRunQuery(envId as EnvironmentId, runId)) }));
+  }),
+);
+function SnoozedLi(p: {
+  label: string;
+  err?: boolean;
+  onPick?: () => void;
+  act?: readonly [string, () => void, string?];
+}) {
+  const c = "min-w-0 flex-1 truncate";
+  return (
+    <li role={p.err ? "alert" : undefined} className="flex items-center gap-2 px-1.5 py-1 text-xs">
+      {p.onPick ? (
+        <button type="button" onClick={p.onPick} className={`${c} cursor-pointer text-left`}>
+          {p.label}
+        </button>
+      ) : (
+        <span className={cn(c, p.err ? "text-destructive" : "text-muted-foreground")}>
+          {p.label}
+        </span>
+      )}
+      {p.act && (
+        <Button
+          size="xs"
+          variant="outline"
+          aria-label={`${p.act[0]} ${p.act[2] ?? p.label}`}
+          onClick={p.act[1]}
+        >
+          {p.act[0]}
+        </Button>
+      )}
+    </li>
   );
 }
