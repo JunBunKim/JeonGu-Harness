@@ -9,10 +9,6 @@ import { formatReviewMarkLocation, parseReviewMarkSeconds } from "./reviewItemPr
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const NOOP = () => undefined;
 const MARK_VARIANT = { info: "secondary", warn: "warning", fail: "error" } as const;
-const PANE_HDR =
-  "shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground";
-const CHIP =
-  "inline-flex max-w-full items-center gap-1 rounded-sm border px-1.5 py-0.5 text-xs transition-colors";
 const TONE = [
   "cursor-not-allowed bg-muted/40 text-muted-foreground opacity-70",
   "cursor-pointer border-ring bg-accent text-accent-foreground",
@@ -41,10 +37,8 @@ export function ReviewItemPreview({
     if (seek !== null) setSeek(null);
   }
   const beforePath = item?.before;
-  const [canCompare, unsafeBefore] = [
-    Boolean(beforePath && item?.beforeSafe),
-    Boolean(beforePath && item?.beforeSafe === false),
-  ];
+  const canCompare = Boolean(beforePath && item?.beforeSafe);
+  const unsafeBefore = Boolean(beforePath && item?.beforeSafe === false);
   const [marks, showCompare] = [item?.marks ?? [], compare && canCompare];
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes imperative DOM media currentTime across delayed mounts, src updates, and loadedmetadata.
@@ -52,10 +46,9 @@ export function ReviewItemPreview({
     const root = containerRef.current;
     if (!seek || !root) return;
     const applied = new WeakMap<HTMLMediaElement, string>();
-    const srcOf = (el: HTMLMediaElement) => el.currentSrc || el.getAttribute("src") || "";
     const apply = (el: EventTarget | null, force = false) => {
       if (!(el instanceof HTMLMediaElement) || el.readyState < 1) return;
-      const src = srcOf(el);
+      const src = el.currentSrc || el.getAttribute("src") || "";
       if (!force && applied.get(el) === src) return;
       el.currentTime = seek.seconds;
       applied.set(el, src);
@@ -65,8 +58,12 @@ export function ReviewItemPreview({
     syncAll();
     root.addEventListener("loadedmetadata", onLoaded, true);
     const observer = new MutationObserver(syncAll);
-    const opts = { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] };
-    observer.observe(root, opts);
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["src"],
+    });
     return () => {
       root.removeEventListener("loadedmetadata", onLoaded, true);
       observer.disconnect();
@@ -90,7 +87,7 @@ export function ReviewItemPreview({
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {showCompare && (
-          <div className={PANE_HDR}>
+          <div className="shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
             {label} · <span className="font-mono">{path}</span>
           </div>
         )}
@@ -107,10 +104,7 @@ export function ReviewItemPreview({
   return (
     <div ref={containerRef} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       {(canCompare || unsafeBefore || marks.length > 0) && (
-        <div
-          data-review-item-toolbar="true"
-          className="flex shrink-0 flex-col gap-1.5 border-b bg-muted/30 px-3 py-1.5"
-        >
+        <div className="flex shrink-0 flex-col gap-1.5 border-b bg-muted/30 px-3 py-1.5">
           {(canCompare || unsafeBefore) && (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="truncate font-mono text-2xs text-muted-foreground">
@@ -152,7 +146,10 @@ export function ReviewItemPreview({
                         secs !== null &&
                         setSeek((p) => ({ index, seconds: secs, req: (p?.req ?? 0) + 1 }))
                       }
-                      className={cn(CHIP, secs === null ? TONE[0] : selected ? TONE[1] : TONE[2])}
+                      className={cn(
+                        "inline-flex max-w-full items-center gap-1 rounded-sm border px-1.5 py-0.5 text-xs transition-colors",
+                        secs === null ? TONE[0] : selected ? TONE[1] : TONE[2],
+                      )}
                     >
                       <Badge size="sm" variant={MARK_VARIANT[mark.severity]}>
                         {mark.severity}
