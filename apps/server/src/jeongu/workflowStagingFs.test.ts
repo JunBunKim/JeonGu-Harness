@@ -40,14 +40,14 @@ const writePtr = (p: string, runId: string, destDir: string) =>
       destDir,
     }),
   );
-type Mode = "collide" | "foreign" | "occupied" | "fileParent";
+type Mode = "collide" | "foreign" | "occupied" | "fileParent" | "repair";
 const wf = workflow(
   "reject-crash",
   {
     version: 1,
     payload: Schema.Struct({
       root: Schema.String,
-      mode: Schema.Literals(["collide", "foreign", "occupied", "fileParent"]),
+      mode: Schema.Literals(["collide", "foreign", "occupied", "fileParent", "repair"]),
     }),
     returns: Schema.Json,
   },
@@ -57,7 +57,9 @@ const wf = workflow(
       if (NodeFS.existsSync(marker)) return;
       writeFile(j(p.root, ".jeongu/bot-staging", run.id, "a.md"), "current-files");
       const [ptr, rej] = [j(backup, `.reject-${run.id}-${HASH}.json`), `${run.id}-rejected`];
-      if (p.mode === "foreign") {
+      if (p.mode === "repair") {
+        writeFile(backup, "blocking-file");
+      } else if (p.mode === "foreign") {
         NodeFS.mkdirSync(j(backup, "other-run-rejected"), { recursive: true });
         writePtr(ptr, "other-run", ".jeongu/bot-backup/other-run-rejected/staged");
       } else if (p.mode === "fileParent") {
@@ -166,6 +168,20 @@ it.live(
         if (idx === 3) assert.strictEqual(read(base), "occupied-file");
       });
       assert.isFalse(NodeFS.existsSync(j(ws, ".jeongu/bot-backup/other-run-rejected/staged")));
+      NodeFS.mkdirSync(j(tmp, "ws2"), { recursive: true });
+      const ws2 = NodeFS.realpathSync(j(tmp, "ws2"));
+      const { runId: repId } = yield* runEngine((w) =>
+        w
+          .start("reject-crash", { root: ws2, mode: "repair" }, { idempotencyKey: "k-repair" })
+          .pipe(Effect.flatMap(({ runId }) => waitFor(w, runId, "paused"))),
+      );
+      NodeFS.rmSync(j(ws2, ".jeongu/bot-backup"));
+      NodeFS.mkdirSync(j(ws2, ".jeongu/bot-backup"), { recursive: true });
+      const rep = yield* runEngine((w) =>
+        w.resume(repId).pipe(Effect.andThen(waitFor(w, repId, "completed"))),
+      );
+      const repTo = (rep.result as { archivedTo: string }).archivedTo;
+      assert.strictEqual(NodeFS.readFileSync(j(ws2, repTo, "a.md"), "utf8"), "current-files");
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {

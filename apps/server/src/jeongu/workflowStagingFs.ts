@@ -27,30 +27,7 @@ const requireRunId = (raw?: string) =>
       ? Effect.succeed(id)
       : Effect.fail(teamErr("INVALID_RUN_ID", id));
   });
-const TERMINAL = new Set(["INVALID_RUN_ID", "UNSAFE_PATH", "MISSING_FILE"]);
-type JBox<A> = { ok: true; value: A } | { ok: false; code: string; subject: string };
-const journaled = <A extends Schema.Json>(
-  name: string,
-  body: Effect.Effect<A, WorkflowTeamError>,
-) =>
-  step(
-    name,
-    { returns: Schema.Json, retry: { times: 0 } },
-    body.pipe(
-      Effect.map((value): Schema.Json => ({ ok: true, value })),
-      Effect.catchTags({
-        WorkflowTeamError: (e) =>
-          TERMINAL.has(e.code)
-            ? Effect.succeed<Schema.Json>({ ok: false, code: e.code, subject: e.subject })
-            : Effect.fail(e),
-      }),
-    ),
-  ).pipe(
-    Effect.flatMap((raw) => {
-      const o = raw as unknown as JBox<A>;
-      return o.ok ? Effect.succeed(o.value) : Effect.fail(teamErr(o.code, o.subject));
-    }),
-  );
+const ArchivedResult = Schema.Struct({ archivedTo: Schema.String });
 const safeRoot = async (root: string) => {
   const real = root.trim() ? await fs.realpath(root.trim()) : "";
   if (!real || !(await fs.stat(real)).isDirectory()) throw teamErr("UNSAFE_PATH", "projectRoot");
@@ -198,8 +175,9 @@ export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging"
     };
     const run = (root: string) =>
       Effect.uninterruptible(wrapFs(() => mv(root), "ARCHIVE_FAILED", id));
-    return yield* journaled(
+    return yield* step(
       stepName,
+      { returns: ArchivedResult, retry: { times: 0 } },
       withLockedRoot(() => safeRoot(input.projectRoot), "ARCHIVE_FAILED", id, run),
     );
   },
