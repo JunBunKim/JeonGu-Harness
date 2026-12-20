@@ -463,6 +463,23 @@ describe("WorkflowInbox", () => {
     ]);
   });
 
+  const mkInbox = (selectedRunId: string | null = null, n = vi.fn()) => (
+    <WorkflowInbox
+      environmentId={environmentId}
+      scope="needs-you"
+      selectedRunId={selectedRunId}
+      runOpen={false}
+      shownTab={null}
+      onOpenRunDetail={n}
+      onCloseRunDetail={n}
+      onOpenRun={n}
+      onOpenReference={n}
+      onCloseLinked={n}
+      onOpenThread={n}
+      onOpenDefinitions={n}
+    />
+  );
+
   it("isolates ReviewCard preview, disarms on Revise/A->B->A, and guards unlisted & filtered linked runs", async () => {
     setup();
     await using _ = await desktop();
@@ -476,23 +493,7 @@ describe("WorkflowInbox", () => {
       runs: [run("bot-rev", "Carousel"), run("other-rev", "Other")],
       questions: [reviewQ("bot-rev", a, true), reviewQ("other-rev", b)],
     };
-    const n = vi.fn();
-    const el = (selectedRunId: string | null = null) => (
-      <WorkflowInbox
-        environmentId={environmentId}
-        scope="needs-you"
-        selectedRunId={selectedRunId}
-        runOpen={false}
-        shownTab={null}
-        onOpenRunDetail={n}
-        onCloseRunDetail={n}
-        onOpenRun={n}
-        onOpenReference={n}
-        onCloseLinked={n}
-        onOpenThread={n}
-        onOpenDefinitions={n}
-      />
-    );
+    const el = (selectedRunId: string | null = null) => mkInbox(selectedRunId);
     await using screen = await render(el());
     const out = (text: string) => screen.getByRole("status").filter({ hasText: text });
     const btn = (name: string | RegExp, exact = false) =>
@@ -624,22 +625,7 @@ describe("WorkflowInbox", () => {
         q2,
       ],
     };
-    const n = vi.fn();
-    const p = {
-      environmentId,
-      scope: "needs-you" as const,
-      selectedRunId: null,
-      runOpen: false,
-      shownTab: null,
-      onOpenRunDetail: n,
-      onCloseRunDetail: n,
-      onOpenRun: n,
-      onOpenReference: n,
-      onCloseLinked: n,
-      onOpenThread: n,
-      onOpenDefinitions: n,
-    };
-    await using screen = await render(<WorkflowInbox {...p} />);
+    await using screen = await render(mkInbox());
     const btn = (name: string | RegExp, exact?: boolean) =>
       screen.getByRole("button", { name, ...(exact ? { exact } : {}) });
     const mediaOf = (rel: string) =>

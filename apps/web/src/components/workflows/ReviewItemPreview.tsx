@@ -9,14 +9,6 @@ import { formatReviewMarkLocation, parseReviewMarkSeconds } from "./reviewItemPr
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const NOOP = () => undefined;
 const MARK_VARIANT = { info: "secondary", warn: "warning", fail: "error" } as const;
-const BEFORE_DEFAULTS = {
-  openInShortcutEnabled: false,
-  revealLine: null,
-  revealRequestId: 0,
-  onNavigateFolder: NOOP,
-  folderTrail: undefined,
-  onPendingChange: NOOP,
-} as const;
 const PANE_HDR =
   "shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground";
 const CHIP =
@@ -85,12 +77,7 @@ export function ReviewItemPreview({
     };
   }, [seek]);
 
-  const mkPane = (
-    label: string,
-    path: string | null,
-    extra?: Partial<ComponentProps<typeof FilePreviewPanel>>,
-    sfx = "",
-  ) => (
+  const mkPane = (label: string, path: string | null, isBefore = false) => (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {showCompare && (
         <div className={PANE_HDR}>
@@ -98,7 +85,22 @@ export function ReviewItemPreview({
         </div>
       )}
       <Suspense fallback={null}>
-        <FilePreviewPanel {...fileProps} {...extra} key={`${previewKey}${sfx}`} />
+        <FilePreviewPanel
+          {...fileProps}
+          {...(isBefore && path
+            ? {
+                openInShortcutEnabled: false,
+                revealLine: null,
+                revealRequestId: 0,
+                onNavigateFolder: NOOP,
+                folderTrail: undefined,
+                onPendingChange: NOOP,
+                relativePath: path.replaceAll("\\", "/"),
+                selectedFilePending: beforeFilePending ?? false,
+              }
+            : null)}
+          key={`${previewKey}${isBefore && path ? `:before:${path}` : ""}`}
+        />
       </Suspense>
     </div>
   );
@@ -179,18 +181,7 @@ export function ReviewItemPreview({
             "flex-col divide-y [&_aside]:hidden @[560px]:flex-row @[560px]:divide-x @[560px]:divide-y-0",
         )}
       >
-        {showCompare &&
-          beforePath &&
-          mkPane(
-            gt`Before`,
-            beforePath,
-            {
-              ...BEFORE_DEFAULTS,
-              relativePath: beforePath.replaceAll("\\", "/"),
-              selectedFilePending: beforeFilePending ?? false,
-            },
-            `:before:${beforePath}`,
-          )}
+        {showCompare && beforePath && mkPane(gt`Before`, beforePath, true)}
         {mkPane(gt`After`, fileProps.relativePath)}
       </div>
     </div>
