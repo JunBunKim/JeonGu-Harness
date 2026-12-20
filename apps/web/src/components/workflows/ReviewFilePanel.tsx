@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { useGT } from "gt-react";
+import { Suspense } from "react";
 import { DraftId } from "~/composerDraftStore";
 import { isElectron } from "~/env";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
@@ -79,13 +80,21 @@ const TABS_STATIC = {
 
 function useActiveReviewPanel(envId: EnvironmentId, qKey: string | null) {
   const t = useAtomValue(activeReviewPanelTargetAtom);
-  const cwd = qKey && t?.environmentId === envId && t.questionKey === qKey ? t.cwd : null;
+  const hit = Boolean(qKey && t?.environmentId === envId && t.questionKey === qKey);
+  const cwd = hit && t ? t.cwd : null;
+  const itemId = hit && t ? (t.itemId ?? null) : null;
   const ref = cwd && qKey ? RightPanel.makeBotsPanelRef(envId, `${cwd}:${qKey}`) : null;
   const { isOpen, surfaces, activeSurfaceId } = RightPanel.useRightPanelStore((s) =>
     RightPanel.selectThreadRightPanelState(s.byThreadKey, ref),
   );
   const sel = surfaces.find((x) => x.id === activeSurfaceId) ?? surfaces[0];
-  return { cwd, ref, surfaces, sf: ref && cwd && isOpen && sel?.kind === "file" ? sel : null };
+  return {
+    cwd,
+    itemId,
+    ref,
+    surfaces,
+    sf: ref && cwd && isOpen && sel?.kind === "file" ? sel : null,
+  };
 }
 export const useReviewSheetState = (e: EnvironmentId, qk: string | null) => {
   const wide = useMediaQuery("xl");
@@ -100,7 +109,7 @@ export function ReviewFilePanel(p: {
 }) {
   const gt = useGT();
   const [e, qk, inlineWide] = [p.environmentId, p.activeQuestionKey, useMediaQuery("xl")];
-  const { cwd, ref, surfaces, sf } = useActiveReviewPanel(e, qk);
+  const { cwd, itemId, ref, surfaces, sf } = useActiveReviewPanel(e, qk);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const editors = useAtomValue(serverEnvironment.configValueAtom(e));
   const unsaved = useUnsavedProjectFileKeys();
@@ -111,10 +120,12 @@ export function ReviewFilePanel(p: {
       .filter((x) => x.kind === "file" && active.has(pendingReviewFileKey(e, cwd, x.relativePath)))
       .map(idOf),
   );
+  const samePath = (item: ReviewCardData["items"][number]) =>
+    item.pathSafe && normRel(item.path) === normRel(sf.relativePath);
   const matchedItem =
-    p.activeReview?.items.find(
-      (item) => item.pathSafe && normRel(item.path) === normRel(sf.relativePath),
-    ) ?? null;
+    (itemId ? p.activeReview?.items.find((i) => i.id === itemId && samePath(i)) : undefined) ??
+    p.activeReview?.items.find(samePath) ??
+    null;
   const beforePending =
     matchedItem?.before !== undefined &&
     matchedItem.beforeSafe &&
@@ -136,26 +147,30 @@ export function ReviewFilePanel(p: {
       onCloseSurfacesToRight={(x) => s.closeSurfacesToRight(ref, x.id)}
       onCloseAllSurfaces={() => s.closeAllSurfaces(ref)}
     >
-      <ReviewItemPreview
-        previewKey={`${e}:${normPath(cwd)}:${qk}`}
-        environmentId={e}
-        cwd={cwd}
-        projectName={cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd}
-        threadRef={ref}
-        composerDraftTarget={DraftId.make(`bots-review:${e}:${qk}`)}
-        keybindings={keybindings}
-        availableEditors={editors?.availableEditors ?? []}
-        relativePath={sf.relativePath}
-        revealLine={sf.revealLine}
-        revealRequestId={sf.revealRequestId}
-        onOpenFile={(rel, mode) => s.openFile(ref, rel, undefined, mode)}
-        onNavigateFolder={(rel, tr, keep) => s.navigateFolder(ref, sf.id, rel, tr, keep)}
-        folderTrail={sf.folderTrail}
-        selectedFilePending={pendingIds.has(sf.id)}
-        beforeFilePending={beforePending}
-        workspaceMutationId={p.workspaceMutationId}
-        item={matchedItem}
-      />
+      <Suspense fallback={null}>
+        <ReviewItemPreview
+          previewKey={`${e}:${normPath(cwd)}:${qk}`}
+          environmentId={e}
+          cwd={cwd}
+          projectName={cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd}
+          threadRef={ref}
+          composerDraftTarget={DraftId.make(`bots-review:${e}:${qk}`)}
+          keybindings={keybindings}
+          availableEditors={editors?.availableEditors ?? []}
+          openInShortcutEnabled
+          relativePath={sf.relativePath}
+          revealLine={sf.revealLine}
+          revealRequestId={sf.revealRequestId}
+          onOpenFile={(rel, mode) => s.openFile(ref, rel, undefined, mode)}
+          onNavigateFolder={(rel, tr, keep) => s.navigateFolder(ref, sf.id, rel, tr, keep)}
+          folderTrail={sf.folderTrail}
+          onPendingChange={NOOP}
+          selectedFilePending={pendingIds.has(sf.id)}
+          beforeFilePending={beforePending}
+          workspaceMutationId={p.workspaceMutationId}
+          item={matchedItem}
+        />
+      </Suspense>
     </RightPanelTabs>
   );
   if (inlineWide) return content;

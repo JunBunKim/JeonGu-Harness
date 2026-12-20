@@ -1,42 +1,34 @@
 import type { WorkflowReviewMark } from "@t3tools/contracts";
 
-const SECONDS_PATTERN = /^(\d+(?:\.\d+)?)s?$/i;
-const TIMECODE_PATTERN = /^(\d+):([0-5]?\d)(?::([0-5]?\d(?:\.\d+)?)|(\.\d+))?$/;
+const SEC_RE = /^(\d+(?:\.\d+)?)s?$/i;
+const TC_RE = /^(\d+):([0-5]?\d)(?::([0-5]?\d(?:\.\d+)?)|(\.\d+))?$/;
+const nonNeg = (n: number) => (Number.isFinite(n) && n >= 0 ? n : null);
 
-/** Parses a marker timestamp (`"0:04"`, `"1:02:03.5"`, `"12.5s"`) or frame index (with known `fps`) into seconds. */
 export function parseReviewMarkSeconds(
   mark: Pick<WorkflowReviewMark, "at" | "frame">,
   fps?: number,
 ): number | null {
   const raw = mark.at?.trim();
   if (raw) {
-    const sec = SECONDS_PATTERN.exec(raw);
-    if (sec) {
-      const value = Number(sec[1]);
-      return Number.isFinite(value) && value >= 0 ? value : null;
-    }
-    const tc = TIMECODE_PATTERN.exec(raw);
+    const sec = SEC_RE.exec(raw);
+    if (sec) return nonNeg(Number(sec[1]));
+    const tc = TC_RE.exec(raw);
     if (tc) {
-      if (tc[3] !== undefined) {
-        const value = Number(tc[1]) * 3600 + Number(tc[2]) * 60 + Number(tc[3]);
-        return Number.isFinite(value) && value >= 0 ? value : null;
-      }
-      const value = Number(tc[1]) * 60 + Number(`${tc[2]}${tc[4] ?? ""}`);
-      return Number.isFinite(value) && value >= 0 ? value : null;
+      return nonNeg(
+        tc[3] !== undefined
+          ? Number(tc[1]) * 3600 + Number(tc[2]) * 60 + Number(tc[3])
+          : Number(tc[1]) * 60 + Number(`${tc[2]}${tc[4] ?? ""}`),
+      );
     }
   }
-  const f = mark.frame;
-  if (
-    f !== undefined &&
-    Number.isFinite(f) &&
-    f >= 0 &&
+  const { frame: f } = mark;
+  return f !== undefined &&
+    nonNeg(f) !== null &&
     fps !== undefined &&
     Number.isFinite(fps) &&
     fps > 0
-  ) {
-    return f / fps;
-  }
-  return null;
+    ? f / fps
+    : null;
 }
 
 export function formatReviewMarkLocation(
@@ -44,8 +36,5 @@ export function formatReviewMarkLocation(
 ): string | null {
   const at = mark.at?.trim();
   if (at) return at;
-  if (mark.frame !== undefined && Number.isFinite(mark.frame) && mark.frame >= 0) {
-    return `f${mark.frame}`;
-  }
-  return null;
+  return mark.frame !== undefined && nonNeg(mark.frame) !== null ? `f${mark.frame}` : null;
 }

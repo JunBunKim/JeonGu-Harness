@@ -88,11 +88,16 @@ export function ReviewCard(props: {
   const [rehashError, setRehashError] = useState<string | null>(null);
   const defaultTagId = pickDefaultTagItem(review.items)?.id ?? null;
 
-  const openSafeFile = (rawPath: string) => {
+  const openSafeFile = (rawPath: string, itemId?: string) => {
     const resolved = resolveSafeReviewFile(review.projectRoot, rawPath);
     if (!resolved) return;
     const qk = props.questionKey ?? `${runId}:${questionName}`;
-    setActivePanelTarget({ environmentId, cwd: resolved.cwd, questionKey: qk });
+    setActivePanelTarget({
+      environmentId,
+      cwd: resolved.cwd,
+      questionKey: qk,
+      itemId: itemId ?? null,
+    });
     const ref = makeBotsPanelRef(environmentId, `${resolved.cwd}:${qk}`);
     useRightPanelStore.getState().openFile(ref, resolved.relativePath);
   };
@@ -181,7 +186,7 @@ export function ReviewCard(props: {
                 <PathAction
                   path={item.path}
                   safe={item.pathSafe}
-                  onOpen={() => openSafeFile(item.path)}
+                  onOpen={() => openSafeFile(item.path, item.id)}
                 />
                 {item.targetPath !== undefined && (
                   <span className="inline-flex max-w-full flex-wrap items-center gap-1 font-mono text-2xs text-muted-foreground">

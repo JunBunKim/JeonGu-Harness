@@ -1,7 +1,6 @@
 import type { WorkflowReviewMark } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { type ComponentProps, lazy, Suspense, useEffect, useRef, useState } from "react";
-
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -19,11 +18,10 @@ const BEFORE_DEFAULTS = {
   folderTrail: undefined,
   onPendingChange: NOOP,
 } as const;
+const PANE_HDR =
+  "shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground";
 
-export type ReviewItemPreviewProps = Omit<
-  ComponentProps<typeof FilePreviewPanel>,
-  "openInShortcutEnabled" | "onPendingChange"
-> & {
+export type ReviewItemPreviewProps = ComponentProps<typeof FilePreviewPanel> & {
   readonly previewKey: string;
   readonly beforeFilePending?: boolean;
   readonly item: ReviewCardItem | null;
@@ -35,13 +33,13 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [compare, setCompare] = useState(false);
   const [seek, setSeek] = useState<{ index: number; seconds: number; req: number } | null>(null);
-  const [seenPath, setSeenPath] = useState(fileProps.relativePath);
-  if (fileProps.relativePath !== seenPath) {
-    setSeenPath(fileProps.relativePath);
+  const identity = `${fileProps.relativePath}\0${item?.id ?? ""}`;
+  const [seenKey, setSeenKey] = useState(identity);
+  if (identity !== seenKey) {
+    setSeenKey(identity);
     if (compare) setCompare(false);
     if (seek !== null) setSeek(null);
   }
-
   const beforePath = item?.before;
   const canCompare = beforePath !== undefined && item?.beforeSafe === true;
   const unsafeBefore = beforePath !== undefined && item?.beforeSafe === false;
@@ -74,7 +72,6 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
     const seconds = parseReviewMarkSeconds(mark);
     if (seconds !== null) setSeek((prev) => ({ index, seconds, req: (prev?.req ?? 0) + 1 }));
   };
-
   return (
     <div ref={containerRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
       {(canCompare || unsafeBefore || marks.length > 0) && (
@@ -95,16 +92,12 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
                     size="xs"
                     variant={showCompare ? "ghost" : "outline"}
                     onClick={() => setCompare(false)}
-                  >
-                    {gt`After`}
-                  </Button>
+                  >{gt`After`}</Button>
                   <Button
                     size="xs"
                     variant={showCompare ? "outline" : "ghost"}
                     onClick={() => setCompare(true)}
-                  >
-                    {gt`Before / After`}
-                  </Button>
+                  >{gt`Before / After`}</Button>
                 </div>
               )}
             </div>
@@ -115,12 +108,6 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
                 const loc = formatReviewMarkLocation(mark);
                 const seekable = parseReviewMarkSeconds(mark) !== null;
                 const selected = seekable && seek?.index === index;
-                const noTimebase = !seekable && mark.frame !== undefined;
-                const chipClass = !seekable
-                  ? "cursor-not-allowed bg-muted/40 text-muted-foreground opacity-70"
-                  : selected
-                    ? "cursor-pointer border-ring bg-accent text-accent-foreground"
-                    : "cursor-pointer bg-background hover:bg-muted";
                 return (
                   <li key={`${loc ?? index}:${mark.label}`} className="max-w-full">
                     <button
@@ -130,7 +117,11 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
                       onClick={() => seekMark(mark, index)}
                       className={cn(
                         "inline-flex max-w-full items-center gap-1 rounded-sm border px-1.5 py-0.5 text-xs transition-colors",
-                        chipClass,
+                        !seekable
+                          ? "cursor-not-allowed bg-muted/40 text-muted-foreground opacity-70"
+                          : selected
+                            ? "cursor-pointer border-ring bg-accent text-accent-foreground"
+                            : "cursor-pointer bg-background hover:bg-muted",
                       )}
                     >
                       <Badge size="sm" variant={MARK_VARIANT[mark.severity]}>
@@ -142,7 +133,7 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
                       <span className="truncate">{mark.label}</span>
                       {!seekable && (
                         <span className="text-2xs text-muted-foreground">
-                          {noTimebase ? gt`(no timebase)` : gt`(not seekable)`}
+                          {mark.frame !== undefined ? gt`(no timebase)` : gt`(not seekable)`}
                         </span>
                       )}
                     </button>
@@ -156,7 +147,7 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
       <div className={cn("flex min-h-0 min-w-0 flex-1", showCompare && "divide-x")}>
         {showCompare && beforePath !== undefined && (
           <div data-review-compare-before="true" className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
+            <div className={PANE_HDR}>
               {gt`Before`} · <span className="font-mono">{beforePath}</span>
             </div>
             <Suspense fallback={null}>
@@ -172,17 +163,12 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
         )}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {showCompare && (
-            <div className="shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
+            <div className={PANE_HDR}>
               {gt`After`} · <span className="font-mono">{fileProps.relativePath}</span>
             </div>
           )}
           <Suspense fallback={null}>
-            <FilePreviewPanel
-              {...fileProps}
-              key={previewKey}
-              openInShortcutEnabled
-              onPendingChange={NOOP}
-            />
+            <FilePreviewPanel {...fileProps} key={previewKey} />
           </Suspense>
         </div>
       </div>
