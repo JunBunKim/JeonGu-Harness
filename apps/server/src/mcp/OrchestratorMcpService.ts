@@ -1867,12 +1867,11 @@ const make = Effect.gen(function* () {
   ) {
     const { parent } = yield* loadCaller(scope, []);
     const blindReview = yield* resolveBlindReviewScope(threadManagement, parent?.thread);
-    const aliasId = readableDelegatedTaskId(threadId);
-    yield* blindReview.assertAllowed(threadId, aliasId);
+    yield* blindReview.assertAllowed(threadId, readableDelegatedTaskId(threadId));
     const exactShell = yield* threadManagement
       .getThreadShell(threadId)
       .pipe(Effect.mapError(threadManagementFailure));
-    const candidate = exactShell === null ? aliasId : null;
+    const candidate = exactShell === null ? readableDelegatedTaskId(threadId) : null;
     const shell =
       candidate === null
         ? exactShell

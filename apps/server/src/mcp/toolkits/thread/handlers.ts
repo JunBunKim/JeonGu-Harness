@@ -238,15 +238,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   t3_thread_search: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {
       const { caller, threads } = yield* readCaller();
-      const blindReview = yield* resolveBlindReviewScope(threads, caller);
+      const { searchFilter } = yield* resolveBlindReviewScope(threads, caller);
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
+      const opts = { ...input, projectId: input.projectId ?? caller?.projectId, ...searchFilter };
       const { matches } = yield* threadSearch
-        .searchThreads({
-          ...input,
-          projectId: input.projectId ?? caller?.projectId,
-          ...blindReview.searchFilter,
-        })
+        .searchThreads(opts)
         .pipe(Effect.mapError(unavailable));
       return {
         currentThreadId: scope.thread?.threadId ?? null,

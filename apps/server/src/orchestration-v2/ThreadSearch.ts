@@ -950,9 +950,9 @@ export const make = Effect.gen(function* () {
     const candidates = (yield* read(
       titleCandidates({ projectId: input.projectId ?? null }),
     )).filter(
-      (row) =>
-        (input.onlyThreadId === undefined || row.thread.id === input.onlyThreadId) &&
-        (input.excludeThreadIds === undefined || !input.excludeThreadIds.has(row.thread.id)),
+      ({ thread: { id } }) =>
+        (input.onlyThreadId === undefined || id === input.onlyThreadId) &&
+        !input.excludeThreadIds?.has(id),
     );
     if (candidates.length === 0) return { matches: [] };
     const titleById = new Map(candidates.map((row) => [row.thread.id, row.thread.title] as const));
@@ -996,10 +996,8 @@ export const make = Effect.gen(function* () {
     }));
     // The message slots are for threads the titles miss: a weaker title match
     // found again by its messages would push out a better one.
-    const shown = new Set([
-      ...titleRanked.map(({ item }) => item.thread.id),
-      ...(input.excludeThreadIds ?? []),
-    ]);
+    const shown = new Set(titleRanked.map(({ item }) => item.thread.id));
+    for (const id of input.excludeThreadIds ?? []) shown.add(id);
     const { matches } = yield* searchMessages({
       query: input.query,
       limit: 50,

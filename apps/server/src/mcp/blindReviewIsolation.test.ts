@@ -18,160 +18,144 @@ import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 
 const ISO = "2026-12-20T00:00:00.000Z";
-const projectId = C.ProjectId.make("project:br");
-const instanceId = C.ProviderInstanceId.make("codex");
-const modelSelection = { instanceId, model: "gpt-5.4" } as const;
-const modes = { runtimeMode: "full-access", interactionMode: "default", modelSelection } as const;
-const byUser = { createdBy: "user", creationSource: "web" } as const;
-const cBase = { projectId, ...modes, ...byUser, branch: null, worktreePath: null } as const;
-const mBase = { ...byUser, modelSelection, attachments: [] } as const;
-const dBase = { ...modes, createdBy: "agent", creationSource: "mcp" } as const;
-const cid = C.CommandId.make;
-const tid = C.ThreadId.make;
+const [projectId, instanceId] = [C.ProjectId.make("p:br"), C.ProviderInstanceId.make("codex")];
+const ms = { instanceId, model: "gpt-5.4" } as const;
+const u = { createdBy: "user", creationSource: "web" } as const;
+const m = { runtimeMode: "full-access", interactionMode: "default", modelSelection: ms } as const;
+const cb = { projectId, ...m, ...u, branch: null, worktreePath: null } as const;
+const dm = { type: "start_immediately" } as const;
+const mb = { ...u, modelSelection: ms, attachments: [], dispatchMode: dm } as const;
+const db = { ...m, createdBy: "agent", creationSource: "mcp" } as const;
+const [cid, mid, tid] = [C.CommandId.make, C.MessageId.make, C.ThreadId.make];
 const scopeOf = (threadId: C.ThreadId): McpInvocationContext.McpInvocationScope => ({
-  environmentId: C.EnvironmentId.make("env:br"),
-  requestNamespace: `t:${threadId}`,
-  thread: { threadId, providerInstanceId: instanceId, providerSessionId: `s:${threadId}` },
+  environmentId: C.EnvironmentId.make("e"),
+  requestNamespace: threadId,
+  thread: { threadId, providerInstanceId: instanceId, providerSessionId: threadId },
   client: undefined,
   capabilities: new Set(["orchestration"]),
   issuedAt: 1,
 });
-const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
-  instanceId,
-  driver: C.ProviderDriverKind.make("codex"),
-  model: "gpt-5.4",
-  cwd: "/w",
-  capabilities: CodexProviderCapabilities,
-  turns: [],
-});
-const base = McpToolkitSupport.makeMcpTestBaseLayer({
-  name: "br",
-  adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([adapter]),
-});
-const layer = Layer.mergeAll(
-  OrchestratorMcpService.layer,
-  McpToolAccess.HandlersLayer.layer(ThreadHandlers.layer),
-).pipe(Layer.provideMerge(base));
+const adapterRegistry = ProviderAdapterRegistry.layerFromAdapters([
+  {
+    instanceId,
+    driver: C.ProviderDriverKind.make("codex"),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+    openSession: () => Effect.die("unused"),
+  },
+]);
+const base = McpToolkitSupport.makeMcpTestBaseLayer({ name: "br", adapterRegistry });
+const handlers = McpToolAccess.HandlersLayer.layer(ThreadHandlers.layer);
+const layer = Layer.mergeAll(OrchestratorMcpService.layer, handlers).pipe(Layer.provideMerge(base));
 
 it.effect("persists delegatedRole, isolates blind review subagents, and fails closed", () =>
   Effect.gen(function* () {
-    const orch = yield* Orchestrator.OrchestratorV2;
+    const { dispatch: d } = yield* Orchestrator.OrchestratorV2;
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
     const toolkit = yield* ThreadToolkit;
     const sql = yield* SqlClient.SqlClient;
     yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at) VALUES (${projectId}, 'BR', '/w', '[]', ${ISO}, ${ISO})`;
-    const runOf = (id: C.ThreadId) =>
-      store.getThreadProjection(id).pipe(Effect.map((x) => x.runs.at(-1)!));
     const done = (id: C.ThreadId) =>
-      sql`UPDATE orchestration_v2_projection_runs SET status = 'completed', completed_at = ${ISO}, payload_json = json_set(payload_json, '$.status', 'completed', '$.completedAt', ${ISO}) WHERE thread_id = ${id}`.pipe(
-        Effect.andThen(runOf(id)),
-      );
+      sql`UPDATE orchestration_v2_projection_runs SET status = 'completed', completed_at = ${ISO}, payload_json = json_set(payload_json, '$.status', 'completed', '$.completedAt', ${ISO}) WHERE thread_id = ${id}`;
     const turn = (threadId: C.ThreadId, k: string, text: string, fin = true) => {
-      const a = {
-        commandId: cid(`m:${k}`),
-        threadId,
-        messageId: C.MessageId.make(k),
-        text,
-        ...mBase,
-      };
-      return orch
-        .dispatch({ type: "message.dispatch", dispatchMode: { type: "start_immediately" }, ...a })
-        .pipe(Effect.andThen(fin ? done(threadId) : runOf(threadId)));
+      const a = { commandId: cid(`m:${k}`), threadId, messageId: mid(k), text, ...mb };
+      return d({ type: "message.dispatch", ...a }).pipe(
+        Effect.andThen(fin ? done(threadId) : Effect.void),
+        Effect.andThen(store.getThreadProjection(threadId)),
+        Effect.map((x) => x.runs.at(-1)!),
+      );
     };
-    const mk = (id: C.ThreadId, title: string, text: string) =>
-      orch
-        .dispatch({ type: "thread.create", commandId: cid(id), threadId: id, title, ...cBase })
-        .pipe(Effect.andThen(turn(id, id, text)));
+    const mk = (id: C.ThreadId, title: string, text: string) => {
+      const c = { commandId: cid(id), threadId: id, title, ...cb };
+      return d({ type: "thread.create", ...c }).pipe(Effect.andThen(turn(id, id, text)));
+    };
     const fk = (src: C.ThreadId, dst: C.ThreadId, runId: C.RunId, title: string, text: string) => {
-      const f = { commandId: cid(dst), sourceThreadId: src, targetThreadId: dst, title, ...byUser };
-      return orch
-        .dispatch({ type: "thread.fork", sourcePoint: { type: "run", runId }, ...f })
-        .pipe(Effect.andThen(turn(dst, dst, text)));
+      const f = { commandId: cid(dst), sourceThreadId: src, targetThreadId: dst, title, ...u };
+      return d({ type: "thread.fork", sourcePoint: { type: "run", runId }, ...f }).pipe(
+        Effect.andThen(turn(dst, dst, text)),
+      );
     };
-    const gp = tid("thread:gp");
-    const p = tid("thread:delegated-task:parent%3A1");
-    const pAlias = tid("thread:delegated-task:parent:1");
-    const fsib = tid("thread:forked-sibling");
-    const unrel = tid("thread:unrelated");
-    const gpRun = yield* mk(gp, "Grandparent Secret", "GP_SECRET_TOKEN");
+    const [gp, fsib, unrel] = [tid("thread:gp"), tid("thread:fsib"), tid("thread:unrelated")];
+    const [p, pAlias] = [tid("thread:delegated-task:p%3A1"), tid("thread:delegated-task:p:1")];
+    const gpRun = yield* mk(gp, "Grandparent Secret", "GP_SECRET");
     yield* mk(unrel, "Unrelated Thread", "UNRELATED_VISIBLE");
-    const pRun1 = yield* fk(gp, p, gpRun.id, "Parent Secret", "PARENT_SECRET_TOKEN");
+    const pRun1 = yield* fk(gp, p, gpRun.id, "Parent Secret", "PARENT_SECRET");
     yield* fk(p, fsib, pRun1.id, "Forked Sibling", "FORKED_SIBLING_OWN");
     const pRun2 = yield* turn(p, "p2", "Parent active", false);
     const pRef = { parentThreadId: p, parentRunId: pRun2.id, parentNodeId: pRun2.rootNodeId! };
     const spawn = (k: string, role: "review" | "implementation", task: string) => {
       const commandId = cid(`d:${k}`);
-      return orch
-        .dispatch({ type: "delegated_task.request", commandId, task, role, ...pRef, ...dBase })
-        .pipe(Effect.as(IdAllocator.derive.delegatedTaskThread({ commandId })));
+      const req = { commandId, task, role, ...pRef, ...db };
+      return d({ type: "delegated_task.request", ...req }).pipe(
+        Effect.as(IdAllocator.derive.delegatedTaskThread({ commandId })),
+      );
     };
     const rev = yield* spawn("rev", "review", "Rev");
     const sib = yield* spawn("sib", "review", "SIBLING_PRIOR");
     const imp = yield* spawn("imp", "implementation", "Imp");
-    yield* done(sib);
-    yield* done(p);
+    yield* Effect.all([done(sib), done(p)]);
     const [rScope, iScope] = [scopeOf(rev), scopeOf(imp)];
     const withRev = Effect.provideService(McpInvocationContext.McpInvocationContext, rScope);
-    const r = (id: C.ThreadId, o = {}, s = rScope) => mcp.readThread(s, { threadId: id, ...o });
+    const r = (id: C.ThreadId, o: Partial<C.OrchestratorMcpThreadReadInput> = {}, s = rScope) =>
+      mcp.readThread(s, { threadId: id, ...o });
     const w = (id: C.ThreadId, s = rScope) => mcp.waitForThread(s, { threadId: id, timeoutMs: 1 });
-    const deny = <A, R>(eff: Effect.Effect<A, C.OrchestratorMcpFailure, R>) =>
-      eff.pipe(
-        Effect.flip,
-        Effect.map((e) => expect(e.code).toBe("capability_denied")),
+    const deny = <A, R>(e: Effect.Effect<A, C.OrchestratorMcpFailure, R>) =>
+      Effect.flip(e).pipe(Effect.map((x) => expect(x.code).toBe("capability_denied")));
+    const denyAll = (id: C.ThreadId) =>
+      Effect.all([deny(r(id)), deny(w(id)), deny(readThreadAccess(id).pipe(withRev))]);
+    const allow = (s: McpInvocationContext.McpInvocationScope, id: C.ThreadId) =>
+      Effect.all([r(id, {}, s), w(id, s)]).pipe(
+        Effect.map(([a, b]) => expect([a.items.length > 0, b.threadId]).toEqual([true, id])),
       );
     const search = (query: string) =>
       toolkit.handle("t3_thread_search", { query }).pipe(
         Stream.unwrap,
         Stream.runCollect,
-        Effect.map((xs) => {
-          const res = xs.at(-1)!.result;
-          return "matches" in res ? res.matches : [];
-        }),
         withRev,
+        Effect.map((xs) => ((x) => ("matches" in x ? x.matches : []))(xs.at(-1)!.result)),
       );
+    const setParent = (id: C.ThreadId, parent: C.ThreadId | null) =>
+      sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.lineage.parentThreadId', ${parent}) WHERE thread_id = ${id}`;
     expect((yield* store.getThreadShell(rev))?.lineage.delegatedRole).toBe("review");
     expect((yield* store.getThread(rev)).lineage.delegatedRole).toBe("review");
-    for (const t of [p, gp, pAlias]) {
-      yield* deny(r(t));
-      yield* deny(readThreadAccess(t).pipe(withRev));
-      if (t !== pAlias) yield* deny(w(t));
+    for (const t of [p, gp]) yield* denyAll(t);
+    yield* Effect.all([deny(r(pAlias)), deny(readThreadAccess(pAlias).pipe(withRev))]);
+    let body = "";
+    for (let cur: number | null = -1; cur !== null;) {
+      const pg: C.OrchestratorMcpThreadReadResult = yield* r(fsib, {
+        afterPosition: cur,
+        limit: 2,
+      });
+      if (cur === -1)
+        expect([pg.items.length, pg.hasMore, pg.nextPosition !== null]).toEqual([0, true, true]);
+      body += pg.items.map((x) => x.text ?? "").join("\n");
+      cur = pg.hasMore ? pg.nextPosition : null;
     }
-    const p1 = yield* r(fsib, { afterPosition: -1, limit: 2 });
-    expect([p1.items, p1.hasMore, p1.nextPosition !== null]).toEqual([[], true, true]);
-    const texts: Array<string> = [];
-    for (let cur = p1.nextPosition, more = p1.hasMore; more && cur !== null;) {
-      const pg = yield* r(fsib, { afterPosition: cur, limit: 2 });
-      texts.push(...pg.items.map((x) => x.text ?? ""));
-      [cur, more] = [pg.nextPosition, pg.hasMore];
-    }
-    expect(texts.join("\n")).toContain("FORKED_SIBLING_OWN");
-    expect(texts.join("\n")).not.toMatch(/PARENT_SECRET_TOKEN|GP_SECRET_TOKEN/);
-    const listed = yield* mcp.listThreads(rScope, { projectId });
-    expect(listed.threads.some((t) => t.threadId === p || t.threadId === gp)).toBe(false);
-    expect(listed.total).toBe(listed.threads.length);
-    for (const q of ["Secret", "PARENT_SECRET_TOKEN", "GP_SECRET_TOKEN"])
-      expect(yield* search(q)).toEqual([]);
-    expect((yield* search("UNRELATED_VISIBLE")).map((m) => m.threadId)).toContain(unrel);
-    for (const ok of [sib, unrel]) {
-      expect((yield* r(ok)).items.length).toBeGreaterThan(0);
-      expect((yield* w(ok)).threadId).toBe(ok);
-    }
-    expect((yield* r(p, {}, iScope)).items.length).toBeGreaterThan(0);
-    expect((yield* w(p, iScope)).threadId).toBe(p);
+    expect([body.includes("FORKED_SIBLING_OWN"), /PARENT_SECRET|GP_SECRET/.test(body)]).toEqual([
+      true,
+      false,
+    ]);
+    const l = yield* mcp.listThreads(rScope, { projectId });
+    expect([l.threads.some((t) => t.threadId === p || t.threadId === gp), l.total]).toEqual([
+      false,
+      l.threads.length,
+    ]);
+    for (const q of ["Secret", "PARENT_SECRET", "GP_SECRET"]) expect(yield* search(q)).toEqual([]);
+    expect((yield* search("UNRELATED_VISIBLE")).map((x) => x.threadId)).toContain(unrel);
+    yield* Effect.all([allow(rScope, sib), allow(rScope, unrel), allow(iScope, p)]);
     expect((yield* store.getLineageAncestors(rev, 1)).status).toBe("over_depth");
-    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.lineage.parentThreadId', ${p}) WHERE thread_id = ${gp}`;
+    yield* setParent(p, null);
+    expect((yield* store.getLineageAncestors(rev)).status).toBe("incomplete");
+    yield* denyAll(unrel);
+    yield* Effect.all([setParent(p, gp), setParent(gp, p)]);
     expect((yield* store.getLineageAncestors(rev)).status).toBe("cyclic");
-    yield* deny(r(unrel));
-    yield* deny(w(unrel));
-    yield* deny(readThreadAccess(unrel).pipe(withRev));
+    yield* denyAll(unrel);
     yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${p}`;
     expect((yield* store.getLineageAncestors(rev)).status).toBe("incomplete");
-    yield* deny(r(unrel));
+    yield* denyAll(unrel);
     expect(yield* search("Unrelated")).toEqual([]);
-    expect((yield* mcp.listThreads(rScope, { projectId })).threads.map((t) => t.threadId)).toEqual([
-      rev,
-    ]);
-    expect((yield* r(rev)).thread.threadId).toBe(rev);
+    const selfIds = (yield* mcp.listThreads(rScope, { projectId })).threads.map((t) => t.threadId);
+    expect([selfIds, (yield* r(rev)).thread.threadId]).toEqual([[rev], rev]);
   }).pipe(Effect.provide(layer)),
 );

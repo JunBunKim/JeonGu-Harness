@@ -11400,7 +11400,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: (yield* subagentCount(command.parentThreadId)) + 1,
       });
-      const baseChildThread = {
+      const raw = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
           childThreadId,
@@ -11417,13 +11417,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
-      const childThread: OrchestrationV2AppThread =
-        command.role === undefined
-          ? baseChildThread
-          : {
-              ...baseChildThread,
-              lineage: { ...baseChildThread.lineage, delegatedRole: command.role },
-            };
+      const lineage =
+        command.role === undefined ? raw.lineage : { ...raw.lineage, delegatedRole: command.role };
+      const childThread: OrchestrationV2AppThread = { ...raw, lineage };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
         threadId: command.parentThreadId,
