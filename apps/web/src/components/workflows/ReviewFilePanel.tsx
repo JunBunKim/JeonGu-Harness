@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { useGT } from "gt-react";
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
 import { DraftId } from "~/composerDraftStore";
 import { isElectron } from "~/env";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
@@ -11,10 +11,15 @@ import * as RightPanel from "~/rightPanelStore";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 import { useUnsavedProjectFileKeys } from "../files/projectFilesQueryState";
 import { RightPanelTabs } from "../RightPanelTabs";
-import { activeReviewPanelTargetAtom, type ReviewCardData } from "./reviewCard.logic";
+import {
+  activeReviewPanelTargetAtom,
+  reviewItemByPanelPathAtom,
+  type ReviewCardData,
+} from "./reviewCard.logic";
+import { ReviewItemPreview } from "./ReviewItemPreview";
 
-const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const NOOP = () => undefined;
+const normRel = (p: string) => p.replaceAll("\\", "/").replace(/^\.\//u, "");
 const store = () => RightPanel.useRightPanelStore.getState();
 const idOf = (x: { readonly id: string }) => x.id;
 export const pendingReviewFileKey = (e: string, r: string, p: string) =>
@@ -38,8 +43,11 @@ export const hasPendingReviewFiles = (
 ) => {
   if (!r?.projectRoot || raw.size === 0) return false;
   const active = activeKeys(raw);
-  return [...r.items, ...r.pinnedInputs].some(
-    (f) => f.pathSafe && active.has(pendingReviewFileKey(e, r.projectRoot, f.path)),
+  const has = (p: string) => active.has(pendingReviewFileKey(e, r.projectRoot, p));
+  return (
+    r.items.some(
+      (f) => (f.pathSafe && has(f.path)) || (f.beforeSafe && !!f.before && has(f.before)),
+    ) || r.pinnedInputs.some((f) => f.pathSafe && has(f.path))
   );
 };
 const TABS_STATIC = {
@@ -64,7 +72,9 @@ const TABS_STATIC = {
   pullRequestAvailable: false,
   pullRequestsAvailable: false,
   deviceAvailable: false,
-  onCopyFilePath: NOOP,
+  onCopyFilePath: (relativePath: string) => {
+    void navigator.clipboard?.writeText(relativePath);
+  },
   onAddBrowser: NOOP,
   onAddBrowserInProfile: NOOP,
   onAddTerminal: NOOP,
@@ -77,13 +87,20 @@ const TABS_STATIC = {
 
 function useActiveReviewPanel(envId: EnvironmentId, qKey: string | null) {
   const t = useAtomValue(activeReviewPanelTargetAtom);
+  const byPanel = useAtomValue(reviewItemByPanelPathAtom);
   const cwd = qKey && t?.environmentId === envId && t.questionKey === qKey ? t.cwd : null;
   const ref = cwd && qKey ? RightPanel.makeBotsPanelRef(envId, `${cwd}:${qKey}`) : null;
   const { isOpen, surfaces, activeSurfaceId } = RightPanel.useRightPanelStore((s) =>
     RightPanel.selectThreadRightPanelState(s.byThreadKey, ref),
   );
   const sel = surfaces.find((x) => x.id === activeSurfaceId) ?? surfaces[0];
-  return { cwd, ref, surfaces, sf: ref && cwd && isOpen && sel?.kind === "file" ? sel : null };
+  return {
+    cwd,
+    itemIdByPath: cwd && qKey ? byPanel[`${envId}:${cwd}:${qKey}`] : undefined,
+    ref,
+    surfaces,
+    sf: ref && cwd && isOpen && sel?.kind === "file" ? sel : null,
+  };
 }
 export const useReviewSheetState = (e: EnvironmentId, qk: string | null) => {
   const wide = useMediaQuery("xl");
@@ -93,11 +110,12 @@ export const useReviewSheetState = (e: EnvironmentId, qk: string | null) => {
 export function ReviewFilePanel(p: {
   environmentId: EnvironmentId;
   activeQuestionKey: string | null;
+  activeReview?: ReviewCardData | null;
   workspaceMutationId: string | null;
 }) {
   const gt = useGT();
   const [e, qk, inlineWide] = [p.environmentId, p.activeQuestionKey, useMediaQuery("xl")];
-  const { cwd, ref, surfaces, sf } = useActiveReviewPanel(e, qk);
+  const { cwd, itemIdByPath, ref, surfaces, sf } = useActiveReviewPanel(e, qk);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const editors = useAtomValue(serverEnvironment.configValueAtom(e));
   const unsaved = useUnsavedProjectFileKeys();
@@ -107,6 +125,25 @@ export function ReviewFilePanel(p: {
     surfaces
       .filter((x) => x.kind === "file" && active.has(pendingReviewFileKey(e, cwd, x.relativePath)))
       .map(idOf),
+  );
+  const rawSf = sf.relativePath.replaceAll("\\", "/");
+  const [relNorm, items, selId] = [
+    normRel(sf.relativePath),
+    p.activeReview?.items ?? [],
+    itemIdByPath?.[sf.id],
+  ];
+  const same = (i: ReviewCardData["items"][number], exact: boolean) =>
+    i.pathSafe && (exact ? i.path.replaceAll("\\", "/") === rawSf : normRel(i.path) === relNorm);
+  const matchedItem =
+    selId === null
+      ? null
+      : ([true, false]
+          .map((ex) => items.find((i) => (selId === undefined || i.id === selId) && same(i, ex)))
+          .find(Boolean) ?? null);
+  const beforePending = Boolean(
+    matchedItem?.before &&
+    matchedItem.beforeSafe &&
+    active.has(pendingReviewFileKey(e, cwd, matchedItem.before)),
   );
   const s = store();
   const content = (
@@ -126,8 +163,8 @@ export function ReviewFilePanel(p: {
       onCloseAllSurfaces={() => s.closeAllSurfaces(ref)}
     >
       <Suspense fallback={null}>
-        <FilePreviewPanel
-          key={`${e}:${normPath(cwd)}:${qk}`}
+        <ReviewItemPreview
+          previewKey={`${e}:${normPath(cwd)}:${qk}`}
           environmentId={e}
           cwd={cwd}
           projectName={cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd}
@@ -144,7 +181,9 @@ export function ReviewFilePanel(p: {
           folderTrail={sf.folderTrail}
           onPendingChange={NOOP}
           selectedFilePending={pendingIds.has(sf.id)}
+          beforeFilePending={beforePending}
           workspaceMutationId={p.workspaceMutationId}
+          item={matchedItem}
         />
       </Suspense>
     </RightPanelTabs>

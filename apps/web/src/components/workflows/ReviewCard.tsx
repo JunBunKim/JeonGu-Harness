@@ -9,7 +9,11 @@ import { RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { makeBotsPanelRef, useRightPanelStore } from "~/rightPanelStore";
+import {
+  makeBotsPanelRef,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "~/rightPanelStore";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -22,6 +26,7 @@ import {
   pickDefaultTagItem,
   REVIEW_PROVENANCE_META,
   resolveSafeReviewFile,
+  reviewItemByPanelPathAtom,
   type ReviewCardData,
 } from "./reviewCard.logic";
 
@@ -77,6 +82,7 @@ export function ReviewCard(props: {
   const gt = useGT();
   const m = useMessages();
   const setActivePanelTarget = useAtomSet(activeReviewPanelTargetAtom);
+  const setReviewItemByPanelPath = useAtomSet(reviewItemByPanelPathAtom);
   const canRehash = useAtomValue(
     serverEnvironment.rehashWorkflowQuestion.permissionAtom(environmentId),
   );
@@ -88,13 +94,21 @@ export function ReviewCard(props: {
   const [rehashError, setRehashError] = useState<string | null>(null);
   const defaultTagId = pickDefaultTagItem(review.items)?.id ?? null;
 
-  const openSafeFile = (rawPath: string) => {
+  const openSafeFile = (rawPath: string, itemId?: string) => {
     const resolved = resolveSafeReviewFile(review.projectRoot, rawPath);
     if (!resolved) return;
     const qk = props.questionKey ?? `${runId}:${questionName}`;
     setActivePanelTarget({ environmentId, cwd: resolved.cwd, questionKey: qk });
     const ref = makeBotsPanelRef(environmentId, `${resolved.cwd}:${qk}`);
     useRightPanelStore.getState().openFile(ref, resolved.relativePath);
+    const tid = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      ref,
+    ).activeSurfaceId;
+    if (tid) {
+      const k = `${environmentId}:${resolved.cwd}:${qk}`;
+      setReviewItemByPanelPath((p) => ({ ...p, [k]: { ...p[k], [tid]: itemId ?? null } }));
+    }
   };
 
   const handleRehash = async () => {
@@ -181,7 +195,7 @@ export function ReviewCard(props: {
                 <PathAction
                   path={item.path}
                   safe={item.pathSafe}
-                  onOpen={() => openSafeFile(item.path)}
+                  onOpen={() => openSafeFile(item.path, item.id)}
                 />
                 {item.targetPath !== undefined && (
                   <span className="inline-flex max-w-full flex-wrap items-center gap-1 font-mono text-2xs text-muted-foreground">

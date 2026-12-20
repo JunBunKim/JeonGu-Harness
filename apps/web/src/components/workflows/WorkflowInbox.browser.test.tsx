@@ -184,11 +184,24 @@ vi.mock(import("./WorkflowRunFeed"), async (original) => ({
 vi.mock("../ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
+const silentWavUrl = (() => {
+  const b = new Uint8Array(48044).fill(128, 44);
+  const v = new DataView(b.buffer);
+  [..."RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0@\x1f\0\0@\x1f\0\0\x01\0\x08\0data"].forEach(
+    (c, i) => (b[i] = c.charCodeAt(0)),
+  );
+  v.setUint32(4, 48036, true);
+  v.setUint32(40, 48000, true);
+  return URL.createObjectURL(new Blob([b], { type: "audio/wav" }));
+})();
 type Fp = { environmentId: EnvironmentId; cwd: string; relativePath: string | null };
 vi.mock("../files/FilePreviewPanel", () => ({
   default: ({ environmentId: e, cwd, relativePath: f }: Fp) => (
     <>
       <output>{f ?? ""}</output>
+      {f?.endsWith(".mp4") && (
+        <audio data-preview-media={f} src={silentWavUrl} preload="metadata" />
+      )}
       <div
         ref={(el) => {
           const s = el && (el.shadowRoot ?? el.attachShadow({ mode: "open" }));
@@ -522,6 +535,7 @@ describe("WorkflowInbox", () => {
     await browserPage.viewport(1280, 800);
     // A -> B -> A must permanently clear armed Approve.
     await userEvent.keyboard("1");
+    await expect.element(screen.getByText("Answer Approve? Press", { exact: false })).toBeVisible();
     state.snapshot = {
       ...state.snapshot,
       questions: [reviewQ("bot-rev", a, true, "rev-2"), reviewQ("other-rev", b)],
@@ -574,5 +588,97 @@ describe("WorkflowInbox", () => {
     await screen.rerender(el("filt-2"));
     await expect.element(btn(/Approve/)).toBeDisabled();
     FileState.confirmProjectFileQueryData(environmentId, "C:/workspace/demo", b, "dirty");
+  });
+
+  it("composes Before/After compare, shared-path item identity, and marker seek rail in ReviewItemPreview", async () => {
+    setup();
+    await using _ = await desktop();
+    const [after, b1, b2, bad] = [
+      ".jeongu/bot-staging/r5/after.mp4",
+      "drafts/before.mp4",
+      "drafts/before-v2.mp4",
+      ".jeongu/bot-staging/r5/bad.md",
+    ];
+    const mk = (id: string, path: string, before: string, marks?: unknown[]) => ({
+      id,
+      path,
+      before,
+      label: id,
+      status: "changed",
+      ...(marks ? { marks } : {}),
+    });
+    const items = [
+      mk("m1", after, b1, [
+        { at: "0:04", label: "Jump cut", severity: "warn" },
+        { frame: 45, label: "Frame beat", severity: "info" },
+      ]),
+      mk("", after, b2, [{ at: "0:02", label: "Audio pop", severity: "fail" }]),
+      mk("m4", `./${after}`, b1, [{ at: "0:01", label: "Dot alias", severity: "info" }]),
+      mk("m2", bad, "../secret.txt"),
+    ];
+    const q = reviewQ("prev-1", after, false, "rev-p1");
+    state.snapshot = {
+      workflows: [],
+      runs: [run("prev-1", "Preview test"), run("prev-2", "Second test")],
+      questions: [
+        { ...q, request: { ...(q.request as object), data: { review: { ...REV, items } } } },
+        reviewQ("prev-2", "other.md"),
+      ],
+    };
+    const n = vi.fn();
+    await using screen = await render(
+      <WorkflowInbox
+        environmentId={environmentId}
+        scope="needs-you"
+        selectedRunId={null}
+        runOpen={false}
+        shownTab={null}
+        onOpenRunDetail={n}
+        onCloseRunDetail={n}
+        onOpenRun={n}
+        onOpenReference={n}
+        onCloseLinked={n}
+        onOpenThread={n}
+        onOpenDefinitions={n}
+      />,
+    );
+    const btn = (name: string | RegExp, exact?: boolean) =>
+      screen.getByRole("button", { name, ...(exact ? { exact } : {}) });
+    const mediaOf = (rel: string) =>
+      document.querySelector<HTMLMediaElement>(`audio[data-preview-media="${rel}"]`);
+    const pBtns = (rel: string) =>
+      document.querySelectorAll<HTMLButtonElement>(`button[data-review-path="${rel}"]`);
+    pBtns(after)[0]!.click();
+    await btn(/Jump cut/).click();
+    await expect.element(btn(/Jump cut/)).toHaveAttribute("aria-pressed", "true");
+    await expect.element(btn(/Frame beat/)).toBeDisabled();
+    await vi.waitFor(() => expect(mediaOf(after)?.currentTime).toBeCloseTo(4, 1));
+    await btn("Before / After").click();
+    await vi.waitFor(() => expect(mediaOf(b1)?.currentTime).toBeCloseTo(4, 1));
+    const afterEl = mediaOf(after)!;
+    afterEl.currentTime = 0;
+    afterEl.dispatchEvent(new Event("loadedmetadata"));
+    await vi.waitFor(() => expect(afterEl.currentTime).toBeCloseTo(4, 1));
+    FileState.setProjectFileQueryData(environmentId, "C:/workspace/demo", b1, "dirty");
+    await expect.element(btn(/Approve/)).toBeDisabled();
+    FileState.confirmProjectFileQueryData(environmentId, "C:/workspace/demo", b1, "dirty");
+    await expect.element(btn(/Approve/)).toBeEnabled();
+    pBtns(after)[1]!.click();
+    await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
+    await expect.element(btn(/Audio pop/)).toHaveAttribute("aria-pressed", "false");
+    expect(mediaOf(b1)).toBeNull();
+    await btn(/Audio pop/).click();
+    await vi.waitFor(() => expect(mediaOf(after)?.currentTime).toBeCloseTo(2, 1));
+    pBtns(`./${after}`)[0]!.click();
+    await expect.element(btn(/Dot alias/)).toBeVisible();
+    await screen.getByRole("option", { name: /Second test/ }).click();
+    await btn("other.md").click();
+    await screen.getByRole("option", { name: /Preview test/ }).click();
+    await btn(bad).click();
+    await expect.element(screen.getByText("Unsafe before path")).toBeVisible();
+    expect(btn("Before / After").query()).toBeNull();
+    await btn("after.mp4", true).first().click();
+    await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
+    await expect.element(btn(/Audio pop/)).toBeVisible();
   });
 });

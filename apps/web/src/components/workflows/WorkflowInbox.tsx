@@ -1522,6 +1522,7 @@ export function WorkflowInbox({
         <ReviewPanel.ReviewFilePanel
           environmentId={environmentId}
           activeQuestionKey={ask?.draftKey ?? null}
+          activeReview={ask === null ? null : parseReviewCardData(ask.question.request)}
           workspaceMutationId={ask?.view.revisionHash ?? null}
         />
       </div>

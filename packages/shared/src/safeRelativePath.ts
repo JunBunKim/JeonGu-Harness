@@ -28,6 +28,8 @@ export function isSafeRelativeSourcePath(raw: unknown): raw is string {
   for (const candidate of variants) {
     if (CONTROL_CHARS.test(candidate)) return false;
     if (candidate.startsWith("/") || candidate.startsWith("\\")) return false;
+    if (candidate === "~" || candidate.startsWith("~/") || candidate.startsWith("~\\"))
+      return false;
     if (DRIVE_PREFIX.test(candidate)) return false;
     if (candidate.startsWith("//") || candidate.startsWith("\\\\")) return false;
     const segments = candidate.split(/[\\/]+/);

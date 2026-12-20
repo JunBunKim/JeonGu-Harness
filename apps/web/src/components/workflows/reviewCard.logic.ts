@@ -27,6 +27,10 @@ export const activeReviewPanelTargetAtom = Atom.make<ActiveReviewPanelTarget | n
   Atom.keepAlive,
 );
 
+export const reviewItemByPanelPathAtom = Atom.make<
+  Readonly<Record<string, Readonly<Record<string, string | null>>>>
+>({}).pipe(Atom.keepAlive);
+
 export const REVIEW_PROVENANCE_META = {
   cli: { label: msg("CLI verified"), variant: "success" },
   blind_critic: { label: msg("Blind critic"), variant: "info" },
