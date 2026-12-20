@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { isPathWithinRoot, resolvePath } from "./claudeSafetyFloor.ts";
+import { boundLogId } from "./workflowRoomLog.ts";
 
 export { WorkflowRolePolicy };
 export class WorkflowRolePolicyError extends Schema.TaggedError<WorkflowRolePolicyError>()(
@@ -30,8 +31,6 @@ const PolicyJson = Schema.fromJsonString(WorkflowRolePolicy);
 const decodePolicy = Schema.decodeUnknownEffect(WorkflowRolePolicy);
 const encodeJson = Schema.encodeEffect(PolicyJson);
 const decodeJson = Schema.decodeUnknownEffect(PolicyJson);
-const boundLogId = (id: string): string =>
-  id.length <= 64 ? id : `${id.slice(0, 64)}...(${id.length})`;
 const deny = (m: string) => new OrchestratorMcpFailure({ code: "capability_denied", message: m });
 const mapMcpPolicyError =
   (operation: string, threadId: ThreadId, message: string) =>

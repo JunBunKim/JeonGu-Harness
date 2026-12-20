@@ -13,7 +13,7 @@ import {
   extractReviewCardData,
   stampReviewProvenance,
 } from "../jeongu/workflowReview.ts";
-import { getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
+import { boundLogId, getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import { computePauseAwareDeadline, OPEN_WAIT_RECHECK_MS } from "./humanWaitBudget.ts";
 import { stepReferences } from "./runReferences.ts";
@@ -900,13 +900,13 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
           finalRev = yield* computeReviewRevisionHash(stampedReview).pipe(
             Effect.tapError((error) =>
               Effect.logWarning("Could not hash review files", {
-                runId: run.runId,
-                waitName: name,
+                runId: boundLogId(run.runId),
+                waitName: boundLogId(name),
                 code: getFsErrorCode(error.cause) ?? "unknown",
               }),
             ),
             Effect.mapError(
-              () => new WorkflowInputError({ problem: "Could not hash review files." }),
+              (cause) => new WorkflowInputError({ problem: "Could not hash review files.", cause }),
             ),
             Effect.orDie,
           );

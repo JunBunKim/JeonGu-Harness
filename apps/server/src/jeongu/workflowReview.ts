@@ -60,6 +60,31 @@ const tryRealpath = async (filePath: string): Promise<string | null> => {
   }
 };
 
+// On Windows, file-as-parent paths return ENOENT on both realpath and lstat; verify the nearest existing ancestor is a contained directory.
+const assertNearestAncestorIsDir = async (targetPath: string, stopAt?: string): Promise<void> => {
+  let current = NodePath.dirname(targetPath);
+  while (true) {
+    if (stopAt !== undefined && current === stopAt) return;
+    const real = await tryRealpath(current);
+    if (real !== null) {
+      if (stopAt !== undefined && !isPathWithinRoot(real, stopAt)) {
+        throw Object.assign(new Error("Review path ancestor escapes projectRoot."), {
+          code: "EACCES",
+        });
+      }
+      if (!(await NodeFS.promises.stat(real)).isDirectory()) {
+        throw Object.assign(new Error("Review path ancestor is not a directory."), {
+          code: "ENOTDIR",
+        });
+      }
+      return;
+    }
+    const parent = NodePath.dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
+};
+
 const hashFileStreaming = (filePath: string): Promise<string> =>
   new Promise((resolve, reject) => {
     const fileHash = NodeCrypto.createHash("sha256");
@@ -81,6 +106,15 @@ const computeDigestAsync = async (review: WorkflowReviewCardData): Promise<strin
   const hash = NodeCrypto.createHash("sha256");
   const rootRaw = review.projectRoot.trim();
   const realRoot = rootRaw ? await tryRealpath(rootRaw) : null;
+  if (rootRaw) {
+    if (realRoot === null) {
+      await assertNearestAncestorIsDir(NodePath.resolve(rootRaw));
+    } else if (!(await NodeFS.promises.stat(realRoot)).isDirectory()) {
+      throw Object.assign(new Error("Review projectRoot is not a directory."), {
+        code: "ENOTDIR",
+      });
+    }
+  }
   const paths = [
     ...new Set([
       ...review.items.map((item) => item.path),
@@ -99,6 +133,7 @@ const computeDigestAsync = async (review: WorkflowReviewCardData): Promise<strin
     const candidate = NodePath.resolve(realRoot, relPath);
     const realTarget = await tryRealpath(candidate);
     if (realTarget === null) {
+      await assertNearestAncestorIsDir(candidate, realRoot);
       feedRecord(hash, relPath, "missing");
       continue;
     }

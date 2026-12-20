@@ -20,7 +20,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import { workflow } from "../workflows/workflow.ts";
 import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { agent, ask, check } from "../workflows/workflowAgent.ts";
-import { computeReviewRevisionHash } from "./workflowReview.ts";
+import { computeReviewRevisionHash, WorkflowReviewHashError } from "./workflowReview.ts";
 import { WorkflowStepAuditStore } from "./workflowStepAudit.ts";
 
 describe("workflowReview", () => {
@@ -223,7 +223,7 @@ describe("workflowReview", () => {
         ).data?.review?.checks?.find((c) => c.label === "Critic");
         assert.strictEqual(criticCheck?.provenance, "self_claim");
 
-        // Genuine absence hashes deterministically; dangling link fails closed with preserved cause & safe message.
+        // Genuine absence hashes deterministically; malformed parents & dangling links fail closed with preserved cause.
         const card = (path: string): WorkflowReviewCardData => ({
           version: 1,
           projectRoot: dir,
@@ -231,6 +231,19 @@ describe("workflowReview", () => {
           items: [{ id: "i1", path, label: "File", status: "changed" }],
         });
         assert.isString(yield* computeReviewRevisionHash(card("genuinely-missing.txt")));
+        assert.isString(
+          yield* computeReviewRevisionHash(card("missing-dir/genuinely-missing.txt")),
+        );
+        NodeFS.writeFileSync(NodePath.join(dir, "parent-file"), "not-a-dir");
+        const malformedErr = yield* Effect.flip(
+          computeReviewRevisionHash(card("parent-file/child.txt")),
+        );
+        assert.strictEqual(malformedErr._tag, "WorkflowReviewHashError");
+        assert.strictEqual(malformedErr.reason, "Could not hash review files.");
+        assert.strictEqual(
+          (malformedErr.cause as NodeJS.ErrnoException | undefined)?.code,
+          "ENOTDIR",
+        );
         const hash3 = (q3.request as { revisionHash?: string }).revisionHash!;
         NodeFS.rmSync(staged);
         NodeFS.symlinkSync(NodePath.join(dir, "DO_NOT_LEAK_TARGET"), staged, "junction");
@@ -243,7 +256,14 @@ describe("workflowReview", () => {
           workflows.answer(r3.runId, "review", { choice: "Ship" }, human, { revisionHash: hash3 }),
           workflows.rehashQuestion(r3.runId, "review", human),
         ]) {
-          assert.strictEqual((yield* Effect.flip(eff)).message, "Could not hash review files.");
+          const rpcErr = yield* Effect.flip(eff);
+          assert.strictEqual(rpcErr.message, "Could not hash review files.");
+          assert.instanceOf(rpcErr.cause, WorkflowReviewHashError);
+          assert.strictEqual(
+            ((rpcErr.cause as WorkflowReviewHashError).cause as NodeJS.ErrnoException | undefined)
+              ?.code,
+            "ENOENT",
+          );
         }
         const r4 = yield* workflows.start(
           "review-wf",

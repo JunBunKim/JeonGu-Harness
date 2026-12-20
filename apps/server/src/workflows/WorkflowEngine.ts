@@ -49,7 +49,7 @@ import {
   extractReviewCardData,
   isApprovingChoice,
 } from "../jeongu/workflowReview.ts";
-import { getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
+import { boundLogId, getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
 import { checkOutput, rejectionText } from "../orchestration-v2/runOutput.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -1404,12 +1404,14 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     computeReviewRevisionHash(review).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Could not hash review files", {
-          runId,
-          waitName,
+          runId: boundLogId(runId),
+          waitName: boundLogId(waitName),
           code: getFsErrorCode(error.cause) ?? "unknown",
         }),
       ),
-      Effect.mapError(() => new WorkflowInputError({ problem: "Could not hash review files." })),
+      Effect.mapError(
+        (cause) => new WorkflowInputError({ problem: "Could not hash review files.", cause }),
+      ),
     );
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
     function* (runId, name, value, answeredBy, options) {

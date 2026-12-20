@@ -36,6 +36,9 @@ export const expectedProjectTeamWorkflowName = (workspaceRoot: string): string =
 export const getFsErrorCode = (error: unknown): string | undefined =>
   (error as NodeJS.ErrnoException | null)?.code;
 
+export const boundLogId = (id: string): string =>
+  id.length <= 64 ? id : `${id.slice(0, 64)}...(${id.length})`;
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 

@@ -22,6 +22,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import { computeRolePolicyEnforcementTier, WorkflowRolePolicyStore } from "./workflowRolePolicy.ts";
 import {
   appendRoomLogLine,
+  boundLogId,
   expectedProjectTeamWorkflowName,
   getFsErrorCode,
   isRoomDomainError,
@@ -38,9 +39,6 @@ const MAX_BOT_ID_CHARS = 128;
 export type WorkflowTeamRoomError = RoomDomainError;
 
 const failInput = (problem: string) => Effect.fail(new RoomDomainError({ problem }));
-
-const boundLogId = (id: string): string =>
-  id.length <= 64 ? id : `${id.slice(0, 64)}...(${id.length})`;
 
 const tryRoomOp = <A>(
   operation: string,
