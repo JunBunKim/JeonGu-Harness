@@ -184,11 +184,24 @@ vi.mock(import("./WorkflowRunFeed"), async (original) => ({
 vi.mock("../ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
+const silentWavUrl = (() => {
+  const bytes = new Uint8Array(44 + 48000).fill(128, 44);
+  const v = new DataView(bytes.buffer);
+  [..."RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0@\x1f\0\0@\x1f\0\0\x01\0\x08\0data"].forEach(
+    (c, i) => (bytes[i] = c.charCodeAt(0)),
+  );
+  v.setUint32(4, 36 + 48000, true);
+  v.setUint32(40, 48000, true);
+  return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+})();
 type Fp = { environmentId: EnvironmentId; cwd: string; relativePath: string | null };
 vi.mock("../files/FilePreviewPanel", () => ({
   default: ({ environmentId: e, cwd, relativePath: f }: Fp) => (
     <>
       <output>{f ?? ""}</output>
+      {f?.endsWith(".mp4") && (
+        <audio data-preview-media={f} src={silentWavUrl} preload="metadata" />
+      )}
       <div
         ref={(el) => {
           const s = el && (el.shadowRoot ?? el.attachShadow({ mode: "open" }));
@@ -522,6 +535,7 @@ describe("WorkflowInbox", () => {
     await browserPage.viewport(1280, 800);
     // A -> B -> A must permanently clear armed Approve.
     await userEvent.keyboard("1");
+    await expect.element(screen.getByText("Answer Approve? Press", { exact: false })).toBeVisible();
     state.snapshot = {
       ...state.snapshot,
       questions: [reviewQ("bot-rev", a, true, "rev-2"), reviewQ("other-rev", b)],
@@ -579,72 +593,60 @@ describe("WorkflowInbox", () => {
   it("composes Before/After compare and marker seek rail in ReviewItemPreview while blocking unsafe before paths", async () => {
     setup();
     await using _ = await desktop();
-    const afterPath = ".jeongu/bot-staging/r5/after.mp4";
-    const beforePath = "drafts/before.mp4";
-    const unsafePath = ".jeongu/bot-staging/r5/bad.md";
+    const [afterPath, beforePath, unsafePath] = [
+      ".jeongu/bot-staging/r5/after.mp4",
+      "drafts/before.mp4",
+      ".jeongu/bot-staging/r5/bad.md",
+    ];
+    const marks = [
+      { at: "0:04", label: "Jump cut", severity: "warn" as const },
+      { frame: 45, label: "Frame beat", severity: "info" as const },
+    ];
+    const items = [
+      { id: "m1", path: afterPath, before: beforePath, label: "Clip", status: "changed", marks },
+      { id: "m2", path: unsafePath, before: "../secret.txt", label: "Bad", status: "flagged" },
+    ];
+    const review = { version: 1, projectRoot: "C:/workspace/demo", summary: "Clip", items };
+    const req = {
+      title: "Inspect clip",
+      choices: ["Approve"],
+      revisionHash: "rev-p1",
+      data: { review },
+    };
     state.snapshot = {
       workflows: [],
       runs: [run("prev-1", "Preview test")],
-      questions: [
-        {
-          ...question("prev-1", 5),
-          name: "review",
-          request: {
-            title: "Inspect clip",
-            choices: ["Approve"],
-            revisionHash: "rev-p1",
-            data: {
-              review: {
-                version: 1,
-                projectRoot: "C:/workspace/demo",
-                summary: "Clip ready",
-                items: [
-                  {
-                    id: "m1",
-                    path: afterPath,
-                    before: beforePath,
-                    label: "Clip",
-                    status: "changed",
-                    marks: [{ at: "0:04", label: "Jump cut", severity: "warn" }],
-                  },
-                  {
-                    id: "m2",
-                    path: unsafePath,
-                    before: "../secret.txt",
-                    label: "Bad before",
-                    status: "flagged",
-                  },
-                ],
-              },
-            },
-          },
-        },
-      ],
+      questions: [{ ...question("prev-1", 5), name: "review", request: req }],
     };
-    const noop = vi.fn();
+    const n = vi.fn();
     await using screen = await render(
       <WorkflowInbox
-        environmentId={environmentId}
-        scope="needs-you"
-        selectedRunId={null}
-        runOpen={false}
-        shownTab={null}
-        onOpenRunDetail={noop}
-        onCloseRunDetail={noop}
-        onOpenRun={noop}
-        onOpenReference={noop}
-        onCloseLinked={noop}
-        onOpenThread={noop}
-        onOpenDefinitions={noop}
+        {...{
+          environmentId,
+          scope: "needs-you",
+          selectedRunId: null,
+          runOpen: false,
+          shownTab: null,
+          onOpenRunDetail: n,
+          onCloseRunDetail: n,
+          onOpenRun: n,
+          onOpenReference: n,
+          onCloseLinked: n,
+          onOpenThread: n,
+          onOpenDefinitions: n,
+        }}
       />,
     );
     await screen.getByRole("button", { name: afterPath }).click();
-    await expect.element(screen.getByRole("button", { name: "Before / After" })).toBeVisible();
-    await screen.getByRole("button", { name: "Before / After" }).click();
-    await expect.element(screen.getByRole("status").filter({ hasText: beforePath })).toBeVisible();
     const markerBtn = screen.getByRole("button", { name: /Jump cut/ });
     await markerBtn.click();
     await expect.element(markerBtn).toHaveAttribute("aria-pressed", "true");
+    await expect.element(screen.getByRole("button", { name: /Frame beat/ })).toBeDisabled();
+    const mediaOf = (p: string) =>
+      document.querySelector<HTMLMediaElement>(`audio[data-preview-media="${p}"]`);
+    await vi.waitFor(() => expect(mediaOf(afterPath)?.currentTime).toBeCloseTo(4, 1));
+    await screen.getByRole("button", { name: "Before / After" }).click();
+    await vi.waitFor(() => expect(mediaOf(beforePath)?.currentTime).toBeCloseTo(4, 1));
     await screen.getByRole("button", { name: unsafePath }).click();
     await expect.element(screen.getByText("Unsafe before path")).toBeVisible();
     expect(screen.getByRole("button", { name: "Before / After" }).query()).toBeNull();

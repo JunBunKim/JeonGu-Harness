@@ -3,10 +3,10 @@ import type { WorkflowReviewMark } from "@t3tools/contracts";
 const SECONDS_PATTERN = /^(\d+(?:\.\d+)?)s?$/i;
 const TIMECODE_PATTERN = /^(\d+):([0-5]?\d)(?::([0-5]?\d(?:\.\d+)?)|(\.\d+))?$/;
 
-/** Parses a marker timestamp (`"0:04"`, `"1:02:03.5"`, `"12.5s"`) or frame index into seconds. */
+/** Parses a marker timestamp (`"0:04"`, `"1:02:03.5"`, `"12.5s"`) or frame index (with known `fps`) into seconds. */
 export function parseReviewMarkSeconds(
   mark: Pick<WorkflowReviewMark, "at" | "frame">,
-  fps = 30,
+  fps?: number,
 ): number | null {
   const raw = mark.at?.trim();
   if (raw) {
@@ -25,8 +25,16 @@ export function parseReviewMarkSeconds(
       return Number.isFinite(value) && value >= 0 ? value : null;
     }
   }
-  if (mark.frame !== undefined && Number.isFinite(mark.frame) && mark.frame >= 0 && fps > 0) {
-    return mark.frame / fps;
+  const f = mark.frame;
+  if (
+    f !== undefined &&
+    Number.isFinite(f) &&
+    f >= 0 &&
+    fps !== undefined &&
+    Number.isFinite(fps) &&
+    fps > 0
+  ) {
+    return f / fps;
   }
   return null;
 }
