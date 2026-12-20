@@ -7,12 +7,18 @@ import {
   type WorkflowRun,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { useState } from "react";
 import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import {
+  __resetClientSettingsPersistenceForTests,
+  updateClientSettings,
+} from "../../hooks/useSettings";
 import * as FileState from "../files/projectFilesQueryState";
 import { WorkflowInbox } from "./WorkflowInbox";
+import type { WorkflowPaneTab } from "./workflowPane.logic";
 
 const environmentId = EnvironmentId.make("laptop");
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 1, 0, minute)).toISOString();
@@ -59,9 +65,54 @@ const state = vi.hoisted(() => ({
   onAnswer: null as (() => void) | null,
   // Holds the answer's reply until it settles, as on a slow connection.
   reply: null as Promise<void> | null,
+  persist: null as Promise<void> | null,
+  pendingRunId: null as string | null,
 }));
 const canOperate = Atom.make(true);
+const refreshRunAtoms = new Set<() => void>();
+const runAtoms = Atom.family((runId: string) =>
+  Object.assign(
+    Atom.make((get) => {
+      const fn = () => get.refreshSelf();
+      refreshRunAtoms.add(fn);
+      get.addFinalizer(() => refreshRunAtoms.delete(fn));
+      if (state.snapshot.runs.some((listed) => (listed as { runId?: string }).runId === runId))
+        return AsyncResult.success({
+          run: null,
+          steps: [],
+          references: state.references[runId] ?? [],
+        });
+      const unlisted = state.unlisted[runId];
+      if (unlisted !== undefined)
+        return AsyncResult.success({
+          ...unlisted,
+          steps: [],
+          references: state.references[runId] ?? [],
+        });
+      const message = `Workflow run ${runId} was not found.`;
+      return AsyncResult.failure(
+        Cause.fail(
+          state.lookupError === null
+            ? new WorkflowRequestError({ message })
+            : new Error(state.lookupError),
+        ),
+      );
+    }),
+    { runId },
+  ),
+);
+const syncRuns = () => [...refreshRunAtoms].forEach((fn) => fn());
 
+vi.mock(import("../../hooks/useSettings"), async (o) => {
+  const a = await o();
+  return {
+    ...a,
+    persistClientSettingsUpdate: async (u: Parameters<typeof a.persistClientSettingsUpdate>[0]) => {
+      if (state.persist) await state.persist;
+      return a.persistClientSettingsUpdate(u);
+    },
+  };
+});
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   return {
@@ -70,7 +121,7 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       workflowsLive: (() => state.live) as never,
       workflowRun: ((target: { readonly input: { readonly runId: string } }) =>
-        target.input) as never,
+        runAtoms(target.input.runId)) as never,
       answerWorkflowQuestion: {
         ...actual.serverEnvironment.answerWorkflowQuestion,
         permissionAtom: () => canOperate,
@@ -93,6 +144,8 @@ vi.mock(import("../../state/query"), async (original) => ({
       return answered({ run: null, steps: [], references: state.references[runId] ?? [] });
     }
     // A run the list leaves out is read on its own; the server has no run a stale link names.
+    if (runId === state.pendingRunId)
+      return { data: null, error: null, isPending: true, refresh: vi.fn() };
     const unlisted = state.unlisted[runId];
     if (unlisted !== undefined) {
       return answered({ ...unlisted, steps: [], references: state.references[runId] ?? [] });
@@ -680,5 +733,189 @@ describe("WorkflowInbox", () => {
     await btn("after.mp4", true).first().click();
     await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
     await expect.element(btn(/Audio pop/)).toBeVisible();
+  });
+
+  const mkSnHarness = () => {
+    const n = vi.fn();
+    const on = "OpenRunDetail,CloseRunDetail,OpenRun,OpenReference,OpenThread,OpenDefinitions";
+    const base = {
+      environmentId,
+      scope: "needs-you",
+      runOpen: false,
+      ...Object.fromEntries(on.split(",").map((x) => [`on${x}`, n])),
+    } as unknown as Parameters<typeof WorkflowInbox>[0];
+    return function Harness(p: {
+      id: string | null;
+      scope?: "needs-you" | "all";
+      initTab?: WorkflowPaneTab | null;
+      tick?: number;
+    }) {
+      const [tab, setTab] = useState<WorkflowPaneTab | null>(p.initTab ?? null);
+      return (
+        <WorkflowInbox
+          {...base}
+          scope={p.scope ?? "needs-you"}
+          onOpenRun={() => n(p.tick)}
+          selectedRunId={p.id}
+          shownTab={tab}
+          onCloseLinked={() => setTab(null)}
+        />
+      );
+    };
+  };
+  const mkQ = (name: string, title: string, min: number, runId = "sn-u") => ({
+    ...question(runId, min),
+    name,
+    request: { title, choices: ["Bug", "Intended"] },
+  });
+
+  it("snoozes, rehydrates from storage, and unsnoozes listed and unlisted questions", async () => {
+    setup();
+    await updateClientSettings({ snoozedWorkflowQuestions: {}, restoredWorkflowRuns: {} });
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const uExtra = { run: run("sn-u2", "Snooze Extra"), questions: [question("sn-u2", 0)] };
+    state.unlisted = { "sn-u2": uExtra };
+    state.snapshot = {
+      workflows: [],
+      runs: [run("sn-1", "Snooze Alpha"), run("sn-2", "Snooze Beta")],
+      questions: [question("sn-1", 1), question("sn-2", 2)],
+    };
+    const addr = { projectId: "p1", tracker: "github", scope: "acme/app", key: "1" } as const;
+    state.references["sn-1"] = [{ kind: "issue", key: "1", label: "#1", address: addr }];
+    const vis = (l: ReturnType<typeof browserPage.getByText>) => expect.element(l).toBeVisible();
+    {
+      await using s0 = await render(<Harness id="sn-u2" />);
+      await vis(s0.getByRole("heading", { name: "Snooze Extra" }));
+      await userEvent.keyboard("s");
+      await vis(s0.getByRole("heading", { name: "Snooze Alpha" }));
+      await userEvent.keyboard("s");
+      await vis(s0.getByRole("button", { name: /Snoozed \(2\)/ }));
+    }
+    __resetClientSettingsPersistenceForTests();
+    const issTab: WorkflowPaneTab = { kind: "issue", key: "1" };
+    {
+      await using s1 = await render(<Harness id="sn-1" initTab={issTab} />);
+      await vis(s1.getByText("Issue view acme/app#1"));
+      await s1.getByRole("button", { name: /Snoozed \(2\)/ }).click();
+      await s1.getByRole("button", { name: "Unsnooze Snooze Extra" }).click();
+      await vis(s1.getByRole("heading", { name: "Snooze Extra" }));
+      expect(s1.getByText("Issue view acme/app#1").query()).toBeNull();
+      await vis(s1.getByRole("button", { name: /Snoozed \(1\)/ }));
+    }
+    __resetClientSettingsPersistenceForTests();
+    {
+      await using s2 = await render(<Harness id={null} />);
+      await vis(s2.getByRole("option", { name: /Snooze Extra/ }));
+      await vis(s2.getByRole("button", { name: /Snoozed \(1\)/ }));
+    }
+    await updateClientSettings({ snoozedWorkflowQuestions: {}, restoredWorkflowRuns: {} });
+  });
+
+  it("retries offline unlisted tray lookups and disarms approval when snooze persistence fails", async () => {
+    setup();
+    await updateClientSettings({ snoozedWorkflowQuestions: {}, restoredWorkflowRuns: {} });
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const uRun = { run: run("sn-u", "Snooze Unlisted"), questions: [question("sn-u", 0)] };
+    state.unlisted = { "sn-u": uRun };
+    state.snapshot = {
+      workflows: [],
+      runs: [run("sn-1", "Snooze Alpha"), run("sn-2", "Snooze Beta")],
+      questions: [question("sn-1", 1), question("sn-2", 2)],
+    };
+    const vis = (l: ReturnType<typeof browserPage.getByText>) => expect.element(l).toBeVisible();
+    {
+      await using s0 = await render(<Harness id="sn-u" />);
+      await vis(s0.getByRole("heading", { name: "Snooze Unlisted" }));
+      await userEvent.keyboard("s");
+    }
+    state.unlisted = {};
+    state.lookupError = "offline";
+    syncRuns();
+    __resetClientSettingsPersistenceForTests();
+    await using s = await render(<Harness id={null} />);
+    await s.getByRole("button", { name: /Snoozed \(1\)/ }).click();
+    await vis(s.getByRole("button", { name: "Retry sn-u" }));
+    expect(s.getByRole("button", { name: /Unsnooze/ }).query()).toBeNull();
+    [state.lookupError, state.unlisted] = [null, { "sn-u": uRun }];
+    syncRuns();
+    await s.rerender(<Harness id={null} tick={1} />);
+    await vis(s.getByRole("button", { name: "Unsnooze Snooze Unlisted" }));
+    const failOnce = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    await s.getByRole("option", { name: /Snooze Alpha/ }).click();
+    await userEvent.keyboard("1");
+    await userEvent.keyboard("s");
+    failOnce.mockRestore();
+    await vis(s.getByRole("alert"));
+    const cmdsBefore = state.commands.length;
+    await userEvent.keyboard("{Enter}");
+    expect(state.commands).toHaveLength(cmdsBefore);
+    await updateClientSettings({ snoozedWorkflowQuestions: {}, restoredWorkflowRuns: {} });
+  });
+
+  it("preserves unlisted siblings across pending navigation and live-list reentry", async () => {
+    setup();
+    await updateClientSettings({ snoozedWorkflowQuestions: {}, restoredWorkflowRuns: {} });
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const uPend = {
+      run: run("sn-p", "Pending Nav Unlisted"),
+      questions: [
+        mkQ("p-1", "Pending First", 0, "sn-p"),
+        mkQ("p-2", "Pending Second", 1, "sn-p"),
+        mkQ("p-3", "Pending Third", 2, "sn-p"),
+      ],
+    };
+    const baseSnap = {
+      workflows: [],
+      runs: [run("sn-1", "Snooze Alpha")],
+      questions: [question("sn-1", 1)],
+    };
+    state.snapshot = baseSnap;
+    state.unlisted = { "sn-p": uPend };
+    const vis = (l: ReturnType<typeof browserPage.getByText>) => expect.element(l).toBeVisible();
+    {
+      await using s0 = await render(<Harness id="sn-p" />);
+      await vis(s0.getByRole("heading", { name: "Pending First" }));
+      const navD = Promise.withResolvers<void>();
+      state.persist = navD.promise;
+      await userEvent.keyboard("s");
+      state.pendingRunId = "sn-loading";
+      await s0.rerender(<Harness id="sn-loading" tick={1} />);
+      navD.resolve();
+      state.persist = null;
+      state.pendingRunId = null;
+    }
+    __resetClientSettingsPersistenceForTests();
+    state.snapshot = {
+      ...baseSnap,
+      runs: [...baseSnap.runs, uPend.run],
+      questions: [...baseSnap.questions, uPend.questions[1]!, uPend.questions[2]!],
+    };
+    state.unlisted = {
+      "sn-p": { run: uPend.run, questions: [uPend.questions[1]!, uPend.questions[2]!] },
+    };
+    syncRuns();
+    {
+      await using s1 = await render(<Harness id="sn-p" />);
+      await vis(s1.getByRole("heading", { name: "Pending Second" }));
+      await s1.getByRole("button", { name: /Bug/ }).click();
+    }
+    state.snapshot = baseSnap;
+    state.unlisted = { "sn-p": { run: uPend.run, questions: [uPend.questions[2]!] } };
+    syncRuns();
+    __resetClientSettingsPersistenceForTests();
+    {
+      await using s2 = await render(<Harness id={null} />);
+      await vis(s2.getByRole("option", { name: /Pending Nav Unlisted/ }));
+      await s2.getByRole("option", { name: /Pending Nav Unlisted/ }).click();
+      await vis(s2.getByRole("heading", { name: "Pending Third" }));
+    }
+    [state.persist, state.pendingRunId, state.unlisted] = [null, null, {}];
+    syncRuns();
+    await updateClientSettings({ snoozedWorkflowQuestions: {}, restoredWorkflowRuns: {} });
   });
 });
