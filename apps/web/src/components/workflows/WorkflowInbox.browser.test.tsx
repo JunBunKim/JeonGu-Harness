@@ -11,6 +11,7 @@ import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import * as FileState from "../files/projectFilesQueryState";
 import { WorkflowInbox } from "./WorkflowInbox";
 
 const environmentId = EnvironmentId.make("laptop");
@@ -74,6 +75,10 @@ vi.mock(import("../../state/server"), async (original) => {
         ...actual.serverEnvironment.answerWorkflowQuestion,
         permissionAtom: () => canOperate,
       },
+      rehashWorkflowQuestion: {
+        ...actual.serverEnvironment.rehashWorkflowQuestion,
+        permissionAtom: () => canOperate,
+      },
     },
   };
 });
@@ -105,12 +110,13 @@ vi.mock(import("../../state/query"), async (original) => ({
 }));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => (value: { readonly input: unknown }) => {
+  useAtomCommand: (() => (value: { readonly input: Record<string, unknown> }) => {
     state.commands.push(value.input);
-    if (state.fail === null) state.onAnswer?.();
+    const isRehash = !("choice" in value.input);
+    if (state.fail === null && !isRehash) state.onAnswer?.();
     const result =
       state.fail === null
-        ? AsyncResult.success(undefined)
+        ? AsyncResult.success(isRehash ? { revisionHash: "rehashed-v2" } : undefined)
         : AsyncResult.failure(Cause.fail({ problem: state.fail }));
     return (state.reply ?? Promise.resolve()).then(() => result);
   }) as never,
@@ -178,6 +184,49 @@ vi.mock(import("./WorkflowRunFeed"), async (original) => ({
 vi.mock("../ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
+type Fp = { environmentId: EnvironmentId; cwd: string; relativePath: string | null };
+vi.mock("../files/FilePreviewPanel", () => ({
+  default: ({ environmentId: e, cwd, relativePath: f }: Fp) => (
+    <>
+      <output>{f ?? ""}</output>
+      <div
+        ref={(el) => {
+          const s = el && (el.shadowRoot ?? el.attachShadow({ mode: "open" }));
+          const t =
+            s?.querySelector("textarea") ?? s?.appendChild(document.createElement("textarea"));
+          if (!t) return;
+          t.setAttribute("aria-label", "Edit file");
+          t.oninput = () => f && FileState.setProjectFileQueryData(e, cwd, f, "edited");
+        }}
+      />
+      <button
+        type="button"
+        onClick={() => f && FileState.confirmProjectFileQueryData(e, cwd, f, "edited")}
+      >
+        Save
+      </button>
+    </>
+  ),
+}));
+
+const C2 = { id: "c2", path: "../outside.md", label: "Unsafe", status: "unchanged" };
+const CHK = { label: "C", status: "fail", provenance: "blind_critic", targetItemId: "c1" };
+const REV = { version: 1, projectRoot: "C:/workspace/demo", summary: "Ready." };
+const reviewQ = (id: string, path: string, full?: boolean, hash?: string): WorkflowQuestion => {
+  const items = [{ id: "c1", path, label: "Caption", status: "changed" }, ...(full ? [C2] : [])];
+  const review = { ...REV, items, checks: full ? [CHK] : [] };
+  return {
+    ...question(id, full ? 3 : 4),
+    name: "review",
+    request: {
+      title: full ? "Approve carousel" : "Other",
+      choices: full ? ["Approve", "Revise"] : ["Approve"],
+      ...(full ? { choiceDetails: [{ value: "Revise", approves: false }] } : {}),
+      revisionHash: hash ?? (full ? "rev-1" : "rev-o"),
+      data: { review },
+    },
+  };
+};
 
 async function desktop() {
   const width = window.innerWidth;
@@ -399,5 +448,131 @@ describe("WorkflowInbox", () => {
         revisionHash: "rev-2",
       },
     ]);
+  });
+
+  it("isolates ReviewCard preview, disarms on Revise/A->B->A, and guards unlisted & filtered linked runs", async () => {
+    setup();
+    await using _ = await desktop();
+    const [a, b, c] = [
+      ".jeongu/bot-staging/r1/a.md",
+      ".jeongu/bot-staging/r2/b.md",
+      ".jeongu/bot-staging/r3/c.md",
+    ];
+    state.snapshot = {
+      workflows: [],
+      runs: [run("bot-rev", "Carousel"), run("other-rev", "Other")],
+      questions: [reviewQ("bot-rev", a, true), reviewQ("other-rev", b)],
+    };
+    const n = vi.fn();
+    const el = (selectedRunId: string | null = null) => (
+      <WorkflowInbox
+        environmentId={environmentId}
+        scope="needs-you"
+        selectedRunId={selectedRunId}
+        runOpen={false}
+        shownTab={null}
+        onOpenRunDetail={n}
+        onCloseRunDetail={n}
+        onOpenRun={n}
+        onOpenReference={n}
+        onCloseLinked={n}
+        onOpenThread={n}
+        onOpenDefinitions={n}
+      />
+    );
+    await using screen = await render(el());
+    const out = (text: string) => screen.getByRole("status").filter({ hasText: text });
+    const btn = (name: string | RegExp, exact = false) =>
+      screen.getByRole("button", { name, exact });
+    for (const t of ["Blind critic", "Unsafe path"])
+      await expect.element(screen.getByText(t)).toBeVisible();
+    expect(btn("../outside.md").query()).toBeNull();
+    await btn(a).click();
+    await expect.element(out(a)).toBeVisible();
+    await userEvent.keyboard("j");
+    await expect.element(out(a)).not.toBeInTheDocument();
+    await btn(b).click();
+    await expect.element(out(b)).toBeVisible();
+    await btn(/Close b\.md/).click();
+    await userEvent.keyboard("k");
+    await btn(a).click();
+    await btn("+ Tag in note T", true).click();
+    await userEvent.keyboard("{Escape}1");
+    await expect.element(screen.getByText("Answer Approve? Press", { exact: false })).toBeVisible();
+    await btn("Revise", true).first().click();
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    expect(state.commands).toEqual([]);
+    const note = `[Caption] (${a})\nRevise (C · Caption):`;
+    await expect.element(screen.getByRole("textbox", { name: /Reason/ })).toHaveValue(note);
+    await userEvent.type(screen.getByRole("textbox", { name: "Edit file" }), "j1{Enter}");
+    expect([selectedRow()?.includes("Carousel"), state.commands]).toEqual([true, []]);
+    for (const x of [btn(/Approve/), btn("Refresh hash")]) await expect.element(x).toBeDisabled();
+    await expect.element(btn(/2\s+Revise/)).toBeEnabled();
+    await screen.getByRole("option", { name: /^Other / }).click();
+    await expect.element(btn(/Approve/)).toBeEnabled();
+    await screen.getByRole("option", { name: /^Carousel / }).click();
+    await btn("Save").click();
+    await browserPage.viewport(960, 800);
+    const dlg = screen.getByRole("dialog", { name: "Review file preview" });
+    await expect.element(dlg).toBeVisible();
+    await userEvent.keyboard("{Tab}{Tab}{Enter}j1{Enter}");
+    expect(state.commands).toEqual([]);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dlg).not.toBeInTheDocument();
+    await browserPage.viewport(1280, 800);
+    // A -> B -> A must permanently clear armed Approve.
+    await userEvent.keyboard("1");
+    state.snapshot = {
+      ...state.snapshot,
+      questions: [reviewQ("bot-rev", a, true, "rev-2"), reviewQ("other-rev", b)],
+    };
+    await screen.rerender(el());
+    state.snapshot = {
+      ...state.snapshot,
+      questions: [reviewQ("bot-rev", a, true, "rev-1"), reviewQ("other-rev", b)],
+    };
+    await screen.rerender(el());
+    await userEvent.keyboard("{Enter}");
+    expect(state.commands).toEqual([]);
+    // Unlisted run renders cleanly without looping.
+    state.unlisted = {
+      "unlisted-1": {
+        run: run("unlisted-1", "Unlisted"),
+        questions: [reviewQ("unlisted-1", c, true, "rev-u1")],
+      },
+    };
+    await screen.rerender(el("unlisted-1"));
+    await expect.element(btn(c)).toBeVisible();
+    // Filtered linked run: live revision update disarms; newly arrived review stays guarded by pending-file state.
+    state.snapshot = {
+      workflows: [],
+      runs: [run("filt-1", "Alpha"), run("filt-2", "Beta")],
+      questions: [reviewQ("filt-1", a, true, "rev-f1")],
+    };
+    await screen.rerender(el("filt-1"));
+    await userEvent.type(screen.getByRole("searchbox"), "zzz");
+    await screen.getByRole("heading", { name: "Alpha" }).click();
+    await userEvent.keyboard("1");
+    await expect.element(screen.getByText("Answer Approve? Press", { exact: false })).toBeVisible();
+    state.snapshot = {
+      ...state.snapshot,
+      questions: [reviewQ("filt-1", a, true, "rev-f2")],
+    };
+    await screen.rerender(el("filt-1"));
+    await expect.element(screen.getByText("rev-f2")).toBeVisible();
+    await expect
+      .element(screen.getByText("Answer Approve? Press", { exact: false }))
+      .not.toBeInTheDocument();
+    await userEvent.keyboard("{Enter}");
+    expect(state.commands).toEqual([]);
+    FileState.setProjectFileQueryData(environmentId, "C:/workspace/demo", b, "dirty");
+    await screen.rerender(el("filt-2"));
+    state.snapshot = {
+      ...state.snapshot,
+      questions: [reviewQ("filt-1", a, true, "rev-f2"), reviewQ("filt-2", b, true, "rev-f2b")],
+    };
+    await screen.rerender(el("filt-2"));
+    await expect.element(btn(/Approve/)).toBeDisabled();
+    FileState.confirmProjectFileQueryData(environmentId, "C:/workspace/demo", b, "dirty");
   });
 });
