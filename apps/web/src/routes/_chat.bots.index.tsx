@@ -1,13 +1,20 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 All Home defers gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
 import { workflowReferenceThreadId } from "@t3tools/client-runtime/workflows";
-import type { BotQuickDmPin, EnvironmentId, WorkflowRunSubject } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ChevronRightIcon, PinOffIcon } from "lucide-react";
+import { ChevronRightIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import * as Home from "../components/jeongu/jeonguBotsHome.logic";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../components/ui/select";
 import { SidebarInset, useSidebar } from "../components/ui/sidebar";
 import { activeReviewPanelTargetAtom } from "../components/workflows/reviewCard.logic";
 import { useWorkflowEnvironmentIds } from "../components/workflows/useWorkflowEnvironmentIds";
@@ -15,143 +22,131 @@ import { WorkflowInbox } from "../components/workflows/WorkflowInbox";
 import type { WorkflowPaneTab } from "../components/workflows/workflowPane.logic";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { isElectron } from "../env";
-import { persistClientSettingsUpdate, useClientSettings } from "../hooks/useSettings";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import * as RP from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { useEnvironments } from "../state/environments";
 import { jeonguWorkflowCountsAcross } from "../state/jeonguWorkflowCounts";
 
-const STRIP = "flex shrink-0 flex-wrap items-center gap-1.5 border-b px-4 py-1.5";
-const LBL = "text-2xs font-medium text-muted-foreground";
-const EMPTY = { runId: null as string | null, runOpen: false, tab: null as WorkflowPaneTab | null };
-const projLink = (projectKey: string) => <Link to="/bots/$projectKey" params={{ projectKey }} />;
-const unpin = (pin: BotQuickDmPin) =>
-  void persistClientSettingsUpdate((c) => ({
-    ...c,
-    botQuickDmPins: Home.toggleBotQuickDmPin(c.botQuickDmPins, pin),
-  }));
+type View = {
+  envId: EnvironmentId | null;
+  runId: string | null;
+  runOpen: boolean;
+  tab: WorkflowPaneTab | null;
+};
+const EMPTY: View = { envId: null, runId: null, runOpen: false, tab: null };
+const pLink = (projectKey: string) => <Link to="/bots/$projectKey" params={{ projectKey }} />;
 const readSurface = () => {
   const t = appAtomRegistry.get(activeReviewPanelTargetAtom);
   if (!t) return null;
-  const ref = RP.makeBotsPanelRef(t.environmentId, `${t.cwd}:${t.questionKey}`);
-  const st = RP.selectThreadRightPanelState(RP.useRightPanelStore.getState().byThreadKey, ref);
+  const st = RP.selectThreadRightPanelState(
+    RP.useRightPanelStore.getState().byThreadKey,
+    RP.makeBotsPanelRef(t.environmentId, `${t.cwd}:${t.questionKey}`),
+  );
   return st.isOpen ? (st.activeSurfaceId ?? "open") : null;
 };
 
 function BotsIndexPage() {
   const navigate = useNavigate();
   const sidebar = useSidebar();
+  const widePanel = useMediaQuery("xl");
   const envIds = useWorkflowEnvironmentIds();
+  const { presentationById } = useEnvironments();
   const groups = useSidebarProjectGroups();
-  const pins = useClientSettings((s) => s.botQuickDmPins);
   const counts = useAtomValue(jeonguWorkflowCountsAcross(JSON.stringify([...envIds].toSorted())));
   const boardRows = Home.buildAllBoardRows(groups, counts);
-  const showBoard = boardRows.length >= 2;
+  const showBoard = Home.shouldShowAllBoard(boardRows);
   const projects = Home.listSelectableProjects(groups, boardRows);
   const [tab, setTab] = useState<"needs-you" | "board">("needs-you");
   const [pickedEnv, setPickedEnv] = useState<EnvironmentId | null>(null);
-  const [view, setView] = useState(EMPTY);
+  const [view, setView] = useState<View>(EMPTY);
   const beforeRef = useRef<string | null>(null);
 
   const activeTab = tab === "board" && showBoard ? "board" : "needs-you";
-  const activeEnvId = pickedEnv && envIds.includes(pickedEnv) ? pickedEnv : (envIds[0] ?? null);
-  const tuck = () => {
-    if (sidebar.open && !sidebar.isMobile) sidebar.setOpen(false);
-  };
-  const tuckAnd = (fn: () => void) => {
-    tuck();
-    fn();
-  };
-  const openRef = (runId: string, ref: WorkflowRunSubject) => {
-    const tid = workflowReferenceThreadId(ref);
-    const next = tid === null ? { kind: ref.kind, key: ref.key } : { thread: tid };
-    tuckAnd(() => setView((v) => ({ ...v, runId, tab: next })));
-  };
+  const envId = pickedEnv && envIds.includes(pickedEnv) ? pickedEnv : (envIds[0] ?? null);
+  const cur = view.envId === envId ? view : EMPTY;
+  const envLabel = (id: EnvironmentId) => presentationById.get(id)?.entry.target.label ?? id;
+  const setV = (p: Partial<View>) =>
+    setView((v) => ({ ...(v.envId === envId ? v : EMPTY), ...p, envId }));
   const onInboxClick = (ev: React.MouseEvent) => {
     const after = readSurface();
     const hitPath = Boolean((ev.target as Element | null)?.closest("[data-review-path]"));
-    if (after !== null && (after !== beforeRef.current || hitPath)) tuck();
+    if (
+      widePanel &&
+      sidebar.open &&
+      !sidebar.isMobile &&
+      after !== null &&
+      (after !== beforeRef.current || hitPath)
+    )
+      sidebar.setOpen(false);
   };
-  const vTab = (k: "needs-you" | "board") => (activeTab === k ? "secondary" : "ghost");
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
-      <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
+      <WorkspacePageHeader electron={isElectron} className="gap-1.5 border-b">
         {!sidebar.open && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={() => sidebar.setOpen(true)}>
             <ChevronRightIcon className="size-3.5" />
-            <span>Sidebar</span>
+            Sidebar
           </Button>
         )}
-        <h1 className="truncate text-sm font-medium text-foreground">All Bots</h1>
-        <Button size="xs" variant={vTab("needs-you")} onClick={() => setTab("needs-you")}>
+        <h1 className="min-w-0 truncate text-sm font-medium text-foreground">All Bots</h1>
+        <Button
+          size="xs"
+          variant={activeTab === "needs-you" ? "secondary" : "ghost"}
+          onClick={() => setTab("needs-you")}
+        >
           Needs You
         </Button>
         {showBoard && (
-          <Button size="xs" variant={vTab("board")} onClick={() => setTab("board")}>
+          <Button
+            size="xs"
+            variant={activeTab === "board" ? "secondary" : "ghost"}
+            onClick={() => setTab("board")}
+          >
             All Board
           </Button>
         )}
-        {envIds.length > 1 &&
-          envIds.map((id) => (
-            <Button
-              key={id}
-              size="xs"
-              variant={activeEnvId === id ? "outline" : "ghost"}
-              onClick={() => {
-                setPickedEnv(id);
-                setView(EMPTY);
-              }}
-            >
-              {id}
-            </Button>
-          ))}
-        <Button className="ms-auto" render={<Link to="/bots/setup" />} size="xs" variant="outline">
-          Setup Architect
+        {envIds.length > 1 && envId && (
+          <Select
+            value={envId}
+            onValueChange={(v) => v !== null && setPickedEnv(v as EnvironmentId)}
+          >
+            <SelectTrigger size="sm" className="w-auto max-w-36 min-w-0" aria-label="Environment">
+              <SelectValue>{envLabel(envId)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup alignItemWithTrigger={false}>
+              {envIds.map((id) => (
+                <SelectItem key={id} value={id}>
+                  {envLabel(id)}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        )}
+        <Button
+          className="ms-auto shrink-0"
+          render={<Link to="/bots/setup" />}
+          size="xs"
+          variant="outline"
+        >
+          Setup
         </Button>
       </WorkspacePageHeader>
 
       {projects.length > 0 && (
-        <nav aria-label="Bot projects" className={`${STRIP} bg-muted/10`}>
-          <span className={LBL}>Projects</span>
+        <nav
+          aria-label="Bot projects"
+          className="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-muted/15 px-4 py-1.5"
+        >
+          <span className="text-2xs font-medium text-muted-foreground">Projects</span>
           {projects.map((p) => (
-            <Button key={p.projectKey} size="xs" variant="outline" render={projLink(p.projectKey)}>
+            <Button key={p.projectKey} size="xs" variant="outline" render={pLink(p.projectKey)}>
               <span className="max-w-40 truncate">{p.displayName}</span>
               {p.needsYou > 0 && <Badge variant="warning">{p.needsYou}</Badge>}
             </Button>
           ))}
         </nav>
-      )}
-
-      {pins.length > 0 && (
-        <div aria-label="Quick DM pins" className={`${STRIP} bg-muted/20`}>
-          <span className={LBL}>Quick DMs</span>
-          {pins.map((pin) => {
-            const t = Home.resolveQuickDmPinTarget(pin, groups);
-            const lbl = `${pin.botId} · ${t.projectName}`;
-            return (
-              <span
-                key={`${pin.environmentId}:${pin.workspaceRoot}:${pin.botId}`}
-                className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-0.5 text-xs"
-              >
-                {t.projectKey ? (
-                  <Link to="/bots/$projectKey" params={{ projectKey: t.projectKey }}>
-                    {lbl}
-                  </Link>
-                ) : (
-                  <span className="text-muted-foreground">{lbl}</span>
-                )}
-                <button
-                  type="button"
-                  aria-label={`Unpin ${pin.botId}`}
-                  onClick={() => unpin(pin)}
-                  className="cursor-pointer text-muted-foreground hover:text-foreground"
-                >
-                  <PinOffIcon className="size-3" />
-                </button>
-              </span>
-            );
-          })}
-        </div>
       )}
 
       {activeTab === "board" ? (
@@ -169,14 +164,14 @@ function BotsIndexPage() {
                 {row.active} active · {row.total} total
               </div>
               {row.projectKey && (
-                <Button size="xs" variant="outline" render={projLink(row.projectKey)}>
+                <Button size="xs" variant="outline" render={pLink(row.projectKey)}>
                   Open workspace
                 </Button>
               )}
             </div>
           ))}
         </div>
-      ) : activeEnvId ? (
+      ) : envId ? (
         <div
           className="flex min-h-0 min-w-0 flex-1 flex-col"
           onClickCapture={() => {
@@ -185,29 +180,37 @@ function BotsIndexPage() {
           onClick={onInboxClick}
         >
           <WorkflowInbox
-            environmentId={activeEnvId}
+            key={envId}
+            environmentId={envId}
             scope="needs-you"
-            selectedRunId={view.runId}
-            runOpen={view.runOpen}
-            shownTab={view.tab}
-            onOpenRunDetail={(id) =>
-              tuckAnd(() => setView((v) => ({ ...v, runId: id, runOpen: true })))
-            }
-            onCloseRunDetail={() => setView((v) => ({ ...v, runOpen: false }))}
-            onOpenRun={(runId) => setView((v) => ({ ...v, runId, tab: null }))}
-            onOpenReference={openRef}
-            onCloseLinked={() => setView((v) => ({ ...v, tab: null }))}
-            onOpenThread={(id, t) =>
-              tuckAnd(() => setView((v) => ({ ...v, runId: id, tab: { thread: t.threadId } })))
+            selectedRunId={cur.runId}
+            runOpen={cur.runOpen}
+            shownTab={cur.tab}
+            onOpenRunDetail={(runId) => setV({ runId, runOpen: true })}
+            onCloseRunDetail={() => setV({ runOpen: false })}
+            onOpenRun={(runId) => setV({ runId, tab: null })}
+            onOpenReference={(runId, ref) => {
+              const tid = workflowReferenceThreadId(ref);
+              setV({
+                runId,
+                tab: tid === null ? { kind: ref.kind, key: ref.key } : { thread: tid },
+              });
+            }}
+            onCloseLinked={() => setV({ tab: null })}
+            onOpenThread={(runId, t) =>
+              setV({
+                runId,
+                tab: { thread: t.threadId, ...(t.environmentId ? { env: t.environmentId } : {}) },
+              })
             }
             onOpenDefinitions={() =>
-              void navigate({ to: "/workflows", search: { env: activeEnvId, definitions: true } })
+              void navigate({ to: "/workflows", search: { env: envId, definitions: true } })
             }
           />
         </div>
       ) : (
         <p className="p-6 text-sm text-muted-foreground">
-          No workflow-enabled environment connected. Use Setup Architect to configure a team.
+          No workflow-enabled environment connected. Use Setup to configure a team.
         </p>
       )}
     </SidebarInset>
