@@ -127,14 +127,30 @@ export const buildWarmMakerStep = Effect.fn("team.warmMaker")(function* <A = str
   }
   const { stagingDir, rolePolicy, thread: _unused, ...rest } = input;
   const model = yield* requireEffort(rest.model, "maker");
+  if (rolePolicy?.allowWorkflowControl === true)
+    return yield* teamError("UNSAFE_POLICY", "allowWorkflowControl");
   const isClaude =
     WorkflowAgents.modelFamilyOf(undefined, model.instanceId, model.model) === "claude";
   const dir = stagingDir?.trim();
-  if (!rolePolicy && isClaude && !dir) return yield* teamError("UNSAFE_PATH", "stagingDir");
-  const def: WorkflowRolePolicy = isClaude
-    ? { writeRoots: [dir!], disallowedTools: ["Bash", "PowerShell"], allowWorkflowControl: false }
-    : { allowWorkflowControl: false };
-  return { ...rest, rolePolicy: rolePolicy ?? def };
+  if (isClaude) {
+    if (dir && rolePolicy?.writeRoots !== undefined)
+      return yield* teamError("UNSAFE_POLICY", "writeRoots");
+    const roots = rolePolicy?.writeRoots ?? (dir ? [dir] : undefined);
+    if (!roots?.length) return yield* teamError("UNSAFE_PATH", "stagingDir");
+    const disallowedTools = [
+      ...new Set(["Bash", "PowerShell", ...(rolePolicy?.disallowedTools ?? [])]),
+    ];
+    return {
+      ...rest,
+      rolePolicy: {
+        ...rolePolicy,
+        writeRoots: roots,
+        disallowedTools,
+        allowWorkflowControl: false,
+      },
+    };
+  }
+  return { ...rest, rolePolicy: { ...rolePolicy, allowWorkflowControl: false } };
 });
 
 type Verdict = typeof CriticVerdictSchema.Type;

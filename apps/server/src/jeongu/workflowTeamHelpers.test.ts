@@ -81,9 +81,10 @@ it.live("BU-6a: Coordinator, RunContext-bound Warm Maker, and Gated Critic", () 
             cr([{ stepName: "cli", result: stalePass! }], gemini),
           ]);
         }
+        const base = { project: "ig", brief: "D1", model: claude, stagingDir: "/s/r1" };
         const m1 = yield* Api.agent(
           "m1",
-          yield* mk({ project: "ig", brief: "D1", model: claude, stagingDir: "/s/r1" }),
+          yield* mk({ ...base, rolePolicy: { allowDelegation: false } }),
         );
         leaked = yield* Api.bindWarmMakerThread(m1.thread);
         const m2 = yield* Api.agent("m2", yield* mk({ brief: "D2", thread: leaked }));
@@ -99,6 +100,8 @@ it.live("BU-6a: Coordinator, RunContext-bound Warm Maker, and Gated Critic", () 
             ? yield* Effect.all([
                 codeOf(mk({ brief: "M", thread: leaked, rolePolicy: { writeRoots: ["/x"] } })),
                 codeOf(mk({ brief: "M", thread: leaked, stagingDir: "/s/r1" } as never)),
+                codeOf(mk({ ...base, rolePolicy: { writeRoots: ["/other"] } })),
+                codeOf(mk({ ...base, rolePolicy: { allowWorkflowControl: true } })),
                 cr([], gemini),
                 cr([{ stepName: "missing", result: ck }], gemini),
                 cr(checks, claude),
@@ -153,47 +156,34 @@ it.live("BU-6a: Coordinator, RunContext-bound Warm Maker, and Gated Critic", () 
         wfs.waitFor(s.runId, (r) => r.status === "completed"),
       );
     const by = (step: string) => starts.find((s) => s.origin.step === step)!;
+    const expectErrors =
+      "IMMUTABLE_ROLE IMMUTABLE_THREAD_OPTION UNSAFE_POLICY UNSAFE_POLICY MISSING_CHECK MISSING_CHECK CRITIC_FAMILY MISSING_EFFORT".split(
+        " ",
+      );
     eq((yield* run("happy", "h1")).result, {
       route: "delegate",
-      errors: [
-        "IMMUTABLE_ROLE",
-        "IMMUTABLE_THREAD_OPTION",
-        "MISSING_CHECK",
-        "MISSING_CHECK",
-        "CRITIC_FAMILY",
-        "MISSING_EFFORT",
-      ],
+      errors: expectErrors,
       reused: true,
       skipped: false,
       failedChecks: [],
       verdict: "pass",
     });
+    const crStep = by("critic");
+    eq(by("m1").launch?.rolePolicy, {
+      allowDelegation: false,
+      writeRoots: ["/s/r1"],
+      disallowedTools: ["Bash", "PowerShell"],
+      allowWorkflowControl: false,
+    });
     eq(
-      [
-        by("m1").launch?.rolePolicy,
-        by("m2").thread,
-        by("m2").launch?.rolePolicy,
-        by("critic").excludeFamily,
-        by("critic").launch?.rolePolicy?.readOnly,
-      ],
-      [
-        {
-          writeRoots: ["/s/r1"],
-          disallowedTools: ["Bash", "PowerShell"],
-          allowWorkflowControl: false,
-        },
-        "t:m1",
-        undefined,
-        "claude",
-        true,
-      ],
+      [by("m2").thread, by("m2").launch?.rolePolicy, crStep.excludeFamily],
+      ["t:m1", undefined, "claude"],
     );
-    eq((yield* run("cross-run", "h2")).result, [
-      "RUN_MISMATCH",
-      "RUN_MISMATCH",
-      "RUN_MISMATCH",
-      "MISSING_CHECK",
-    ]);
+    assert.isTrue(crStep.launch?.rolePolicy?.readOnly);
+    eq(
+      (yield* run("cross-run", "h2")).result,
+      "RUN_MISMATCH RUN_MISMATCH RUN_MISMATCH MISSING_CHECK".split(" "),
+    );
     const n = starts.length;
     const r3 = (yield* run("gate-fail", "h3")).result as {
       skipped: boolean;
