@@ -1,7 +1,8 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { useClosedViewStore } from "~/closedViewStore";
 import {
   makeBotsPanelRef,
   migratePersistedRightPanelState,
@@ -152,28 +153,48 @@ describe("reviewCard.logic", () => {
     expect(scopedThreadKey(refA)).not.toBe(scopedThreadKey(refB));
     expect(scopedThreadKey(refA)).not.toBe(scopedThreadKey(refEnvB));
 
+    const realRef = { environmentId: envA, threadId: ThreadId.make("real-thread") };
+    const [kA, kR] = [scopedThreadKey(refA), scopedThreadKey(realRef)];
+    useClosedViewStore.setState({ entries: [] });
     const store = useRightPanelStore.getState();
     store.openFile(refA, "brief.md", undefined, "kept");
     store.openFile(refB, "brief.md", undefined, "preview");
-
+    store.setThreadPanelOpen(refA, "inline", false);
+    store.setThreadPanelOpen(realRef, "inline", false);
+    store.openFile(realRef, "src/app.ts", undefined, "kept");
     const stateA = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
     const stateB = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB);
     expect(stateA.surfaces).toHaveLength(1);
-    expect(stateA.surfaces[0]).toMatchObject({ kind: "file", relativePath: "brief.md" });
     expect("tabMode" in stateA.surfaces[0]!).toBe(false);
     expect(stateB.surfaces[0]).toMatchObject({
       kind: "file",
       relativePath: "brief.md",
       tabMode: "preview",
     });
-
-    const persisted = migratePersistedRightPanelState({
-      byThreadKey: { [scopedThreadKey(refA)]: stateA },
-      threadPanelVisibilityByThreadKey: {},
-    });
-    expect(persisted.byThreadKey).toEqual({});
-
     store.closeAllSurfaces(refA);
     store.closeAllSurfaces(refB);
+    expect(useClosedViewStore.getState().entries).toEqual([]);
+    store.closeAllSurfaces(realRef);
+    expect(useClosedViewStore.getState().entries).toHaveLength(1);
+    const part = useRightPanelStore.persist.getOptions().partialize!(
+      useRightPanelStore.getState(),
+    ) as {
+      byThreadKey: Record<string, unknown>;
+      threadPanelVisibilityByThreadKey: Record<string, unknown>;
+    };
+    expect([part.byThreadKey[kA], part.threadPanelVisibilityByThreadKey[kA]]).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(part.threadPanelVisibilityByThreadKey[kR]).toBeDefined();
+    const vis = { inlineOpen: false, popoverOpen: false };
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: { [kA]: stateA },
+      threadPanelVisibilityByThreadKey: { [kA]: vis, [kR]: vis },
+    });
+    expect(migrated.byThreadKey).toEqual({});
+    expect(Object.keys(migrated.threadPanelVisibilityByThreadKey)).toEqual([kR]);
+    store.removeThread(realRef);
+    useClosedViewStore.setState({ entries: [] });
   });
 });

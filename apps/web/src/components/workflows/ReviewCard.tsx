@@ -4,7 +4,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { type EnvironmentId } from "@t3tools/contracts";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -35,24 +35,21 @@ const CHECK_STATUS_CLASS = {
   warn: "text-warning-foreground",
   fail: "text-destructive-foreground",
 } as const;
+const SECTION_HEADING = "text-xs font-semibold uppercase tracking-wide";
 
-function PathAction({
-  path,
-  safe,
-  onOpen,
-}: {
+function PathAction(props: {
   readonly path: string;
   readonly safe: boolean;
   readonly onOpen: () => void;
 }) {
-  if (!safe) {
+  if (!props.safe) {
     return (
       <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
         <span
-          data-review-unsafe-path={path}
+          data-review-unsafe-path={props.path}
           className="max-w-full truncate rounded-sm border border-dashed px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
         >
-          {path}
+          {props.path}
         </span>
         <Badge size="sm" variant="error">
           <T>Unsafe path</T>
@@ -63,32 +60,16 @@ function PathAction({
   return (
     <button
       type="button"
-      data-review-path={path}
-      onClick={onOpen}
+      data-review-path={props.path}
+      onClick={props.onOpen}
       className="inline-flex max-w-full cursor-pointer items-center rounded-sm border bg-muted/40 px-1.5 py-0.5 font-mono text-2xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
     >
-      <span className="truncate">{path}</span>
+      <span className="truncate">{props.path}</span>
     </button>
   );
 }
 
-/**
- * 2-layer review card for `request.data.review` (sibling of `DecisionCard`).
- * Renders workflow strings as plain text, blocks unsafe paths, opens safe items in untouched
- * `FilePreviewPanel` via `BOTS_PANEL_REF`, and supports live `workflows.rehashQuestion`.
- */
-export function ReviewCard({
-  environmentId,
-  runId,
-  questionName,
-  review,
-  revisionHash,
-  note,
-  locked,
-  showTagShortcut = false,
-  onInsertNote,
-  onRehashed,
-}: {
+export function ReviewCard(props: {
   readonly environmentId: EnvironmentId;
   readonly runId: string;
   readonly questionName: string;
@@ -100,6 +81,7 @@ export function ReviewCard({
   readonly onInsertNote: (nextNote: string) => void;
   readonly onRehashed?: (nextRevisionHash: string) => void;
 }) {
+  const { environmentId, runId, questionName, review, revisionHash, note, locked } = props;
   const gt = useGT();
   const m = useMessages();
   const setActivePanelTarget = useAtomSet(activeReviewPanelTargetAtom);
@@ -116,7 +98,7 @@ export function ReviewCard({
 
   const openSafeFile = (rawPath: string) => {
     const resolved = resolveSafeReviewFile(review.projectRoot, rawPath);
-    if (resolved === null) return;
+    if (!resolved) return;
     setActivePanelTarget({ environmentId, cwd: resolved.cwd });
     useRightPanelStore
       .getState()
@@ -132,18 +114,15 @@ export function ReviewCard({
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) return;
       const failure = squashAtomCommandFailure(result);
-      const detail =
-        failure && typeof failure === "object"
-          ? "problem" in failure && typeof failure.problem === "string" && failure.problem !== ""
-            ? failure.problem
-            : "message" in failure && typeof failure.message === "string" && failure.message !== ""
-              ? failure.message
-              : null
-          : null;
-      setRehashError(detail ?? String(failure ?? gt`Could not refresh hash.`));
+      const rec =
+        failure && typeof failure === "object" ? (failure as Record<string, unknown>) : null;
+      const msg =
+        (typeof rec?.problem === "string" && rec.problem) ||
+        (typeof rec?.message === "string" && rec.message);
+      setRehashError(msg || String(failure ?? gt`Could not refresh hash.`));
       return;
     }
-    onRehashed?.(result.value.revisionHash);
+    props.onRehashed?.(result.value.revisionHash);
   };
 
   return (
@@ -177,10 +156,8 @@ export function ReviewCard({
       ) : null}
 
       <section data-review-section="items">
-        <h4 className="text-xs font-semibold uppercase tracking-wide text-foreground">
-          <T>
-            Items (<Var>{review.items.length}</Var>)
-          </T>
+        <h4 className={`${SECTION_HEADING} text-foreground`}>
+          {gt`Items (${review.items.length})`}
         </h4>
         <ul className="mt-1.5 space-y-2">
           {review.items.map((item) => (
@@ -204,10 +181,10 @@ export function ReviewCard({
                   size="xs"
                   variant="ghost"
                   disabled={locked}
-                  onClick={() => onInsertNote(appendReviewItemTag(note, item))}
+                  onClick={() => props.onInsertNote(appendReviewItemTag(note, item))}
                 >
                   <T>+ Tag in note</T>
-                  {showTagShortcut && item.id === defaultTagId ? <Kbd>T</Kbd> : null}
+                  {props.showTagShortcut && item.id === defaultTagId ? <Kbd>T</Kbd> : null}
                 </Button>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
@@ -235,17 +212,15 @@ export function ReviewCard({
         </ul>
       </section>
 
-      {review.pinnedInputs.length > 0 ? (
+      {review.pinnedInputs.length > 0 && (
         <section data-review-section="pinned-inputs">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            <T>
-              Pinned inputs (<Var>{review.pinnedInputs.length}</Var>)
-            </T>
+          <h4 className={`${SECTION_HEADING} text-muted-foreground`}>
+            {gt`Pinned inputs (${review.pinnedInputs.length})`}
           </h4>
           <ul className="mt-1 flex flex-wrap gap-1.5">
             {review.pinnedInputs.map((input) => (
               <li key={input.path} className="inline-flex items-center gap-1 text-xs">
-                {input.label ? <span className="text-muted-foreground">{input.label}:</span> : null}
+                {input.label && <span className="text-muted-foreground">{input.label}:</span>}
                 <PathAction
                   path={input.path}
                   safe={input.pathSafe}
@@ -255,14 +230,12 @@ export function ReviewCard({
             ))}
           </ul>
         </section>
-      ) : null}
+      )}
 
-      {review.checks.length > 0 ? (
+      {review.checks.length > 0 && (
         <section data-review-section="checks">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-foreground">
-            <T>
-              Checks (<Var>{review.checks.length}</Var>)
-            </T>
+          <h4 className={`${SECTION_HEADING} text-foreground`}>
+            {gt`Checks (${review.checks.length})`}
           </h4>
           <ul className="mt-1.5 space-y-1.5">
             {review.checks.map((check, index) => {
@@ -288,23 +261,23 @@ export function ReviewCard({
                         {m(provenance.label)}
                       </Badge>
                     </div>
-                    {check.status === "fail" || check.status === "warn" ? (
+                    {(check.status === "fail" || check.status === "warn") && (
                       <Button
                         size="xs"
                         variant="outline"
                         disabled={locked}
                         onClick={() =>
-                          onInsertNote(appendReviewCheckReviseNote(note, check, review.items))
+                          props.onInsertNote(appendReviewCheckReviseNote(note, check, review.items))
                         }
                       >
                         <T>Revise</T>
                       </Button>
-                    ) : null}
+                    )}
                   </div>
-                  {check.detail ? (
+                  {check.detail && (
                     <p className="mt-1 break-words text-muted-foreground">{check.detail}</p>
-                  ) : null}
-                  {check.sourcePath !== undefined ? (
+                  )}
+                  {check.sourcePath !== undefined && (
                     <div className="mt-1">
                       <PathAction
                         path={check.sourcePath}
@@ -312,13 +285,13 @@ export function ReviewCard({
                         onOpen={() => openSafeFile(check.sourcePath!)}
                       />
                     </div>
-                  ) : null}
+                  )}
                 </li>
               );
             })}
           </ul>
         </section>
-      ) : null}
+      )}
     </div>
   );
 }
