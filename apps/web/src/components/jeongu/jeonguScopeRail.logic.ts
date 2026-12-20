@@ -2,6 +2,7 @@ import type { EnvironmentId, WorkflowCounts } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 
 export const JEONGU_SCOPE_RAIL_WIDTH_PX = 48;
+const MAX_SCOPE_PARAM_LENGTH = 4_096;
 export type ActiveScope =
   | { readonly kind: "code" | "all" | "setup" | "settings" }
   | { readonly kind: "project"; readonly projectKey: string };
@@ -20,13 +21,14 @@ export interface ScopeRailProjectSource {
 export function parseScopeSearchParam(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const s = raw.trim();
-  if (!s || s.length > 200) return undefined;
+  if (!s || s.length > MAX_SCOPE_PARAM_LENGTH) return undefined;
   return [...s].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f) ? undefined : s;
 }
 
-export function validateThreadScopeSearch(raw: Record<string, unknown>) {
-  const scope = parseScopeSearchParam(raw.scope);
-  return scope === undefined ? {} : { scope };
+export function validateThreadScopeSearch(raw: Record<string, unknown>): {
+  readonly scope?: string | undefined;
+} {
+  return { scope: parseScopeSearchParam(raw.scope) };
 }
 
 export function resolveActiveScope(
@@ -71,8 +73,10 @@ export function summarizeScopeRail(
 ) {
   const allAttention = { needsYou: 0, active: 0 };
   for (const c of countsByEnv.values()) {
-    allAttention.needsYou += c.needsYou;
-    allAttention.active += c.active;
+    for (const entry of Object.values(c.byProject ?? {})) {
+      allAttention.needsYou += entry.needsYou;
+      allAttention.active += entry.active;
+    }
   }
   const projects = groups
     .filter((g) => !g.archived && !g.isScratch)

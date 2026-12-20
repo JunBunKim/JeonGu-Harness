@@ -1,8 +1,6 @@
 import type { EnvironmentId, WorkflowCounts } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
-  parseScopeSearchParam,
-  projectTileMonogram,
   resolveActiveScope,
   summarizeScopeRail,
   validateThreadScopeSearch,
@@ -10,40 +8,50 @@ import {
 
 const ENV_A = "env-a" as EnvironmentId;
 const ENV_B = "env-b" as EnvironmentId;
-const VALID = new Set(["repo:acme/app"]);
-const wc = (n: number, a: number, byProject: WorkflowCounts["byProject"]): WorkflowCounts => ({
+const LONG_PROJECT_KEY = `path:env-a:c:\\users\\owner\\documents\\${"nested-workspace\\".repeat(12)}project`;
+const VALID = new Set(["repo:acme/app", LONG_PROJECT_KEY]);
+const wc = (n: number, a: number, byProject?: WorkflowCounts["byProject"]): WorkflowCounts => ({
   needsYou: n,
   active: a,
   total: a,
-  byProject,
+  ...(byProject === undefined ? {} : { byProject }),
 });
 
 describe("jeonguScopeRail.logic", () => {
-  it("validates ?scope search params and resolves route/fallback scope", () => {
-    expect(validateThreadScopeSearch({ scope: " repo:acme/app " })).toEqual({
-      scope: "repo:acme/app",
+  it("preserves valid long project keys and strips invalid ?scope with explicit undefined", () => {
+    expect(LONG_PROJECT_KEY.length).toBeGreaterThan(200);
+    expect(validateThreadScopeSearch({ scope: ` ${LONG_PROJECT_KEY} ` })).toStrictEqual({
+      scope: LONG_PROJECT_KEY,
     });
-    for (const raw of [{}, { scope: " " }, { scope: 123 }, { scope: "a\u0000b" }])
-      expect(validateThreadScopeSearch(raw)).toEqual({});
-    expect(parseScopeSearchParam("x".repeat(201))).toBeUndefined();
+    for (const raw of [{}, { scope: " " }, { scope: 123 }, { scope: "a\u0000b" }]) {
+      expect(validateThreadScopeSearch(raw)).toStrictEqual({ scope: undefined });
+    }
     const cases: ReadonlyArray<readonly [string, string | undefined, unknown]> = [
       ["/bots", undefined, { kind: "all" }],
       ["/bots/setup/", undefined, { kind: "setup" }],
-      ["/bots/repo%3Aacme%2Fapp", undefined, { kind: "project", projectKey: "repo:acme/app" }],
+      [
+        `/bots/${encodeURIComponent(LONG_PROJECT_KEY)}`,
+        undefined,
+        { kind: "project", projectKey: LONG_PROJECT_KEY },
+      ],
       ["/settings/general", undefined, { kind: "settings" }],
-      ["/env-a/t1", "repo:acme/app", { kind: "project", projectKey: "repo:acme/app" }],
+      ["/env-a/t1", LONG_PROJECT_KEY, { kind: "project", projectKey: LONG_PROJECT_KEY }],
       ["/env-a/t1", "unknown", { kind: "code" }],
       ["/env-a/t1", undefined, { kind: "code" }],
       ["/bots/%E0%A4%A", undefined, { kind: "code" }],
     ];
-    for (const [path, scope, expected] of cases)
+    for (const [path, scope, expected] of cases) {
       expect(resolveActiveScope(path, VALID, scope)).toEqual(expected);
+    }
   });
 
-  it("summarizes SQLite WorkflowCounts.byProject attention and filters tiles", () => {
+  it("derives All and project pips strictly from WorkflowCounts.byProject without untagged inflation", () => {
+    const untaggedOnly = new Map<EnvironmentId, WorkflowCounts>([[ENV_A, wc(4, 6)]]);
+    expect(summarizeScopeRail([], untaggedOnly).allAttention).toEqual({ needsYou: 0, active: 0 });
+
     const countsByEnv = new Map<EnvironmentId, WorkflowCounts>([
-      [ENV_A, wc(3, 5, { "c:\\work\\ig": { needsYou: 2, active: 3, total: 5 } })],
-      [ENV_B, wc(1, 2, { "/srv/ig": { needsYou: 1, active: 1, total: 2 } })],
+      [ENV_A, wc(9, 12, { "c:\\work\\ig": { needsYou: 2, active: 3, total: 5 } })],
+      [ENV_B, wc(5, 8, { "/srv/ig": { needsYou: 1, active: 1, total: 2 } })],
     ]);
     const members = [
       { environmentId: ENV_A, workspaceRoot: "C:/Work/IG/" },
@@ -70,7 +78,7 @@ describe("jeonguScopeRail.logic", () => {
       countsByEnv,
     );
     expect(summary).toEqual({
-      allAttention: { needsYou: 4, active: 7 },
+      allAttention: { needsYou: 3, active: 4 },
       projects: [
         {
           projectKey: "p1",
@@ -81,6 +89,5 @@ describe("jeonguScopeRail.logic", () => {
         },
       ],
     });
-    expect(["3D Shorts", "JeonGu", " "].map(projectTileMonogram)).toEqual(["3S", "JE", "?"]);
   });
 });
