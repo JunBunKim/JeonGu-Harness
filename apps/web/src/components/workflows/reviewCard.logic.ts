@@ -4,6 +4,7 @@ import {
   type ParsedWorkflowReviewCheck,
   type ParsedWorkflowReviewItem,
 } from "@t3tools/client-runtime/workflows";
+import { type EnvironmentId } from "@t3tools/contracts";
 import { normalizeProjectPathForDispatch } from "@t3tools/shared/path";
 import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
 import { Atom } from "effect/reactivity";
@@ -16,7 +17,12 @@ export {
   type ParsedWorkflowReviewItem as ReviewCardItem,
 };
 
-export const reviewFileRootsAtom = Atom.make<ReadonlyMap<string, string>>(new Map()).pipe(
+export interface ActiveReviewPanelTarget {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+}
+
+export const activeReviewPanelTargetAtom = Atom.make<ActiveReviewPanelTarget | null>(null).pipe(
   Atom.keepAlive,
 );
 

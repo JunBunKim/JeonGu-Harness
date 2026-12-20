@@ -9,18 +9,18 @@ import { RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { BOTS_PANEL_REF, useRightPanelStore } from "~/rightPanelStore";
+import { makeBotsPanelRef, useRightPanelStore } from "~/rightPanelStore";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import {
+  activeReviewPanelTargetAtom,
   appendReviewCheckReviseNote,
   appendReviewItemTag,
   pickDefaultTagItem,
   REVIEW_PROVENANCE_META,
-  reviewFileRootsAtom,
   resolveSafeReviewFile,
   type ReviewCardData,
 } from "./reviewCard.logic";
@@ -102,7 +102,7 @@ export function ReviewCard({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const setFileRoots = useAtomSet(reviewFileRootsAtom);
+  const setActivePanelTarget = useAtomSet(activeReviewPanelTargetAtom);
   const canRehash = useAtomValue(
     serverEnvironment.rehashWorkflowQuestion.permissionAtom(environmentId),
   );
@@ -117,8 +117,10 @@ export function ReviewCard({
   const openSafeFile = (rawPath: string) => {
     const resolved = resolveSafeReviewFile(review.projectRoot, rawPath);
     if (resolved === null) return;
-    setFileRoots((current) => new Map(current).set(`file:${resolved.relativePath}`, resolved.cwd));
-    useRightPanelStore.getState().openFile(BOTS_PANEL_REF, resolved.relativePath);
+    setActivePanelTarget({ environmentId, cwd: resolved.cwd });
+    useRightPanelStore
+      .getState()
+      .openFile(makeBotsPanelRef(environmentId, resolved.cwd), resolved.relativePath);
   };
 
   const handleRehash = async () => {

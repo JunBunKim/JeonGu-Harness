@@ -1,4 +1,13 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
+
+import {
+  makeBotsPanelRef,
+  migratePersistedRightPanelState,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "~/rightPanelStore";
 
 import {
   appendReviewCheckReviseNote,
@@ -131,5 +140,40 @@ describe("reviewCard.logic", () => {
     expect(prefill).toContain("Slide 1");
     expect(prefill).toContain("Headline clips on right margin");
     expect(appendReviewCheckReviseNote(prefill, parsed.checks[1]!, parsed.items)).toBe(prefill);
+  });
+
+  it("isolates bots file-preview panel refs per (environmentId, projectRoot) and keeps them session-only", () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const refA = makeBotsPanelRef(envA, "C:\\proj-a\\");
+    const refB = makeBotsPanelRef(envA, "C:\\proj-b");
+    const refEnvB = makeBotsPanelRef(envB, "C:\\proj-a");
+
+    expect(scopedThreadKey(refA)).not.toBe(scopedThreadKey(refB));
+    expect(scopedThreadKey(refA)).not.toBe(scopedThreadKey(refEnvB));
+
+    const store = useRightPanelStore.getState();
+    store.openFile(refA, "brief.md", undefined, "kept");
+    store.openFile(refB, "brief.md", undefined, "preview");
+
+    const stateA = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    const stateB = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB);
+    expect(stateA.surfaces).toHaveLength(1);
+    expect(stateA.surfaces[0]).toMatchObject({ kind: "file", relativePath: "brief.md" });
+    expect("tabMode" in stateA.surfaces[0]!).toBe(false);
+    expect(stateB.surfaces[0]).toMatchObject({
+      kind: "file",
+      relativePath: "brief.md",
+      tabMode: "preview",
+    });
+
+    const persisted = migratePersistedRightPanelState({
+      byThreadKey: { [scopedThreadKey(refA)]: stateA },
+      threadPanelVisibilityByThreadKey: {},
+    });
+    expect(persisted.byThreadKey).toEqual({});
+
+    store.closeAllSurfaces(refA);
+    store.closeAllSurfaces(refB);
   });
 });

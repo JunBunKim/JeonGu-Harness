@@ -4,6 +4,7 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -162,6 +163,18 @@ export const BOTS_PANEL_REF = scopeThreadRef(
   ThreadId.make("bots-panel"),
 );
 
+/** Per-`(environmentId, projectRoot)` panel ref so review roots never collide on shared paths. */
+export const makeBotsPanelRef = (
+  environmentId: EnvironmentId,
+  projectRoot: string,
+): ScopedThreadRef =>
+  scopeThreadRef(
+    environmentId,
+    ThreadId.make(
+      `bots-panel:${encodeURIComponent(normalizeProjectPathForComparison(projectRoot))}`,
+    ),
+  );
+
 /**
  * The pull-request, issues and workflows pages' shared panels are session
  * state: reopening the app should show the list, not last session's tabs and detail fetches.
@@ -170,7 +183,8 @@ const isPullRequestsPanelKey = (threadKey: string) =>
   threadKey.endsWith(":pull-requests-panel") ||
   threadKey.endsWith(":issues-panel") ||
   threadKey.endsWith(":workflows-panel") ||
-  threadKey.endsWith(":bots-panel");
+  threadKey.endsWith(":bots-panel") ||
+  threadKey.includes(":bots-panel:");
 
 export interface ThreadRightPanelState {
   isOpen: boolean;
