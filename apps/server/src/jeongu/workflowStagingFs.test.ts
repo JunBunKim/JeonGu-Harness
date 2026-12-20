@@ -5,7 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { normalizeProjectPathForComparison as normCmp } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
@@ -18,7 +18,9 @@ import { workflow } from "../workflows/workflow.ts";
 import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import * as WorkflowEngine from "../workflows/WorkflowEngine.ts";
 import * as Workflows from "../workflows/Workflows.ts";
+import { hashFileStreaming } from "./workflowReview.ts";
 import { archiveRejectedStagingRun } from "./workflowStagingFs.ts";
+import * as PromoteCore from "./workflowStagingPromoteCore.ts";
 import { WorkflowStepAuditStore } from "./workflowStepAudit.ts";
 
 const STEP = "archive-rejected-staging";
@@ -191,4 +193,172 @@ it.live(
       ),
     );
   },
+);
+
+it.effect("validates promotion core targets, WAL, moves, ownership, and EXDEV safety", () =>
+  Effect.promise(async () => {
+    const tmp = NodeFS.realpathSync(NodeFS.mkdtempSync(j(NodeOS.tmpdir(), "promote-core-")));
+    const [pfs, P, eq] = [NodeFS.promises, PromoteCore, assert.deepStrictEqual];
+    const { link: origLink, open: origOpen, rename: origRename } = pfs;
+    const rej = (p: Promise<unknown>, code: string) => expect(p).rejects.toMatchObject({ code });
+    const at = (p: string) => j(tmp, p);
+    const rd = (p: string) => NodeFS.readFileSync(p, "utf8");
+    const ex = (p: string) => NodeFS.existsSync(p);
+    try {
+      const [sA, bk] = [".jeongu/bot-staging/r1/a.txt", ".jeongu/bot-backup/r1-replaced"];
+      const rev = (tp: string) =>
+        ({ projectRoot: tmp, items: [{ path: sA, targetPath: tp }] }) as never;
+      eq(P.resolvePromoteTargets("r1", rev("out/a.txt")), [{ s: sA, d: "out/a.txt" }]);
+      assert.throws(() => P.resolvePromoteTargets("r1", rev(".jeongu/bot-backup/x")));
+      const [wal, e1] = [at(".promote.json"), { s: sA, d: "out/a.txt", h: "h1", st: 1 as const }];
+      const v: PromoteCore.PromoteWal = { meta: [1, "r1", "s", "h", bk], entries: [e1] };
+      const dOk = { promoted: ["out/a.txt"], backedUp: [], revisionHash: "h" };
+      const done: PromoteCore.PromoteWal = { ...v, entries: [{ ...e1, st: 2 }], done: dOk };
+      writeFile(wal, JSON.stringify(done));
+      eq(await P.readPromoteWal(wal, "r1", "s"), done);
+      for (const bad of [
+        { ...v, entries: [{}] },
+        { ...v, entries: [{ ...e1, st: 3 }] },
+        { ...v, entries: [{ s: ".jeongu/bot-staging/r2/a.txt", d: "out/a.txt" }] },
+        { ...v, entries: [e1, { s: ".jeongu/bot-staging/r1/A.txt", d: "out/b.txt" }] },
+        { ...v, entries: [{ s: sA, d: "out/a.txt" }], done: dOk },
+        { ...done, done: { ...dOk, promoted: ["other.txt"] } },
+        { ...done, done: { ...dOk, revisionHash: "wrong" } },
+        { ...v, rolledBack: true, failed: ["REVISION_MISMATCH", "r1"] },
+      ]) {
+        writeFile(wal, JSON.stringify(bad));
+        await rej(P.readPromoteWal(wal, "r1", "s"), "UNSAFE_PATH");
+      }
+      const [src, dst, b] = [at("src.txt"), at("dst.txt"), (f: string) => at(`${bk}/${f}`)];
+      const mv = (f: string, s = src) => P.mvInRoot(tmp, `${bk}/${f}`, s);
+      const h = (f: string) => at(P.backupHoldRel(`${bk}/${f}`));
+      const w = writeFile;
+      const onRen = (fn: () => void) => {
+        pfs.rename = (async (a, b2) => (await origRename(a, b2), fn())) as typeof origRename;
+      };
+      w(src, "staged");
+      w(b("keep.txt"), "existing");
+      await rej(mv("keep.txt"), "EEXIST");
+      onRen(() => w(b("race.txt"), "raced"));
+      await rej(mv("race.txt"), "EEXIST");
+      eq([rd(b("race.txt")), rd(src)], ["raced", "staged"]);
+      onRen(() => {
+        throw fsErr("EIO");
+      });
+      await rej(mv("eio.txt"), "EIO");
+      eq(rd(src), "staged");
+      onRen(() => (w(b("strand.txt"), "raced2"), w(src, "editor")));
+      const eStr = await mv("strand.txt").catch((e) => e);
+      pfs.rename = origRename;
+      eq(
+        [eStr?.code, rd(at(eStr.subject)), rd(b("strand.txt")), rd(src)],
+        ["ROLLBACK_INCOMPLETE", "staged", "raced2", "editor"],
+      );
+      w(h("crash.txt"), "crashed-orig");
+      eq(rd(await mv("crash.txt", at("absent.txt"))), "crashed-orig");
+      w(b("coll.txt"), "other-backup");
+      w(h("coll.txt"), "held-orig");
+      await rej(mv("coll.txt", at("restored.txt")), "EEXIST");
+      eq([rd(at("restored.txt")), rd(b("coll.txt"))], ["held-orig", "other-backup"]);
+      w(h("done.txt"), "archived-v1");
+      await pfs.link(h("done.txt"), b("done.txt"));
+      eq(await mv("done.txt", at("no-alias.txt")), b("done.txt"));
+      eq([rd(b("done.txt")), ex(at("no-alias.txt")) || ex(h("done.txt"))], ["archived-v1", false]);
+      w(h("rb.txt"), "rb-orig");
+      await pfs.link(h("rb.txt"), at("rb-src.txt"));
+      eq(await mv("rb.txt", at("rb-src.txt")), b("rb.txt"));
+      eq([rd(b("rb.txt")), ex(h("rb.txt")) || ex(at("rb-src.txt"))], ["rb-orig", false]);
+      w(h("diff.txt"), "held");
+      w(at("diff-src.txt"), "owner");
+      await rej(mv("diff.txt", at("diff-src.txt")), "ROLLBACK_INCOMPLETE");
+      eq([rd(h("diff.txt")), rd(at("diff-src.txt"))], ["held", "owner"]);
+      w(src, "staged");
+      NodeFS.mkdirSync(at("dir-src"));
+      await rej(mv("dir.txt", at("dir-src")), "UNSAFE_PATH");
+      eq([ex(at("dir-src")), rd(b("keep.txt"))], [true, "existing"]);
+      w(at("overlap-p1.txt"), "owner-p1");
+      w(at("overlap-one.txt"), "owner-one");
+      const bOne = ".jeongu/bot-backup/r1-replaced/drafts/one.txt";
+      const oldMv = `.jeongu/bot-backup/r1-replaced/drafts/.mv-${NodeCrypto.createHash("sha256").update(bOne.toLowerCase()).digest("hex").slice(0, 12)}/.p1`;
+      eq(await P.mvInRoot(tmp, oldMv, at("overlap-p1.txt")), at(oldMv));
+      eq(await P.mvInRoot(tmp, bOne, at("overlap-one.txt")), at(bOne));
+      eq([rd(at(oldMv)), rd(at(bOne))], ["owner-p1", "owner-one"]);
+      await rej(P.mvInRoot(tmp, ".jeongu/bot-backup/.jeongu-hold/abc/f", src), "UNSAFE_PATH");
+      await rej(P.mvInRoot(tmp, "outside.txt", src), "UNSAFE_PATH");
+      const unl = NodeFS.unlinkSync;
+      const [stageAbs, lnk] = [at(".jeongu/bot-staging/r1"), at("linked.txt")];
+      const snapA = j(stageAbs, `.snap-1/${sA}`);
+      w(snapA, "v1");
+      await pfs.link(snapA, lnk);
+      const h1 = await hashFileStreaming(snapA);
+      const [sSt, lSt] = [await P.lstatBig(snapA), await P.lstatBig(lnk)];
+      const baseT: PromoteCore.PromoteTarget = {
+        s: sA,
+        d: "linked.txt",
+        h: h1,
+        st: 1,
+        own: [P.inoKey(sSt), ".snap-1"],
+      };
+      const own = (t = baseT, st = lSt) => P.ownsPromotedDst(tmp, stageAbs, t, st);
+      eq([await own(), await own({ s: sA, d: "linked.txt", h: h1, st: 2 })], [true, false]);
+      pfs.open = (async (p, fl) => {
+        const fh = await origOpen(p, fl);
+        const mk = fh.createReadStream.bind(fh);
+        fh.createReadStream = ((o) => {
+          const rs = mk(o);
+          rs.once("data", () => {
+            NodeFS.writeFileSync(lnk, "v2");
+            NodeFS.utimesSync(lnk, 1, 1);
+          });
+          return rs;
+        }) as typeof fh.createReadStream;
+        return fh;
+      }) as typeof origOpen;
+      eq(await own(), false);
+      pfs.open = origOpen;
+      NodeFS.writeFileSync(lnk, "v1");
+      unl(lnk);
+      w(lnk, "v1");
+      eq(await own(), false);
+      unl(lnk);
+      await pfs.link(snapA, lnk);
+      NodeFS.writeFileSync(lnk, "edited-in-place");
+      eq(await own(baseT, await P.lstatBig(lnk)), false);
+      pfs.link = (async (a, b2) =>
+        String(a) === src ? Promise.reject(fsErr("EXDEV")) : origLink(a, b2)) as typeof origLink;
+      await rej(
+        P.linkExcl(src, dst, async () => w(dst, "owner-edit")),
+        "EEXIST",
+      );
+      eq(rd(dst), "owner-edit");
+      let fbIno: string | null = null;
+      await P.linkExcl(src, at("fb.txt"), async (ino) => void (fbIno = ino));
+      eq([rd(at("fb.txt")), fbIno], ["staged", P.inoKey(await P.lstatBig(at("fb.txt")))]);
+      pfs.link = (async () => Promise.reject(fsErr("ENOTSUP"))) as typeof origLink;
+      const noop = async () => {};
+      await rej(P.linkExcl(src, at("nolink.txt"), noop), "ENOTSUP");
+      eq(ex(at("nolink.txt")), false);
+      await rej(mv("nolink-mv.txt", src), "ENOTSUP");
+      eq(
+        [rd(src), ex(b("nolink-mv.txt")), ex(NodePath.dirname(h("nolink-mv.txt")))],
+        ["staged", false, false],
+      );
+      pfs.link = (async (a, b2) =>
+        String(a) === src ? Promise.reject(fsErr("EXDEV")) : origLink(a, b2)) as typeof origLink;
+      pfs.open = (async (p, fl) => {
+        const fh = await origOpen(p, fl);
+        fh.stat = (() => Promise.reject(fsErr("EBUSY"))) as typeof fh.stat;
+        return fh;
+      }) as typeof origOpen;
+      let called = false;
+      await rej(
+        P.linkExcl(src, at("nostat.txt"), async () => void (called = true)),
+        "EBUSY",
+      );
+      eq([called, ex(at("nostat.txt"))], [false, false]);
+    } finally {
+      Object.assign(pfs, { link: origLink, open: origOpen, rename: origRename });
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
+  }),
 );
