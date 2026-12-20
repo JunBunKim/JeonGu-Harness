@@ -654,6 +654,14 @@ describe("WorkflowInbox", () => {
     await vi.waitFor(() => expect(mediaOf(after)?.currentTime).toBeCloseTo(4, 1));
     await btn("Before / After").click();
     await vi.waitFor(() => expect(mediaOf(b1)?.currentTime).toBeCloseTo(4, 1));
+    const afterEl = mediaOf(after)!;
+    afterEl.currentTime = 0;
+    afterEl.dispatchEvent(new Event("loadedmetadata"));
+    await vi.waitFor(() => expect(afterEl.currentTime).toBeCloseTo(4, 1));
+    FileState.setProjectFileQueryData(environmentId, "C:/workspace/demo", b1, "dirty");
+    await expect.element(btn(/Approve/)).toBeDisabled();
+    FileState.confirmProjectFileQueryData(environmentId, "C:/workspace/demo", b1, "dirty");
+    await expect.element(btn(/Approve/)).toBeEnabled();
     pathBtns[1]!.click();
     await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
     await expect.element(btn(/Audio pop/)).toHaveAttribute("aria-pressed", "false");

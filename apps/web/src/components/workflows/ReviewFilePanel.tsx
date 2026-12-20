@@ -43,8 +43,11 @@ export const hasPendingReviewFiles = (
 ) => {
   if (!r?.projectRoot || raw.size === 0) return false;
   const active = activeKeys(raw);
-  return [...r.items, ...r.pinnedInputs].some(
-    (f) => f.pathSafe && active.has(pendingReviewFileKey(e, r.projectRoot, f.path)),
+  const has = (p: string) => active.has(pendingReviewFileKey(e, r.projectRoot, p));
+  return (
+    r.items.some(
+      (f) => (f.pathSafe && has(f.path)) || (f.beforeSafe && !!f.before && has(f.before)),
+    ) || r.pinnedInputs.some((f) => f.pathSafe && has(f.path))
   );
 };
 const TABS_STATIC = {

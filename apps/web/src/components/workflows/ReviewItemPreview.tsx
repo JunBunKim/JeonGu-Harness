@@ -55,22 +55,30 @@ export function ReviewItemPreview({
   ];
   const [marks, showCompare] = [item?.marks ?? [], compare && canCompare];
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes imperative DOM media currentTime across delayed mounts and loadedmetadata.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes imperative DOM media currentTime across delayed mounts, src updates, and loadedmetadata.
   useEffect(() => {
     const root = containerRef.current;
     if (!seek || !root) return;
-    const applied = new WeakSet<HTMLMediaElement>();
-    const apply = (el: EventTarget | null) => {
-      if (!(el instanceof HTMLMediaElement) || applied.has(el) || el.readyState < 1) return;
+    const applied = new WeakMap<HTMLMediaElement, string>();
+    const srcOf = (el: HTMLMediaElement) => el.currentSrc || el.getAttribute("src") || "";
+    const apply = (el: EventTarget | null, force = false) => {
+      if (!(el instanceof HTMLMediaElement) || el.readyState < 1) return;
+      const src = srcOf(el);
+      if (!force && applied.get(el) === src) return;
       el.currentTime = seek.seconds;
-      applied.add(el);
+      applied.set(el, src);
     };
-    const syncAll = () => root.querySelectorAll("video, audio").forEach(apply);
-    const onLoaded = (ev: Event) => apply(ev.target);
+    const syncAll = () => root.querySelectorAll("video, audio").forEach((el) => apply(el));
+    const onLoaded = (ev: Event) => apply(ev.target, true);
     syncAll();
     root.addEventListener("loadedmetadata", onLoaded, true);
     const observer = new MutationObserver(syncAll);
-    observer.observe(root, { childList: true, subtree: true });
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["src"],
+    });
     return () => {
       root.removeEventListener("loadedmetadata", onLoaded, true);
       observer.disconnect();
@@ -125,7 +133,10 @@ export function ReviewItemPreview({
             </div>
           )}
           {marks.length > 0 && (
-            <ul aria-label={gt`Review markers`} className="flex flex-wrap items-center gap-1.5">
+            <ul
+              aria-label={gt`Review markers`}
+              className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto"
+            >
               {marks.map((mark, index) => {
                 const [loc, secs] = [formatReviewMarkLocation(mark), parseReviewMarkSeconds(mark)];
                 const selected = secs !== null && seek?.index === index;
