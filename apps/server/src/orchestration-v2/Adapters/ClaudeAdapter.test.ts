@@ -100,6 +100,7 @@ import {
 } from "../../provider/ClaudeModelCatalog.ts";
 import { resolveProviderCatalog } from "../../provider/ModelManifest.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import * as ClaudeAdapter from "./ClaudeAdapter.ts";
@@ -2141,7 +2142,44 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
                 e.turnItem.nativeItemRef?.nativeId === "dialog-resume-1",
             ),
         );
-      }).pipe(Effect.provide(layerAdapterTest)),
+      }).pipe(Effect.provide(Layer.merge(layerAdapterTest, ServerSettings.layerTest()))),
+  );
+
+  it.effect(
+    "skips resume_return compaction dialog when nativeContextRollover is enabled or settings are unavailable",
+    () =>
+      Effect.gen(function* () {
+        for (const provideSettings of [true, false] as const) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const h = yield* makeClaudeHarness();
+              yield* h.startTurn("continue");
+              const decision = yield* h.claude.requestUserDialog(
+                {
+                  dialogKind: "resume_return",
+                  payload: { sessionAgeMinutes: 90, estimatedTokens: 250000 },
+                },
+                { requestId: `dialog-resume-fence-${provideSettings ? "rollover" : "missing"}` },
+              );
+              assert.deepEqual(decision, { behavior: "completed", result: "continue" });
+              assert.isEmpty(h.harness.eventsOf("runtime_request.updated"));
+              yield* h.finishTurn();
+            }),
+          ).pipe(
+            Effect.provide(
+              provideSettings
+                ? Layer.merge(
+                    layerAdapterTest,
+                    ServerSettings.layerTest({
+                      idleCompaction: "onReturn",
+                      nativeContextRollover: true,
+                    }),
+                  )
+                : layerAdapterTest,
+            ),
+          );
+        }
+      }),
   );
 
   it.effect("resolves cached managed policy from the configured home through the real SDK", () =>

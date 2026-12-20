@@ -2256,9 +2256,13 @@ export const idleCompactionPatch = (settings: IdleCompactionSettings, mode: Idle
       : { compactIdleThreads: mode === "beforeCacheExpires" };
 
 export const resolveIdleCompaction = (
-  settings: Pick<ServerSettings, "providerInstances" | "compactIdleThreads" | "idleCompaction">,
+  settings: Pick<
+    ServerSettings,
+    "providerInstances" | "compactIdleThreads" | "idleCompaction" | "nativeContextRollover"
+  >,
   instanceId: ProviderInstanceId,
 ): IdleCompactionMode => {
+  if (settings.nativeContextRollover) return "off";
   const instance = Object.hasOwn(settings.providerInstances, instanceId)
     ? settings.providerInstances[instanceId]
     : undefined;

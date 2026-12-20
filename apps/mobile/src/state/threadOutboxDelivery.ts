@@ -23,6 +23,7 @@ import {
   DEFAULT_RUNTIME_MODE,
   MessageId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  resolveIdleCompaction,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -995,7 +996,11 @@ export function createThreadOutboxDelivery(): {
       settings,
       currentConfig.providers,
     );
-    if (queuedMessage.compactBeforeSend === true) {
+    if (
+      queuedMessage.compactBeforeSend === true &&
+      resolveIdleCompaction(currentConfig.settings, sendSettings.modelSelection.instanceId) !==
+        "off"
+    ) {
       if (!hasAccess()) return;
       // Queued, since steering a running turn with a compaction is rejected.
       const compactionResult = yield* deliveryCommand(threadEnvironment.startTurn, {

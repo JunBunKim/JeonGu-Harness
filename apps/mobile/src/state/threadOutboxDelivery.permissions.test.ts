@@ -1,11 +1,13 @@
 import {
   AuthOrchestrationOperateScope,
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type ServerSettings,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
@@ -63,6 +65,7 @@ const state = vi.hoisted(() => ({
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
     environment: { capabilities: {} },
+    settings: null as unknown as ServerSettings,
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
@@ -265,6 +268,7 @@ beforeEach(() => {
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
   state.config.shellThreadFamilies = false;
+  state.config.settings = { ...DEFAULT_SERVER_SETTINGS };
   state.modelUnavailable.mockReset().mockReturnValue(false);
   state.familyMount.mockReset().mockReturnValue(() => {});
   appAtomRegistry.set(state.threadShells, [state.thread]);
@@ -577,6 +581,42 @@ describe("compaction before a queued send", () => {
       expect.objectContaining({ commandId: "command", dispatchMode: "queue" }),
       expect.objectContaining(compactTurn),
       expect.objectContaining({ commandId: "command", dispatchMode: "queue" }),
+    ]);
+    expect(remaining()).toEqual([]);
+  });
+
+  it("skips stale queued idle compaction when nativeContextRollover is enabled, still delivers the message, and preserves explicit /compact", async () => {
+    setOperateGrant("secondary", true);
+    state.config.settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      idleCompaction: "onReturn",
+      nativeContextRollover: true,
+    };
+    const queued = message({
+      compactBeforeSend: true,
+      dispatchMode: "queue",
+      text: "Follow up after rollover enabled",
+    });
+    const manualCompact = message({
+      messageId: MessageId.make("manual-compact"),
+      commandId: CommandId.make("command-manual-compact"),
+      text: "/compact",
+    });
+    await state.manager.enqueue(queued);
+    await runDrain();
+    await state.manager.enqueue(manualCompact);
+    await runDrain();
+
+    expect(state.start.mock.calls.map(([call]) => call.input)).toEqual([
+      expect.objectContaining({
+        commandId: "command",
+        dispatchMode: "queue",
+        message: expect.objectContaining({ text: "Follow up after rollover enabled" }),
+      }),
+      expect.objectContaining({
+        commandId: "command-manual-compact",
+        message: expect.objectContaining({ text: "/compact" }),
+      }),
     ]);
     expect(remaining()).toEqual([]);
   });

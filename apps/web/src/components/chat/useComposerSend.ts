@@ -38,6 +38,7 @@ import {
   type ThreadContextRecord,
   type ThreadId,
   ProviderInteractionMode,
+  resolveIdleCompaction,
   RuntimeMode,
 } from "@t3tools/contracts";
 import { wasBootstrapThreadDeleted, wasLaunchThreadIdTaken } from "@t3tools/client-runtime/errors";
@@ -1653,7 +1654,14 @@ export function useComposerSend(input: ComposerSendInput) {
         ? (planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
           handleNewThreadInActiveProject)
         : null;
-    if (failure === null && compactBeforeSend) {
+    const liveServerSettings =
+      appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings ?? null;
+    if (
+      failure === null &&
+      compactBeforeSend &&
+      liveServerSettings !== null &&
+      resolveIdleCompaction(liveServerSettings, ctxSelectedModelSelection.instanceId) !== "off"
+    ) {
       const compactResult = await startThreadTurn({
         environmentId,
         input: {

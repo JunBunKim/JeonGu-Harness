@@ -179,6 +179,18 @@ describe("resolveIdleCompaction", () => {
     expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claudeAgent"))).toBe("off");
   });
 
+  it("forces off whenever nativeContextRollover is enabled, overriding global and instance modes", () => {
+    const settings = decodeServerSettings({
+      nativeContextRollover: true,
+      idleCompaction: "beforeCacheExpires",
+      providerInstances: {
+        claude_work: { driver: "claudeAgent", config: { idleCompaction: "onReturn" } },
+      },
+    });
+    expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claude_work"))).toBe("off");
+    expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claudeAgent"))).toBe("off");
+  });
+
   it("keeps the legacy switch a boolean, as shipped clients decode it", () => {
     const encode = Schema.encodeSync(Schema.toCodecJson(ServerSettings));
     for (const mode of ["onReturn", "beforeCacheExpires", "off"] as const) {

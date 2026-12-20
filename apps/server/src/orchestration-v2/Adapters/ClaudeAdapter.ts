@@ -15147,9 +15147,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     Effect.map((settings) =>
                       resolveIdleCompaction(settings, adapterOptions.instanceId),
                     ),
-                    Effect.orElseSucceed(() => adapterOptions.settings.idleCompaction),
+                    Effect.orElseSucceed(() => "off" as const),
                   )
-                : adapterOptions.settings.idleCompaction;
+                : "off";
               if (idleCompaction === "off") {
                 return { behavior: "completed" as const, result: "continue" as const };
               }

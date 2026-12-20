@@ -811,7 +811,7 @@ export const layer: Layer.Layer<
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const backgroundCompactionEnabled = serverSettings.getSettings.pipe(
       Effect.map(isBackgroundCompactionAllowed),
-      Effect.orElseSucceed(() => true),
+      Effect.orElseSucceed(() => false),
     );
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
     const previewAgentActivity = yield* PreviewAgentActivity.PreviewAgentActivity;
