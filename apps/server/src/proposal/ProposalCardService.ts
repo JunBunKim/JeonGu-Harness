@@ -27,7 +27,6 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { releaseSettlementHold, upsertSettlementHold } from "../jeongu/settlementHolds.ts";
 import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Projects from "../project/ProjectService.ts";
@@ -223,13 +222,6 @@ const make = Effect.gen(function* () {
     yield* record({ threadId, runId: run.id, nodeId: run.rootNodeId, turnItemId }, card).pipe(
       Effect.mapError(storage),
     );
-    yield* upsertSettlementHold({
-      threadId,
-      holdKind: "proposal_card",
-      holdKey: cardId,
-      reason: `Pending proposal card: ${card.title}`,
-      createdAt: DateTime.formatIso(now),
-    }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.mapError(storage));
     const result: ProposeResult = {
       status: "shown",
       turnItemId,
@@ -362,11 +354,6 @@ const make = Effect.gen(function* () {
             decidedAt: DateTime.formatIso(now),
           };
           yield* record(target, decided).pipe(Effect.mapError(recordFailed));
-          yield* releaseSettlementHold({
-            threadId: input.threadId,
-            holdKind: "proposal_card",
-            holdKey: card.cardId,
-          }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.mapError(recordFailed));
           const reviews =
             gate.reviewThreadIds.length === 0 ? "none" : gate.reviewThreadIds.join(", ");
           const modeNote =
@@ -383,11 +370,6 @@ const make = Effect.gen(function* () {
           decidedAt: DateTime.formatIso(now),
         };
         yield* record(target, decided).pipe(Effect.mapError(recordFailed));
-        yield* releaseSettlementHold({
-          threadId: input.threadId,
-          holdKind: "proposal_card",
-          holdKey: card.cardId,
-        }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.mapError(recordFailed));
         yield* send(
           shell.projectId,
           input.threadId,

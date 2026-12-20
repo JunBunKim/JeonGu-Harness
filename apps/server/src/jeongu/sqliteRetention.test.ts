@@ -383,4 +383,40 @@ describe("sqliteRetention", () => {
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("sweeps orphaned holds and halts when sqliteRetentionEnabled becomes false", () =>
+    Effect.gen(function* () {
+      yield* runMigrations();
+      const sql = yield* SqlClient.SqlClient;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const [root, sub] = [tid("stop-r"), tid("stop-s")];
+      yield* putThread(sql, root, settled(D8));
+      yield* putThread(sql, sub, { ...settled(D8), ...rel("subagent", root) });
+      yield* putCmd(sql, sub, "i:b1", BIG, 1);
+      yield* putCmd(sql, sub, "i:b2", BIG, 2);
+      yield* sql`INSERT INTO jeongu_settlement_holds (thread_id, hold_kind, hold_key, reason, created_at, expires_at) VALUES (${root}, 'proposal_card', 'o', 'o', ${D8_ISO}, NULL)`;
+      const res = yield* R.runSqliteRetentionSweepIfEnabled({
+        now: NOW,
+        batchSize: 1,
+        betweenBatches: () =>
+          settings
+            .updateSettings({ sqliteRetentionEnabled: false })
+            .pipe(Effect.asVoid, Effect.orDie),
+      });
+      assert.equal(res?.compactedItemCount, 1);
+      assert.deepStrictEqual(
+        [yield* readOut(sql, "i:b1"), yield* readOut(sql, "i:b2")].toSorted(),
+        [BIG, R.PRUNED_TOOL_OUTPUT_PLACEHOLDER].toSorted(),
+      );
+      assert.isNull(yield* R.runSqliteRetentionSweepIfEnabled({ now: NOW }));
+      assert.deepStrictEqual(yield* Holds.listActiveSettlementHolds(root, NOW_ISO), []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeSqliteClient.layer({ filename: ":memory:" }),
+          ServerSettings.layerTest({ sqliteRetentionEnabled: true }),
+        ),
+      ),
+    ),
+  );
 });

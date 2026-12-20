@@ -95,6 +95,20 @@ export const releaseSettlementHold = Effect.fn("SettlementHolds.release")(functi
   `;
 });
 
+export const sweepOrphanedProposalCardHolds = Effect.fn(
+  "SettlementHolds.sweepOrphanedProposalCards",
+)(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly hold_key: string }>`
+    DELETE FROM jeongu_settlement_holds WHERE hold_kind = 'proposal_card' AND EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_threads AS t
+      WHERE t.thread_id = jeongu_settlement_holds.thread_id
+        AND (t.deleted_at IS NOT NULL OR (json_valid(t.payload_json) AND json_extract(t.payload_json, '$.settledOverride') = 'settled'))
+    ) RETURNING hold_key
+  `;
+  return rows.length;
+});
+
 export const listActiveSettlementHolds = Effect.fn("SettlementHolds.listActive")(function* (
   threadId: ThreadId,
   nowIso: string,

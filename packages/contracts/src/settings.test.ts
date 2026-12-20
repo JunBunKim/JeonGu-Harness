@@ -422,12 +422,15 @@ describe("nativeContextRollover", () => {
 });
 
 describe("sqliteRetentionEnabled", () => {
-  it("defaults to false and preserves explicit boolean values", () => {
+  it("defaults to false, preserves explicit boolean values, and accepts ServerSettingsPatch updates", () => {
     expect(DEFAULT_SERVER_SETTINGS.sqliteRetentionEnabled).toBe(false);
     expect(decodeServerSettings({}).sqliteRetentionEnabled).toBe(false);
     expect(decodeServerSettings({ sqliteRetentionEnabled: true }).sqliteRetentionEnabled).toBe(
       true,
     );
+    const decodePatch = Schema.decodeUnknownSync(ServerSettingsPatch);
+    expect(decodePatch({ sqliteRetentionEnabled: false }).sqliteRetentionEnabled).toBe(false);
+    expect(decodePatch({ sqliteRetentionEnabled: true }).sqliteRetentionEnabled).toBe(true);
   });
 });
 

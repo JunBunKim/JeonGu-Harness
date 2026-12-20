@@ -10,7 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { SHOWN_THREADS_CTE_SQL } from "../orchestration-v2/ProjectionMaintenance.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { normalizeSettlementHoldIso } from "./settlementHolds.ts";
+import { normalizeSettlementHoldIso, sweepOrphanedProposalCardHolds } from "./settlementHolds.ts";
 
 export const RETENTION_AGE = Duration.days(7);
 export const RETENTION_MIN_OUTPUT_LENGTH = 4096;
@@ -260,6 +260,7 @@ export const runSqliteRetentionSweepIfEnabled = Effect.fn("SqliteRetention.runSw
   function* (options?: SqliteRetentionCompactOptions) {
     const settings = yield* ServerSettings.ServerSettingsService;
     if (!(yield* settings.getSettings).sqliteRetentionEnabled) return null;
+    yield* sweepOrphanedProposalCardHolds();
     const isEnabled = settings.getSettings.pipe(
       Effect.map((s) => s.sqliteRetentionEnabled),
       Effect.orElseSucceed(() => false),

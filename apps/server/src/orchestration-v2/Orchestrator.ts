@@ -18510,6 +18510,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: "The thread is waiting for a runtime request.",
           });
         }
+        if (
+          yield* projectionStore
+            .hasActiveSettlementHold(command.threadId, yield* DateTime.now)
+            .pipe(
+              Effect.mapError(
+                (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+              ),
+            )
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The thread has an active settlement hold.",
+          });
+        }
         const latest = latestExecutedRun(runs);
         // latestExecutedRun skips a continuation cancelled by another restart before it started.
         if (

@@ -7,15 +7,20 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  CommandId,
+  EventId,
+  MessageId,
   type OrchestrationV2ProposalCard,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type Project,
   ProjectId,
+  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -25,15 +30,21 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SettlementHolds from "../jeongu/settlementHolds.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import {
   canonicalSha256,
   checkDraftText,
   splitHashedBody,
 } from "../orchestration-v2/ProposalGate.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProposalCards from "./ProposalCardService.ts";
 
 const THREAD = ThreadId.make("parent");
@@ -226,7 +237,11 @@ const makeWorld = Effect.gen(function* () {
   return { root, cards, dispatched, sent } satisfies World;
 });
 
-const servicesFor = (world: World, settings?: Parameters<typeof ServerSettings.layerTest>[0]) => {
+const servicesFor = <R = never>(
+  world: World,
+  settings?: Parameters<typeof ServerSettings.layerTest>[0],
+  threadsOverride?: Layer.Layer<Threads.ThreadManagementService, never, R>,
+) => {
   // In-file fakes: only the calls the card service makes are implemented.
   const threads = Layer.succeed(Threads.ThreadManagementService, {
     getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId, { activeRunId: RUN })),
@@ -281,7 +296,7 @@ const servicesFor = (world: World, settings?: Parameters<typeof ServerSettings.l
   return ProposalCards.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        threads,
+        threadsOverride ?? threads,
         projects,
         ServerSettings.layerTest(settings),
         SecureRandom.layerWebCrypto,
@@ -1190,9 +1205,117 @@ describe("t3_propose cards", () => {
   it.effect(
     "propose records a proposal_card settlement hold and answering releases only that card's hold",
     () =>
-      run((world) =>
-        Effect.gen(function* () {
-          const checkIso = iso(30);
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        const dbPath = NodePath.join(world.root, "statev2.sqlite");
+        const checkIso = iso(30);
+        const [m, d, o] = [ThreadId.make("t:m"), ThreadId.make("t:d"), ThreadId.make("t:o")];
+        const iid = ProviderInstanceId.make("claudeAgent_2");
+        const dbLayer = Sqlite.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer));
+        const orchLayer = Layer.mergeAll(
+          dbLayer,
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "proposal-holds" },
+            ProviderAdapterRegistry.layerFromAdapters([
+              {
+                instanceId: iid,
+                driver: "claudeAgent",
+                getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+                planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+                openSession: () => Effect.die("unused"),
+              } as never,
+            ]),
+            { databaseLayer: dbLayer, runEffectWorker: false },
+          ),
+        );
+        const realThreads = Layer.effect(
+          Threads.ThreadManagementService,
+          Effect.gen(function* () {
+            const orch = yield* Orchestrator.OrchestratorV2;
+            const proj = yield* ProjectionStore.ProjectionStoreV2;
+            return {
+              getThreadShell: orch.getThreadShell,
+              getThreadRecords: proj.getThreadRecords,
+              dispatch: (cmd: Parameters<typeof orch.dispatch>[0]) =>
+                orch
+                  .dispatch(cmd)
+                  .pipe(
+                    Effect.tap(() =>
+                      cmd.type === "proposal_card.record"
+                        ? Ref.update(world.cards, (c) => new Map(c).set(cmd.turnItemId, cmd.card))
+                        : Effect.void,
+                    ),
+                  ),
+              sendToThread: (i: { readonly text: string }) =>
+                Ref.update(world.sent, (s) => [...s, i.text]).pipe(Effect.as({})),
+            } as unknown as Threads.ThreadManagementService["Service"];
+          }),
+        );
+        const holdsOf = (id: ThreadId) =>
+          SettlementHolds.listActiveSettlementHolds(id, checkIso).pipe(
+            Effect.map((r) => r.map((h) => `${h.holdKind}:${h.holdKey}:${h.expiresAt}`)),
+          );
+        const checkOthers = () =>
+          Effect.forEach([m, d, o], holdsOf).pipe(
+            Effect.map((a) =>
+              assert.deepStrictEqual(a, [["timer:t1:null"], [], ["proposal_card:c:o:null"]]),
+            ),
+          );
+        yield* Effect.gen(function* () {
+          const orch = yield* Orchestrator.OrchestratorV2;
+          const sink = yield* EventSink.EventSinkV2;
+          const sql = yield* SqlClient.SqlClient;
+          const doneAt = DateTime.makeUnsafe(checkIso);
+          const meta = { createdBy: "user" as const, creationSource: "web" as const };
+          const modelSelection = { instanceId: iid, model: "claude-opus-5-5" };
+          const settle = (threadId: ThreadId, k: string) =>
+            orch.dispatch({ type: "thread.settle", commandId: CommandId.make(k), threadId });
+          const startRun = (tag: string) =>
+            orch.dispatch({
+              ...meta,
+              type: "message.dispatch",
+              commandId: CommandId.make(`m:${tag}`),
+              messageId: MessageId.make(`m:${tag}`),
+              threadId: THREAD,
+              text: tag,
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+            });
+          const finishRun = (tag: string) =>
+            orch.getThreadProjection(THREAD).pipe(
+              Effect.flatMap((p) => {
+                const run = p.runs.at(-1)!;
+                const payload = { ...run, status: "completed" as const, completedAt: doneAt };
+                return sink.write({
+                  events: [
+                    {
+                      id: EventId.make(`done:${tag}`),
+                      type: "run.updated",
+                      threadId: THREAD,
+                      runId: run.id,
+                      occurredAt: doneAt,
+                      payload,
+                    },
+                  ],
+                });
+              }),
+            );
+          for (const threadId of [THREAD, m, d, o]) {
+            yield* orch.dispatch({
+              ...meta,
+              type: "thread.create",
+              commandId: CommandId.make(`c:${threadId}`),
+              threadId,
+              projectId: ProjectId.make("project"),
+              title: threadId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            });
+          }
+          yield* startRun("p1");
           assert.strictEqual(yield* proposeRefusal(world, "unreviewed.md"), "NO_REVIEW");
           assert.deepStrictEqual(
             yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso),
@@ -1223,6 +1346,18 @@ describe("t3_propose cards", () => {
             [card1.cardId, card2.cardId].toSorted(),
           );
 
+          yield* finishRun("p1");
+          const autoBlocked = yield* orch
+            .dispatch({
+              type: "thread.auto-settle",
+              commandId: CommandId.make("auto:b"),
+              threadId: THREAD,
+              snapshotAt: (yield* orch.getThreadProjection(THREAD)).thread.updatedAt,
+            })
+            .pipe(Effect.flip);
+          assert.instanceOf(autoBlocked, Orchestrator.OrchestratorDispatchError);
+          assert.lengthOf(yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso), 2);
+
           assert.strictEqual(yield* answer(shown1.turnItemId, "approve"), "ok");
           assert.deepStrictEqual(
             (yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso)).map(
@@ -1236,7 +1371,32 @@ describe("t3_propose cards", () => {
             yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso),
             [],
           );
-        }),
-      ),
+
+          yield* startRun("p2");
+          const shown3 = yield* propose(world, "hold-3.md");
+          yield* finishRun("p2");
+          const [raceAnswer] = yield* Effect.all(
+            [answer(shown3.turnItemId, "approve"), settle(THREAD, "s:race")],
+            { concurrency: "unbounded" },
+          );
+          assert.strictEqual(raceAnswer, "ok");
+          assert.deepStrictEqual(yield* holdsOf(THREAD), []);
+          yield* sql`INSERT INTO jeongu_settlement_holds (thread_id, hold_kind, hold_key, reason, created_at, expires_at) VALUES (${m}, 'proposal_card', 'c:m', 'p', ${checkIso}, NULL), (${m}, 'timer', 't1', 't', ${checkIso}, NULL), (${d}, 'proposal_card', 'c:d', 'p', ${checkIso}, NULL), (${o}, 'proposal_card', 'c:o', 'p', ${checkIso}, NULL)`;
+          yield* settle(m, "s:m");
+          yield* orch.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("d:1"),
+            threadId: d,
+          });
+          yield* checkOthers();
+          yield* sql`INSERT INTO jeongu_settlement_holds (thread_id, hold_kind, hold_key, reason, created_at, expires_at) VALUES (${m}, 'proposal_card', 'o-s', 'b2', ${checkIso}, NULL), (${d}, 'proposal_card', 'o-d', 'b2', ${checkIso}, NULL)`;
+        }).pipe(
+          Effect.provide(Layer.provideMerge(servicesFor(world, undefined, realThreads), orchLayer)),
+        );
+        yield* Effect.gen(function* () {
+          assert.equal(yield* SettlementHolds.sweepOrphanedProposalCardHolds(), 2);
+          yield* checkOthers();
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+      }),
   );
 });

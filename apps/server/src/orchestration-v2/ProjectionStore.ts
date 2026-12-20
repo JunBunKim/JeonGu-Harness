@@ -129,6 +129,7 @@ import {
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { listActiveSettlementHolds } from "../jeongu/settlementHolds.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -947,6 +948,10 @@ export interface ProjectionStoreV2Shape {
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
+  readonly hasActiveSettlementHold: (
+    threadId: ThreadId,
+    now: DateTime.Utc,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly getThreadsWithPullRequests: (
     threadId?: ThreadId,
     options?: { readonly includeArchived?: boolean },
@@ -3137,6 +3142,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ON CONFLICT (thread_id) DO UPDATE SET settled_at = excluded.settled_at
                 `);
               }
+              if (
+                event.type === "thread.deleted" ||
+                (event.type === "thread.settled" && event.payload.settledOverride === "settled")
+              ) {
+                writes.push(
+                  sql`DELETE FROM jeongu_settlement_holds WHERE thread_id = ${event.threadId} AND hold_kind = 'proposal_card'`,
+                );
+              }
               if (event.type === "thread.metadata-updated") {
                 // A queued settle script tears down the worktree it was settled in. Dropped with
                 // the move, so neither a restart nor a held retry runs it in the new folder.
@@ -3903,6 +3916,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 );
               } else {
                 writes.push(sql`${insert} VALUES (${row}) ${full}`);
+              }
+              if (
+                event.payload.type === "system_notice" &&
+                event.payload.proposalCard !== undefined
+              ) {
+                const card = event.payload.proposalCard;
+                writes.push(
+                  card.decision === "pending"
+                    ? sql`INSERT INTO jeongu_settlement_holds (thread_id, hold_kind, hold_key, reason, created_at, expires_at)
+                        SELECT ${event.payload.threadId}, 'proposal_card', ${card.cardId}, ${`Pending proposal card: ${card.title}`}, ${updatedAt}, NULL
+                        WHERE NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_threads AS t WHERE t.thread_id = ${event.payload.threadId}
+                          AND (t.deleted_at IS NOT NULL OR (json_valid(t.payload_json) AND json_extract(t.payload_json, '$.settledOverride') = 'settled')))
+                        ON CONFLICT(thread_id, hold_kind, hold_key) DO UPDATE SET reason = excluded.reason, created_at = excluded.created_at, expires_at = excluded.expires_at`
+                    : sql`DELETE FROM jeongu_settlement_holds WHERE thread_id = ${event.payload.threadId} AND hold_kind = 'proposal_card' AND hold_key = ${card.cardId}`,
+                );
               }
               break;
             }
@@ -12274,6 +12302,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return { providerThreadsByThreadId, pendingTurnItemsByThreadId };
     });
 
+    const hasActiveSettlementHold: ProjectionStoreV2Shape["hasActiveSettlementHold"] = (
+      threadId,
+      now,
+    ) =>
+      listActiveSettlementHolds(threadId, DateTime.formatIso(now)).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.map((holds) => holds.length > 0),
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      );
+
     const getSettlementCandidates: ProjectionStoreV2Shape["getSettlementCandidates"] = (threadId) =>
       sql
         .withTransaction(
@@ -13589,6 +13627,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
+      hasActiveSettlementHold: readOnReader(hasActiveSettlementHold),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),

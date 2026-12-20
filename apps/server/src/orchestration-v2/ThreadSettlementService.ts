@@ -34,7 +34,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as GitManager from "../git/GitManager.ts";
-import { listActiveSettlementHolds } from "../jeongu/settlementHolds.ts";
+import {
+  listActiveSettlementHolds,
+  sweepOrphanedProposalCardHolds,
+} from "../jeongu/settlementHolds.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -1124,6 +1127,14 @@ export const make = Effect.gen(function* () {
     const events = orchestrator.streamDomainEvents;
     const initialSettings = yield* settingsService.getSettings.pipe(Effect.orDie);
     let lastSettlementSettings = autoSettlementSettingsKey(initialSettings);
+    if (Option.isSome(sqlOption)) {
+      yield* sweepOrphanedProposalCardHolds().pipe(
+        Effect.provideService(SqlClient.SqlClient, sqlOption.value),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to sweep orphaned proposal_card settlement holds", { cause }),
+        ),
+      );
+    }
     // Settlements whose script had not started before the last stop.
     yield* forkParked(
       Effect.forEach(pendingSettleScripts.unstarted, (script) =>
