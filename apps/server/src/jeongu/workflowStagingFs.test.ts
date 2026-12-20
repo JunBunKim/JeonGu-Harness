@@ -23,6 +23,8 @@ import { WorkflowStepAuditStore } from "./workflowStepAudit.ts";
 
 const STEP = "archive-rejected-staging";
 const HASH = NodeCrypto.createHash("sha256").update(STEP).digest("hex").slice(0, 12);
+const j = NodePath.join;
+const fsErr = (code: string) => Object.assign(new Error(code), { code });
 const writeFile = (p: string, s: string) => {
   NodeFS.mkdirSync(NodePath.dirname(p), { recursive: true });
   NodeFS.writeFileSync(p, s);
@@ -38,40 +40,36 @@ const writePtr = (p: string, runId: string, destDir: string) =>
       destDir,
     }),
   );
+type Mode = "collide" | "foreign" | "occupied" | "fileParent";
 const wf = workflow(
   "reject-crash",
   {
     version: 1,
     payload: Schema.Struct({
       root: Schema.String,
-      mode: Schema.Literals(["collide", "foreign", "occupied"]),
+      mode: Schema.Literals(["collide", "foreign", "occupied", "fileParent"]),
     }),
     returns: Schema.Json,
   },
   (p, run) =>
-    Effect.gen(function* () {
-      const backup = NodePath.join(p.root, ".jeongu/bot-backup");
-      const marker = NodePath.join(p.root, `.seeded-${run.id}`);
-      if (!NodeFS.existsSync(marker)) {
-        writeFile(NodePath.join(p.root, ".jeongu/bot-staging", run.id, "a.md"), "current-files");
-        const ptr = NodePath.join(backup, `.reject-${run.id}-${HASH}.json`);
-        if (p.mode === "foreign") {
-          NodeFS.mkdirSync(NodePath.join(backup, "other-run-rejected"), { recursive: true });
-          writePtr(ptr, "other-run", ".jeongu/bot-backup/other-run-rejected/staged");
-        } else {
-          writeFile(
-            NodePath.join(backup, `${run.id}-rejected`, "staged", "a.md"),
-            "stale-previous",
-          );
-          if (p.mode === "occupied")
-            writePtr(ptr, run.id, `.jeongu/bot-backup/${run.id}-rejected/staged`);
-        }
-        writeFile(marker, "1");
+    Effect.sync(() => {
+      const [backup, marker] = [j(p.root, ".jeongu/bot-backup"), j(p.root, `.seeded-${run.id}`)];
+      if (NodeFS.existsSync(marker)) return;
+      writeFile(j(p.root, ".jeongu/bot-staging", run.id, "a.md"), "current-files");
+      const [ptr, rej] = [j(backup, `.reject-${run.id}-${HASH}.json`), `${run.id}-rejected`];
+      if (p.mode === "foreign") {
+        NodeFS.mkdirSync(j(backup, "other-run-rejected"), { recursive: true });
+        writePtr(ptr, "other-run", ".jeongu/bot-backup/other-run-rejected/staged");
+      } else if (p.mode === "fileParent") {
+        writeFile(j(backup, rej), "occupied-file");
+        writePtr(ptr, run.id, `.jeongu/bot-backup/${rej}/staged`);
+      } else {
+        writeFile(j(backup, rej, "staged", "a.md"), "stale-previous");
+        if (p.mode === "occupied") writePtr(ptr, run.id, `.jeongu/bot-backup/${rej}/staged`);
       }
-      return yield* archiveRejectedStagingRun({ projectRoot: p.root }).pipe(Effect.orDie);
-    }),
+      writeFile(marker, "1");
+    }).pipe(Effect.andThen(archiveRejectedStagingRun({ projectRoot: p.root }).pipe(Effect.orDie))),
 );
-
 const engineLayer = WorkflowEngine.layer([wf]).pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -93,89 +91,85 @@ const waitFor = (w: Workflows.Workflows["Service"], id: string, s: "paused" | "c
   w.waitFor(id, (r) => r.status === s);
 
 it.live(
-  "BU-6b1: archiveRejectedStagingRun recovers across EBUSY/crash and reallocates on foreign or occupied pointers",
+  "BU-6b1: archiveRejectedStagingRun recovers across EBUSY/crash and reallocates on foreign, occupied, or file-parent pointers",
   () => {
-    const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jeongu-bu6b1-test-"));
-    NodeFS.mkdirSync(NodePath.join(tmp, "ws"), { recursive: true });
-    const ws = NodeFS.realpathSync(NodePath.join(tmp, "ws"));
-    const [origRename, origRead] = [NodeFS.promises.rename, NodeFS.promises.readFile];
-    const readA = (rel: string) => NodeFS.readFileSync(NodePath.join(ws, rel, "a.md"), "utf8");
+    const tmp = NodeFS.mkdtempSync(j(NodeOS.tmpdir(), "jeongu-bu6b1-test-"));
+    NodeFS.mkdirSync(j(tmp, "ws"), { recursive: true });
+    const ws = NodeFS.realpathSync(j(tmp, "ws"));
+    const pfs = NodeFS.promises;
+    const { rename: origRename, readFile: origRead, lstat: origLstat } = pfs;
+    const read = (...seg: string[]) => NodeFS.readFileSync(j(ws, ...seg), "utf8");
+    const dbLayer = Layer.mergeAll(
+      NodeSqliteClient.layer({ filename: j(tmp, "state.sqlite") }),
+      NodeServices.layer,
+      PlatformNodeCrypto.layer,
+    );
     const runEngine = <A, E>(fn: (w: Workflows.Workflows["Service"]) => Effect.Effect<A, E>) =>
       runMigrations().pipe(
         Effect.andThen(Layer.build(engineLayer)),
         Effect.flatMap((env) => fn(Context.get(env, Workflows.Workflows))),
         Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            NodeSqliteClient.layer({ filename: NodePath.join(tmp, "state.sqlite") }),
-            NodeServices.layer,
-            PlatformNodeCrypto.layer,
-          ),
-        ),
+        Effect.provide(dbLayer),
       );
-    let [stage, failPtrRead] = [0, true];
-    let collideSrcAbs: string | null = null;
-    NodeFS.promises.rename = (async (src, dst) => {
+    let [stage, failPtrRead, collideSrcAbs] = [0, true, null as string | null];
+    pfs.lstat = (async (p, o) => {
+      const par = NodePath.dirname(String(p));
+      if (NodeFS.existsSync(par) && NodeFS.lstatSync(par).isFile()) throw fsErr("ENOTDIR");
+      return origLstat(p, o as never);
+    }) as typeof origLstat;
+    pfs.rename = (async (src, dst) => {
       const srcAbs = NodePath.resolve(String(src));
-      const match = collideSrcAbs
+      const hit = collideSrcAbs
         ? normCmp(srcAbs) === normCmp(collideSrcAbs)
-        : normCmp(NodePath.dirname(srcAbs)) === normCmp(NodePath.join(ws, ".jeongu/bot-staging"));
-      if (match) {
+        : normCmp(NodePath.dirname(srcAbs)) === normCmp(j(ws, ".jeongu/bot-staging"));
+      if (hit) {
         collideSrcAbs ??= srcAbs;
-        if (stage++ === 0) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+        if (stage++ === 0) throw fsErr("EBUSY");
         if (stage === 2) {
           await origRename(src, dst);
-          throw Object.assign(new Error("CRASH_AFTER_RENAME"), { code: "EIO" });
+          throw fsErr("EIO");
         }
       }
       return origRename(src, dst);
     }) as typeof origRename;
-    const startWait = (
-      w: Workflows.Workflows["Service"],
-      mode: "collide" | "foreign" | "occupied",
-      s: "paused" | "completed",
-    ) =>
+    const startWait = (w: Workflows.Workflows["Service"], mode: Mode, s: "paused" | "completed") =>
       w
         .start("reject-crash", { root: ws, mode }, { idempotencyKey: `k-${mode}` })
         .pipe(Effect.flatMap(({ runId }) => waitFor(w, runId, s)));
     return Effect.gen(function* () {
       const { runId: id } = yield* runEngine((w) => startWait(w, "collide", "paused"));
       yield* runEngine((w) => w.resume(id).pipe(Effect.andThen(waitFor(w, id, "paused"))));
-      NodeFS.promises.rename = origRename;
-      NodeFS.promises.readFile = (async (p, o) => {
+      pfs.rename = origRename;
+      pfs.readFile = (async (p, o) => {
         if (failPtrRead && String(p).includes(".reject-")) {
           failPtrRead = false;
-          throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+          throw fsErr("EBUSY");
         }
         return origRead(p, o as never);
       }) as typeof origRead;
       yield* runEngine((w) => w.resume(id).pipe(Effect.andThen(waitFor(w, id, "paused"))));
-      NodeFS.promises.readFile = origRead;
+      pfs.readFile = origRead;
       const runs = yield* runEngine((w) =>
         Effect.all([
           w.resume(id).pipe(Effect.andThen(waitFor(w, id, "completed"))),
           startWait(w, "foreign", "completed"),
           startWait(w, "occupied", "completed"),
+          startWait(w, "fileParent", "completed"),
         ]),
       );
       runs.forEach((res, idx) => {
-        const [to, base] = [
-          (res.result as { archivedTo: string }).archivedTo,
-          `.jeongu/bot-backup/${res.runId}-rejected/staged`,
-        ];
-        assert.ok(
-          to.startsWith(`.jeongu/bot-backup/${res.runId}-rejected`) &&
-            readA(to) === "current-files",
-        );
-        if (idx !== 1) assert.ok(to !== base && readA(base) === "stale-previous");
+        const to = (res.result as { archivedTo: string }).archivedTo;
+        const base = `.jeongu/bot-backup/${res.runId}-rejected`;
+        assert.ok(to.startsWith(base) && read(to, "a.md") === "current-files");
+        if (idx === 0 || idx === 2)
+          assert.ok(to !== `${base}/staged` && read(base, "staged", "a.md") === "stale-previous");
+        if (idx === 3) assert.strictEqual(read(base), "occupied-file");
       });
-      assert.isFalse(
-        NodeFS.existsSync(NodePath.join(ws, ".jeongu/bot-backup/other-run-rejected/staged")),
-      );
+      assert.isFalse(NodeFS.existsSync(j(ws, ".jeongu/bot-backup/other-run-rejected/staged")));
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {
-          [NodeFS.promises.rename, NodeFS.promises.readFile] = [origRename, origRead];
+          Object.assign(pfs, { rename: origRename, readFile: origRead, lstat: origLstat });
           NodeFS.rmSync(tmp, { recursive: true, force: true });
         }),
       ),

@@ -165,8 +165,13 @@ export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging"
         await walk(root, BACKUP, "dreq");
       const ptrAbs = NodePath.join(root, `${BACKUP}/.reject-${id}-${stepHash}.json`);
       const rec = await readPtr(ptrAbs, exp);
+      const parRel = rec ? NodePath.dirname(rec.destDir).replaceAll("\\", "/") : "";
+      const parSt = rec ? await lstatOrNull(NodePath.join(root, parRel)) : null;
       if ((await lstatOrNull(NodePath.join(root, stagingPath))) === null) {
-        const dstSt = rec ? await lstatOrNull(NodePath.join(root, rec.destDir)) : null;
+        const dstSt =
+          rec && parSt?.isDirectory() && !parSt.isSymbolicLink()
+            ? await lstatOrNull(NodePath.join(root, rec.destDir))
+            : null;
         if (rec && dstSt?.isDirectory() && !dstSt.isSymbolicLink()) {
           await walk(root, rec.destDir, "dreq");
           return { archivedTo: rec.destDir };
@@ -175,18 +180,14 @@ export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging"
       }
       const src = await walk(root, stagingPath, "dreq");
       let destDir: string | null = null;
-      if (rec && (await lstatOrNull(NodePath.join(root, rec.destDir))) === null) {
-        const parRel = NodePath.dirname(rec.destDir).replaceAll("\\", "/");
-        const parSt = await lstatOrNull(NodePath.join(root, parRel));
-        const emptyPar =
-          parSt === null ||
-          (!parSt.isSymbolicLink() &&
-            parSt.isDirectory() &&
-            !(await fs.readdir(NodePath.join(root, parRel))).length);
-        if (emptyPar) {
-          await walk(root, parRel, "dmk");
-          destDir = rec.destDir;
-        }
+      const emptyPar =
+        parSt === null ||
+        (!parSt.isSymbolicLink() &&
+          parSt.isDirectory() &&
+          !(await fs.readdir(NodePath.join(root, parRel))).length);
+      if (rec && emptyPar) {
+        await walk(root, parRel, "dmk");
+        destDir = rec.destDir;
       }
       if (destDir === null) {
         destDir = `${await freeDir(root, `${BACKUP}/${id}-rejected`)}/staged`;
