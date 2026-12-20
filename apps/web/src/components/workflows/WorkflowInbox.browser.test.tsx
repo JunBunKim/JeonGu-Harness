@@ -10,11 +10,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import {
-  makeBotsPanelRef,
-  selectSelectedRightPanelSurface,
-  useRightPanelStore,
-} from "~/rightPanelStore";
+import { makeBotsPanelRef, useRightPanelStore } from "~/rightPanelStore";
 import { render } from "../../../test/render";
 import { WorkflowInbox } from "./WorkflowInbox";
 
@@ -189,13 +185,25 @@ vi.mock("../ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
 vi.mock("../files/FilePreviewPanel", () => ({
-  default: ({
-    cwd,
-    relativePath,
-  }: {
-    readonly cwd: string;
-    readonly relativePath: string | null;
-  }) => <div data-mock-file-preview={`${cwd}:${relativePath ?? ""}`} />,
+  default: (p: {
+    cwd: string;
+    relativePath: string | null;
+    workspaceMutationId: string | null;
+    onPendingChange: (path: string, pending: boolean) => void;
+  }) => (
+    <div>
+      <span>{`preview:${p.cwd}:${p.relativePath ?? ""}:${p.workspaceMutationId ?? "null"}`}</span>
+      {[true, false].map((val) => (
+        <button
+          key={String(val)}
+          type="button"
+          onClick={() => p.relativePath && p.onPendingChange(p.relativePath, val)}
+        >
+          {val ? "Mark pending" : "Clear pending"}
+        </button>
+      ))}
+    </div>
+  ),
 }));
 
 async function desktop() {
@@ -420,38 +428,12 @@ describe("WorkflowInbox", () => {
     ]);
   });
 
-  it("renders ReviewCard with provenance, unsafe-path refusal, note prefill, scoped panel open, and rehash", async () => {
+  it("renders ReviewCard with provenance, unsafe-path refusal, pending-save lock, rehash cache-bust, and note prefill", async () => {
     setup();
     await using _ = await desktop();
     const panelRef = makeBotsPanelRef(environmentId, "C:/workspace/demo");
     useRightPanelStore.getState().closeAllSurfaces(panelRef);
     const staged = ".jeongu/bot-staging/r1/s1.png";
-    const review = {
-      version: 1,
-      projectRoot: "C:/workspace/demo",
-      summary: "Two staged slides ready.",
-      items: [
-        {
-          id: "s1",
-          path: staged,
-          targetPath: "drafts/s1.png",
-          label: "Slide 1",
-          status: "changed",
-        },
-        { id: "s2", path: "../outside.png", label: "Unsafe", status: "unchanged" },
-      ],
-      checks: [
-        { label: "Dims", status: "pass", provenance: "cli" },
-        {
-          label: "Copy",
-          status: "fail",
-          provenance: "blind_critic",
-          detail: "Trim",
-          targetItemId: "s1",
-        },
-        { label: "Note", status: "warn", provenance: "self_claim" },
-      ],
-    };
     state.snapshot = {
       workflows: [],
       runs: [run("bot-rev", "Carousel review")],
@@ -464,71 +446,83 @@ describe("WorkflowInbox", () => {
           request: {
             title: "Approve carousel",
             choices: ["Approve", "Revise"],
+            choiceDetails: [{ value: "Revise", approves: false }],
             revisionHash: "rev-old-1111",
-            data: { review },
+            data: {
+              review: {
+                version: 1,
+                projectRoot: "C:/workspace/demo",
+                summary: "Two staged slides ready.",
+                items: [
+                  { id: "s1", path: staged, label: "Slide 1", status: "changed" },
+                  { id: "s2", path: "../outside.png", label: "Unsafe", status: "unchanged" },
+                ],
+                checks: [
+                  {
+                    label: "Copy",
+                    status: "fail",
+                    provenance: "blind_critic",
+                    detail: "Trim",
+                    targetItemId: "s1",
+                  },
+                ],
+              },
+            },
           },
         },
       ],
     };
     const noop = vi.fn();
+    const inboxProps = {
+      selectedRunId: null,
+      runOpen: false,
+      shownTab: null,
+      onOpenRunDetail: noop,
+      onCloseRunDetail: noop,
+      onOpenRun: noop,
+      onOpenReference: noop,
+      onCloseLinked: noop,
+      onOpenThread: noop,
+      onOpenDefinitions: noop,
+    };
     await using screen = await render(
-      <WorkflowInbox
-        environmentId={environmentId}
-        scope="needs-you"
-        selectedRunId={null}
-        runOpen={false}
-        onOpenRunDetail={noop}
-        onCloseRunDetail={noop}
-        onOpenRun={noop}
-        shownTab={null}
-        onOpenReference={noop}
-        onCloseLinked={noop}
-        onOpenThread={noop}
-        onOpenDefinitions={noop}
-      />,
+      <WorkflowInbox environmentId={environmentId} scope="needs-you" {...inboxProps} />,
     );
-
-    const labels = [
-      "Two staged slides ready.",
-      "drafts/s1.png",
-      "CLI verified",
-      "Blind critic",
-      "Self-reported",
-      "Unsafe path",
-    ];
-    for (const text of labels) await expect.element(screen.getByText(text)).toBeVisible();
-    expect(document.querySelector('[data-review-unsafe-path="../outside.png"]')).not.toBeNull();
-    expect(document.querySelector('button[data-review-path="../outside.png"]')).toBeNull();
-
-    await screen.getByRole("button", { name: staged }).click();
-    expect(
-      selectSelectedRightPanelSurface(useRightPanelStore.getState().byThreadKey, panelRef),
-    ).toMatchObject({ kind: "file", relativePath: staged });
+    const btn = (name: string | RegExp, exact = false) =>
+      screen.getByRole("button", { name, exact });
+    for (const t of ["Two staged slides ready.", "Blind critic", "Unsafe path"]) {
+      await expect.element(screen.getByText(t)).toBeVisible();
+    }
+    expect(btn("../outside.png").query()).toBeNull();
+    await btn(staged).click();
     await expect
-      .poll(() => document.querySelector(`[data-mock-file-preview="C:/workspace/demo:${staged}"]`))
-      .not.toBeNull();
-
-    const reasonBox = screen.getByRole("textbox", { name: "Reason for Approve carousel" });
-    await screen
-      .getByRole("button", { name: /\+ Tag in note/ })
+      .element(screen.getByText(`preview:C:/workspace/demo:${staged}:rev-old-1111`))
+      .toBeVisible();
+    await btn(/\+ Tag in note/)
       .first()
       .click();
-    await expect.element(reasonBox).toHaveValue(`[Slide 1] (${staged}) `);
-    await screen.getByRole("button", { name: "Revise", exact: true }).first().click();
-    const expectedNote = `[Slide 1] (${staged})\nRevise (Copy · Slide 1): Trim`;
-    await expect.element(reasonBox).toHaveValue(expectedNote);
-    expect(state.commands).toHaveLength(0);
-
-    await screen.getByRole("button", { name: "Refresh hash" }).click();
-    await expect.element(screen.getByText("rehashed")).toBeVisible();
-    await screen.getByRole("button", { name: /Approve/ }).click();
+    await btn("Revise", true).first().click();
+    const note = `[Slide 1] (${staged})\nRevise (Copy · Slide 1): Trim`;
+    await expect
+      .element(screen.getByRole("textbox", { name: "Reason for Approve carousel" }))
+      .toHaveValue(note);
+    await btn("Mark pending").click();
+    await expect.element(btn(/Approve/)).toBeDisabled();
+    await expect.element(btn("Refresh hash")).toBeDisabled();
+    await expect.element(btn(/2\s+Revise/)).toBeEnabled();
+    await btn("Clear pending").click();
+    await btn("Refresh hash").click();
+    await expect
+      .element(screen.getByText(`preview:C:/workspace/demo:${staged}:rehashed-v2`))
+      .toBeVisible();
+    await btn(/Approve/).click();
     expect(state.commands).toEqual([
       { runId: "bot-rev", name: "review" },
       {
         runId: "bot-rev",
         name: "review",
         choice: "Approve",
-        reason: expectedNote,
+        reason: note,
         revisionHash: "rehashed-v2",
       },
     ]);

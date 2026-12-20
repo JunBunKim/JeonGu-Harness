@@ -1,10 +1,11 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { Atom } from "effect/reactivity";
 import { lazy, Suspense } from "react";
-
 import { DraftId } from "~/composerDraftStore";
 import { isElectron } from "~/env";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { isTerminalFocused } from "~/lib/terminalFocus";
 import {
   makeBotsPanelRef,
@@ -22,8 +23,34 @@ const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const BOTS_DRAFT_ID = DraftId.make("bots-panel");
 const NOOP = () => undefined;
 const store = () => useRightPanelStore.getState();
-
-const DISABLED_PANEL_FEATURES = {
+export const reviewPanelPendingKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+  Atom.keepAlive,
+);
+export function hasPendingReviewFiles(
+  pendingKeys: ReadonlySet<string>,
+  environmentId: EnvironmentId,
+  projectRoot: string,
+) {
+  if (!projectRoot || pendingKeys.size === 0) return false;
+  const p = `${environmentId}:${normalizeProjectPathForComparison(projectRoot)}:`;
+  return [...pendingKeys].some((k) => k.startsWith(p));
+}
+const TABS_STATIC = {
+  open: true,
+  widthStorageKey: "t3code:bots-review-panel-width",
+  defaultWidth: 440,
+  previewSessions: {},
+  desktopByTabId: {},
+  terminalLabelsById: new Map<string, string>(),
+  getShortcutContext: () => ({
+    terminalFocus: isTerminalFocused(),
+    terminalOpen: false,
+    previewFocus: false,
+    previewOpen: false,
+    modelPickerOpen: false,
+    isWeb: !isElectron,
+    isDesktop: isElectron,
+  }),
   onCopyFilePath: NOOP,
   onAddBrowser: NOOP,
   onAddBrowserInProfile: NOOP,
@@ -42,107 +69,108 @@ const DISABLED_PANEL_FEATURES = {
   deviceAvailable: false,
 };
 
-const STATIC_TABS_PROPS = {
-  mode: "inline" as const,
-  open: true,
-  widthStorageKey: "t3code:bots-review-panel-width",
-  defaultWidth: 480,
-  pendingSurfaceIds: new Set<string>(),
-  previewSessions: {},
-  desktopByTabId: {},
-  terminalLabelsById: new Map<string, string>(),
-  getShortcutContext: () => ({
-    terminalFocus: isTerminalFocused(),
-    terminalOpen: false,
-    previewFocus: false,
-    previewOpen: false,
-    modelPickerOpen: false,
-    isWeb: !isElectron,
-    isDesktop: isElectron,
-  }),
-  ...DISABLED_PANEL_FEATURES,
-};
-
-function ReviewFilePanelOpen({
-  environmentId,
-  panelRef,
-  surfaces,
-  surface,
-  cwd,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly panelRef: ScopedThreadRef;
-  readonly surfaces: ReadonlyArray<RightPanelSurface>;
-  readonly surface: Extract<RightPanelSurface, { kind: "file" }>;
-  readonly cwd: string;
+function ReviewFilePanelOpen(p: {
+  environmentId: EnvironmentId;
+  panelRef: ScopedThreadRef;
+  surfaces: ReadonlyArray<RightPanelSurface>;
+  surface: Extract<RightPanelSurface, { kind: "file" }>;
+  cwd: string;
+  workspaceMutationId: string | null;
 }) {
+  const inlineWide = useMediaQuery("xl");
   const projects = useProjects();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const availableEditors = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-    (config) => config?.availableEditors ?? [],
+    serverEnvironment.configValueAtom(p.environmentId),
+    (c) => c?.availableEditors ?? [],
   );
-  const normalizedCwd = normalizeProjectPathForComparison(cwd);
+  const pendingKeys = useAtomValue(reviewPanelPendingKeysAtom);
+  const setPendingKeys = useAtomSet(reviewPanelPendingKeysAtom);
+  const norm = normalizeProjectPathForComparison(p.cwd);
+  const prefix = `${p.environmentId}:${norm}:`;
+  const pendingIds = new Set(
+    [...pendingKeys].flatMap((k) =>
+      k.startsWith(prefix) ? [`file:${k.slice(prefix.length)}`] : [],
+    ),
+  );
   const match = projects.find(
-    (p) =>
-      p.environmentId === environmentId &&
-      normalizeProjectPathForComparison(p.workspaceRoot) === normalizedCwd,
+    (x) =>
+      x.environmentId === p.environmentId &&
+      normalizeProjectPathForComparison(x.workspaceRoot) === norm,
   );
-  return (
+  const s = store();
+  const ref = p.panelRef;
+  const content = (
     <RightPanelTabs
-      {...STATIC_TABS_PROPS}
+      {...TABS_STATIC}
+      mode={inlineWide ? "inline" : "sheet"}
       keybindings={keybindings}
-      surfaces={surfaces}
-      environmentId={environmentId}
-      activeSurfaceId={surface.id}
-      onActivate={(s) => store().activateSurface(panelRef, s.id)}
-      onCloseSurface={(s) => store().closeSurface(panelRef, s.id)}
-      onCloseSelectedSurfaces={(list) =>
-        store().closeSurfaces(
-          panelRef,
-          list.map((s) => s.id),
+      surfaces={p.surfaces}
+      pendingSurfaceIds={pendingIds}
+      environmentId={p.environmentId}
+      activeSurfaceId={p.surface.id}
+      onActivate={(x) => s.activateSurface(ref, x.id)}
+      onCloseSurface={(x) => s.closeSurface(ref, x.id)}
+      onCloseSelectedSurfaces={(xs) =>
+        s.closeSurfaces(
+          ref,
+          xs.map((x) => x.id),
         )
       }
-      onCloseOtherSurfaces={(s) => store().closeOtherSurfaces(panelRef, s.id)}
-      onCloseSurfacesToRight={(s) => store().closeSurfacesToRight(panelRef, s.id)}
-      onCloseAllSurfaces={() => store().closeAllSurfaces(panelRef)}
-      onMoveSurfaces={(ids, targetId) => store().moveSurfaces(panelRef, ids, targetId)}
+      onCloseOtherSurfaces={(x) => s.closeOtherSurfaces(ref, x.id)}
+      onCloseSurfacesToRight={(x) => s.closeSurfacesToRight(ref, x.id)}
+      onCloseAllSurfaces={() => s.closeAllSurfaces(ref)}
+      onMoveSurfaces={(ids, tgt) => s.moveSurfaces(ref, ids, tgt)}
     >
       <Suspense fallback={null}>
         <FilePreviewPanel
-          key={`${environmentId}:${normalizedCwd}`}
-          environmentId={environmentId}
-          cwd={cwd}
-          projectName={match?.title ?? cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd}
+          key={`${p.environmentId}:${norm}`}
+          environmentId={p.environmentId}
+          cwd={p.cwd}
+          projectName={match?.title ?? p.cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? p.cwd}
           projectId={match?.id}
-          threadRef={panelRef}
+          threadRef={ref}
           composerDraftTarget={BOTS_DRAFT_ID}
           keybindings={keybindings}
           availableEditors={availableEditors}
           openInShortcutEnabled
-          relativePath={surface.relativePath}
-          revealLine={surface.revealLine}
-          revealRequestId={surface.revealRequestId}
-          onOpenFile={(relPath, tabMode) => store().openFile(panelRef, relPath, undefined, tabMode)}
-          onNavigateFolder={(relPath, trail, keep) =>
-            store().navigateFolder(panelRef, surface.id, relPath, trail, keep)
+          relativePath={p.surface.relativePath}
+          revealLine={p.surface.revealLine}
+          revealRequestId={p.surface.revealRequestId}
+          onOpenFile={(rel, mode) => s.openFile(ref, rel, undefined, mode)}
+          onNavigateFolder={(rel, tr, keep) => s.navigateFolder(ref, p.surface.id, rel, tr, keep)}
+          folderTrail={p.surface.folderTrail}
+          onPendingChange={(path, pending) =>
+            setPendingKeys((prev) => {
+              const key = `${prefix}${path}`;
+              if (pending === prev.has(key)) return prev;
+              const next = new Set(prev);
+              return pending ? next.add(key) : (next.delete(key), next);
+            })
           }
-          folderTrail={surface.folderTrail}
-          onPendingChange={NOOP}
-          selectedFilePending={false}
-          workspaceMutationId={null}
+          selectedFilePending={pendingIds.has(p.surface.id)}
+          workspaceMutationId={p.workspaceMutationId}
         />
       </Suspense>
     </RightPanelTabs>
   );
+  return inlineWide ? (
+    content
+  ) : (
+    <div className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[min(480px,100vw)] border-l bg-background shadow-xl">
+      {content}
+    </div>
+  );
 }
 
-/** Per-(environmentId, projectRoot) right panel hosting untouched `FilePreviewPanel` for safe review items. */
-export function ReviewFilePanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
+export function ReviewFilePanel(p: {
+  environmentId: EnvironmentId;
+  workspaceMutationId: string | null;
+}) {
   const target = useAtomValue(activeReviewPanelTargetAtom);
   const panelRef =
-    target !== null && target.environmentId === environmentId
-      ? makeBotsPanelRef(environmentId, target.cwd)
+    target?.environmentId === p.environmentId
+      ? makeBotsPanelRef(p.environmentId, target.cwd)
       : null;
   const panel = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, panelRef));
   const selected = useRightPanelStore((s) =>
@@ -151,7 +179,7 @@ export function ReviewFilePanel({ environmentId }: { readonly environmentId: Env
   if (!panelRef || !target || !panel.isOpen || selected?.kind !== "file") return null;
   return (
     <ReviewFilePanelOpen
-      environmentId={environmentId}
+      {...p}
       panelRef={panelRef}
       surfaces={panel.surfaces}
       surface={selected}
