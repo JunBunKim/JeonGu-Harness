@@ -9,6 +9,16 @@ import { formatReviewMarkLocation, parseReviewMarkSeconds } from "./reviewItemPr
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const NOOP = () => undefined;
 const MARK_VARIANT = { info: "secondary", warn: "warning", fail: "error" } as const;
+const beforeOv = (path: string, pending?: boolean) => ({
+  openInShortcutEnabled: false,
+  revealLine: null,
+  revealRequestId: 0,
+  onNavigateFolder: NOOP,
+  folderTrail: undefined,
+  onPendingChange: NOOP,
+  relativePath: path.replaceAll("\\", "/"),
+  selectedFilePending: pending ?? false,
+});
 const TONE = [
   "cursor-not-allowed bg-muted/40 text-muted-foreground opacity-70",
   "cursor-pointer border-ring bg-accent text-accent-foreground",
@@ -70,34 +80,22 @@ export function ReviewItemPreview({
     };
   }, [seek]);
 
-  const mkPane = (label: string, path: string | null, isBefore = false) => {
-    const ov =
-      isBefore && path
-        ? {
-            openInShortcutEnabled: false,
-            revealLine: null,
-            revealRequestId: 0,
-            onNavigateFolder: NOOP,
-            folderTrail: undefined,
-            onPendingChange: NOOP,
-            relativePath: path.replaceAll("\\", "/"),
-            selectedFilePending: beforeFilePending ?? false,
-          }
-        : null;
-    const paneKey = `${previewKey}${ov ? `:before:${path}` : ""}`;
-    return (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {showCompare && (
-          <div className="shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
-            {label} · <span className="font-mono">{path}</span>
-          </div>
-        )}
-        <Suspense fallback={null}>
-          <FilePreviewPanel {...fileProps} {...ov} key={paneKey} />
-        </Suspense>
-      </div>
-    );
-  };
+  const mkPane = (label: string, path: string | null, isBefore = false) => (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {showCompare && (
+        <div className="shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
+          {label} · <span className="font-mono">{path}</span>
+        </div>
+      )}
+      <Suspense fallback={null}>
+        <FilePreviewPanel
+          {...fileProps}
+          {...(isBefore && path ? beforeOv(path, beforeFilePending) : null)}
+          key={`${previewKey}${isBefore && path ? `:before:${path}` : ""}`}
+        />
+      </Suspense>
+    </div>
+  );
   return (
     <div ref={containerRef} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       {(canCompare || unsafeBefore || marks.length > 0) && (
