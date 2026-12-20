@@ -11,7 +11,7 @@ import {
   useRightPanelStore,
 } from "~/rightPanelStore";
 
-import { hasPendingReviewFiles, pendingReviewFileKey } from "./ReviewFilePanel";
+import * as Panel from "./ReviewFilePanel";
 import {
   appendReviewCheckReviseNote,
   appendReviewItemTag,
@@ -143,15 +143,18 @@ describe("reviewCard.logic", () => {
     expect(prefill).toContain("Slide 1");
     expect(prefill).toContain("Headline clips on right margin");
     expect(appendReviewCheckReviseNote(prefill, parsed.checks[1]!, parsed.items)).toBe(prefill);
-    const e = EnvironmentId.make("e");
-    const k = (r: string, p: string) => new Set([pendingReviewFileKey(e, r, p)]);
-    const px = parseReviewCardData({ data: { review: { ...baseReview, projectRoot: "/d" } } })!;
-    expect([
-      hasPendingReviewFiles(k("C:/workspace/demo", "BRIEF.md"), e, parsed),
-      hasPendingReviewFiles(k("C:/workspace/demo", "other.md"), e, parsed),
-      hasPendingReviewFiles(k("/d", "BRIEF.md"), e, px),
-      hasPendingReviewFiles(k("/d", "brief.md"), e, px),
-    ]).toEqual([true, false, false, true]);
+    const [e, w, p] = [EnvironmentId.make("e"), "C:/workspace/demo", "/d"];
+    const sk = (r: string, f: string) => Panel.pendingReviewSessionKey(e, r, f);
+    const pk = (r: string, f: string) => Panel.pendingReviewFileKey(e, r, f);
+    const one = (r: string, f: string) => new Map([[sk(r, f), pk(r, f)]]);
+    const has = (m: Map<string, string>, r = parsed) => Panel.hasPendingReviewFiles(m, e, r);
+    const m = one(w, "BRIEF.md").set(sk(w, "brief.md"), pk(w, "brief.md"));
+    m.delete(sk(w, "BRIEF.md"));
+    const px = parseReviewCardData({ data: { review: { ...baseReview, projectRoot: p } } })!;
+    const r = [has(m), has(one(w, "x")), has(one(p, "BRIEF.md"), px), has(one(p, "brief.md"), px)];
+    expect(r).toEqual([true, false, false, true]);
+    m.delete(sk(w, "brief.md"));
+    expect(has(m)).toBe(false);
   });
 
   it("isolates bots file-preview panel refs per (environmentId, projectRoot) and keeps them session-only", () => {

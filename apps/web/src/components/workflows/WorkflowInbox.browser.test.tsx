@@ -183,40 +183,34 @@ vi.mock(import("./WorkflowRunFeed"), async (original) => ({
 vi.mock("../ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
-type FpProps = { relativePath: string | null; onPendingChange: (f: string, v: boolean) => void };
+type Fp = { relativePath: string | null; onPendingChange: (f: string, v: boolean) => void };
 vi.mock("../files/FilePreviewPanel", () => ({
-  default: ({ relativePath: f, onPendingChange: c }: FpProps) => (
+  default: ({ relativePath: f, onPendingChange: c }: Fp) => (
     <>
       <output>{f ?? ""}</output>
       <div
         ref={(el) => {
-          const sr = el && (el.shadowRoot ?? el.attachShadow({ mode: "open" }));
-          if (!sr) return;
-          const ta =
-            sr.querySelector("textarea") ?? sr.appendChild(document.createElement("textarea"));
-          ta.setAttribute("aria-label", "Edit file");
-          ta.oninput = () => f && c(f, true);
+          const s = el && (el.shadowRoot ?? el.attachShadow({ mode: "open" }));
+          const t =
+            s?.querySelector("textarea") ?? s?.appendChild(document.createElement("textarea"));
+          if (!t) return;
+          t.setAttribute("aria-label", "Edit file");
+          t.oninput = () => f && c(f, true);
         }}
       />
       <button type="button" onClick={() => f && c(f, false)}>
-        Save file
+        Save
       </button>
     </>
   ),
 }));
 
+const C2 = { id: "c2", path: "../outside.md", label: "Unsafe", status: "unchanged" };
+const CHK = { label: "C", status: "fail", provenance: "blind_critic", targetItemId: "c1" };
 const REV = { version: 1, projectRoot: "C:/workspace/demo", summary: "Ready." };
 const reviewQ = (id: string, path: string, full?: boolean): WorkflowQuestion => {
-  const c1 = { id: "c1", path, label: "Caption", status: "changed" };
-  const c2 = { id: "c2", path: "../outside.md", label: "Unsafe", status: "unchanged" };
-  const chk = {
-    label: "C",
-    status: "fail",
-    provenance: "blind_critic",
-    detail: "Fix",
-    targetItemId: "c1",
-  };
-  const review = { ...REV, items: full ? [c1, c2] : [c1], checks: full ? [chk] : [] };
+  const items = [{ id: "c1", path, label: "Caption", status: "changed" }, ...(full ? [C2] : [])];
+  const review = { ...REV, items, checks: full ? [CHK] : [] };
   return {
     ...question(id, full ? 3 : 4),
     name: "review",
@@ -478,9 +472,9 @@ describe("WorkflowInbox", () => {
         onOpenDefinitions={n}
       />,
     );
-    const btn = (n: string | RegExp, e = false) =>
-      screen.getByRole("button", { name: n, exact: e });
     const out = (text: string) => screen.getByRole("status").filter({ hasText: text });
+    const btn = (n: string | RegExp, exact = false) =>
+      screen.getByRole("button", { name: n, exact });
     for (const t of ["Blind critic", "Unsafe path"])
       await expect.element(screen.getByText(t)).toBeVisible();
     expect(btn("../outside.md").query()).toBeNull();
@@ -496,7 +490,7 @@ describe("WorkflowInbox", () => {
     await btn(a).click();
     await btn("+ Tag in note T", true).click();
     await btn("Revise", true).first().click();
-    const note = `[Caption] (${a})\nRevise (C · Caption): Fix`;
+    const note = `[Caption] (${a})\nRevise (C · Caption):`;
     await expect.element(screen.getByRole("textbox", { name: /Reason/ })).toHaveValue(note);
     await userEvent.type(screen.getByRole("textbox", { name: "Edit file" }), "j1{Enter}");
     expect([selectedRow()?.includes("Carousel"), state.commands]).toEqual([true, []]);
@@ -505,7 +499,7 @@ describe("WorkflowInbox", () => {
     await screen.getByRole("option", { name: /^Other / }).click();
     await expect.element(btn(/Approve/)).toBeEnabled();
     await screen.getByRole("option", { name: /^Carousel / }).click();
-    await btn("Save file").click();
+    await btn("Save").click();
     await browserPage.viewport(960, 800);
     const dlg = screen.getByRole("dialog", { name: "Review file preview" });
     await expect.element(dlg).toBeVisible();
