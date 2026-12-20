@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
+  parseWorkflowReviewCardData,
   readWorkflowQuestion,
   workflowAnswer,
   workflowPausedBeat,
@@ -66,6 +67,7 @@ function QuestionCard(props: {
 }) {
   const { question, reason, onReason: setReason } = props;
   const view = readWorkflowQuestion(question);
+  const review = parseWorkflowReviewCardData(question.request);
   const gt = useGT();
   const [busy, setBusy] = useState<string | null>(null);
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
@@ -112,7 +114,24 @@ function QuestionCard(props: {
         </View>
       )}
       <Text className="font-t3-medium text-base text-foreground">{view.title}</Text>
-      {view.body === null ? null : (
+      {review !== null ? (
+        <View className="gap-1.5">
+          <Text className="text-sm text-foreground-secondary">{review.summary}</Text>
+          {review.items.map((item) => (
+            <Text key={item.id} className="font-mono text-xs text-foreground">
+              {item.pathSafe ? item.path : gt`[Unsafe path] ${{ path: item.path }}`}
+              {item.targetPath === undefined
+                ? ""
+                : item.targetPathSafe
+                  ? ` -> ${item.targetPath}`
+                  : gt` -> [Unsafe target] ${{ path: item.targetPath }}`}
+            </Text>
+          ))}
+          <Text className="font-t3-medium text-xs text-warning-foreground">
+            <T>Inspect media on desktop before approving</T>
+          </Text>
+        </View>
+      ) : view.body === null ? null : (
         <Text className="text-sm text-foreground-secondary">{plain(view.body)}</Text>
       )}
       {view.links.map((link) => (

@@ -3,6 +3,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
+  parseWorkflowReviewCardData,
   readWorkflowQuestion,
   workflowAnswer,
   workflowPausedBeat,
@@ -75,6 +76,7 @@ function QuestionCard(props: {
   const m = useMessages();
   const { question, reason, onReason: setReason } = props;
   const view = readWorkflowQuestion(question);
+  const review = parseWorkflowReviewCardData(question.request);
   const [busy, setBusy] = useState<string | null>(null);
   const choose = async ({ value: choice, requireReason }: WorkflowQuestionChoice) => {
     if (busy !== null || !props.canAnswer) return;
@@ -117,7 +119,26 @@ function QuestionCard(props: {
       <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
         {view.title}
       </Text>
-      {view.body === null ? null : (
+      {review !== null ? (
+        <View layout={{ gap: 6 }}>
+          <Text fontSize={14} color={theme.secondary}>
+            {review.summary}
+          </Text>
+          {review.items.map((item) => (
+            <Text key={item.id} fontSize={12} color={theme.foreground}>
+              {item.pathSafe ? item.path : m(msg`[Unsafe path] ${{ path: item.path }}`)}
+              {item.targetPath === undefined
+                ? ""
+                : item.targetPathSafe
+                  ? ` -> ${item.targetPath}`
+                  : m(msg` -> [Unsafe target] ${{ path: item.targetPath }}`)}
+            </Text>
+          ))}
+          <Text fontSize={12} fontWeight="medium" color={theme.warningForeground}>
+            {m(msg("Inspect media on desktop before approving"))}
+          </Text>
+        </View>
+      ) : view.body === null ? null : (
         <Text fontSize={14} color={theme.secondary}>
           {plain(view.body)}
         </Text>
