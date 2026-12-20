@@ -1,7 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 sidebar defers gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
-import * as Env from "@t3tools/client-runtime/environment";
-import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+import * as E from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { HashIcon } from "lucide-react";
@@ -18,19 +17,14 @@ import { readThreadShell } from "../../state/entities";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
 import { buildThreadRouteParams, resolveThreadRouteTarget } from "../../threadRoutes";
-import { resolveAdjacentThreadId, threadShortcutContext } from "../Sidebar.logic";
+import * as SL from "../Sidebar.logic";
 import { SidebarTeams } from "../team/SidebarTeamSection";
 import { Button } from "../ui/button";
 import { SidebarContent, SidebarHeader, useSidebar } from "../ui/sidebar";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
-import { planProjectNextThread, selectProjectCodeThreads } from "./jeonguBotsHome.logic";
-
+import * as H from "./jeonguBotsHome.logic";
 const ROW =
   "w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
-const ROOM =
-  "inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-row-hover";
-const EMPTY = <li className="px-2 text-xs text-sidebar-muted-foreground">No active threads.</li>;
-
 export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: string }) {
   const navigate = useNavigate();
   const newThread = useNewThreadHandler();
@@ -44,51 +38,52 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   const kb = useAtomValue(primaryServerKeybindingsAtom);
   const raw = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const del = useAtomValue(environmentThreadShells.delegatedUnderParentAtom);
-  const [showSnoozed, setShowSnoozed] = useState(false);
+  const [shelves, setShelves] = useState({ sn: false, st: false });
+  const now = new Date(SL.useSnoozeWakeClock(raw)).toISOString();
   const close = () => isMobile && setOpenMobile(false);
-  const refOf = (t: (typeof raw)[number]) => Env.scopeThreadRef(t.environmentId, t.id);
+  const refOf = (t: (typeof raw)[number]) => E.scopeThreadRef(t.environmentId, t.id);
   const open = (ref: ScopedThreadRef) =>
     void navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(ref),
       search: { scope: projectKey },
     });
-  const { active: threads, snoozed } = project
-    ? selectProjectCodeThreads(raw, project.memberProjectRefs, del)
-    : { active: [], snoozed: [] };
-  const nav = showSnoozed ? [...threads, ...snoozed] : threads;
+  const part = project
+    ? H.selectProjectCodeThreads(raw, project.memberProjectRefs, del, now)
+    : { active: [], snoozed: [], settled: [] };
+  const nav = part.active.concat(shelves.sn ? part.snoozed : [], shelves.st ? part.settled : []);
   const planNext = useStableCallback((ref: ScopedThreadRef) => {
-    const cands = planProjectNextThread(threads, ref).map(refOf);
+    const cands = H.planProjectNextThread(part.active, ref, now).map(refOf);
     if (!cands.length) return null;
     const cur = readThreadShell(ref);
     return () => {
-      const now = new Date().toISOString();
+      const t = new Date().toISOString();
       const next = cands.find((c) => {
         const s = readThreadShell(c);
-        return s !== null && s.settledOverride !== "settled" && !effectiveSnoozed(s, { now });
+        return s !== null && !H.isThreadParked(s, t);
       });
       if (next) open(next);
-      else if (cur) void newThread(Env.scopeProjectRef(cur.environmentId, cur.projectId));
+      else if (cur) void newThread(E.scopeProjectRef(cur.environmentId, cur.projectId));
     };
   });
   const onKey = useStableCallback((ev: KeyboardEvent, cap: boolean) => {
     if (ev.defaultPrevented || ev.repeat || isCommandPaletteOpen() || isModelPickerOpen()) return;
-    if (isInsideKeybindingCapture(ev.target) || blockConfirmationShortcut(ev)) return;
+    if (isInsideKeybindingCapture(ev.target)) return;
     const fn = cap ? KB.threadTraversalDirectionFromCommand : KB.threadJumpIndexFromCommand;
-    const cmd = KB.resolveShortcutCommand(ev, kb, {
-      platform: navigator.platform,
-      matchCommand: (c) => fn(c) !== null,
-      readContext: () => threadShortcutContext(routeRef),
-    });
-    const dir = cap ? KB.threadTraversalDirectionFromCommand(cmd) : null;
-    const jump = cap ? null : KB.threadJumpIndexFromCommand(cmd ?? "");
-    if (dir === null && jump === null) return;
-    const keys = nav.map((t) => Env.scopedThreadKey(refOf(t)));
-    const cur = routeRef ? Env.scopedThreadKey(routeRef) : null;
+    const v = fn(
+      KB.resolveShortcutCommand(ev, kb, {
+        platform: navigator.platform,
+        matchCommand: (c: string) => fn(c) !== null,
+        readContext: () => SL.threadShortcutContext(routeRef),
+      }) ?? "",
+    );
+    if (v === null || blockConfirmationShortcut(ev)) return;
+    const keys = nav.map((t) => E.scopedThreadKey(refOf(t)));
+    const cur = routeRef ? E.scopedThreadKey(routeRef) : null;
     const key =
-      dir !== null
-        ? resolveAdjacentThreadId({ threadIds: keys, currentThreadId: cur, direction: dir })
-        : (keys[jump!] ?? null);
+      typeof v === "string"
+        ? SL.resolveAdjacentThreadId({ threadIds: keys, currentThreadId: cur, direction: v })
+        : (keys[v] ?? null);
     const target = key ? nav[keys.indexOf(key)] : undefined;
     if (!target) return;
     ev.preventDefault();
@@ -110,27 +105,45 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   }, [planNext, onKey]);
   if (!project)
     return (
-      <div className="flex flex-1 flex-col gap-2 p-3 text-xs text-sidebar-muted-foreground">
+      <div className="p-3 text-xs text-sidebar-muted-foreground">
         Project not found.{" "}
         <Link to="/bots" onClick={close} className="text-sidebar-foreground underline">
           Back to All Bots
         </Link>
       </div>
     );
-  const rows = (list: typeof threads) =>
-    list.map((t) => (
-      <li key={`${t.environmentId}:${t.id}`}>
-        <button type="button" className={ROW} onClick={() => (close(), open(refOf(t)))}>
-          {t.title}
+  const toggle = (k: "sn" | "st") => setShelves((s) => ({ ...s, [k]: !s[k] }));
+  const rows = (xs: typeof part.active) => (
+    <ul className="flex flex-col gap-0.5">
+      {xs.map((t) => (
+        <li key={`${t.environmentId}:${t.id}`}>
+          <button type="button" className={ROW} onClick={() => (close(), open(refOf(t)))}>
+            {t.title}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+  const shelf = (lbl: string, xs: typeof part.active, k: "sn" | "st") =>
+    xs.length > 0 && (
+      <>
+        <button
+          type="button"
+          aria-expanded={shelves[k]}
+          onClick={() => toggle(k)}
+          className={`mt-2 ${ROW}`}
+        >
+          {lbl} ({xs.length})
         </button>
-      </li>
-    ));
-  const inset = isMobile ? undefined : { paddingLeft: "var(--workspace-titlebar-content-left)" };
+        {shelves[k] && rows(xs)}
+      </>
+    );
+  const hdrInset = isMobile ? undefined : { paddingLeft: "var(--workspace-titlebar-content-left)" };
   return (
     <>
       <SidebarHeader>
         <div className="flex flex-col gap-1 border-b border-sidebar-border px-1 pb-2">
-          <div className="flex items-center justify-between gap-2" style={inset}>
+          <div className="flex items-center justify-between gap-2" style={hdrInset}>
             <span className="truncate text-sm font-semibold text-sidebar-foreground">
               {project.displayName}
             </span>
@@ -138,7 +151,12 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
               Edit
             </Button>
           </div>
-          <Link to="/bots/$projectKey" params={{ projectKey }} onClick={close} className={ROOM}>
+          <Link
+            to="/bots/$projectKey"
+            params={{ projectKey }}
+            onClick={close}
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
+          >
             <HashIcon className="size-3.5 shrink-0" />
             Team Room
           </Link>
@@ -158,20 +176,13 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
             <div className="px-2 pb-1 text-2xs font-semibold uppercase tracking-wide text-sidebar-muted-foreground">
               Code Threads
             </div>
-            <ul className="flex flex-col gap-0.5">{threads.length ? rows(threads) : EMPTY}</ul>
-            {snoozed.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  aria-expanded={showSnoozed}
-                  onClick={() => setShowSnoozed((v) => !v)}
-                  className={`mt-2 ${ROW}`}
-                >
-                  Snoozed ({snoozed.length})
-                </button>
-                {showSnoozed && <ul className="flex flex-col gap-0.5">{rows(snoozed)}</ul>}
-              </>
+            {part.active.length ? (
+              rows(part.active)
+            ) : (
+              <p className="px-2 text-xs text-sidebar-muted-foreground">No active threads.</p>
             )}
+            {shelf("Snoozed", part.snoozed, "sn")}
+            {shelf("Settled", part.settled, "st")}
           </section>
         </div>
       </SidebarContent>
