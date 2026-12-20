@@ -278,25 +278,14 @@ export function WorkflowInbox({
   const [revisionMismatches, setRevisionMismatches] = useState<
     ReadonlyMap<string, RevisionMismatch>
   >(() => new Map());
-  const [rehashed, setRehashed] = useState<ReadonlyMap<string, [string | null, string]>>(new Map());
-  const revOf = (q: WorkflowInboxAsk) => {
-    const r = rehashed.get(q.draftKey);
-    return r?.[0] === q.view.revisionHash ? r[1] : q.view.revisionHash;
-  };
   // Read on demand: only the preview shows the draft, so typing re-renders it, not the list.
   const registry = useContext(RegistryContext);
   const reasonFor = (draftKey: string) =>
     registry.get(workflowReasonsAtom(environmentId)).get(draftKey)?.trim() ?? "";
   const setReasons = useAtomSet(workflowReasonsAtom(environmentId));
-  const [armed, setArmed] = useState<{
-    readonly key: string;
-    readonly choice: string;
-    readonly rev: string | null;
-  } | null>(null);
-  const armChoice = (q: WorkflowInboxAsk, choice: string | null) =>
-    setArmed(choice === null ? null : { key: q.key, choice, rev: revOf(q) });
-  const armedFor = (q: WorkflowInboxAsk | null) =>
-    q !== null && armed?.key === q.key && armed.rev === revOf(q) ? armed.choice : null;
+  const [armed, setArmed] = useState<{ readonly key: string; readonly choice: string } | null>(
+    null,
+  );
   const root = useRef<HTMLDivElement | null>(null);
   const filterInput = useRef<HTMLInputElement | null>(null);
   const reasonInput = useRef<HTMLTextAreaElement | null>(null);
@@ -344,17 +333,6 @@ export function WorkflowInbox({
       : withWorkflowRun(live.data, unlisted.data);
   const allRuns = scope === "all";
   const open = snapshot === undefined ? [] : workflowInboxRows(snapshot);
-  const [seenSnap, setSeenSnap] = useState(snapshot);
-  if (snapshot !== seenSnap) {
-    setSeenSnap(snapshot);
-    if (rehashed.size > 0 && snapshot !== undefined) {
-      const liveH = new Map(
-        open.flatMap((r) => (r.ask ? [[r.ask.draftKey, r.ask.view.revisionHash]] : [])),
-      );
-      const next = new Map([...rehashed].filter(([dk, [b]]) => liveH.get(dk) === b));
-      if (next.size !== rehashed.size) setRehashed(next);
-    }
-  }
   const openKeys = new Set(open.map((row) => row.key));
   /** A question still to decide here: open on the server and not answered in this session. */
   const askOpen = (ask: WorkflowInboxAsk | null): ask is WorkflowInboxAsk =>
@@ -458,6 +436,17 @@ export function WorkflowInbox({
   }
   const ask = selected?.ask ?? null;
   const deciding = askOpen(ask);
+  // Primitive key so unlisted-run object churn never loops and A->B->A cannot resurrect armed state.
+  const askRev = !deciding ? null : `${ask.key}\0${ask.view.revisionHash ?? ""}`;
+  const [seenAskRev, setSeenAskRev] = useState(askRev);
+  if (askRev !== seenAskRev) {
+    setSeenAskRev(askRev);
+    if (armed !== null) setArmed(null);
+  }
+  const armedChoice =
+    askRev === seenAskRev && armed !== null && ask !== null && armed.key === ask.key
+      ? armed.choice
+      : null;
   // The run shows as the detail of a row that asks nothing, or in place of the question.
   const runLayer = runOpen && ask !== null;
   const runShown = selected !== null && (ask === null || runOpen);
@@ -725,7 +714,7 @@ export function WorkflowInbox({
     const draftKey = question.draftKey;
     const reason = reasonFor(draftKey);
     if (choice.requireReason && reason === "") {
-      armChoice(question, choice.value);
+      setArmed({ key: question.key, choice: choice.value });
       reasonInput.current?.focus();
       return;
     }
@@ -734,7 +723,7 @@ export function WorkflowInbox({
     setErrors((current) => setIn(current, question.key, undefined));
     setRevisionMismatches((current) => setIn(current, question.key, undefined));
     setPending((current) => setIn(current, question.key, choice.value));
-    const revisionHash = revOf(question);
+    const revisionHash = question.view.revisionHash;
     const result = await answer({
       environmentId,
       input: {
@@ -774,9 +763,10 @@ export function WorkflowInbox({
     setArmed(null);
     const hasLatestRevision =
       question.draftKey !== mismatch.sourceDraftKey ||
-      revOf(question) !== mismatch.failedRevisionHash;
+      question.view.revisionHash !== mismatch.failedRevisionHash;
     if (!hasLatestRevision) {
       live.refresh();
+      if (lookUp) unlisted.refresh();
       return;
     }
     setReasons((current) =>
@@ -786,14 +776,12 @@ export function WorkflowInbox({
     setRevisionMismatches((current) => setIn(current, question.key, undefined));
   };
 
-  const handleRehashed = (q: WorkflowInboxAsk, hash: string) => {
-    setRehashed((c) =>
-      setIn(c, q.draftKey, hash === q.view.revisionHash ? undefined : [q.view.revisionHash, hash]),
-    );
+  const handleRehashed = (q: WorkflowInboxAsk) => {
     setArmed(null);
     setErrors((c) => setIn(c, q.key, undefined));
     setRevisionMismatches((c) => setIn(c, q.key, undefined));
     live.refresh();
+    if (lookUp) unlisted.refresh();
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -816,9 +804,9 @@ export function WorkflowInbox({
         event.target === reasonInput.current &&
         selected !== null &&
         ask !== null &&
-        armedFor(ask) !== null
+        armedChoice !== null
       ) {
-        const choice = ask.view.choices.find((candidate) => candidate.value === armedFor(ask));
+        const choice = ask.view.choices.find((candidate) => candidate.value === armedChoice);
         if (choice !== undefined) {
           event.preventDefault();
           void submit(selected, choice);
@@ -845,7 +833,7 @@ export function WorkflowInbox({
       if (choice === undefined || pending.has(ask.key)) return false;
       if (choice.approves !== false && reviewSavePending(ask.question.request)) return false;
       event.preventDefault();
-      armChoice(ask, choice.value);
+      setArmed({ key: ask.key, choice: choice.value });
       if (choice.requireReason && reasonFor(ask.draftKey) === "") {
         reasonInput.current?.focus();
       } else if (toList) {
@@ -858,8 +846,8 @@ export function WorkflowInbox({
       return true;
     };
     const confirm = () => {
-      if (selected === null || ask === null || armedFor(ask) === null) return;
-      const choice = ask.view.choices.find((candidate) => candidate.value === armedFor(ask));
+      if (selected === null || ask === null || armedChoice === null) return;
+      const choice = ask.view.choices.find((candidate) => candidate.value === armedChoice);
       if (choice === undefined) return;
       event.preventDefault();
       void submit(selected, choice);
@@ -1476,7 +1464,7 @@ export function WorkflowInbox({
               pending={pending.get(ask.key) ?? null}
               error={errors.get(ask.key) ?? null}
               revisionMismatch={revisionMismatches.has(ask.key)}
-              armed={armedFor(ask)}
+              armed={armedChoice}
               canAnswer={canAnswer}
               reasonRef={reasonInput}
               steps={detail.data?.steps ?? []}
@@ -1492,11 +1480,10 @@ export function WorkflowInbox({
                   setIn(current, ask.draftKey, value === "" ? undefined : value),
                 )
               }
-              reviewHash={revOf(ask)}
               savePending={reviewSavePending(ask.question.request)}
-              onRehashed={(nextHash) => handleRehashed(ask, nextHash)}
+              onRehashed={() => handleRehashed(ask)}
               onRetarget={() => retarget(ask)}
-              onArm={(choice) => armChoice(ask, choice)}
+              onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
               onSubmit={(choice) => void submit(selected, choice)}
               onOpenRun={(opener) => (runLayer ? closeRun() : openRunDetail(opener))}
               runOpen={runLayer}
@@ -1524,7 +1511,7 @@ export function WorkflowInbox({
         <ReviewPanel.ReviewFilePanel
           environmentId={environmentId}
           activeQuestionKey={ask?.draftKey ?? null}
-          workspaceMutationId={ask !== null ? revOf(ask) : null}
+          workspaceMutationId={ask?.view.revisionHash ?? null}
         />
       </div>
       {wide ? (
@@ -1721,7 +1708,6 @@ function InboxPreview({
   narrow,
   onBack,
   onReason,
-  reviewHash,
   savePending,
   onRehashed,
   onRetarget,
@@ -1754,9 +1740,8 @@ function InboxPreview({
   readonly narrow: boolean;
   readonly onBack: () => void;
   readonly onReason: (value: string) => void;
-  readonly reviewHash: string | null;
   readonly savePending: boolean;
-  readonly onRehashed: (nextHash: string) => void;
+  readonly onRehashed: () => void;
   readonly onRetarget: () => void;
   readonly onArm: (choice: string | null) => void;
   readonly onSubmit: (choice: WorkflowQuestionChoice) => void;
@@ -1872,7 +1857,7 @@ function InboxPreview({
                     questionName={ask.question.name}
                     questionKey={ask.draftKey}
                     review={review}
-                    revisionHash={reviewHash}
+                    revisionHash={view.revisionHash}
                     note={reason}
                     locked={locked || savePending}
                     showTagShortcut
