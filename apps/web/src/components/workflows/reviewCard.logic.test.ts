@@ -11,6 +11,8 @@ import {
   useRightPanelStore,
 } from "~/rightPanelStore";
 
+import * as FileState from "../files/projectFilesQueryState";
+import * as Panel from "./ReviewFilePanel";
 import {
   appendReviewCheckReviseNote,
   appendReviewItemTag,
@@ -142,6 +144,23 @@ describe("reviewCard.logic", () => {
     expect(prefill).toContain("Slide 1");
     expect(prefill).toContain("Headline clips on right margin");
     expect(appendReviewCheckReviseNote(prefill, parsed.checks[1]!, parsed.items)).toBe(prefill);
+    const [e, w, p] = [EnvironmentId.make("e"), "C:/workspace/demo", "/d"];
+    const has = (r = parsed) =>
+      Panel.hasPendingReviewFiles(FileState.getUnsavedProjectFileKeys(), e, r);
+    const px = parseReviewCardData({ data: { review: { ...baseReview, projectRoot: p } } })!;
+    FileState.setProjectFileQueryData(e, w, "BRIEF.md", "a");
+    FileState.setProjectFileQueryData(e, w, "brief.md", "b");
+    FileState.confirmProjectFileQueryData(e, w, "BRIEF.md", "a");
+    expect(has()).toBe(true);
+    FileState.confirmProjectFileQueryData(e, w, "brief.md", "b");
+    expect(has()).toBe(false);
+    FileState.setProjectFileQueryData(e, p, "BRIEF.md", "x");
+    expect(has(px)).toBe(false);
+    FileState.setProjectFileQueryData(e, p, "brief.md", "y");
+    expect(has(px)).toBe(true);
+    FileState.clearProjectFileQueryData(e, p, "BRIEF.md");
+    FileState.clearProjectFileQueryData(e, p, "brief.md");
+    expect(has(px)).toBe(false);
   });
 
   it("isolates bots file-preview panel refs per (environmentId, projectRoot) and keeps them session-only", () => {

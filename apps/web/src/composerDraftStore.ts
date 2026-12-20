@@ -2546,7 +2546,7 @@ export function partializeComposerDraftStoreState(
     ...Object.keys(state.sendingDraftsByThreadKey),
   ]);
   for (const threadKey of draftKeys) {
-    if (threadKey.length === 0) {
+    if (threadKey.length === 0 || threadKey.startsWith("bots-review:")) {
       continue;
     }
     const live = state.draftsByThreadKey[threadKey];
@@ -5085,7 +5085,7 @@ function computeUnsentDraftKeys(
   const drafts = state.draftsByThreadKey;
   const sessions = state.draftThreadsByThreadKey;
   for (const key in drafts) {
-    if (!Object.hasOwn(drafts, key)) continue;
+    if (!Object.hasOwn(drafts, key) || key.startsWith("bots-review:")) continue;
     const draft = drafts[key];
     if (!composerDraftHasUserContent(draft)) continue;
     keys ??= new Set();

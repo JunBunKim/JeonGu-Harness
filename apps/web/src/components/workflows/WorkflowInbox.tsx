@@ -42,6 +42,7 @@ import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { isEditableFocused as isEditable } from "../../lib/editableFocus";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useEnvironmentQuery } from "../../state/query";
@@ -71,8 +72,12 @@ import {
   type WorkflowThreadTarget,
 } from "./WorkflowRunFeed";
 import { useWorkflowRunPhase, WORKFLOW_TONE_TEXT, WorkflowRunTrack } from "./WorkflowRunProgress";
+import { useUnsavedProjectFileKeys } from "../files/projectFilesQueryState";
 import { DecisionCard } from "./DecisionCard";
 import { parseDecisionCardData } from "./decisionCard.logic";
+import { ReviewCard } from "./ReviewCard";
+import * as ReviewPanel from "./ReviewFilePanel";
+import { appendReviewItemTag, parseReviewCardData, pickDefaultTagItem } from "./reviewCard.logic";
 import { useCardSources } from "./workflowCardSources";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import {
@@ -103,10 +108,6 @@ const EVERY_KIND = "*";
 const EVERY_WORKFLOW = "";
 const SKELETON_ROWS = Array.from({ length: 14 }, (_, index) => index);
 const WORKFLOWS_GUIDE_URL = "https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md";
-
-const isEditable = (target: EventTarget | null) =>
-  target instanceof HTMLElement &&
-  (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
 /**
  * The keys a page scrolls by, applied to what scrolls inside `region`. The views shown there
@@ -250,6 +251,7 @@ export function WorkflowInbox({
 }) {
   const gt = useGT();
   const wide = useMediaQuery("md");
+  const unsavedFiles = useUnsavedProjectFileKeys();
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
@@ -413,11 +415,22 @@ export function WorkflowInbox({
             names(row, picked.runId) || (picked.ask !== null && row.ask?.key === picked.ask.key),
         ) ??
         null);
+  const openByKey = new Map(open.map((row) => [row.key, row]));
+  // Refresh filtered linked selections from the live snapshot while keeping picked key/runId stable.
+  const liveAsk = picked?.ask ? openByKey.get(picked.ask.key) : undefined;
+  const livePicked =
+    picked === null
+      ? null
+      : picked.ask !== null
+        ? liveAsk === undefined
+          ? picked
+          : { ...picked, run: namedRow?.run ?? liveAsk.run, ask: liveAsk.ask }
+        : (namedRow ?? picked);
   // Opening the picked question's run names that run; the question stays the one picked, even
   // while a filter hides it from the list.
   const selected: WorkflowInboxRow | null =
     named !== null && picked !== null && picked.runId === named
-      ? (queueByKey.get(picked.key) ?? picked)
+      ? (queueByKey.get(picked.key) ?? livePicked)
       : named !== null
         ? namedRow === null
           ? null
@@ -434,6 +447,17 @@ export function WorkflowInbox({
   }
   const ask = selected?.ask ?? null;
   const deciding = askOpen(ask);
+  // Primitive key so unlisted-run object churn never loops and A->B->A cannot resurrect armed state.
+  const askRev = !deciding ? null : `${ask.key}\0${ask.view.revisionHash ?? ""}`;
+  const [seenAskRev, setSeenAskRev] = useState(askRev);
+  if (askRev !== seenAskRev) {
+    setSeenAskRev(askRev);
+    if (armed !== null) setArmed(null);
+  }
+  const armedChoice =
+    askRev === seenAskRev && armed !== null && ask !== null && armed.key === ask.key
+      ? armed.choice
+      : null;
   // The run shows as the detail of a row that asks nothing, or in place of the question.
   const runLayer = runOpen && ask !== null;
   const runShown = selected !== null && (ask === null || runOpen);
@@ -690,9 +714,14 @@ export function WorkflowInbox({
     focusViewer();
   };
 
+  const reviewSavePending = (req: unknown) =>
+    ReviewPanel.hasPendingReviewFiles(unsavedFiles, environmentId, parseReviewCardData(req));
+  const reviewSheet = ReviewPanel.useReviewSheetState(environmentId, ask?.draftKey ?? null);
+
   const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
     const question = row.ask;
     if (!askOpen(question) || pending.has(question.key) || !canAnswer) return;
+    if (choice.approves !== false && reviewSavePending(question.question.request)) return;
     const draftKey = question.draftKey;
     const reason = reasonFor(draftKey);
     if (choice.requireReason && reason === "") {
@@ -748,6 +777,7 @@ export function WorkflowInbox({
       question.view.revisionHash !== mismatch.failedRevisionHash;
     if (!hasLatestRevision) {
       live.refresh();
+      if (lookUp) unlisted.refresh();
       return;
     }
     setReasons((current) =>
@@ -757,8 +787,23 @@ export function WorkflowInbox({
     setRevisionMismatches((current) => setIn(current, question.key, undefined));
   };
 
+  const handleRehashed = (q: WorkflowInboxAsk) => {
+    setArmed(null);
+    setErrors((c) => setIn(c, q.key, undefined));
+    setRevisionMismatches((c) => setIn(c, q.key, undefined));
+    live.refresh();
+    if (lookUp) unlisted.refresh();
+  };
+
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || isCommandPaletteOpen()) return;
+    if (reviewSheet.open) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        reviewSheet.close();
+      }
+      return;
+    }
     const area = focusAreaOf(event.target);
     if (event.metaKey || event.ctrlKey || event.altKey) {
       // The reason field's own way to send the choice it is armed with.
@@ -770,9 +815,9 @@ export function WorkflowInbox({
         event.target === reasonInput.current &&
         selected !== null &&
         ask !== null &&
-        armed?.key === ask.key
+        armedChoice !== null
       ) {
-        const choice = ask.view.choices.find((candidate) => candidate.value === armed.choice);
+        const choice = ask.view.choices.find((candidate) => candidate.value === armedChoice);
         if (choice !== undefined) {
           event.preventDefault();
           void submit(selected, choice);
@@ -797,6 +842,7 @@ export function WorkflowInbox({
       if (!/^[1-9]$/.test(event.key) || !deciding) return false;
       const choice = ask.view.choices[Number(event.key) - 1];
       if (choice === undefined || pending.has(ask.key)) return false;
+      if (choice.approves !== false && reviewSavePending(ask.question.request)) return false;
       event.preventDefault();
       setArmed({ key: ask.key, choice: choice.value });
       if (choice.requireReason && reasonFor(ask.draftKey) === "") {
@@ -811,8 +857,8 @@ export function WorkflowInbox({
       return true;
     };
     const confirm = () => {
-      if (selected === null || ask === null || armed?.key !== ask.key) return;
-      const choice = ask.view.choices.find((candidate) => candidate.value === armed.choice);
+      if (selected === null || ask === null || armedChoice === null) return;
+      const choice = ask.view.choices.find((candidate) => candidate.value === armedChoice);
       if (choice === undefined) return;
       event.preventDefault();
       void submit(selected, choice);
@@ -918,6 +964,16 @@ export function WorkflowInbox({
         event.preventDefault();
         reasonInput.current?.focus();
         return;
+      case "t": {
+        if (!deciding) return;
+        const item = pickDefaultTagItem(parseReviewCardData(ask.question.request)?.items ?? []);
+        if (!item) return;
+        event.preventDefault();
+        setArmed(null);
+        const dk = ask.draftKey;
+        setReasons((c) => setIn(c, dk, appendReviewItemTag(reasonFor(dk), item)));
+        return void reasonInput.current?.focus();
+      }
       case "o":
         if (selected === null) return;
         event.preventDefault();
@@ -1166,6 +1222,7 @@ export function WorkflowInbox({
       <div className="flex min-h-0 min-w-0 flex-1">
         <section
           aria-label={allRuns ? gt`Workflow runs` : gt`Questions waiting on you`}
+          inert={reviewSheet.open}
           // An attribute, not a class: focus returns to the list once it is no longer hidden.
           hidden={listHidden}
           className="flex min-h-0 w-full flex-col border-r md:w-[42%] md:max-w-[620px] md:min-w-[340px]"
@@ -1363,6 +1420,7 @@ export function WorkflowInbox({
         <section
           ref={detailSection}
           aria-label={allRuns ? gt`The picked run` : gt`The picked question`}
+          inert={reviewSheet.open}
           className={cn("min-h-0 min-w-0 flex-1 flex-col", previewHidden ? "hidden" : "flex")}
         >
           {snapshot === undefined ? (
@@ -1417,7 +1475,7 @@ export function WorkflowInbox({
               pending={pending.get(ask.key) ?? null}
               error={errors.get(ask.key) ?? null}
               revisionMismatch={revisionMismatches.has(ask.key)}
-              armed={armed?.key === ask.key ? armed.choice : null}
+              armed={armedChoice}
               canAnswer={canAnswer}
               reasonRef={reasonInput}
               steps={detail.data?.steps ?? []}
@@ -1433,6 +1491,8 @@ export function WorkflowInbox({
                   setIn(current, ask.draftKey, value === "" ? undefined : value),
                 )
               }
+              savePending={reviewSavePending(ask.question.request)}
+              onRehashed={() => handleRehashed(ask)}
               onRetarget={() => retarget(ask)}
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
               onSubmit={(choice) => void submit(selected, choice)}
@@ -1459,6 +1519,11 @@ export function WorkflowInbox({
             />
           )}
         </section>
+        <ReviewPanel.ReviewFilePanel
+          environmentId={environmentId}
+          activeQuestionKey={ask?.draftKey ?? null}
+          workspaceMutationId={ask?.view.revisionHash ?? null}
+        />
       </div>
       {wide ? (
         <ShortcutLegend
@@ -1654,6 +1719,8 @@ function InboxPreview({
   narrow,
   onBack,
   onReason,
+  savePending,
+  onRehashed,
   onRetarget,
   onArm,
   onSubmit,
@@ -1684,6 +1751,8 @@ function InboxPreview({
   readonly narrow: boolean;
   readonly onBack: () => void;
   readonly onReason: (value: string) => void;
+  readonly savePending: boolean;
+  readonly onRehashed: () => void;
   readonly onRetarget: () => void;
   readonly onArm: (choice: string | null) => void;
   readonly onSubmit: (choice: WorkflowQuestionChoice) => void;
@@ -1790,6 +1859,27 @@ function InboxPreview({
           <div className="max-w-[72ch] px-4 py-3" onClickCapture={sources.onClickCapture}>
             <h3 className="text-sm font-medium">{view.title}</h3>
             {(() => {
+              const review = parseReviewCardData(ask.question.request);
+              if (review)
+                return (
+                  <ReviewCard
+                    environmentId={environmentId}
+                    runId={ask.question.runId}
+                    questionName={ask.question.name}
+                    questionKey={ask.draftKey}
+                    review={review}
+                    revisionHash={view.revisionHash}
+                    note={reason}
+                    locked={locked || savePending}
+                    showTagShortcut
+                    onInsertNote={(next) => {
+                      onArm(null);
+                      onReason(next);
+                      reasonRef.current?.focus();
+                    }}
+                    onRehashed={onRehashed}
+                  />
+                );
               const decision = parseDecisionCardData(ask.question.request);
               if (decision !== null) {
                 return (
@@ -1836,11 +1926,12 @@ function InboxPreview({
               {view.choices.map((choice, index) => {
                 const isArmed = choice.value === armed;
                 const isPending = choice.value === pending;
+                const choiceLocked = locked || (savePending && choice.approves !== false);
                 return (
                   <button
                     key={choice.value}
                     type="button"
-                    disabled={locked}
+                    disabled={choiceLocked}
                     aria-pressed={isArmed}
                     onClick={() => onSubmit(choice)}
                     className={cn(

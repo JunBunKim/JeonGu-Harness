@@ -306,7 +306,10 @@ describe("composerDraftStore file attachments", () => {
       };
     };
     const options = persistApi.getOptions();
+    const botsKey = DraftId.make(`bots-review:${TEST_ENVIRONMENT_ID}:r1`);
+    store.setPrompt(botsKey, "excerpt");
     const persisted = partializeComposerDraftStoreState(useComposerDraftStore.getState());
+    expect(persisted.draftsByThreadKey[botsKey]).toBeUndefined();
 
     expect(persisted.draftsByThreadKey[threadKeyFor(threadId, TEST_ENVIRONMENT_ID)]?.files).toEqual(
       [

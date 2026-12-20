@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { useMessages, msg } from "gt-react";
@@ -37,6 +38,26 @@ export function optimisticFileAtom(
 
 // Dirty contents must survive a closed preview, including failed or unauthorized saves.
 const unsavedFileMounts = new Map<ReturnType<typeof optimisticFileAtom>, () => void>();
+const unsavedListeners = new Set<() => void>();
+let unsavedFileKeys: ReadonlySet<string> = new Set();
+const subUnsaved = (fn: () => void) => {
+  unsavedListeners.add(fn);
+  return () => {
+    unsavedListeners.delete(fn);
+  };
+};
+const markUnsaved = (e: EnvironmentId, cwd: string, rel: string, on: boolean) => {
+  const k = `${e}\0${cwd}\0${rel}`;
+  if (on === unsavedFileKeys.has(k)) return;
+  const next = new Set(unsavedFileKeys);
+  if (on) next.add(k);
+  else next.delete(k);
+  unsavedFileKeys = next;
+  for (const fn of unsavedListeners) fn();
+};
+export const getUnsavedProjectFileKeys = () => unsavedFileKeys;
+export const useUnsavedProjectFileKeys = () =>
+  useSyncExternalStore(subUnsaved, getUnsavedProjectFileKeys, getUnsavedProjectFileKeys);
 
 function releaseUnsavedFile(atom: ReturnType<typeof optimisticFileAtom>): void {
   const unmount = unsavedFileMounts.get(atom);
@@ -102,6 +123,7 @@ export function setProjectFileQueryData(
       truncated: false,
     },
   });
+  markUnsaved(environmentId, cwd, relativePath, true);
 }
 
 export function getOptimisticProjectFileQueryData(
@@ -152,6 +174,7 @@ export function confirmProjectFileQueryData(
   // Refresh first: it restarts the idle read's TTL, so the read never outlives this overlay.
   appAtomRegistry.refresh(queryAtom);
   releaseUnsavedFile(atom);
+  markUnsaved(environmentId, cwd, relativePath, false);
   return true;
 }
 
@@ -173,6 +196,7 @@ export function clearProjectFileQueryData(
   const atom = optimisticFileAtom(environmentId, cwd, relativePath);
   appAtomRegistry.set(atom, null);
   releaseUnsavedFile(atom);
+  markUnsaved(environmentId, cwd, relativePath, false);
 }
 
 function failureCause<A>(result: AsyncResult.AsyncResult<A, unknown>): unknown {
