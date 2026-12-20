@@ -415,11 +415,22 @@ export function WorkflowInbox({
             names(row, picked.runId) || (picked.ask !== null && row.ask?.key === picked.ask.key),
         ) ??
         null);
+  const openByKey = new Map(open.map((row) => [row.key, row]));
+  // Refresh filtered linked selections from the live snapshot while keeping picked key/runId stable.
+  const liveAsk = picked?.ask ? openByKey.get(picked.ask.key) : undefined;
+  const livePicked =
+    picked === null
+      ? null
+      : picked.ask !== null
+        ? liveAsk === undefined
+          ? picked
+          : { ...picked, run: namedRow?.run ?? liveAsk.run, ask: liveAsk.ask }
+        : (namedRow ?? picked);
   // Opening the picked question's run names that run; the question stays the one picked, even
   // while a filter hides it from the list.
   const selected: WorkflowInboxRow | null =
     named !== null && picked !== null && picked.runId === named
-      ? (queueByKey.get(picked.key) ?? picked)
+      ? (queueByKey.get(picked.key) ?? livePicked)
       : named !== null
         ? namedRow === null
           ? null
