@@ -156,6 +156,12 @@ export const ISSUES_PANEL_REF = scopeThreadRef(
   ThreadId.make("issues-panel"),
 );
 
+/** Shared file-preview panel for bot review cards, matching `ISSUES_PANEL_REF`. */
+export const BOTS_PANEL_REF = scopeThreadRef(
+  EnvironmentId.make("bots-panel"),
+  ThreadId.make("bots-panel"),
+);
+
 /**
  * The pull-request, issues and workflows pages' shared panels are session
  * state: reopening the app should show the list, not last session's tabs and detail fetches.
@@ -163,7 +169,8 @@ export const ISSUES_PANEL_REF = scopeThreadRef(
 const isPullRequestsPanelKey = (threadKey: string) =>
   threadKey.endsWith(":pull-requests-panel") ||
   threadKey.endsWith(":issues-panel") ||
-  threadKey.endsWith(":workflows-panel");
+  threadKey.endsWith(":workflows-panel") ||
+  threadKey.endsWith(":bots-panel");
 
 export interface ThreadRightPanelState {
   isOpen: boolean;

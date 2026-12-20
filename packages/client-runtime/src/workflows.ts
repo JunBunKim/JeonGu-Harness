@@ -6,6 +6,10 @@ import {
   WorkflowIssueAddress,
   WorkflowPullRequestAddress,
   WorkflowReferenceKind,
+  WorkflowReviewCardData,
+  type WorkflowReviewCheck,
+  type WorkflowReviewItem,
+  type WorkflowReviewPinnedInput,
   type WorkflowQuestion,
   type WorkflowRun,
   type WorkflowRunDetail,
@@ -20,6 +24,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import { parseUrl } from "@t3tools/shared/url";
 
@@ -95,6 +100,74 @@ export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuesti
         })
       : [],
     revisionHash: text(field(question.request, "revisionHash"))?.trim() ?? null,
+  };
+}
+
+export type ParsedWorkflowReviewItem = WorkflowReviewItem & {
+  readonly pathSafe: boolean;
+  readonly targetPathSafe: boolean;
+};
+
+export type ParsedWorkflowReviewPinnedInput = WorkflowReviewPinnedInput & {
+  readonly pathSafe: boolean;
+};
+
+export type ParsedWorkflowReviewCheck = WorkflowReviewCheck & {
+  readonly sourcePathSafe: boolean;
+};
+
+export interface ParsedWorkflowReviewCardData {
+  readonly version: 1;
+  readonly projectRoot: string;
+  readonly summary: string;
+  readonly producerSteps: ReadonlyArray<string>;
+  readonly pinnedInputs: ReadonlyArray<ParsedWorkflowReviewPinnedInput>;
+  readonly items: ReadonlyArray<ParsedWorkflowReviewItem>;
+  readonly checks: ReadonlyArray<ParsedWorkflowReviewCheck>;
+}
+
+const decodeWorkflowReviewCardData = Schema.decodeUnknownOption(WorkflowReviewCardData);
+
+const isPlainRecord = (value: unknown): value is Readonly<Record<string, unknown>> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+/**
+ * Extracts and validates `request.data.review` (`version === 1`), annotating every path with
+ * `isSafeRelativeSourcePath` so web and mobile refuse unsafe paths explicitly.
+ */
+export function parseWorkflowReviewCardData(request: unknown): ParsedWorkflowReviewCardData | null {
+  if (!isPlainRecord(request)) return null;
+  const data = Object.prototype.hasOwnProperty.call(request, "data") ? request.data : undefined;
+  if (!isPlainRecord(data)) return null;
+  const raw = Object.prototype.hasOwnProperty.call(data, "review") ? data.review : undefined;
+  if (!isPlainRecord(raw)) return null;
+  const decoded = Option.getOrNull(decodeWorkflowReviewCardData(raw));
+  if (decoded === null) return null;
+  const projectRoot = decoded.projectRoot.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+  if (projectRoot === "") return null;
+  return {
+    version: 1,
+    projectRoot,
+    summary: decoded.summary,
+    producerSteps: decoded.producerSteps ?? [],
+    pinnedInputs: (decoded.pinnedInputs ?? []).map((input) => ({
+      ...input,
+      pathSafe: isSafeRelativeSourcePath(input.path),
+    })),
+    items: decoded.items.map((item) => ({
+      ...item,
+      pathSafe: isSafeRelativeSourcePath(item.path),
+      targetPathSafe:
+        item.targetPath === undefined ? true : isSafeRelativeSourcePath(item.targetPath),
+    })),
+    checks: (decoded.checks ?? []).map((check) => ({
+      ...check,
+      sourcePathSafe:
+        check.sourcePath === undefined ? true : isSafeRelativeSourcePath(check.sourcePath),
+    })),
   };
 }
 
