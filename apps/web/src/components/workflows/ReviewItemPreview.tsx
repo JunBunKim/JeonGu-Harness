@@ -40,10 +40,8 @@ export function ReviewItemPreview({
     if (seek !== null) setSeek(null);
   }
   const [beforePath, marks] = [item?.before, item?.marks ?? []];
-  const [canCompare, unsafeBefore] = [
-    Boolean(beforePath && item?.beforeSafe),
-    Boolean(beforePath && item?.beforeSafe === false),
-  ];
+  const canCompare = Boolean(beforePath && item?.beforeSafe);
+  const unsafeBefore = Boolean(beforePath && item?.beforeSafe === false);
   const showCompare = compare && canCompare;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes imperative DOM media currentTime across delayed mounts, src updates, and loadedmetadata.
