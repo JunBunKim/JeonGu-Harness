@@ -107,6 +107,7 @@ export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuesti
 export type ParsedWorkflowReviewItem = WorkflowReviewItem & {
   readonly pathSafe: boolean;
   readonly targetPathSafe: boolean;
+  readonly beforeSafe: boolean;
 };
 
 export type ParsedWorkflowReviewPinnedInput = WorkflowReviewPinnedInput & {
@@ -162,6 +163,7 @@ export function parseWorkflowReviewCardData(request: unknown): ParsedWorkflowRev
       pathSafe: isSafeRelativeSourcePath(item.path),
       targetPathSafe:
         item.targetPath === undefined ? true : isSafeRelativeSourcePath(item.targetPath),
+      beforeSafe: item.before === undefined ? true : isSafeRelativeSourcePath(item.before),
     })),
     checks: (decoded.checks ?? []).map((check) => ({
       ...check,

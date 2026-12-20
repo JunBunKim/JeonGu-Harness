@@ -575,4 +575,78 @@ describe("WorkflowInbox", () => {
     await expect.element(btn(/Approve/)).toBeDisabled();
     FileState.confirmProjectFileQueryData(environmentId, "C:/workspace/demo", b, "dirty");
   });
+
+  it("composes Before/After compare and marker seek rail in ReviewItemPreview while blocking unsafe before paths", async () => {
+    setup();
+    await using _ = await desktop();
+    const afterPath = ".jeongu/bot-staging/r5/after.mp4";
+    const beforePath = "drafts/before.mp4";
+    const unsafePath = ".jeongu/bot-staging/r5/bad.md";
+    state.snapshot = {
+      workflows: [],
+      runs: [run("prev-1", "Preview test")],
+      questions: [
+        {
+          ...question("prev-1", 5),
+          name: "review",
+          request: {
+            title: "Inspect clip",
+            choices: ["Approve"],
+            revisionHash: "rev-p1",
+            data: {
+              review: {
+                version: 1,
+                projectRoot: "C:/workspace/demo",
+                summary: "Clip ready",
+                items: [
+                  {
+                    id: "m1",
+                    path: afterPath,
+                    before: beforePath,
+                    label: "Clip",
+                    status: "changed",
+                    marks: [{ at: "0:04", label: "Jump cut", severity: "warn" }],
+                  },
+                  {
+                    id: "m2",
+                    path: unsafePath,
+                    before: "../secret.txt",
+                    label: "Bad before",
+                    status: "flagged",
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    };
+    const noop = vi.fn();
+    await using screen = await render(
+      <WorkflowInbox
+        environmentId={environmentId}
+        scope="needs-you"
+        selectedRunId={null}
+        runOpen={false}
+        shownTab={null}
+        onOpenRunDetail={noop}
+        onCloseRunDetail={noop}
+        onOpenRun={noop}
+        onOpenReference={noop}
+        onCloseLinked={noop}
+        onOpenThread={noop}
+        onOpenDefinitions={noop}
+      />,
+    );
+    await screen.getByRole("button", { name: afterPath }).click();
+    await expect.element(screen.getByRole("button", { name: "Before / After" })).toBeVisible();
+    await screen.getByRole("button", { name: "Before / After" }).click();
+    await expect.element(screen.getByRole("status").filter({ hasText: beforePath })).toBeVisible();
+    const markerBtn = screen.getByRole("button", { name: /Jump cut/ });
+    await markerBtn.click();
+    await expect.element(markerBtn).toHaveAttribute("aria-pressed", "true");
+    await screen.getByRole("button", { name: unsafePath }).click();
+    await expect.element(screen.getByText("Unsafe before path")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Before / After" }).query()).toBeNull();
+  });
 });

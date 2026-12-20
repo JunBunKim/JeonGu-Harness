@@ -2,7 +2,6 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { useGT } from "gt-react";
-import { lazy, Suspense } from "react";
 import { DraftId } from "~/composerDraftStore";
 import { isElectron } from "~/env";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
@@ -12,9 +11,10 @@ import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server"
 import { useUnsavedProjectFileKeys } from "../files/projectFilesQueryState";
 import { RightPanelTabs } from "../RightPanelTabs";
 import { activeReviewPanelTargetAtom, type ReviewCardData } from "./reviewCard.logic";
+import { ReviewItemPreview } from "./ReviewItemPreview";
 
-const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const NOOP = () => undefined;
+const normRel = (p: string) => p.replaceAll("\\", "/").replace(/^\.\//u, "");
 const store = () => RightPanel.useRightPanelStore.getState();
 const idOf = (x: { readonly id: string }) => x.id;
 export const pendingReviewFileKey = (e: string, r: string, p: string) =>
@@ -64,7 +64,9 @@ const TABS_STATIC = {
   pullRequestAvailable: false,
   pullRequestsAvailable: false,
   deviceAvailable: false,
-  onCopyFilePath: NOOP,
+  onCopyFilePath: (relativePath: string) => {
+    void navigator.clipboard?.writeText(relativePath);
+  },
   onAddBrowser: NOOP,
   onAddBrowserInProfile: NOOP,
   onAddTerminal: NOOP,
@@ -93,6 +95,7 @@ export const useReviewSheetState = (e: EnvironmentId, qk: string | null) => {
 export function ReviewFilePanel(p: {
   environmentId: EnvironmentId;
   activeQuestionKey: string | null;
+  activeReview?: ReviewCardData | null;
   workspaceMutationId: string | null;
 }) {
   const gt = useGT();
@@ -108,6 +111,14 @@ export function ReviewFilePanel(p: {
       .filter((x) => x.kind === "file" && active.has(pendingReviewFileKey(e, cwd, x.relativePath)))
       .map(idOf),
   );
+  const matchedItem =
+    p.activeReview?.items.find(
+      (item) => item.pathSafe && normRel(item.path) === normRel(sf.relativePath),
+    ) ?? null;
+  const beforePending =
+    matchedItem?.before !== undefined &&
+    matchedItem.beforeSafe &&
+    active.has(pendingReviewFileKey(e, cwd, matchedItem.before));
   const s = store();
   const content = (
     <RightPanelTabs
@@ -125,28 +136,26 @@ export function ReviewFilePanel(p: {
       onCloseSurfacesToRight={(x) => s.closeSurfacesToRight(ref, x.id)}
       onCloseAllSurfaces={() => s.closeAllSurfaces(ref)}
     >
-      <Suspense fallback={null}>
-        <FilePreviewPanel
-          key={`${e}:${normPath(cwd)}:${qk}`}
-          environmentId={e}
-          cwd={cwd}
-          projectName={cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd}
-          threadRef={ref}
-          composerDraftTarget={DraftId.make(`bots-review:${e}:${qk}`)}
-          keybindings={keybindings}
-          availableEditors={editors?.availableEditors ?? []}
-          openInShortcutEnabled
-          relativePath={sf.relativePath}
-          revealLine={sf.revealLine}
-          revealRequestId={sf.revealRequestId}
-          onOpenFile={(rel, mode) => s.openFile(ref, rel, undefined, mode)}
-          onNavigateFolder={(rel, tr, keep) => s.navigateFolder(ref, sf.id, rel, tr, keep)}
-          folderTrail={sf.folderTrail}
-          onPendingChange={NOOP}
-          selectedFilePending={pendingIds.has(sf.id)}
-          workspaceMutationId={p.workspaceMutationId}
-        />
-      </Suspense>
+      <ReviewItemPreview
+        previewKey={`${e}:${normPath(cwd)}:${qk}`}
+        environmentId={e}
+        cwd={cwd}
+        projectName={cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd}
+        threadRef={ref}
+        composerDraftTarget={DraftId.make(`bots-review:${e}:${qk}`)}
+        keybindings={keybindings}
+        availableEditors={editors?.availableEditors ?? []}
+        relativePath={sf.relativePath}
+        revealLine={sf.revealLine}
+        revealRequestId={sf.revealRequestId}
+        onOpenFile={(rel, mode) => s.openFile(ref, rel, undefined, mode)}
+        onNavigateFolder={(rel, tr, keep) => s.navigateFolder(ref, sf.id, rel, tr, keep)}
+        folderTrail={sf.folderTrail}
+        selectedFilePending={pendingIds.has(sf.id)}
+        beforeFilePending={beforePending}
+        workspaceMutationId={p.workspaceMutationId}
+        item={matchedItem}
+      />
     </RightPanelTabs>
   );
   if (inlineWide) return content;
