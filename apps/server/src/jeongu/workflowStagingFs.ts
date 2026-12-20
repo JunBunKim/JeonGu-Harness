@@ -182,3 +182,5 @@ export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging"
     );
   },
 );
+
+export const stagingFsInternals = { BACKUP, STAGING, isTeamErr, lstatOrNull, teamErr, walk };

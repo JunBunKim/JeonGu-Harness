@@ -85,7 +85,7 @@ const assertNearestAncestorIsDir = async (targetPath: string, stopAt?: string): 
   }
 };
 
-const hashFileStreaming = (filePath: string): Promise<string> =>
+export const hashFileStreaming = (filePath: string): Promise<string> =>
   new Promise((resolve, reject) => {
     const fileHash = NodeCrypto.createHash("sha256");
     const stream = NodeFS.createReadStream(filePath, { highWaterMark: HASH_CHUNK_BYTES });
@@ -94,7 +94,7 @@ const hashFileStreaming = (filePath: string): Promise<string> =>
     stream.on("end", () => resolve(fileHash.digest("hex")));
   });
 
-const canonRel = (p: string) =>
+export const canonRel = (p: string) =>
   NodePath.posix.normalize(p.replaceAll("\\", "/")).replace(/\/+$/u, "");
 
 const feedRecord = (hash: NodeCrypto.Hash, ...parts: ReadonlyArray<string>): void => {
