@@ -91,14 +91,14 @@ export function ReviewCard(props: {
   const openSafeFile = (rawPath: string) => {
     const resolved = resolveSafeReviewFile(review.projectRoot, rawPath);
     if (!resolved) return;
-    setActivePanelTarget({
-      environmentId,
-      cwd: resolved.cwd,
-      questionKey: props.questionKey ?? `${runId}:${questionName}`,
-    });
+    const questionKey = props.questionKey ?? `${runId}:${questionName}`;
+    setActivePanelTarget({ environmentId, cwd: resolved.cwd, questionKey });
     useRightPanelStore
       .getState()
-      .openFile(makeBotsPanelRef(environmentId, resolved.cwd), resolved.relativePath);
+      .openFile(
+        makeBotsPanelRef(environmentId, `${resolved.cwd}:${questionKey}`),
+        resolved.relativePath,
+      );
   };
 
   const handleRehash = async () => {

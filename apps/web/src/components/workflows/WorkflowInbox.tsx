@@ -280,13 +280,11 @@ export function WorkflowInbox({
   const [revisionMismatches, setRevisionMismatches] = useState<
     ReadonlyMap<string, RevisionMismatch>
   >(() => new Map());
-  const [rehashed, setRehashed] = useState<ReadonlyMap<string, [string | null, string]>>(
-    () => new Map(),
-  );
-  const effectiveRevisionHash = (q: WorkflowInboxAsk) => {
-    const r = rehashed.get(q.draftKey);
-    return r && q.view.revisionHash === r[0] ? r[1] : q.view.revisionHash;
-  };
+  const [rehashed, setRehashed] = useState<ReadonlyMap<string, [string | null, string]>>(new Map());
+  const effectiveRevisionHash = (q: WorkflowInboxAsk) =>
+    rehashed.get(q.draftKey)?.[0] === q.view.revisionHash
+      ? rehashed.get(q.draftKey)![1]
+      : q.view.revisionHash;
   // Read on demand: only the preview shows the draft, so typing re-renders it, not the list.
   const registry = useContext(RegistryContext);
   const reasonFor = (draftKey: string) =>
@@ -701,13 +699,12 @@ export function WorkflowInbox({
     focusViewer();
   };
 
-  const reviewSavePending = (req: unknown) => {
-    const root = parseReviewCardData(req)?.projectRoot;
-    return (
-      root !== undefined &&
-      ReviewPanel.hasPendingReviewFiles(pendingReviewKeys, environmentId, root)
+  const reviewSavePending = (req: unknown) =>
+    ReviewPanel.hasPendingReviewFiles(
+      pendingReviewKeys,
+      environmentId,
+      parseReviewCardData(req)?.projectRoot ?? "",
     );
-  };
   const reviewSheet = ReviewPanel.useReviewSheetState(environmentId, ask?.draftKey ?? null);
 
   const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
@@ -962,8 +959,7 @@ export function WorkflowInbox({
         setReasons((c) =>
           setIn(c, ask.draftKey, appendReviewItemTag(reasonFor(ask.draftKey), item)),
         );
-        reasonInput.current?.focus();
-        return;
+        return void reasonInput.current?.focus();
       }
       case "o":
         if (selected === null) return;
@@ -1213,6 +1209,7 @@ export function WorkflowInbox({
       <div className="flex min-h-0 min-w-0 flex-1">
         <section
           aria-label={allRuns ? gt`Workflow runs` : gt`Questions waiting on you`}
+          inert={reviewSheet.open}
           // An attribute, not a class: focus returns to the list once it is no longer hidden.
           hidden={listHidden}
           className="flex min-h-0 w-full flex-col border-r md:w-[42%] md:max-w-[620px] md:min-w-[340px]"
@@ -1410,6 +1407,7 @@ export function WorkflowInbox({
         <section
           ref={detailSection}
           aria-label={allRuns ? gt`The picked run` : gt`The picked question`}
+          inert={reviewSheet.open}
           className={cn("min-h-0 min-w-0 flex-1 flex-col", previewHidden ? "hidden" : "flex")}
         >
           {snapshot === undefined ? (
@@ -1480,7 +1478,7 @@ export function WorkflowInbox({
                   setIn(current, ask.draftKey, value === "" ? undefined : value),
                 )
               }
-              revisionHash={effectiveRevisionHash(ask)}
+              reviewHash={effectiveRevisionHash(ask)}
               savePending={reviewSavePending(ask.question.request)}
               onRehashed={(nextHash) => handleRehashed(ask, nextHash)}
               onRetarget={() => retarget(ask)}
@@ -1709,7 +1707,7 @@ function InboxPreview({
   narrow,
   onBack,
   onReason,
-  revisionHash,
+  reviewHash,
   savePending,
   onRehashed,
   onRetarget,
@@ -1742,7 +1740,7 @@ function InboxPreview({
   readonly narrow: boolean;
   readonly onBack: () => void;
   readonly onReason: (value: string) => void;
-  readonly revisionHash: string | null;
+  readonly reviewHash: string | null;
   readonly savePending: boolean;
   readonly onRehashed: (nextHash: string) => void;
   readonly onRetarget: () => void;
@@ -1852,7 +1850,7 @@ function InboxPreview({
             <h3 className="text-sm font-medium">{view.title}</h3>
             {(() => {
               const review = parseReviewCardData(ask.question.request);
-              if (review) {
+              if (review)
                 return (
                   <ReviewCard
                     environmentId={environmentId}
@@ -1860,7 +1858,7 @@ function InboxPreview({
                     questionName={ask.question.name}
                     questionKey={ask.draftKey}
                     review={review}
-                    revisionHash={revisionHash}
+                    revisionHash={reviewHash}
                     note={reason}
                     locked={locked || savePending}
                     showTagShortcut
@@ -1868,7 +1866,6 @@ function InboxPreview({
                     onRehashed={onRehashed}
                   />
                 );
-              }
               const decision = parseDecisionCardData(ask.question.request);
               if (decision !== null) {
                 return (

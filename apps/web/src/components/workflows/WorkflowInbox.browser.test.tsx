@@ -2,6 +2,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import {
   EnvironmentId,
+  ThreadId,
   WorkflowRequestError,
   type WorkflowQuestion,
   type WorkflowRun,
@@ -10,8 +11,13 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { makeBotsPanelRef, useRightPanelStore } from "~/rightPanelStore";
+import {
+  composerTargetKey,
+  partializeComposerDraftStoreState,
+  useComposerDraftStore,
+} from "~/composerDraftStore";
 import { render } from "../../../test/render";
+import { makeBotsReviewDraftId } from "./ReviewFilePanel";
 import { WorkflowInbox } from "./WorkflowInbox";
 
 const environmentId = EnvironmentId.make("laptop");
@@ -185,24 +191,19 @@ vi.mock("../ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
 vi.mock("../files/FilePreviewPanel", () => ({
-  default: (p: {
+  default: ({
+    relativePath: f,
+    onPendingChange: chg,
+  }: {
     relativePath: string | null;
-    workspaceMutationId: string | null;
-    onPendingChange: (path: string, pending: boolean) => void;
+    onPendingChange: (p: string, on: boolean) => void;
   }) => (
     <>
-      <output>{p.workspaceMutationId === "rehashed-v2" ? "Caption v2" : "Caption v1"}</output>
-      {p.relativePath?.endsWith(".md") && (
-        <>
-          <textarea
-            aria-label="Edit file"
-            onChange={() => p.onPendingChange(p.relativePath!, true)}
-          />
-          <button type="button" onClick={() => p.onPendingChange(p.relativePath!, false)}>
-            Save file
-          </button>
-        </>
-      )}
+      <output>{f ?? ""}</output>
+      <textarea aria-label="Edit file" onChange={() => f && chg(f, true)} />
+      <button type="button" onClick={() => f && chg(f, false)}>
+        Save file
+      </button>
     </>
   ),
 }));
@@ -429,54 +430,54 @@ describe("WorkflowInbox", () => {
     ]);
   });
 
-  it("isolates ReviewCard preview per question, guards sheet keys and pending edits, and refreshes on rehash", async () => {
+  it("isolates ReviewCard preview per same-project question, keeps excerpts session-only, blocks behind sheet, and guards pending edits", async () => {
     setup();
     await using _ = await desktop();
-    const panelRef = makeBotsPanelRef(environmentId, "C:/workspace/demo");
-    useRightPanelStore.getState().closeAllSurfaces(panelRef);
-    const staged = ".jeongu/bot-staging/r1/caption.md";
-    const base = { runId: "bot-rev", name: "review" };
+    const [a, b] = [".jeongu/bot-staging/r1/a.md", ".jeongu/bot-staging/r2/b.md"];
+    const mkQ = (id: string, path: string, ex?: boolean) => ({
+      ...question(id, ex ? 3 : 4),
+      name: "review",
+      request: {
+        title: ex ? "Approve carousel" : "Other",
+        choices: ex ? ["Approve", "Revise"] : ["Approve"],
+        ...(ex ? { choiceDetails: [{ value: "Revise", approves: false }] } : {}),
+        revisionHash: ex ? "rev-1" : "rev-o",
+        data: {
+          review: {
+            version: 1,
+            projectRoot: "C:/workspace/demo",
+            summary: "Ready.",
+            items: [
+              { id: "c1", path, label: "Caption", status: "changed" },
+              ...(ex
+                ? [{ id: "c2", path: "../outside.md", label: "Unsafe", status: "unchanged" }]
+                : []),
+            ],
+            checks: [
+              {
+                label: "Copy",
+                status: "fail",
+                provenance: "blind_critic",
+                detail: "Trim",
+                targetItemId: "c1",
+              },
+            ],
+          },
+        },
+      },
+    });
     state.snapshot = {
       workflows: [],
       runs: [run("bot-rev", "Carousel"), run("other-rev", "Other")],
-      questions: [
-        {
-          ...question("bot-rev", 3),
-          name: "review",
-          request: {
-            title: "Approve carousel",
-            choices: ["Approve", "Revise"],
-            choiceDetails: [{ value: "Revise", approves: false }],
-            revisionHash: "rev-1",
-            data: {
-              review: {
-                version: 1,
-                projectRoot: "C:/workspace/demo",
-                summary: "Staged ready.",
-                items: [
-                  { id: "c1", path: staged, label: "Caption", status: "changed" },
-                  { id: "c2", path: "../outside.md", label: "Unsafe", status: "unchanged" },
-                ],
-                checks: [
-                  {
-                    label: "Copy",
-                    status: "fail",
-                    provenance: "blind_critic",
-                    detail: "Trim",
-                    targetItemId: "c1",
-                  },
-                ],
-              },
-            },
-          },
-        },
-        {
-          ...question("other-rev", 4),
-          name: "review",
-          request: { title: "Other", choices: ["Approve"], revisionHash: "rev-o" },
-        },
-      ],
+      questions: [mkQ("bot-rev", a, true), mkQ("other-rev", b)],
     };
+    const cds = useComposerDraftStore;
+    const dA = makeBotsReviewDraftId(environmentId, "bot-rev:review");
+    const real = { environmentId, threadId: ThreadId.make("real-1") };
+    cds.getState().setPrompt(dA, "quote");
+    cds.getState().setPrompt(real, "keep");
+    const kept = partializeComposerDraftStoreState(cds.getState()).draftsByThreadKey;
+    expect([kept[dA], kept[composerTargetKey(real)]?.prompt]).toEqual([undefined, "keep"]);
     const n = vi.fn();
     await using screen = await render(
       <WorkflowInbox
@@ -496,40 +497,47 @@ describe("WorkflowInbox", () => {
     );
     const btn = (name: string | RegExp, exact = false) =>
       screen.getByRole("button", { name, exact });
-    const box = (name: string) => screen.getByRole("textbox", { name });
-    const vis = (t: string) => expect.element(screen.getByText(t)).toBeVisible();
-    for (const t of ["Staged ready.", "Blind critic", "Unsafe path"]) await vis(t);
+    const out = (text: string) => screen.getByRole("status").filter({ hasText: text });
+    for (const t of ["Blind critic", "Unsafe path"])
+      await expect.element(screen.getByText(t)).toBeVisible();
     expect(btn("../outside.md").query()).toBeNull();
-    await btn(staged).click();
-    await vis("Caption v1");
+    await btn(a).click();
+    await expect.element(out(a)).toBeVisible();
     await userEvent.keyboard("j");
-    await expect.element(screen.getByText("Caption v1")).not.toBeInTheDocument();
+    await expect.element(out(a)).not.toBeInTheDocument();
+    await btn(b).click();
+    await expect.element(out(b)).toBeVisible();
+    await btn(/Close /)
+      .first()
+      .click();
+    await expect.element(out(a)).not.toBeInTheDocument();
     await userEvent.keyboard("k");
+    await btn(a).click();
     await browserPage.viewport(960, 800);
     const dlg = screen.getByRole("dialog", { name: "Review file preview" });
     await expect.element(dlg).toBeVisible();
-    await userEvent.keyboard("j1{Enter}");
+    await userEvent.keyboard("{Tab}{Tab}{Enter}j1{Enter}");
     expect(state.commands).toEqual([]);
     await userEvent.keyboard("{Escape}");
     await expect.element(dlg).not.toBeInTheDocument();
     await browserPage.viewport(1280, 800);
-    await btn(staged).click();
+    await btn(a).click();
     await btn("+ Tag in note T", true).click();
     await btn("Revise", true).first().click();
-    const note = `[Caption] (${staged})\nRevise (Copy · Caption): Trim`;
-    await expect.element(box("Reason for Approve carousel")).toHaveValue(note);
-    await userEvent.fill(box("Edit file"), "Draft edit");
-    for (const b of [btn(/Approve/), btn("Refresh hash")]) await expect.element(b).toBeDisabled();
+    const note = `[Caption] (${a})\nRevise (Copy · Caption): Trim`;
+    const reasonBox = screen.getByRole("textbox", { name: "Reason for Approve carousel" });
+    await expect.element(reasonBox).toHaveValue(note);
+    await userEvent.fill(screen.getByRole("textbox", { name: "Edit file" }), "Draft");
+    for (const el of [btn(/Approve/), btn("Refresh hash")]) await expect.element(el).toBeDisabled();
     await expect.element(btn(/2\s+Revise/)).toBeEnabled();
     await btn("Save file").click();
     await btn("Refresh hash").click();
-    await vis("Caption v2");
     await btn(/Approve/).click();
+    const req = { runId: "bot-rev", name: "review" };
     expect(state.commands).toEqual([
-      base,
-      { ...base, choice: "Approve", reason: note, revisionHash: "rehashed-v2" },
+      req,
+      { ...req, choice: "Approve", reason: note, revisionHash: "rehashed-v2" },
     ]);
-    await expect.element(screen.getByText("Caption v2")).not.toBeInTheDocument();
-    useRightPanelStore.getState().closeAllSurfaces(panelRef);
+    await expect.element(out(a)).not.toBeInTheDocument();
   });
 });
