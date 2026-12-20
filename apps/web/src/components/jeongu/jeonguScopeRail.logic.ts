@@ -15,6 +15,8 @@ export interface ScopeRailProjectSource {
   readonly memberProjects: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly workspaceRoot: string;
+    readonly archivedAt?: string | null | undefined;
+    readonly isScratch?: boolean | undefined;
   }>;
 }
 

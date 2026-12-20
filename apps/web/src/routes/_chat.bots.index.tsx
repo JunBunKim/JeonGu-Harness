@@ -31,22 +31,20 @@ import { jeonguWorkflowCountsAcross } from "../state/jeonguWorkflowCounts";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 
-type View = {
-  envId: EnvironmentId | null;
-  runId: string | null;
-  runOpen: boolean;
-  tab: WorkflowPaneTab | null;
+const EMPTY = {
+  envId: null as EnvironmentId | null,
+  runId: null as string | null,
+  nonce: 0,
+  runOpen: false,
+  tab: null as WorkflowPaneTab | null,
 };
-const EMPTY: View = { envId: null, runId: null, runOpen: false, tab: null };
+type View = typeof EMPTY;
 const pLink = (projectKey: string) => <Link to="/bots/$projectKey" params={{ projectKey }} />;
 const isPanelOpen = () => {
   const t = appAtomRegistry.get(activeReviewPanelTargetAtom);
   if (!t) return false;
-  const st = RP.selectThreadRightPanelState(
-    RP.useRightPanelStore.getState().byThreadKey,
-    RP.makeBotsPanelRef(t.environmentId, `${t.cwd}:${t.questionKey}`),
-  );
-  return st.isOpen;
+  const ref = RP.makeBotsPanelRef(t.environmentId, `${t.cwd}:${t.questionKey}`);
+  return RP.selectThreadRightPanelState(RP.useRightPanelStore.getState().byThreadKey, ref).isOpen;
 };
 
 function BotsIndexPage() {
@@ -82,18 +80,19 @@ function BotsIndexPage() {
   const setV = (p: Partial<View>) =>
     setView((v) => ({ ...(v.envId === envId ? v : EMPTY), ...p, envId }));
   const onInboxClick = (ev: React.MouseEvent) => {
-    const hitPath = Boolean((ev.target as Element | null)?.closest("[data-review-path]"));
-    if (
-      widePanel &&
-      sidebar.open &&
-      !sidebar.isMobile &&
-      isPanelOpen() &&
-      (!openBeforeRef.current || hitPath)
-    )
-      sidebar.setOpen(false);
+    const hit = Boolean((ev.target as Element | null)?.closest("[data-review-path]"));
+    const tuck = widePanel && sidebar.open && !sidebar.isMobile && isPanelOpen();
+    if (tuck && (!openBeforeRef.current || hit)) sidebar.setOpen(false);
   };
+  const activeEnv = envId ?? awayEnv;
   const showEnvPicker =
-    (envIds.length > 1 && envId !== null) || (awayEnv !== null && envIds.length > 0);
+    activeEnv !== null &&
+    ((envIds.length > 1 && envId !== null) || (awayEnv !== null && envIds.length > 0));
+  const tabBtn = (k: "needs-you" | "board", label: string) => (
+    <Button size="xs" variant={activeTab === k ? "secondary" : "ghost"} onClick={() => setTab(k)}>
+      {label}
+    </Button>
+  );
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
       <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
@@ -115,29 +114,15 @@ function BotsIndexPage() {
       </WorkspacePageHeader>
 
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-muted/15 px-4 py-1.5">
-        <Button
-          size="xs"
-          variant={activeTab === "needs-you" ? "secondary" : "ghost"}
-          onClick={() => setTab("needs-you")}
-        >
-          Needs You
-        </Button>
-        {showBoard && (
-          <Button
-            size="xs"
-            variant={activeTab === "board" ? "secondary" : "ghost"}
-            onClick={() => setTab("board")}
-          >
-            All Board
-          </Button>
-        )}
-        {showEnvPicker && (envId ?? awayEnv) && (
+        {tabBtn("needs-you", "Needs You")}
+        {showBoard && tabBtn("board", "All Board")}
+        {showEnvPicker && (
           <Select
-            value={envId ?? awayEnv ?? undefined}
+            value={activeEnv}
             onValueChange={(v) => v !== null && setSelectedEnv(v as EnvironmentId)}
           >
             <SelectTrigger size="sm" className="w-auto max-w-48 min-w-0" aria-label="Environment">
-              <SelectValue>{envLabel((envId ?? awayEnv)!)}</SelectValue>
+              <SelectValue>{envLabel(activeEnv)}</SelectValue>
             </SelectTrigger>
             <SelectPopup alignItemWithTrigger={false}>
               {envIds.map((id) => {
@@ -209,7 +194,9 @@ function BotsIndexPage() {
                   key={r.runId}
                   size="xs"
                   variant={cur.runId === r.runId ? "secondary" : "outline"}
-                  onClick={() => setV({ runId: r.runId, runOpen: true, tab: null })}
+                  onClick={() =>
+                    setV({ runId: r.runId, nonce: cur.nonce + 1, runOpen: true, tab: null })
+                  }
                 >
                   <span className="max-w-44 truncate">{r.title || r.workflow}</span>
                 </Button>
@@ -221,6 +208,7 @@ function BotsIndexPage() {
             environmentId={envId}
             scope="needs-you"
             selectedRunId={cur.runId}
+            selectedRunNonce={cur.nonce}
             runOpen={cur.runOpen}
             shownTab={cur.tab}
             onOpenRunDetail={(runId) => setV({ runId, runOpen: true })}
@@ -245,14 +233,11 @@ function BotsIndexPage() {
             }
           />
         </div>
-      ) : awayEnv ? (
-        <p className="p-6 text-sm text-muted-foreground">
-          {envLabel(awayEnv)} is offline. Pick another connected environment above or wait for it to
-          reconnect.
-        </p>
       ) : (
         <p className="p-6 text-sm text-muted-foreground">
-          No workflow-enabled environment connected. Use Setup to configure a team.
+          {awayEnv
+            ? `${envLabel(awayEnv)} is offline. Pick another connected environment above or wait for it to reconnect.`
+            : "No workflow-enabled environment connected. Use Setup to configure a team."}
         </p>
       )}
     </SidebarInset>

@@ -3,34 +3,31 @@ import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/p
 import type { ScopeRailProjectSource } from "./jeonguScopeRail.logic";
 
 const tail = (p: string) => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p;
-const live = (gs: ReadonlyArray<ScopeRailProjectSource>) =>
-  gs.filter((g) => !g.archived && !g.isScratch);
 const byPri = <T extends { needsYou: number; active: number; displayName: string }>(a: T, b: T) =>
   b.needsYou - a.needsYou || b.active - a.active || a.displayName.localeCompare(b.displayName);
-
-type BoardRow = {
-  projectKey: string | null;
-  displayName: string;
-  environmentId: EnvironmentId;
-  workspaceRoot: string;
-  needsYou: number;
-  active: number;
-  total: number;
-};
 
 export const buildAllBoardRows = (
   groups: ReadonlyArray<ScopeRailProjectSource>,
   countsByEnv: ReadonlyMap<EnvironmentId, WorkflowCounts>,
 ) => {
-  const [byMember, hidden, rows] = [
-    new Map<string, ScopeRailProjectSource>(),
-    new Set<string>(),
-    new Map<string, BoardRow>(),
-  ];
+  const byMember = new Map<string, ScopeRailProjectSource>();
+  const hidden = new Set<string>();
+  const rows = new Map<
+    string,
+    {
+      projectKey: string | null;
+      displayName: string;
+      environmentId: EnvironmentId;
+      workspaceRoot: string;
+      needsYou: number;
+      active: number;
+      total: number;
+    }
+  >();
   for (const g of groups)
     for (const m of g.memberProjects) {
       const k = `${m.environmentId}\0${normPath(m.workspaceRoot)}`;
-      if (g.archived || g.isScratch) hidden.add(k);
+      if (g.archived || g.isScratch || m.archivedAt != null || m.isScratch) hidden.add(k);
       else byMember.set(k, g);
     }
   for (const [environmentId, counts] of countsByEnv)
@@ -60,7 +57,8 @@ export const listSelectableProjects = (
   boardRows: ReadonlyArray<{ projectKey: string | null; needsYou: number; active: number }>,
 ) => {
   const byKey = new Map(boardRows.flatMap((r) => (r.projectKey ? [[r.projectKey, r]] : [])));
-  return live(groups)
+  return groups
+    .filter((g) => !g.archived && !g.isScratch)
     .map((g) => ({
       projectKey: g.projectKey,
       displayName: g.displayName,
