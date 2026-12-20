@@ -1,0 +1,322 @@
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { type EnvironmentId } from "@t3tools/contracts";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { RefreshCwIcon } from "lucide-react";
+import { useState } from "react";
+
+import { cn } from "~/lib/utils";
+import { BOTS_PANEL_REF, useRightPanelStore } from "~/rightPanelStore";
+import { serverEnvironment } from "~/state/server";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Kbd } from "../ui/kbd";
+import {
+  appendReviewCheckReviseNote,
+  appendReviewItemTag,
+  pickDefaultTagItem,
+  REVIEW_PROVENANCE_META,
+  reviewFileRootsAtom,
+  resolveSafeReviewFile,
+  type ReviewCardData,
+} from "./reviewCard.logic";
+
+const ITEM_STATUS_VARIANT = {
+  changed: "info",
+  flagged: "warning",
+  unchanged: "secondary",
+} as const;
+const CHECK_STATUS_CLASS = {
+  pass: "text-success",
+  warn: "text-warning-foreground",
+  fail: "text-destructive-foreground",
+} as const;
+
+function PathAction({
+  path,
+  safe,
+  onOpen,
+}: {
+  readonly path: string;
+  readonly safe: boolean;
+  readonly onOpen: () => void;
+}) {
+  if (!safe) {
+    return (
+      <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
+        <span
+          data-review-unsafe-path={path}
+          className="max-w-full truncate rounded-sm border border-dashed px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+        >
+          {path}
+        </span>
+        <Badge size="sm" variant="error">
+          <T>Unsafe path</T>
+        </Badge>
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-review-path={path}
+      onClick={onOpen}
+      className="inline-flex max-w-full cursor-pointer items-center rounded-sm border bg-muted/40 px-1.5 py-0.5 font-mono text-2xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+    >
+      <span className="truncate">{path}</span>
+    </button>
+  );
+}
+
+/**
+ * 2-layer review card for `request.data.review` (sibling of `DecisionCard`).
+ * Renders workflow strings as plain text, blocks unsafe paths, opens safe items in untouched
+ * `FilePreviewPanel` via `BOTS_PANEL_REF`, and supports live `workflows.rehashQuestion`.
+ */
+export function ReviewCard({
+  environmentId,
+  runId,
+  questionName,
+  review,
+  revisionHash,
+  note,
+  locked,
+  showTagShortcut = false,
+  onInsertNote,
+  onRehashed,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly runId: string;
+  readonly questionName: string;
+  readonly review: ReviewCardData;
+  readonly revisionHash: string | null;
+  readonly note: string;
+  readonly locked: boolean;
+  readonly showTagShortcut?: boolean;
+  readonly onInsertNote: (nextNote: string) => void;
+  readonly onRehashed?: (nextRevisionHash: string) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const setFileRoots = useAtomSet(reviewFileRootsAtom);
+  const canRehash = useAtomValue(
+    serverEnvironment.rehashWorkflowQuestion.permissionAtom(environmentId),
+  );
+  const rehash = useAtomCommand(serverEnvironment.rehashWorkflowQuestion, {
+    label: "workflow rehash question",
+    reportFailure: false,
+  });
+  const [rehashing, setRehashing] = useState(false);
+  const [rehashError, setRehashError] = useState<string | null>(null);
+  const defaultTagId = pickDefaultTagItem(review.items)?.id ?? null;
+
+  const openSafeFile = (rawPath: string) => {
+    const resolved = resolveSafeReviewFile(review.projectRoot, rawPath);
+    if (resolved === null) return;
+    setFileRoots((current) => new Map(current).set(`file:${resolved.relativePath}`, resolved.cwd));
+    useRightPanelStore.getState().openFile(BOTS_PANEL_REF, resolved.relativePath);
+  };
+
+  const handleRehash = async () => {
+    if (rehashing || !canRehash || locked) return;
+    setRehashing(true);
+    setRehashError(null);
+    const result = await rehash({ environmentId, input: { runId, name: questionName } });
+    setRehashing(false);
+    if (result._tag === "Failure") {
+      if (isAtomCommandInterrupted(result)) return;
+      const failure = squashAtomCommandFailure(result);
+      const detail =
+        failure && typeof failure === "object"
+          ? "problem" in failure && typeof failure.problem === "string" && failure.problem !== ""
+            ? failure.problem
+            : "message" in failure && typeof failure.message === "string" && failure.message !== ""
+              ? failure.message
+              : null
+          : null;
+      setRehashError(detail ?? String(failure ?? gt`Could not refresh hash.`));
+      return;
+    }
+    onRehashed?.(result.value.revisionHash);
+  };
+
+  return (
+    <div className="mt-2 space-y-3" data-review-card="true">
+      <div className="flex flex-wrap items-start justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs">
+        <p className="min-w-0 flex-1 break-words text-foreground">{review.summary}</p>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {revisionHash !== null ? (
+            <span
+              className="font-mono text-2xs text-muted-foreground"
+              data-review-revision={revisionHash}
+            >
+              {revisionHash.slice(0, 8)}
+            </span>
+          ) : null}
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={locked || rehashing || !canRehash}
+            onClick={() => void handleRehash()}
+          >
+            <RefreshCwIcon aria-hidden />
+            {rehashing ? gt`Refreshing…` : gt`Refresh hash`}
+          </Button>
+        </div>
+      </div>
+      {rehashError !== null ? (
+        <p role="alert" className="text-xs text-destructive-foreground">
+          {rehashError}
+        </p>
+      ) : null}
+
+      <section data-review-section="items">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-foreground">
+          <T>
+            Items (<Var>{review.items.length}</Var>)
+          </T>
+        </h4>
+        <ul className="mt-1.5 space-y-2">
+          {review.items.map((item) => (
+            <li
+              key={item.id}
+              data-review-item={item.id}
+              data-review-status={item.status}
+              className={cn(
+                "rounded-md border bg-card/50 px-3 py-2 text-sm",
+                item.status === "unchanged" && "opacity-55",
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate font-medium text-foreground">{item.label}</span>
+                  <Badge size="sm" variant={ITEM_STATUS_VARIANT[item.status]}>
+                    {item.status}
+                  </Badge>
+                </div>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={locked}
+                  onClick={() => onInsertNote(appendReviewItemTag(note, item))}
+                >
+                  <T>+ Tag in note</T>
+                  {showTagShortcut && item.id === defaultTagId ? <Kbd>T</Kbd> : null}
+                </Button>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                <PathAction
+                  path={item.path}
+                  safe={item.pathSafe}
+                  onOpen={() => openSafeFile(item.path)}
+                />
+                {item.targetPath !== undefined ? (
+                  <span className="inline-flex max-w-full flex-wrap items-center gap-1 font-mono text-2xs text-muted-foreground">
+                    <span aria-hidden>-&gt;</span>
+                    <span className="truncate" data-review-target-path={item.targetPath}>
+                      {item.targetPath}
+                    </span>
+                    {!item.targetPathSafe ? (
+                      <Badge size="sm" variant="error">
+                        <T>Unsafe target</T>
+                      </Badge>
+                    ) : null}
+                  </span>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {review.pinnedInputs.length > 0 ? (
+        <section data-review-section="pinned-inputs">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <T>
+              Pinned inputs (<Var>{review.pinnedInputs.length}</Var>)
+            </T>
+          </h4>
+          <ul className="mt-1 flex flex-wrap gap-1.5">
+            {review.pinnedInputs.map((input) => (
+              <li key={input.path} className="inline-flex items-center gap-1 text-xs">
+                {input.label ? <span className="text-muted-foreground">{input.label}:</span> : null}
+                <PathAction
+                  path={input.path}
+                  safe={input.pathSafe}
+                  onOpen={() => openSafeFile(input.path)}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {review.checks.length > 0 ? (
+        <section data-review-section="checks">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-foreground">
+            <T>
+              Checks (<Var>{review.checks.length}</Var>)
+            </T>
+          </h4>
+          <ul className="mt-1.5 space-y-1.5">
+            {review.checks.map((check, index) => {
+              const provenance = REVIEW_PROVENANCE_META[check.provenance];
+              return (
+                <li
+                  key={`${check.label}:${check.stepName ?? index}`}
+                  className="rounded-md border bg-card/50 px-3 py-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span
+                        className={cn("font-semibold uppercase", CHECK_STATUS_CLASS[check.status])}
+                      >
+                        {check.status}
+                      </span>
+                      <span className="font-medium text-foreground">{check.label}</span>
+                      <Badge
+                        size="sm"
+                        variant={provenance.variant}
+                        data-review-provenance={check.provenance}
+                      >
+                        {m(provenance.label)}
+                      </Badge>
+                    </div>
+                    {check.status === "fail" || check.status === "warn" ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={locked}
+                        onClick={() =>
+                          onInsertNote(appendReviewCheckReviseNote(note, check, review.items))
+                        }
+                      >
+                        <T>Revise</T>
+                      </Button>
+                    ) : null}
+                  </div>
+                  {check.detail ? (
+                    <p className="mt-1 break-words text-muted-foreground">{check.detail}</p>
+                  ) : null}
+                  {check.sourcePath !== undefined ? (
+                    <div className="mt-1">
+                      <PathAction
+                        path={check.sourcePath}
+                        safe={check.sourcePathSafe}
+                        onOpen={() => openSafeFile(check.sourcePath!)}
+                      />
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
+    </div>
+  );
+}
