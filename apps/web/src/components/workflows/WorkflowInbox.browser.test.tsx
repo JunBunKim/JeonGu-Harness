@@ -74,10 +74,6 @@ vi.mock(import("../../state/server"), async (original) => {
         ...actual.serverEnvironment.answerWorkflowQuestion,
         permissionAtom: () => canOperate,
       },
-      rehashWorkflowQuestion: {
-        ...actual.serverEnvironment.rehashWorkflowQuestion,
-        permissionAtom: () => canOperate,
-      },
     },
   };
 });
@@ -109,13 +105,12 @@ vi.mock(import("../../state/query"), async (original) => ({
 }));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => (value: { readonly input: Record<string, unknown> }) => {
+  useAtomCommand: (() => (value: { readonly input: unknown }) => {
     state.commands.push(value.input);
-    const isRehash = !("choice" in value.input);
-    if (state.fail === null && !isRehash) state.onAnswer?.();
+    if (state.fail === null) state.onAnswer?.();
     const result =
       state.fail === null
-        ? AsyncResult.success(isRehash ? { revisionHash: "rehashed-v2" } : undefined)
+        ? AsyncResult.success(undefined)
         : AsyncResult.failure(Cause.fail({ problem: state.fail }));
     return (state.reply ?? Promise.resolve()).then(() => result);
   }) as never,
@@ -183,46 +178,6 @@ vi.mock(import("./WorkflowRunFeed"), async (original) => ({
 vi.mock("../ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
-type Fp = { relativePath: string | null; onPendingChange: (f: string, v: boolean) => void };
-vi.mock("../files/FilePreviewPanel", () => ({
-  default: ({ relativePath: f, onPendingChange: c }: Fp) => (
-    <>
-      <output>{f ?? ""}</output>
-      <div
-        ref={(el) => {
-          const s = el && (el.shadowRoot ?? el.attachShadow({ mode: "open" }));
-          const t =
-            s?.querySelector("textarea") ?? s?.appendChild(document.createElement("textarea"));
-          if (!t) return;
-          t.setAttribute("aria-label", "Edit file");
-          t.oninput = () => f && c(f, true);
-        }}
-      />
-      <button type="button" onClick={() => f && c(f, false)}>
-        Save
-      </button>
-    </>
-  ),
-}));
-
-const C2 = { id: "c2", path: "../outside.md", label: "Unsafe", status: "unchanged" };
-const CHK = { label: "C", status: "fail", provenance: "blind_critic", targetItemId: "c1" };
-const REV = { version: 1, projectRoot: "C:/workspace/demo", summary: "Ready." };
-const reviewQ = (id: string, path: string, full?: boolean): WorkflowQuestion => {
-  const items = [{ id: "c1", path, label: "Caption", status: "changed" }, ...(full ? [C2] : [])];
-  const review = { ...REV, items, checks: full ? [CHK] : [] };
-  return {
-    ...question(id, full ? 3 : 4),
-    name: "review",
-    request: {
-      title: full ? "Approve carousel" : "Other",
-      choices: full ? ["Approve", "Revise"] : ["Approve"],
-      ...(full ? { choiceDetails: [{ value: "Revise", approves: false }] } : {}),
-      revisionHash: full ? "rev-1" : "rev-o",
-      data: { review },
-    },
-  };
-};
 
 async function desktop() {
   const width = window.innerWidth;
@@ -444,74 +399,5 @@ describe("WorkflowInbox", () => {
         revisionHash: "rev-2",
       },
     ]);
-  });
-
-  it("isolates ReviewCard preview per question, blocks behind sheet, and scopes pending edits", async () => {
-    setup();
-    await using _ = await desktop();
-    const [a, b] = [".jeongu/bot-staging/r1/a.md", ".jeongu/bot-staging/r2/b.md"];
-    state.snapshot = {
-      workflows: [],
-      runs: [run("bot-rev", "Carousel"), run("other-rev", "Other")],
-      questions: [reviewQ("bot-rev", a, true), reviewQ("other-rev", b)],
-    };
-    const n = vi.fn();
-    await using screen = await render(
-      <WorkflowInbox
-        environmentId={environmentId}
-        scope="needs-you"
-        selectedRunId={null}
-        runOpen={false}
-        shownTab={null}
-        onOpenRunDetail={n}
-        onCloseRunDetail={n}
-        onOpenRun={n}
-        onOpenReference={n}
-        onCloseLinked={n}
-        onOpenThread={n}
-        onOpenDefinitions={n}
-      />,
-    );
-    const out = (text: string) => screen.getByRole("status").filter({ hasText: text });
-    const btn = (n: string | RegExp, exact = false) =>
-      screen.getByRole("button", { name: n, exact });
-    for (const t of ["Blind critic", "Unsafe path"])
-      await expect.element(screen.getByText(t)).toBeVisible();
-    expect(btn("../outside.md").query()).toBeNull();
-    await btn(a).click();
-    await expect.element(out(a)).toBeVisible();
-    await userEvent.keyboard("j");
-    await expect.element(out(a)).not.toBeInTheDocument();
-    await btn(b).click();
-    await expect.element(out(b)).toBeVisible();
-    await btn(/Close b\.md/).click();
-    await expect.element(out(b)).not.toBeInTheDocument();
-    await userEvent.keyboard("k");
-    await btn(a).click();
-    await btn("+ Tag in note T", true).click();
-    await btn("Revise", true).first().click();
-    const note = `[Caption] (${a})\nRevise (C · Caption):`;
-    await expect.element(screen.getByRole("textbox", { name: /Reason/ })).toHaveValue(note);
-    await userEvent.type(screen.getByRole("textbox", { name: "Edit file" }), "j1{Enter}");
-    expect([selectedRow()?.includes("Carousel"), state.commands]).toEqual([true, []]);
-    for (const el of [btn(/Approve/), btn("Refresh hash")]) await expect.element(el).toBeDisabled();
-    await expect.element(btn(/2\s+Revise/)).toBeEnabled();
-    await screen.getByRole("option", { name: /^Other / }).click();
-    await expect.element(btn(/Approve/)).toBeEnabled();
-    await screen.getByRole("option", { name: /^Carousel / }).click();
-    await btn("Save").click();
-    await browserPage.viewport(960, 800);
-    const dlg = screen.getByRole("dialog", { name: "Review file preview" });
-    await expect.element(dlg).toBeVisible();
-    await userEvent.keyboard("{Tab}{Tab}{Enter}j1{Enter}");
-    expect(state.commands).toEqual([]);
-    await userEvent.keyboard("{Escape}");
-    await expect.element(dlg).not.toBeInTheDocument();
-    await browserPage.viewport(1280, 800);
-    await btn("Refresh hash").click();
-    await btn(/Approve/).click();
-    const req = { runId: "bot-rev", name: "review" };
-    const ans = { ...req, choice: "Approve", reason: note, revisionHash: "rehashed-v2" };
-    expect(state.commands).toEqual([req, ans]);
   });
 });

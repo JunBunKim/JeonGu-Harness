@@ -11,6 +11,7 @@ import {
   useRightPanelStore,
 } from "~/rightPanelStore";
 
+import * as FileState from "../files/projectFilesQueryState";
 import * as Panel from "./ReviewFilePanel";
 import {
   appendReviewCheckReviseNote,
@@ -144,17 +145,22 @@ describe("reviewCard.logic", () => {
     expect(prefill).toContain("Headline clips on right margin");
     expect(appendReviewCheckReviseNote(prefill, parsed.checks[1]!, parsed.items)).toBe(prefill);
     const [e, w, p] = [EnvironmentId.make("e"), "C:/workspace/demo", "/d"];
-    const sk = (r: string, f: string) => Panel.pendingReviewSessionKey(e, r, f);
-    const pk = (r: string, f: string) => Panel.pendingReviewFileKey(e, r, f);
-    const one = (r: string, f: string) => new Map([[sk(r, f), pk(r, f)]]);
-    const has = (m: Map<string, string>, r = parsed) => Panel.hasPendingReviewFiles(m, e, r);
-    const m = one(w, "BRIEF.md").set(sk(w, "brief.md"), pk(w, "brief.md"));
-    m.delete(sk(w, "BRIEF.md"));
+    const has = (r = parsed) =>
+      Panel.hasPendingReviewFiles(FileState.getUnsavedProjectFileKeys(), e, r);
     const px = parseReviewCardData({ data: { review: { ...baseReview, projectRoot: p } } })!;
-    const r = [has(m), has(one(w, "x")), has(one(p, "BRIEF.md"), px), has(one(p, "brief.md"), px)];
-    expect(r).toEqual([true, false, false, true]);
-    m.delete(sk(w, "brief.md"));
-    expect(has(m)).toBe(false);
+    FileState.setProjectFileQueryData(e, w, "BRIEF.md", "a");
+    FileState.setProjectFileQueryData(e, w, "brief.md", "b");
+    FileState.confirmProjectFileQueryData(e, w, "BRIEF.md", "a");
+    expect(has()).toBe(true);
+    FileState.confirmProjectFileQueryData(e, w, "brief.md", "b");
+    expect(has()).toBe(false);
+    FileState.setProjectFileQueryData(e, p, "BRIEF.md", "x");
+    expect(has(px)).toBe(false);
+    FileState.setProjectFileQueryData(e, p, "brief.md", "y");
+    expect(has(px)).toBe(true);
+    FileState.clearProjectFileQueryData(e, p, "BRIEF.md");
+    FileState.clearProjectFileQueryData(e, p, "brief.md");
+    expect(has(px)).toBe(false);
   });
 
   it("isolates bots file-preview panel refs per (environmentId, projectRoot) and keeps them session-only", () => {
