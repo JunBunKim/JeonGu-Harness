@@ -13,15 +13,14 @@ export function parseReviewMarkSeconds(
     const sec = SEC_RE.exec(raw);
     if (sec) return nonNeg(Number(sec[1]));
     const tc = TC_RE.exec(raw);
-    if (tc) {
+    if (tc)
       return nonNeg(
         tc[3] !== undefined
           ? Number(tc[1]) * 3600 + Number(tc[2]) * 60 + Number(tc[3])
           : Number(tc[1]) * 60 + Number(`${tc[2]}${tc[4] ?? ""}`),
       );
-    }
   }
-  const { frame: f } = mark;
+  const f = mark.frame;
   return f !== undefined &&
     nonNeg(f) !== null &&
     fps !== undefined &&
@@ -31,10 +30,6 @@ export function parseReviewMarkSeconds(
     : null;
 }
 
-export function formatReviewMarkLocation(
-  mark: Pick<WorkflowReviewMark, "at" | "frame">,
-): string | null {
-  const at = mark.at?.trim();
-  if (at) return at;
-  return mark.frame !== undefined && nonNeg(mark.frame) !== null ? `f${mark.frame}` : null;
-}
+export const formatReviewMarkLocation = (mark: Pick<WorkflowReviewMark, "at" | "frame">) =>
+  mark.at?.trim() ||
+  (mark.frame !== undefined && nonNeg(mark.frame) !== null ? `f${mark.frame}` : null);

@@ -80,9 +80,8 @@ const TABS_STATIC = {
 
 function useActiveReviewPanel(envId: EnvironmentId, qKey: string | null) {
   const t = useAtomValue(activeReviewPanelTargetAtom);
-  const hit = Boolean(qKey && t?.environmentId === envId && t.questionKey === qKey);
-  const cwd = hit && t ? t.cwd : null;
-  const itemId = hit && t ? (t.itemId ?? null) : null;
+  const hit = qKey && t?.environmentId === envId && t.questionKey === qKey ? t : null;
+  const cwd = hit?.cwd ?? null;
   const ref = cwd && qKey ? RightPanel.makeBotsPanelRef(envId, `${cwd}:${qKey}`) : null;
   const { isOpen, surfaces, activeSurfaceId } = RightPanel.useRightPanelStore((s) =>
     RightPanel.selectThreadRightPanelState(s.byThreadKey, ref),
@@ -90,7 +89,7 @@ function useActiveReviewPanel(envId: EnvironmentId, qKey: string | null) {
   const sel = surfaces.find((x) => x.id === activeSurfaceId) ?? surfaces[0];
   return {
     cwd,
-    itemId,
+    itemIdByPath: hit?.itemIdByPath,
     ref,
     surfaces,
     sf: ref && cwd && isOpen && sel?.kind === "file" ? sel : null,
@@ -109,7 +108,7 @@ export function ReviewFilePanel(p: {
 }) {
   const gt = useGT();
   const [e, qk, inlineWide] = [p.environmentId, p.activeQuestionKey, useMediaQuery("xl")];
-  const { cwd, itemId, ref, surfaces, sf } = useActiveReviewPanel(e, qk);
+  const { cwd, itemIdByPath, ref, surfaces, sf } = useActiveReviewPanel(e, qk);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const editors = useAtomValue(serverEnvironment.configValueAtom(e));
   const unsaved = useUnsavedProjectFileKeys();
@@ -120,12 +119,18 @@ export function ReviewFilePanel(p: {
       .filter((x) => x.kind === "file" && active.has(pendingReviewFileKey(e, cwd, x.relativePath)))
       .map(idOf),
   );
+  const relNorm = normRel(sf.relativePath);
   const samePath = (item: ReviewCardData["items"][number]) =>
-    item.pathSafe && normRel(item.path) === normRel(sf.relativePath);
+    item.pathSafe && normRel(item.path) === relNorm;
+  const selItemId = itemIdByPath?.[relNorm];
   const matchedItem =
-    (itemId ? p.activeReview?.items.find((i) => i.id === itemId && samePath(i)) : undefined) ??
-    p.activeReview?.items.find(samePath) ??
-    null;
+    selItemId === null
+      ? null
+      : ((selItemId
+          ? p.activeReview?.items.find((i) => i.id === selItemId && samePath(i))
+          : null) ??
+        p.activeReview?.items.find(samePath) ??
+        null);
   const beforePending =
     matchedItem?.before !== undefined &&
     matchedItem.beforeSafe &&

@@ -1,4 +1,3 @@
-import type { WorkflowReviewMark } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { type ComponentProps, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { cn } from "~/lib/utils";
@@ -20,15 +19,24 @@ const BEFORE_DEFAULTS = {
 } as const;
 const PANE_HDR =
   "shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground";
+const CHIP =
+  "inline-flex max-w-full items-center gap-1 rounded-sm border px-1.5 py-0.5 text-xs transition-colors";
+const TONE = [
+  "cursor-not-allowed bg-muted/40 text-muted-foreground opacity-70",
+  "cursor-pointer border-ring bg-accent text-accent-foreground",
+  "cursor-pointer bg-background hover:bg-muted",
+] as const;
 
-export type ReviewItemPreviewProps = ComponentProps<typeof FilePreviewPanel> & {
-  readonly previewKey: string;
-  readonly beforeFilePending?: boolean;
-  readonly item: ReviewCardItem | null;
-};
-
-export function ReviewItemPreview(props: ReviewItemPreviewProps) {
-  const { previewKey, beforeFilePending, item, ...fileProps } = props;
+export function ReviewItemPreview({
+  previewKey,
+  beforeFilePending,
+  item,
+  ...fileProps
+}: ComponentProps<typeof FilePreviewPanel> & {
+  previewKey: string;
+  beforeFilePending?: boolean;
+  item: ReviewCardItem | null;
+}) {
   const gt = useGT();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [compare, setCompare] = useState(false);
@@ -43,8 +51,7 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
   const beforePath = item?.before;
   const canCompare = beforePath !== undefined && item?.beforeSafe === true;
   const unsafeBefore = beforePath !== undefined && item?.beforeSafe === false;
-  const marks = item?.marks ?? [];
-  const showCompare = compare && canCompare;
+  const [marks, showCompare] = [item?.marks ?? [], compare && canCompare];
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes imperative DOM media currentTime across delayed mounts and loadedmetadata.
   useEffect(() => {
@@ -68,10 +75,23 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
     };
   }, [seek]);
 
-  const seekMark = (mark: WorkflowReviewMark, index: number) => {
-    const seconds = parseReviewMarkSeconds(mark);
-    if (seconds !== null) setSeek((prev) => ({ index, seconds, req: (prev?.req ?? 0) + 1 }));
-  };
+  const mkPane = (
+    label: string,
+    path: string | null,
+    extra?: Partial<ComponentProps<typeof FilePreviewPanel>>,
+    sfx = "",
+  ) => (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {showCompare && (
+        <div className={PANE_HDR}>
+          {label} · <span className="font-mono">{path}</span>
+        </div>
+      )}
+      <Suspense fallback={null}>
+        <FilePreviewPanel {...fileProps} {...extra} key={`${previewKey}${sfx}`} />
+      </Suspense>
+    </div>
+  );
   return (
     <div ref={containerRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
       {(canCompare || unsafeBefore || marks.length > 0) && (
@@ -105,24 +125,19 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
           {marks.length > 0 && (
             <ul aria-label={gt`Review markers`} className="flex flex-wrap items-center gap-1.5">
               {marks.map((mark, index) => {
-                const loc = formatReviewMarkLocation(mark);
-                const seekable = parseReviewMarkSeconds(mark) !== null;
-                const selected = seekable && seek?.index === index;
+                const [loc, secs] = [formatReviewMarkLocation(mark), parseReviewMarkSeconds(mark)];
+                const selected = secs !== null && seek?.index === index;
                 return (
                   <li key={`${loc ?? index}:${mark.label}`} className="max-w-full">
                     <button
                       type="button"
-                      disabled={!seekable}
+                      disabled={secs === null}
                       aria-pressed={selected}
-                      onClick={() => seekMark(mark, index)}
-                      className={cn(
-                        "inline-flex max-w-full items-center gap-1 rounded-sm border px-1.5 py-0.5 text-xs transition-colors",
-                        !seekable
-                          ? "cursor-not-allowed bg-muted/40 text-muted-foreground opacity-70"
-                          : selected
-                            ? "cursor-pointer border-ring bg-accent text-accent-foreground"
-                            : "cursor-pointer bg-background hover:bg-muted",
-                      )}
+                      onClick={() =>
+                        secs !== null &&
+                        setSeek((p) => ({ index, seconds: secs, req: (p?.req ?? 0) + 1 }))
+                      }
+                      className={cn(CHIP, secs === null ? TONE[0] : selected ? TONE[1] : TONE[2])}
                     >
                       <Badge size="sm" variant={MARK_VARIANT[mark.severity]}>
                         {mark.severity}
@@ -131,7 +146,7 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
                         <span className="font-mono text-2xs text-muted-foreground">{loc}</span>
                       )}
                       <span className="truncate">{mark.label}</span>
-                      {!seekable && (
+                      {secs === null && (
                         <span className="text-2xs text-muted-foreground">
                           {mark.frame !== undefined ? gt`(no timebase)` : gt`(not seekable)`}
                         </span>
@@ -144,33 +159,25 @@ export function ReviewItemPreview(props: ReviewItemPreviewProps) {
           )}
         </div>
       )}
-      <div className={cn("flex min-h-0 min-w-0 flex-1", showCompare && "divide-x")}>
-        {showCompare && beforePath !== undefined && (
-          <div data-review-compare-before="true" className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className={PANE_HDR}>
-              {gt`Before`} · <span className="font-mono">{beforePath}</span>
-            </div>
-            <Suspense fallback={null}>
-              <FilePreviewPanel
-                {...fileProps}
-                {...BEFORE_DEFAULTS}
-                key={`${previewKey}:before:${beforePath}`}
-                relativePath={beforePath.replaceAll("\\", "/")}
-                selectedFilePending={beforeFilePending ?? false}
-              />
-            </Suspense>
-          </div>
+      <div
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1",
+          showCompare && "flex-col divide-y [&_aside]:hidden",
         )}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {showCompare && (
-            <div className={PANE_HDR}>
-              {gt`After`} · <span className="font-mono">{fileProps.relativePath}</span>
-            </div>
+      >
+        {showCompare &&
+          beforePath &&
+          mkPane(
+            gt`Before`,
+            beforePath,
+            {
+              ...BEFORE_DEFAULTS,
+              relativePath: beforePath.replaceAll("\\", "/"),
+              selectedFilePending: beforeFilePending ?? false,
+            },
+            `:before:${beforePath}`,
           )}
-          <Suspense fallback={null}>
-            <FilePreviewPanel {...fileProps} key={previewKey} />
-          </Suspense>
-        </div>
+        {mkPane(gt`After`, fileProps.relativePath)}
       </div>
     </div>
   );

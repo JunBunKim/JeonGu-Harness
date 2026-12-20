@@ -92,11 +92,18 @@ export function ReviewCard(props: {
     const resolved = resolveSafeReviewFile(review.projectRoot, rawPath);
     if (!resolved) return;
     const qk = props.questionKey ?? `${runId}:${questionName}`;
-    setActivePanelTarget({
-      environmentId,
-      cwd: resolved.cwd,
-      questionKey: qk,
-      itemId: itemId ?? null,
+    const pathKey = resolved.relativePath.replace(/^\.\//u, "");
+    setActivePanelTarget((prev) => {
+      const same =
+        prev?.environmentId === environmentId &&
+        prev.cwd === resolved.cwd &&
+        prev.questionKey === qk;
+      return {
+        environmentId,
+        cwd: resolved.cwd,
+        questionKey: qk,
+        itemIdByPath: { ...(same ? prev.itemIdByPath : undefined), [pathKey]: itemId ?? null },
+      };
     });
     const ref = makeBotsPanelRef(environmentId, `${resolved.cwd}:${qk}`);
     useRightPanelStore.getState().openFile(ref, resolved.relativePath);

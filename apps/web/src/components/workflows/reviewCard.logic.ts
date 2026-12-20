@@ -21,7 +21,7 @@ export interface ActiveReviewPanelTarget {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
   readonly questionKey: string;
-  readonly itemId?: string | null;
+  readonly itemIdByPath?: Readonly<Record<string, string | null>>;
 }
 
 export const activeReviewPanelTargetAtom = Atom.make<ActiveReviewPanelTarget | null>(null).pipe(

@@ -185,14 +185,14 @@ vi.mock("../ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
 const silentWavUrl = (() => {
-  const bytes = new Uint8Array(44 + 48000).fill(128, 44);
-  const v = new DataView(bytes.buffer);
+  const b = new Uint8Array(48044).fill(128, 44);
+  const v = new DataView(b.buffer);
   [..."RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0@\x1f\0\0@\x1f\0\0\x01\0\x08\0data"].forEach(
-    (c, i) => (bytes[i] = c.charCodeAt(0)),
+    (c, i) => (b[i] = c.charCodeAt(0)),
   );
-  v.setUint32(4, 36 + 48000, true);
+  v.setUint32(4, 48036, true);
   v.setUint32(40, 48000, true);
-  return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+  return URL.createObjectURL(new Blob([b], { type: "audio/wav" }));
 })();
 type Fp = { environmentId: EnvironmentId; cwd: string; relativePath: string | null };
 vi.mock("../files/FilePreviewPanel", () => ({
@@ -599,85 +599,76 @@ describe("WorkflowInbox", () => {
       "drafts/before-v2.mp4",
       ".jeongu/bot-staging/r5/bad.md",
     ];
+    const mk = (id: string, path: string, before: string, status: string, marks?: unknown[]) => ({
+      id,
+      path,
+      before,
+      label: id,
+      status,
+      ...(marks ? { marks } : {}),
+    });
     const items = [
-      {
-        id: "m1",
-        path: after,
-        before: b1,
-        label: "Clip v1",
-        status: "changed",
-        marks: [
-          { at: "0:04", label: "Jump cut", severity: "warn" as const },
-          { frame: 45, label: "Frame beat", severity: "info" as const },
-        ],
-      },
-      {
-        id: "m3",
-        path: after,
-        before: b2,
-        label: "Clip v2",
-        status: "flagged",
-        marks: [{ at: "0:02", label: "Audio pop", severity: "fail" as const }],
-      },
-      { id: "m2", path: bad, before: "../secret.txt", label: "Bad", status: "flagged" },
+      mk("m1", after, b1, "changed", [
+        { at: "0:04", label: "Jump cut", severity: "warn" },
+        { frame: 45, label: "Frame beat", severity: "info" },
+      ]),
+      mk("m3", after, b2, "flagged", [{ at: "0:02", label: "Audio pop", severity: "fail" }]),
+      mk("m2", bad, "../secret.txt", "flagged"),
     ];
+    const q = reviewQ("prev-1", after, false, "rev-p1");
     state.snapshot = {
       workflows: [],
       runs: [run("prev-1", "Preview test")],
       questions: [
-        {
-          ...question("prev-1", 5),
-          name: "review",
-          request: {
-            title: "Inspect clip",
-            choices: ["Approve"],
-            revisionHash: "rev-p1",
-            data: {
-              review: { version: 1, projectRoot: "C:/workspace/demo", summary: "Clip", items },
-            },
-          },
-        },
+        { ...q, request: { ...(q.request as object), data: { review: { ...REV, items } } } },
       ],
     };
     const n = vi.fn();
     await using screen = await render(
       <WorkflowInbox
-        environmentId={environmentId}
-        scope="needs-you"
-        selectedRunId={null}
-        runOpen={false}
-        shownTab={null}
-        onOpenRunDetail={n}
-        onCloseRunDetail={n}
-        onOpenRun={n}
-        onOpenReference={n}
-        onCloseLinked={n}
-        onOpenThread={n}
-        onOpenDefinitions={n}
+        {...{
+          environmentId,
+          scope: "needs-you",
+          selectedRunId: null,
+          runOpen: false,
+          shownTab: null,
+          onOpenRunDetail: n,
+          onCloseRunDetail: n,
+          onOpenRun: n,
+          onOpenReference: n,
+          onCloseLinked: n,
+          onOpenThread: n,
+          onOpenDefinitions: n,
+        }}
       />,
     );
+    const btn = (name: string | RegExp, exact?: boolean) =>
+      screen.getByRole("button", { name, ...(exact ? { exact } : {}) });
+    const mediaOf = (rel: string) =>
+      document.querySelector<HTMLMediaElement>(`audio[data-preview-media="${rel}"]`);
     const pathBtns = document.querySelectorAll<HTMLButtonElement>(
       `button[data-review-path="${after}"]`,
     );
-    const mediaOf = (rel: string) =>
-      document.querySelector<HTMLMediaElement>(`audio[data-preview-media="${rel}"]`);
     pathBtns[0]!.click();
-    const markerBtn = screen.getByRole("button", { name: /Jump cut/ });
-    await markerBtn.click();
-    await expect.element(markerBtn).toHaveAttribute("aria-pressed", "true");
-    await expect.element(screen.getByRole("button", { name: /Frame beat/ })).toBeDisabled();
+    await btn(/Jump cut/).click();
+    await expect.element(btn(/Jump cut/)).toHaveAttribute("aria-pressed", "true");
+    await expect.element(btn(/Frame beat/)).toBeDisabled();
     await vi.waitFor(() => expect(mediaOf(after)?.currentTime).toBeCloseTo(4, 1));
-    await screen.getByRole("button", { name: "Before / After" }).click();
+    await btn("Before / After").click();
     await vi.waitFor(() => expect(mediaOf(b1)?.currentTime).toBeCloseTo(4, 1));
     pathBtns[1]!.click();
     await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
-    const failBtn = screen.getByRole("button", { name: /Audio pop/ });
-    await expect.element(failBtn).toHaveAttribute("aria-pressed", "false");
-    expect(document.querySelector('[data-review-compare-before="true"]')).toBeNull();
-    await failBtn.click();
+    await expect.element(btn(/Audio pop/)).toHaveAttribute("aria-pressed", "false");
+    expect(mediaOf(b1)).toBeNull();
+    await btn(/Audio pop/).click();
     await vi.waitFor(() => expect(mediaOf(after)?.currentTime).toBeCloseTo(2, 1));
-    await screen.getByRole("button", { name: bad }).click();
+    await btn(bad).click();
     await expect.element(screen.getByText("Unsafe before path")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Before / After" }).query()).toBeNull();
+    expect(btn("Before / After").query()).toBeNull();
+    await btn("after.mp4", true).click();
+    await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
+    await expect.element(btn(/Audio pop/)).toBeVisible();
+    await btn("Close bad.md").click();
+    await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
   });
 });
