@@ -126,8 +126,8 @@ export function ReviewFilePanel(p: {
       .filter((x) => x.kind === "file" && active.has(pendingReviewFileKey(e, cwd, x.relativePath)))
       .map(idOf),
   );
-  const [rawSf, relNorm, items, selId] = [
-    sf.relativePath.replaceAll("\\", "/"),
+  const rawSf = sf.relativePath.replaceAll("\\", "/");
+  const [relNorm, items, selId] = [
     normRel(sf.relativePath),
     p.activeReview?.items ?? [],
     itemIdByPath?.[sf.id],
@@ -140,10 +140,11 @@ export function ReviewFilePanel(p: {
       : ([true, false]
           .map((ex) => items.find((i) => (selId === undefined || i.id === selId) && same(i, ex)))
           .find(Boolean) ?? null);
-  const beforePending =
-    matchedItem?.before !== undefined &&
+  const beforePending = Boolean(
+    matchedItem?.before &&
     matchedItem.beforeSafe &&
-    active.has(pendingReviewFileKey(e, cwd, matchedItem.before));
+    active.has(pendingReviewFileKey(e, cwd, matchedItem.before)),
+  );
   const s = store();
   const content = (
     <RightPanelTabs

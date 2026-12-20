@@ -10,14 +10,6 @@ const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const NOOP = () => undefined;
 const MARK_VARIANT = { info: "secondary", warn: "warning", fail: "error" } as const;
 const OBS = { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] };
-const BEFORE_BASE = {
-  openInShortcutEnabled: false,
-  revealLine: null,
-  revealRequestId: 0,
-  onNavigateFolder: NOOP,
-  folderTrail: undefined,
-  onPendingChange: NOOP,
-} as const;
 const TONE = [
   "cursor-not-allowed bg-muted/40 text-muted-foreground opacity-70",
   "cursor-pointer border-ring bg-accent text-accent-foreground",
@@ -26,13 +18,16 @@ const TONE = [
 const COMPARE_LAYOUT =
   "flex-col divide-y [&_aside]:hidden @[560px]:flex-row @[560px]:divide-x @[560px]:divide-y-0";
 
-type Props = ComponentProps<typeof FilePreviewPanel> & {
+export function ReviewItemPreview({
+  previewKey,
+  beforeFilePending,
+  item,
+  ...fileProps
+}: ComponentProps<typeof FilePreviewPanel> & {
   previewKey: string;
   beforeFilePending?: boolean;
   item: ReviewCardItem | null;
-};
-
-export function ReviewItemPreview({ previewKey, beforeFilePending, item, ...fileProps }: Props) {
+}) {
   const gt = useGT();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [compare, setCompare] = useState(false);
@@ -44,10 +39,12 @@ export function ReviewItemPreview({ previewKey, beforeFilePending, item, ...file
     if (compare) setCompare(false);
     if (seek !== null) setSeek(null);
   }
-  const beforePath = item?.before;
-  const canCompare = Boolean(beforePath && item?.beforeSafe);
-  const unsafeBefore = Boolean(beforePath && item?.beforeSafe === false);
-  const [marks, showCompare] = [item?.marks ?? [], compare && canCompare];
+  const [beforePath, marks] = [item?.before, item?.marks ?? []];
+  const [canCompare, unsafeBefore] = [
+    Boolean(beforePath && item?.beforeSafe),
+    Boolean(beforePath && item?.beforeSafe === false),
+  ];
+  const showCompare = compare && canCompare;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes imperative DOM media currentTime across delayed mounts, src updates, and loadedmetadata.
   useEffect(() => {
@@ -65,40 +62,41 @@ export function ReviewItemPreview({ previewKey, beforeFilePending, item, ...file
     const onLoaded = (ev: Event) => apply(ev.target, true);
     syncAll();
     root.addEventListener("loadedmetadata", onLoaded, true);
-    const observer = new MutationObserver(syncAll);
-    observer.observe(root, OBS);
+    const obs = new MutationObserver(syncAll);
+    obs.observe(root, OBS);
     return () => {
       root.removeEventListener("loadedmetadata", onLoaded, true);
-      observer.disconnect();
+      obs.disconnect();
     };
   }, [seek]);
 
-  const mkPane = (label: string, path: string | null, isBefore = false) => {
-    const ov =
-      isBefore && path
-        ? {
-            ...BEFORE_BASE,
-            relativePath: path.replaceAll("\\", "/"),
-            selectedFilePending: beforeFilePending ?? false,
-          }
-        : null;
-    return (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {showCompare && (
-          <div className="shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
-            {label} · <span className="font-mono">{path}</span>
-          </div>
-        )}
-        <Suspense fallback={null}>
-          <FilePreviewPanel
-            {...fileProps}
-            {...ov}
-            key={`${previewKey}${ov ? `:before:${path}` : ""}`}
-          />
-        </Suspense>
-      </div>
-    );
-  };
+  const mkPane = (label: string, path: string | null, isBefore = false) => (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {showCompare && (
+        <div className="shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
+          {label} · <span className="font-mono">{path}</span>
+        </div>
+      )}
+      <Suspense fallback={null}>
+        <FilePreviewPanel
+          {...fileProps}
+          {...(isBefore && path
+            ? {
+                openInShortcutEnabled: false,
+                revealLine: null,
+                revealRequestId: 0,
+                onNavigateFolder: NOOP,
+                folderTrail: undefined,
+                onPendingChange: NOOP,
+                relativePath: path.replaceAll("\\", "/"),
+                selectedFilePending: beforeFilePending ?? false,
+              }
+            : null)}
+          key={`${previewKey}${isBefore && path ? `:before:${path}` : ""}`}
+        />
+      </Suspense>
+    </div>
+  );
   return (
     <div ref={containerRef} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       {(canCompare || unsafeBefore || marks.length > 0) && (

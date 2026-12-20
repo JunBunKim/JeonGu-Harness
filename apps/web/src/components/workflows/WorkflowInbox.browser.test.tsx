@@ -599,22 +599,22 @@ describe("WorkflowInbox", () => {
       "drafts/before-v2.mp4",
       ".jeongu/bot-staging/r5/bad.md",
     ];
-    const mk = (id: string, path: string, before: string, status: string, marks?: unknown[]) => ({
+    const mk = (id: string, path: string, before: string, marks?: unknown[]) => ({
       id,
       path,
       before,
       label: id,
-      status,
+      status: "changed",
       ...(marks ? { marks } : {}),
     });
     const items = [
-      mk("m1", after, b1, "changed", [
+      mk("m1", after, b1, [
         { at: "0:04", label: "Jump cut", severity: "warn" },
         { frame: 45, label: "Frame beat", severity: "info" },
       ]),
-      mk("", after, b2, "flagged", [{ at: "0:02", label: "Audio pop", severity: "fail" }]),
-      mk("m4", `./${after}`, b1, "changed", [{ at: "0:01", label: "Dot alias", severity: "info" }]),
-      mk("m2", bad, "../secret.txt", "flagged"),
+      mk("", after, b2, [{ at: "0:02", label: "Audio pop", severity: "fail" }]),
+      mk("m4", `./${after}`, b1, [{ at: "0:01", label: "Dot alias", severity: "info" }]),
+      mk("m2", bad, "../secret.txt"),
     ];
     const q = reviewQ("prev-1", after, false, "rev-p1");
     state.snapshot = {
