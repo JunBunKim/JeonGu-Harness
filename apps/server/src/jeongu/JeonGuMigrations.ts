@@ -10,6 +10,14 @@ interface JeonGuMigration {
   readonly apply: (sql: SqlClient.SqlClient) => Effect.Effect<void, SqlError.SqlError>;
 }
 
+const enc = new TextEncoder();
+export const workflowAgentMessageId = (key: string) =>
+  Effect.promise(() =>
+    crypto.subtle
+      .digest("SHA-256", enc.encode(key))
+      .then((b) => `workflow:${Buffer.from(b).toString("hex")}`),
+  );
+
 // Migration steps share the enclosing JeonGuMigrations.run span.
 export const JEONGU_MIGRATIONS: ReadonlyArray<JeonGuMigration> = [
   {
@@ -98,6 +106,54 @@ export const JEONGU_MIGRATIONS: ReadonlyArray<JeonGuMigration> = [
           PRIMARY KEY (run_id, step_name)
         )
       `;
+    }),
+  },
+  {
+    id: 6,
+    name: "WorkflowStepThreads",
+    apply: Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+      yield* sql`ALTER TABLE jeongu_rollover_epochs ADD COLUMN thread_run_id TEXT`;
+      yield* sql`CREATE TABLE jeongu_workflow_step_threads (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, step_name TEXT NOT NULL, attempt INTEGER NOT NULL, thread_id TEXT NOT NULL, environment_id TEXT, turn_id TEXT, started_at TEXT NOT NULL, ended_at TEXT)`;
+      yield* sql`CREATE INDEX idx_jeongu_workflow_step_threads_run ON jeongu_workflow_step_threads (run_id, step_name, seq)`;
+      yield* sql`CREATE INDEX idx_jeongu_workflow_step_threads_thread ON jeongu_workflow_step_threads (thread_id, started_at)`;
+      const has = (t: string) =>
+        Effect.map(
+          sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${t}`,
+          (r) => r.length > 0,
+        );
+      if (yield* has("workflow_steps")) {
+        const hasPr = yield* has("orchestration_v2_projection_runs");
+        if (hasPr) {
+          const wfRuns = yield* sql<{
+            r: string;
+            t: string;
+            a: string;
+            b: string | null;
+            m: string;
+          }>`SELECT run_id AS r, thread_id AS t, requested_at AS a, completed_at AS b, json_extract(payload_json, '$.userMessageId') AS m FROM orchestration_v2_projection_runs WHERE json_valid(payload_json) AND json_extract(payload_json, '$.userMessageId') LIKE 'workflow:%' ORDER BY ordinal ASC`;
+          if (wfRuns.length > 0) {
+            const [byMsg, seen] = [new Map(wfRuns.map((x) => [x.m, x])), new Set<string>()];
+            const steps = yield* sql<{
+              r: string;
+              n: string;
+              a: number;
+            }>`SELECT run_id AS r, name AS n, attempts AS a FROM workflow_steps WHERE environment_id IS NULL AND (kind = 'agent' OR thread_id IS NOT NULL)`;
+            for (const s of steps)
+              for (let i = 0; i <= Math.max(0, s.a); i++)
+                for (const suf of [`${i}`, `${i}/correct/0`, `${i}/correct/1`]) {
+                  const pr = byMsg.get(yield* workflowAgentMessageId(`${s.r}/${s.n}/${suf}`));
+                  const k = pr ? `${s.r}\0${s.n}\0${pr.r}` : "";
+                  if (!pr || seen.has(k)) continue;
+                  seen.add(k);
+                  yield* sql`INSERT INTO jeongu_workflow_step_threads (run_id, step_name, attempt, thread_id, environment_id, turn_id, started_at, ended_at) VALUES (${s.r}, ${s.n}, ${i + 1}, ${pr.t}, NULL, ${pr.r}, ${pr.a}, ${pr.b})`;
+                }
+          }
+        }
+        const pr = hasPr
+          ? sql`OR (s.turn_id IS NOT NULL AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs pr WHERE pr.run_id = s.turn_id AND pr.thread_id = s.thread_id AND strftime('%Y-%m-%dT%H:%M:%fZ', pr.requested_at) >= strftime('%Y-%m-%dT%H:%M:%fZ', s.started_at)))`
+          : sql``;
+        yield* sql`INSERT INTO jeongu_workflow_step_threads (run_id, step_name, attempt, thread_id, environment_id, turn_id, started_at, ended_at) SELECT s.run_id, s.name, s.attempts, s.thread_id, s.environment_id, s.turn_id, s.started_at, s.ended_at FROM workflow_steps s WHERE s.thread_id IS NOT NULL AND (s.attempts <= 1 OR s.status = 'completed' ${pr}) AND NOT EXISTS (SELECT 1 FROM jeongu_workflow_step_threads st WHERE st.run_id = s.run_id AND st.step_name = s.name AND (st.turn_id = s.turn_id OR (st.turn_id IS NULL AND s.turn_id IS NULL)))`;
+      }
     }),
   },
 ];

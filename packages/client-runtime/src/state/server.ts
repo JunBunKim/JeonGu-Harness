@@ -1734,6 +1734,10 @@ export function createServerEnvironmentAtoms<R, E>(
       },
       isFinal: (detail) => detail.run.endedAt !== null,
     }),
+    workflowsListByTag: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:list-by-tag",
+      tag: WS_METHODS.workflowsListByTag,
+    }),
     workflowRunsAbout,
     workflowRunsAboutEverywhere,
     // Read again whenever the server loads the files or finds them wrong, which `revision` says.

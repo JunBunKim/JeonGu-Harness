@@ -67,25 +67,30 @@ describe("JeonGuMigrations", () => {
         "jeongu_settlement_holds",
         "jeongu_workflow_role_policies",
         "jeongu_workflow_step_audit",
+        "jeongu_workflow_step_threads",
       ]);
-      const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
-        SELECT name, sql FROM sqlite_master
-        WHERE type = 'index' AND name LIKE 'idx_jeongu_%'
-        ORDER BY name
-      `;
-      assert.deepStrictEqual(
-        indexes.map((row) => [row.name, row.sql.replace(/\s+/g, " ").trim()]),
-        [
-          [
-            "idx_jeongu_rollover_epochs_thread_created",
-            "CREATE INDEX idx_jeongu_rollover_epochs_thread_created ON jeongu_rollover_epochs (thread_id, created_at DESC)",
-          ],
-          [
-            "idx_jeongu_settlement_holds_thread",
-            "CREATE INDEX idx_jeongu_settlement_holds_thread ON jeongu_settlement_holds (thread_id)",
-          ],
-        ],
-      );
+      const keys = yield* sql`
+        SELECT m.name, m.tbl_name, i."unique", i.partial, x.cid >= 0, x.name,
+               CASE x."desc" WHEN 1 THEN 'DESC' ELSE 'ASC' END, x.coll
+        FROM sqlite_master m
+        LEFT JOIN pragma_index_list(m.tbl_name) i ON i.name = m.name
+        LEFT JOIN pragma_index_xinfo(m.name) x ON x."key" = 1
+        WHERE m.type = 'index' AND m.name LIKE 'idx_jeongu_%'
+        ORDER BY m.name, x.seqno
+      `.values;
+      const key = (table: string, suffix: string, col: string, order = "ASC") => {
+        return [`idx_jeongu_${table}_${suffix}`, `jeongu_${table}`, 0, 0, 1, col, order, "BINARY"];
+      };
+      assert.deepStrictEqual(keys, [
+        key("rollover_epochs", "thread_created", "thread_id"),
+        key("rollover_epochs", "thread_created", "created_at", "DESC"),
+        key("settlement_holds", "thread", "thread_id"),
+        key("workflow_step_threads", "run", "run_id"),
+        key("workflow_step_threads", "run", "step_name"),
+        key("workflow_step_threads", "run", "seq"),
+        key("workflow_step_threads", "thread", "thread_id"),
+        key("workflow_step_threads", "thread", "started_at"),
+      ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
@@ -176,9 +181,23 @@ describe("JeonGuMigrations", () => {
 
   it.effect("does not run during partial runMigrations({ toMigrationInclusive }) calls", () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 54 });
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 110 });
       assert.deepStrictEqual(yield* jeonGuSchemaNames("table"), []);
       assert.deepStrictEqual(yield* jeonGuSchemaNames("index"), []);
+      yield* sql`INSERT INTO workflow_steps (run_id, name, kind, status, attempts, thread_id, turn_id, started_at) VALUES ('r-v5', 'coord', 'agent', 'failed', 1, 'th-v5', 't-v5', '2026-12-20T00:00:00Z'), ('r-stale', 'coord', 'agent', 'failed', 2, 'th-stale', 't-old', '2026-12-20T00:05:00Z'), ('r-ok2', 'coord', 'agent', 'completed', 2, 'th-ok2', 't-ok2', '2026-12-20T00:06:00Z')`;
+      yield* sql`PRAGMA reverse_unordered_selects = ON`;
+      yield* runJeonGuMigrations();
+      const rows = yield* sql<{
+        r: string;
+        a: number;
+        t: string;
+        u: string;
+      }>`SELECT run_id AS r, attempt AS a, thread_id AS t, turn_id AS u FROM jeongu_workflow_step_threads ORDER BY run_id, attempt`;
+      assert.deepStrictEqual(
+        rows.map((x) => `${x.r}:${x.a}:${x.t}:${x.u}`),
+        ["r-ok2:2:th-ok2:t-ok2", "r-v5:1:th-v5:t-v5"],
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

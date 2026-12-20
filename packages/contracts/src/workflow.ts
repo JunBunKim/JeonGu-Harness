@@ -327,10 +327,22 @@ export const WorkflowListByTagInput = Schema.Struct({
 });
 export type WorkflowListByTagInput = typeof WorkflowListByTagInput.Type;
 
+export const WorkflowRolloverMarker = Schema.Struct({
+  runId: Schema.String,
+  threadId: Schema.String,
+  epoch: Schema.Number,
+  triggerTokens: Schema.Number,
+  thresholdTokens: Schema.Number,
+  createdAt: Schema.String,
+});
+export type WorkflowRolloverMarker = typeof WorkflowRolloverMarker.Type;
+
 export const WorkflowListByTagResult = Schema.Struct({
   runs: Schema.Array(WorkflowRun),
   questions: Schema.Array(WorkflowQuestion),
   nextCursor: Schema.NullOr(Schema.String),
+  rollovers: Schema.optional(Schema.Array(WorkflowRolloverMarker)),
+  rolloversTruncated: Schema.optional(Schema.Boolean),
 });
 export type WorkflowListByTagResult = typeof WorkflowListByTagResult.Type;
 
