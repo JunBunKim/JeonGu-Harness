@@ -124,7 +124,7 @@ export function JeonGuScopeRail({
           active={activeScope.kind === "all"}
           itemKey="all"
           label={pipLabel("All bot workspaces", allAttention)}
-          render={<Link to="/bots" />}
+          render={<Link to="/bots" activeOptions={{ exact: true }} />}
         >
           <span className="text-2xs font-semibold leading-none">All</span>
           <ScopePip {...allAttention} />
