@@ -138,6 +138,7 @@ const OPAQUE_CAUSE_TAGS = new Set([
   "WorkflowInputError",
   "WorkflowReviewHashError",
   "WorkflowRolePolicyError",
+  "WorkflowTeamError",
   "RoomDomainError",
 ]);
 
