@@ -39,6 +39,62 @@ const unused = Layer.mergeAll(
 
 describe("WorkflowTeamRoom", () => {
   it.effect(
+    "scopes waits by thread and environment and preserves the tier when workflows are off",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("t:bot");
+        const here = EnvironmentId.make("env:local");
+        const linked = EnvironmentId.make("env:linked");
+        const read = (questions: typeof Workflows.off.questions, environmentId?: EnvironmentId) =>
+          WorkflowTeamRoom.WorkflowTeamRoom.use((room) =>
+            room.getThreadEnforcement({ threadId, environmentId }),
+          ).pipe(
+            Effect.provide(WorkflowTeamRoom.layer),
+            Effect.provide([
+              stub(Workflows.Workflows, { questions }),
+              stub(ProjectService.ProjectService, {}),
+              stub(WorkflowRolePolicyStore, { get: () => Effect.succeed({ readOnly: true }) }),
+              stub(ThreadManagementService.ThreadManagementService, {
+                getThreadShell: () => Effect.succeed(null),
+              }),
+              ProviderRegistry.layerEmpty,
+              stub(ServerEnvironment.ServerEnvironment, { getEnvironmentId: Effect.succeed(here) }),
+            ]),
+          );
+        const question = (environmentId: EnvironmentId | null, id = threadId) => ({
+          runId: `${id}:${environmentId}`,
+          name: "ask",
+          askedAt: "now",
+          request: null,
+          thread: { threadId: id, environmentId },
+        });
+        const other = ThreadId.make("t:other");
+        const local = [question(null), question(here)];
+        const all = Effect.succeed([
+          ...local,
+          question(linked),
+          question(EnvironmentId.make("env:other")),
+          question(here, other),
+          question(linked, other),
+        ]);
+        assert.deepStrictEqual((yield* read(all)).openQuestions, local);
+        assert.deepStrictEqual((yield* read(all, here)).openQuestions, local);
+        assert.deepStrictEqual((yield* read(all, linked)).openQuestions, [question(linked)]);
+        assert.deepStrictEqual((yield* read(Effect.succeed([]))).openQuestions, []);
+
+        const off = yield* read(Workflows.off.questions);
+        assert.strictEqual(off.tier, "advisory");
+        assert.isTrue(off.readOnly);
+        assert.isUndefined(off.openQuestions);
+        const cause = new Workflows.WorkflowInputError({ problem: "RAW_QUESTION_FAILURE" });
+        const error = yield* Effect.flip(read(Effect.fail(cause)));
+        assert.strictEqual(error._tag, "RoomDomainError");
+        assert.strictEqual(error.problem, "Could not read open workflow questions.");
+        assert.strictEqual(error.cause, cause);
+      }),
+  );
+
+  it.effect(
     "enforces team.json bounds, botId/UTF-8 limits, serialized appends, and safe RPC errors",
     () =>
       Effect.gen(function* () {

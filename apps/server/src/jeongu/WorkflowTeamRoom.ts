@@ -194,21 +194,39 @@ const make = Effect.gen(function* () {
     getThreadEnforcement: Effect.fn("WorkflowTeamRoom.getThreadEnforcement")(function* (input) {
       const here = yield* environment.getEnvironmentId;
       const isLinkedEnvironment = input.environmentId !== undefined && input.environmentId !== here;
+      const logFailure = (cause: { readonly _tag: string }) =>
+        Effect.logWarning("WorkflowTeamRoom operation failed", {
+          operation: "getThreadEnforcement",
+          threadId: boundLogId(input.threadId),
+          errorTag: cause._tag,
+        });
       const rolePolicy = yield* rolePolicies.get(input.threadId).pipe(
-        Effect.tapError((cause) =>
-          Effect.logWarning("WorkflowTeamRoom operation failed", {
-            operation: "getThreadEnforcement",
-            threadId: boundLogId(input.threadId),
-            errorTag: cause._tag,
-          }),
-        ),
+        Effect.tapError(logFailure),
         Effect.mapError(
           (cause) => new RoomDomainError({ problem: "Could not read thread role policy.", cause }),
         ),
       );
-      if (isLinkedEnvironment) {
-        return computeRolePolicyEnforcementTier({ rolePolicy, isLinkedEnvironment: true });
-      }
+      const questions = yield* workflows.questions.pipe(
+        Effect.catchTags({
+          WorkflowInputError: (e) =>
+            e.problem === Workflows.OFF ? Effect.undefined : Effect.fail(e),
+        }),
+        Effect.tapError(logFailure),
+        Effect.mapError(
+          (cause) =>
+            new RoomDomainError({ problem: "Could not read open workflow questions.", cause }),
+        ),
+      );
+      const openQuestions = questions?.filter(
+        (q) =>
+          q.thread?.threadId === input.threadId &&
+          (q.thread.environmentId ?? here) === (input.environmentId ?? here),
+      );
+      const status = (driver?: string | null) => {
+        const tier = computeRolePolicyEnforcementTier({ driver, rolePolicy, isLinkedEnvironment });
+        return openQuestions ? { ...tier, openQuestions } : tier;
+      };
+      if (isLinkedEnvironment) return status();
       const shell = yield* threads
         .getThreadShell(input.threadId)
         .pipe(Effect.orElseSucceed(() => null));
@@ -218,7 +236,7 @@ const make = Effect.gen(function* () {
           ? null
           : (allProviders.find((p) => p.instanceId === shell.modelSelection.instanceId)?.driver ??
             null);
-      return computeRolePolicyEnforcementTier({ driver, rolePolicy, isLinkedEnvironment: false });
+      return status(driver);
     }),
   });
 });

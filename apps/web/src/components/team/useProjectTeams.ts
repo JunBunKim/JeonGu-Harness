@@ -179,13 +179,23 @@ function projectTeamAtom(files: TeamFiles, key: string) {
   return family(key);
 }
 
+/** The project's team query with loading, error, and manual refresh controls. */
+export function useProjectTeamQuery(place: TeamPlace, files: TeamFiles = LIVE_TEAM_FILES) {
+  const key = teamKey(place);
+  const query = useEnvironmentQuery(projectTeamAtom(files, key));
+  useLiveRefresh(() => query.refresh(), { key: `team:${key}`, intervalMs: TEAM_REFRESH_MS });
+  return {
+    members: query.data ?? [],
+    isPending: query.isPending,
+    error: query.error,
+    refresh: query.refresh,
+  };
+}
+
 /** The project's team, read again every 15 seconds while the window is in use and on focus. */
 export function useProjectTeam(
   place: TeamPlace,
   files: TeamFiles = LIVE_TEAM_FILES,
 ): ReadonlyArray<TeamMember> {
-  const key = teamKey(place);
-  const query = useEnvironmentQuery(projectTeamAtom(files, key));
-  useLiveRefresh(() => query.refresh(), { key: `team:${key}`, intervalMs: TEAM_REFRESH_MS });
-  return query.data ?? [];
+  return useProjectTeamQuery(place, files).members;
 }

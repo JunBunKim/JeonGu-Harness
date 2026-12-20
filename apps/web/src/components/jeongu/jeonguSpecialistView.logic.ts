@@ -15,6 +15,7 @@ export interface HumanGateBlocker {
   readonly kind: "approval" | "user_input" | "proposal_card" | "human_only_wait";
   readonly label: string;
   readonly runId?: string;
+  readonly questionKey?: string;
 }
 type GateState = "no_thread" | "loading" | "blocked" | "clear";
 export interface DirectModeGateResult {
@@ -40,7 +41,8 @@ export function detectThreadHumanGates(input: {
   readonly shellHasPendingApprovals: boolean;
   readonly shellHasPendingRuntimeRequest?: boolean;
   readonly liveLoaded: boolean;
-  readonly liveRunIds: ReadonlySet<string>;
+  /** Only suppress older tag-page results. A fresh thread read can add waits to listed runs. */
+  readonly liveRunIds?: ReadonlySet<string>;
   readonly liveQuestions: ReadonlyArray<WorkflowQuestion>;
   readonly hasUnlistedQuestions: boolean;
   readonly botQuestionsLoaded: boolean;
@@ -100,18 +102,19 @@ export function detectThreadHumanGates(input: {
 
   const seen = new Set<string>();
   const extra = hasUnlistedQuestions
-    ? input.botQuestions.filter((q) => !input.liveRunIds.has(q.runId))
+    ? input.botQuestions.filter((q) => !input.liveRunIds?.has(q.runId))
     : [];
   for (const q of [...input.liveQuestions, ...extra]) {
+    if (q.thread?.threadId !== threadId || !isHumanOnlyWorkflowQuestion(q)) continue;
+    if (q.thread.environmentId !== null && q.thread.environmentId !== input.environmentId) continue;
     const key = `${q.runId}\0${q.name}\0${q.askedAt}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    if (q.thread?.threadId !== threadId || !isHumanOnlyWorkflowQuestion(q)) continue;
-    if (q.thread.environmentId !== null && q.thread.environmentId !== input.environmentId) continue;
     const title =
       isRecord(q.request) && typeof q.request.title === "string" && q.request.title.trim();
     blockers.push({
       kind: "human_only_wait",
+      questionKey: key,
       label: `Open human-only workflow gate: ${title || q.name}`,
       runId: q.runId,
     });
