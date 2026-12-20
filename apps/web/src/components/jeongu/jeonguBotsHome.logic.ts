@@ -1,6 +1,7 @@
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type {
+  BotQuickDmPin,
   EnvironmentId,
   ScopedProjectRef,
   ScopedThreadRef,
@@ -39,9 +40,12 @@ export const selectProjectCodeThreads = <T extends VisThread>(
 ) => {
   const scopedProjectKeys = new Set(refs.map((r) => `${r.environmentId}:${r.projectId}`));
   const vis = filterVisibleThreadListThreads(ts, { delegatedUnderParent: del, scopedProjectKeys });
-  const snoozed = vis.filter((t) => effectiveSnoozed(t as never, { now }));
-  const settled = vis.filter((t) => !snoozed.includes(t) && t.settledOverride === "settled");
-  const active = vis.filter((t) => !snoozed.includes(t) && !settled.includes(t));
+  const [active, snoozed, settled]: [T[], T[], T[]] = [[], [], []];
+  for (const t of vis) {
+    if (effectiveSnoozed(t as never, { now })) snoozed.push(t);
+    else if (t.settledOverride === "settled") settled.push(t);
+    else active.push(t);
+  }
   return { active, snoozed, settled };
 };
 export const planProjectNextThread = <
@@ -115,4 +119,51 @@ export const listSelectableProjects = (
       active: byKey.get(g.projectKey)?.active ?? 0,
     }))
     .toSorted(byPri);
+};
+
+const pinKey = (p: BotQuickDmPin) => `${p.environmentId}\0${normPath(p.workspaceRoot)}\0${p.botId}`;
+export const isBotQuickDmPinned = (pins: ReadonlyArray<BotQuickDmPin>, target: BotQuickDmPin) =>
+  pins.some((p) => pinKey(p) === pinKey(target));
+export const toggleBotQuickDmPin = (
+  pins: ReadonlyArray<BotQuickDmPin>,
+  target: BotQuickDmPin,
+): BotQuickDmPin[] => {
+  const k = pinKey(target);
+  return pins.some((p) => pinKey(p) === k)
+    ? pins.filter((p) => pinKey(p) !== k)
+    : [...pins, { ...target, workspaceRoot: normPath(target.workspaceRoot) }];
+};
+export const resolvePinnedBotTarget = (
+  groups: ReadonlyArray<ScopeRailProjectSource>,
+  pin: BotQuickDmPin,
+) => {
+  const target = normPath(pin.workspaceRoot);
+  for (const g of groups) {
+    if (g.archived || g.isScratch) continue;
+    const live = g.memberProjects.filter((m) => m.archivedAt == null && !m.isScratch);
+    const member = live.find(
+      (m) => m.environmentId === pin.environmentId && normPath(m.workspaceRoot) === target,
+    );
+    if (member) {
+      return {
+        group: g,
+        member,
+        disambiguate: live.length > 1,
+        sameEnvCount: live.filter((m) => m.environmentId === pin.environmentId).length,
+        search: { bot: pin.botId, env: pin.environmentId, root: target },
+      };
+    }
+  }
+  return null;
+};
+export const formatQuickDmPinLabel = (
+  pin: BotQuickDmPin,
+  resolved: ReturnType<typeof resolvePinnedBotTarget>,
+  envLabel: (id: EnvironmentId) => string,
+) => {
+  const env = envLabel(pin.environmentId);
+  if (!resolved) return `${pin.botId} (${env} · ${tail(pin.workspaceRoot)})`;
+  if (!resolved.disambiguate) return `${resolved.group.displayName} · ${pin.botId}`;
+  const q = resolved.sameEnvCount > 1 ? `${env} · ${normPath(pin.workspaceRoot)}` : env;
+  return `${resolved.group.displayName} (${q}) · ${pin.botId}`;
 };

@@ -51,12 +51,23 @@ describe("jeonguScopeRail.logic", () => {
 
     const countsByEnv = new Map<EnvironmentId, WorkflowCounts>([
       [ENV_A, wc(9, 12, { "c:\\work\\ig": { needsYou: 2, active: 3, total: 5 } })],
-      [ENV_B, wc(5, 8, { "/srv/ig": { needsYou: 1, active: 1, total: 2 } })],
+      [
+        ENV_B,
+        wc(5, 8, {
+          "/srv/ig": { needsYou: 1, active: 1, total: 2 },
+          "/srv/ig-archived": { needsYou: 6, active: 6, total: 12 },
+        }),
+      ],
     ]);
     const members = [
       { environmentId: ENV_A, workspaceRoot: "C:/Work/IG/" },
       { environmentId: ENV_A, workspaceRoot: "c:\\work\\ig" },
       { environmentId: ENV_B, workspaceRoot: "/srv/ig/" },
+      {
+        environmentId: ENV_B,
+        workspaceRoot: "/srv/ig-archived",
+        archivedAt: "2026-12-19T00:00:00Z",
+      },
     ];
     const summary = summarizeScopeRail(
       [

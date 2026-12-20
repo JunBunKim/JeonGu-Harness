@@ -112,4 +112,61 @@ describe("jeonguBotsHome.logic", () => {
       Home.planProjectNextThread(nxt, r(B, "t4")),
     ]).toEqual([["t4"], []]);
   });
+
+  it("toggles Quick DM pins with path normalization and preserves multi-checkout identity", () => {
+    const p1 = Home.toggleBotQuickDmPin([], {
+      environmentId: A,
+      workspaceRoot: "C:\\Work\\IG\\",
+      botId: "lead",
+    });
+    const p2 = Home.toggleBotQuickDmPin(p1, {
+      environmentId: B,
+      workspaceRoot: "/work/ig",
+      botId: "lead",
+    });
+    expect(
+      Home.isBotQuickDmPinned(p2, { environmentId: A, workspaceRoot: "c:/work/ig", botId: "lead" }),
+    ).toBe(true);
+    const [r1, r2] = [
+      Home.resolvePinnedBotTarget(GROUPS, p2[0]!),
+      Home.resolvePinnedBotTarget(GROUPS, p2[1]!),
+    ];
+    expect([r1?.group.projectKey, r1?.search, r2?.search]).toEqual([
+      "ig",
+      { bot: "lead", env: A, root: "c:\\work\\ig" },
+      { bot: "lead", env: B, root: "/work/ig" },
+    ]);
+    const lbl = (p: (typeof p2)[number], r: typeof r1) =>
+      Home.formatQuickDmPinLabel(p, r, (id) => (id === A ? "Laptop" : "Server"));
+    expect(lbl(p2[0]!, r1)).not.toEqual(lbl(p2[1]!, r2));
+    const dup = [
+      g("app", "App", [
+        [A, "/w/a/app"],
+        [A, "/w/b/app"],
+      ]),
+    ];
+    const [d1, d2] = [
+      { environmentId: A, workspaceRoot: "/w/a/app", botId: "lead" },
+      { environmentId: A, workspaceRoot: "/w/b/app", botId: "lead" },
+    ];
+    expect(
+      Home.formatQuickDmPinLabel(d1, Home.resolvePinnedBotTarget(dup, d1), () => "Laptop"),
+    ).not.toEqual(
+      Home.formatQuickDmPinLabel(d2, Home.resolvePinnedBotTarget(dup, d2), () => "Laptop"),
+    );
+    expect(
+      Home.resolvePinnedBotTarget(GROUPS, {
+        environmentId: B,
+        workspaceRoot: "/work/shorts-old",
+        botId: "lead",
+      }),
+    ).toBeNull();
+    expect(
+      Home.toggleBotQuickDmPin(p1, {
+        environmentId: A,
+        workspaceRoot: "c:/work/ig",
+        botId: "lead",
+      }),
+    ).toEqual([]);
+  });
 });

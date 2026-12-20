@@ -436,6 +436,13 @@ export const VoiceTranscriptionDestination = Schema.Union([
 ]);
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
+const BotQuickDmPinSchema = Schema.Struct({
+  environmentId: EnvironmentId,
+  workspaceRoot: Schema.String,
+  botId: Schema.String,
+});
+export type BotQuickDmPin = typeof BotQuickDmPinSchema.Type;
+
 export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
@@ -666,6 +673,9 @@ export const ClientSettingsSchema = Schema.Struct({
   // Opt-in TeX typesetting in rendered Markdown. Off keeps math parsing and
   // KaTeX out of the render path entirely.
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  botQuickDmPins: Schema.Array(BotQuickDmPinSchema).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
 });
 export type ClientSettings = typeof ClientSettingsSchema.Type;
 export type ClientSettingsPatch = Partial<ClientSettings>;

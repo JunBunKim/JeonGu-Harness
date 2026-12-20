@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
+import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { SidebarTeams, type TeamSources } from "./SidebarTeamSection";
 
 const fixture = (() => {
@@ -151,6 +152,7 @@ function fixtureSources(): TeamSources {
 
 describe("SidebarTeamSection", () => {
   it("opens a bot's thread from its row and the card waiting on jbk from Needs you", async () => {
+    await updateClientSettings({ botQuickDmPins: [] });
     await using screen = await render(
       <ul>
         <SidebarTeams
@@ -187,9 +189,17 @@ describe("SidebarTeamSection", () => {
 
     const reviewerRow = document.querySelector('li[data-team-bot="shot-reviewer"]');
     expect(reviewerRow).not.toBeNull();
-    expect(reviewerRow!.querySelector("button")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Shot reviewer/i }).query()).toBeNull();
+    expect(
+      [...reviewerRow!.querySelectorAll("button")].filter((b) => !b.hasAttribute("aria-pressed")),
+    ).toEqual([]);
     expect(reviewerRow!.textContent).toContain("No thread yet");
     expect(reviewerRow!.textContent).not.toContain("Working");
+
+    await userEvent.click(screen.getByRole("button", { name: "Pin shot-reviewer" }));
+    expect(getClientSettings().botQuickDmPins).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Unpin shot-reviewer" }));
+    expect(getClientSettings().botQuickDmPins).toEqual([]);
 
     const workflowsButton = screen.getByRole("button", { name: "Workflows" });
     await expect.element(workflowsButton).toBeVisible();
