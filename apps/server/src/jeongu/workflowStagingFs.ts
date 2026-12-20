@@ -131,33 +131,56 @@ const withLockedRoot = <A>(
     ),
   );
 
+const writePtr = async (ptrAbs: string, archivedTo: string) => {
+  const tmp = `${ptrAbs}.${NodeCrypto.randomUUID().slice(0, 8)}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify({ archivedTo }), "utf8");
+  await fs.rename(tmp, ptrAbs);
+};
+
+const readPtr = async (ptrAbs: string): Promise<string | null> => {
+  const st = await lstatOrNull(ptrAbs);
+  if (st === null) return null;
+  if (!st.isFile() || st.isSymbolicLink()) throw teamErr("UNSAFE_PATH", ".reject.json");
+  const parsed = JSON.parse(await fs.readFile(ptrAbs, "utf8")) as { archivedTo?: unknown };
+  return typeof parsed.archivedTo === "string" && parsed.archivedTo ? parsed.archivedTo : null;
+};
+
 export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging")(
   function* (input: { projectRoot: string; runId?: string; stepName?: string }) {
     const id = yield* requireRunId(input.runId);
+    const stepName = input.stepName ?? "archive-rejected-staging";
+    const stepHash = NodeCrypto.createHash("sha256").update(stepName).digest("hex").slice(0, 12);
     const mv = async (root: string) => {
-      const defDir = `${BACKUP}/${id}-rejected`;
-      const defArchived = `${defDir}/staged`;
-      if ((await lstatOrNull(NodePath.join(root, STAGING, id))) === null) {
-        const dstSt = await lstatOrNull(NodePath.join(root, defArchived));
-        if (dstSt?.isDirectory() && !dstSt.isSymbolicLink()) {
-          await walk(root, defArchived, "dreq");
-          return { archivedTo: defArchived };
+      const ptrRel = `${BACKUP}/.reject-${id}-${stepHash}.json`;
+      const ptrAbs = NodePath.join(root, ptrRel);
+      const recorded = await readPtr(ptrAbs);
+      const stgExists = (await lstatOrNull(NodePath.join(root, STAGING, id))) !== null;
+      if (!stgExists) {
+        if (recorded !== null && recorded.startsWith(`${BACKUP}/${id}-rejected`)) {
+          const dstSt = await lstatOrNull(NodePath.join(root, recorded));
+          if (dstSt?.isDirectory() && !dstSt.isSymbolicLink()) {
+            await walk(root, recorded, "dreq");
+            return { archivedTo: recorded };
+          }
         }
         throw teamErr("MISSING_FILE", `${STAGING}/${id}`);
       }
       const src = await walk(root, `${STAGING}/${id}`, "dreq");
-      const dir =
-        (await lstatOrNull(NodePath.join(root, defArchived))) === null
-          ? (await walk(root, defDir, "dmk"), defDir)
-          : await freeDir(root, defDir, true);
-      const archivedTo = `${dir}/staged`;
+      let archivedTo = recorded;
+      if (archivedTo === null) {
+        const dir = await freeDir(root, `${BACKUP}/${id}-rejected`, true);
+        archivedTo = `${dir}/staged`;
+        await writePtr(ptrAbs, archivedTo);
+      } else {
+        await walk(root, NodePath.dirname(archivedTo).replaceAll("\\", "/"), "dmk");
+      }
       await fs.rename(src, NodePath.join(root, archivedTo));
       return { archivedTo };
     };
     const run = (root: string) =>
       Effect.uninterruptible(wrapFs(() => mv(root), "ARCHIVE_FAILED", id));
     return yield* journaled(
-      input.stepName ?? "archive-rejected-staging",
+      stepName,
       withLockedRoot(() => safeRoot(input.projectRoot), "ARCHIVE_FAILED", id, run),
     );
   },
