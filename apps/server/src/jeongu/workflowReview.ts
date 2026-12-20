@@ -9,6 +9,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { isPathWithinRoot } from "./claudeSafetyFloor.ts";
+import { getFsErrorCode } from "./workflowRoomLog.ts";
 import { resolveReviewCheckProvenance, type WorkflowStepAuditRecord } from "./workflowStepAudit.ts";
 
 const decodeReviewCardOption = Schema.decodeUnknownOption(WorkflowReviewCardData);
@@ -16,7 +17,7 @@ const HASH_CHUNK_BYTES = 1024 * 1024;
 
 export class WorkflowReviewHashError extends Schema.TaggedError<WorkflowReviewHashError>()(
   "WorkflowReviewHashError",
-  { reason: Schema.String },
+  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message() {
     return this.reason;
@@ -44,13 +45,43 @@ export function isApprovingChoice(request: unknown, choice: string): boolean {
   return !(isPlainObject(match) && match["approves"] === false);
 }
 
+// Only genuine absence (ENOENT on both realpath and lstat) returns null; dangling links and malformed parents fail.
 const tryRealpath = async (filePath: string): Promise<string | null> => {
   try {
     return await NodeFS.promises.realpath(filePath);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
+    if (getFsErrorCode(error) !== "ENOENT") throw error;
+    const exists = await NodeFS.promises.lstat(filePath).then(
+      () => true,
+      (lstatError) => getFsErrorCode(lstatError) !== "ENOENT",
+    );
+    if (exists) throw error;
+    return null;
+  }
+};
+
+// On Windows, file-as-parent paths return ENOENT on both realpath and lstat; verify the nearest existing ancestor is a contained directory.
+const assertNearestAncestorIsDir = async (targetPath: string, stopAt?: string): Promise<void> => {
+  let current = NodePath.dirname(targetPath);
+  while (true) {
+    if (stopAt !== undefined && current === stopAt) return;
+    const real = await tryRealpath(current);
+    if (real !== null) {
+      if (stopAt !== undefined && !isPathWithinRoot(real, stopAt)) {
+        throw Object.assign(new Error("Review path ancestor escapes projectRoot."), {
+          code: "EACCES",
+        });
+      }
+      if (!(await NodeFS.promises.stat(real)).isDirectory()) {
+        throw Object.assign(new Error("Review path ancestor is not a directory."), {
+          code: "ENOTDIR",
+        });
+      }
+      return;
+    }
+    const parent = NodePath.dirname(current);
+    if (parent === current) return;
+    current = parent;
   }
 };
 
@@ -75,6 +106,15 @@ const computeDigestAsync = async (review: WorkflowReviewCardData): Promise<strin
   const hash = NodeCrypto.createHash("sha256");
   const rootRaw = review.projectRoot.trim();
   const realRoot = rootRaw ? await tryRealpath(rootRaw) : null;
+  if (rootRaw) {
+    if (realRoot === null) {
+      await assertNearestAncestorIsDir(NodePath.resolve(rootRaw));
+    } else if (!(await NodeFS.promises.stat(realRoot)).isDirectory()) {
+      throw Object.assign(new Error("Review projectRoot is not a directory."), {
+        code: "ENOTDIR",
+      });
+    }
+  }
   const paths = [
     ...new Set([
       ...review.items.map((item) => item.path),
@@ -93,6 +133,7 @@ const computeDigestAsync = async (review: WorkflowReviewCardData): Promise<strin
     const candidate = NodePath.resolve(realRoot, relPath);
     const realTarget = await tryRealpath(candidate);
     if (realTarget === null) {
+      await assertNearestAncestorIsDir(candidate, realRoot);
       feedRecord(hash, relPath, "missing");
       continue;
     }
@@ -123,7 +164,8 @@ export const computeReviewRevisionHash = (
     try: () => computeDigestAsync(review),
     catch: (cause) =>
       new WorkflowReviewHashError({
-        reason: `Could not hash review files: ${cause instanceof Error ? cause.message : String(cause)}`,
+        reason: "Could not hash review files.",
+        cause,
       }),
   });
 

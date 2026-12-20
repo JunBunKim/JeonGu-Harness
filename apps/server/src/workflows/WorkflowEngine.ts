@@ -32,6 +32,7 @@ import { DurableDeferred, WorkflowEngine } from "effect/workflow";
 import {
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   type PullRequestListCursors,
+  type WorkflowReviewCardData,
   type WorkflowRunProgress,
   type WorkflowRunsUpdate,
   workflowQuestionKey,
@@ -48,6 +49,7 @@ import {
   extractReviewCardData,
   isApprovingChoice,
 } from "../jeongu/workflowReview.ts";
+import { boundLogId, getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
 import { checkOutput, rejectionText } from "../orchestration-v2/runOutput.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -1398,6 +1400,19 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return yield* signalWait(address, value, options);
     },
   );
+  const hashReviewForWait = (runId: string, waitName: string, review: WorkflowReviewCardData) =>
+    computeReviewRevisionHash(review).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Could not hash review files", {
+          runId: boundLogId(runId),
+          waitName: boundLogId(waitName),
+          code: getFsErrorCode(error.cause) ?? "unknown",
+        }),
+      ),
+      Effect.mapError(
+        (cause) => new WorkflowInputError({ problem: "Could not hash review files.", cause }),
+      ),
+    );
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
     function* (runId, name, value, answeredBy, options) {
       const wait = yield* store.waitAt({ runId, wait: name });
@@ -1423,9 +1438,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           : "";
       const approving = review === null || isApprovingChoice(reqObj, choice);
       if (review !== null && approving) {
-        const liveHash = yield* computeReviewRevisionHash(review).pipe(
-          Effect.mapError((cause) => new WorkflowInputError({ problem: cause.message })),
-        );
+        const liveHash = yield* hashReviewForWait(runId, wait.name, review);
         if (liveHash !== meta.revisionHash) {
           return yield* new WorkflowInputError({
             problem: `REVISION_MISMATCH: "${wait.name}" staged files drifted on disk (expected ${meta.revisionHash ?? "(none)"}, live ${liveHash}).`,
@@ -1465,9 +1478,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         problem: `Question "${name}" has no review card to rehash.`,
       });
     }
-    const revisionHash = yield* computeReviewRevisionHash(review).pipe(
-      Effect.mapError((cause) => new WorkflowInputError({ problem: cause.message })),
-    );
+    const revisionHash = yield* hashReviewForWait(runId, wait.name, review);
     const updated = WorkflowStore.jsonText({ ...reqObj, revisionHash });
     if (!(yield* store.waitRequestUpdated(runId, name, updated))) {
       return yield* new WorkflowInputError({ problem: `Question "${name}" is no longer open.` });

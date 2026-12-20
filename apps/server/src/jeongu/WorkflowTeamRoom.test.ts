@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -16,15 +16,25 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { WorkflowRolePolicyStore } from "./workflowRolePolicy.ts";
+import { WorkflowRolePolicyError, WorkflowRolePolicyStore } from "./workflowRolePolicy.ts";
 import * as WorkflowTeamRoom from "./WorkflowTeamRoom.ts";
 
 const stub = <I, S>(tag: Context.Service<I, S>, impl: Partial<S>) => Layer.succeed(tag, impl as S);
 const unused = Layer.mergeAll(
-  stub(WorkflowRolePolicyStore, {}),
+  stub(WorkflowRolePolicyStore, {
+    get: () =>
+      Effect.fail(
+        new WorkflowRolePolicyError({
+          reason: "RAW_POLICY_SECRET",
+          cause: new Error("SQLITE_SECRET"),
+        }),
+      ),
+  }),
   stub(ThreadManagementService.ThreadManagementService, {}),
   stub(ProviderRegistry.ProviderRegistry, {}),
-  stub(ServerEnvironment.ServerEnvironment, {}),
+  stub(ServerEnvironment.ServerEnvironment, {
+    getEnvironmentId: Effect.succeed(EnvironmentId.make("env:local")),
+  }),
 );
 
 describe("WorkflowTeamRoom", () => {
@@ -160,6 +170,16 @@ describe("WorkflowTeamRoom", () => {
           assert.isDefined(writeErr.cause);
           assert.isFalse(yield* fs.exists(outside));
           assert.strictEqual(runs.length, 2);
+
+          // getThreadEnforcement maps store failures to safe RoomDomainError with preserved cause.
+          const enfErr = yield* failErr(
+            room.getThreadEnforcement({ threadId: ThreadId.make(`t:${"x".repeat(120)}`) }),
+          );
+          assert.strictEqual(enfErr._tag, "RoomDomainError");
+          assert.strictEqual(enfErr.problem, "Could not read thread role policy.");
+          assert.notInclude(enfErr.problem, "RAW_POLICY_SECRET");
+          assert.notInclude(enfErr.problem, "SQLITE_SECRET");
+          assert.instanceOf(enfErr.cause, WorkflowRolePolicyError);
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

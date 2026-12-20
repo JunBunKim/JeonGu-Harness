@@ -22,6 +22,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import { computeRolePolicyEnforcementTier, WorkflowRolePolicyStore } from "./workflowRolePolicy.ts";
 import {
   appendRoomLogLine,
+  boundLogId,
   expectedProjectTeamWorkflowName,
   getFsErrorCode,
   isRoomDomainError,
@@ -38,9 +39,6 @@ const MAX_BOT_ID_CHARS = 128;
 export type WorkflowTeamRoomError = RoomDomainError;
 
 const failInput = (problem: string) => Effect.fail(new RoomDomainError({ problem }));
-
-const boundLogId = (id: string): string =>
-  id.length <= 64 ? id : `${id.slice(0, 64)}...(${id.length})`;
 
 const tryRoomOp = <A>(
   operation: string,
@@ -75,7 +73,7 @@ export class WorkflowTeamRoom extends Context.Service<
     ) => Effect.Effect<WorkflowAppendRoomNoteResult, WorkflowTeamRoomError>;
     readonly getThreadEnforcement: (
       input: WorkflowGetThreadEnforcementInput,
-    ) => Effect.Effect<WorkflowEnforcementStatus, Workflows.WorkflowInputError>;
+    ) => Effect.Effect<WorkflowEnforcementStatus, WorkflowTeamRoomError>;
   }
 >()("t3/jeongu/WorkflowTeamRoom") {}
 
@@ -196,11 +194,18 @@ const make = Effect.gen(function* () {
     getThreadEnforcement: Effect.fn("WorkflowTeamRoom.getThreadEnforcement")(function* (input) {
       const here = yield* environment.getEnvironmentId;
       const isLinkedEnvironment = input.environmentId !== undefined && input.environmentId !== here;
-      const rolePolicy = yield* rolePolicies
-        .get(input.threadId)
-        .pipe(
-          Effect.mapError((error) => new Workflows.WorkflowInputError({ problem: error.message })),
-        );
+      const rolePolicy = yield* rolePolicies.get(input.threadId).pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("WorkflowTeamRoom operation failed", {
+            operation: "getThreadEnforcement",
+            threadId: boundLogId(input.threadId),
+            errorTag: cause._tag,
+          }),
+        ),
+        Effect.mapError(
+          (cause) => new RoomDomainError({ problem: "Could not read thread role policy.", cause }),
+        ),
+      );
       if (isLinkedEnvironment) {
         return computeRolePolicyEnforcementTier({ rolePolicy, isLinkedEnvironment: true });
       }

@@ -134,22 +134,38 @@ export const claim = (name: string, internal = false) =>
     return Effect.succeed(run);
   });
 
+const OPAQUE_CAUSE_TAGS = new Set([
+  "WorkflowInputError",
+  "WorkflowReviewHashError",
+  "WorkflowRolePolicyError",
+  "RoomDomainError",
+]);
+
 /** An error as one line for a person, with what caused it when the error only wraps something. */
 export const text = (error: unknown): string => {
   if (typeof error === "string") return WorkflowStore.detailCut(error);
   if (typeof error !== "object" || error === null) return String(error);
   // Also an error that came back from the journal, which is its fields and no longer an Error.
   const fields = error as {
+    readonly _tag?: unknown;
     readonly message?: unknown;
+    readonly problem?: unknown;
     readonly reason?: unknown;
     cause?: unknown;
   };
+  const isOpaqueDomainError = typeof fields._tag === "string" && OPAQUE_CAUSE_TAGS.has(fields._tag);
   const message =
     typeof fields.message === "string" && fields.message !== ""
       ? fields.message
-      : typeof fields.reason === "string"
-        ? fields.reason
-        : "Unknown error";
+      : isOpaqueDomainError && typeof fields.problem === "string" && fields.problem !== ""
+        ? fields.problem
+        : typeof fields.reason === "string"
+          ? fields.reason
+          : "Unknown error";
+  // Safe domain errors keep raw OS/DB details only in `cause`, never in persisted run detail.
+  if (isOpaqueDomainError) {
+    return WorkflowStore.detailCut(message);
+  }
   return WorkflowStore.detailCut(
     fields.cause === undefined ? message : `${message}: ${text(fields.cause)}`,
   );

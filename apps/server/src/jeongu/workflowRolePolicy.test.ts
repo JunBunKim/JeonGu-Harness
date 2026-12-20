@@ -3,6 +3,7 @@ import { ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import { evaluateClaudeSafetyFloor } from "./claudeSafetyFloor.ts";
 import { runJeonGuMigrations } from "./JeonGuMigrations.ts";
 import * as RP from "./workflowRolePolicy.ts";
@@ -97,4 +98,40 @@ describe("workflowRolePolicy", () => {
       "unsupported",
     );
   });
+
+  it.effect("returns safe errors with preserved cause on SQLite, JSON, and MCP failures", () =>
+    Effect.gen(function* () {
+      const store = yield* RP.WorkflowRolePolicyStore;
+      const sql = yield* SqlClient.SqlClient;
+      const [t1, tBad, c] = [ThreadId.make("t:1"), ThreadId.make("t:bad"), ThreadId.make("t:c")];
+      const readMsg = "Could not read workflow role policy.";
+      const saveMsg = "Could not save workflow role policy.";
+
+      const readErr = yield* Effect.flip(store.get(t1));
+      assert.strictEqual(readErr.reason, readMsg);
+      assert.isDefined(readErr.cause);
+      const saveErr = yield* Effect.flip(store.bindImmutable(t1, { readOnly: true }));
+      assert.strictEqual(saveErr.reason, saveMsg);
+      assert.isDefined(saveErr.cause);
+      const mcpRead = yield* Effect.flip(RP.assertRolePolicyAllowsMcp(t1, "write", store));
+      assert.deepStrictEqual([mcpRead.code, mcpRead.message], ["orchestration_error", readMsg]);
+
+      yield* runJeonGuMigrations();
+      yield* sql`INSERT INTO jeongu_workflow_role_policies (thread_id, policy_json, created_at) VALUES (${tBad}, ${'{"secret":"DO_NOT_LEAK_DB"'}, ${"2026-01-01T00:00:00.000Z"})`;
+      const jsonErr = yield* Effect.flip(store.get(tBad));
+      assert.strictEqual(jsonErr.reason, readMsg);
+      assert.isDefined(jsonErr.cause);
+
+      const failErr = new RP.WorkflowRolePolicyError({
+        reason: "RAW_DB_SECRET",
+        cause: new Error("SQLITE_SECRET"),
+      });
+      const failing: RP.WorkflowRolePolicyStore["Service"] = {
+        get: () => Effect.succeed({ writeRoots: ["drafts"] }),
+        bindImmutable: () => Effect.fail(failErr),
+      };
+      const mcpSave = yield* Effect.flip(RP.inheritRolePolicyForChild(t1, c, failing));
+      assert.deepStrictEqual([mcpSave.code, mcpSave.message], ["orchestration_error", saveMsg]);
+    }).pipe(Effect.provide(storeLayer)),
+  );
 });
