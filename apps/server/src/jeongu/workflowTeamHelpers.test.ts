@@ -1,13 +1,21 @@
+// oxlint-disable effecttsgo/node-builtin-import -- disposable workspace assertions for team workflow E2E proof.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import type { WorkflowReviewCardData } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as Api from "../workflows/api.ts";
@@ -194,4 +202,280 @@ it.live("BU-6a: Coordinator, RunContext-bound Warm Maker, and Gated Critic", () 
       [true, ["cli"], false],
     );
   }).pipe(Effect.scoped, Effect.provide(DB));
+});
+
+it.effect("BU-6c: disposable IG E2E proof runs team -> checks -> review -> promote/reject", () => {
+  const j = NodePath.join;
+  const tmp = NodeFS.realpathSync(NodeFS.mkdtempSync(j(NodeOS.tmpdir(), "bu6c-ig-e2e-")));
+  const wf = (p: string, s: string) => (
+    NodeFS.mkdirSync(NodePath.dirname(p), { recursive: true }),
+    NodeFS.writeFileSync(p, s, "utf8")
+  );
+  const rd = (p: string) => NodeFS.readFileSync(j(tmp, p), "utf8");
+  wf(j(tmp, "drafts/reel-01/caption.md"), "owner-v0");
+  const starts: Array<{
+    runId: string;
+    step: string;
+    thread?: string;
+    returnedThreadId: string;
+  }> = [];
+  let cliN = 0;
+  const done = (
+    reply: string,
+    executedFamily: "claude" | "codex",
+    executedModel: string,
+    output?: Schema.Json,
+  ) => ({
+    ending: "completed" as const,
+    detail: "",
+    reply,
+    executedModel,
+    executedFamily,
+    ...(output === undefined ? {} : { output }),
+  });
+  const agents = WorkflowAgents.of({
+    start: (i) =>
+      Effect.sync(() => {
+        const returnedThreadId = i.thread ?? `th-${starts.length + 1}`;
+        starts.push({
+          runId: i.origin.runId,
+          step: i.origin.step,
+          ...(i.thread ? { thread: i.thread } : {}),
+          returnedThreadId,
+        });
+        return { threadId: returnedThreadId, turnId: `turn-${starts.length}` };
+      }),
+    result: (turn) =>
+      Effect.sync(() => {
+        const s = starts[Number(turn.turnId.split("-")[1]) - 1]!;
+        if (s.step === "coord") return done("r", "claude", "claude-sonnet-5-5", OUTS["t:coord"]);
+        if (s.step === "critic") return done("p", "codex", "gpt-6.3-astra", OUTS["t:critic"]);
+        const v = s.step === "maker-v3" ? "v3" : s.step === "maker-v2" ? "v2" : "v1";
+        wf(j(tmp, `.jeongu/bot-staging/${s.runId}/reel-01/caption.md`), `draft-${v}`);
+        return done(v, "claude", "claude-opus-5-5");
+      }),
+    interrupt: () => Effect.succeed("ended"),
+    humanWaitIntervals: () => Effect.succeed([]),
+  });
+  const proc = ProcessRunner.ProcessRunner.of({
+    run: () =>
+      Effect.sync(
+        () =>
+          ({
+            code: ++cliN % 2 === 1 ? 1 : 0,
+            stdout: "",
+            stderr: "",
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+            timedOut: false,
+          }) as ProcessRunner.ProcessRunOutput,
+      ),
+  });
+  const critic = {
+    project: tmp,
+    brief: "Blind review",
+    model: {
+      instanceId: "codex",
+      model: "gpt-6.3-astra",
+      options: [{ id: "reasoningEffort", value: "ultra" }],
+    },
+  };
+  const igTeam = Api.workflow(
+    "ig-draft-team",
+    {
+      version: 1,
+      payload: Schema.Struct({ mode: Schema.Literals(["approve", "reject"]) }),
+      returns: Schema.Json,
+    },
+    ({ mode }, { id: runId }) =>
+      Effect.gen(function* () {
+        const coord = Api.buildCoordinatorLaunch({ project: tmp, brief: "Route IG draft" });
+        assert.strictEqual(coord.enforcementBadge, "host_enforced");
+        yield* Api.agent("coord", coord.agentOptions);
+        const m1 = yield* Api.agent(
+          "maker-v1",
+          yield* Api.buildWarmMakerStep({
+            project: tmp,
+            brief: "Draft v1",
+            stagingDir: `.jeongu/bot-staging/${runId}`,
+            model: claude,
+          }),
+        );
+        const handle = yield* Api.bindWarmMakerThread(m1.thread);
+        const gate = (cn: string, gn: string) =>
+          Api.check(cn, { command: "echo", args: [cn], cwd: tmp }).pipe(
+            Effect.flatMap((result) =>
+              Api.runGatedCritic({
+                checks: [{ stepName: cn, result }],
+                makerFamily: "claude",
+                critic,
+                invoke: (l) => Api.agent(gn, l),
+              }),
+            ),
+          );
+        assert.isTrue((yield* gate("cli-1", "critic-skip")).skipped);
+        yield* Api.agent(
+          "maker-v2",
+          yield* Api.buildWarmMakerStep({ thread: handle, brief: "Fix lint" }),
+        );
+        assert.isFalse((yield* gate("cli-2", "critic")).skipped);
+        const rev = (summary: string): WorkflowReviewCardData => ({
+          version: 1,
+          projectRoot: tmp,
+          summary,
+          producerSteps: ["maker-v1"],
+          items: [
+            {
+              id: "c1",
+              path: `.jeongu/bot-staging/${runId}/reel-01/caption.md`,
+              targetPath: "drafts/reel-01/caption.md",
+              label: "caption.md",
+              status: "changed",
+            },
+          ],
+          checks: [
+            { label: "CLI lint", status: "pass", stepName: "cli-2", provenance: "cli" },
+            {
+              label: "Blind critic",
+              status: "pass",
+              stepName: "critic",
+              provenance: "blind_critic",
+            },
+          ],
+        });
+        const askRev = (name: string, review: WorkflowReviewCardData, all: boolean) =>
+          Api.ask(name, {
+            title: review.summary,
+            humanOnly: true,
+            approvalScope: "creative",
+            choices: all
+              ? [
+                  { value: "approve" },
+                  { value: "revise", approves: false },
+                  { value: "reject", approves: false },
+                ]
+              : [{ value: "approve" }],
+            data: { review: review as unknown as Schema.Json },
+          });
+        const r1 = yield* askRev("review-1", rev("Review v2"), true);
+        if (Option.isSome(r1) && r1.value.choice === "revise") {
+          yield* Api.agent(
+            "maker-v3",
+            yield* Api.buildWarmMakerStep({ thread: handle, brief: "Polish" }),
+          );
+          const rev3 = rev("Review v3");
+          const r2 = yield* askRev("review-2", rev3, false);
+          if (
+            Option.isNone(r2) ||
+            r2.value.choice !== "approve" ||
+            !r2.value.approvedRevisionHash
+          ) {
+            return yield* Api.stop("missing-approval");
+          }
+          return {
+            promoted: (yield* Api.promoteStagedReviewOutputs({
+              projectRoot: tmp,
+              review: rev3,
+              approvedRevisionHash: r2.value.approvedRevisionHash,
+            })).promoted,
+          };
+        }
+        assert.strictEqual(mode, "reject");
+        return yield* Api.archiveRejectedStagingRun({ projectRoot: tmp });
+      }).pipe(Effect.orDie),
+  );
+  const db = NodeSqliteClient.layer({ filename: ":memory:" }).pipe(
+    Layer.tap((ctx) => runMigrations().pipe(Effect.provide(ctx))),
+  );
+  const layer = WorkflowEngine.layer([igTeam]).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        Layer.succeed(WorkflowAgents, agents),
+        Layer.succeed(ProcessRunner.ProcessRunner, proc),
+        WorkflowStepAuditStore.layer.pipe(Layer.provide(db)),
+        NodeCrypto.layer,
+        db,
+      ).pipe(Layer.provideMerge(NodeServices.layer)),
+    ),
+  );
+  const waitQ = (w: Workflows.Workflows["Service"], id: string, name: string) =>
+    Stream.runHead(
+      w.watch.pipe(
+        Stream.mapEffect(() => w.get(id)),
+        Stream.map((d) =>
+          d.run.status === "paused"
+            ? { p: d.run.detail }
+            : d.questions.find((q) => q.name === name),
+        ),
+        Stream.filter((q): q is NonNullable<typeof q> => q !== undefined),
+      ),
+    ).pipe(
+      Effect.map((opt) => {
+        const g = Option.getOrThrow(opt);
+        if ("p" in g) assert.fail(`Paused before ${name}: ${g.p}`);
+        return g;
+      }),
+    );
+  return Effect.raceFirst(
+    Effect.gen(function* () {
+      const w = yield* Workflows.Workflows;
+      const who = { label: "jbk", sessionId: "sess-1" };
+      const revOf = (q: { request: unknown }) => ({
+        revisionHash: (q.request as { revisionHash?: string }).revisionHash!,
+      });
+      const a = yield* w.start("ig-draft-team", { mode: "approve" }, { idempotencyKey: "ig-1" });
+      const q1 = yield* waitQ(w, a.runId, "review-1");
+      assert.deepStrictEqual(
+        (q1.request as { data: { review: WorkflowReviewCardData } }).data.review.checks?.map(
+          (c) => c.provenance,
+        ),
+        ["cli", "blind_critic"],
+      );
+      yield* w.answer(a.runId, "review-1", { choice: "revise" }, who, revOf(q1));
+      const q2 = yield* waitQ(w, a.runId, "review-2");
+      yield* w.answer(a.runId, "review-2", { choice: "approve" }, who, revOf(q2));
+      const makers = starts.filter((s) => s.runId === a.runId && s.step.startsWith("maker-"));
+      assert.strictEqual(
+        (yield* w.waitFor(a.runId, (r) => r.status === "completed")).status,
+        "completed",
+      );
+      const firstMakerTid = makers[0]?.returnedThreadId;
+      assert.isString(firstMakerTid);
+      assert.deepStrictEqual(
+        [
+          rd("drafts/reel-01/caption.md"),
+          rd(`.jeongu/bot-backup/${a.runId}-replaced/drafts/reel-01/caption.md`),
+          makers.map((m) => m.step),
+          makers.map((m) => m.thread),
+          starts.some((s) => s.step === "critic-skip"),
+        ],
+        [
+          "draft-v3",
+          "owner-v0",
+          ["maker-v1", "maker-v2", "maker-v3"],
+          [undefined, firstMakerTid, firstMakerTid],
+          false,
+        ],
+      );
+      const b = yield* w.start("ig-draft-team", { mode: "reject" }, { idempotencyKey: "ig-2" });
+      const qb = yield* waitQ(w, b.runId, "review-1");
+      yield* w.answer(b.runId, "review-1", { choice: "reject" }, who, revOf(qb));
+      assert.deepStrictEqual(
+        [
+          (yield* w.waitFor(b.runId, (r) => r.status === "completed")).status,
+          rd("drafts/reel-01/caption.md"),
+          rd(`.jeongu/bot-backup/${b.runId}-rejected/staged/reel-01/caption.md`),
+          NodeFS.existsSync(j(tmp, `.jeongu/bot-staging/${b.runId}`)),
+          starts.some((s) => s.step === "critic-skip"),
+        ],
+        ["completed", "draft-v3", "draft-v2", false, false],
+      );
+    }),
+    Effect.forever(TestClock.adjust("1 second")),
+  ).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tmp, { recursive: true, force: true }))),
+    Effect.provide(layer),
+  );
 });
