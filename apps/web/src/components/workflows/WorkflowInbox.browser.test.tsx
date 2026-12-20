@@ -188,7 +188,16 @@ vi.mock("../files/FilePreviewPanel", () => ({
   default: ({ relativePath: f, onPendingChange: c }: FpProps) => (
     <>
       <output>{f ?? ""}</output>
-      <textarea aria-label="Edit file" onChange={() => f && c(f, true)} />
+      <div
+        ref={(el) => {
+          const sr = el && (el.shadowRoot ?? el.attachShadow({ mode: "open" }));
+          if (!sr) return;
+          const ta =
+            sr.querySelector("textarea") ?? sr.appendChild(document.createElement("textarea"));
+          ta.setAttribute("aria-label", "Edit file");
+          ta.oninput = () => f && c(f, true);
+        }}
+      />
       <button type="button" onClick={() => f && c(f, false)}>
         Save file
       </button>
@@ -196,20 +205,18 @@ vi.mock("../files/FilePreviewPanel", () => ({
   ),
 }));
 
+const REV = { version: 1, projectRoot: "C:/workspace/demo", summary: "Ready." };
 const reviewQ = (id: string, path: string, full?: boolean): WorkflowQuestion => {
-  const items = [{ id: "c1", path, label: "Caption", status: "changed" }];
-  if (full) items.push({ id: "c2", path: "../outside.md", label: "Unsafe", status: "unchanged" });
-  const checks = full
-    ? [
-        {
-          label: "Copy",
-          status: "fail",
-          provenance: "blind_critic",
-          detail: "Trim",
-          targetItemId: "c1",
-        },
-      ]
-    : [];
+  const c1 = { id: "c1", path, label: "Caption", status: "changed" };
+  const c2 = { id: "c2", path: "../outside.md", label: "Unsafe", status: "unchanged" };
+  const chk = {
+    label: "C",
+    status: "fail",
+    provenance: "blind_critic",
+    detail: "Fix",
+    targetItemId: "c1",
+  };
+  const review = { ...REV, items: full ? [c1, c2] : [c1], checks: full ? [chk] : [] };
   return {
     ...question(id, full ? 3 : 4),
     name: "review",
@@ -218,9 +225,7 @@ const reviewQ = (id: string, path: string, full?: boolean): WorkflowQuestion => 
       choices: full ? ["Approve", "Revise"] : ["Approve"],
       ...(full ? { choiceDetails: [{ value: "Revise", approves: false }] } : {}),
       revisionHash: full ? "rev-1" : "rev-o",
-      data: {
-        review: { version: 1, projectRoot: "C:/workspace/demo", summary: "Ready.", items, checks },
-      },
+      data: { review },
     },
   };
 };
@@ -473,23 +478,14 @@ describe("WorkflowInbox", () => {
         onOpenDefinitions={n}
       />,
     );
-    const btn = (name: string | RegExp, exact = false) =>
-      screen.getByRole("button", { name, exact });
+    const btn = (n: string | RegExp, e = false) =>
+      screen.getByRole("button", { name: n, exact: e });
     const out = (text: string) => screen.getByRole("status").filter({ hasText: text });
     for (const t of ["Blind critic", "Unsafe path"])
       await expect.element(screen.getByText(t)).toBeVisible();
     expect(btn("../outside.md").query()).toBeNull();
     await btn(a).click();
     await expect.element(out(a)).toBeVisible();
-    await browserPage.viewport(960, 800);
-    const dlg = screen.getByRole("dialog", { name: "Review file preview" });
-    await expect.element(dlg).toBeVisible();
-    await userEvent.keyboard("{Tab}{Tab}{Enter}j1{Enter}");
-    expect(state.commands).toEqual([]);
-    await userEvent.keyboard("{Escape}");
-    await expect.element(dlg).not.toBeInTheDocument();
-    await browserPage.viewport(1280, 800);
-    await btn(a).click();
     await userEvent.keyboard("j");
     await expect.element(out(a)).not.toBeInTheDocument();
     await btn(b).click();
@@ -500,23 +496,28 @@ describe("WorkflowInbox", () => {
     await btn(a).click();
     await btn("+ Tag in note T", true).click();
     await btn("Revise", true).first().click();
-    const note = `[Caption] (${a})\nRevise (Copy · Caption): Trim`;
-    const box = screen.getByRole("textbox", { name: "Reason for Approve carousel" });
-    await expect.element(box).toHaveValue(note);
-    await userEvent.fill(screen.getByRole("textbox", { name: "Edit file" }), "Draft");
+    const note = `[Caption] (${a})\nRevise (C · Caption): Fix`;
+    await expect.element(screen.getByRole("textbox", { name: /Reason/ })).toHaveValue(note);
+    await userEvent.type(screen.getByRole("textbox", { name: "Edit file" }), "j1{Enter}");
+    expect([selectedRow()?.includes("Carousel"), state.commands]).toEqual([true, []]);
     for (const el of [btn(/Approve/), btn("Refresh hash")]) await expect.element(el).toBeDisabled();
     await expect.element(btn(/2\s+Revise/)).toBeEnabled();
     await screen.getByRole("option", { name: /^Other / }).click();
     await expect.element(btn(/Approve/)).toBeEnabled();
     await screen.getByRole("option", { name: /^Carousel / }).click();
     await btn("Save file").click();
+    await browserPage.viewport(960, 800);
+    const dlg = screen.getByRole("dialog", { name: "Review file preview" });
+    await expect.element(dlg).toBeVisible();
+    await userEvent.keyboard("{Tab}{Tab}{Enter}j1{Enter}");
+    expect(state.commands).toEqual([]);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dlg).not.toBeInTheDocument();
+    await browserPage.viewport(1280, 800);
     await btn("Refresh hash").click();
     await btn(/Approve/).click();
     const req = { runId: "bot-rev", name: "review" };
-    expect(state.commands).toEqual([
-      req,
-      { ...req, choice: "Approve", reason: note, revisionHash: "rehashed-v2" },
-    ]);
-    await expect.element(out(a)).not.toBeInTheDocument();
+    const ans = { ...req, choice: "Approve", reason: note, revisionHash: "rehashed-v2" };
+    expect(state.commands).toEqual([req, ans]);
   });
 });

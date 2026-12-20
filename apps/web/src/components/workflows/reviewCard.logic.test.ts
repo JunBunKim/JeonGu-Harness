@@ -11,6 +11,7 @@ import {
   useRightPanelStore,
 } from "~/rightPanelStore";
 
+import { hasPendingReviewFiles, pendingReviewFileKey } from "./ReviewFilePanel";
 import {
   appendReviewCheckReviseNote,
   appendReviewItemTag,
@@ -142,6 +143,15 @@ describe("reviewCard.logic", () => {
     expect(prefill).toContain("Slide 1");
     expect(prefill).toContain("Headline clips on right margin");
     expect(appendReviewCheckReviseNote(prefill, parsed.checks[1]!, parsed.items)).toBe(prefill);
+    const e = EnvironmentId.make("e");
+    const k = (r: string, p: string) => new Set([pendingReviewFileKey(e, r, p)]);
+    const px = parseReviewCardData({ data: { review: { ...baseReview, projectRoot: "/d" } } })!;
+    expect([
+      hasPendingReviewFiles(k("C:/workspace/demo", "BRIEF.md"), e, parsed),
+      hasPendingReviewFiles(k("C:/workspace/demo", "other.md"), e, parsed),
+      hasPendingReviewFiles(k("/d", "BRIEF.md"), e, px),
+      hasPendingReviewFiles(k("/d", "brief.md"), e, px),
+    ]).toEqual([true, false, false, true]);
   });
 
   it("isolates bots file-preview panel refs per (environmentId, projectRoot) and keeps them session-only", () => {
