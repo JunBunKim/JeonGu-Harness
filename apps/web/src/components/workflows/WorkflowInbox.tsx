@@ -683,17 +683,15 @@ export function WorkflowInbox({
   // Called after an answer lands: moves on only if the person picked nothing else meanwhile and is
   // still in Needs you. Not by the row's key: the subscription can drop the question before the
   // answer's reply arrives.
-  const advance = useStableCallback(
-    (from: string, picksAtAnswer: number, runKeyAtAnswer: string | null) => {
-      if (allRuns || picks.current !== picksAtAnswer || runSelectionKey !== runKeyAtAnswer) return;
-      const next = workflowInboxNext(queue, from, (key) => key !== from && stops(key));
-      const row = queue.find((candidate) => candidate.key === next) ?? null;
-      keepFocusInQueue(row);
-      follow(row);
-      setPicked(row);
-      setNamed(null);
-    },
-  );
+  const advance = useStableCallback((from: string, picksAtAnswer: number) => {
+    if (allRuns || picks.current !== picksAtAnswer) return;
+    const next = workflowInboxNext(queue, from, (key) => key !== from && stops(key));
+    const row = queue.find((candidate) => candidate.key === next) ?? null;
+    keepFocusInQueue(row);
+    follow(row);
+    setPicked(row);
+    setNamed(null);
+  });
 
   /** L: the subject, or else the first linked item, in place of the detail; again, closed. */
   const toggleLinked = () => {
@@ -737,7 +735,6 @@ export function WorkflowInbox({
     }
     setArmed(null);
     const picksAtAnswer = picks.current;
-    const runKeyAtAnswer = runSelectionKey;
     setErrors((current) => setIn(current, question.key, undefined));
     setRevisionMismatches((current) => setIn(current, question.key, undefined));
     setPending((current) => setIn(current, question.key, choice.value));
@@ -772,7 +769,7 @@ export function WorkflowInbox({
     setAnswered((current) => setIn(current, question.key, { row: listed, choice: choice.value }));
     setReasons((current) => setIn(current, draftKey, undefined));
     // Needs you is worked through, so it moves on; All runs stays on the run, which goes on.
-    if (!allRuns) advance(question.key, picksAtAnswer, runKeyAtAnswer);
+    if (!allRuns) advance(question.key, picksAtAnswer);
   };
 
   const retarget = (question: WorkflowInboxAsk) => {

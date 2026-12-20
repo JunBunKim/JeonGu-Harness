@@ -1,7 +1,9 @@
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type {
   EnvironmentId,
   ScopedProjectRef,
+  ScopedThreadRef,
   WorkflowCounts,
   WorkflowQuestion,
   WorkflowRun,
@@ -29,13 +31,33 @@ export function scopeWorkflowsToWorkspace(
 
 export function selectProjectCodeThreads<
   T extends Parameters<typeof filterVisibleThreadListThreads>[0][number],
->(
-  threads: ReadonlyArray<T>,
-  refs: ReadonlyArray<ScopedProjectRef>,
-  delegatedUnderParent: ReadonlySet<string>,
-) {
+>(threads: ReadonlyArray<T>, refs: ReadonlyArray<ScopedProjectRef>, del: ReadonlySet<string>) {
   const scopedProjectKeys = new Set(refs.map((r) => `${r.environmentId}:${r.projectId}`));
-  return filterVisibleThreadListThreads(threads, { delegatedUnderParent, scopedProjectKeys });
+  return filterVisibleThreadListThreads(threads, {
+    delegatedUnderParent: del,
+    scopedProjectKeys,
+  });
+}
+
+type Nextable = {
+  readonly environmentId: EnvironmentId;
+  readonly id: ScopedThreadRef["threadId"];
+  readonly settledOverride?: string | null;
+  readonly snoozedUntil?: string | null;
+};
+export function planProjectNextThread<T extends Nextable>(
+  threads: ReadonlyArray<T>,
+  cur: ScopedThreadRef,
+  now = new Date().toISOString(),
+) {
+  const i = threads.findIndex(
+    (t) => t.environmentId === cur.environmentId && t.id === cur.threadId,
+  );
+  return i < 0
+    ? []
+    : threads
+        .slice(i + 1)
+        .filter((t) => t.settledOverride !== "settled" && !effectiveSnoozed(t as never, { now }));
 }
 
 export const buildAllBoardRows = (

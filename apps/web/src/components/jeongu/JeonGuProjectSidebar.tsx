@@ -1,29 +1,41 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 sidebar defers gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import * as Env from "@t3tools/client-runtime/environment";
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { HashIcon } from "lucide-react";
 import { useEffect } from "react";
 import { registerAdvanceToNextThread } from "../../advanceToNextThread";
+import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import * as KB from "../../keybindings";
+import { isModelPickerOpen } from "../../modelPickerVisibility";
+import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../../shortcuts/dispatcher";
+import { readThreadShell } from "../../state/entities";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
-import { buildThreadRouteParams } from "../../threadRoutes";
-import { ProjectTeamSection } from "../team/SidebarTeamSection";
+import { buildThreadRouteParams, resolveThreadRouteTarget } from "../../threadRoutes";
+import { resolveAdjacentThreadId, threadShortcutContext } from "../Sidebar.logic";
+import { SidebarTeams } from "../team/SidebarTeamSection";
 import { Button } from "../ui/button";
-import { ScrollArea } from "../ui/scroll-area";
 import { SidebarContent, SidebarHeader, useSidebar } from "../ui/sidebar";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
-import { selectProjectCodeThreads } from "./jeonguBotsHome.logic";
-
+import { planProjectNextThread, selectProjectCodeThreads } from "./jeonguBotsHome.logic";
+const ROW =
+  "w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
 export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: string }) {
-  const navigate = useNavigate();
+  const [navigate, handleNewThread] = [useNavigate(), useNewThreadHandler()];
   const { isMobile, setOpenMobile } = useSidebar();
+  const rt = resolveThreadRouteTarget(useParams({ strict: false }));
+  const routeRef = rt?.kind === "server" ? rt.threadRef : null;
   const project = useSidebarProjectGroups().find(
     (g) => !g.archived && !g.isScratch && g.projectKey === projectKey,
   );
   const workflowEnvIds = useWorkflowEnvironmentIds();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const rawThreads = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const delegated = useAtomValue(environmentThreadShells.delegatedUnderParentAtom);
   const closeMobile = () => isMobile && setOpenMobile(false);
@@ -33,33 +45,79 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
       params: buildThreadRouteParams(ref),
       search: { scope: projectKey },
     });
-  const codeThreads = project
+  const threads = project
     ? selectProjectCodeThreads(rawThreads, project.memberProjectRefs, delegated)
     : [];
   const planNext = useStableCallback((ref: ScopedThreadRef) => {
-    const idx = codeThreads.findIndex(
-      (t) => t.environmentId === ref.environmentId && t.id === ref.threadId,
+    const cands = planProjectNextThread(threads, ref).map((t) =>
+      Env.scopeThreadRef(t.environmentId, t.id),
     );
-    const next = idx >= 0 ? codeThreads[idx + 1] : undefined;
-    return next ? () => openThread(scopeThreadRef(next.environmentId, next.id)) : () => {};
+    if (!cands.length) return null;
+    const cur = readThreadShell(ref);
+    return () => {
+      const now = new Date().toISOString();
+      const next = cands.find((c) => {
+        const s = readThreadShell(c);
+        return s !== null && s.settledOverride !== "settled" && !effectiveSnoozed(s, { now });
+      });
+      if (next) openThread(next);
+      else if (cur) void handleNewThread(Env.scopeProjectRef(cur.environmentId, cur.projectId));
+    };
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this project sidebar's displayed thread order in advanceToNextThread
-  useEffect(() => registerAdvanceToNextThread(planNext), [planNext]);
-
+  const handleKey = useStableCallback((ev: KeyboardEvent, cap: boolean) => {
+    if (ev.defaultPrevented || ev.repeat || isCommandPaletteOpen() || isModelPickerOpen()) return;
+    if (isInsideKeybindingCapture(ev.target)) return;
+    const match = cap ? KB.threadTraversalDirectionFromCommand : KB.threadJumpIndexFromCommand;
+    const cmd = KB.resolveShortcutCommand(ev, keybindings, {
+      platform: navigator.platform,
+      matchCommand: (c) => match(c) !== null,
+      readContext: () => threadShortcutContext(routeRef),
+    });
+    const dir = cap ? KB.threadTraversalDirectionFromCommand(cmd) : null;
+    const jump = cap ? null : KB.threadJumpIndexFromCommand(cmd ?? "");
+    if ((dir === null && jump === null) || blockConfirmationShortcut(ev)) return;
+    const keys = threads.map((t) => Env.scopedThreadKey(Env.scopeThreadRef(t.environmentId, t.id)));
+    const curKey = routeRef ? Env.scopedThreadKey(routeRef) : null;
+    const key =
+      dir !== null
+        ? resolveAdjacentThreadId({ threadIds: keys, currentThreadId: curKey, direction: dir })
+        : (keys[jump!] ?? null);
+    const target = key ? threads[keys.indexOf(key)] : undefined;
+    if (!target) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    openThread(Env.scopeThreadRef(target.environmentId, target.id));
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers project thread order in advanceToNextThread and window keydown shortcuts
+  useEffect(() => {
+    const off = registerAdvanceToNextThread(planNext);
+    const [cap, bub] = [
+      (e: KeyboardEvent) => handleKey(e, true),
+      (e: KeyboardEvent) => handleKey(e, false),
+    ];
+    window.addEventListener("keydown", cap, true);
+    window.addEventListener("keydown", bub);
+    return () => {
+      off();
+      window.removeEventListener("keydown", cap, true);
+      window.removeEventListener("keydown", bub);
+    };
+  }, [planNext, handleKey]);
   if (!project)
     return (
       <div className="flex flex-1 flex-col gap-2 p-3 text-xs text-sidebar-muted-foreground">
-        <p>Project not found in active workspaces.</p>
+        Project not found.{" "}
         <Link to="/bots" onClick={closeMobile} className="text-sidebar-foreground underline">
           Back to All Bots
         </Link>
       </div>
     );
+  const inset = isMobile ? undefined : { paddingLeft: "var(--workspace-titlebar-content-left)" };
   return (
     <>
       <SidebarHeader>
         <div className="flex flex-col gap-1 border-b border-sidebar-border px-1 pb-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2" style={inset}>
             <span className="truncate text-sm font-semibold text-sidebar-foreground">
               {project.displayName}
             </span>
@@ -84,43 +142,41 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
         </div>
       </SidebarHeader>
       <SidebarContent>
-        <ScrollArea className="min-h-0 flex-1">
-          <div className="flex flex-col gap-3 p-2">
-            <ul aria-label="Bot Team" className="flex flex-col gap-0.5">
-              <ProjectTeamSection
-                projectKey={projectKey}
-                projects={project.memberProjects}
-                workflowEnvironmentIds={workflowEnvIds}
-                onNavigate={closeMobile}
-              />
+        <div className="flex flex-col gap-3 p-2">
+          <ul aria-label="Bot Team" className="flex flex-col gap-0.5">
+            <SidebarTeams
+              projectKey={projectKey}
+              projects={project.memberProjects}
+              workflowEnvironmentIds={workflowEnvIds}
+              onNavigate={closeMobile}
+            />
+          </ul>
+          <section aria-label="Code Threads">
+            <div className="px-2 pb-1 text-2xs font-semibold uppercase tracking-wide text-sidebar-muted-foreground">
+              Code Threads
+            </div>
+            <ul className="flex flex-col gap-0.5">
+              {threads.length === 0 ? (
+                <li className="px-2 text-xs text-sidebar-muted-foreground">No active threads.</li>
+              ) : (
+                threads.map((t) => (
+                  <li key={`${t.environmentId}:${t.id}`}>
+                    <button
+                      type="button"
+                      className={ROW}
+                      onClick={() => (
+                        closeMobile(),
+                        openThread(Env.scopeThreadRef(t.environmentId, t.id))
+                      )}
+                    >
+                      {t.title}
+                    </button>
+                  </li>
+                ))
+              )}
             </ul>
-            <section aria-label="Code Threads">
-              <div className="px-2 pb-1 text-2xs font-semibold uppercase tracking-wide text-sidebar-muted-foreground">
-                Code Threads
-              </div>
-              <ul className="flex flex-col gap-0.5">
-                {codeThreads.length === 0 ? (
-                  <li className="px-2 text-xs text-sidebar-muted-foreground">No active threads.</li>
-                ) : (
-                  codeThreads.map((t) => (
-                    <li key={`${t.environmentId}:${t.id}`}>
-                      <button
-                        type="button"
-                        onClick={() => (
-                          closeMobile(),
-                          openThread(scopeThreadRef(t.environmentId, t.id))
-                        )}
-                        className="w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                      >
-                        {t.title}
-                      </button>
-                    </li>
-                  ))
-                )}
-              </ul>
-            </section>
-          </div>
-        </ScrollArea>
+          </section>
+        </div>
       </SidebarContent>
     </>
   );

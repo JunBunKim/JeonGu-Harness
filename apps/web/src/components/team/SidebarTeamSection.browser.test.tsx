@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
-import { ProjectTeamSection, type TeamSources } from "./SidebarTeamSection";
+import { SidebarTeams, type TeamSources } from "./SidebarTeamSection";
 
 const fixture = (() => {
   const coordinator = {
@@ -85,20 +85,9 @@ const fixture = (() => {
       {
         runId: "other-project-1",
         workflow: "bot-team-decision",
-        version: 2,
-        title: "Foreign project run",
-        status: "waiting",
-        detail: null,
-        result: null,
-        pauses: 0,
-        retired: false,
-        resumesAt: null,
-        parentRunId: null,
-        parentStep: null,
+        status: "running",
+        title: "Foreign",
         tags: ["bot-team", "project:C:/other/project", "now:shot-reviewer"],
-        startedAt: "2026-12-08T20:41:00.000Z",
-        updatedAt: "2026-12-08T20:41:00.000Z",
-        endedAt: null,
       },
     ],
     questions: [
@@ -159,11 +148,11 @@ function fixtureSources(): TeamSources {
   };
 }
 
-describe("ProjectTeamSection", () => {
-  it("opens a bot's thread from its row and Needs you without cross-project leaks", async () => {
+describe("SidebarTeamSection", () => {
+  it("opens a bot's thread from its row and the card waiting on jbk from Needs you", async () => {
     await using screen = await render(
       <ul>
-        <ProjectTeamSection
+        <SidebarTeams
           projectKey="pilot-key"
           projects={[pilot]}
           workflowEnvironmentIds={[EnvironmentId.make("local")]}
@@ -215,7 +204,7 @@ describe("ProjectTeamSection", () => {
     try {
       await using screen = await render(
         <ul>
-          <ProjectTeamSection
+          <SidebarTeams
             projectKey="pilot-key"
             projects={[pilot]}
             workflowEnvironmentIds={[EnvironmentId.make("local")]}
@@ -256,7 +245,7 @@ describe("ProjectTeamSection", () => {
     try {
       await using screen = await render(
         <ul>
-          <ProjectTeamSection
+          <SidebarTeams
             projectKey="pilot-key"
             projects={[pilot]}
             workflowEnvironmentIds={[EnvironmentId.make("local")]}

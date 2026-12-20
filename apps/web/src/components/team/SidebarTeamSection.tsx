@@ -37,9 +37,9 @@ const LIVE_TEAM_SOURCES: TeamSources = {
   workflowsLive: serverEnvironment.workflowsLive,
 };
 
-/** The bot team section for one logical project's active workspace members. */
-export function ProjectTeamSection(props: {
-  readonly projectKey: string;
+/** The section for the given projects, reading each team through `sources`. */
+export function SidebarTeams(props: {
+  readonly projectKey?: string;
   readonly projects: ReadonlyArray<{
     readonly id: string;
     readonly environmentId: EnvironmentId;
@@ -72,7 +72,7 @@ export function ProjectTeamSection(props: {
 }
 
 function ProjectTeam(props: {
-  readonly projectKey: string;
+  readonly projectKey?: string | undefined;
   readonly title: string;
   readonly place: TeamPlace;
   readonly workflowEnvironmentIds: ReadonlyArray<EnvironmentId>;
@@ -138,7 +138,7 @@ function ProjectTeam(props: {
 }
 
 function TeamBotRow(props: {
-  readonly projectKey: string;
+  readonly projectKey?: string | undefined;
   readonly member: TeamBot;
   readonly environmentId: EnvironmentId;
   readonly state: TeamState;
@@ -154,7 +154,7 @@ function TeamBotRow(props: {
     void navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(scopeThreadRef(props.environmentId, ThreadId.make(threadId))),
-      search: { scope: props.projectKey },
+      ...(props.projectKey ? { search: { scope: props.projectKey } } : {}),
     });
   };
   const rowContent = (

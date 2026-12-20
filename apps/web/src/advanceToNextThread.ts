@@ -1,7 +1,7 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
-/** Snapshots the thread after `threadRef` in the list; the returned function navigates there. */
-type PlanAdvanceToNextThread = (threadRef: ScopedThreadRef) => () => void;
+/** Snapshots the thread after `threadRef` in the list; null falls back to creating a new thread. */
+type PlanAdvanceToNextThread = (threadRef: ScopedThreadRef) => (() => void) | null;
 
 let registeredPlanner: PlanAdvanceToNextThread | null = null;
 

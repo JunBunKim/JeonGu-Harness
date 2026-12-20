@@ -73,18 +73,9 @@ export function summarizeScopeRail(
   groups: ReadonlyArray<ScopeRailProjectSource>,
   countsByEnv: ReadonlyMap<EnvironmentId, WorkflowCounts>,
 ) {
-  const hidden = new Set<string>();
-  for (const g of groups) {
-    for (const m of g.memberProjects) {
-      if (g.archived || g.isScratch || m.archivedAt != null || m.isScratch) {
-        hidden.add(`${m.environmentId}\0${normalizeProjectPathForComparison(m.workspaceRoot)}`);
-      }
-    }
-  }
   const allAttention = { needsYou: 0, active: 0 };
-  for (const [envId, c] of countsByEnv) {
-    for (const [root, entry] of Object.entries(c.byProject ?? {})) {
-      if (hidden.has(`${envId}\0${normalizeProjectPathForComparison(root)}`)) continue;
+  for (const c of countsByEnv.values()) {
+    for (const entry of Object.values(c.byProject ?? {})) {
       allAttention.needsYou += entry.needsYou;
       allAttention.active += entry.active;
     }
@@ -95,13 +86,12 @@ export function summarizeScopeRail(
       let needsYou = 0;
       let active = 0;
       const seen = new Set<string>();
-      for (const m of g.memberProjects) {
-        if (m.archivedAt != null || m.isScratch) continue;
-        const canonical = normalizeProjectPathForComparison(m.workspaceRoot);
-        const key = `${m.environmentId}\0${canonical}`;
+      for (const { environmentId, workspaceRoot } of g.memberProjects) {
+        const canonical = normalizeProjectPathForComparison(workspaceRoot);
+        const key = `${environmentId}\0${canonical}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const entry = countsByEnv.get(m.environmentId)?.byProject?.[canonical];
+        const entry = countsByEnv.get(environmentId)?.byProject?.[canonical];
         if (entry) {
           needsYou += entry.needsYou;
           active += entry.active;
