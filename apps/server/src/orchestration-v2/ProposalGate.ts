@@ -251,6 +251,13 @@ const firstLine = (text: string, line: RegExp) => {
   return undefined;
 };
 
+const NO_DECISION_RE = new RegExp(`^[${PY_SPACE}*_\`]*none(?![a-z0-9])`, "iu");
+
+export function hasNoOwnerDecision(summary: string): boolean {
+  const match = firstLine(summary, LABEL_LINES.Decision);
+  return match !== undefined && NO_DECISION_RE.test(match.match[1]!);
+}
+
 const codePoints = (text: string) => [...text].length;
 
 function trimAsciiWs(raw: string): string {

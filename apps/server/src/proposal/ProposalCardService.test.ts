@@ -1323,7 +1323,10 @@ describe("t3_propose cards", () => {
             [],
           );
 
-          yield* review(shaOf(VALID), { reply: "VERDICT: ACCEPT" });
+          const [valid2, valid3] = [`${VALID}\nSecond.\n`, `${VALID}\nThird.\n`];
+          for (const text of [VALID, valid2, valid3]) {
+            yield* review(shaOf(text), { reply: "VERDICT: ACCEPT" });
+          }
           const shown1 = yield* propose(world, "hold-1.md");
           const card1 = yield* cardOf(world, shown1.turnItemId);
           const holdsAfter1 = yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso);
@@ -1338,7 +1341,7 @@ describe("t3_propose cards", () => {
           );
           assert.lengthOf(yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso), 1);
 
-          const shown2 = yield* propose(world, "hold-2.md");
+          const shown2 = yield* propose(world, "hold-2.md", valid2);
           const card2 = yield* cardOf(world, shown2.turnItemId);
           assert.deepStrictEqual(
             (yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso))
@@ -1376,7 +1379,7 @@ describe("t3_propose cards", () => {
           );
 
           yield* startRun("p2");
-          const shown3 = yield* propose(world, "hold-3.md");
+          const shown3 = yield* propose(world, "hold-3.md", valid3);
           yield* finishRun("p2");
           const [raceAnswer] = yield* Effect.all(
             [answer(shown3.turnItemId, "approve"), settle(THREAD, "s:race")],
@@ -1396,6 +1399,146 @@ describe("t3_propose cards", () => {
           assert.equal(yield* SettlementHolds.sweepOrphanedProposalCardHolds(), 2);
           yield* checkOthers();
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+      }),
+  );
+
+  it.effect(
+    "refuses Decision: None and DB-wide duplicate sha256 on propose while keeping refresh and answer working",
+    () =>
+      Effect.gen(function* () {
+        const world = yield* makeWorld;
+        const iid = ProviderInstanceId.make("claudeAgent_2");
+        const dbLayer = Sqlite.layerMemory;
+        const orchLayer = Layer.mergeAll(
+          dbLayer,
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "proposal-dedup" },
+            ProviderAdapterRegistry.layerFromAdapters([
+              {
+                instanceId: iid,
+                driver: "claudeAgent",
+                getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+                planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+                openSession: () => Effect.die("unused"),
+              } as never,
+            ]),
+            { databaseLayer: dbLayer, runEffectWorker: false },
+          ),
+        );
+        const realThreads = Layer.effect(
+          Threads.ThreadManagementService,
+          Effect.gen(function* () {
+            const orch = yield* Orchestrator.OrchestratorV2;
+            const proj = yield* ProjectionStore.ProjectionStoreV2;
+            return {
+              getThreadShell: orch.getThreadShell,
+              getThreadRecords: proj.getThreadRecords,
+              dispatch: (cmd: Parameters<typeof orch.dispatch>[0]) =>
+                Effect.yieldNow.pipe(Effect.andThen(orch.dispatch(cmd))),
+              sendToThread: (i: { readonly text: string }) =>
+                Ref.update(world.sent, (s) => [...s, i.text]).pipe(Effect.as({})),
+            } as unknown as Threads.ThreadManagementService["Service"];
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const orch = yield* Orchestrator.OrchestratorV2;
+          const service = yield* ProposalCards.ProposalCardService;
+          const otherThread = ThreadId.make("parent:other");
+          const meta = { createdBy: "user" as const, creationSource: "web" as const };
+          const modelSelection = { instanceId: iid, model: "claude-opus-5-5" };
+          for (const threadId of [THREAD, otherThread]) {
+            yield* orch.dispatch({
+              ...meta,
+              type: "thread.create",
+              commandId: CommandId.make(`c:${threadId}`),
+              threadId,
+              projectId: ProjectId.make("project"),
+              title: threadId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            });
+            yield* orch.dispatch({
+              ...meta,
+              type: "message.dispatch",
+              commandId: CommandId.make(`m:${threadId}`),
+              messageId: MessageId.make(`m:${threadId}`),
+              threadId,
+              text: "start",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+            });
+          }
+
+          const noDec1 = VALID.replace(
+            "Reply approve to install the candidate build after its checks pass.",
+            "None — already covered by prior approval.",
+          );
+          const noDec2 = VALID.replace(
+            "Reply approve to install the candidate build after its checks pass.",
+            "**None**",
+          );
+          const realDec = VALID.replace(
+            "Reply approve to install the candidate build after its checks pass.",
+            "Nonetheless approve installing the candidate build.",
+          );
+          for (const text of [noDec1, noDec2, realDec, VALID]) {
+            yield* review(shaOf(text), { reply: "VERDICT: ACCEPT" });
+          }
+          assert.strictEqual(
+            yield* proposeRefusal(world, "nd1.md", noDec1),
+            "NO_DECISION_REQUIRED",
+          );
+          assert.strictEqual(
+            yield* proposeRefusal(world, "nd2.md", noDec2),
+            "NO_DECISION_REQUIRED",
+          );
+          const realShown = yield* propose(world, "real.md", realDec);
+          assert.strictEqual(realShown.status, "shown");
+          assert.strictEqual(yield* answer(realShown.turnItemId, "request_changes"), "ok");
+
+          const pA = writeDraft(world, "dup-a.md", VALID);
+          const pB = writeDraft(world, "dup-b.md", VALID);
+          const outcomes = yield* Effect.forEach(
+            [pA, pB],
+            (draftPath) =>
+              service.propose({ draftPath }, THREAD).pipe(
+                Effect.map((r) => ({ tag: "shown" as const, id: r.turnItemId })),
+                Effect.catchTags({
+                  ProposalProposeError: (e) => Effect.succeed({ tag: e.code, id: "" }),
+                }),
+              ),
+            { concurrency: "unbounded" },
+          );
+          assert.deepStrictEqual(outcomes.map((o) => o.tag).toSorted(), [
+            "DUPLICATE_PROPOSAL_CARD",
+            "shown",
+          ]);
+          const shownId = outcomes.find((o) => o.tag === "shown")!.id;
+          assert.strictEqual((yield* refresh(shownId)).gateCode, "READY");
+          assert.strictEqual(yield* answer(shownId, "approve"), "ok");
+
+          const secondAttempt = yield* service
+            .propose({ draftPath: pA }, otherThread)
+            .pipe(Effect.flip);
+          assert.strictEqual(secondAttempt._tag, "ProposalProposeError");
+          assert.strictEqual(secondAttempt.code, "DUPLICATE_PROPOSAL_CARD");
+
+          yield* orch.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("del:parent"),
+            threadId: THREAD,
+          });
+          const afterDelete = yield* service
+            .propose({ draftPath: pA }, otherThread)
+            .pipe(Effect.flip);
+          assert.strictEqual(afterDelete._tag, "ProposalProposeError");
+          assert.strictEqual(afterDelete.code, "DUPLICATE_PROPOSAL_CARD");
+        }).pipe(
+          Effect.provide(Layer.provideMerge(servicesFor(world, undefined, realThreads), orchLayer)),
+        );
       }),
   );
 });

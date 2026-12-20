@@ -49,6 +49,8 @@ export class ProposalProposeError extends Schema.TaggedError<ProposalProposeErro
     code: Schema.Literals([
       "NO_ACTIVE_TURN",
       "SUMMARY_TOO_LARGE",
+      "NO_DECISION_REQUIRED",
+      "DUPLICATE_PROPOSAL_CARD",
       "STORAGE",
       ...ProposalGate.BLOCKED_GATE_CODES,
     ]),
@@ -118,8 +120,26 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
+  // Serialize concurrent propose calls across duplicate lookup through card persistence.
+  const proposing = yield* Semaphore.make(1);
   // One answer at a time, from the live check through recording it.
   const answering = yield* Semaphore.make(1);
+  const findExistingCardsBySha = (sha256: string) =>
+    sql<{
+      readonly turn_item_id: string;
+      readonly decision: string | null;
+      readonly decided_at: string | null;
+    }>`
+      SELECT turn_item_id,
+        json_extract(payload_json, '$.proposalCard.decision') AS decision,
+        json_extract(payload_json, '$.proposalCard.decidedAt') AS decided_at
+      FROM orchestration_v2_projection_turn_items
+      WHERE turn_item_id >= 'proposal-card:'
+        AND turn_item_id < 'proposal-card;'
+        AND json_valid(payload_json)
+        AND json_extract(payload_json, '$.proposalCard.sha256') = ${sha256}
+      ORDER BY turn_item_id ASC
+    `;
   const lookup: ProposalGate.ReviewLookup = () =>
     ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: ");
   const allowSameFamily = () =>
@@ -151,7 +171,7 @@ const make = Effect.gen(function* () {
       card,
     });
 
-  const propose = Effect.fn("ProposalCardService.propose")(function* (
+  const proposeInner = Effect.fn("ProposalCardService.propose")(function* (
     input: ProposeInput,
     threadId: ThreadId,
   ) {
@@ -174,15 +194,21 @@ const make = Effect.gen(function* () {
       draftPath: draft.realPath,
       allowSameFamily: yield* allowSameFamily(),
     });
-    if (
-      gate.code === "HEADING_AFTER_REVIEW_HISTORY" ||
-      gate.code === "MISSING_SUMMARY" ||
-      gate.code === "MISSING_FACTUAL_SCHEMA"
-    ) {
-      return yield* new ProposalProposeError({ code: gate.code, detail: gate.line });
-    }
     const { body } = ProposalGate.splitHashedBody(draft.text);
     const summary = ProposalGate.extractSection(body, "Summary")?.trim() ?? "";
+    if (gate.code === "HEADING_AFTER_REVIEW_HISTORY") {
+      return yield* new ProposalProposeError({ code: gate.code, detail: gate.line });
+    }
+    if (ProposalGate.hasNoOwnerDecision(summary)) {
+      return yield* new ProposalProposeError({
+        code: "NO_DECISION_REQUIRED",
+        detail:
+          "Summary states `Decision: None`; no owner decision is required, so no card was shown.",
+      });
+    }
+    if (gate.code === "MISSING_SUMMARY" || gate.code === "MISSING_FACTUAL_SCHEMA") {
+      return yield* new ProposalProposeError({ code: gate.code, detail: gate.line });
+    }
     const summaryBytes = utf8ByteLength(summary);
     if (!isBoundedProposalSummary(summary)) {
       return yield* new ProposalProposeError({
@@ -193,6 +219,22 @@ const make = Effect.gen(function* () {
     if (!gate.ok) {
       const code = gate.code === "READY" || gate.code === "SPLIT" ? "STORAGE" : gate.code;
       return yield* new ProposalProposeError({ code, detail: gate.line });
+    }
+    const sha256 = gate.sha256 ?? "";
+    const existingCards = yield* findExistingCardsBySha(sha256).pipe(Effect.mapError(storage));
+    if (existingCards.length > 0) {
+      const answered = existingCards.filter(
+        (row) => row.decision !== null && row.decision !== "pending",
+      );
+      const chosen = answered.at(-1) ?? existingCards.at(-1)!;
+      const existingId = chosen.turn_item_id.startsWith(CARD_PREFIX)
+        ? chosen.turn_item_id.slice(CARD_PREFIX.length)
+        : chosen.turn_item_id;
+      const detail =
+        answered.length > 0
+          ? `Exact proposal was already answered on card ${existingId} (${chosen.decision}${chosen.decided_at ? `, ${chosen.decided_at}` : ""}).`
+          : `Exact proposal is already pending on card ${existingId}. Point to that card instead of creating a duplicate.`;
+      return yield* new ProposalProposeError({ code: "DUPLICATE_PROPOSAL_CARD", detail });
     }
     const runId = thread.activeRunId;
     const run =
@@ -232,6 +274,8 @@ const make = Effect.gen(function* () {
     };
     return result;
   });
+  const propose = (input: ProposeInput, threadId: ThreadId) =>
+    proposing.withPermit(proposeInner(input, threadId));
 
   const fail = (reason: ProposalCardAnswerError["reason"], gateCode?: string) =>
     Effect.fail(
