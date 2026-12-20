@@ -74,11 +74,7 @@ import { useWorkflowRunPhase, WORKFLOW_TONE_TEXT, WorkflowRunTrack } from "./Wor
 import { DecisionCard } from "./DecisionCard";
 import { parseDecisionCardData } from "./decisionCard.logic";
 import { ReviewCard } from "./ReviewCard";
-import {
-  hasPendingReviewFiles,
-  ReviewFilePanel,
-  reviewPanelPendingKeysAtom,
-} from "./ReviewFilePanel";
+import * as ReviewPanel from "./ReviewFilePanel";
 import { appendReviewItemTag, parseReviewCardData, pickDefaultTagItem } from "./reviewCard.logic";
 import { useCardSources } from "./workflowCardSources";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
@@ -257,7 +253,7 @@ export function WorkflowInbox({
 }) {
   const gt = useGT();
   const wide = useMediaQuery("md");
-  const pendingReviewKeys = useAtomValue(reviewPanelPendingKeysAtom);
+  const pendingReviewKeys = useAtomValue(ReviewPanel.reviewPanelPendingKeysAtom);
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
@@ -284,12 +280,12 @@ export function WorkflowInbox({
   const [revisionMismatches, setRevisionMismatches] = useState<
     ReadonlyMap<string, RevisionMismatch>
   >(() => new Map());
-  const [rehashedRevisions, setRehashedRevisions] = useState<
-    ReadonlyMap<string, { previousHash: string | null; hash: string }>
-  >(() => new Map());
+  const [rehashed, setRehashed] = useState<ReadonlyMap<string, [string | null, string]>>(
+    () => new Map(),
+  );
   const effectiveRevisionHash = (q: WorkflowInboxAsk) => {
-    const r = rehashedRevisions.get(q.draftKey);
-    return r && q.view.revisionHash === r.previousHash ? r.hash : q.view.revisionHash;
+    const r = rehashed.get(q.draftKey);
+    return r && q.view.revisionHash === r[0] ? r[1] : q.view.revisionHash;
   };
   // Read on demand: only the preview shows the draft, so typing re-renders it, not the list.
   const registry = useContext(RegistryContext);
@@ -706,9 +702,13 @@ export function WorkflowInbox({
   };
 
   const reviewSavePending = (req: unknown) => {
-    const p = parseReviewCardData(req);
-    return p !== null && hasPendingReviewFiles(pendingReviewKeys, environmentId, p.projectRoot);
+    const root = parseReviewCardData(req)?.projectRoot;
+    return (
+      root !== undefined &&
+      ReviewPanel.hasPendingReviewFiles(pendingReviewKeys, environmentId, root)
+    );
   };
+  const reviewSheet = ReviewPanel.useReviewSheetState(environmentId, ask?.draftKey ?? null);
 
   const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
     const question = row.ask;
@@ -779,7 +779,7 @@ export function WorkflowInbox({
   };
 
   const handleRehashed = (q: WorkflowInboxAsk, hash: string) => {
-    setRehashedRevisions((c) => setIn(c, q.draftKey, { previousHash: q.view.revisionHash, hash }));
+    setRehashed((c) => setIn(c, q.draftKey, [q.view.revisionHash, hash]));
     setArmed(null);
     setErrors((c) => setIn(c, q.key, undefined));
     setRevisionMismatches((c) => setIn(c, q.key, undefined));
@@ -788,6 +788,13 @@ export function WorkflowInbox({
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || isCommandPaletteOpen()) return;
+    if (reviewSheet.open) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        reviewSheet.close();
+      }
+      return;
+    }
     const area = focusAreaOf(event.target);
     if (event.metaKey || event.ctrlKey || event.altKey) {
       // The reason field's own way to send the choice it is armed with.
@@ -952,8 +959,9 @@ export function WorkflowInbox({
         const item = pickDefaultTagItem(parseReviewCardData(ask.question.request)?.items ?? []);
         if (!item) return;
         event.preventDefault();
-        const cur = registry.get(workflowReasonsAtom(environmentId)).get(ask.draftKey) ?? "";
-        setReasons((c) => setIn(c, ask.draftKey, appendReviewItemTag(cur, item)));
+        setReasons((c) =>
+          setIn(c, ask.draftKey, appendReviewItemTag(reasonFor(ask.draftKey), item)),
+        );
         reasonInput.current?.focus();
         return;
       }
@@ -1501,8 +1509,9 @@ export function WorkflowInbox({
             />
           )}
         </section>
-        <ReviewFilePanel
+        <ReviewPanel.ReviewFilePanel
           environmentId={environmentId}
+          activeQuestionKey={ask?.draftKey ?? null}
           workspaceMutationId={ask !== null ? effectiveRevisionHash(ask) : null}
         />
       </div>
@@ -1849,6 +1858,7 @@ function InboxPreview({
                     environmentId={environmentId}
                     runId={ask.question.runId}
                     questionName={ask.question.name}
+                    questionKey={ask.draftKey}
                     review={review}
                     revisionHash={revisionHash}
                     note={reason}

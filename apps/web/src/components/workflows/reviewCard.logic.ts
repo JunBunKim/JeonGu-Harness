@@ -20,6 +20,7 @@ export {
 export interface ActiveReviewPanelTarget {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
+  readonly questionKey: string;
 }
 
 export const activeReviewPanelTargetAtom = Atom.make<ActiveReviewPanelTarget | null>(null).pipe(

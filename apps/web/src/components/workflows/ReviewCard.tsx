@@ -64,6 +64,7 @@ export function ReviewCard(props: {
   readonly environmentId: EnvironmentId;
   readonly runId: string;
   readonly questionName: string;
+  readonly questionKey?: string;
   readonly review: ReviewCardData;
   readonly revisionHash: string | null;
   readonly note: string;
@@ -90,7 +91,11 @@ export function ReviewCard(props: {
   const openSafeFile = (rawPath: string) => {
     const resolved = resolveSafeReviewFile(review.projectRoot, rawPath);
     if (!resolved) return;
-    setActivePanelTarget({ environmentId, cwd: resolved.cwd });
+    setActivePanelTarget({
+      environmentId,
+      cwd: resolved.cwd,
+      questionKey: props.questionKey ?? `${runId}:${questionName}`,
+    });
     useRightPanelStore
       .getState()
       .openFile(makeBotsPanelRef(environmentId, resolved.cwd), resolved.relativePath);

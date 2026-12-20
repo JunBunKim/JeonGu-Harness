@@ -1,7 +1,8 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import { type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
-import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { Atom } from "effect/reactivity";
+import { useGT } from "gt-react";
 import { lazy, Suspense } from "react";
 import { DraftId } from "~/composerDraftStore";
 import { isElectron } from "~/env";
@@ -9,12 +10,9 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { isTerminalFocused } from "~/lib/terminalFocus";
 import {
   makeBotsPanelRef,
-  selectSelectedRightPanelSurface,
   selectThreadRightPanelState,
   useRightPanelStore,
-  type RightPanelSurface,
 } from "~/rightPanelStore";
-import { useProjects } from "~/state/entities";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 import { RightPanelTabs } from "../RightPanelTabs";
 import { activeReviewPanelTargetAtom } from "./reviewCard.logic";
@@ -26,17 +24,12 @@ const store = () => useRightPanelStore.getState();
 export const reviewPanelPendingKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
   Atom.keepAlive,
 );
-export function hasPendingReviewFiles(
-  pendingKeys: ReadonlySet<string>,
-  environmentId: EnvironmentId,
-  projectRoot: string,
-) {
-  if (!projectRoot || pendingKeys.size === 0) return false;
-  const p = `${environmentId}:${normalizeProjectPathForComparison(projectRoot)}:`;
-  return [...pendingKeys].some((k) => k.startsWith(p));
-}
+export const hasPendingReviewFiles = (
+  keys: ReadonlySet<string>,
+  envId: EnvironmentId,
+  root: string,
+) => root !== "" && [...keys].some((k) => k.startsWith(`${envId}:${normPath(root)}:`));
 const TABS_STATIC = {
-  open: true,
   widthStorageKey: "t3code:bots-review-panel-width",
   defaultWidth: 440,
   previewSessions: {},
@@ -69,46 +62,55 @@ const TABS_STATIC = {
   deviceAvailable: false,
 };
 
-function ReviewFilePanelOpen(p: {
+function useActiveReviewPanel(envId: EnvironmentId, qKey: string | null) {
+  const t = useAtomValue(activeReviewPanelTargetAtom);
+  const cwd = qKey && t?.environmentId === envId && t.questionKey === qKey ? t.cwd : null;
+  const ref = cwd ? makeBotsPanelRef(envId, cwd) : null;
+  const { isOpen, surfaces, activeSurfaceId } = useRightPanelStore((s) =>
+    selectThreadRightPanelState(s.byThreadKey, ref),
+  );
+  const sel = surfaces.find((x) => x.id === activeSurfaceId) ?? surfaces[0];
+  return { cwd, ref, surfaces, sf: ref && cwd && isOpen && sel?.kind === "file" ? sel : null };
+}
+
+export function useReviewSheetState(envId: EnvironmentId, qKey: string | null) {
+  const inlineWide = useMediaQuery("xl");
+  const { ref, sf } = useActiveReviewPanel(envId, qKey);
+  return { open: !inlineWide && sf !== null, close: () => ref && store().closeAllSurfaces(ref) };
+}
+
+export function ReviewFilePanel(p: {
   environmentId: EnvironmentId;
-  panelRef: ScopedThreadRef;
-  surfaces: ReadonlyArray<RightPanelSurface>;
-  surface: Extract<RightPanelSurface, { kind: "file" }>;
-  cwd: string;
+  activeQuestionKey: string | null;
   workspaceMutationId: string | null;
 }) {
+  const gt = useGT();
   const inlineWide = useMediaQuery("xl");
-  const projects = useProjects();
+  const { cwd, ref, surfaces, sf } = useActiveReviewPanel(p.environmentId, p.activeQuestionKey);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const availableEditors = useAtomValue(
+  const editors = useAtomValue(
     serverEnvironment.configValueAtom(p.environmentId),
-    (c) => c?.availableEditors ?? [],
-  );
+  )?.availableEditors;
   const pendingKeys = useAtomValue(reviewPanelPendingKeysAtom);
   const setPendingKeys = useAtomSet(reviewPanelPendingKeysAtom);
-  const norm = normalizeProjectPathForComparison(p.cwd);
+  if (!sf || !ref || !cwd) return null;
+  const norm = normPath(cwd);
   const prefix = `${p.environmentId}:${norm}:`;
   const pendingIds = new Set(
-    [...pendingKeys].flatMap((k) =>
-      k.startsWith(prefix) ? [`file:${k.slice(prefix.length)}`] : [],
-    ),
-  );
-  const match = projects.find(
-    (x) =>
-      x.environmentId === p.environmentId &&
-      normalizeProjectPathForComparison(x.workspaceRoot) === norm,
+    [...pendingKeys]
+      .filter((k) => k.startsWith(prefix))
+      .map((k) => `file:${k.slice(prefix.length)}`),
   );
   const s = store();
-  const ref = p.panelRef;
   const content = (
     <RightPanelTabs
       {...TABS_STATIC}
       mode={inlineWide ? "inline" : "sheet"}
       keybindings={keybindings}
-      surfaces={p.surfaces}
+      surfaces={surfaces}
       pendingSurfaceIds={pendingIds}
       environmentId={p.environmentId}
-      activeSurfaceId={p.surface.id}
+      activeSurfaceId={sf.id}
       onActivate={(x) => s.activateSurface(ref, x.id)}
       onCloseSurface={(x) => s.closeSurface(ref, x.id)}
       onCloseSelectedSurfaces={(xs) =>
@@ -120,35 +122,33 @@ function ReviewFilePanelOpen(p: {
       onCloseOtherSurfaces={(x) => s.closeOtherSurfaces(ref, x.id)}
       onCloseSurfacesToRight={(x) => s.closeSurfacesToRight(ref, x.id)}
       onCloseAllSurfaces={() => s.closeAllSurfaces(ref)}
-      onMoveSurfaces={(ids, tgt) => s.moveSurfaces(ref, ids, tgt)}
     >
       <Suspense fallback={null}>
         <FilePreviewPanel
           key={`${p.environmentId}:${norm}`}
           environmentId={p.environmentId}
-          cwd={p.cwd}
-          projectName={match?.title ?? p.cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? p.cwd}
-          projectId={match?.id}
+          cwd={cwd}
+          projectName={cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd}
           threadRef={ref}
           composerDraftTarget={BOTS_DRAFT_ID}
           keybindings={keybindings}
-          availableEditors={availableEditors}
+          availableEditors={editors ?? []}
           openInShortcutEnabled
-          relativePath={p.surface.relativePath}
-          revealLine={p.surface.revealLine}
-          revealRequestId={p.surface.revealRequestId}
+          relativePath={sf.relativePath}
+          revealLine={sf.revealLine}
+          revealRequestId={sf.revealRequestId}
           onOpenFile={(rel, mode) => s.openFile(ref, rel, undefined, mode)}
-          onNavigateFolder={(rel, tr, keep) => s.navigateFolder(ref, p.surface.id, rel, tr, keep)}
-          folderTrail={p.surface.folderTrail}
-          onPendingChange={(path, pending) =>
+          onNavigateFolder={(rel, tr, keep) => s.navigateFolder(ref, sf.id, rel, tr, keep)}
+          folderTrail={sf.folderTrail}
+          onPendingChange={(path, on) =>
             setPendingKeys((prev) => {
-              const key = `${prefix}${path}`;
-              if (pending === prev.has(key)) return prev;
-              const next = new Set(prev);
-              return pending ? next.add(key) : (next.delete(key), next);
+              const k = `${prefix}${path}`;
+              return on === prev.has(k)
+                ? prev
+                : new Set(on ? [...prev, k] : [...prev].filter((x) => x !== k));
             })
           }
-          selectedFilePending={pendingIds.has(p.surface.id)}
+          selectedFilePending={pendingIds.has(sf.id)}
           workspaceMutationId={p.workspaceMutationId}
         />
       </Suspense>
@@ -157,33 +157,12 @@ function ReviewFilePanelOpen(p: {
   return inlineWide ? (
     content
   ) : (
-    <div className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[min(480px,100vw)] border-l bg-background shadow-xl">
+    <div
+      role="dialog"
+      aria-label={gt`Review file preview`}
+      className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[min(480px,100vw)] border-l bg-background shadow-xl"
+    >
       {content}
     </div>
-  );
-}
-
-export function ReviewFilePanel(p: {
-  environmentId: EnvironmentId;
-  workspaceMutationId: string | null;
-}) {
-  const target = useAtomValue(activeReviewPanelTargetAtom);
-  const panelRef =
-    target?.environmentId === p.environmentId
-      ? makeBotsPanelRef(p.environmentId, target.cwd)
-      : null;
-  const panel = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, panelRef));
-  const selected = useRightPanelStore((s) =>
-    selectSelectedRightPanelSurface(s.byThreadKey, panelRef),
-  );
-  if (!panelRef || !target || !panel.isOpen || selected?.kind !== "file") return null;
-  return (
-    <ReviewFilePanelOpen
-      {...p}
-      panelRef={panelRef}
-      surfaces={panel.surfaces}
-      surface={selected}
-      cwd={target.cwd}
-    />
   );
 }
