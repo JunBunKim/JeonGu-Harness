@@ -27,11 +27,7 @@ const requireRunId = (raw?: string) =>
       ? Effect.succeed(id)
       : Effect.fail(teamErr("INVALID_RUN_ID", id));
   });
-const TERMINAL = new Set(
-  "INVALID_RUN_ID NO_TARGETS DUPLICATE_TARGET CONFLICTING_TARGET UNSAFE_PATH MISSING_FILE REVISION_MISMATCH ROLLBACK_INCOMPLETE".split(
-    " ",
-  ),
-);
+const TERMINAL = new Set(["INVALID_RUN_ID", "UNSAFE_PATH", "MISSING_FILE"]);
 type JBox<A> = { ok: true; value: A } | { ok: false; code: string; subject: string };
 const journaled = <A extends Schema.Json>(
   name: string,
@@ -56,45 +52,32 @@ const journaled = <A extends Schema.Json>(
     }),
   );
 
-const safeRoot = async (root: string, other?: string) => {
+const safeRoot = async (root: string) => {
   const real = root.trim() ? await fs.realpath(root.trim()) : "";
   if (!real || !(await fs.stat(real)).isDirectory()) throw teamErr("UNSAFE_PATH", "projectRoot");
-  if (other !== undefined && normCmp(real) !== normCmp(await safeRoot(other)))
-    throw teamErr("UNSAFE_PATH", "review.projectRoot");
   return real;
 };
 
-const walk = async (root: string, rel: string, mode: "fopt" | "dmk" | "dreq") => {
-  const parts = rel.split("/").filter(Boolean);
+const walk = async (root: string, rel: string, mode: "dmk" | "dreq") => {
   let cur = root;
-  for (let i = 0; i < parts.length; i++) {
-    cur = NodePath.join(cur, parts[i]!);
+  for (const part of rel.split("/").filter(Boolean)) {
+    cur = NodePath.join(cur, part);
     const st = await lstatOrNull(cur);
     if (st === null) {
       if (mode === "dmk") await fs.mkdir(cur);
-      else if (mode === "dreq") throw teamErr("MISSING_FILE", rel);
-      else break;
-      continue;
-    }
-    const leaf = i === parts.length - 1 && mode === "fopt";
-    if (st.isSymbolicLink() || (leaf ? !st.isFile() : !st.isDirectory()))
-      throw teamErr("UNSAFE_PATH", rel);
+      else throw teamErr("MISSING_FILE", rel);
+    } else if (st.isSymbolicLink() || !st.isDirectory()) throw teamErr("UNSAFE_PATH", rel);
   }
-  const abs = NodePath.resolve(root, rel);
-  const out = mode === "fopt" ? abs : await fs.realpath(abs);
+  const [abs, out] = [NodePath.resolve(root, rel), await fs.realpath(NodePath.resolve(root, rel))];
   if (!isPathWithinRoot(abs, root) || !isPathWithinRoot(out, root))
     throw teamErr("UNSAFE_PATH", rel);
   return out;
 };
 
-const freeDir = async (root: string, base: string, create = false) => {
+const freeDir = async (root: string, base: string) => {
+  await walk(root, BACKUP, "dmk");
   for (let i = 0; i < 8; i++) {
     const rel = i === 0 ? base : `${base}-${NodeCrypto.randomUUID().slice(0, 8)}`;
-    if (!create) {
-      if ((await lstatOrNull(NodePath.join(root, rel))) === null) return rel;
-      continue;
-    }
-    await walk(root, BACKUP, "dmk");
     try {
       await fs.mkdir(NodePath.join(root, rel));
       return rel;
@@ -106,6 +89,18 @@ const freeDir = async (root: string, base: string, create = false) => {
 };
 
 const rootLocks = new Map<string, Promise<void>>();
+const lockRoot = async (root: string) => {
+  const key = normCmp(root);
+  const prev = rootLocks.get(key) ?? Promise.resolve();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const tail = prev.then(() => promise);
+  rootLocks.set(key, tail);
+  await prev;
+  return () => {
+    resolve();
+    if (rootLocks.get(key) === tail) rootLocks.delete(key);
+  };
+};
 const withLockedRoot = <A>(
   getRoot: () => Promise<string>,
   code: string,
@@ -114,35 +109,47 @@ const withLockedRoot = <A>(
 ) =>
   Effect.flatMap(wrapFs(getRoot, code, id), (root) =>
     Effect.acquireUseRelease(
-      Effect.promise(async () => {
-        const key = normCmp(root);
-        const prev = rootLocks.get(key) ?? Promise.resolve();
-        const { promise, resolve } = Promise.withResolvers<void>();
-        const tail = prev.then(() => promise);
-        rootLocks.set(key, tail);
-        await prev;
-        return () => {
-          resolve();
-          if (rootLocks.get(key) === tail) rootLocks.delete(key);
-        };
-      }),
+      Effect.promise(() => lockRoot(root)),
       () => fn(root),
       (rel) => Effect.sync(rel),
     ),
   );
 
-const writePtr = async (ptrAbs: string, archivedTo: string) => {
+type RejectPtr = {
+  version: 1;
+  runId: string;
+  stepKey: string;
+  stagingPath: string;
+  destDir: string;
+};
+const isOwnedRejectDest = (destDir: string, id: string) => {
+  const m = /^\.jeongu\/bot-backup\/([A-Za-z0-9._-]+)\/staged$/.exec(destDir);
+  return (
+    !!m &&
+    SAFE_RUN.test(m[1]!) &&
+    (m[1] === `${id}-rejected` || m[1]!.startsWith(`${id}-rejected-`))
+  );
+};
+const writePtr = async (ptrAbs: string, rec: RejectPtr) => {
   const tmp = `${ptrAbs}.${NodeCrypto.randomUUID().slice(0, 8)}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify({ archivedTo }), "utf8");
+  await fs.writeFile(tmp, JSON.stringify(rec), "utf8");
   await fs.rename(tmp, ptrAbs);
 };
-
-const readPtr = async (ptrAbs: string): Promise<string | null> => {
+const readPtr = async (ptrAbs: string, exp: Omit<RejectPtr, "version" | "destDir">) => {
   const st = await lstatOrNull(ptrAbs);
   if (st === null) return null;
   if (!st.isFile() || st.isSymbolicLink()) throw teamErr("UNSAFE_PATH", ".reject.json");
-  const parsed = JSON.parse(await fs.readFile(ptrAbs, "utf8")) as { archivedTo?: unknown };
-  return typeof parsed.archivedTo === "string" && parsed.archivedTo ? parsed.archivedTo : null;
+  try {
+    const p = JSON.parse(await fs.readFile(ptrAbs, "utf8")) as Partial<RejectPtr>;
+    const owned =
+      p.version === 1 &&
+      p.runId === exp.runId &&
+      p.stepKey === exp.stepKey &&
+      p.stagingPath === exp.stagingPath;
+    if (owned && typeof p.destDir === "string" && isOwnedRejectDest(p.destDir, exp.runId))
+      return p as RejectPtr;
+  } catch {}
+  return null;
 };
 
 export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging")(
@@ -151,31 +158,41 @@ export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging"
     const stepName = input.stepName ?? "archive-rejected-staging";
     const stepHash = NodeCrypto.createHash("sha256").update(stepName).digest("hex").slice(0, 12);
     const mv = async (root: string) => {
-      const ptrRel = `${BACKUP}/.reject-${id}-${stepHash}.json`;
-      const ptrAbs = NodePath.join(root, ptrRel);
-      const recorded = await readPtr(ptrAbs);
-      const stgExists = (await lstatOrNull(NodePath.join(root, STAGING, id))) !== null;
-      if (!stgExists) {
-        if (recorded !== null && recorded.startsWith(`${BACKUP}/${id}-rejected`)) {
-          const dstSt = await lstatOrNull(NodePath.join(root, recorded));
-          if (dstSt?.isDirectory() && !dstSt.isSymbolicLink()) {
-            await walk(root, recorded, "dreq");
-            return { archivedTo: recorded };
-          }
+      const stagingPath = `${STAGING}/${id}`;
+      const exp = { runId: id, stepKey: stepName, stagingPath };
+      if ((await lstatOrNull(NodePath.join(root, BACKUP))) !== null)
+        await walk(root, BACKUP, "dreq");
+      const ptrAbs = NodePath.join(root, `${BACKUP}/.reject-${id}-${stepHash}.json`);
+      const rec = await readPtr(ptrAbs, exp);
+      if ((await lstatOrNull(NodePath.join(root, stagingPath))) === null) {
+        const dstSt = rec ? await lstatOrNull(NodePath.join(root, rec.destDir)) : null;
+        if (rec && dstSt?.isDirectory() && !dstSt.isSymbolicLink()) {
+          await walk(root, rec.destDir, "dreq");
+          return { archivedTo: rec.destDir };
         }
-        throw teamErr("MISSING_FILE", `${STAGING}/${id}`);
+        throw teamErr("MISSING_FILE", stagingPath);
       }
-      const src = await walk(root, `${STAGING}/${id}`, "dreq");
-      let archivedTo = recorded;
-      if (archivedTo === null) {
-        const dir = await freeDir(root, `${BACKUP}/${id}-rejected`, true);
-        archivedTo = `${dir}/staged`;
-        await writePtr(ptrAbs, archivedTo);
-      } else {
-        await walk(root, NodePath.dirname(archivedTo).replaceAll("\\", "/"), "dmk");
+      const src = await walk(root, stagingPath, "dreq");
+      let destDir: string | null = null;
+      if (rec && (await lstatOrNull(NodePath.join(root, rec.destDir))) === null) {
+        const parRel = NodePath.dirname(rec.destDir).replaceAll("\\", "/");
+        const parSt = await lstatOrNull(NodePath.join(root, parRel));
+        const parOk =
+          parSt === null ||
+          (!parSt.isSymbolicLink() &&
+            parSt.isDirectory() &&
+            (await fs.readdir(NodePath.join(root, parRel))).length === 0);
+        if (parOk) {
+          await walk(root, parRel, "dmk");
+          destDir = rec.destDir;
+        }
       }
-      await fs.rename(src, NodePath.join(root, archivedTo));
-      return { archivedTo };
+      if (destDir === null) {
+        destDir = `${await freeDir(root, `${BACKUP}/${id}-rejected`)}/staged`;
+        await writePtr(ptrAbs, { version: 1, ...exp, destDir });
+      }
+      await fs.rename(src, NodePath.join(root, destDir));
+      return { archivedTo: destDir };
     };
     const run = (root: string) =>
       Effect.uninterruptible(wrapFs(() => mv(root), "ARCHIVE_FAILED", id));
