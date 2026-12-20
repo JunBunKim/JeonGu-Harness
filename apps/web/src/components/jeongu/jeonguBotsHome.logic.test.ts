@@ -1,4 +1,11 @@
-import type { EnvironmentId, WorkflowCounts } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  WorkflowCounts,
+  WorkflowQuestion,
+  WorkflowRun,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import * as Home from "./jeonguBotsHome.logic";
 
@@ -62,5 +69,48 @@ describe("jeonguBotsHome.logic", () => {
     expect(new Set(Home.listSelectableProjects(GROUPS, []).map((p) => p.projectKey))).toEqual(
       new Set(["ig", "shorts"]),
     );
+  });
+
+  it("scopes runs strictly and selects project code threads across duplicate and handoff refs", () => {
+    const mkRun = (runId: string, tags: string[]) => ({ runId, tags }) as unknown as WorkflowRun;
+    const mkQ = (runId: string) => ({ runId }) as unknown as WorkflowQuestion;
+    const scoped = Home.scopeWorkflowsToWorkspace(
+      [
+        mkRun("mine", ["project:C:/Work/IG/"]),
+        mkRun("untagged", []),
+        mkRun("other", ["project:C:/Work/Shorts"]),
+      ],
+      [mkQ("mine"), mkQ("untagged"), mkQ("other")],
+      "c:\\work\\ig",
+    );
+    expect(scoped.runs.map((r) => r.runId)).toEqual(["mine"]);
+    expect(scoped.questions.map((q) => q.runId)).toEqual(["mine"]);
+
+    const th = (id: string, environmentId: EnvironmentId, projectId: string, extra = {}) => ({
+      id: id as ThreadId,
+      environmentId,
+      projectId: projectId as ProjectId,
+      archivedAt: null,
+      handoff: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id as ThreadId },
+      ...extra,
+    });
+    const threads = [
+      th("t1", A, "p1"),
+      th("t2", B, "p2"),
+      th("t3", A, "p1", { handoff: { state: "departed", environmentId: B, threadId: "t4" } }),
+      th("t4", B, "p2"),
+      th("t5", A, "other"),
+      th("t6", A, "p1", { handoff: { state: "departed", environmentId: A, threadId: "t5" } }),
+    ];
+    const vis = Home.selectProjectCodeThreads(
+      threads,
+      [
+        { environmentId: A, projectId: "p1" as ProjectId },
+        { environmentId: B, projectId: "p2" as ProjectId },
+      ],
+      new Set(),
+    );
+    expect(vis.map((t) => t.id)).toEqual(["t1", "t2", "t4", "t6"]);
   });
 });

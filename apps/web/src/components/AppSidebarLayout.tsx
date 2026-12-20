@@ -42,7 +42,12 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
-import { JeonGuNarrowScopeSwitcher, JeonGuScopeRail } from "./jeongu/JeonGuScopeRail";
+import { JeonGuProjectSidebar } from "./jeongu/JeonGuProjectSidebar";
+import {
+  JeonGuNarrowScopeSwitcher,
+  JeonGuScopeRail,
+  useActiveScope,
+} from "./jeongu/JeonGuScopeRail";
 import { JEONGU_SCOPE_RAIL_WIDTH_PX } from "./jeongu/jeonguScopeRail.logic";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
@@ -432,6 +437,7 @@ export function AppSidebarLayout({
   showSidebar?: boolean;
 }) {
   const gt = useGT();
+  const activeScope = useActiveScope();
   const sidebarArea = workspaceAreaProps("sidebar", 0, gt`Threads`);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
@@ -519,7 +525,11 @@ export function AppSidebarLayout({
               }}
               style={windowControlsInsetStyle}
             >
-              <ThreadSidebar routeReveal={sidebarRouteReveal} />
+              {activeScope.kind === "project" ? (
+                <JeonGuProjectSidebar projectKey={activeScope.projectKey} />
+              ) : (
+                <ThreadSidebar routeReveal={sidebarRouteReveal} />
+              )}
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>
           </>
