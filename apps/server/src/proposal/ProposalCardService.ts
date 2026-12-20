@@ -136,7 +136,6 @@ const make = Effect.gen(function* () {
       FROM orchestration_v2_projection_turn_items
       WHERE turn_item_id >= 'proposal-card:'
         AND turn_item_id < 'proposal-card;'
-        AND json_valid(payload_json)
         AND json_extract(payload_json, '$.proposalCard.sha256') = ${sha256}
       ORDER BY turn_item_id ASC
     `;
