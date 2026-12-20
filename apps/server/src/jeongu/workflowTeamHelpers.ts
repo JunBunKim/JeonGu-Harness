@@ -12,7 +12,6 @@ const READ_ONLY: WorkflowRolePolicy = {
 };
 const EFFORT_KEY = { claude: "effort", codex: "reasoningEffort", gemini: "thought_level" } as const;
 const CONT_KEYS = new Set("brief returns issue timeout maxPause quiet retryDeadTurn".split(" "));
-
 export const CoordinatorRouteSchema = Schema.Struct({
   action: Schema.Literals(["delegate", "revise", "ask_human", "noop"]),
   targetBot: Schema.optional(Schema.String),
@@ -28,17 +27,12 @@ export interface WarmMakerThreadHandle extends WorkflowAgent.AgentThread {
 }
 export class WorkflowTeamError extends Schema.TaggedError<WorkflowTeamError>()(
   "WorkflowTeamError",
-  {
-    code: Schema.String,
-    subject: Schema.String,
-    cause: Schema.optional(Schema.Defect()),
-  },
+  { code: Schema.String, subject: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message() {
     return `Workflow team helper failed (${this.code}): ${this.subject}`;
   }
 }
-
 const teamError = (code: string, subject: string) => new WorkflowTeamError({ code, subject });
 
 const requireEffort = (model: WorkflowAgents.AgentModel | undefined, role: string) => {
@@ -58,18 +52,15 @@ const assertOwnedMakerThread = Effect.fn("team.assertOwnedMakerThread")(function
 ) {
   const run = yield* RunContext;
   const [steps, audits] = yield* Effect.all([run.store.steps(run.runId), run.listStepAudits]);
-  const m = steps.filter(
+  const owned = steps.some(
     (s) =>
       s.kind === "agent" &&
       s.status === "completed" &&
       s.thread_id === t.threadId &&
-      (s.environment_id ?? undefined) === t.environment,
+      (s.environment_id ?? undefined) === t.environment &&
+      audits.some((a) => a.stepName === s.name && a.role === "maker" && !a.threadInherited),
   );
-  const bad =
-    audits.length > 0 &&
-    m.every((s) => audits.some((a) => a.stepName === s.name && a.role !== "maker"));
-  if (m.length === 0 || bad) return yield* teamError("RUN_MISMATCH", t.threadId);
-  return run.runId;
+  return owned ? run.runId : yield* teamError("RUN_MISMATCH", t.threadId);
 });
 
 export function buildCoordinatorLaunch(input: {
@@ -99,13 +90,15 @@ export function buildCoordinatorLaunch(input: {
   };
 }
 
+const ref = (t: WorkflowAgent.AgentThread): WorkflowAgent.AgentThread =>
+  t.environment === undefined
+    ? { threadId: t.threadId }
+    : { threadId: t.threadId, environment: t.environment };
+
 export const bindWarmMakerThread = Effect.fn("team.bindWarmMakerThread")(function* (
   t: WorkflowAgent.AgentThread,
 ): Effect.fn.Return<WarmMakerThreadHandle, WorkflowTeamError, RunContext> {
-  const runId = yield* assertOwnedMakerThread(t);
-  return t.environment === undefined
-    ? { runId, threadId: t.threadId }
-    : { runId, threadId: t.threadId, environment: t.environment };
+  return { runId: yield* assertOwnedMakerThread(t), ...ref(t) };
 });
 
 export type WarmMakerStepInput<A = string, I = string> =
@@ -113,10 +106,7 @@ export type WarmMakerStepInput<A = string, I = string> =
   | (Pick<
       WorkflowAgent.AgentOptions<A, I>,
       "brief" | "returns" | "issue" | "timeout" | "maxPause" | "quiet" | "retryDeadTurn"
-    > & {
-      thread: WarmMakerThreadHandle;
-      rolePolicy?: WorkflowRolePolicy;
-    });
+    > & { thread: WarmMakerThreadHandle; rolePolicy?: WorkflowRolePolicy });
 
 export const buildWarmMakerStep = Effect.fn("team.warmMaker")(function* <A = string, I = string>(
   input: WarmMakerStepInput<A, I>,
@@ -127,12 +117,7 @@ export const buildWarmMakerStep = Effect.fn("team.warmMaker")(function* <A = str
     if (t.runId !== runId) return yield* teamError("RUN_MISMATCH", t.runId);
     yield* assertOwnedMakerThread(t);
     if (input.rolePolicy !== undefined) return yield* teamError("IMMUTABLE_ROLE", t.threadId);
-    const out: Record<string, unknown> = {
-      thread:
-        t.environment === undefined
-          ? { threadId: t.threadId }
-          : { threadId: t.threadId, environment: t.environment },
-    };
+    const out: Record<string, unknown> = { thread: ref(t) };
     for (const [k, v] of Object.entries(input)) {
       if (v === undefined || k === "thread") continue;
       if (!CONT_KEYS.has(k)) return yield* teamError("IMMUTABLE_THREAD_OPTION", k);
@@ -159,9 +144,10 @@ export const runGatedCritic = Effect.fn("team.gatedCritic")(function* <
   C = never,
 >(input: {
   readonly checks: ReadonlyArray<{
-    label: string;
-    result: WorkflowAgent.CheckResult;
-    blocking?: boolean;
+    readonly stepName: string;
+    readonly label?: string;
+    readonly blocking?: boolean;
+    readonly result?: WorkflowAgent.CheckResult;
   }>;
   readonly makerFamily: string;
   readonly critic: Readonly<{ project: string; brief: string; model: WorkflowAgents.AgentModel }>;
@@ -171,17 +157,24 @@ export const runGatedCritic = Effect.fn("team.gatedCritic")(function* <
 }) {
   const blocking = input.checks.filter((c) => c.blocking !== false);
   if (blocking.length === 0) return yield* teamError("MISSING_CHECK", "critic");
-  const failedChecks = blocking.filter((c) => !c.result.passed).map((c) => c.label);
+  const run = yield* RunContext;
+  const [steps, audits] = yield* Effect.all([run.store.steps(run.runId), run.listStepAudits]);
+  const failedChecks: Array<string> = [];
+  for (const c of blocking) {
+    const a = audits.find((x) => x.stepName === c.stepName && x.role === "cli");
+    const ok = steps.some((s) => s.name === c.stepName && s.status === "completed");
+    if (!ok || !a || a.exitCode === null) return yield* teamError("MISSING_CHECK", c.stepName);
+    if (a.exitCode !== 0) failedChecks.push(c.label ?? c.stepName);
+  }
   if (failedChecks.length > 0) return { skipped: true as const, failedChecks };
   yield* requireEffort(input.critic.model, "critic");
   yield* WorkflowAgents.assertDifferentFamily(input.makerFamily, input.critic.model).pipe(
     Effect.mapError(() => teamError("CRITIC_FAMILY", input.critic.model.model)),
   );
-  const excludeFamily = WorkflowAgents.modelFamilyOf(input.makerFamily, null, input.makerFamily)!;
   const launch = {
     ...input.critic,
     rolePolicy: READ_ONLY,
-    excludeFamily,
+    excludeFamily: WorkflowAgents.modelFamilyOf(input.makerFamily, null, input.makerFamily)!,
     returns: CriticVerdictSchema,
   };
   return {
