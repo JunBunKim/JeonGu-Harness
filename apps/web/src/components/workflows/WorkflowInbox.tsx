@@ -216,6 +216,7 @@ export function WorkflowInbox({
   environmentId,
   scope,
   selectedRunId,
+  selectedRunNonce,
   runOpen,
   onOpenRunDetail,
   onCloseRunDetail,
@@ -230,6 +231,7 @@ export function WorkflowInbox({
   readonly scope: WorkflowsScope;
   /** The run the address names: the list opens on it, and moves to it when it changes. */
   readonly selectedRunId: string | null;
+  readonly selectedRunNonce?: number;
   /** The picked question's run shows in place of the question, with the decision below. */
   readonly runOpen: boolean;
   readonly onOpenRunDetail: (runId: string) => void;
@@ -311,10 +313,12 @@ export function WorkflowInbox({
 
   // A run the address comes to name, as from a link, shows as itself, whatever the list holds:
   // a run another invoked, or one this scope does not list. Picking a row leaves it.
+  const runSelectionKey =
+    selectedRunId === null ? null : `${selectedRunId}:${selectedRunNonce ?? 0}`;
   const [named, setNamed] = useState(selectedRunId);
-  const [seenRunId, setSeenRunId] = useState(selectedRunId);
-  if (selectedRunId !== seenRunId) {
-    setSeenRunId(selectedRunId);
+  const [seenRunId, setSeenRunId] = useState(runSelectionKey);
+  if (runSelectionKey !== seenRunId) {
+    setSeenRunId(runSelectionKey);
     setNamed(selectedRunId);
     if (selectedRunId !== null) setReading(true);
   }
