@@ -94,6 +94,9 @@ const hashFileStreaming = (filePath: string): Promise<string> =>
     stream.on("end", () => resolve(fileHash.digest("hex")));
   });
 
+const canonRel = (p: string) =>
+  NodePath.posix.normalize(p.replaceAll("\\", "/")).replace(/\/+$/u, "");
+
 const feedRecord = (hash: NodeCrypto.Hash, ...parts: ReadonlyArray<string>): void => {
   hash.update(`${parts.length}:`);
   for (const part of parts) {
@@ -125,7 +128,7 @@ const computeDigestAsync = async (review: WorkflowReviewCardData): Promise<strin
     .toSorted();
 
   feedRecord(hash, "review-v1", realRoot === null ? "missing-root" : "ok");
-  for (const relPath of paths) {
+  for (const relPath of [...new Set(paths.map(canonRel))].toSorted()) {
     if (realRoot === null) {
       feedRecord(hash, relPath, "missing");
       continue;
@@ -149,6 +152,11 @@ const computeDigestAsync = async (review: WorkflowReviewCardData): Promise<strin
     const fileDigest = await hashFileStreaming(realTarget);
     feedRecord(hash, relPath, "file", fileDigest);
   }
+  const norm = (p: string) => (isSafeRelativeSourcePath(p) ? canonRel(p) : p);
+  const targets = review.items
+    .flatMap((i) => (i.targetPath === undefined ? [] : [[norm(i.path), norm(i.targetPath)]]))
+    .toSorted(([a, b], [c, d]) => (a! < c! ? -1 : a! > c! ? 1 : b! < d! ? -1 : b! > d! ? 1 : 0));
+  for (const [src, dst] of targets) feedRecord(hash, "target", "map", src!, dst!);
   return hash.digest("hex");
 };
 

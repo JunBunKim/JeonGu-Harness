@@ -1,0 +1,164 @@
+// oxlint-disable effecttsgo/node-builtin-import -- symlink-safe staging directory walk, locking, and crash-idempotent reject archival.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { normalizeProjectPathForComparison as normCmp } from "@t3tools/shared/path";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { RunContext, step } from "../workflows/workflow.ts";
+import { isPathWithinRoot } from "./claudeSafetyFloor.ts";
+import { getFsErrorCode } from "./workflowRoomLog.ts";
+import { WorkflowTeamError } from "./workflowTeamHelpers.ts";
+
+const fs = NodeFS.promises;
+const SAFE_RUN = /^(?!\.{1,2}$)[A-Za-z0-9._-]+$/;
+const [STAGING, BACKUP] = [".jeongu/bot-staging", ".jeongu/bot-backup"];
+const isTeamErr = Schema.is(WorkflowTeamError);
+const teamErr = (code: string, subject: string, cause?: unknown) =>
+  new WorkflowTeamError({ code, subject, ...(cause === undefined ? {} : { cause }) });
+const lstatOrNull = (p: string) =>
+  fs.lstat(p).catch((e) => (getFsErrorCode(e) === "ENOENT" ? null : Promise.reject(e)));
+const wrapFs = <A>(fn: () => Promise<A>, code: string, subject: string) =>
+  Effect.tryPromise({ try: fn, catch: (e) => (isTeamErr(e) ? e : teamErr(code, subject, e)) });
+const requireRunId = (raw?: string) =>
+  Effect.flatMap(RunContext, (r) => {
+    const id = (raw ?? r.runId).trim();
+    return SAFE_RUN.test(id) && id === r.runId
+      ? Effect.succeed(id)
+      : Effect.fail(teamErr("INVALID_RUN_ID", id));
+  });
+const TERMINAL = new Set(
+  "INVALID_RUN_ID NO_TARGETS DUPLICATE_TARGET CONFLICTING_TARGET UNSAFE_PATH MISSING_FILE REVISION_MISMATCH ROLLBACK_INCOMPLETE".split(
+    " ",
+  ),
+);
+type JBox<A> = { ok: true; value: A } | { ok: false; code: string; subject: string };
+const journaled = <A extends Schema.Json>(
+  name: string,
+  body: Effect.Effect<A, WorkflowTeamError>,
+) =>
+  step(
+    name,
+    { returns: Schema.Json, retry: { times: 0 } },
+    body.pipe(
+      Effect.map((value): Schema.Json => ({ ok: true, value })),
+      Effect.catchTags({
+        WorkflowTeamError: (e) =>
+          TERMINAL.has(e.code)
+            ? Effect.succeed<Schema.Json>({ ok: false, code: e.code, subject: e.subject })
+            : Effect.fail(e),
+      }),
+    ),
+  ).pipe(
+    Effect.flatMap((raw) => {
+      const o = raw as unknown as JBox<A>;
+      return o.ok ? Effect.succeed(o.value) : Effect.fail(teamErr(o.code, o.subject));
+    }),
+  );
+
+const safeRoot = async (root: string, other?: string) => {
+  const real = root.trim() ? await fs.realpath(root.trim()) : "";
+  if (!real || !(await fs.stat(real)).isDirectory()) throw teamErr("UNSAFE_PATH", "projectRoot");
+  if (other !== undefined && normCmp(real) !== normCmp(await safeRoot(other)))
+    throw teamErr("UNSAFE_PATH", "review.projectRoot");
+  return real;
+};
+
+const walk = async (root: string, rel: string, mode: "fopt" | "dmk" | "dreq") => {
+  const parts = rel.split("/").filter(Boolean);
+  let cur = root;
+  for (let i = 0; i < parts.length; i++) {
+    cur = NodePath.join(cur, parts[i]!);
+    const st = await lstatOrNull(cur);
+    if (st === null) {
+      if (mode === "dmk") await fs.mkdir(cur);
+      else if (mode === "dreq") throw teamErr("MISSING_FILE", rel);
+      else break;
+      continue;
+    }
+    const leaf = i === parts.length - 1 && mode === "fopt";
+    if (st.isSymbolicLink() || (leaf ? !st.isFile() : !st.isDirectory()))
+      throw teamErr("UNSAFE_PATH", rel);
+  }
+  const abs = NodePath.resolve(root, rel);
+  const out = mode === "fopt" ? abs : await fs.realpath(abs);
+  if (!isPathWithinRoot(abs, root) || !isPathWithinRoot(out, root))
+    throw teamErr("UNSAFE_PATH", rel);
+  return out;
+};
+
+const freeDir = async (root: string, base: string, create = false) => {
+  for (let i = 0; i < 8; i++) {
+    const rel = i === 0 ? base : `${base}-${NodeCrypto.randomUUID().slice(0, 8)}`;
+    if (!create) {
+      if ((await lstatOrNull(NodePath.join(root, rel))) === null) return rel;
+      continue;
+    }
+    await walk(root, BACKUP, "dmk");
+    try {
+      await fs.mkdir(NodePath.join(root, rel));
+      return rel;
+    } catch (e) {
+      if (getFsErrorCode(e) !== "EEXIST") throw e;
+    }
+  }
+  throw teamErr("BACKUP_COLLISION", base);
+};
+
+const rootLocks = new Map<string, Promise<void>>();
+const withLockedRoot = <A>(
+  getRoot: () => Promise<string>,
+  code: string,
+  id: string,
+  fn: (root: string) => Effect.Effect<A, WorkflowTeamError>,
+) =>
+  Effect.flatMap(wrapFs(getRoot, code, id), (root) =>
+    Effect.acquireUseRelease(
+      Effect.promise(async () => {
+        const key = normCmp(root);
+        const prev = rootLocks.get(key) ?? Promise.resolve();
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const tail = prev.then(() => promise);
+        rootLocks.set(key, tail);
+        await prev;
+        return () => {
+          resolve();
+          if (rootLocks.get(key) === tail) rootLocks.delete(key);
+        };
+      }),
+      () => fn(root),
+      (rel) => Effect.sync(rel),
+    ),
+  );
+
+export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging")(
+  function* (input: { projectRoot: string; runId?: string; stepName?: string }) {
+    const id = yield* requireRunId(input.runId);
+    const mv = async (root: string) => {
+      const defDir = `${BACKUP}/${id}-rejected`;
+      const defArchived = `${defDir}/staged`;
+      if ((await lstatOrNull(NodePath.join(root, STAGING, id))) === null) {
+        const dstSt = await lstatOrNull(NodePath.join(root, defArchived));
+        if (dstSt?.isDirectory() && !dstSt.isSymbolicLink()) {
+          await walk(root, defArchived, "dreq");
+          return { archivedTo: defArchived };
+        }
+        throw teamErr("MISSING_FILE", `${STAGING}/${id}`);
+      }
+      const src = await walk(root, `${STAGING}/${id}`, "dreq");
+      const dir =
+        (await lstatOrNull(NodePath.join(root, defArchived))) === null
+          ? (await walk(root, defDir, "dmk"), defDir)
+          : await freeDir(root, defDir, true);
+      const archivedTo = `${dir}/staged`;
+      await fs.rename(src, NodePath.join(root, archivedTo));
+      return { archivedTo };
+    };
+    const run = (root: string) =>
+      Effect.uninterruptible(wrapFs(() => mv(root), "ARCHIVE_FAILED", id));
+    return yield* journaled(
+      input.stepName ?? "archive-rejected-staging",
+      withLockedRoot(() => safeRoot(input.projectRoot), "ARCHIVE_FAILED", id, run),
+    );
+  },
+);
