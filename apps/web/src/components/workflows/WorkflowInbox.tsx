@@ -73,6 +73,9 @@ import {
 import { useWorkflowRunPhase, WORKFLOW_TONE_TEXT, WorkflowRunTrack } from "./WorkflowRunProgress";
 import { DecisionCard } from "./DecisionCard";
 import { parseDecisionCardData } from "./decisionCard.logic";
+import { ReviewCard } from "./ReviewCard";
+import { ReviewFilePanel } from "./ReviewFilePanel";
+import { appendReviewItemTag, parseReviewCardData, pickDefaultTagItem } from "./reviewCard.logic";
 import { useCardSources } from "./workflowCardSources";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import {
@@ -276,6 +279,15 @@ export function WorkflowInbox({
   const [revisionMismatches, setRevisionMismatches] = useState<
     ReadonlyMap<string, RevisionMismatch>
   >(() => new Map());
+  const [rehashedRevisions, setRehashedRevisions] = useState<
+    ReadonlyMap<string, { readonly previousHash: string | null; readonly hash: string }>
+  >(() => new Map());
+  const effectiveRevisionHash = (question: WorkflowInboxAsk) => {
+    const rehashed = rehashedRevisions.get(question.draftKey);
+    return rehashed !== undefined && question.view.revisionHash === rehashed.previousHash
+      ? rehashed.hash
+      : question.view.revisionHash;
+  };
   // Read on demand: only the preview shows the draft, so typing re-renders it, not the list.
   const registry = useContext(RegistryContext);
   const reasonFor = (draftKey: string) =>
@@ -705,7 +717,7 @@ export function WorkflowInbox({
     setErrors((current) => setIn(current, question.key, undefined));
     setRevisionMismatches((current) => setIn(current, question.key, undefined));
     setPending((current) => setIn(current, question.key, choice.value));
-    const revisionHash = question.view.revisionHash;
+    const revisionHash = effectiveRevisionHash(question);
     const result = await answer({
       environmentId,
       input: {
@@ -745,7 +757,7 @@ export function WorkflowInbox({
     setArmed(null);
     const hasLatestRevision =
       question.draftKey !== mismatch.sourceDraftKey ||
-      question.view.revisionHash !== mismatch.failedRevisionHash;
+      effectiveRevisionHash(question) !== mismatch.failedRevisionHash;
     if (!hasLatestRevision) {
       live.refresh();
       return;
@@ -755,6 +767,19 @@ export function WorkflowInbox({
     );
     setErrors((current) => setIn(current, question.key, undefined));
     setRevisionMismatches((current) => setIn(current, question.key, undefined));
+  };
+
+  const handleRehashed = (question: WorkflowInboxAsk, nextHash: string) => {
+    setRehashedRevisions((current) =>
+      setIn(current, question.draftKey, {
+        previousHash: question.view.revisionHash,
+        hash: nextHash,
+      }),
+    );
+    setArmed(null);
+    setErrors((current) => setIn(current, question.key, undefined));
+    setRevisionMismatches((current) => setIn(current, question.key, undefined));
+    live.refresh();
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -918,6 +943,20 @@ export function WorkflowInbox({
         event.preventDefault();
         reasonInput.current?.focus();
         return;
+      case "t": {
+        if (!deciding) return;
+        const review = parseReviewCardData(ask.question.request);
+        const item = review === null ? null : pickDefaultTagItem(review.items);
+        if (item === null) return;
+        event.preventDefault();
+        const currentNote =
+          registry.get(workflowReasonsAtom(environmentId)).get(ask.draftKey) ?? "";
+        setReasons((current) =>
+          setIn(current, ask.draftKey, appendReviewItemTag(currentNote, item)),
+        );
+        reasonInput.current?.focus();
+        return;
+      }
       case "o":
         if (selected === null) return;
         event.preventDefault();
@@ -1433,6 +1472,8 @@ export function WorkflowInbox({
                   setIn(current, ask.draftKey, value === "" ? undefined : value),
                 )
               }
+              revisionHash={effectiveRevisionHash(ask)}
+              onRehashed={(nextHash) => handleRehashed(ask, nextHash)}
               onRetarget={() => retarget(ask)}
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
               onSubmit={(choice) => void submit(selected, choice)}
@@ -1459,6 +1500,7 @@ export function WorkflowInbox({
             />
           )}
         </section>
+        <ReviewFilePanel environmentId={environmentId} />
       </div>
       {wide ? (
         <ShortcutLegend
@@ -1654,6 +1696,8 @@ function InboxPreview({
   narrow,
   onBack,
   onReason,
+  revisionHash,
+  onRehashed,
   onRetarget,
   onArm,
   onSubmit,
@@ -1684,6 +1728,8 @@ function InboxPreview({
   readonly narrow: boolean;
   readonly onBack: () => void;
   readonly onReason: (value: string) => void;
+  readonly revisionHash: string | null;
+  readonly onRehashed: (nextHash: string) => void;
   readonly onRetarget: () => void;
   readonly onArm: (choice: string | null) => void;
   readonly onSubmit: (choice: WorkflowQuestionChoice) => void;
@@ -1790,6 +1836,26 @@ function InboxPreview({
           <div className="max-w-[72ch] px-4 py-3" onClickCapture={sources.onClickCapture}>
             <h3 className="text-sm font-medium">{view.title}</h3>
             {(() => {
+              const review = parseReviewCardData(ask.question.request);
+              if (review !== null) {
+                return (
+                  <ReviewCard
+                    environmentId={environmentId}
+                    runId={ask.question.runId}
+                    questionName={ask.question.name}
+                    review={review}
+                    revisionHash={revisionHash}
+                    note={reason}
+                    locked={locked}
+                    showTagShortcut
+                    onInsertNote={(nextNote) => {
+                      onReason(nextNote);
+                      reasonRef.current?.focus();
+                    }}
+                    onRehashed={onRehashed}
+                  />
+                );
+              }
               const decision = parseDecisionCardData(ask.question.request);
               if (decision !== null) {
                 return (

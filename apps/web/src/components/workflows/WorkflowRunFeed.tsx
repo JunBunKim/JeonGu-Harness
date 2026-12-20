@@ -92,6 +92,8 @@ import {
   type WorkflowRunTone,
 } from "@t3tools/client-runtime/workflows";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
+import { ReviewCard } from "./ReviewCard";
+import { parseReviewCardData } from "./reviewCard.logic";
 import { WorkflowReferenceChip } from "./WorkflowReferences";
 import { useWorkflowThreadOpen } from "./useWorkflowThreadOpen";
 
@@ -1995,8 +1997,17 @@ function WorkflowQuestionCard({
 }) {
   const gt = useGT();
   const view = readWorkflowQuestion(question);
+  const review = parseReviewCardData(question.request);
   const drafts = useContext(AnswerDrafts);
   const [ownReason, setOwnReason] = useState<string | null>(null);
+  const [rehashed, setRehashed] = useState<{
+    readonly previousHash: string | null;
+    readonly hash: string;
+  } | null>(null);
+  const effectiveRevisionHash =
+    rehashed !== null && view.revisionHash === rehashed.previousHash
+      ? rehashed.hash
+      : view.revisionHash;
   const draftKey = `${question.runId}:${question.name}:${question.askedAt}`;
   const reason = drafts === null ? ownReason : drafts.get(draftKey);
   const setReason = (next: string | null) =>
@@ -2032,7 +2043,7 @@ function WorkflowQuestionCard({
         name: question.name,
         choice: choice.value,
         ...(given === "" ? {} : { reason: given }),
-        ...(view.revisionHash === null ? {} : { revisionHash: view.revisionHash }),
+        ...(effectiveRevisionHash === null ? {} : { revisionHash: effectiveRevisionHash }),
       },
     });
     setBusy(false);
@@ -2055,7 +2066,21 @@ function WorkflowQuestionCard({
         </span>
       </p>
       <h3 className="mt-1 text-sm font-semibold break-words">{view.title}</h3>
-      {view.body ? (
+      {review !== null ? (
+        <ReviewCard
+          environmentId={environmentId}
+          runId={question.runId}
+          questionName={question.name}
+          review={review}
+          revisionHash={effectiveRevisionHash}
+          note={reason ?? ""}
+          locked={busy || !canAnswer}
+          onInsertNote={(nextNote) => setReason(nextNote)}
+          onRehashed={(nextHash) =>
+            setRehashed({ previousHash: view.revisionHash, hash: nextHash })
+          }
+        />
+      ) : view.body ? (
         <ChatMarkdown text={view.body} cwd={undefined} className="mt-1 text-sm" />
       ) : null}
       {view.links.length === 0 ? null : (

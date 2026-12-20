@@ -10,6 +10,11 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import {
+  makeBotsPanelRef,
+  selectSelectedRightPanelSurface,
+  useRightPanelStore,
+} from "~/rightPanelStore";
 import { render } from "../../../test/render";
 import { WorkflowInbox } from "./WorkflowInbox";
 
@@ -74,6 +79,10 @@ vi.mock(import("../../state/server"), async (original) => {
         ...actual.serverEnvironment.answerWorkflowQuestion,
         permissionAtom: () => canOperate,
       },
+      rehashWorkflowQuestion: {
+        ...actual.serverEnvironment.rehashWorkflowQuestion,
+        permissionAtom: () => canOperate,
+      },
     },
   };
 });
@@ -105,12 +114,13 @@ vi.mock(import("../../state/query"), async (original) => ({
 }));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => (value: { readonly input: unknown }) => {
+  useAtomCommand: (() => (value: { readonly input: Record<string, unknown> }) => {
     state.commands.push(value.input);
-    if (state.fail === null) state.onAnswer?.();
+    const isRehash = !("choice" in value.input);
+    if (state.fail === null && !isRehash) state.onAnswer?.();
     const result =
       state.fail === null
-        ? AsyncResult.success(undefined)
+        ? AsyncResult.success(isRehash ? { revisionHash: "rehashed-v2" } : undefined)
         : AsyncResult.failure(Cause.fail({ problem: state.fail }));
     return (state.reply ?? Promise.resolve()).then(() => result);
   }) as never,
@@ -177,6 +187,15 @@ vi.mock(import("./WorkflowRunFeed"), async (original) => ({
 }));
 vi.mock("../ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
+}));
+vi.mock("../files/FilePreviewPanel", () => ({
+  default: ({
+    cwd,
+    relativePath,
+  }: {
+    readonly cwd: string;
+    readonly relativePath: string | null;
+  }) => <div data-mock-file-preview={`${cwd}:${relativePath ?? ""}`} />,
 }));
 
 async function desktop() {
@@ -399,5 +418,120 @@ describe("WorkflowInbox", () => {
         revisionHash: "rev-2",
       },
     ]);
+  });
+
+  it("renders ReviewCard with provenance, unsafe-path refusal, note prefill, scoped panel open, and rehash", async () => {
+    setup();
+    await using _ = await desktop();
+    const panelRef = makeBotsPanelRef(environmentId, "C:/workspace/demo");
+    useRightPanelStore.getState().closeAllSurfaces(panelRef);
+    const staged = ".jeongu/bot-staging/r1/s1.png";
+    const review = {
+      version: 1,
+      projectRoot: "C:/workspace/demo",
+      summary: "Two staged slides ready.",
+      items: [
+        {
+          id: "s1",
+          path: staged,
+          targetPath: "drafts/s1.png",
+          label: "Slide 1",
+          status: "changed",
+        },
+        { id: "s2", path: "../outside.png", label: "Unsafe", status: "unchanged" },
+      ],
+      checks: [
+        { label: "Dims", status: "pass", provenance: "cli" },
+        {
+          label: "Copy",
+          status: "fail",
+          provenance: "blind_critic",
+          detail: "Trim",
+          targetItemId: "s1",
+        },
+        { label: "Note", status: "warn", provenance: "self_claim" },
+      ],
+    };
+    state.snapshot = {
+      workflows: [],
+      runs: [run("bot-rev", "Carousel review")],
+      questions: [
+        {
+          runId: "bot-rev",
+          name: "review",
+          askedAt: at(3),
+          thread: null,
+          request: {
+            title: "Approve carousel",
+            choices: ["Approve", "Revise"],
+            revisionHash: "rev-old-1111",
+            data: { review },
+          },
+        },
+      ],
+    };
+    const noop = vi.fn();
+    await using screen = await render(
+      <WorkflowInbox
+        environmentId={environmentId}
+        scope="needs-you"
+        selectedRunId={null}
+        runOpen={false}
+        onOpenRunDetail={noop}
+        onCloseRunDetail={noop}
+        onOpenRun={noop}
+        shownTab={null}
+        onOpenReference={noop}
+        onCloseLinked={noop}
+        onOpenThread={noop}
+        onOpenDefinitions={noop}
+      />,
+    );
+
+    const labels = [
+      "Two staged slides ready.",
+      "drafts/s1.png",
+      "CLI verified",
+      "Blind critic",
+      "Self-reported",
+      "Unsafe path",
+    ];
+    for (const text of labels) await expect.element(screen.getByText(text)).toBeVisible();
+    expect(document.querySelector('[data-review-unsafe-path="../outside.png"]')).not.toBeNull();
+    expect(document.querySelector('button[data-review-path="../outside.png"]')).toBeNull();
+
+    await screen.getByRole("button", { name: staged }).click();
+    expect(
+      selectSelectedRightPanelSurface(useRightPanelStore.getState().byThreadKey, panelRef),
+    ).toMatchObject({ kind: "file", relativePath: staged });
+    await expect
+      .poll(() => document.querySelector(`[data-mock-file-preview="C:/workspace/demo:${staged}"]`))
+      .not.toBeNull();
+
+    const reasonBox = screen.getByRole("textbox", { name: "Reason for Approve carousel" });
+    await screen
+      .getByRole("button", { name: /\+ Tag in note/ })
+      .first()
+      .click();
+    await expect.element(reasonBox).toHaveValue(`[Slide 1] (${staged}) `);
+    await screen.getByRole("button", { name: "Revise", exact: true }).first().click();
+    const expectedNote = `[Slide 1] (${staged})\nRevise (Copy · Slide 1): Trim`;
+    await expect.element(reasonBox).toHaveValue(expectedNote);
+    expect(state.commands).toHaveLength(0);
+
+    await screen.getByRole("button", { name: "Refresh hash" }).click();
+    await expect.element(screen.getByText("rehashed")).toBeVisible();
+    await screen.getByRole("button", { name: /Approve/ }).click();
+    expect(state.commands).toEqual([
+      { runId: "bot-rev", name: "review" },
+      {
+        runId: "bot-rev",
+        name: "review",
+        choice: "Approve",
+        reason: expectedNote,
+        revisionHash: "rehashed-v2",
+      },
+    ]);
+    useRightPanelStore.getState().closeAllSurfaces(panelRef);
   });
 });
