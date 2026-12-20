@@ -1268,8 +1268,9 @@ describe("t3_propose cards", () => {
           const doneAt = DateTime.makeUnsafe(checkIso);
           const meta = { createdBy: "user" as const, creationSource: "web" as const };
           const modelSelection = { instanceId: iid, model: "claude-opus-5-5" };
+          const cid = CommandId.make;
           const settle = (threadId: ThreadId, k: string) =>
-            orch.dispatch({ type: "thread.settle", commandId: CommandId.make(k), threadId });
+            orch.dispatch({ type: "thread.settle", commandId: cid(k), threadId });
           const startRun = (tag: string) =>
             orch.dispatch({
               ...meta,
@@ -1347,16 +1348,18 @@ describe("t3_propose cards", () => {
           );
 
           yield* finishRun("p1");
-          const autoBlocked = yield* orch
-            .dispatch({
-              type: "thread.auto-settle",
-              commandId: CommandId.make("auto:b"),
-              threadId: THREAD,
-              snapshotAt: (yield* orch.getThreadProjection(THREAD)).thread.updatedAt,
-            })
-            .pipe(Effect.flip);
-          assert.instanceOf(autoBlocked, Orchestrator.OrchestratorDispatchError);
-          assert.lengthOf(yield* SettlementHolds.listActiveSettlementHolds(THREAD, checkIso), 2);
+          yield* startRun("u1");
+          yield* finishRun("u1");
+          const snapshotAt = (yield* orch.getThreadProjection(THREAD)).thread.updatedAt;
+          const auto = orch.dispatch({
+            type: "thread.auto-settle",
+            commandId: cid("a"),
+            threadId: THREAD,
+            snapshotAt,
+          });
+          assert.instanceOf(yield* Effect.flip(auto), Orchestrator.OrchestratorDispatchError);
+          const pair = [card1, card2].map((c) => `proposal_card:${c.cardId}:null`).toSorted();
+          assert.deepStrictEqual((yield* holdsOf(THREAD)).toSorted(), pair);
 
           assert.strictEqual(yield* answer(shown1.turnItemId, "approve"), "ok");
           assert.deepStrictEqual(
@@ -1383,11 +1386,7 @@ describe("t3_propose cards", () => {
           assert.deepStrictEqual(yield* holdsOf(THREAD), []);
           yield* sql`INSERT INTO jeongu_settlement_holds (thread_id, hold_kind, hold_key, reason, created_at, expires_at) VALUES (${m}, 'proposal_card', 'c:m', 'p', ${checkIso}, NULL), (${m}, 'timer', 't1', 't', ${checkIso}, NULL), (${d}, 'proposal_card', 'c:d', 'p', ${checkIso}, NULL), (${o}, 'proposal_card', 'c:o', 'p', ${checkIso}, NULL)`;
           yield* settle(m, "s:m");
-          yield* orch.dispatch({
-            type: "thread.delete",
-            commandId: CommandId.make("d:1"),
-            threadId: d,
-          });
+          yield* orch.dispatch({ type: "thread.delete", commandId: cid("d:1"), threadId: d });
           yield* checkOthers();
           yield* sql`INSERT INTO jeongu_settlement_holds (thread_id, hold_kind, hold_key, reason, created_at, expires_at) VALUES (${m}, 'proposal_card', 'o-s', 'b2', ${checkIso}, NULL), (${d}, 'proposal_card', 'o-d', 'b2', ${checkIso}, NULL)`;
         }).pipe(
