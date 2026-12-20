@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import { CLAUDE_SAFETY_FLOOR_SOURCE } from "./claudeSafetyFloorSource.ts";
 import {
   ANTIGRAVITY_INTERROGATE_ALWAYS_ALLOWED_TOOLS,
   ANTIGRAVITY_INTERROGATE_CONDITIONAL_ALLOWED_TOOLS,
@@ -39,34 +40,41 @@ function guardSource(): string {
   const deny = JSON.stringify(
     JSON.stringify({ decision: "deny", reason: INTERROGATE_DENY_MESSAGE }),
   );
-  return `import fs from "node:fs";
+  return `import * as NodeOS from "node:os";
+${CLAUDE_SAFETY_FLOOR_SOURCE.trimEnd()}
+
 const ALWAYS = new Set(${always}), COND = ${conditional}, T3_MCP = new RegExp(${t3McpPattern}), PASS = '{}', DENY = ${deny};
+const READ_MAP = new Set(["read_file", "view_file", "list_dir"]), WRITE_MAP = new Set(["write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"]);
 let done = false;
-const emit = (j) => {
-  if (done) return;
-  done = true;
-  try { process.stdout.write(j + "\\n"); } catch {}
-  process.exit(0);
+const emit = (j) => { if (done) return; done = true; try { process.stdout.write(j + "\\n"); } catch {} process.exit(0); };
+const firstStr = (a, keys) => keys.map((k) => a[k]).find((v) => typeof v === "string" && v.trim().length > 0);
+const checkAntigravitySafetyFloor = (name, args) => {
+  const userHome = process.env.USERPROFILE || process.env.HOME || NodeOS.homedir() || "", cwd = firstStr(args, ["Cwd", "cwd"]) ?? process.cwd();
+  if (name === "grep_search" && Array.isArray(args.Includes)) {
+    const searchPath = firstStr(args, ["SearchPath", "path"]);
+    for (const g of args.Includes) { const v = typeof g === "string" ? evaluateClaudeSafetyFloor({ toolName: "Grep", toolInput: { path: searchPath, glob: g }, userHome, cwd }) : null; if (v) return v; }
+  }
+  const [toolName, toolInput] = READ_MAP.has(name) ? ["Read", { file_path: firstStr(args, ["Path", "AbsolutePath", "DirectoryPath", "file_path", "path"]) }]
+    : WRITE_MAP.has(name) ? ["Write", { file_path: firstStr(args, ["Path", "TargetFile", "file_path", "path"]) }]
+    : name === "grep_search" ? ["Grep", { path: firstStr(args, ["SearchPath", "path"]), glob: firstStr(args, ["glob"]), pattern: firstStr(args, ["Query", "pattern"]) }]
+    : name === "find_by_name" ? ["Glob", { path: firstStr(args, ["SearchDirectory", "path"]), pattern: firstStr(args, ["Pattern", "pattern"]) }]
+    : name === "run_command" ? ["Bash", { command: firstStr(args, ["CommandLine", "command"]) }] : [name, args];
+  return evaluateClaudeSafetyFloor({ toolName, toolInput, userHome, cwd });
 };
-process.on("uncaughtException", () => emit(DENY));
-process.on("unhandledRejection", () => emit(DENY));
+process.on("uncaughtException", () => emit(DENY)); process.on("unhandledRejection", () => emit(DENY));
 try {
-  const sp = process.env.${JEONGU_INTERROGATE_STATE_ENV}, tid = process.env.T3CODE_THREAD_ID;
-  if (!sp || !tid) emit(PASS);
-  let raw;
-  try { raw = fs.readFileSync(sp, "utf8"); } catch (e) { if (e?.code === "ENOENT") emit(PASS); throw e; }
-  const st = JSON.parse(raw);
-  if (!st || typeof st !== "object" || Array.isArray(st) || !st.threads || typeof st.threads !== "object" || Array.isArray(st.threads)) throw new Error("bad state");
-  if (st.threads[tid] !== true) emit(PASS);
-  const p = JSON.parse(fs.readFileSync(0, "utf8"));
-  if (!p || typeof p !== "object" || Array.isArray(p)) emit(DENY);
-  const c = "toolCall" in p ? p.toolCall : p;
-  if (!c || typeof c !== "object" || Array.isArray(c)) emit(DENY);
+  let interrogate = false, p = null; const sp = process.env.${JEONGU_INTERROGATE_STATE_ENV}, tid = process.env.T3CODE_THREAD_ID;
+  if (sp && tid) {
+    let raw = null; try { raw = NodeFS.readFileSync(sp, "utf8"); } catch (e) { if (e?.code !== "ENOENT") throw e; }
+    if (raw !== null) { const st = JSON.parse(raw); if (!st || typeof st !== "object" || Array.isArray(st) || !st.threads || typeof st.threads !== "object" || Array.isArray(st.threads)) throw new Error("bad state"); interrogate = st.threads[tid] === true; }
+  }
+  try { p = JSON.parse(NodeFS.readFileSync(0, "utf8")); } catch { emit(interrogate ? DENY : PASS); }
+  const c = p && typeof p === "object" && !Array.isArray(p) ? ("toolCall" in p ? p.toolCall : p) : null;
+  if (!c || typeof c !== "object" || Array.isArray(c)) emit(interrogate ? DENY : PASS);
   const n = typeof c.name === "string" ? c.name : typeof c.tool_name === "string" ? c.tool_name : "";
   const a = c.args && typeof c.args === "object" && !Array.isArray(c.args) ? c.args : c.tool_input && typeof c.tool_input === "object" && !Array.isArray(c.tool_input) ? c.tool_input : {};
-  const rule = Object.hasOwn(COND, n) ? COND[n] : null;
-  const ok = ALWAYS.has(n) || T3_MCP.test(n) || (rule !== null && typeof a[rule.arg] === "string" && rule.values.includes(a[rule.arg]));
-  emit(ok ? PASS : DENY);
+  if (interrogate) { const rule = Object.hasOwn(COND, n) ? COND[n] : null; if (!(ALWAYS.has(n) || T3_MCP.test(n) || (rule !== null && typeof a[rule.arg] === "string" && rule.values.includes(a[rule.arg])))) emit(DENY); }
+  const violation = checkAntigravitySafetyFloor(n, a); emit(violation ? JSON.stringify({ decision: "deny", reason: violation.reason }) : PASS);
 } catch { emit(DENY); }
 `;
 }

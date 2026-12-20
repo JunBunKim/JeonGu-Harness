@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { isPathWithinRoot } from "./claudeSafetyFloor.ts";
+import { isPathWithinRoot } from "./claudeSafetyFloor.mjs";
 import { getFsErrorCode } from "./workflowRoomLog.ts";
 import { resolveReviewCheckProvenance, type WorkflowStepAuditRecord } from "./workflowStepAudit.ts";
 

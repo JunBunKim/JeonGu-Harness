@@ -11,7 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { isPathWithinRoot, resolvePath } from "./claudeSafetyFloor.ts";
+import { isPathWithinRoot, resolvePath } from "./claudeSafetyFloor.mjs";
 import { boundLogId } from "./workflowRoomLog.ts";
 
 export { WorkflowRolePolicy };

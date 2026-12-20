@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import { newProjectFolderName } from "@t3tools/shared/path";
 import * as Schema from "effect/Schema";
 
-import { isPathWithinRoot } from "./claudeSafetyFloor.ts";
+import { isPathWithinRoot } from "./claudeSafetyFloor.mjs";
 
 const fsP = NodeFS.promises;
 

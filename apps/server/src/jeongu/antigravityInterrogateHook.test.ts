@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Hook from "./antigravityInterrogateHook.ts";
+import { CLAUDE_SAFETY_FLOOR_SOURCE } from "./claudeSafetyFloorSource.ts";
 import {
   INTERROGATE_DENY_MESSAGE,
   detectAntigravityInterrogateViolation,
@@ -23,7 +24,7 @@ const runHook = (cmd: string, env: NodeJS.ProcessEnv, input: string) =>
     windowsVerbatimArguments: win,
   });
 
-it.effect("materializes <60-LOC guard, merges hooks.json idempotently, and runs via shell", () =>
+it.effect("materializes shared guard, merges hooks.json idempotently, and runs via shell", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -44,10 +45,10 @@ it.effect("materializes <60-LOC guard, merges hooks.json idempotently, and runs 
     };
     const { guardScriptPath } = yield* Hook.ensureAntigravityInterrogateHook(opts);
     const src = yield* fs.readFileString(guardScriptPath);
-    expect([src.trim().split("\n").length < 60, /from\s+["'](?!node:)/.test(src)]).toEqual([
-      true,
-      false,
-    ]);
+    expect([
+      src.includes(CLAUDE_SAFETY_FLOOR_SOURCE.trimEnd()),
+      /from\s+["'](?!node:)/.test(src),
+    ]).toEqual([true, false]);
     const saved = yield* fs.readFileString(hooksPath);
     yield* Hook.ensureAntigravityInterrogateHook(opts);
     expect(yield* fs.readFileString(hooksPath)).toBe(saved);
@@ -110,6 +111,70 @@ it.effect("materializes <60-LOC guard, merges hooks.json idempotently, and runs 
       expect(runRaw("plan", readStdin), badState).toEqual(denied);
     }
     expect(runRaw("plan", readStdin, at("state dir"))).toEqual(denied);
+
+    yield* fs.writeFileString(statePath, '{"threads":{"plan":true,"norm":false}}');
+    const secondHome = at("gemini home jk12");
+    yield* fs.makeDirectory(path.join(secondHome, "config"), { recursive: true });
+    const h2 = yield* Hook.ensureAntigravityInterrogateHook({ ...opts, geminiHome: secondHome });
+    const e2 = (JSON.parse(yield* fs.readFileString(h2.hooksPath)) as Record<string, Entry>)[
+      Hook.JEONGU_ANTIGRAVITY_HOOK_NAME
+    ]!;
+    const cmd2 = e2.PreToolUse![0]!.hooks[0]!.command;
+    expect([h2.guardScriptPath, Hook.isJeonGuInterrogateHookEntry(e2), cmd2]).toEqual([
+      guardScriptPath,
+      true,
+      cmd,
+    ]);
+    const [fakeHome, docsAt] = [
+      at("fake user"),
+      (...p: ReadonlyArray<string>) => at("fake user", "Documents", ...p),
+    ];
+    for (const d of ["ExistingDir", "UNIFIED AI DOCUMENTS"])
+      yield* fs.makeDirectory(docsAt(d), { recursive: true });
+    const { T3CODE_THREAD_ID: _ignored, ...baseEnv } = env;
+    const floor = (
+      tid: string | undefined,
+      name: string,
+      args: Record<string, unknown>,
+      hc = cmd,
+    ) => {
+      const fEnv = {
+        ...baseEnv,
+        HOME: fakeHome,
+        USERPROFILE: fakeHome,
+        ...(tid ? { T3CODE_THREAD_ID: tid } : {}),
+      };
+      const r = runHook(hc, fEnv, JSON.stringify({ toolCall: { id: "sf", name, args } }));
+      expect(r.status, r.stderr ?? "").toBe(0);
+      return JSON.parse((r.stdout ?? "").trim()) as { decision?: string; reason?: string };
+    };
+    const sh = (CommandLine: string) => ({ CommandLine });
+    for (const [tid, name, args, deny] of [
+      ["norm", "read_file", { Path: ".env" }, true],
+      [undefined, "view_file", { AbsolutePath: "~/.codex/auth.json" }, true],
+      ["plan", "read_file", { Path: ".env.local" }, true],
+      ["norm", "run_command", sh("echo x > .env >> .gitignore"), true],
+      ["norm", "run_command", sh("cat example.com.key"), true],
+      ["norm", "run_command", sh("openssl rsa -in tls.server.key -pubout"), true],
+      ["norm", "run_command", sh("jq -rf private.key data.json"), true],
+      ["norm", "run_command", sh("node script.js -e private.key"), true],
+      ["norm", "write_file", { Path: docsAt("NewProj", "README.md") }, true],
+      [undefined, "replace_file_content", { TargetFile: docsAt("NewProj", "a.ts") }, true],
+      ["norm", "run_command", sh("rm -rf build"), true],
+      [undefined, "run_command", sh("git clean -fd"), true],
+      ["norm", "read_file", { Path: ".env.example" }, false],
+      ["norm", "run_command", sh("echo .env >> sub\\.gitignore"), false],
+      ["norm", "run_command", sh('jq -r ".items[].metadata.key" data.json'), false],
+      ["norm", "run_command", sh('node -e "console.log(e.key)"'), false],
+      ["norm", "write_file", { Path: docsAt("ExistingDir", "notes.md") }, false],
+      ["norm", "write_file", { Path: docsAt("UNIFIED AI DOCUMENTS", "NewProj", "plan.md") }, false],
+      ["norm", "run_command", sh("rm -rf /tmp/jeongu-scratch"), false],
+    ] as const) {
+      const out = floor(tid, name, args);
+      if (deny) expect(out.decision, `${tid ?? "direct"}:${name}`).toBe("deny");
+      else expect(out, `${tid ?? "direct"}:${name}`).toEqual({});
+    }
+    expect(floor("norm", "read_file", { Path: ".env" }, cmd2).decision).toBe("deny");
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

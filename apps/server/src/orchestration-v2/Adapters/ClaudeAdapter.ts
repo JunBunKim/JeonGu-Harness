@@ -107,7 +107,7 @@ import {
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import { INTERROGATE_DENY_MESSAGE, isInterrogateMode } from "../../jeongu/interrogatePolicy.ts";
-import { evaluateClaudeSafetyFloor } from "../../jeongu/claudeSafetyFloor.ts";
+import { evaluateClaudeSafetyFloor } from "../../jeongu/claudeSafetyFloor.mjs";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -866,6 +866,7 @@ export const CLAUDE_INTERROGATE_DISALLOWED_TOOLS = [
   "Bash",
   "PowerShell",
   "Edit",
+  "MultiEdit",
   "Write",
   "NotebookEdit",
 ] as const;
@@ -4300,7 +4301,7 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
   const disList = [
     ...(permissionMode === "plan" && !readOnlyTools ? CLAUDE_INTERROGATE_DISALLOWED_TOOLS : []),
     ...(rp?.disallowedTools ?? []),
-    ...(rp?.readOnly ? [...CLAUDE_INTERROGATE_DISALLOWED_TOOLS, "MultiEdit"] : []),
+    ...(rp?.readOnly ? CLAUDE_INTERROGATE_DISALLOWED_TOOLS : []),
   ];
   const dis = disList.length ? { disallowedTools: [...new Set(disList)] } : {};
   const role = rp ? { rolePolicy: rp } : {};

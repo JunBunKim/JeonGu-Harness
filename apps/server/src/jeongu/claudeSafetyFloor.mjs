@@ -1,8 +1,6 @@
-import type { WorkflowRolePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as NodeFS from "node:fs";
 
-type Violation = { readonly reason: string };
-
-const words = (s: string) => new Set(s.split(" "));
+const words = (s) => new Set(s.split(" "));
 const FILE_TOOLS = words("Read Write Edit MultiEdit NotebookEdit Glob Grep");
 const WRITE_TOOLS = words("Write Edit MultiEdit NotebookEdit");
 const SHELL_TOOLS = words("Bash PowerShell");
@@ -33,36 +31,36 @@ const TOKEN_RE = /(?:"(?:\\"|[^"])*"|'[^']*'|[^\s"'])+/g;
 const TEMP_CI_RE =
   /^(?:%temp%|\$(?:env:temp|\{env:temp\}|temp|\{temp\}|tmp|\{tmp\}|tmpdir|\{tmpdir\})|(?:.*\/)?appdata\/local\/temp)\/.+$/i;
 
-const SECRET_DENY = { reason: "Safety floor blocked secret or credential access." } as const;
+const SECRET_DENY = { reason: "Safety floor blocked secret or credential access." };
 const DOCS_DENY = {
-  reason: "Safety floor blocked writing directly in Documents root; use a subfolder.",
-} as const;
+  reason:
+    "Safety floor blocked creating a new entry directly in Documents root; place new folders under Documents/UNIFIED AI DOCUMENTS.",
+};
 const DELETE_DENY = {
   reason: "Safety floor blocked destructive deletion; archive files or target only a temp folder.",
-} as const;
+};
 
-const stripQ = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, "$2");
-const slash = (s: string) => s.replaceAll("\\", "/");
-const winLike = (s: string) => /^[a-zA-Z]:/.test(s) || s.includes("\\");
-const str = (r: Record<string, unknown>, k: string) =>
-  typeof r[k] === "string" && r[k].trim().length > 0 ? r[k] : undefined;
-const base = (p: string) => {
+const stripQ = (s) => s.trim().replace(/^(['"])(.*)\1$/, "$2");
+const slash = (s) => s.replaceAll("\\", "/");
+const winLike = (s) => /^[a-zA-Z]:/.test(s) || s.includes("\\");
+const str = (r, k) => (typeof r[k] === "string" && r[k].trim().length > 0 ? r[k] : undefined);
+const base = (p) => {
   const t = p.replace(/\/+$/, "");
   return t.slice(t.lastIndexOf("/") + 1);
 };
-const unquote = (tok: string) =>
-  tok.replace(/"((?:\\"|[^"])*)"|'([^']*)'/g, (_, d?: string, s?: string) =>
+const unquote = (tok) =>
+  tok.replace(/"((?:\\"|[^"])*)"|'([^']*)'/g, (_, d, s) =>
     d !== undefined ? d.replaceAll('\\"', '"') : (s ?? ""),
   );
 
-export function resolvePath(raw: string, normHome: string, cwd?: string): string {
+export function resolvePath(raw, normHome, cwd) {
   const exp = normHome ? slash(stripQ(raw)).replace(HOME_RE, normHome) : slash(stripQ(raw));
   const abs = /^[a-zA-Z]:(?:\/|$)/.test(exp) || exp.startsWith("/");
   const s = !abs && cwd ? `${slash(cwd).replace(HOME_RE, normHome)}/${exp}` : exp;
   const m = /^([a-zA-Z]:|\/\/[^/]+\/[^/]+)?(?:\/(.*))?$/.exec(s);
   const prefix = m?.[1] ? `${m[1]}/` : s.startsWith("/") ? "/" : "";
   const rest = m?.[1] ? (m[2] ?? "") : s.startsWith("/") ? s.slice(1) : s;
-  const parts: Array<string> = [];
+  const parts = [];
   for (const seg of rest.split("/")) {
     if (!seg || seg === ".") continue;
     if (seg === "..") {
@@ -73,7 +71,7 @@ export function resolvePath(raw: string, normHome: string, cwd?: string): string
   return prefix ? `${prefix}${parts.join("/")}` : parts.join("/");
 }
 
-function parentDir(p: string): string {
+function parentDir(p) {
   const t = p.replace(/\/+$/, "");
   const i = t.lastIndexOf("/");
   if (i <= 0) return i === 0 ? "/" : "";
@@ -81,12 +79,12 @@ function parentDir(p: string): string {
   return /^[a-zA-Z]:$/.test(d) ? `${d}/` : d;
 }
 
-const isSecretName = (name: string) => {
+const isSecretName = (name) => {
   const l = name.toLowerCase();
   return !!l && !ALLOWED_ENV.has(l) && SECRET_NAME_RE.test(l);
 };
 
-function isSecretPath(raw: string, normHome: string, cwd: string | undefined, ci: boolean) {
+function isSecretPath(raw, normHome, cwd, ci) {
   if (!stripQ(raw)) return false;
   const res = resolvePath(raw, normHome, cwd);
   if (isSecretName(base(res)) || /(?:^|\/)\.(?:t3|jeongu)\/userdata\/secrets(?:\/|$)/i.test(res)) {
@@ -104,7 +102,7 @@ function isSecretPath(raw: string, normHome: string, cwd: string | undefined, ci
   });
 }
 
-const isSecretGlob = (pattern: string) =>
+const isSecretGlob = (pattern) =>
   slash(pattern)
     .split("/")
     .some((seg) => {
@@ -114,17 +112,17 @@ const isSecretGlob = (pattern: string) =>
         : isSecretName(seg);
     });
 
-function isSafeTemp(raw: string): boolean {
+function isSafeTemp(raw) {
   const t = stripQ(raw);
   if (!t || t.includes("$(") || t.includes("`")) return false;
   const n = slash(t).replace(/\/+/g, "/").replace(/\/+$/, "");
   return !/(?:^|\/)\.\.(?:\/|$)/.test(n) && (/^\/tmp\/.+$/.test(n) || TEMP_CI_RE.test(n));
 }
 
-function deleteTargets(cmd: string, args: ReadonlyArray<string>): Array<string> {
-  const out: Array<string> = [];
+function deleteTargets(cmd, args) {
+  const out = [];
   for (let i = 0, raw = false; i < args.length; i += 1) {
-    const a = args[i]!;
+    const a = args[i];
     if (!raw && a === "--") {
       raw = true;
       continue;
@@ -133,7 +131,7 @@ function deleteTargets(cmd: string, args: ReadonlyArray<string>): Array<string> 
       const l = a.toLowerCase();
       const isPsRemove = cmd === "remove-item" || cmd === "ri";
       if (isPsRemove && (l === "-path" || l === "-literalpath")) {
-        if (i + 1 < args.length) out.push(args[++i]!);
+        if (i + 1 < args.length) out.push(args[++i]);
         continue;
       }
       if (isPsRemove && PS_VALUE_FLAGS.has(l)) {
@@ -152,23 +150,23 @@ function deleteTargets(cmd: string, args: ReadonlyArray<string>): Array<string> 
   return out;
 }
 
-function commandHeadIndex(toks: ReadonlyArray<string>): number {
+function commandHeadIndex(toks) {
   let i = 0;
-  while (i < toks.length && (SHELL_PREFIX.has(toks[i]!.toLowerCase()) || /^\w+=/.test(toks[i]!))) {
+  while (i < toks.length && (SHELL_PREFIX.has(toks[i].toLowerCase()) || /^\w+=/.test(toks[i]))) {
     i += 1;
   }
   return i;
 }
 
-const commandName = (tok: string) =>
+const commandName = (tok) =>
   base(slash(tok))
     .toLowerCase()
     .replace(/\.exe$/, "");
 
-function jqFilterIndex(toks: ReadonlyArray<string>, cmdIdx: number): number {
+function jqFilterIndex(toks, cmdIdx) {
   let hasFileFilter = false;
   for (let i = cmdIdx + 1; i < toks.length; i += 1) {
-    const a = toks[i]!;
+    const a = toks[i];
     if (a === "--") return !hasFileFilter && i + 1 < toks.length ? i + 1 : -1;
     if (JQ_TWO_ARG_FLAGS.has(a)) i += 2;
     else if (a === "--from-file" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a)) {
@@ -181,30 +179,23 @@ function jqFilterIndex(toks: ReadonlyArray<string>, cmdIdx: number): number {
   return -1;
 }
 
-function isEchoToGitignore(
-  stmt: string,
-  rawToks: ReadonlyArray<string>,
-  cmdIdx: number,
-  normHome: string,
-  cwd: string | undefined,
-  ci: boolean,
-): boolean {
+function isEchoToGitignore(stmt, rawToks, cmdIdx, normHome, cwd, ci) {
   if (stmt.includes("$(") || stmt.includes("`") || stmt.includes("<(") || stmt.includes(">(")) {
     return false;
   }
   let sawGitignore = false;
   for (let i = cmdIdx + 1; i < rawToks.length; i += 1) {
-    const raw = rawToks[i]!;
+    const raw = rawToks[i];
     if (/^['"]/.test(raw)) continue;
     if (raw.includes("<")) return false;
-    let target: string | undefined;
+    let target;
     if (/^\d*>>?$/.test(raw)) {
       const next = rawToks[++i];
       if (!next) return false;
       target = unquote(next);
     } else {
       const m = /^(.*?)(\d*>>?)(.+)$/.exec(raw);
-      if (m) target = unquote(m[3]!);
+      if (m) target = unquote(m[3]);
       else if (raw.includes(">")) return false;
     }
     if (target !== undefined) {
@@ -220,23 +211,23 @@ function isEchoToGitignore(
   return sawGitignore;
 }
 
-function isGitCleanForce(args: ReadonlyArray<string>): boolean {
+function isGitCleanForce(args) {
   let i = 0;
-  while (i < args.length && args[i] !== "--" && args[i]!.startsWith("-")) {
-    i += GIT_VALUE_FLAGS.has(args[i]!.toLowerCase()) ? 2 : 1;
+  while (i < args.length && args[i] !== "--" && args[i].startsWith("-")) {
+    i += GIT_VALUE_FLAGS.has(args[i].toLowerCase()) ? 2 : 1;
   }
   if (args[i]?.toLowerCase() !== "clean") return false;
   let hasForce = false;
   let hasDryRun = false;
   for (let j = i + 1; j < args.length && args[j] !== "--"; j += 1) {
-    const a = args[j]!;
+    const a = args[j];
     if (a === "--force" || (/^-[a-zA-Z]+$/.test(a) && a.includes("f"))) hasForce = true;
     if (a === "--dry-run" || (/^-[a-zA-Z]+$/.test(a) && a.includes("n"))) hasDryRun = true;
   }
   return hasForce && !hasDryRun;
 }
 
-function checkBashDelete(command: string): Violation | null {
+function checkBashDelete(command) {
   for (const stmt of command.match(STMT_RE) ?? []) {
     INLINE_DEL_RE.lastIndex = 0;
     for (let m = INLINE_DEL_RE.exec(stmt); m !== null; m = INLINE_DEL_RE.exec(stmt)) {
@@ -245,7 +236,7 @@ function checkBashDelete(command: string): Violation | null {
     const toks = (stmt.match(TOKEN_RE) ?? []).map(unquote);
     const i = commandHeadIndex(toks);
     if (i >= toks.length) continue;
-    const cmd = commandName(toks[i]!);
+    const cmd = commandName(toks[i]);
     const args = toks.slice(i + 1);
     if (SUBSHELL_RE.test(cmd)) {
       const fi = args.findIndex((a) => /^[-/](?:c|command)$/i.test(a));
@@ -255,9 +246,9 @@ function checkBashDelete(command: string): Violation | null {
       continue;
     }
     if (cmd === "find" && args.includes("-delete")) {
-      const roots: Array<string> = [];
+      const roots = [];
       for (let j = 0; j < args.length; j += 1) {
-        const a = args[j]!;
+        const a = args[j];
         if (a === "-D") {
           j += 1;
           continue;
@@ -280,8 +271,8 @@ function checkBashDelete(command: string): Violation | null {
   return null;
 }
 
-export function isPathWithinRoot(a: string, b: string, home = "", cwd?: string, ci = false) {
-  const n = (s: string) => resolvePath(s, home, cwd) || (stripQ(s) ? "." : "");
+export function isPathWithinRoot(a, b, home = "", cwd, ci = false) {
+  const n = (s) => resolvePath(s, home, cwd) || (stripQ(s) ? "." : "");
   const fold = ci || winLike(a) || winLike(b);
   const [t, r] = fold ? [n(a).toLowerCase(), n(b).toLowerCase()] : [n(a), n(b)];
   if (!t || !r) return false;
@@ -289,13 +280,40 @@ export function isPathWithinRoot(a: string, b: string, home = "", cwd?: string, 
   return r === "/" || /^[a-zA-Z]:\/$/.test(r) ? t.startsWith(r) : t === r || t.startsWith(`${r}/`);
 }
 
-export function evaluateClaudeSafetyFloor(input: {
-  readonly toolName: string;
-  readonly toolInput: Record<string, unknown>;
-  readonly userHome: string;
-  readonly cwd?: string;
-  readonly rolePolicy?: WorkflowRolePolicy | undefined;
-}): Violation | null {
+function isDocumentsPlacementViolation(raw, normHome, cwd, ci) {
+  const trimmed = stripQ(raw);
+  if (!trimmed || /^(?:\\\\[?.]\\|\/\/[?.]\/|\\\?\?\\)/.test(trimmed)) return false;
+  const resolved = resolvePath(trimmed, normHome, cwd);
+  const docs = `${normHome}/Documents`;
+  const eq = (a, b) => (ci ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (eq(parentDir(resolved), docs)) return true;
+  const realNorm = (p) => {
+    try {
+      return slash(NodeFS.realpathSync(p)).replace(/\/+$/, "");
+    } catch {
+      return p;
+    }
+  };
+  let probe = resolved.replace(/\/+$/, "");
+  let missing = null;
+  while (probe) {
+    try {
+      NodeFS.lstatSync(probe);
+      break;
+    } catch (err) {
+      if (err?.code !== "ENOENT") return false;
+    }
+    const parent = parentDir(probe);
+    if (!parent || parent === probe) return false;
+    missing = base(probe);
+    probe = parent;
+  }
+  return (
+    missing !== null && eq(realNorm(probe), realNorm(docs)) && !eq(missing, "UNIFIED AI DOCUMENTS")
+  );
+}
+
+export function evaluateClaudeSafetyFloor(input) {
   const rp = input.rolePolicy;
   if (rp?.disallowedTools?.includes(input.toolName))
     return { reason: `Role policy blocked "${input.toolName}".` };
@@ -308,7 +326,7 @@ export function evaluateClaudeSafetyFloor(input: {
   if (FILE_TOOLS.has(input.toolName)) {
     const paths = ["file_path", "notebook_path", "path"]
       .map((k) => str(input.toolInput, k))
-      .filter((v): v is string => v !== undefined);
+      .filter((v) => v !== undefined);
     if (paths.some((p) => isSecretPath(p, normHome, input.cwd, ci || winLike(p)))) {
       return SECRET_DENY;
     }
@@ -322,16 +340,14 @@ export function evaluateClaudeSafetyFloor(input: {
       return SECRET_DENY;
     }
     if (WRITE_TOOLS.has(input.toolName) && normHome) {
-      const docs = `${normHome}/Documents`;
-      const hit = paths.some((p) => {
-        const parent = parentDir(resolvePath(p, normHome, input.cwd));
-        return ci || winLike(p) ? parent.toLowerCase() === docs.toLowerCase() : parent === docs;
-      });
-      if (hit) return DOCS_DENY;
+      if (
+        paths.some((p) => isDocumentsPlacementViolation(p, normHome, input.cwd, ci || winLike(p)))
+      ) {
+        return DOCS_DENY;
+      }
     }
     const roots = rp?.writeRoots;
-    const inRoot = (p: string) =>
-      roots!.some((r) => isPathWithinRoot(p, r, normHome, input.cwd, ci));
+    const inRoot = (p) => roots.some((r) => isPathWithinRoot(p, r, normHome, input.cwd, ci));
     if (WRITE_TOOLS.has(input.toolName) && roots && (!paths.length || !paths.every(inRoot)))
       return { reason: "Role policy blocked write outside allowed writeRoots." };
     return null;
@@ -347,7 +363,7 @@ export function evaluateClaudeSafetyFloor(input: {
       const rawToks = stmt.match(TOKEN_RE) ?? [];
       const toks = rawToks.map(unquote);
       const cmdIdx = commandHeadIndex(toks);
-      const cmd = cmdIdx < toks.length ? commandName(toks[cmdIdx]!) : "";
+      const cmd = cmdIdx < toks.length ? commandName(toks[cmdIdx]) : "";
       if (ECHO_CMDS.has(cmd) && isEchoToGitignore(stmt, rawToks, cmdIdx, normHome, input.cwd, ci)) {
         continue;
       }
@@ -356,14 +372,13 @@ export function evaluateClaudeSafetyFloor(input: {
       let nextIsCodeExpr = false;
       let sawEvalPositional = false;
       for (let i = 0; i < toks.length; i += 1) {
-        const rawTok = toks[i]!;
+        const rawTok = toks[i];
         if (isGit && (rawTok === "-m" || rawTok === "--message")) {
           i += 1;
           continue;
         }
         if (isGit && rawTok.startsWith("--message=")) continue;
-        let codeKind: "jq" | "eval" | undefined =
-          i === jqIdx ? "jq" : nextIsCodeExpr ? "eval" : undefined;
+        let codeKind = i === jqIdx ? "jq" : nextIsCodeExpr ? "eval" : undefined;
         nextIsCodeExpr = false;
         let exprTok = rawTok;
         if (codeKind === undefined && i > cmdIdx && !sawEvalPositional) {

@@ -1,5 +1,7 @@
 import "vite-plus/test/config";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- tsdown needs the asset path when it reads this config.
+import * as NodeFS from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
 
@@ -21,6 +23,7 @@ export { shouldBundleCliDependency };
 
 const repoEnv = loadRepoEnv();
 const serverManifestPath = NodePath.join(import.meta.dirname, "package.json");
+const jeonguDir = NodePath.join(import.meta.dirname, "src/jeongu");
 // The desktop packager passes APP_VERSION; it can equal the manifest at a commit tagged otherwise.
 const buildVersion =
   process.env.APP_VERSION?.trim() ||
@@ -98,6 +101,21 @@ export default mergeConfig(
             return {
               code: JSON.stringify({ ...packageJson, version: buildVersion }),
               moduleType: "json",
+            };
+          },
+        },
+        {
+          name: "t3code:safety-floor-source",
+          load(id) {
+            if (NodePath.resolve(id) !== NodePath.join(jeonguDir, "claudeSafetyFloorSource.ts"))
+              return;
+            const src = NodeFS.readFileSync(
+              NodePath.join(jeonguDir, "claudeSafetyFloor.mjs"),
+              "utf8",
+            );
+            return {
+              code: `export const CLAUDE_SAFETY_FLOOR_SOURCE = ${JSON.stringify(src)};`,
+              moduleType: "js",
             };
           },
         },

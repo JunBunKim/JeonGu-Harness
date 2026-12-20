@@ -1,6 +1,11 @@
+// oxlint-disable effecttsgo/node-builtin-import -- real temp Documents/ directory tests new_top_entry lstat/junction invariants.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { evaluateClaudeSafetyFloor } from "./claudeSafetyFloor.ts";
+import { evaluateClaudeSafetyFloor } from "./claudeSafetyFloor.mjs";
 
 const HOME = "C:\\Users\\junny";
 const CWD = `${HOME}\\repo`;
@@ -104,7 +109,6 @@ describe("evaluateClaudeSafetyFloor", () => {
     ["Read", { file_path: "apps/server/src/index.ts" }],
     ["Read", { file_path: `${DOCS}\\existing.md` }],
     ["Write", { file_path: `${DOCS}\\UNIFIED AI DOCUMENTS\\plan.md` }],
-    ["Edit", { file_path: `${DOCS}\\MyProject\\notes.md` }],
     ["Bash", { command: "git status" }],
     ["Bash", { command: "vp test run apps/server/src/jeongu/claudeSafetyFloor.test.ts" }],
     ["Bash", { command: "cat .env.example" }],
@@ -127,5 +131,43 @@ describe("evaluateClaudeSafetyFloor", () => {
     ["Bash", { command: `python -c "import shutil; shutil.rmtree('${TMP_WIN}')"` }],
   ] as const)("allows safe call: %s %j", (toolName, toolInput) => {
     expect(run(toolName, toolInput)).toBeNull();
+  });
+
+  it("enforces Documents new_top_entry on real filesystem", () => {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jeongu-docs-"));
+    const at = (...p: ReadonlyArray<string>) => NodePath.join(home, "Documents", ...p);
+    const [unified, existing, linked] = [at("UNIFIED AI DOCUMENTS"), at("Existing"), at("Linked")];
+    try {
+      const kind = HostProcess.Platform.defaultValue() === "win32" ? "junction" : "dir";
+      for (const dir of [unified, existing]) NodeFS.mkdirSync(dir, { recursive: true });
+      NodeFS.symlinkSync(unified, linked, kind);
+      const ck = (toolName: string, file_path: string) =>
+        evaluateClaudeSafetyFloor({
+          toolName,
+          toolInput: { file_path },
+          userHome: home,
+          cwd: home,
+        });
+      for (const [t, p] of [
+        ["Write", at("NewProj", "README.md")],
+        ["Edit", at("NewProj", "nested", "a.md")],
+        ["MultiEdit", NodePath.join(existing, "..", "NewProj", "a.md")],
+      ] as const) {
+        expect(ck(t, p)?.reason).toMatch(/Documents root/i);
+      }
+      for (const [t, p] of [
+        ["Edit", at("Existing", "notes.md")],
+        ["Write", at("Existing", "new-sub", "plan.md")],
+        ["Write", at("Linked", "new-sub", "notes.md")],
+        ["Write", at("UNIFIED AI DOCUMENTS", "NewProj", "plan.md")],
+      ] as const) {
+        expect(ck(t, p)).toBeNull();
+      }
+    } finally {
+      try {
+        NodeFS.unlinkSync(linked);
+      } catch {}
+      NodeFS.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

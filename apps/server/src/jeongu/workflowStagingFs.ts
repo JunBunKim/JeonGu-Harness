@@ -6,7 +6,7 @@ import { normalizeProjectPathForComparison as normCmp } from "@t3tools/shared/pa
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { RunContext, step } from "../workflows/workflow.ts";
-import { isPathWithinRoot } from "./claudeSafetyFloor.ts";
+import { isPathWithinRoot } from "./claudeSafetyFloor.mjs";
 import { getFsErrorCode } from "./workflowRoomLog.ts";
 import { WorkflowTeamError } from "./workflowTeamHelpers.ts";
 

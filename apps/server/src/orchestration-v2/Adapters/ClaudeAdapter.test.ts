@@ -1331,6 +1331,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
           "Bash",
           "PowerShell",
           "Edit",
+          "MultiEdit",
           "Write",
           "NotebookEdit",
         ]);

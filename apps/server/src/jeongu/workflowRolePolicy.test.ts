@@ -4,7 +4,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { evaluateClaudeSafetyFloor } from "./claudeSafetyFloor.ts";
+import { evaluateClaudeSafetyFloor } from "./claudeSafetyFloor.mjs";
 import { runJeonGuMigrations } from "./JeonGuMigrations.ts";
 import * as RP from "./workflowRolePolicy.ts";
 
