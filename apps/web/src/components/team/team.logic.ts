@@ -21,6 +21,7 @@ export interface Bot {
   };
   readonly may: ReadonlyArray<string>;
   readonly mayNot: ReadonlyArray<string>;
+  readonly paused?: boolean;
 }
 
 /** A profile that cannot be shown, and why, naming the file and the field. */
@@ -62,6 +63,7 @@ export function parseBotProfile(text: string, file: string): Bot | BotProfilePro
     ["model", isText(model.instanceId) && isText(model.model) && Array.isArray(options)],
     ["may", isTextList(value.may)],
     ["mayNot", isTextList(value.mayNot)],
+    ["paused", value.paused === undefined || typeof value.paused === "boolean"],
   ];
   const missing = checks.find(([, valid]) => !valid);
   if (missing !== undefined) return problem(`${missing[0]} is missing or not valid`);
@@ -82,7 +84,15 @@ export function parseBotProfile(text: string, file: string): Bot | BotProfilePro
     },
     may: isTextList(value.may) ? value.may : [],
     mayNot: isTextList(value.mayNot) ? value.mayNot : [],
+    ...(value.paused === true ? { paused: true } : {}),
   };
+}
+
+/** Updates only `paused` in a valid `team/<bot>/profile.json`, preserving all other fields. */
+export function toggleBotProfilePausedJson(rawText: string, paused: boolean): string | null {
+  const parsed = readJson(rawText);
+  if (!isRecord(parsed)) return null;
+  return `${JSON.stringify({ ...parsed, paused }, null, 2)}\n`;
 }
 
 export const isBotProfileProblem = (value: Bot | BotProfileProblem): value is BotProfileProblem =>

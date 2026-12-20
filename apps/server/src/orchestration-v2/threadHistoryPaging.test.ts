@@ -1869,4 +1869,30 @@ describe("threadHistoryPaging", () => {
       }),
     ).toThrow("Invalid thread history cursor.");
   });
+
+  it("retains off-window pending proposals unless decided or rolled back", () => {
+    const card = (i: number, decision: string, runId: RunId | null = null) => {
+      const row = makeRow(i);
+      const item = {
+        ...row.item,
+        runId,
+        type: "system_notice",
+        message: "Review",
+        proposalCard: { decision },
+      } as OrchestrationV2TurnItem;
+      return { ...row, item };
+    };
+    const full = makeProjection([card(0, "pending"), card(1, "approved"), makeRow(2)]);
+    const { projection } = buildBoundedThreadProjection({
+      projection: {
+        ...full,
+        runs: [{ ...full.runs[0]!, id: RUN, status: "rolled_back" }],
+        turnItems: [...full.turnItems, card(3, "pending", RUN).item],
+      },
+      snapshotSequence: 9,
+      policy: { ...THREAD_HISTORY_PAGE_POLICY, maxItems: 1 },
+    });
+    expect(projection.visibleTurnItems.map((r) => r.sourceItemId)).toEqual(["item-2"]);
+    expect(projection.turnItems.map((item) => item.id).toSorted()).toEqual(["item-0", "item-2"]);
+  });
 });

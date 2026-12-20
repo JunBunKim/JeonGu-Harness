@@ -248,6 +248,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
               ...(options.cachedHistory === undefined
                 ? {}
                 : {
+                    retainsProposals: true,
                     historyCursor: options.cachedHistory.historyCursor,
                     hasMoreHistory: options.cachedHistory.hasMoreHistory,
                     ...(options.cachedHistory.latestLocalTurnOrdinal === undefined
@@ -479,6 +480,20 @@ const deleted = (sequence = 3): OrchestrationV2ThreadStreamItem => {
 };
 
 describe("EnvironmentThreads", () => {
+  it.effect("refreshes a bounded cache predating proposal retention before going live", () =>
+    Effect.gen(function* () {
+      const history = { historyCursor: "older", hasMoreHistory: true };
+      const h = yield* makeHarness({
+        loadCached: Effect.succeedSome({ ...snapshot(v2Projection), ...history }),
+        socketSnapshots: true,
+        httpSnapshot: { _tag: "present", snapshot: snapshot(BASE_PROJECTION, 2), history },
+      });
+      const live = yield* awaitThreadState(h.observed, (s) => s.status === "live");
+      expect(yield* Ref.get(h.loaderCalls)).toBe(1);
+      expect(Option.getOrThrow(live.data)).toEqual(BASE_PROJECTION);
+    }),
+  );
+
   it.effect.each([
     ["disk", false],
     ["retained", false],
@@ -606,6 +621,7 @@ describe("EnvironmentThreads", () => {
         {
           projection: BASE_PROJECTION,
           snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
+          retainsProposals: true,
           historyCursor: null,
           hasMoreHistory: false,
           latestLocalTurnOrdinal: null,

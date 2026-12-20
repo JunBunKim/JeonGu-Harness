@@ -1,6 +1,7 @@
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2ProposalCard,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
@@ -365,6 +366,21 @@ describe("threadHistoryMerge", () => {
       "item-3",
     ]);
     expect(next?.visibleTurnItems[3]?.item).toEqual(liveItem);
+  });
+
+  it("shows a retained proposal once at its original position when paged in", () => {
+    const old = row(1);
+    const item = {
+      ...old.item,
+      type: "system_notice" as const,
+      message: "Review",
+      proposalCard: { decision: "pending" } as OrchestrationV2ProposalCard,
+    };
+    const held = { ...v2Projection, turnItems: [item, row(2).item], visibleTurnItems: [row(2)] };
+    const page = [row(0), { ...old, item }];
+    const merged = mergeOlderHistoryIntoProjection(held, page);
+    expect(merged.visibleTurnItems.map((r) => r.item)).toEqual([row(0).item, item, row(2).item]);
+    expect(mergeOlderHistoryIntoProjection(merged, page)).toEqual(merged);
   });
 
   // regression: #25806 a pending question card retained outside the window shows when paged in

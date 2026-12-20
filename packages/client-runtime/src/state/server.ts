@@ -1738,6 +1738,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:workflows:list-by-tag",
       tag: WS_METHODS.workflowsListByTag,
     }),
+    workflowThreadEnforcement: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:thread-enforcement",
+      tag: WS_METHODS.workflowsGetThreadEnforcement,
+    }),
     workflowRunsAbout,
     workflowRunsAboutEverywhere,
     // Read again whenever the server loads the files or finds them wrong, which `revision` says.
@@ -2175,6 +2179,14 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.projectId, input.idempotencyKey]),
+      },
+    }),
+    appendRoomNote: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:append-room-note",
+      tag: WS_METHODS.workflowsAppendRoomNote,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
       },
     }),
     resumeWorkflowRun: createEnvironmentRpcCommand(runtime, {

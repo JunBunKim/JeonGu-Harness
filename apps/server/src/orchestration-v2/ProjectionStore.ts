@@ -11542,11 +11542,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             const detachedPrompt = yield* readDetachedPrompt(threadId, projection, options);
             // Pending requests outlive their turn's window; clients read their prompt from the card.
             const retainedIds = new Set(projection.turnItems.map((item) => item.id));
+            const proposals = yield* sql<PayloadRow>`
+              SELECT item.payload_json
+              FROM orchestration_v2_projection_turn_items AS item
+                INDEXED BY orchestration_v2_projection_turn_items_conversation_idx
+              WHERE item.thread_id = ${threadId}
+                AND item.type NOT IN ${CONVERSATION_INDEX_EXCLUDED_TYPES}
+                AND item.type = 'system_notice'
+                AND json_extract(item.payload_json, '$.proposalCard.decision') = 'pending'
+                AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runs AS run
+                  WHERE run.thread_id = item.thread_id AND run.run_id = item.run_id
+                    AND run.status = 'rolled_back'
+                )
+            `;
             const pendingCards = (yield* decodeRows(
               decodeTurnItemPayload,
               threadId,
             )(
-              yield* sql<PayloadRow>`
+              (yield* sql<PayloadRow>`
                 SELECT item.payload_json
                 FROM orchestration_v2_projection_runtime_requests AS request
                 CROSS JOIN orchestration_v2_projection_turn_items AS item
@@ -11555,7 +11569,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND json_extract(item.payload_json, '$.requestId') = request.runtime_request_id
                 WHERE request.thread_id = ${threadId} AND request.status = 'pending'
                   AND item.thread_id = ${threadId}
-              `,
+              `).concat(proposals),
             )).filter((item) => !retainedIds.has(item.id));
             const windowProjection =
               pendingCards.length === 0

@@ -47,6 +47,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
+import type { StoredOrchestrationThreadSnapshot } from "../platform/orchestrationCache.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
@@ -172,7 +173,7 @@ function snapshotToPersist(
   projection: OrchestrationV2ThreadProjection,
   history: ThreadHistoryMeta,
   acceptsBoundedSnapshots: boolean,
-): OrchestrationV2ThreadDetailSnapshot {
+): typeof StoredOrchestrationThreadSnapshot.Type.snapshot {
   // A complete bounded snapshot still proves paging support. Retain that evidence
   // so a thread that grows while closed can resume with a bounded fallback.
   if (
@@ -184,6 +185,7 @@ function snapshotToPersist(
     return {
       snapshotSequence,
       projection,
+      retainsProposals: true,
       historyCursor: history.historyCursor,
       hasMoreHistory: history.hasMoreHistory,
       latestLocalTurnOrdinal: history.latestLocalTurnOrdinal,
@@ -395,10 +397,16 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           ),
         )
       : Option.none<OrchestrationV2ThreadDetailSnapshot>();
-  // Old bounded caches can omit a pending question's card; replay alone cannot restore it.
+  // Replay won't resend pending cards that were already missing at the saved cursor.
+  const legacyWindow = Option.exists(
+    loaded,
+    (s: typeof StoredOrchestrationThreadSnapshot.Type.snapshot) =>
+      !s.retainsProposals &&
+      (s.hasMoreHistory !== undefined || Boolean(s.historyCursor ?? s.historyGapCursor)),
+  );
   const cached = Option.filter(
     loaded,
-    (snapshot) => !hasMissingPendingQuestionCard(snapshot.projection),
+    (snapshot) => !legacyWindow && !hasMissingPendingQuestionCard(snapshot.projection),
   );
   const cachedThread = Option.map(cached, (snapshot) =>
     restoreCachedProjectionVisibility(snapshot.projection),
@@ -1764,6 +1772,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         // A server that pages snapshots sends the same bounded window over the
         // socket, so a cold open can skip the HTTP round trip.
         const socketOnly =
+          !legacyWindow &&
           !recheckDeletion &&
           Option.isNone(current.data) &&
           canLoadHistory &&
