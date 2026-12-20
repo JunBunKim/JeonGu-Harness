@@ -84,6 +84,7 @@ export function ReviewItemPreview({
             selectedFilePending: beforeFilePending ?? false,
           }
         : null;
+    const paneKey = `${previewKey}${ov ? `:before:${path}` : ""}`;
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {showCompare && (
@@ -92,11 +93,7 @@ export function ReviewItemPreview({
           </div>
         )}
         <Suspense fallback={null}>
-          <FilePreviewPanel
-            {...fileProps}
-            {...ov}
-            key={`${previewKey}${ov ? `:before:${path}` : ""}`}
-          />
+          <FilePreviewPanel {...fileProps} {...ov} key={paneKey} />
         </Suspense>
       </div>
     );
