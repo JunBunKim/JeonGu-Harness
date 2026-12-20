@@ -133,23 +133,37 @@ export const toggleBotQuickDmPin = (
     ? pins.filter((p) => pinKey(p) !== k)
     : [...pins, { ...target, workspaceRoot: normPath(target.workspaceRoot) }];
 };
-export const findPinnedProject = (
+export const resolvePinnedBotTarget = (
   groups: ReadonlyArray<ScopeRailProjectSource>,
   pin: BotQuickDmPin,
 ) => {
   const target = normPath(pin.workspaceRoot);
-  return (
-    groups.find(
-      (g) =>
-        !g.archived &&
-        !g.isScratch &&
-        g.memberProjects.some(
-          (m) =>
-            m.archivedAt == null &&
-            !m.isScratch &&
-            m.environmentId === pin.environmentId &&
-            normPath(m.workspaceRoot) === target,
-        ),
-    ) ?? null
-  );
+  for (const g of groups) {
+    if (g.archived || g.isScratch) continue;
+    const live = g.memberProjects.filter((m) => m.archivedAt == null && !m.isScratch);
+    const member = live.find(
+      (m) => m.environmentId === pin.environmentId && normPath(m.workspaceRoot) === target,
+    );
+    if (member) {
+      return {
+        group: g,
+        member,
+        disambiguate: live.length > 1,
+        sameEnvCount: live.filter((m) => m.environmentId === pin.environmentId).length,
+        search: { bot: pin.botId, env: pin.environmentId, root: target },
+      };
+    }
+  }
+  return null;
+};
+export const formatQuickDmPinLabel = (
+  pin: BotQuickDmPin,
+  resolved: ReturnType<typeof resolvePinnedBotTarget>,
+  envLabel: (id: EnvironmentId) => string,
+) => {
+  const env = envLabel(pin.environmentId);
+  if (!resolved) return `${pin.botId} (${env} · ${tail(pin.workspaceRoot)})`;
+  if (!resolved.disambiguate) return `${resolved.group.displayName} · ${pin.botId}`;
+  const q = resolved.sameEnvCount > 1 ? `${env} · ${normPath(pin.workspaceRoot)}` : env;
+  return `${resolved.group.displayName} (${q}) · ${pin.botId}`;
 };

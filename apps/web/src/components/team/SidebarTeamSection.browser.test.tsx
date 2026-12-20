@@ -189,7 +189,10 @@ describe("SidebarTeamSection", () => {
 
     const reviewerRow = document.querySelector('li[data-team-bot="shot-reviewer"]');
     expect(reviewerRow).not.toBeNull();
-    expect(screen.getByRole("button", { name: /^Shot Reviewer/ }).query()).toBeNull();
+    expect(screen.getByRole("button", { name: /^Shot reviewer/i }).query()).toBeNull();
+    expect(
+      [...reviewerRow!.querySelectorAll("button")].filter((b) => !b.hasAttribute("aria-pressed")),
+    ).toEqual([]);
     expect(reviewerRow!.textContent).toContain("No thread yet");
     expect(reviewerRow!.textContent).not.toContain("Working");
 

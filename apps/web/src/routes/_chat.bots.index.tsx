@@ -154,24 +154,24 @@ function BotsIndexPage() {
           <nav aria-label="Pinned bots" className="flex flex-wrap items-center gap-1.5">
             <span className="text-2xs font-medium text-muted-foreground">Pinned</span>
             {quickPins.map((pin) => {
-              const target = Home.findPinnedProject(groups, pin);
-              const label = target ? `${target.displayName} · ${pin.botId}` : pin.botId;
+              const resolved = Home.resolvePinnedBotTarget(groups, pin);
+              const label = Home.formatQuickDmPinLabel(pin, resolved, envLabel);
               const k = `${pin.environmentId}:${normPath(pin.workspaceRoot)}:${pin.botId}`;
               return (
                 <span key={k} className="inline-flex items-center gap-0.5">
-                  {target ? (
+                  {resolved ? (
                     <Button
                       size="xs"
                       variant="outline"
                       render={
                         <Link
                           to="/bots/$projectKey"
-                          params={{ projectKey: target.projectKey }}
-                          search={{ bot: pin.botId }}
+                          params={{ projectKey: resolved.group.projectKey }}
+                          search={resolved.search}
                         />
                       }
                     >
-                      <span className="max-w-44 truncate">{label}</span>
+                      <span className="max-w-56 truncate">{label}</span>
                     </Button>
                   ) : (
                     <Badge variant="outline">{label}</Badge>
