@@ -65,26 +65,28 @@ describe("jeonguBotsHome.logic", () => {
   });
 
   it("scopes runs, filters project threads across handoffs, and skips parked threads on next", () => {
-    const runs = [
-      { runId: "m", tags: ["project:C:/Work/IG/"] },
-      { runId: "u", tags: [] },
-      { runId: "o", tags: ["project:C:/Work/Shorts"] },
-    ] as never;
-    const qs = [{ runId: "m" }, { runId: "u" }, { runId: "o" }] as never;
-    const sc = Home.scopeWorkflowsToWorkspace(runs, qs, "c:\\work\\ig");
+    const [T, SN] = ["2026-12-20T00:00:00Z", { snoozedUntil: "2099-01-01T00:00:00Z" }];
+    const sc = Home.scopeWorkflowsToWorkspace(
+      [
+        { runId: "m", tags: ["project:C:/Work/IG/"] },
+        { runId: "u", tags: [] },
+        { runId: "o", tags: ["project:C:/Work/Shorts"] },
+      ] as never,
+      [{ runId: "m" }, { runId: "u" }, { runId: "o" }] as never,
+      "c:\\work\\ig",
+    );
     expect([sc.runs.map((r) => r.runId), sc.questions.map((q) => q.runId)]).toEqual([["m"], ["m"]]);
-    const th = (id: string, env: EnvironmentId, pid: string, handoff: unknown = null) => ({
+    const th = (id: string, environmentId: EnvironmentId, projectId: string, extra = {}) => ({
       id,
-      environmentId: env,
-      projectId: pid,
+      environmentId,
+      projectId,
       archivedAt: null,
-      handoff,
+      handoff: null,
       lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+      ...extra,
     });
-    const dep = (env: EnvironmentId, threadId: string) => ({
-      state: "departed",
-      environmentId: env,
-      threadId,
+    const dep = (environmentId: EnvironmentId, threadId: string) => ({
+      handoff: { state: "departed", environmentId, threadId },
     });
     const list = [
       th("t1", A, "p1"),
@@ -93,28 +95,24 @@ describe("jeonguBotsHome.logic", () => {
       th("t4", B, "p2"),
       th("t5", A, "x"),
       th("t6", A, "p1", dep(A, "t5")),
+      th("t7", A, "p1", SN),
     ] as never;
     const refs = [
       { environmentId: A, projectId: "p1" },
       { environmentId: B, projectId: "p2" },
     ] as never;
-    expect(Home.selectProjectCodeThreads(list, refs, new Set()).map((t) => t.id)).toEqual([
-      "t1",
-      "t2",
-      "t4",
-      "t6",
+    const { active, snoozed } = Home.selectProjectCodeThreads(list, refs, new Set(), T);
+    expect([active.map((t) => t.id), snoozed.map((t) => t.id)]).toEqual([
+      ["t1", "t2", "t4", "t6"],
+      ["t7"],
     ]);
     const nxt = [
       { environmentId: A, id: "t1" },
       { environmentId: A, id: "t2", settledOverride: "settled" },
-      { environmentId: A, id: "t3", snoozedUntil: "2099-01-01T00:00:00Z" },
+      { environmentId: A, id: "t3", ...SN },
       { environmentId: B, id: "t4" },
     ] as never;
-    const p1 = Home.planProjectNextThread(
-      nxt,
-      { environmentId: A, threadId: "t1" } as never,
-      "2026-12-20T00:00:00Z",
-    );
+    const p1 = Home.planProjectNextThread(nxt, { environmentId: A, threadId: "t1" } as never, T);
     const p2 = Home.planProjectNextThread(nxt, { environmentId: B, threadId: "t4" } as never);
     expect([p1.map((t) => t.id), p2]).toEqual([["t4"], []]);
   });

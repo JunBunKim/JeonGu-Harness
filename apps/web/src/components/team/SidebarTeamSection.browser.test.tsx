@@ -87,6 +87,7 @@ const fixture = (() => {
         workflow: "bot-team-decision",
         status: "running",
         title: "Foreign",
+        endedAt: null,
         tags: ["bot-team", "project:C:/other/project", "now:shot-reviewer"],
       },
     ],

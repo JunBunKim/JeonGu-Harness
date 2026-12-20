@@ -16,49 +16,53 @@ const byPri = <T extends { needsYou: number; active: number; displayName: string
   b.needsYou - a.needsYou || b.active - a.active || a.displayName.localeCompare(b.displayName);
 
 /** Strict project:<canonicalRoot> attribution only (never assigns untagged runs to a project). */
-export function scopeWorkflowsToWorkspace(
+export const scopeWorkflowsToWorkspace = (
   runs: ReadonlyArray<WorkflowRun>,
   questions: ReadonlyArray<WorkflowQuestion>,
   workspaceRoot: string,
-) {
+) => {
   const target = normPath(workspaceRoot);
-  const scopedRuns = runs.filter((r) =>
-    (r.tags ?? []).some((t) => t.startsWith("project:") && normPath(t.slice(8)) === target),
+  const r = runs.filter((x) =>
+    (x.tags ?? []).some((t) => t.startsWith("project:") && normPath(t.slice(8)) === target),
   );
-  const ids = new Set(scopedRuns.map((r) => r.runId));
-  return { runs: scopedRuns, questions: questions.filter((q) => ids.has(q.runId)) };
-}
-
-export function selectProjectCodeThreads<
-  T extends Parameters<typeof filterVisibleThreadListThreads>[0][number],
->(threads: ReadonlyArray<T>, refs: ReadonlyArray<ScopedProjectRef>, del: ReadonlySet<string>) {
-  const scopedProjectKeys = new Set(refs.map((r) => `${r.environmentId}:${r.projectId}`));
-  return filterVisibleThreadListThreads(threads, {
+  const ids = new Set(r.map((x) => x.runId));
+  return { runs: r, questions: questions.filter((q) => ids.has(q.runId)) };
+};
+type CodeThread = Parameters<typeof filterVisibleThreadListThreads>[0][number] & {
+  readonly snoozedUntil?: string | null;
+};
+export const selectProjectCodeThreads = <T extends CodeThread>(
+  ts: ReadonlyArray<T>,
+  refs: ReadonlyArray<ScopedProjectRef>,
+  del: ReadonlySet<string>,
+  now = new Date().toISOString(),
+) => {
+  const keys = new Set(refs.map((r) => `${r.environmentId}:${r.projectId}`));
+  const vis = filterVisibleThreadListThreads(ts, {
     delegatedUnderParent: del,
-    scopedProjectKeys,
+    scopedProjectKeys: keys,
   });
-}
-
-type Nextable = {
-  readonly environmentId: EnvironmentId;
+  const [active, snoozed]: [T[], T[]] = [[], []];
+  for (const t of vis) (effectiveSnoozed(t as never, { now }) ? snoozed : active).push(t);
+  return { active, snoozed };
+};
+type Nextable = Pick<ScopedThreadRef, "environmentId"> & {
   readonly id: ScopedThreadRef["threadId"];
   readonly settledOverride?: string | null;
   readonly snoozedUntil?: string | null;
 };
-export function planProjectNextThread<T extends Nextable>(
-  threads: ReadonlyArray<T>,
+export const planProjectNextThread = <T extends Nextable>(
+  ts: ReadonlyArray<T>,
   cur: ScopedThreadRef,
   now = new Date().toISOString(),
-) {
-  const i = threads.findIndex(
-    (t) => t.environmentId === cur.environmentId && t.id === cur.threadId,
-  );
+) => {
+  const i = ts.findIndex((t) => t.environmentId === cur.environmentId && t.id === cur.threadId);
   return i < 0
     ? []
-    : threads
+    : ts
         .slice(i + 1)
         .filter((t) => t.settledOverride !== "settled" && !effectiveSnoozed(t as never, { now }));
-}
+};
 
 export const buildAllBoardRows = (
   groups: ReadonlyArray<ScopeRailProjectSource>,
