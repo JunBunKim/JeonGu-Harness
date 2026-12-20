@@ -28,35 +28,46 @@ const requireRunId = (raw?: string) =>
       : Effect.fail(teamErr("INVALID_RUN_ID", id));
   });
 const ArchivedResult = Schema.Struct({ archivedTo: Schema.String });
-const safeRoot = async (root: string) => {
+const safeRoot = async (root: string, other?: string) => {
   const real = root.trim() ? await fs.realpath(root.trim()) : "";
   if (!real || !(await fs.stat(real)).isDirectory()) throw teamErr("UNSAFE_PATH", "projectRoot");
+  if (other !== undefined) {
+    const o = other.trim() ? await fs.realpath(other.trim()) : "";
+    if (!o || normCmp(o) !== normCmp(real)) throw teamErr("UNSAFE_PATH", "projectRoot");
+  }
   return real;
 };
-const walk = async (root: string, rel: string, mode: "dmk" | "dreq") => {
+const walk = async (root: string, rel: string, mode: "dmk" | "dreq" | "fopt") => {
+  const parts = rel.split("/").filter(Boolean);
   let cur = root;
-  for (const part of rel.split("/").filter(Boolean)) {
-    cur = NodePath.join(cur, part);
-    const st = await lstatOrNull(cur);
+  for (let i = 0; i < parts.length; i++) {
+    cur = NodePath.join(cur, parts[i]!);
+    const [st, leaf] = [await lstatOrNull(cur), mode === "fopt" && i === parts.length - 1];
     if (st === null) {
+      if (mode === "fopt") break;
       if (mode === "dmk") await fs.mkdir(cur);
       else throw teamErr("MISSING_FILE", rel);
-    } else if (st.isSymbolicLink() || !st.isDirectory()) throw teamErr("UNSAFE_PATH", rel);
+    } else if (st.isSymbolicLink() || (!leaf && !st.isDirectory()))
+      throw teamErr("UNSAFE_PATH", rel);
   }
   const abs = NodePath.resolve(root, rel);
+  if (!isPathWithinRoot(abs, root)) throw teamErr("UNSAFE_PATH", rel);
+  if (mode === "fopt" && (await lstatOrNull(abs)) === null) return abs;
   const out = await fs.realpath(abs);
-  if (!isPathWithinRoot(abs, root) || !isPathWithinRoot(out, root))
-    throw teamErr("UNSAFE_PATH", rel);
+  if (!isPathWithinRoot(out, root)) throw teamErr("UNSAFE_PATH", rel);
   return out;
 };
-const freeDir = async (root: string, base: string) => {
+const freeDir = async (root: string, base: string, create = true) => {
   await walk(root, BACKUP, "dmk");
   for (let i = 0; i < 8; i++) {
     const rel = i === 0 ? base : `${base}-${NodeCrypto.randomUUID().slice(0, 8)}`;
-    const ok = await fs
-      .mkdir(NodePath.join(root, rel))
-      .then(() => true)
-      .catch((e) => (getFsErrorCode(e) === "EEXIST" ? false : Promise.reject(e)));
+    const abs = NodePath.join(root, rel);
+    const ok = create
+      ? await fs
+          .mkdir(abs)
+          .then(() => true)
+          .catch((e) => (getFsErrorCode(e) === "EEXIST" ? false : Promise.reject(e)))
+      : (await lstatOrNull(abs)) === null;
     if (ok) return rel;
   }
   throw teamErr("BACKUP_COLLISION", base);
@@ -102,7 +113,7 @@ const isOwnedRejectDest = (destDir: string, id: string) => {
     (m[1] === `${id}-rejected` || m[1]!.startsWith(`${id}-rejected-`))
   );
 };
-const writePtr = async (ptrAbs: string, rec: RejectPtr) => {
+const writePtr = async (ptrAbs: string, rec: unknown) => {
   const tmp = `${ptrAbs}.${NodeCrypto.randomUUID().slice(0, 8)}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(rec), "utf8");
   await fs.rename(tmp, ptrAbs);
@@ -183,4 +194,17 @@ export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging"
   },
 );
 
-export const stagingFsInternals = { BACKUP, STAGING, isTeamErr, lstatOrNull, teamErr, walk };
+export const stagingFsInternals = {
+  BACKUP,
+  STAGING,
+  freeDir,
+  isTeamErr,
+  lstatOrNull,
+  requireRunId,
+  safeRoot,
+  teamErr,
+  walk,
+  withLockedRoot,
+  wrapFs,
+  writePtr,
+};

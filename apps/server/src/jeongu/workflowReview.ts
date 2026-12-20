@@ -105,7 +105,7 @@ const feedRecord = (hash: NodeCrypto.Hash, ...parts: ReadonlyArray<string>): voi
   hash.update("\n");
 };
 
-const computeDigestAsync = async (review: WorkflowReviewCardData): Promise<string> => {
+export const computeDigestAsync = async (review: WorkflowReviewCardData): Promise<string> => {
   const hash = NodeCrypto.createHash("sha256");
   const rootRaw = review.projectRoot.trim();
   const realRoot = rootRaw ? await tryRealpath(rootRaw) : null;
