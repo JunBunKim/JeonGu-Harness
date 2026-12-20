@@ -28,6 +28,8 @@ import * as RP from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { jeonguWorkflowCountsAcross } from "../state/jeonguWorkflowCounts";
+import { useEnvironmentQuery } from "../state/query";
+import { serverEnvironment } from "../state/server";
 
 type View = {
   envId: EnvironmentId | null;
@@ -70,18 +72,22 @@ function BotsIndexPage() {
   const activeTab = tab === "board" && showBoard ? "board" : "needs-you";
   const envId = selectedEnv && envIds.includes(selectedEnv) ? selectedEnv : null;
   const awayEnv = selectedEnv && envId === null ? selectedEnv : null;
+  const live = useEnvironmentQuery(
+    envId ? serverEnvironment.workflowsLive({ environmentId: envId, input: {} }) : null,
+  );
+  const pausedRuns = (live.data?.runs ?? []).filter((r) => r.status === "paused");
+  const openQuestions = live.data?.questions.length ?? 0;
   const cur = view.envId === envId ? view : EMPTY;
   const envLabel = (id: EnvironmentId) => presentationById.get(id)?.entry.target.label ?? id;
   const setV = (p: Partial<View>) =>
     setView((v) => ({ ...(v.envId === envId ? v : EMPTY), ...p, envId }));
   const onInboxClick = (ev: React.MouseEvent) => {
-    const nowOpen = isPanelOpen();
     const hitPath = Boolean((ev.target as Element | null)?.closest("[data-review-path]"));
     if (
       widePanel &&
       sidebar.open &&
       !sidebar.isMobile &&
-      nowOpen &&
+      isPanelOpen() &&
       (!openBeforeRef.current || hitPath)
     )
       sidebar.setOpen(false);
@@ -134,11 +140,14 @@ function BotsIndexPage() {
               <SelectValue>{envLabel((envId ?? awayEnv)!)}</SelectValue>
             </SelectTrigger>
             <SelectPopup alignItemWithTrigger={false}>
-              {envIds.map((id) => (
-                <SelectItem key={id} value={id}>
-                  {envLabel(id)}
-                </SelectItem>
-              ))}
+              {envIds.map((id) => {
+                const n = counts.get(id)?.needsYou ?? 0;
+                return (
+                  <SelectItem key={id} value={id}>
+                    {n > 0 ? `${envLabel(id)} (${n})` : envLabel(id)}
+                  </SelectItem>
+                );
+              })}
             </SelectPopup>
           </Select>
         )}
@@ -185,6 +194,28 @@ function BotsIndexPage() {
           }}
           onClick={onInboxClick}
         >
+          {pausedRuns.length > 0 && (
+            <div
+              role="region"
+              aria-label="Paused runs"
+              className="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-warning/5 px-4 py-1.5 text-xs"
+            >
+              <Badge variant="warning">{pausedRuns.length} paused</Badge>
+              <span className="text-muted-foreground">
+                Needs resume · {openQuestions} open questions
+              </span>
+              {pausedRuns.map((r) => (
+                <Button
+                  key={r.runId}
+                  size="xs"
+                  variant={cur.runId === r.runId ? "secondary" : "outline"}
+                  onClick={() => setV({ runId: r.runId, runOpen: true, tab: null })}
+                >
+                  <span className="max-w-44 truncate">{r.title || r.workflow}</span>
+                </Button>
+              ))}
+            </div>
+          )}
           <WorkflowInbox
             key={envId}
             environmentId={envId}

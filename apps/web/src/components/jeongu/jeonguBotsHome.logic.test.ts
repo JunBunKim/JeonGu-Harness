@@ -14,10 +14,12 @@ const g = (
   displayName: string,
   roots: [EnvironmentId, string][],
   archived = false,
+  isScratch = false,
 ) => ({
   projectKey,
   displayName,
   archived,
+  isScratch,
   memberProjects: roots.map(([environmentId, workspaceRoot]) => ({ environmentId, workspaceRoot })),
 });
 const GROUPS = [
@@ -27,30 +29,24 @@ const GROUPS = [
   ]),
   g("shorts", "3D Shorts", [[A, "C:/Work/Shorts"]]),
   g("arch", "Archived", [[A, "C:/Work/Old"]], true),
+  g("scratch", "Scratch", [[B, "/tmp/scratch"]], false, true),
 ];
 
 describe("jeonguBotsHome.logic", () => {
-  it("merges multi-env board rows, gates All Board at >= 2 logical projects, and excludes archived projects", () => {
+  it("merges multi-env rows, gates All Board at >= 2 live projects, and excludes archived/scratch counts", () => {
+    const c = (needsYou: number, active: number, total: number) => ({ needsYou, active, total });
     const one = Home.buildAllBoardRows(
       GROUPS,
       new Map([
-        [A, w({ "C:/Work/IG": { needsYou: 2, active: 1, total: 3 } })],
-        [B, w({ "/work/ig": { needsYou: 1, active: 0, total: 1 } })],
+        [A, w({ "C:/Work/IG": c(2, 1, 3), "C:/Work/Old": c(4, 1, 5) })],
+        [B, w({ "/work/ig": c(1, 0, 1), "/tmp/scratch": c(1, 1, 2) })],
       ]),
     );
     expect(Home.shouldShowAllBoard(one)).toBe(false);
     expect(one).toMatchObject([{ projectKey: "ig", needsYou: 3 }]);
     const two = Home.buildAllBoardRows(
       GROUPS,
-      new Map([
-        [
-          A,
-          w({
-            "C:/Work/IG": { needsYou: 1, active: 2, total: 3 },
-            "C:/Work/Shorts": { needsYou: 3, active: 0, total: 3 },
-          }),
-        ],
-      ]),
+      new Map([[A, w({ "C:/Work/IG": c(1, 2, 3), "C:/Work/Shorts": c(3, 0, 3) })]]),
     );
     expect(Home.shouldShowAllBoard(two)).toBe(true);
     expect(new Set(Home.listSelectableProjects(GROUPS, []).map((p) => p.projectKey))).toEqual(

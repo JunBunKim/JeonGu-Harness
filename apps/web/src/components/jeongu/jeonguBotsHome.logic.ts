@@ -8,43 +8,48 @@ const live = (gs: ReadonlyArray<ScopeRailProjectSource>) =>
 const byPri = <T extends { needsYou: number; active: number; displayName: string }>(a: T, b: T) =>
   b.needsYou - a.needsYou || b.active - a.active || a.displayName.localeCompare(b.displayName);
 
+type BoardRow = {
+  projectKey: string | null;
+  displayName: string;
+  environmentId: EnvironmentId;
+  workspaceRoot: string;
+  needsYou: number;
+  active: number;
+  total: number;
+};
+
 export const buildAllBoardRows = (
   groups: ReadonlyArray<ScopeRailProjectSource>,
   countsByEnv: ReadonlyMap<EnvironmentId, WorkflowCounts>,
 ) => {
-  const byMember = new Map<string, ScopeRailProjectSource>();
-  for (const g of live(groups))
-    for (const m of g.memberProjects)
-      byMember.set(`${m.environmentId}\0${normPath(m.workspaceRoot)}`, g);
-  const rows = new Map<
-    string,
-    {
-      projectKey: string | null;
-      displayName: string;
-      environmentId: EnvironmentId;
-      workspaceRoot: string;
-      needsYou: number;
-      active: number;
-      total: number;
+  const [byMember, hidden, rows] = [
+    new Map<string, ScopeRailProjectSource>(),
+    new Set<string>(),
+    new Map<string, BoardRow>(),
+  ];
+  for (const g of groups)
+    for (const m of g.memberProjects) {
+      const k = `${m.environmentId}\0${normPath(m.workspaceRoot)}`;
+      if (g.archived || g.isScratch) hidden.add(k);
+      else byMember.set(k, g);
     }
-  >();
-  for (const [envId, counts] of countsByEnv) {
-    for (const [root, e] of Object.entries(counts.byProject ?? {})) {
-      const mKey = `${envId}\0${normPath(root)}`;
+  for (const [environmentId, counts] of countsByEnv)
+    for (const [workspaceRoot, e] of Object.entries(counts.byProject ?? {})) {
+      const mKey = `${environmentId}\0${normPath(workspaceRoot)}`;
       const g = byMember.get(mKey);
+      if (!g && hidden.has(mKey)) continue;
       const rk = g ? `g:${g.projectKey}` : `r:${mKey}`;
       const prev = rows.get(rk);
       rows.set(rk, {
         projectKey: g?.projectKey ?? null,
-        displayName: g?.displayName ?? tail(root),
-        environmentId: envId,
-        workspaceRoot: root,
+        displayName: g?.displayName ?? tail(workspaceRoot),
+        environmentId,
+        workspaceRoot,
         needsYou: (prev?.needsYou ?? 0) + e.needsYou,
         active: (prev?.active ?? 0) + e.active,
         total: (prev?.total ?? 0) + e.total,
       });
     }
-  }
   return [...rows.values()].toSorted(byPri);
 };
 
