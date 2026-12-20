@@ -15,24 +15,35 @@ import {
 } from "~/rightPanelStore";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 import { RightPanelTabs } from "../RightPanelTabs";
-import { activeReviewPanelTargetAtom } from "./reviewCard.logic";
+import { activeReviewPanelTargetAtom, type ReviewCardData } from "./reviewCard.logic";
 
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const NOOP = () => undefined;
-const toggleKey = (prev: ReadonlySet<string>, k: string, on: boolean) =>
-  on === prev.has(k) ? prev : new Set(on ? [...prev, k] : [...prev].filter((x) => x !== k));
 const store = () => useRightPanelStore.getState();
 const idOf = (x: { readonly id: string }) => x.id;
+const toggleKey = (prev: ReadonlySet<string>, k: string, on: boolean) =>
+  on === prev.has(k) ? prev : new Set(on ? [...prev, k] : [...prev].filter((x) => x !== k));
 export const makeBotsReviewDraftId = (envId: EnvironmentId, qKey: string) =>
   DraftId.make(`bots-review:${envId}:${qKey}`);
 export const reviewPanelPendingKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
   Atom.keepAlive,
 );
+const normRel = (p: string) => {
+  const parts = p.replaceAll("\\", "/").split("/");
+  return parts.filter((s) => s !== "" && s !== ".").join("/");
+};
 export const hasPendingReviewFiles = (
   keys: ReadonlySet<string>,
   envId: EnvironmentId,
-  root: string,
-) => root !== "" && [...keys].some((k) => k.startsWith(`${envId}:${normPath(root)}:`));
+  review: ReviewCardData | null,
+) => {
+  if (!review?.projectRoot || keys.size === 0) return false;
+  const pfx = `${envId}:${normPath(review.projectRoot)}:`;
+  const ok = new Set(
+    [...review.items, ...review.pinnedInputs].flatMap((f) => (f.pathSafe ? [normRel(f.path)] : [])),
+  );
+  return [...keys].some((k) => k.startsWith(pfx) && ok.has(normRel(k.slice(pfx.length))));
+};
 const TABS_STATIC = {
   widthStorageKey: "t3code:bots-review-panel-width",
   defaultWidth: 440,
@@ -70,16 +81,19 @@ function useActiveReviewPanel(envId: EnvironmentId, qKey: string | null) {
   const t = useAtomValue(activeReviewPanelTargetAtom);
   const cwd = qKey && t?.environmentId === envId && t.questionKey === qKey ? t.cwd : null;
   const ref = cwd && qKey ? makeBotsPanelRef(envId, `${cwd}:${qKey}`) : null;
-  const { isOpen, surfaces, activeSurfaceId } = useRightPanelStore((s) =>
-    selectThreadRightPanelState(s.byThreadKey, ref),
-  );
-  const sel = surfaces.find((x) => x.id === activeSurfaceId) ?? surfaces[0];
-  return { cwd, ref, surfaces, sf: ref && cwd && isOpen && sel?.kind === "file" ? sel : null };
+  const p = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref));
+  const sel = p.surfaces.find((x) => x.id === p.activeSurfaceId) ?? p.surfaces[0];
+  return {
+    cwd,
+    ref,
+    surfaces: p.surfaces,
+    sf: ref && cwd && p.isOpen && sel?.kind === "file" ? sel : null,
+  };
 }
 export const useReviewSheetState = (envId: EnvironmentId, qKey: string | null) => {
-  const inlineWide = useMediaQuery("xl");
+  const wide = useMediaQuery("xl");
   const { ref, sf } = useActiveReviewPanel(envId, qKey);
-  return { open: !inlineWide && sf !== null, close: () => ref && store().closeAllSurfaces(ref) };
+  return { open: !wide && sf !== null, close: () => ref && store().closeAllSurfaces(ref) };
 };
 export function ReviewFilePanel(p: {
   environmentId: EnvironmentId;
@@ -93,13 +107,10 @@ export function ReviewFilePanel(p: {
   const editors = useAtomValue(serverEnvironment.configValueAtom(p.environmentId));
   const [pendingKeys, setPendingKeys] = useAtom(reviewPanelPendingKeysAtom);
   if (!sf || !ref || !cwd || !p.activeQuestionKey) return null;
-  const norm = normPath(cwd);
-  const prefix = `${p.environmentId}:${norm}:`;
-  const pendingIds = new Set(
-    [...pendingKeys].flatMap((k) =>
-      k.startsWith(prefix) ? [`file:${k.slice(prefix.length)}`] : [],
-    ),
-  );
+  const prefix = `${p.environmentId}:${normPath(cwd)}:`;
+  const pendingIds = new Set<string>();
+  for (const k of pendingKeys)
+    if (k.startsWith(prefix)) pendingIds.add(`file:${k.slice(prefix.length)}`);
   const s = store();
   const content = (
     <RightPanelTabs
@@ -119,7 +130,7 @@ export function ReviewFilePanel(p: {
     >
       <Suspense fallback={null}>
         <FilePreviewPanel
-          key={`${p.environmentId}:${norm}:${p.activeQuestionKey}`}
+          key={`${prefix}${p.activeQuestionKey}`}
           environmentId={p.environmentId}
           cwd={cwd}
           projectName={cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd}
@@ -143,8 +154,9 @@ export function ReviewFilePanel(p: {
       </Suspense>
     </RightPanelTabs>
   );
-  if (inlineWide) return content;
-  return (
+  return inlineWide ? (
+    content
+  ) : (
     <div
       role="dialog"
       aria-modal="true"

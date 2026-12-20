@@ -2,7 +2,6 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import {
   EnvironmentId,
-  ThreadId,
   WorkflowRequestError,
   type WorkflowQuestion,
   type WorkflowRun,
@@ -11,13 +10,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import {
-  composerTargetKey,
-  partializeComposerDraftStoreState,
-  useComposerDraftStore,
-} from "~/composerDraftStore";
 import { render } from "../../../test/render";
-import { makeBotsReviewDraftId } from "./ReviewFilePanel";
 import { WorkflowInbox } from "./WorkflowInbox";
 
 const environmentId = EnvironmentId.make("laptop");
@@ -190,23 +183,47 @@ vi.mock(import("./WorkflowRunFeed"), async (original) => ({
 vi.mock("../ChatMarkdown", () => ({
   default: ({ text }: { readonly text: string }) => <div>{text}</div>,
 }));
+type FpProps = { relativePath: string | null; onPendingChange: (f: string, v: boolean) => void };
 vi.mock("../files/FilePreviewPanel", () => ({
-  default: ({
-    relativePath: f,
-    onPendingChange: chg,
-  }: {
-    relativePath: string | null;
-    onPendingChange: (p: string, on: boolean) => void;
-  }) => (
+  default: ({ relativePath: f, onPendingChange: c }: FpProps) => (
     <>
       <output>{f ?? ""}</output>
-      <textarea aria-label="Edit file" onChange={() => f && chg(f, true)} />
-      <button type="button" onClick={() => f && chg(f, false)}>
+      <textarea aria-label="Edit file" onChange={() => f && c(f, true)} />
+      <button type="button" onClick={() => f && c(f, false)}>
         Save file
       </button>
     </>
   ),
 }));
+
+const reviewQ = (id: string, path: string, full?: boolean): WorkflowQuestion => {
+  const items = [{ id: "c1", path, label: "Caption", status: "changed" }];
+  if (full) items.push({ id: "c2", path: "../outside.md", label: "Unsafe", status: "unchanged" });
+  const checks = full
+    ? [
+        {
+          label: "Copy",
+          status: "fail",
+          provenance: "blind_critic",
+          detail: "Trim",
+          targetItemId: "c1",
+        },
+      ]
+    : [];
+  return {
+    ...question(id, full ? 3 : 4),
+    name: "review",
+    request: {
+      title: full ? "Approve carousel" : "Other",
+      choices: full ? ["Approve", "Revise"] : ["Approve"],
+      ...(full ? { choiceDetails: [{ value: "Revise", approves: false }] } : {}),
+      revisionHash: full ? "rev-1" : "rev-o",
+      data: {
+        review: { version: 1, projectRoot: "C:/workspace/demo", summary: "Ready.", items, checks },
+      },
+    },
+  };
+};
 
 async function desktop() {
   const width = window.innerWidth;
@@ -430,54 +447,15 @@ describe("WorkflowInbox", () => {
     ]);
   });
 
-  it("isolates ReviewCard preview per same-project question, keeps excerpts session-only, blocks behind sheet, and guards pending edits", async () => {
+  it("isolates ReviewCard preview per question, blocks behind sheet, and scopes pending edits", async () => {
     setup();
     await using _ = await desktop();
     const [a, b] = [".jeongu/bot-staging/r1/a.md", ".jeongu/bot-staging/r2/b.md"];
-    const mkQ = (id: string, path: string, ex?: boolean) => ({
-      ...question(id, ex ? 3 : 4),
-      name: "review",
-      request: {
-        title: ex ? "Approve carousel" : "Other",
-        choices: ex ? ["Approve", "Revise"] : ["Approve"],
-        ...(ex ? { choiceDetails: [{ value: "Revise", approves: false }] } : {}),
-        revisionHash: ex ? "rev-1" : "rev-o",
-        data: {
-          review: {
-            version: 1,
-            projectRoot: "C:/workspace/demo",
-            summary: "Ready.",
-            items: [
-              { id: "c1", path, label: "Caption", status: "changed" },
-              ...(ex
-                ? [{ id: "c2", path: "../outside.md", label: "Unsafe", status: "unchanged" }]
-                : []),
-            ],
-            checks: [
-              {
-                label: "Copy",
-                status: "fail",
-                provenance: "blind_critic",
-                detail: "Trim",
-                targetItemId: "c1",
-              },
-            ],
-          },
-        },
-      },
-    });
     state.snapshot = {
       workflows: [],
       runs: [run("bot-rev", "Carousel"), run("other-rev", "Other")],
-      questions: [mkQ("bot-rev", a, true), mkQ("other-rev", b)],
+      questions: [reviewQ("bot-rev", a, true), reviewQ("other-rev", b)],
     };
-    const cds = useComposerDraftStore;
-    const dA = makeBotsReviewDraftId(environmentId, "bot-rev:review");
-    const real = { environmentId, threadId: ThreadId.make("real-1") };
-    cds.getState().setPrompt(dA, "quote");
-    cds.getState().setPrompt(real, "keep");
-    const kept = partializeComposerDraftStoreState(cds.getState()).draftsByThreadKey;
-    expect([kept[dA], kept[composerTargetKey(real)]?.prompt]).toEqual([undefined, "keep"]);
     const n = vi.fn();
     await using screen = await render(
       <WorkflowInbox
@@ -503,16 +481,6 @@ describe("WorkflowInbox", () => {
     expect(btn("../outside.md").query()).toBeNull();
     await btn(a).click();
     await expect.element(out(a)).toBeVisible();
-    await userEvent.keyboard("j");
-    await expect.element(out(a)).not.toBeInTheDocument();
-    await btn(b).click();
-    await expect.element(out(b)).toBeVisible();
-    await btn(/Close /)
-      .first()
-      .click();
-    await expect.element(out(a)).not.toBeInTheDocument();
-    await userEvent.keyboard("k");
-    await btn(a).click();
     await browserPage.viewport(960, 800);
     const dlg = screen.getByRole("dialog", { name: "Review file preview" });
     await expect.element(dlg).toBeVisible();
@@ -522,14 +490,25 @@ describe("WorkflowInbox", () => {
     await expect.element(dlg).not.toBeInTheDocument();
     await browserPage.viewport(1280, 800);
     await btn(a).click();
+    await userEvent.keyboard("j");
+    await expect.element(out(a)).not.toBeInTheDocument();
+    await btn(b).click();
+    await expect.element(out(b)).toBeVisible();
+    await btn(/Close b\.md/).click();
+    await expect.element(out(b)).not.toBeInTheDocument();
+    await userEvent.keyboard("k");
+    await btn(a).click();
     await btn("+ Tag in note T", true).click();
     await btn("Revise", true).first().click();
     const note = `[Caption] (${a})\nRevise (Copy · Caption): Trim`;
-    const reasonBox = screen.getByRole("textbox", { name: "Reason for Approve carousel" });
-    await expect.element(reasonBox).toHaveValue(note);
+    const box = screen.getByRole("textbox", { name: "Reason for Approve carousel" });
+    await expect.element(box).toHaveValue(note);
     await userEvent.fill(screen.getByRole("textbox", { name: "Edit file" }), "Draft");
     for (const el of [btn(/Approve/), btn("Refresh hash")]) await expect.element(el).toBeDisabled();
     await expect.element(btn(/2\s+Revise/)).toBeEnabled();
+    await screen.getByRole("option", { name: /^Other / }).click();
+    await expect.element(btn(/Approve/)).toBeEnabled();
+    await screen.getByRole("option", { name: /^Carousel / }).click();
     await btn("Save file").click();
     await btn("Refresh hash").click();
     await btn(/Approve/).click();

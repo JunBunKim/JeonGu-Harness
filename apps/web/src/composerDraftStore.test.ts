@@ -2118,4 +2118,13 @@ describe("composerDraftStore checkout pull request", () => {
 
     expect(toLink()).toBeNull();
   });
+
+  it("omits bots-review drafts from persistence while keeping real thread drafts", () => {
+    const k = DraftId.make(`bots-review:${TEST_ENVIRONMENT_ID}:r1:review`);
+    const real = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("real-keep"));
+    store().setPrompt(k, "excerpt");
+    store().setPrompt(real, "keep");
+    const d = partializeComposerDraftStoreState(useComposerDraftStore.getState()).draftsByThreadKey;
+    expect([d[k], d[composerTargetKey(real)]?.prompt]).toEqual([undefined, "keep"]);
+  });
 });

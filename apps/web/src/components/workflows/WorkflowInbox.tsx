@@ -700,11 +700,7 @@ export function WorkflowInbox({
   };
 
   const reviewSavePending = (req: unknown) =>
-    ReviewPanel.hasPendingReviewFiles(
-      pendingReviewKeys,
-      environmentId,
-      parseReviewCardData(req)?.projectRoot ?? "",
-    );
+    ReviewPanel.hasPendingReviewFiles(pendingReviewKeys, environmentId, parseReviewCardData(req));
   const reviewSheet = ReviewPanel.useReviewSheetState(environmentId, ask?.draftKey ?? null);
 
   const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
@@ -1478,9 +1474,11 @@ export function WorkflowInbox({
                   setIn(current, ask.draftKey, value === "" ? undefined : value),
                 )
               }
-              reviewHash={effectiveRevisionHash(ask)}
-              savePending={reviewSavePending(ask.question.request)}
-              onRehashed={(nextHash) => handleRehashed(ask, nextHash)}
+              reviewCtx={{
+                hash: effectiveRevisionHash(ask),
+                savePending: reviewSavePending(ask.question.request),
+                onRehashed: (nextHash) => handleRehashed(ask, nextHash),
+              }}
               onRetarget={() => retarget(ask)}
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
               onSubmit={(choice) => void submit(selected, choice)}
@@ -1707,9 +1705,7 @@ function InboxPreview({
   narrow,
   onBack,
   onReason,
-  reviewHash,
-  savePending,
-  onRehashed,
+  reviewCtx,
   onRetarget,
   onArm,
   onSubmit,
@@ -1740,9 +1736,11 @@ function InboxPreview({
   readonly narrow: boolean;
   readonly onBack: () => void;
   readonly onReason: (value: string) => void;
-  readonly reviewHash: string | null;
-  readonly savePending: boolean;
-  readonly onRehashed: (nextHash: string) => void;
+  readonly reviewCtx: {
+    hash: string | null;
+    savePending: boolean;
+    onRehashed: (h: string) => void;
+  };
   readonly onRetarget: () => void;
   readonly onArm: (choice: string | null) => void;
   readonly onSubmit: (choice: WorkflowQuestionChoice) => void;
@@ -1858,12 +1856,12 @@ function InboxPreview({
                     questionName={ask.question.name}
                     questionKey={ask.draftKey}
                     review={review}
-                    revisionHash={reviewHash}
+                    revisionHash={reviewCtx.hash}
                     note={reason}
-                    locked={locked || savePending}
+                    locked={locked || reviewCtx.savePending}
                     showTagShortcut
                     onInsertNote={(next) => (onReason(next), reasonRef.current?.focus())}
-                    onRehashed={onRehashed}
+                    onRehashed={reviewCtx.onRehashed}
                   />
                 );
               const decision = parseDecisionCardData(ask.question.request);
@@ -1912,7 +1910,7 @@ function InboxPreview({
               {view.choices.map((choice, index) => {
                 const isArmed = choice.value === armed;
                 const isPending = choice.value === pending;
-                const choiceLocked = locked || (savePending && choice.approves !== false);
+                const choiceLocked = locked || (reviewCtx.savePending && choice.approves !== false);
                 return (
                   <button
                     key={choice.value}
