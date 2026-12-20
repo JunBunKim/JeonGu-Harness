@@ -65,45 +65,45 @@ export function ReviewItemPreview({
     syncAll();
     root.addEventListener("loadedmetadata", onLoaded, true);
     const observer = new MutationObserver(syncAll);
-    observer.observe(root, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["src"],
-    });
+    const opts = { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] };
+    observer.observe(root, opts);
     return () => {
       root.removeEventListener("loadedmetadata", onLoaded, true);
       observer.disconnect();
     };
   }, [seek]);
 
-  const mkPane = (label: string, path: string | null, isBefore = false) => (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {showCompare && (
-        <div className={PANE_HDR}>
-          {label} · <span className="font-mono">{path}</span>
-        </div>
-      )}
-      <Suspense fallback={null}>
-        <FilePreviewPanel
-          {...fileProps}
-          {...(isBefore && path
-            ? {
-                openInShortcutEnabled: false,
-                revealLine: null,
-                revealRequestId: 0,
-                onNavigateFolder: NOOP,
-                folderTrail: undefined,
-                onPendingChange: NOOP,
-                relativePath: path.replaceAll("\\", "/"),
-                selectedFilePending: beforeFilePending ?? false,
-              }
-            : null)}
-          key={`${previewKey}${isBefore && path ? `:before:${path}` : ""}`}
-        />
-      </Suspense>
-    </div>
-  );
+  const mkPane = (label: string, path: string | null, isBefore = false) => {
+    const ov =
+      isBefore && path
+        ? {
+            openInShortcutEnabled: false,
+            revealLine: null,
+            revealRequestId: 0,
+            onNavigateFolder: NOOP,
+            folderTrail: undefined,
+            onPendingChange: NOOP,
+            relativePath: path.replaceAll("\\", "/"),
+            selectedFilePending: beforeFilePending ?? false,
+          }
+        : null;
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {showCompare && (
+          <div className={PANE_HDR}>
+            {label} · <span className="font-mono">{path}</span>
+          </div>
+        )}
+        <Suspense fallback={null}>
+          <FilePreviewPanel
+            {...fileProps}
+            {...ov}
+            key={`${previewKey}${ov ? `:before:${path}` : ""}`}
+          />
+        </Suspense>
+      </div>
+    );
+  };
   return (
     <div ref={containerRef} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       {(canCompare || unsafeBefore || marks.length > 0) && (
