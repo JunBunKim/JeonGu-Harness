@@ -34,6 +34,17 @@ function ScopePip({ needsYou, active }: Attention) {
   );
 }
 
+export function useActiveScope() {
+  const pathname = useLocation({ select: (l) => l.pathname });
+  const searchScope = useLocation({
+    select: (l) => parseScopeSearchParam((l.search as Record<string, unknown>).scope),
+  });
+  const validKeys = new Set(
+    useSidebarProjectGroups().flatMap((g) => (g.archived || g.isScratch ? [] : [g.projectKey])),
+  );
+  return resolveActiveScope(pathname, validKeys, searchScope);
+}
+
 function useRailModel() {
   const router = useRouter();
   const navigate = useNavigate();

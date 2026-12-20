@@ -4,11 +4,10 @@ import { useNavigate } from "@tanstack/react-router";
 import type { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 
-import { useProjects } from "../../state/entities";
+import { scopeWorkflowsToWorkspace } from "../jeongu/jeonguBotsHome.logic";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { teamState, type TeamState } from "./team.logic";
 import {
   LIVE_TEAM_FILES,
@@ -23,22 +22,6 @@ const BOT_ROW_CLASS_NAME =
 
 const STATIC_BOT_ROW_CLASS_NAME =
   "flex min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-sm text-sidebar-muted-foreground";
-
-/**
- * The bot team of each project that has one (`team/<bot>/profile.json` in its workspace): the
- * primary bot first, each with its picture, job and what it is doing. T3 stores nothing of it.
- */
-export function SidebarTeamSection() {
-  const projects = useProjects();
-  const workflowEnvironmentIds = useWorkflowEnvironmentIds();
-  return (
-    <SidebarTeams
-      projects={projects}
-      workflowEnvironmentIds={workflowEnvironmentIds}
-      sources={LIVE_TEAM_SOURCES}
-    />
-  );
-}
 
 /** What the team rows read from an environment: its team folders and its live workflow runs. */
 export interface TeamSources {
@@ -56,24 +39,32 @@ const LIVE_TEAM_SOURCES: TeamSources = {
 
 /** The section for the given projects, reading each team through `sources`. */
 export function SidebarTeams(props: {
+  readonly projectKey?: string;
   readonly projects: ReadonlyArray<{
     readonly id: string;
     readonly environmentId: EnvironmentId;
     readonly title: string;
     readonly workspaceRoot: string;
+    readonly archivedAt?: string | null | undefined;
+    readonly isScratch?: boolean | undefined;
   }>;
   readonly workflowEnvironmentIds: ReadonlyArray<EnvironmentId>;
-  readonly sources: TeamSources;
+  readonly sources?: TeamSources;
+  readonly onNavigate?: (() => void) | undefined;
 }) {
+  const sources = props.sources ?? LIVE_TEAM_SOURCES;
+  const active = props.projects.filter((p) => p.archivedAt == null && !p.isScratch);
   return (
     <>
-      {props.projects.map((project) => (
+      {active.map((project) => (
         <ProjectTeam
           key={`${project.environmentId}:${project.id}`}
+          projectKey={props.projectKey}
           title={project.title}
           place={{ environmentId: project.environmentId, cwd: project.workspaceRoot }}
           workflowEnvironmentIds={props.workflowEnvironmentIds}
-          sources={props.sources}
+          sources={sources}
+          onNavigate={props.onNavigate}
         />
       ))}
     </>
@@ -81,10 +72,12 @@ export function SidebarTeams(props: {
 }
 
 function ProjectTeam(props: {
+  readonly projectKey?: string | undefined;
   readonly title: string;
   readonly place: TeamPlace;
   readonly workflowEnvironmentIds: ReadonlyArray<EnvironmentId>;
   readonly sources: TeamSources;
+  readonly onNavigate?: (() => void) | undefined;
 }) {
   const navigate = useNavigate();
   const members = useProjectTeam(props.place, props.sources.files);
@@ -94,8 +87,11 @@ function ProjectTeam(props: {
       : null,
   );
   if (members.length === 0) return null;
-  const runs = live.data?.runs ?? [];
-  const questions = live.data?.questions ?? [];
+  const scoped = scopeWorkflowsToWorkspace(
+    live.data?.runs ?? [],
+    live.data?.questions ?? [],
+    props.place.cwd,
+  );
   return (
     <>
       <li className="flex list-none items-baseline gap-1.5 px-2.5 pt-1.5 pb-0.5 text-xs text-sidebar-muted-foreground">
@@ -107,10 +103,8 @@ function ProjectTeam(props: {
           type="button"
           className="shrink-0 cursor-pointer rounded-sm px-1 text-xs text-sidebar-muted-foreground hover:text-sidebar-foreground"
           onClick={() => {
-            void navigate({
-              to: "/workflows",
-              search: { env: props.place.environmentId },
-            });
+            props.onNavigate?.();
+            void navigate({ to: "/workflows", search: { env: props.place.environmentId } });
           }}
         >
           <T context="sidebar section: open the workflows inbox">Workflows</T>
@@ -120,9 +114,11 @@ function ProjectTeam(props: {
         member.kind === "bot" ? (
           <TeamBotRow
             key={member.bot.id}
+            projectKey={props.projectKey}
             member={member}
             environmentId={props.place.environmentId}
-            state={teamState(member.bot, runs, questions)}
+            state={teamState(member.bot, scoped.runs, scoped.questions)}
+            onNavigate={props.onNavigate}
           />
         ) : (
           <li
@@ -142,9 +138,11 @@ function ProjectTeam(props: {
 }
 
 function TeamBotRow(props: {
+  readonly projectKey?: string | undefined;
   readonly member: TeamBot;
   readonly environmentId: EnvironmentId;
   readonly state: TeamState;
+  readonly onNavigate?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -152,9 +150,11 @@ function TeamBotRow(props: {
   const current = thread.current;
   const pendingRunId = props.state.state === "waiting" ? (props.state.pendingRunId ?? null) : null;
   const openThread = (threadId: string) => {
+    props.onNavigate?.();
     void navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(scopeThreadRef(props.environmentId, ThreadId.make(threadId))),
+      ...(props.projectKey ? { search: { scope: props.projectKey } } : {}),
     });
   };
   const rowContent = (
@@ -190,6 +190,7 @@ function TeamBotRow(props: {
             type="button"
             className="shrink-0 rounded-full bg-warning/16 px-2 py-0.5 text-xs font-medium text-warning-foreground hover:bg-warning/24"
             onClick={() => {
+              props.onNavigate?.();
               void navigate({
                 to: "/workflows",
                 search: { env: props.environmentId, run: pendingRunId },

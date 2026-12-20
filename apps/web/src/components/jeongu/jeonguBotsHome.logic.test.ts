@@ -63,4 +63,53 @@ describe("jeonguBotsHome.logic", () => {
       new Set(["ig", "shorts"]),
     );
   });
+
+  it("scopes runs, filters project threads across handoffs, and skips parked threads on next", () => {
+    const [T, SN] = ["2026-12-20T00:00:00Z", { snoozedUntil: "2099-01-01T00:00:00Z" }];
+    const sc = Home.scopeWorkflowsToWorkspace(
+      [
+        { runId: "m", tags: ["project:C:/Work/IG/"] },
+        { runId: "u", tags: [] },
+        { runId: "o", tags: ["project:C:/Work/Shorts"] },
+      ] as never,
+      [{ runId: "m" }, { runId: "u" }, { runId: "o" }] as never,
+      "c:\\work\\ig",
+    );
+    expect([sc.runs.map((r) => r.runId), sc.questions.map((q) => q.runId)]).toEqual([["m"], ["m"]]);
+    const th = (id: string, environmentId: EnvironmentId, projectId: string, x = {}) => ({
+      id,
+      environmentId,
+      projectId,
+      archivedAt: null,
+      handoff: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+      ...x,
+    });
+    const ts = [
+      th("t1", A, "p1"),
+      th("t2", B, "p2"),
+      th("t3", A, "p1", { handoff: { state: "departed", environmentId: B, threadId: "t4" } }),
+      th("t4", B, "p2"),
+      th("t5", A, "x"),
+      th("t6", A, "p1", { handoff: { state: "departed", environmentId: A, threadId: "t5" } }),
+      th("t7", A, "p1", SN),
+      th("t8", A, "p1", { settledOverride: "settled" }),
+    ] as never;
+    const refs = [
+      { environmentId: A, projectId: "p1" },
+      { environmentId: B, projectId: "p2" },
+    ] as never;
+    const p = Home.selectProjectCodeThreads(ts, refs, new Set(), T);
+    expect([p.active, p.snoozed, p.settled].map((xs) => xs.map((t) => t.id))).toEqual([
+      ["t1", "t2", "t4", "t6"],
+      ["t7"],
+      ["t8"],
+    ]);
+    const nxt = [ts[0], ts[7], ts[6], ts[3]] as never;
+    const r = (e: EnvironmentId, threadId: string) => ({ environmentId: e, threadId }) as never;
+    expect([
+      Home.planProjectNextThread(nxt, r(A, "t1"), T).map((t) => t.id),
+      Home.planProjectNextThread(nxt, r(B, "t4")),
+    ]).toEqual([["t4"], []]);
+  });
 });

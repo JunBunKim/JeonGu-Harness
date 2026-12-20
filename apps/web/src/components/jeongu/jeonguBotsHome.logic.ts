@@ -1,10 +1,59 @@
-import type { EnvironmentId, WorkflowCounts } from "@t3tools/contracts";
+import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+import type {
+  EnvironmentId,
+  ScopedProjectRef,
+  ScopedThreadRef,
+  WorkflowCounts,
+  WorkflowQuestion,
+  WorkflowRun,
+} from "@t3tools/contracts";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import type { ScopeRailProjectSource } from "./jeonguScopeRail.logic";
 
 const tail = (p: string) => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p;
 const byPri = <T extends { needsYou: number; active: number; displayName: string }>(a: T, b: T) =>
   b.needsYou - a.needsYou || b.active - a.active || a.displayName.localeCompare(b.displayName);
+
+export const scopeWorkflowsToWorkspace = (
+  runs: ReadonlyArray<WorkflowRun>,
+  questions: ReadonlyArray<WorkflowQuestion>,
+  workspaceRoot: string,
+) => {
+  const target = normPath(workspaceRoot);
+  const r = runs.filter((x) =>
+    (x.tags ?? []).some((t) => t.startsWith("project:") && normPath(t.slice(8)) === target),
+  );
+  const ids = new Set(r.map((x) => x.runId));
+  return { runs: r, questions: questions.filter((q) => ids.has(q.runId)) };
+};
+type Parked = { readonly settledOverride?: string | null; readonly snoozedUntil?: string | null };
+export const isThreadParked = (t: Parked, now: string) =>
+  t.settledOverride === "settled" || effectiveSnoozed(t as never, { now });
+type VisThread = Parameters<typeof filterVisibleThreadListThreads>[0][number] & Parked;
+export const selectProjectCodeThreads = <T extends VisThread>(
+  ts: ReadonlyArray<T>,
+  refs: ReadonlyArray<ScopedProjectRef>,
+  del: ReadonlySet<string>,
+  now = new Date().toISOString(),
+) => {
+  const scopedProjectKeys = new Set(refs.map((r) => `${r.environmentId}:${r.projectId}`));
+  const vis = filterVisibleThreadListThreads(ts, { delegatedUnderParent: del, scopedProjectKeys });
+  const snoozed = vis.filter((t) => effectiveSnoozed(t as never, { now }));
+  const settled = vis.filter((t) => !snoozed.includes(t) && t.settledOverride === "settled");
+  const active = vis.filter((t) => !snoozed.includes(t) && !settled.includes(t));
+  return { active, snoozed, settled };
+};
+export const planProjectNextThread = <
+  T extends { environmentId: EnvironmentId; id: string } & Parked,
+>(
+  ts: ReadonlyArray<T>,
+  cur: ScopedThreadRef,
+  now = new Date().toISOString(),
+) => {
+  const i = ts.findIndex((t) => t.environmentId === cur.environmentId && t.id === cur.threadId);
+  return i < 0 ? [] : ts.slice(i + 1).filter((t) => !isThreadParked(t, now));
+};
 
 export const buildAllBoardRows = (
   groups: ReadonlyArray<ScopeRailProjectSource>,

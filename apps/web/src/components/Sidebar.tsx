@@ -294,7 +294,6 @@ import {
   useDraftTerminalLabels,
   useSidebarDrafts,
 } from "./sidebar/SidebarDraftBlock";
-import { SidebarTeamSection } from "./team/SidebarTeamSection";
 import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
@@ -4194,7 +4193,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onDraftContextMenu={handleDraftContextMenu}
                         onFileDropDraft={handleFileDrop}
                       />,
-                      <SidebarTeamSection key="bot-teams" />,
                     ];
                     for (const item of sidebarListItems) {
                       if (item.kind === "group") {

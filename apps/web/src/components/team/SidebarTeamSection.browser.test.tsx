@@ -77,10 +77,18 @@ const fixture = (() => {
         resumesAt: null,
         parentRunId: "question-1",
         parentStep: "decision",
-        tags: ["bot-team", "bot:coordinator", "waiting:coordinator"],
+        tags: ["bot-team", "project:C:/pilot/project", "bot:coordinator", "waiting:coordinator"],
         startedAt: "2026-12-08T20:40:00.000Z",
         updatedAt: "2026-12-08T20:40:00.000Z",
         endedAt: null,
+      },
+      {
+        runId: "other-project-1",
+        workflow: "bot-team-decision",
+        status: "running",
+        title: "Foreign",
+        endedAt: null,
+        tags: ["bot-team", "project:C:/other/project", "now:shot-reviewer"],
       },
     ],
     questions: [
@@ -146,6 +154,7 @@ describe("SidebarTeamSection", () => {
     await using screen = await render(
       <ul>
         <SidebarTeams
+          projectKey="pilot-key"
           projects={[pilot]}
           workflowEnvironmentIds={[EnvironmentId.make("local")]}
           sources={fixtureSources()}
@@ -167,6 +176,7 @@ describe("SidebarTeamSection", () => {
       expect.objectContaining({
         to: "/$environmentId/$threadId",
         params: { environmentId: "local", threadId: "mcp:current" },
+        search: { scope: "pilot-key" },
       }),
     );
 
@@ -179,6 +189,7 @@ describe("SidebarTeamSection", () => {
     expect(reviewerRow).not.toBeNull();
     expect(reviewerRow!.querySelector("button")).toBeNull();
     expect(reviewerRow!.textContent).toContain("No thread yet");
+    expect(reviewerRow!.textContent).not.toContain("Working");
 
     const workflowsButton = screen.getByRole("button", { name: "Workflows" });
     await expect.element(workflowsButton).toBeVisible();
@@ -195,6 +206,7 @@ describe("SidebarTeamSection", () => {
       await using screen = await render(
         <ul>
           <SidebarTeams
+            projectKey="pilot-key"
             projects={[pilot]}
             workflowEnvironmentIds={[EnvironmentId.make("local")]}
             sources={fixtureSources()}
@@ -224,7 +236,7 @@ describe("SidebarTeamSection", () => {
         status: "waiting",
         title: "Question",
         detail: "agent review",
-        tags: ["bot-team", "now:shot-reviewer"],
+        tags: ["bot-team", "project:C:/pilot/project", "now:shot-reviewer"],
         startedAt: "2026-12-10T20:00:00.000Z",
         endedAt: null,
         waiting: null,
@@ -235,6 +247,7 @@ describe("SidebarTeamSection", () => {
       await using screen = await render(
         <ul>
           <SidebarTeams
+            projectKey="pilot-key"
             projects={[pilot]}
             workflowEnvironmentIds={[EnvironmentId.make("local")]}
             sources={fixtureSources()}
@@ -253,6 +266,7 @@ describe("SidebarTeamSection", () => {
         expect.objectContaining({
           to: "/$environmentId/$threadId",
           params: expect.objectContaining({ threadId: "mcp:old" }),
+          search: { scope: "pilot-key" },
         }),
       );
     } finally {
