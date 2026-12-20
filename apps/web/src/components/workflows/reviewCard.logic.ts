@@ -4,6 +4,7 @@ import {
   type ParsedWorkflowReviewCheck,
   type ParsedWorkflowReviewItem,
 } from "@t3tools/client-runtime/workflows";
+import { normalizeProjectPathForDispatch } from "@t3tools/shared/path";
 import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-react";
@@ -29,7 +30,7 @@ export function resolveSafeReviewFile(
   projectRoot: string,
   relativePath: string,
 ): { readonly cwd: string; readonly relativePath: string } | null {
-  const cwd = projectRoot.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+  const cwd = normalizeProjectPathForDispatch(projectRoot);
   if (cwd === "" || !isSafeRelativeSourcePath(relativePath)) return null;
   return { cwd, relativePath: relativePath.replaceAll("\\", "/") };
 }

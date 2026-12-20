@@ -24,6 +24,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { normalizeProjectPathForDispatch } from "@t3tools/shared/path";
 import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import { parseUrl } from "@t3tools/shared/url";
@@ -146,8 +147,7 @@ export function parseWorkflowReviewCardData(request: unknown): ParsedWorkflowRev
   if (!isPlainRecord(raw)) return null;
   const decoded = Option.getOrNull(decodeWorkflowReviewCardData(raw));
   if (decoded === null) return null;
-  const projectRoot = decoded.projectRoot.trim().replaceAll("\\", "/").replace(/\/+$/, "");
-  if (projectRoot === "") return null;
+  const projectRoot = normalizeProjectPathForDispatch(decoded.projectRoot);
   return {
     version: 1,
     projectRoot,
