@@ -26,7 +26,7 @@ import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import * as RP from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { useEnvironments } from "../state/environments";
+import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { jeonguWorkflowCountsAcross } from "../state/jeonguWorkflowCounts";
 
 type View = {
@@ -37,14 +37,14 @@ type View = {
 };
 const EMPTY: View = { envId: null, runId: null, runOpen: false, tab: null };
 const pLink = (projectKey: string) => <Link to="/bots/$projectKey" params={{ projectKey }} />;
-const readSurface = () => {
+const isPanelOpen = () => {
   const t = appAtomRegistry.get(activeReviewPanelTargetAtom);
-  if (!t) return null;
+  if (!t) return false;
   const st = RP.selectThreadRightPanelState(
     RP.useRightPanelStore.getState().byThreadKey,
     RP.makeBotsPanelRef(t.environmentId, `${t.cwd}:${t.questionKey}`),
   );
-  return st.isOpen ? (st.activeSurfaceId ?? "open") : null;
+  return st.isOpen;
 };
 
 function BotsIndexPage() {
@@ -52,6 +52,7 @@ function BotsIndexPage() {
   const sidebar = useSidebar();
   const widePanel = useMediaQuery("xl");
   const envIds = useWorkflowEnvironmentIds();
+  const primaryEnvId = usePrimaryEnvironmentId();
   const { presentationById } = useEnvironments();
   const groups = useSidebarProjectGroups();
   const counts = useAtomValue(jeonguWorkflowCountsAcross(JSON.stringify([...envIds].toSorted())));
@@ -59,31 +60,37 @@ function BotsIndexPage() {
   const showBoard = Home.shouldShowAllBoard(boardRows);
   const projects = Home.listSelectableProjects(groups, boardRows);
   const [tab, setTab] = useState<"needs-you" | "board">("needs-you");
-  const [pickedEnv, setPickedEnv] = useState<EnvironmentId | null>(null);
+  const defaultEnv =
+    primaryEnvId && envIds.includes(primaryEnvId) ? primaryEnvId : (envIds[0] ?? null);
+  const [selectedEnv, setSelectedEnv] = useState<EnvironmentId | null>(defaultEnv);
+  if (selectedEnv === null && defaultEnv !== null) setSelectedEnv(defaultEnv);
   const [view, setView] = useState<View>(EMPTY);
-  const beforeRef = useRef<string | null>(null);
+  const openBeforeRef = useRef(false);
 
   const activeTab = tab === "board" && showBoard ? "board" : "needs-you";
-  const envId = pickedEnv && envIds.includes(pickedEnv) ? pickedEnv : (envIds[0] ?? null);
+  const envId = selectedEnv && envIds.includes(selectedEnv) ? selectedEnv : null;
+  const awayEnv = selectedEnv && envId === null ? selectedEnv : null;
   const cur = view.envId === envId ? view : EMPTY;
   const envLabel = (id: EnvironmentId) => presentationById.get(id)?.entry.target.label ?? id;
   const setV = (p: Partial<View>) =>
     setView((v) => ({ ...(v.envId === envId ? v : EMPTY), ...p, envId }));
   const onInboxClick = (ev: React.MouseEvent) => {
-    const after = readSurface();
+    const nowOpen = isPanelOpen();
     const hitPath = Boolean((ev.target as Element | null)?.closest("[data-review-path]"));
     if (
       widePanel &&
       sidebar.open &&
       !sidebar.isMobile &&
-      after !== null &&
-      (after !== beforeRef.current || hitPath)
+      nowOpen &&
+      (!openBeforeRef.current || hitPath)
     )
       sidebar.setOpen(false);
   };
+  const showEnvPicker =
+    (envIds.length > 1 && envId !== null) || (awayEnv !== null && envIds.length > 0);
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
-      <WorkspacePageHeader electron={isElectron} className="gap-1.5 border-b">
+      <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
         {!sidebar.open && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={() => sidebar.setOpen(true)}>
             <ChevronRightIcon className="size-3.5" />
@@ -91,6 +98,17 @@ function BotsIndexPage() {
           </Button>
         )}
         <h1 className="min-w-0 truncate text-sm font-medium text-foreground">All Bots</h1>
+        <Button
+          className="ms-auto shrink-0"
+          render={<Link to="/bots/setup" />}
+          size="xs"
+          variant="outline"
+        >
+          Setup
+        </Button>
+      </WorkspacePageHeader>
+
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-muted/15 px-4 py-1.5">
         <Button
           size="xs"
           variant={activeTab === "needs-you" ? "secondary" : "ghost"}
@@ -107,13 +125,13 @@ function BotsIndexPage() {
             All Board
           </Button>
         )}
-        {envIds.length > 1 && envId && (
+        {showEnvPicker && (envId ?? awayEnv) && (
           <Select
-            value={envId}
-            onValueChange={(v) => v !== null && setPickedEnv(v as EnvironmentId)}
+            value={envId ?? awayEnv ?? undefined}
+            onValueChange={(v) => v !== null && setSelectedEnv(v as EnvironmentId)}
           >
-            <SelectTrigger size="sm" className="w-auto max-w-36 min-w-0" aria-label="Environment">
-              <SelectValue>{envLabel(envId)}</SelectValue>
+            <SelectTrigger size="sm" className="w-auto max-w-48 min-w-0" aria-label="Environment">
+              <SelectValue>{envLabel((envId ?? awayEnv)!)}</SelectValue>
             </SelectTrigger>
             <SelectPopup alignItemWithTrigger={false}>
               {envIds.map((id) => (
@@ -124,30 +142,18 @@ function BotsIndexPage() {
             </SelectPopup>
           </Select>
         )}
-        <Button
-          className="ms-auto shrink-0"
-          render={<Link to="/bots/setup" />}
-          size="xs"
-          variant="outline"
-        >
-          Setup
-        </Button>
-      </WorkspacePageHeader>
-
-      {projects.length > 0 && (
-        <nav
-          aria-label="Bot projects"
-          className="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-muted/15 px-4 py-1.5"
-        >
-          <span className="text-2xs font-medium text-muted-foreground">Projects</span>
-          {projects.map((p) => (
-            <Button key={p.projectKey} size="xs" variant="outline" render={pLink(p.projectKey)}>
-              <span className="max-w-40 truncate">{p.displayName}</span>
-              {p.needsYou > 0 && <Badge variant="warning">{p.needsYou}</Badge>}
-            </Button>
-          ))}
-        </nav>
-      )}
+        {projects.length > 0 && (
+          <nav aria-label="Bot projects" className="flex flex-wrap items-center gap-1.5">
+            <span className="text-2xs font-medium text-muted-foreground">Projects</span>
+            {projects.map((p) => (
+              <Button key={p.projectKey} size="xs" variant="outline" render={pLink(p.projectKey)}>
+                <span className="max-w-40 truncate">{p.displayName}</span>
+                {p.needsYou > 0 && <Badge variant="warning">{p.needsYou}</Badge>}
+              </Button>
+            ))}
+          </nav>
+        )}
+      </div>
 
       {activeTab === "board" ? (
         <div className="grid gap-3 overflow-y-auto p-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -175,7 +181,7 @@ function BotsIndexPage() {
         <div
           className="flex min-h-0 min-w-0 flex-1 flex-col"
           onClickCapture={() => {
-            beforeRef.current = readSurface();
+            openBeforeRef.current = isPanelOpen();
           }}
           onClick={onInboxClick}
         >
@@ -208,6 +214,11 @@ function BotsIndexPage() {
             }
           />
         </div>
+      ) : awayEnv ? (
+        <p className="p-6 text-sm text-muted-foreground">
+          {envLabel(awayEnv)} is offline. Pick another connected environment above or wait for it to
+          reconnect.
+        </p>
       ) : (
         <p className="p-6 text-sm text-muted-foreground">
           No workflow-enabled environment connected. Use Setup to configure a team.
