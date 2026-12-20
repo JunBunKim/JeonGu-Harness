@@ -17,7 +17,7 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as WorkflowEngine from "../workflows/WorkflowEngine.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { workflow } from "../workflows/workflow.ts";
+import { text, workflow } from "../workflows/workflow.ts";
 import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { agent, ask, check } from "../workflows/workflowAgent.ts";
 import { computeReviewRevisionHash, WorkflowReviewHashError } from "./workflowReview.ts";
@@ -272,6 +272,18 @@ describe("workflowReview", () => {
         );
         const askPaused = yield* workflows.waitFor(r4.runId, (r) => r.status === "paused");
         assert.strictEqual(askPaused.detail, "Could not hash review files.");
+        assert.strictEqual(
+          text({ reason: "Import failed.", problem: "INTERNAL_DIAGNOSTIC_SENTINEL" }),
+          "Import failed.",
+        );
+        assert.strictEqual(
+          text({
+            _tag: "RoomDomainError",
+            problem: "Could not read room log.",
+            cause: new Error("RAW_SQL_LEAK"),
+          }),
+          "Could not read room log.",
+        );
       }).pipe(
         Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
         Effect.scoped,

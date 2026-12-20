@@ -153,16 +153,17 @@ export const text = (error: unknown): string => {
     readonly reason?: unknown;
     cause?: unknown;
   };
+  const isOpaqueDomainError = typeof fields._tag === "string" && OPAQUE_CAUSE_TAGS.has(fields._tag);
   const message =
     typeof fields.message === "string" && fields.message !== ""
       ? fields.message
-      : typeof fields.problem === "string" && fields.problem !== ""
+      : isOpaqueDomainError && typeof fields.problem === "string" && fields.problem !== ""
         ? fields.problem
         : typeof fields.reason === "string"
           ? fields.reason
           : "Unknown error";
   // Safe domain errors keep raw OS/DB details only in `cause`, never in persisted run detail.
-  if (typeof fields._tag === "string" && OPAQUE_CAUSE_TAGS.has(fields._tag)) {
+  if (isOpaqueDomainError) {
     return WorkflowStore.detailCut(message);
   }
   return WorkflowStore.detailCut(
