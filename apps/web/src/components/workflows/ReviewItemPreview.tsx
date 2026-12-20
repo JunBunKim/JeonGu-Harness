@@ -49,8 +49,10 @@ export function ReviewItemPreview({
     if (seek !== null) setSeek(null);
   }
   const beforePath = item?.before;
-  const canCompare = beforePath !== undefined && item?.beforeSafe === true;
-  const unsafeBefore = beforePath !== undefined && item?.beforeSafe === false;
+  const [canCompare, unsafeBefore] = [
+    Boolean(beforePath && item?.beforeSafe),
+    Boolean(beforePath && item?.beforeSafe === false),
+  ];
   const [marks, showCompare] = [item?.marks ?? [], compare && canCompare];
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes imperative DOM media currentTime across delayed mounts and loadedmetadata.
@@ -93,7 +95,7 @@ export function ReviewItemPreview({
     </div>
   );
   return (
-    <div ref={containerRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={containerRef} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       {(canCompare || unsafeBefore || marks.length > 0) && (
         <div
           data-review-item-toolbar="true"
@@ -162,7 +164,8 @@ export function ReviewItemPreview({
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-1",
-          showCompare && "flex-col divide-y [&_aside]:hidden",
+          showCompare &&
+            "flex-col divide-y [&_aside]:hidden @[560px]:flex-row @[560px]:divide-x @[560px]:divide-y-0",
         )}
       >
         {showCompare &&

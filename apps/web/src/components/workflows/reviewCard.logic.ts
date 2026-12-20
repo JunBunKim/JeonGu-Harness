@@ -21,12 +21,15 @@ export interface ActiveReviewPanelTarget {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
   readonly questionKey: string;
-  readonly itemIdByPath?: Readonly<Record<string, string | null>>;
 }
 
 export const activeReviewPanelTargetAtom = Atom.make<ActiveReviewPanelTarget | null>(null).pipe(
   Atom.keepAlive,
 );
+
+export const reviewItemByPanelPathAtom = Atom.make<
+  Readonly<Record<string, Readonly<Record<string, string | null>>>>
+>({}).pipe(Atom.keepAlive);
 
 export const REVIEW_PROVENANCE_META = {
   cli: { label: msg("CLI verified"), variant: "success" },

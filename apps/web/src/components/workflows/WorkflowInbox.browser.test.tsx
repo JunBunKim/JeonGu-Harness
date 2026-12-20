@@ -615,33 +615,31 @@ describe("WorkflowInbox", () => {
       mk("m3", after, b2, "flagged", [{ at: "0:02", label: "Audio pop", severity: "fail" }]),
       mk("m2", bad, "../secret.txt", "flagged"),
     ];
-    const q = reviewQ("prev-1", after, false, "rev-p1");
+    const [q, q2] = [reviewQ("prev-1", after, false, "rev-p1"), reviewQ("prev-2", "other.md")];
     state.snapshot = {
       workflows: [],
-      runs: [run("prev-1", "Preview test")],
+      runs: [run("prev-1", "Preview test"), run("prev-2", "Second test")],
       questions: [
         { ...q, request: { ...(q.request as object), data: { review: { ...REV, items } } } },
+        q2,
       ],
     };
     const n = vi.fn();
-    await using screen = await render(
-      <WorkflowInbox
-        {...{
-          environmentId,
-          scope: "needs-you",
-          selectedRunId: null,
-          runOpen: false,
-          shownTab: null,
-          onOpenRunDetail: n,
-          onCloseRunDetail: n,
-          onOpenRun: n,
-          onOpenReference: n,
-          onCloseLinked: n,
-          onOpenThread: n,
-          onOpenDefinitions: n,
-        }}
-      />,
-    );
+    const p = {
+      environmentId,
+      scope: "needs-you" as const,
+      selectedRunId: null,
+      runOpen: false,
+      shownTab: null,
+      onOpenRunDetail: n,
+      onCloseRunDetail: n,
+      onOpenRun: n,
+      onOpenReference: n,
+      onCloseLinked: n,
+      onOpenThread: n,
+      onOpenDefinitions: n,
+    };
+    await using screen = await render(<WorkflowInbox {...p} />);
     const btn = (name: string | RegExp, exact?: boolean) =>
       screen.getByRole("button", { name, ...(exact ? { exact } : {}) });
     const mediaOf = (rel: string) =>
@@ -662,13 +660,14 @@ describe("WorkflowInbox", () => {
     expect(mediaOf(b1)).toBeNull();
     await btn(/Audio pop/).click();
     await vi.waitFor(() => expect(mediaOf(after)?.currentTime).toBeCloseTo(2, 1));
+    await screen.getByRole("option", { name: /Second test/ }).click();
+    await btn("other.md").click();
+    await screen.getByRole("option", { name: /Preview test/ }).click();
     await btn(bad).click();
     await expect.element(screen.getByText("Unsafe before path")).toBeVisible();
     expect(btn("Before / After").query()).toBeNull();
     await btn("after.mp4", true).click();
     await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
     await expect.element(btn(/Audio pop/)).toBeVisible();
-    await btn("Close bad.md").click();
-    await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
   });
 });

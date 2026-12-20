@@ -22,6 +22,7 @@ import {
   pickDefaultTagItem,
   REVIEW_PROVENANCE_META,
   resolveSafeReviewFile,
+  reviewItemByPanelPathAtom,
   type ReviewCardData,
 } from "./reviewCard.logic";
 
@@ -77,6 +78,7 @@ export function ReviewCard(props: {
   const gt = useGT();
   const m = useMessages();
   const setActivePanelTarget = useAtomSet(activeReviewPanelTargetAtom);
+  const setReviewItemByPanelPath = useAtomSet(reviewItemByPanelPathAtom);
   const canRehash = useAtomValue(
     serverEnvironment.rehashWorkflowQuestion.permissionAtom(environmentId),
   );
@@ -92,19 +94,13 @@ export function ReviewCard(props: {
     const resolved = resolveSafeReviewFile(review.projectRoot, rawPath);
     if (!resolved) return;
     const qk = props.questionKey ?? `${runId}:${questionName}`;
+    const panelKey = `${environmentId}:${resolved.cwd}:${qk}`;
     const pathKey = resolved.relativePath.replace(/^\.\//u, "");
-    setActivePanelTarget((prev) => {
-      const same =
-        prev?.environmentId === environmentId &&
-        prev.cwd === resolved.cwd &&
-        prev.questionKey === qk;
-      return {
-        environmentId,
-        cwd: resolved.cwd,
-        questionKey: qk,
-        itemIdByPath: { ...(same ? prev.itemIdByPath : undefined), [pathKey]: itemId ?? null },
-      };
-    });
+    setActivePanelTarget({ environmentId, cwd: resolved.cwd, questionKey: qk });
+    setReviewItemByPanelPath((prev) => ({
+      ...prev,
+      [panelKey]: { ...prev[panelKey], [pathKey]: itemId ?? null },
+    }));
     const ref = makeBotsPanelRef(environmentId, `${resolved.cwd}:${qk}`);
     useRightPanelStore.getState().openFile(ref, resolved.relativePath);
   };

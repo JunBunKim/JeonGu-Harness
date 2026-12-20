@@ -11,7 +11,11 @@ import * as RightPanel from "~/rightPanelStore";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 import { useUnsavedProjectFileKeys } from "../files/projectFilesQueryState";
 import { RightPanelTabs } from "../RightPanelTabs";
-import { activeReviewPanelTargetAtom, type ReviewCardData } from "./reviewCard.logic";
+import {
+  activeReviewPanelTargetAtom,
+  reviewItemByPanelPathAtom,
+  type ReviewCardData,
+} from "./reviewCard.logic";
 import { ReviewItemPreview } from "./ReviewItemPreview";
 
 const NOOP = () => undefined;
@@ -80,8 +84,8 @@ const TABS_STATIC = {
 
 function useActiveReviewPanel(envId: EnvironmentId, qKey: string | null) {
   const t = useAtomValue(activeReviewPanelTargetAtom);
-  const hit = qKey && t?.environmentId === envId && t.questionKey === qKey ? t : null;
-  const cwd = hit?.cwd ?? null;
+  const byPanel = useAtomValue(reviewItemByPanelPathAtom);
+  const cwd = qKey && t?.environmentId === envId && t.questionKey === qKey ? t.cwd : null;
   const ref = cwd && qKey ? RightPanel.makeBotsPanelRef(envId, `${cwd}:${qKey}`) : null;
   const { isOpen, surfaces, activeSurfaceId } = RightPanel.useRightPanelStore((s) =>
     RightPanel.selectThreadRightPanelState(s.byThreadKey, ref),
@@ -89,7 +93,7 @@ function useActiveReviewPanel(envId: EnvironmentId, qKey: string | null) {
   const sel = surfaces.find((x) => x.id === activeSurfaceId) ?? surfaces[0];
   return {
     cwd,
-    itemIdByPath: hit?.itemIdByPath,
+    itemIdByPath: cwd && qKey ? byPanel[`${envId}:${cwd}:${qKey}`] : undefined,
     ref,
     surfaces,
     sf: ref && cwd && isOpen && sel?.kind === "file" ? sel : null,
