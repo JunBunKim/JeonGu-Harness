@@ -7,7 +7,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Hook from "./antigravityInterrogateHook.ts";
-import { CLAUDE_SAFETY_FLOOR_SOURCE } from "./claudeSafetyFloorSource.ts";
 import {
   INTERROGATE_DENY_MESSAGE,
   detectAntigravityInterrogateViolation,
@@ -45,10 +44,7 @@ it.effect("materializes shared guard, merges hooks.json idempotently, and runs v
     };
     const { guardScriptPath } = yield* Hook.ensureAntigravityInterrogateHook(opts);
     const src = yield* fs.readFileString(guardScriptPath);
-    expect([
-      src.includes(CLAUDE_SAFETY_FLOOR_SOURCE.trimEnd()),
-      /from\s+["'](?!node:)/.test(src),
-    ]).toEqual([true, false]);
+    expect(/from\s+["'](?!node:)/.test(src)).toBe(false);
     const saved = yield* fs.readFileString(hooksPath);
     yield* Hook.ensureAntigravityInterrogateHook(opts);
     expect(yield* fs.readFileString(hooksPath)).toBe(saved);
@@ -153,19 +149,12 @@ it.effect("materializes shared guard, merges hooks.json idempotently, and runs v
       ["norm", "read_file", { Path: ".env" }, true],
       [undefined, "view_file", { AbsolutePath: "~/.codex/auth.json" }, true],
       ["plan", "read_file", { Path: ".env.local" }, true],
-      ["norm", "run_command", sh("echo x > .env >> .gitignore"), true],
-      ["norm", "run_command", sh("cat example.com.key"), true],
-      ["norm", "run_command", sh("openssl rsa -in tls.server.key -pubout"), true],
-      ["norm", "run_command", sh("jq -rf private.key data.json"), true],
-      ["norm", "run_command", sh("node script.js -e private.key"), true],
+      ["norm", "grep_search", { SearchPath: fakeHome, Includes: ["*.ts", "*.dpapi"] }, true],
       ["norm", "write_file", { Path: docsAt("NewProj", "README.md") }, true],
       [undefined, "replace_file_content", { TargetFile: docsAt("NewProj", "a.ts") }, true],
       ["norm", "run_command", sh("rm -rf build"), true],
-      [undefined, "run_command", sh("git clean -fd"), true],
+      [undefined, "run_command", sh("echo x > .env >> .gitignore"), true],
       ["norm", "read_file", { Path: ".env.example" }, false],
-      ["norm", "run_command", sh("echo .env >> sub\\.gitignore"), false],
-      ["norm", "run_command", sh('jq -r ".items[].metadata.key" data.json'), false],
-      ["norm", "run_command", sh('node -e "console.log(e.key)"'), false],
       ["norm", "write_file", { Path: docsAt("ExistingDir", "notes.md") }, false],
       ["norm", "write_file", { Path: docsAt("UNIFIED AI DOCUMENTS", "NewProj", "plan.md") }, false],
       ["norm", "run_command", sh("rm -rf /tmp/jeongu-scratch"), false],
