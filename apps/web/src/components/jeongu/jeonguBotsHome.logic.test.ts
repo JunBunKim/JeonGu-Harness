@@ -112,4 +112,30 @@ describe("jeonguBotsHome.logic", () => {
       Home.planProjectNextThread(nxt, r(B, "t4")),
     ]).toEqual([["t4"], []]);
   });
+
+  it("toggles Quick DM pins with path normalization and resolves only live project members", () => {
+    const p1 = Home.toggleBotQuickDmPin([], {
+      environmentId: A,
+      workspaceRoot: "C:\\Work\\IG\\",
+      botId: "lead",
+    });
+    expect(
+      Home.isBotQuickDmPinned(p1, { environmentId: A, workspaceRoot: "c:/work/ig", botId: "lead" }),
+    ).toBe(true);
+    expect(Home.findPinnedProject(GROUPS, p1[0]!)?.projectKey).toBe("ig");
+    expect(
+      Home.findPinnedProject(GROUPS, {
+        environmentId: B,
+        workspaceRoot: "/work/shorts-old",
+        botId: "lead",
+      }),
+    ).toBeNull();
+    expect(
+      Home.toggleBotQuickDmPin(p1, {
+        environmentId: A,
+        workspaceRoot: "c:/work/ig",
+        botId: "lead",
+      }),
+    ).toEqual([]);
+  });
 });

@@ -3,8 +3,14 @@ import { ThreadId, type EnvironmentId, type WorkflowRunsSnapshot } from "@t3tool
 import { useNavigate } from "@tanstack/react-router";
 import type { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
+import { PinIcon } from "lucide-react";
 
-import { scopeWorkflowsToWorkspace } from "../jeongu/jeonguBotsHome.logic";
+import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
+import {
+  isBotQuickDmPinned,
+  scopeWorkflowsToWorkspace,
+  toggleBotQuickDmPin,
+} from "../jeongu/jeonguBotsHome.logic";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -117,6 +123,7 @@ function ProjectTeam(props: {
             projectKey={props.projectKey}
             member={member}
             environmentId={props.place.environmentId}
+            workspaceRoot={props.place.cwd}
             state={teamState(member.bot, scoped.runs, scoped.questions)}
             onNavigate={props.onNavigate}
           />
@@ -141,12 +148,20 @@ function TeamBotRow(props: {
   readonly projectKey?: string | undefined;
   readonly member: TeamBot;
   readonly environmentId: EnvironmentId;
+  readonly workspaceRoot: string;
   readonly state: TeamState;
   readonly onNavigate?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
   const { bot, picture, thread } = props.member;
+  const quickPins = useClientSettings((s) => s.botQuickDmPins);
+  const pinTarget = {
+    environmentId: props.environmentId,
+    workspaceRoot: props.workspaceRoot,
+    botId: bot.id,
+  };
+  const pinned = isBotQuickDmPinned(quickPins, pinTarget);
   const current = thread.current;
   const pendingRunId = props.state.state === "waiting" ? (props.state.pendingRunId ?? null) : null;
   const openThread = (threadId: string) => {
@@ -204,6 +219,20 @@ function TeamBotRow(props: {
             {gt({ context: "thread status" })`Working`}
           </span>
         ) : null}
+        <button
+          type="button"
+          aria-pressed={pinned}
+          aria-label={pinned ? gt`Unpin ${bot.id}` : gt`Pin ${bot.id}`}
+          onClick={() =>
+            void persistClientSettingsUpdate((cur) => ({
+              ...cur,
+              botQuickDmPins: toggleBotQuickDmPin(cur.botQuickDmPins, pinTarget),
+            })).catch(() => undefined)
+          }
+          className="shrink-0 cursor-pointer rounded-sm p-1 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+        >
+          <PinIcon className={`size-3.5 ${pinned ? "fill-current text-sidebar-foreground" : ""}`} />
+        </button>
       </div>
       {thread.history.length > 0 ? (
         <details className="px-2.5 pb-1 text-xs text-sidebar-muted-foreground">

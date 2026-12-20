@@ -73,12 +73,30 @@ export function summarizeScopeRail(
   groups: ReadonlyArray<ScopeRailProjectSource>,
   countsByEnv: ReadonlyMap<EnvironmentId, WorkflowCounts>,
 ) {
+  const hidden = new Set<string>();
+  for (const g of groups) {
+    for (const m of g.memberProjects) {
+      if (g.archived || g.isScratch || m.archivedAt != null || m.isScratch) {
+        hidden.add(`${m.environmentId}\0${normalizeProjectPathForComparison(m.workspaceRoot)}`);
+      }
+    }
+  }
+  const byEnvCanon = new Map<EnvironmentId, Map<string, { needsYou: number; active: number }>>();
   const allAttention = { needsYou: 0, active: 0 };
-  for (const c of countsByEnv.values()) {
-    for (const entry of Object.values(c.byProject ?? {})) {
+  for (const [envId, c] of countsByEnv) {
+    const m = new Map<string, { needsYou: number; active: number }>();
+    for (const [root, entry] of Object.entries(c.byProject ?? {})) {
+      const canonical = normalizeProjectPathForComparison(root);
+      if (hidden.has(`${envId}\0${canonical}`)) continue;
       allAttention.needsYou += entry.needsYou;
       allAttention.active += entry.active;
+      const prev = m.get(canonical);
+      m.set(canonical, {
+        needsYou: (prev?.needsYou ?? 0) + entry.needsYou,
+        active: (prev?.active ?? 0) + entry.active,
+      });
     }
+    byEnvCanon.set(envId, m);
   }
   const projects = groups
     .filter((g) => !g.archived && !g.isScratch)
@@ -86,12 +104,13 @@ export function summarizeScopeRail(
       let needsYou = 0;
       let active = 0;
       const seen = new Set<string>();
-      for (const { environmentId, workspaceRoot } of g.memberProjects) {
-        const canonical = normalizeProjectPathForComparison(workspaceRoot);
-        const key = `${environmentId}\0${canonical}`;
+      for (const m of g.memberProjects) {
+        if (m.archivedAt != null || m.isScratch) continue;
+        const canonical = normalizeProjectPathForComparison(m.workspaceRoot);
+        const key = `${m.environmentId}\0${canonical}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const entry = countsByEnv.get(environmentId)?.byProject?.[canonical];
+        const entry = byEnvCanon.get(m.environmentId)?.get(canonical);
         if (entry) {
           needsYou += entry.needsYou;
           active += entry.active;

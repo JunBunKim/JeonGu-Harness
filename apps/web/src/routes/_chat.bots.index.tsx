@@ -2,8 +2,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { workflowReferenceThreadId } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon, XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import * as Home from "../components/jeongu/jeonguBotsHome.logic";
 import { Badge } from "../components/ui/badge";
@@ -23,6 +24,7 @@ import type { WorkflowPaneTab } from "../components/workflows/workflowPane.logic
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { isElectron } from "../env";
 import { useMediaQuery } from "../hooks/useMediaQuery";
+import { persistClientSettingsUpdate, useClientSettings } from "../hooks/useSettings";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import * as RP from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -56,6 +58,7 @@ function BotsIndexPage() {
   const { presentationById } = useEnvironments();
   const groups = useSidebarProjectGroups();
   const counts = useAtomValue(jeonguWorkflowCountsAcross(JSON.stringify([...envIds].toSorted())));
+  const quickPins = useClientSettings((s) => s.botQuickDmPins);
   const boardRows = Home.buildAllBoardRows(groups, counts);
   const showBoard = Home.shouldShowAllBoard(boardRows);
   const projects = Home.listSelectableProjects(groups, boardRows);
@@ -145,6 +148,50 @@ function BotsIndexPage() {
                 {p.needsYou > 0 && <Badge variant="warning">{p.needsYou}</Badge>}
               </Button>
             ))}
+          </nav>
+        )}
+        {quickPins.length > 0 && (
+          <nav aria-label="Pinned bots" className="flex flex-wrap items-center gap-1.5">
+            <span className="text-2xs font-medium text-muted-foreground">Pinned</span>
+            {quickPins.map((pin) => {
+              const target = Home.findPinnedProject(groups, pin);
+              const label = target ? `${target.displayName} · ${pin.botId}` : pin.botId;
+              const k = `${pin.environmentId}:${normPath(pin.workspaceRoot)}:${pin.botId}`;
+              return (
+                <span key={k} className="inline-flex items-center gap-0.5">
+                  {target ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      render={
+                        <Link
+                          to="/bots/$projectKey"
+                          params={{ projectKey: target.projectKey }}
+                          search={{ bot: pin.botId }}
+                        />
+                      }
+                    >
+                      <span className="max-w-44 truncate">{label}</span>
+                    </Button>
+                  ) : (
+                    <Badge variant="outline">{label}</Badge>
+                  )}
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={`Unpin ${label}`}
+                    onClick={() =>
+                      void persistClientSettingsUpdate((cur) => ({
+                        ...cur,
+                        botQuickDmPins: Home.toggleBotQuickDmPin(cur.botQuickDmPins, pin),
+                      })).catch(() => undefined)
+                    }
+                  >
+                    <XIcon className="size-3" />
+                  </Button>
+                </span>
+              );
+            })}
           </nav>
         )}
       </div>
