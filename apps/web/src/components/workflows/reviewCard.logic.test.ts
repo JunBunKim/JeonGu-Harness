@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { useClosedViewStore } from "~/closedViewStore";
 import {
+  isPreviewFileSurface,
   makeBotsPanelRef,
   migratePersistedRightPanelState,
   selectThreadRightPanelState,
@@ -164,36 +165,44 @@ describe("reviewCard.logic", () => {
     store.openFile(realRef, "src/app.ts", undefined, "kept");
     const stateA = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
     const stateB = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB);
-    expect(stateA.surfaces).toHaveLength(1);
-    expect("tabMode" in stateA.surfaces[0]!).toBe(false);
-    expect(stateB.surfaces[0]).toMatchObject({
-      kind: "file",
-      relativePath: "brief.md",
-      tabMode: "preview",
-    });
+    expect([stateA.surfaces.length, isPreviewFileSurface(stateA.surfaces[0]!)]).toEqual([1, false]);
+    expect([stateB.surfaces[0]?.kind, isPreviewFileSurface(stateB.surfaces[0]!)]).toEqual([
+      "file",
+      true,
+    ]);
+    const partialize = () =>
+      useRightPanelStore.persist.getOptions().partialize!(useRightPanelStore.getState()) as {
+        byThreadKey: Record<string, unknown>;
+        threadPanelVisibilityByThreadKey: Record<string, unknown>;
+      };
+    const openPart = partialize();
+    expect([openPart.byThreadKey[kA], openPart.byThreadKey[kR] !== undefined]).toEqual([
+      undefined,
+      true,
+    ]);
+    expect([
+      openPart.threadPanelVisibilityByThreadKey[kA],
+      openPart.threadPanelVisibilityByThreadKey[kR] !== undefined,
+    ]).toEqual([undefined, true]);
     store.closeAllSurfaces(refA);
     store.closeAllSurfaces(refB);
     expect(useClosedViewStore.getState().entries).toEqual([]);
     store.closeAllSurfaces(realRef);
     expect(useClosedViewStore.getState().entries).toHaveLength(1);
-    const part = useRightPanelStore.persist.getOptions().partialize!(
-      useRightPanelStore.getState(),
-    ) as {
-      byThreadKey: Record<string, unknown>;
-      threadPanelVisibilityByThreadKey: Record<string, unknown>;
-    };
-    expect([part.byThreadKey[kA], part.threadPanelVisibilityByThreadKey[kA]]).toEqual([
-      undefined,
-      undefined,
-    ]);
-    expect(part.threadPanelVisibilityByThreadKey[kR]).toBeDefined();
+    const closedPart = partialize();
+    expect([
+      closedPart.threadPanelVisibilityByThreadKey[kA],
+      closedPart.threadPanelVisibilityByThreadKey[kR] !== undefined,
+    ]).toEqual([undefined, true]);
     const vis = { inlineOpen: false, popoverOpen: false };
     const migrated = migratePersistedRightPanelState({
       byThreadKey: { [kA]: stateA },
       threadPanelVisibilityByThreadKey: { [kA]: vis, [kR]: vis },
     });
-    expect(migrated.byThreadKey).toEqual({});
-    expect(Object.keys(migrated.threadPanelVisibilityByThreadKey)).toEqual([kR]);
+    expect([migrated.byThreadKey, Object.keys(migrated.threadPanelVisibilityByThreadKey)]).toEqual([
+      {},
+      [kR],
+    ]);
     store.removeThread(realRef);
     useClosedViewStore.setState({ entries: [] });
   });

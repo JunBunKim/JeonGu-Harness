@@ -4,7 +4,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { type EnvironmentId } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -25,49 +25,40 @@ import {
   type ReviewCardData,
 } from "./reviewCard.logic";
 
-const ITEM_STATUS_VARIANT = {
-  changed: "info",
-  flagged: "warning",
-  unchanged: "secondary",
-} as const;
-const CHECK_STATUS_CLASS = {
+const ITEM_VARIANT = { changed: "info", flagged: "warning", unchanged: "secondary" } as const;
+const CHECK_CLASS = {
   pass: "text-success",
   warn: "text-warning-foreground",
   fail: "text-destructive-foreground",
 } as const;
-const SECTION_HEADING = "text-xs font-semibold uppercase tracking-wide";
 
-function PathAction(props: {
-  readonly path: string;
-  readonly safe: boolean;
-  readonly onOpen: () => void;
-}) {
-  if (!props.safe) {
-    return (
-      <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
-        <span
-          data-review-unsafe-path={props.path}
-          className="max-w-full truncate rounded-sm border border-dashed px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
-        >
-          {props.path}
-        </span>
-        <Badge size="sm" variant="error">
-          <T>Unsafe path</T>
-        </Badge>
-      </span>
-    );
-  }
-  return (
+function PathAction(p: { path: string; safe: boolean; onOpen: () => void }) {
+  const gt = useGT();
+  return p.safe ? (
     <button
       type="button"
-      data-review-path={props.path}
-      onClick={props.onOpen}
+      data-review-path={p.path}
+      onClick={p.onOpen}
       className="inline-flex max-w-full cursor-pointer items-center rounded-sm border bg-muted/40 px-1.5 py-0.5 font-mono text-2xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
     >
-      <span className="truncate">{props.path}</span>
+      <span className="truncate">{p.path}</span>
     </button>
+  ) : (
+    <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
+      <span
+        data-review-unsafe-path={p.path}
+        className="max-w-full truncate rounded-sm border border-dashed px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+      >
+        {p.path}
+      </span>
+      <Badge size="sm" variant="error">
+        {gt`Unsafe path`}
+      </Badge>
+    </span>
   );
 }
+
+const HEADING = "text-xs font-semibold uppercase tracking-wide";
 
 export function ReviewCard(props: {
   readonly environmentId: EnvironmentId;
@@ -130,14 +121,14 @@ export function ReviewCard(props: {
       <div className="flex flex-wrap items-start justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs">
         <p className="min-w-0 flex-1 break-words text-foreground">{review.summary}</p>
         <div className="flex shrink-0 items-center gap-1.5">
-          {revisionHash !== null ? (
+          {revisionHash && (
             <span
               className="font-mono text-2xs text-muted-foreground"
               data-review-revision={revisionHash}
             >
               {revisionHash.slice(0, 8)}
             </span>
-          ) : null}
+          )}
           <Button
             size="xs"
             variant="outline"
@@ -149,16 +140,14 @@ export function ReviewCard(props: {
           </Button>
         </div>
       </div>
-      {rehashError !== null ? (
+      {rehashError && (
         <p role="alert" className="text-xs text-destructive-foreground">
           {rehashError}
         </p>
-      ) : null}
+      )}
 
       <section data-review-section="items">
-        <h4 className={`${SECTION_HEADING} text-foreground`}>
-          {gt`Items (${review.items.length})`}
-        </h4>
+        <h4 className={`${HEADING} text-foreground`}>{gt`Items (${review.items.length})`}</h4>
         <ul className="mt-1.5 space-y-2">
           {review.items.map((item) => (
             <li
@@ -173,7 +162,7 @@ export function ReviewCard(props: {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate font-medium text-foreground">{item.label}</span>
-                  <Badge size="sm" variant={ITEM_STATUS_VARIANT[item.status]}>
+                  <Badge size="sm" variant={ITEM_VARIANT[item.status]}>
                     {item.status}
                   </Badge>
                 </div>
@@ -183,8 +172,8 @@ export function ReviewCard(props: {
                   disabled={locked}
                   onClick={() => props.onInsertNote(appendReviewItemTag(note, item))}
                 >
-                  <T>+ Tag in note</T>
-                  {props.showTagShortcut && item.id === defaultTagId ? <Kbd>T</Kbd> : null}
+                  {gt`+ Tag in note`}
+                  {props.showTagShortcut && item.id === defaultTagId && <Kbd>T</Kbd>}
                 </Button>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
@@ -193,19 +182,19 @@ export function ReviewCard(props: {
                   safe={item.pathSafe}
                   onOpen={() => openSafeFile(item.path)}
                 />
-                {item.targetPath !== undefined ? (
+                {item.targetPath !== undefined && (
                   <span className="inline-flex max-w-full flex-wrap items-center gap-1 font-mono text-2xs text-muted-foreground">
                     <span aria-hidden>-&gt;</span>
                     <span className="truncate" data-review-target-path={item.targetPath}>
                       {item.targetPath}
                     </span>
-                    {!item.targetPathSafe ? (
+                    {!item.targetPathSafe && (
                       <Badge size="sm" variant="error">
-                        <T>Unsafe target</T>
+                        {gt`Unsafe target`}
                       </Badge>
-                    ) : null}
+                    )}
                   </span>
-                ) : null}
+                )}
               </div>
             </li>
           ))}
@@ -214,7 +203,7 @@ export function ReviewCard(props: {
 
       {review.pinnedInputs.length > 0 && (
         <section data-review-section="pinned-inputs">
-          <h4 className={`${SECTION_HEADING} text-muted-foreground`}>
+          <h4 className={`${HEADING} text-muted-foreground`}>
             {gt`Pinned inputs (${review.pinnedInputs.length})`}
           </h4>
           <ul className="mt-1 flex flex-wrap gap-1.5">
@@ -234,12 +223,10 @@ export function ReviewCard(props: {
 
       {review.checks.length > 0 && (
         <section data-review-section="checks">
-          <h4 className={`${SECTION_HEADING} text-foreground`}>
-            {gt`Checks (${review.checks.length})`}
-          </h4>
+          <h4 className={`${HEADING} text-foreground`}>{gt`Checks (${review.checks.length})`}</h4>
           <ul className="mt-1.5 space-y-1.5">
             {review.checks.map((check, index) => {
-              const provenance = REVIEW_PROVENANCE_META[check.provenance];
+              const prov = REVIEW_PROVENANCE_META[check.provenance];
               return (
                 <li
                   key={`${check.label}:${check.stepName ?? index}`}
@@ -247,18 +234,16 @@ export function ReviewCard(props: {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <span
-                        className={cn("font-semibold uppercase", CHECK_STATUS_CLASS[check.status])}
-                      >
+                      <span className={cn("font-semibold uppercase", CHECK_CLASS[check.status])}>
                         {check.status}
                       </span>
                       <span className="font-medium text-foreground">{check.label}</span>
                       <Badge
                         size="sm"
-                        variant={provenance.variant}
+                        variant={prov.variant}
                         data-review-provenance={check.provenance}
                       >
-                        {m(provenance.label)}
+                        {m(prov.label)}
                       </Badge>
                     </div>
                     {(check.status === "fail" || check.status === "warn") && (
@@ -270,7 +255,7 @@ export function ReviewCard(props: {
                           props.onInsertNote(appendReviewCheckReviseNote(note, check, review.items))
                         }
                       >
-                        <T>Revise</T>
+                        {gt`Revise`}
                       </Button>
                     )}
                   </div>
