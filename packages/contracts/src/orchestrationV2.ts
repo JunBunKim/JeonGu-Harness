@@ -243,10 +243,21 @@ export const OrchestrationV2ProviderRef = Schema.Struct({
 });
 export type OrchestrationV2ProviderRef = typeof OrchestrationV2ProviderRef.Type;
 
+export const OrchestrationV2DelegatedTaskRole = Schema.Literals([
+  "implementation",
+  "research",
+  "review",
+  "design",
+  "test",
+  "general",
+]);
+export type OrchestrationV2DelegatedTaskRole = typeof OrchestrationV2DelegatedTaskRole.Type;
+
 export const OrchestrationV2AppThreadLineage = Schema.Struct({
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   rootThreadId: ThreadId,
+  delegatedRole: Schema.optional(OrchestrationV2DelegatedTaskRole),
   sideChat: Schema.optional(Schema.Boolean),
   /** An agent step of a workflow run, which the thread's `workflowRun` names. */
   workflowStep: Schema.optional(Schema.Boolean),
@@ -4131,6 +4142,7 @@ export const OrchestrationV2Command = Schema.Union([
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
+    role: Schema.optional(OrchestrationV2DelegatedTaskRole),
     modelSelection: ModelSelection,
     dispatch: Schema.optional(OrchestrationV2DispatchDecision),
     runtimeMode: RuntimeMode,

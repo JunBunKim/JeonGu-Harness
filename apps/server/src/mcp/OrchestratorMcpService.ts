@@ -145,6 +145,7 @@ import {
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
+import { resolveBlindReviewScope } from "./blindReviewIsolation.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -1865,10 +1866,13 @@ const make = Effect.gen(function* () {
     runLimit: number,
   ) {
     const { parent } = yield* loadCaller(scope, []);
+    const blindReview = yield* resolveBlindReviewScope(threadManagement, parent?.thread);
+    const aliasId = readableDelegatedTaskId(threadId);
+    yield* blindReview.assertAllowed(threadId, aliasId);
     const exactShell = yield* threadManagement
       .getThreadShell(threadId)
       .pipe(Effect.mapError(threadManagementFailure));
-    const candidate = exactShell === null ? readableDelegatedTaskId(threadId) : null;
+    const candidate = exactShell === null ? aliasId : null;
     const shell =
       candidate === null
         ? exactShell
@@ -1883,6 +1887,7 @@ const make = Effect.gen(function* () {
         `Thread ${threadId} is no longer available.`,
       );
     }
+    yield* blindReview.assertAllowed(shell.id);
     const input = { projectId: shell.projectId, threadId: shell.id };
     // Acknowledging a caller's child-task result matches it against every run and transfer.
     if (
@@ -1898,7 +1903,7 @@ const make = Effect.gen(function* () {
           "contextTransfers",
         ])
         .pipe(Effect.mapError(threadManagementFailure));
-      return { parent, target, shell, runCount: target.runs.length } as const;
+      return { parent, target, shell, runCount: target.runs.length, blindReview } as const;
     }
     // Long threads hold thousands of runs; the read shows only the recent and active ones.
     const [records, runCount] = yield* Effect.all([
@@ -1918,7 +1923,7 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.mapError(threadManagementFailure));
     const target = { ...records, providerTurns, contextTransfers: [] };
-    return { parent, target, shell, runCount } as const;
+    return { parent, target, shell, runCount, blindReview } as const;
   });
 
   const loadProviders = providerRegistry.getProviders;
@@ -3721,6 +3726,7 @@ const make = Effect.gen(function* () {
         }
         dispatchedTask = taskPrompt({ task: input.task!, role: input.role });
       }
+      const effectiveRole = input.gitReview !== undefined ? "review" : input.role;
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
@@ -3745,6 +3751,7 @@ const make = Effect.gen(function* () {
               parentNodeId,
               task: dispatchedTask,
               ...(title === undefined ? {} : { title }),
+              ...(effectiveRole === undefined ? {} : { role: effectiveRole }),
               modelSelection: target.modelSelection,
               dispatch: target.dispatch,
               runtimeMode,
@@ -4251,6 +4258,7 @@ const make = Effect.gen(function* () {
     ),
     listThreads: Effect.fn("OrchestratorMcpService.listThreads")(function* (scope, input) {
       const { parent } = yield* loadCaller(scope, []);
+      const blindReview = yield* resolveBlindReviewScope(threadManagement, parent?.thread);
       const projectId = input.allProjects
         ? null
         : yield* resolveProjectTarget(
@@ -4290,6 +4298,7 @@ const make = Effect.gen(function* () {
       const nowMs = yield* Clock.currentTimeMillis;
       const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
       const candidates = projectThreads
+        .filter((thread) => !blindReview.isBlocked(thread.id))
         .filter(
           (thread) =>
             input.settled === undefined || threadSettlement(thread).settled === input.settled,
@@ -4362,7 +4371,7 @@ const make = Effect.gen(function* () {
         (input.itemId !== undefined || input.afterPosition !== undefined
           ? 0
           : DEFAULT_THREAD_RUN_LIMIT);
-      const { parent, target, shell, runCount } = yield* loadReadableThread(
+      const { parent, target, shell, runCount, blindReview } = yield* loadReadableThread(
         scope,
         input.threadId,
         requestedRunLimit,
@@ -4382,8 +4391,11 @@ const make = Effect.gen(function* () {
           ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
         })
         .pipe(Effect.mapError(threadManagementFailure));
+      const visible = timeline.items.filter(
+        (row) => !blindReview.isInheritedBlocked(shell.id, row.sourceThreadId),
+      );
       const messageIdsByThread = new Map<ThreadId, Array<MessageId>>();
-      for (const row of timeline.items) {
+      for (const row of visible) {
         if (row.item.type !== "user_message" && row.item.type !== "assistant_message") continue;
         const ids = messageIdsByThread.get(row.sourceThreadId) ?? [];
         ids.push(row.item.messageId);
@@ -4429,7 +4441,7 @@ const make = Effect.gen(function* () {
           ...(timeline.hasEarlier ? { earlierPosition: 0 } : {}),
           note: THREAD_READ_TRUNCATED_NOTE,
         },
-        timeline.items.map((row) => ({
+        visible.map((row) => ({
           row,
           maxChars,
           messagesByThreadId,
@@ -4437,7 +4449,7 @@ const make = Effect.gen(function* () {
         })),
         newestFirst,
       );
-      const page = timeline.items.slice(start, start + items.length);
+      const page = visible.slice(start, start + items.length);
       const returnedRunIds = new Set(
         page.filter((row) => row.sourceThreadId === target.thread.id).map((row) => row.item.runId),
       );
@@ -4488,15 +4500,18 @@ const make = Effect.gen(function* () {
           }
         }
       }
+      const tailCut = !newestFirst && items.length < visible.length;
       const earlierPosition =
-        timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
+        timeline.hasEarlier || start > 0
+          ? (items[0]?.position ?? timeline.items[0]?.position ?? null)
+          : null;
       if (!readPastEnd) observe?.(view === "messages" ? "agentMessages" : "agentActivity", page);
       return {
         thread,
         recentRuns,
         items,
-        nextPosition: items.at(-1)?.position ?? null,
-        hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
+        nextPosition: (tailCut ? items : timeline.items).at(-1)?.position ?? null,
+        hasMore: timeline.hasMore || tailCut,
         ...(earlierPosition === null ? {} : { earlierPosition }),
         ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
       } satisfies OrchestratorMcpThreadReadResult;
@@ -4563,6 +4578,8 @@ const make = Effect.gen(function* () {
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
+      const blindReview = yield* resolveBlindReviewScope(threadManagement, parent?.thread);
+      yield* blindReview.assertAllowed(target.thread.id);
       // Older linked peers send 50 s wait slices and treat invalid_request as terminal.
       const timeoutMs =
         scope.client?.linked === true

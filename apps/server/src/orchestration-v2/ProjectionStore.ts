@@ -689,6 +689,10 @@ export interface ProjectionTimelinePage {
   readonly hasEarlier: boolean;
 }
 
+export type LineageAncestorsResult =
+  | { readonly status: "ok"; readonly blockedIds: ReadonlySet<ThreadId> }
+  | { readonly status: "incomplete" | "cyclic" | "over_depth" };
+
 export interface ShellSnapshotOptions {
   readonly location?: "active" | "archive";
   readonly projectId?: ProjectId;
@@ -908,6 +912,10 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  readonly getLineageAncestors: (
+    threadId: ThreadId,
+    maxDepth?: number,
+  ) => Effect.Effect<LineageAncestorsResult, ProjectionStoreV2Error>;
   readonly hasProviderThread: (
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -13497,6 +13505,40 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
+    const getLineageAncestors: ProjectionStoreV2Shape["getLineageAncestors"] = (
+      threadId,
+      maxDepth = 32,
+    ) => {
+      const limit = Number.isFinite(maxDepth) ? Math.max(0, Math.floor(maxDepth)) : 32;
+      return sql<{ id: string; p: unknown; r: unknown; ok: number }>`
+        WITH RECURSIVE c(id, p, r, d, ok) AS (
+          SELECT ${threadId}, json_extract(t.payload_json, '$.lineage.parentThreadId'), json_extract(t.payload_json, '$.lineage.rootThreadId'), 0, t.thread_id IS NOT NULL
+          FROM (SELECT 1) LEFT JOIN orchestration_v2_projection_threads AS t ON t.thread_id = ${threadId}
+          UNION ALL
+          SELECT c.p, json_extract(p.payload_json, '$.lineage.parentThreadId'), json_extract(p.payload_json, '$.lineage.rootThreadId'), c.d + 1, p.thread_id IS NOT NULL
+          FROM c LEFT JOIN orchestration_v2_projection_threads AS p ON p.thread_id = c.p
+          WHERE c.ok = 1 AND typeof(c.p) = 'text' AND length(c.p) > 0 AND c.d < ${limit}
+        ) SELECT id, p, r, ok FROM c ORDER BY d ASC
+      `.pipe(
+        Effect.map((rows): LineageAncestorsResult => {
+          const seen = new Set<string>();
+          const blockedIds = new Set<ThreadId>();
+          for (const [i, { id, p, r, ok }] of rows.entries()) {
+            if (ok !== 1) return { status: "incomplete" };
+            seen.add(id);
+            if (i === 0 && (typeof r !== "string" || !r)) return { status: "incomplete" };
+            const add = i === 0 ? (r as string) : id;
+            if (add !== threadId) blockedIds.add(ThreadId.make(add));
+            if (p === null) return { status: "ok", blockedIds };
+            if (typeof p !== "string" || !p) return { status: "incomplete" };
+            if (seen.has(p)) return { status: "cyclic" };
+          }
+          return rows.length === 0 ? { status: "incomplete" } : { status: "over_depth" };
+        }),
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      );
+    };
+
     const getCheckpointScopeCwds: ProjectionStoreV2Shape["getCheckpointScopeCwds"] = () =>
       sql<{ readonly thread_id: ThreadId; readonly cwd: string }>`
         SELECT thread_id, json_extract(payload_json, '$.cwd') AS cwd
@@ -13535,6 +13577,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
+      getLineageAncestors: readOnReader(getLineageAncestors),
       hasProviderThread: readOnReader(hasProviderThread),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),

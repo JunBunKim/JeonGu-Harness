@@ -42,6 +42,7 @@ import {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
+  OrchestrationV2DelegatedTaskRole,
   OrchestrationV2DispatchDecision,
   OrchestrationV2FileOperation,
   OrchestrationV2RunStatus,
@@ -161,15 +162,8 @@ export const OrchestratorMcpInteractionMode = Schema.Union([
 ]);
 export type OrchestratorMcpInteractionMode = typeof OrchestratorMcpInteractionMode.Type;
 
-export const OrchestratorMcpTaskRole = Schema.Literals([
-  "implementation",
-  "research",
-  "review",
-  "design",
-  "test",
-  "general",
-]);
-export type OrchestratorMcpTaskRole = typeof OrchestratorMcpTaskRole.Type;
+export const OrchestratorMcpTaskRole = OrchestrationV2DelegatedTaskRole;
+export type OrchestratorMcpTaskRole = OrchestrationV2DelegatedTaskRole;
 
 export const OrchestratorMcpDelegatedTaskStatus = Schema.Literals([
   "queued",

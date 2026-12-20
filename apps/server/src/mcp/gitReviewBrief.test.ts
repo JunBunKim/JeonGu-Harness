@@ -922,6 +922,8 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
             const cmd = cmds[1]!;
             assert.strictEqual(cmd.type, "delegated_task.request");
             if (cmd.type === "delegated_task.request") {
+              assert.strictEqual(cmd.role, "review");
+              assert.strictEqual((cmds[0] as typeof cmd).role, "review");
               assert.isTrue(
                 cmd.task.startsWith(
                   "Act as the review sub-agent for this task.\n\nBRIEF_SOURCE: server-assembled\n",
