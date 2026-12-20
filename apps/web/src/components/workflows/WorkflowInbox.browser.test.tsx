@@ -612,16 +612,17 @@ describe("WorkflowInbox", () => {
         { at: "0:04", label: "Jump cut", severity: "warn" },
         { frame: 45, label: "Frame beat", severity: "info" },
       ]),
-      mk("m3", after, b2, "flagged", [{ at: "0:02", label: "Audio pop", severity: "fail" }]),
+      mk("", after, b2, "flagged", [{ at: "0:02", label: "Audio pop", severity: "fail" }]),
+      mk("m4", `./${after}`, b1, "changed", [{ at: "0:01", label: "Dot alias", severity: "info" }]),
       mk("m2", bad, "../secret.txt", "flagged"),
     ];
-    const [q, q2] = [reviewQ("prev-1", after, false, "rev-p1"), reviewQ("prev-2", "other.md")];
+    const q = reviewQ("prev-1", after, false, "rev-p1");
     state.snapshot = {
       workflows: [],
       runs: [run("prev-1", "Preview test"), run("prev-2", "Second test")],
       questions: [
         { ...q, request: { ...(q.request as object), data: { review: { ...REV, items } } } },
-        q2,
+        reviewQ("prev-2", "other.md"),
       ],
     };
     const n = vi.fn();
@@ -645,10 +646,9 @@ describe("WorkflowInbox", () => {
       screen.getByRole("button", { name, ...(exact ? { exact } : {}) });
     const mediaOf = (rel: string) =>
       document.querySelector<HTMLMediaElement>(`audio[data-preview-media="${rel}"]`);
-    const pathBtns = document.querySelectorAll<HTMLButtonElement>(
-      `button[data-review-path="${after}"]`,
-    );
-    pathBtns[0]!.click();
+    const pBtns = (rel: string) =>
+      document.querySelectorAll<HTMLButtonElement>(`button[data-review-path="${rel}"]`);
+    pBtns(after)[0]!.click();
     await btn(/Jump cut/).click();
     await expect.element(btn(/Jump cut/)).toHaveAttribute("aria-pressed", "true");
     await expect.element(btn(/Frame beat/)).toBeDisabled();
@@ -663,19 +663,21 @@ describe("WorkflowInbox", () => {
     await expect.element(btn(/Approve/)).toBeDisabled();
     FileState.confirmProjectFileQueryData(environmentId, "C:/workspace/demo", b1, "dirty");
     await expect.element(btn(/Approve/)).toBeEnabled();
-    pathBtns[1]!.click();
+    pBtns(after)[1]!.click();
     await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
     await expect.element(btn(/Audio pop/)).toHaveAttribute("aria-pressed", "false");
     expect(mediaOf(b1)).toBeNull();
     await btn(/Audio pop/).click();
     await vi.waitFor(() => expect(mediaOf(after)?.currentTime).toBeCloseTo(2, 1));
+    pBtns(`./${after}`)[0]!.click();
+    await expect.element(btn(/Dot alias/)).toBeVisible();
     await screen.getByRole("option", { name: /Second test/ }).click();
     await btn("other.md").click();
     await screen.getByRole("option", { name: /Preview test/ }).click();
     await btn(bad).click();
     await expect.element(screen.getByText("Unsafe before path")).toBeVisible();
     expect(btn("Before / After").query()).toBeNull();
-    await btn("after.mp4", true).click();
+    await btn("after.mp4", true).first().click();
     await expect.element(screen.getByText(`Before: ${b2}`)).toBeVisible();
     await expect.element(btn(/Audio pop/)).toBeVisible();
   });

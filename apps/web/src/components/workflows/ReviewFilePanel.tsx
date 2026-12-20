@@ -126,18 +126,20 @@ export function ReviewFilePanel(p: {
       .filter((x) => x.kind === "file" && active.has(pendingReviewFileKey(e, cwd, x.relativePath)))
       .map(idOf),
   );
-  const relNorm = normRel(sf.relativePath);
-  const samePath = (item: ReviewCardData["items"][number]) =>
-    item.pathSafe && normRel(item.path) === relNorm;
-  const selItemId = itemIdByPath?.[relNorm];
+  const [rawSf, relNorm, items, selId] = [
+    sf.relativePath.replaceAll("\\", "/"),
+    normRel(sf.relativePath),
+    p.activeReview?.items ?? [],
+    itemIdByPath?.[sf.id],
+  ];
+  const same = (i: ReviewCardData["items"][number], exact: boolean) =>
+    i.pathSafe && (exact ? i.path.replaceAll("\\", "/") === rawSf : normRel(i.path) === relNorm);
   const matchedItem =
-    selItemId === null
+    selId === null
       ? null
-      : ((selItemId
-          ? p.activeReview?.items.find((i) => i.id === selItemId && samePath(i))
-          : null) ??
-        p.activeReview?.items.find(samePath) ??
-        null);
+      : ([true, false]
+          .map((ex) => items.find((i) => (selId === undefined || i.id === selId) && same(i, ex)))
+          .find(Boolean) ?? null);
   const beforePending =
     matchedItem?.before !== undefined &&
     matchedItem.beforeSafe &&

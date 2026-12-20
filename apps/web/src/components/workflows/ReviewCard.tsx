@@ -9,7 +9,11 @@ import { RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { makeBotsPanelRef, useRightPanelStore } from "~/rightPanelStore";
+import {
+  makeBotsPanelRef,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "~/rightPanelStore";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -94,15 +98,17 @@ export function ReviewCard(props: {
     const resolved = resolveSafeReviewFile(review.projectRoot, rawPath);
     if (!resolved) return;
     const qk = props.questionKey ?? `${runId}:${questionName}`;
-    const panelKey = `${environmentId}:${resolved.cwd}:${qk}`;
-    const pathKey = resolved.relativePath.replace(/^\.\//u, "");
     setActivePanelTarget({ environmentId, cwd: resolved.cwd, questionKey: qk });
-    setReviewItemByPanelPath((prev) => ({
-      ...prev,
-      [panelKey]: { ...prev[panelKey], [pathKey]: itemId ?? null },
-    }));
     const ref = makeBotsPanelRef(environmentId, `${resolved.cwd}:${qk}`);
     useRightPanelStore.getState().openFile(ref, resolved.relativePath);
+    const tid = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      ref,
+    ).activeSurfaceId;
+    if (tid) {
+      const k = `${environmentId}:${resolved.cwd}:${qk}`;
+      setReviewItemByPanelPath((p) => ({ ...p, [k]: { ...p[k], [tid]: itemId ?? null } }));
+    }
   };
 
   const handleRehash = async () => {

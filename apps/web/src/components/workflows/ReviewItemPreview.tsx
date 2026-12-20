@@ -9,36 +9,34 @@ import { formatReviewMarkLocation, parseReviewMarkSeconds } from "./reviewItemPr
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const NOOP = () => undefined;
 const MARK_VARIANT = { info: "secondary", warn: "warning", fail: "error" } as const;
-const beforeOv = (path: string, pending?: boolean) => ({
+const OBS = { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] };
+const BEFORE_BASE = {
   openInShortcutEnabled: false,
   revealLine: null,
   revealRequestId: 0,
   onNavigateFolder: NOOP,
   folderTrail: undefined,
   onPendingChange: NOOP,
-  relativePath: path.replaceAll("\\", "/"),
-  selectedFilePending: pending ?? false,
-});
+} as const;
 const TONE = [
   "cursor-not-allowed bg-muted/40 text-muted-foreground opacity-70",
   "cursor-pointer border-ring bg-accent text-accent-foreground",
   "cursor-pointer bg-background hover:bg-muted",
 ] as const;
+const COMPARE_LAYOUT =
+  "flex-col divide-y [&_aside]:hidden @[560px]:flex-row @[560px]:divide-x @[560px]:divide-y-0";
 
-export function ReviewItemPreview({
-  previewKey,
-  beforeFilePending,
-  item,
-  ...fileProps
-}: ComponentProps<typeof FilePreviewPanel> & {
+type Props = ComponentProps<typeof FilePreviewPanel> & {
   previewKey: string;
   beforeFilePending?: boolean;
   item: ReviewCardItem | null;
-}) {
+};
+
+export function ReviewItemPreview({ previewKey, beforeFilePending, item, ...fileProps }: Props) {
   const gt = useGT();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [compare, setCompare] = useState(false);
-  const [seek, setSeek] = useState<{ index: number; seconds: number; req: number } | null>(null);
+  const [seek, setSeek] = useState<[index: number, seconds: number, req: number] | null>(null);
   const identity = `${fileProps.relativePath}\0${item?.id ?? ""}`;
   const [seenKey, setSeenKey] = useState(identity);
   if (identity !== seenKey) {
@@ -60,7 +58,7 @@ export function ReviewItemPreview({
       if (!(el instanceof HTMLMediaElement) || el.readyState < 1) return;
       const src = el.currentSrc || el.getAttribute("src") || "";
       if (!force && applied.get(el) === src) return;
-      el.currentTime = seek.seconds;
+      el.currentTime = seek[1];
       applied.set(el, src);
     };
     const syncAll = () => root.querySelectorAll("video, audio").forEach((el) => apply(el));
@@ -68,34 +66,39 @@ export function ReviewItemPreview({
     syncAll();
     root.addEventListener("loadedmetadata", onLoaded, true);
     const observer = new MutationObserver(syncAll);
-    observer.observe(root, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["src"],
-    });
+    observer.observe(root, OBS);
     return () => {
       root.removeEventListener("loadedmetadata", onLoaded, true);
       observer.disconnect();
     };
   }, [seek]);
 
-  const mkPane = (label: string, path: string | null, isBefore = false) => (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {showCompare && (
-        <div className="shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
-          {label} · <span className="font-mono">{path}</span>
-        </div>
-      )}
-      <Suspense fallback={null}>
-        <FilePreviewPanel
-          {...fileProps}
-          {...(isBefore && path ? beforeOv(path, beforeFilePending) : null)}
-          key={`${previewKey}${isBefore && path ? `:before:${path}` : ""}`}
-        />
-      </Suspense>
-    </div>
-  );
+  const mkPane = (label: string, path: string | null, isBefore = false) => {
+    const ov =
+      isBefore && path
+        ? {
+            ...BEFORE_BASE,
+            relativePath: path.replaceAll("\\", "/"),
+            selectedFilePending: beforeFilePending ?? false,
+          }
+        : null;
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {showCompare && (
+          <div className="shrink-0 border-b bg-muted/20 px-2.5 py-1 text-2xs font-medium text-muted-foreground">
+            {label} · <span className="font-mono">{path}</span>
+          </div>
+        )}
+        <Suspense fallback={null}>
+          <FilePreviewPanel
+            {...fileProps}
+            {...ov}
+            key={`${previewKey}${ov ? `:before:${path}` : ""}`}
+          />
+        </Suspense>
+      </div>
+    );
+  };
   return (
     <div ref={containerRef} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       {(canCompare || unsafeBefore || marks.length > 0) && (
@@ -109,16 +112,16 @@ export function ReviewItemPreview({
                 <Badge size="sm" variant="error">{gt`Unsafe before path`}</Badge>
               ) : (
                 <div className="flex shrink-0 items-center gap-1">
-                  <Button
-                    size="xs"
-                    variant={showCompare ? "ghost" : "outline"}
-                    onClick={() => setCompare(false)}
-                  >{gt`After`}</Button>
-                  <Button
-                    size="xs"
-                    variant={showCompare ? "outline" : "ghost"}
-                    onClick={() => setCompare(true)}
-                  >{gt`Before / After`}</Button>
+                  {([false, true] as const).map((on) => (
+                    <Button
+                      key={String(on)}
+                      size="xs"
+                      variant={showCompare === on ? "outline" : "ghost"}
+                      onClick={() => setCompare(on)}
+                    >
+                      {on ? gt`Before / After` : gt`After`}
+                    </Button>
+                  ))}
                 </div>
               )}
             </div>
@@ -128,34 +131,31 @@ export function ReviewItemPreview({
               aria-label={gt`Review markers`}
               className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto"
             >
-              {marks.map((mark, index) => {
-                const [loc, secs] = [formatReviewMarkLocation(mark), parseReviewMarkSeconds(mark)];
-                const selected = secs !== null && seek?.index === index;
+              {marks.map((m, i) => {
+                const [loc, secs] = [formatReviewMarkLocation(m), parseReviewMarkSeconds(m)];
+                const sel = secs !== null && seek?.[0] === i;
                 return (
-                  <li key={`${loc ?? index}:${mark.label}`} className="max-w-full">
+                  <li key={`${loc ?? i}:${m.label}`} className="max-w-full">
                     <button
                       type="button"
                       disabled={secs === null}
-                      aria-pressed={selected}
-                      onClick={() =>
-                        secs !== null &&
-                        setSeek((p) => ({ index, seconds: secs, req: (p?.req ?? 0) + 1 }))
-                      }
+                      aria-pressed={sel}
+                      onClick={() => secs !== null && setSeek((p) => [i, secs, (p?.[2] ?? 0) + 1])}
                       className={cn(
                         "inline-flex max-w-full items-center gap-1 rounded-sm border px-1.5 py-0.5 text-xs transition-colors",
-                        secs === null ? TONE[0] : selected ? TONE[1] : TONE[2],
+                        secs === null ? TONE[0] : sel ? TONE[1] : TONE[2],
                       )}
                     >
-                      <Badge size="sm" variant={MARK_VARIANT[mark.severity]}>
-                        {mark.severity}
+                      <Badge size="sm" variant={MARK_VARIANT[m.severity]}>
+                        {m.severity}
                       </Badge>
                       {loc && (
                         <span className="font-mono text-2xs text-muted-foreground">{loc}</span>
                       )}
-                      <span className="truncate">{mark.label}</span>
+                      <span className="truncate">{m.label}</span>
                       {secs === null && (
                         <span className="text-2xs text-muted-foreground">
-                          {mark.frame !== undefined ? gt`(no timebase)` : gt`(not seekable)`}
+                          {m.frame !== undefined ? gt`(no timebase)` : gt`(not seekable)`}
                         </span>
                       )}
                     </button>
@@ -166,13 +166,7 @@ export function ReviewItemPreview({
           )}
         </div>
       )}
-      <div
-        className={cn(
-          "flex min-h-0 min-w-0 flex-1",
-          showCompare &&
-            "flex-col divide-y [&_aside]:hidden @[560px]:flex-row @[560px]:divide-x @[560px]:divide-y-0",
-        )}
-      >
+      <div className={cn("flex min-h-0 min-w-0 flex-1", showCompare && COMPARE_LAYOUT)}>
         {showCompare && beforePath && mkPane(gt`Before`, beforePath, true)}
         {mkPane(gt`After`, fileProps.relativePath)}
       </div>
