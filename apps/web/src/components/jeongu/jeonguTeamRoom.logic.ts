@@ -10,6 +10,54 @@ import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/p
 
 export const roomTagForWorkspace = (workspaceRoot: string) => `room:${normPath(workspaceRoot)}`;
 
+export type ProjectBotLens = "room" | "needs-you" | "board";
+export const parseProjectBotLens = (raw: unknown): ProjectBotLens =>
+  raw === "needs-you" || raw === "board" ? raw : "room";
+export const roomQuestionTitle = (q: WorkflowQuestion) => {
+  const t = (q.request as { readonly title?: unknown } | null)?.title;
+  return typeof t === "string" && t.trim() ? t.trim() : q.name;
+};
+
+export function mergeTaggedPages(
+  pages: ReadonlyArray<WorkflowListByTagResult>,
+  through?: string,
+): WorkflowListByTagResult | null {
+  const last = pages.at(-1);
+  if (!last) return null;
+  if (pages.length === 1 && !through) return last;
+  let nextCursor = last.nextCursor;
+  const runsById = new Map<string, { readonly run: WorkflowRun; readonly idx: number }>();
+  for (const [idx, page] of pages.entries()) {
+    for (const run of page.runs) {
+      const prev = runsById.get(run.runId);
+      if (!prev || newer(run, prev.run)) runsById.set(run.runId, { run, idx });
+      // A repaired page may extend past the requested history. Leave that tail for the next click.
+      if (run.runId === through && through !== last.runs.at(-1)?.runId) {
+        nextCursor = through;
+        break;
+      }
+    }
+  }
+  const qByKey = new Map<string, WorkflowQuestion>();
+  const rolloversByKey = new Map<string, WorkflowRolloverMarker>();
+  for (const [idx, page] of pages.entries()) {
+    for (const q of page.questions) {
+      const owner = runsById.get(q.runId);
+      if (owner?.idx !== idx || owner.run.endedAt !== null) continue;
+      qByKey.set(`${q.runId}:${q.name}:${q.askedAt}`, q);
+    }
+    for (const m of page.rollovers ?? []) {
+      if (runsById.has(m.runId)) rolloversByKey.set(`${m.threadId}:${m.epoch}`, m);
+    }
+  }
+  return {
+    runs: [...runsById.values()].map((e) => e.run),
+    questions: [...qByKey.values()],
+    rollovers: [...rolloversByKey.values()],
+    nextCursor,
+  };
+}
+
 export type MergeRoomRunsOptions = {
   readonly retiredLiveIds?: ReadonlySet<string> | undefined;
   readonly authoritative?: ReadonlyMap<string, WorkflowRunDetail> | undefined;

@@ -4,11 +4,17 @@ import {
   createEnvironmentRpcQueryAtomFamily,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { allWorkflowRunNodes, groupWorkflowRuns } from "@t3tools/client-runtime/workflows";
+import {
+  allWorkflowRunNodes,
+  groupWorkflowRuns,
+  type WorkflowRunNode,
+} from "@t3tools/client-runtime/workflows";
 import {
   WS_METHODS,
   type EnvironmentId,
   type ProjectId,
+  type WorkflowQuestion,
+  type WorkflowRun,
   type WorkflowRunDetail,
 } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
@@ -61,18 +67,142 @@ const roomRunsByIdsAtom = Atom.family(([environmentId, ...ids]: [EnvironmentId, 
     return { queries, authoritative };
   });
 });
-function TeamRoomBody({ member }: { member: Member }) {
+const roomPageQuery = (environmentId: EnvironmentId, tag: string, cursor?: string) =>
+  serverEnvironment.workflowsListByTag({
+    environmentId,
+    input: cursor ? { tag, cursor, limit: 25 } : { tag, limit: 25 },
+  });
+type HistoryGoal = { through: string; visibleAtClick?: ReadonlySet<string> };
+const roomPagesAtom = Atom.family(
+  ([environmentId, tag, goal]: [EnvironmentId, string, HistoryGoal | undefined]) =>
+    Atom.make((get) => {
+      const queries = [];
+      const pages = [];
+      const seen = new Set<string>();
+      const visible = goal?.visibleAtClick;
+      let cursor: string | undefined;
+      let reached = false;
+      // Insertions move page boundaries. Follow the current cursors to the oldest displayed run.
+      while (true) {
+        const query = roomPageQuery(environmentId, tag, cursor);
+        queries.push(query);
+        const result = get(query);
+        if (result._tag !== "Success") return { queries, pages, merged: null, blocked: query };
+        const page = result.value;
+        pages.push(page);
+        if (!goal || !page.nextCursor) break;
+        const index = page.runs.findIndex((r) => r.runId === goal.through);
+        reached ||= index >= 0;
+        if (reached && (!visible || page.runs.slice(index + 1).some((r) => !visible.has(r.runId))))
+          break;
+        cursor = page.nextCursor;
+        if (seen.has(cursor)) return { queries, pages, merged: null, blocked: query };
+        seen.add(cursor);
+      }
+      const merged = Room.mergeTaggedPages(pages, visible ? undefined : goal?.through);
+      return { queries, pages, merged, blocked: null };
+    }),
+);
+const LENSES: ReadonlyArray<readonly [Room.ProjectBotLens, string]> = [
+  ["room", "Room"],
+  ["needs-you", "Needs You"],
+  ["board", "Board"],
+];
+const ErrBar = (p: { err: string; onRetry: () => void }) => (
+  <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
+    <span>{p.err}</span>
+    <Button size="xs" variant="outline" onClick={p.onRetry}>
+      Retry
+    </Button>
+  </div>
+);
+
+function RunCard(p: {
+  envId: EnvironmentId;
+  run: WorkflowRun;
+  node: WorkflowRunNode | undefined;
+  hasQ: boolean;
+}) {
+  return (
+    <article className="flex flex-col gap-1.5 rounded-lg border bg-card p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="truncate text-sm font-medium">{p.run.title}</span>
+        <div className="flex items-center gap-2">
+          {p.node && <WorkflowRunTrack node={p.node} />}
+          <Badge variant={p.hasQ || p.run.status === "paused" ? "warning" : "outline"}>
+            {p.run.status}
+          </Badge>
+          <Button size="xs" variant="outline" render={runLink(p.envId, p.run.runId)}>
+            {p.hasQ ? "Answer" : "Open run"}
+          </Button>
+        </div>
+      </div>
+      {p.run.promptSummary && (
+        <p className="line-clamp-3 text-xs text-muted-foreground">{p.run.promptSummary}</p>
+      )}
+      {p.run.detail && <p className="truncate text-xs text-muted-foreground">{p.run.detail}</p>}
+    </article>
+  );
+}
+function TimelineRows(p: {
+  envId: EnvironmentId;
+  items: ReadonlyArray<Room.RoomTimelineItem>;
+  nodes: ReadonlyMap<string, WorkflowRunNode>;
+  qs: ReadonlyArray<WorkflowQuestion>;
+}) {
+  const qIds = new Set(p.qs.map((q) => q.runId));
+  return (
+    <>
+      {p.items.map((it) =>
+        it.kind === "rollover" ? (
+          <div key={it.key} className="flex items-center gap-2 py-1 text-2xs text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            <span>{`Context rollover · Epoch ${it.marker.epoch} · ${fmtTok(it.marker.triggerTokens)} / ${fmtTok(it.marker.thresholdTokens)}`}</span>
+            <span className="h-px flex-1 bg-border" />
+          </div>
+        ) : (
+          <RunCard
+            key={it.key}
+            envId={p.envId}
+            run={it.run}
+            node={p.nodes.get(it.run.runId)}
+            hasQ={qIds.has(it.run.runId)}
+          />
+        ),
+      )}
+    </>
+  );
+}
+
+function TeamRoomBody({
+  member,
+  lens,
+  onLens,
+}: {
+  member: Member;
+  lens: Room.ProjectBotLens;
+  onLens: (l: Room.ProjectBotLens) => void;
+}) {
   const { environmentId, id: projectId, workspaceRoot } = member;
   const tag = Room.roomTagForWorkspace(workspaceRoot);
   const registry = useContext(RegistryContext);
   const [comp, setComp] = useState(IDLE_COMP);
+  const [goal, setGoal] = useState<HistoryGoal>();
   const canStart = useAtomValue(serverEnvironment.startWorkflowRun.permissionAtom(environmentId));
   const startCmd = useAtomCommand(serverEnvironment.startWorkflowRun, { reportFailure: false });
   const live = serverEnvironment.workflowsLive({ environmentId, input: {} });
   const { data: snapshot } = useEnvironmentQuery(live);
-  const page = serverEnvironment.workflowsListByTag({ environmentId, input: { tag, limit: 25 } });
-  const { data, error, isPending } = useEnvironmentQuery(page);
-  const [track, setTrack] = useState({ ld: snapshot, data, retired: new Set<string>() });
+  const {
+    queries: pageQueries,
+    pages,
+    merged,
+    blocked,
+  } = useAtomValue(roomPagesAtom([environmentId, tag, goal]));
+  const { error, isPending, refresh } = useEnvironmentQuery(blocked);
+  const [track, setTrack] = useState({ ld: snapshot, data: merged, retired: new Set<string>() });
+  const data = merged ?? track.data;
+  const through = merged?.runs.at(-1)?.runId;
+  if (goal && through && (goal.visibleAtClick || through !== goal.through)) setGoal({ through });
   const root = normPath(workspaceRoot);
   const inScope = (t: string) =>
     (t.startsWith("room:") && normPath(t.slice(5)) === root) ||
@@ -121,7 +251,18 @@ function TeamRoomBody({ member }: { member: Member }) {
         registry.refresh(query);
       }
     };
-    read(page);
+    const liveIds = new Set(ld?.runs.map((r) => r.runId));
+    pageQueries.forEach((q, i) => {
+      const pg = pages[i];
+      if (
+        i === 0 ||
+        !pg ||
+        pg.questions.some((qs) => !liveIds.has(qs.runId)) ||
+        pg.runs.some((r) => !r.endedAt && !liveIds.has(r.runId))
+      ) {
+        read(q);
+      }
+    });
     queries.forEach((q, i) => read(q, room.staleRunIds.includes(ids[i]!)));
     pending.current = { ld, data, checked, queued };
     return !queued.size;
@@ -138,6 +279,26 @@ function TeamRoomBody({ member }: { member: Member }) {
   const holds = Room.summarizeRoomHolds(allRuns, allQs);
   const nodes = allWorkflowRunNodes(groupWorkflowRuns([], allRuns, allQs));
   const byId = new Map(nodes.map((n) => [n.run.runId, n]));
+  const failure = blocked && !isPending && (
+    <ErrBar err={error || "Could not load older runs."} onRetry={refresh} />
+  );
+  const pageError = pageQueries.length === 1 && failure;
+  const olderFooter =
+    pageQueries.length > 1 && failure
+      ? failure
+      : data?.nextCursor && (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!through}
+            onClick={() =>
+              through && setGoal({ through, visibleAtClick: new Set(allRuns.map((r) => r.runId)) })
+            }
+            className="self-center"
+          >
+            {isPending ? "Loading…" : "Load older runs"}
+          </Button>
+        );
   const sendingRef = useRef(false);
   const keyRef = useRef("");
   const submit = async () => {
@@ -160,54 +321,80 @@ function TeamRoomBody({ member }: { member: Member }) {
     setComp(IDLE_COMP);
     refreshRoom();
   };
-  const renderItem = (it: Room.RoomTimelineItem) => {
-    if (it.kind === "rollover") {
-      return (
-        <div key={it.key} className="flex items-center gap-2 py-1 text-2xs text-muted-foreground">
-          <span className="h-px flex-1 bg-border" />
-          <span>{`Context rollover · Epoch ${it.marker.epoch} · ${fmtTok(it.marker.triggerTokens)} / ${fmtTok(it.marker.thresholdTokens)}`}</span>
-          <span className="h-px flex-1 bg-border" />
-        </div>
-      );
-    }
-    const node = byId.get(it.run.runId);
-    const hasQ = !!node?.questions.length;
+  const qIds = new Set(allQs.map((q) => q.runId));
+  const pausedOnly = holds.pausedRuns.filter((r) => !qIds.has(r.runId));
+  const loadingInitial = isPending && !data && !ld;
+  if (lens === "needs-you")
     return (
-      <article key={it.key} className="flex flex-col gap-1.5 rounded-lg border bg-card p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="truncate text-sm font-medium">{it.run.title}</span>
-          <div className="flex items-center gap-2">
-            {node && <WorkflowRunTrack node={node} />}
-            <Badge variant={hasQ || it.run.status === "paused" ? "warning" : "outline"}>
-              {it.run.status}
-            </Badge>
-            <Button size="xs" variant="outline" render={runLink(environmentId, it.run.runId)}>
-              {hasQ ? "Answer" : "Open run"}
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
+        {pageError}
+        {allQs.map((q) => (
+          <div
+            key={`${q.runId}:${q.name}:${q.askedAt}`}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-medium">{Room.roomQuestionTitle(q)}</div>
+              <div className="text-2xs text-muted-foreground">{q.runId}</div>
+            </div>
+            <Button size="xs" variant="outline" render={runLink(environmentId, q.runId)}>
+              Review
             </Button>
           </div>
-        </div>
-        {it.run.promptSummary && (
-          <p className="line-clamp-3 text-xs text-muted-foreground">{it.run.promptSummary}</p>
+        ))}
+        {pausedOnly.map((r) => (
+          <RunCard
+            key={r.runId}
+            envId={environmentId}
+            run={r}
+            node={byId.get(r.runId)}
+            hasQ={false}
+          />
+        ))}
+        {!allQs.length && !pausedOnly.length && (
+          <p className="text-xs text-muted-foreground">
+            {loadingInitial ? "Loading…" : "Nothing waits on you in this project."}
+          </p>
         )}
-        {it.run.detail && <p className="truncate text-xs text-muted-foreground">{it.run.detail}</p>}
-      </article>
+        {olderFooter}
+      </div>
     );
-  };
+  if (lens === "board")
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+        {pageError}
+        <div className="grid gap-3 md:grid-cols-3">
+          {Room.partitionRoomBoardColumns(allRuns, allQs).map(([title, xs]) => (
+            <section key={title} className="flex flex-col gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                {`${title} (${xs.length})`}
+              </h2>
+              {xs.length ? (
+                xs.map((r) => (
+                  <RunCard
+                    key={r.runId}
+                    envId={environmentId}
+                    run={r}
+                    node={byId.get(r.runId)}
+                    hasQ={qIds.has(r.runId)}
+                  />
+                ))
+              ) : (
+                <p className="text-xs text-muted-foreground">None.</p>
+              )}
+            </section>
+          ))}
+        </div>
+        {olderFooter}
+      </div>
+    );
   const items = Room.buildRoomTimeline(room.runs, room.rollovers);
-  const holdLink = runLink(environmentId, holds.firstActionRunId ?? undefined);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
-        {error && (
-          <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
-            <span>{error}</span>
-            <Button size="xs" variant="outline" onClick={() => refreshRoom()}>
-              Retry
-            </Button>
-          </div>
-        )}
+        {pageError}
         {items.length ? (
-          items.map(renderItem)
+          <TimelineRows envId={environmentId} items={items} nodes={byId} qs={allQs} />
         ) : (
           <p className="text-xs text-muted-foreground">
             {isPending && !data
@@ -215,6 +402,7 @@ function TeamRoomBody({ member }: { member: Member }) {
               : "No Team Room mission runs yet. Post a prompt below to launch your project team."}
           </p>
         )}
+        {olderFooter}
       </div>
       <div className="shrink-0 border-t px-4 py-3">
         {holds.holdText && (
@@ -227,7 +415,7 @@ function TeamRoomBody({ member }: { member: Member }) {
                 <span className="truncate font-medium">{holds.holdText}</span>
               </ComposerBanner.Content>
               <ComposerBanner.Actions>
-                <Button size="xs" variant="outline" render={holdLink}>
+                <Button size="xs" variant="outline" onClick={() => onLens("needs-you")}>
                   Needs You
                 </Button>
               </ComposerBanner.Actions>
@@ -279,6 +467,8 @@ export function JeonGuTeamRoomView(p: {
   readonly projectKey: string;
   readonly displayName: string;
   readonly members: ReadonlyArray<Member>;
+  readonly lens: Room.ProjectBotLens;
+  readonly onLens: (l: Room.ProjectBotLens) => void;
   readonly initialEnv?: string | undefined;
   readonly initialRoot?: string | undefined;
 }) {
@@ -313,13 +503,28 @@ export function JeonGuTeamRoomView(p: {
           Edit
         </Button>
       </WorkspacePageHeader>
-      {showPicker && activeKey && (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-muted/15 px-4 py-1.5">
+      <div className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-muted/15 px-4 py-1.5">
+        {LENSES.map(([l, label]) => (
+          <Button
+            key={l}
+            size="xs"
+            variant={p.lens === l ? "secondary" : "ghost"}
+            aria-pressed={p.lens === l}
+            onClick={() => p.onLens(l)}
+          >
+            {label}
+          </Button>
+        ))}
+        {showPicker && activeKey && (
           <Select
             value={activeKey}
             onValueChange={(v) => v !== null && setPicked({ base: pinnedKey, key: v })}
           >
-            <SelectTrigger size="sm" className="w-auto min-w-0 max-w-full" aria-label="Checkout">
+            <SelectTrigger
+              size="sm"
+              className="w-auto max-w-44 min-w-0 sm:max-w-60"
+              aria-label="Checkout"
+            >
               <SelectValue>{member ? labelOf(member) : "Disconnected checkout"}</SelectValue>
             </SelectTrigger>
             <SelectPopup alignItemWithTrigger={false}>
@@ -330,10 +535,15 @@ export function JeonGuTeamRoomView(p: {
               ))}
             </SelectPopup>
           </Select>
-        </div>
-      )}
+        )}
+      </div>
       {member ? (
-        <TeamRoomBody key={`${member.environmentId}:${member.id}`} member={member} />
+        <TeamRoomBody
+          key={`${member.environmentId}:${member.id}`}
+          member={member}
+          lens={p.lens}
+          onLens={p.onLens}
+        />
       ) : (
         <p className="p-4 text-xs text-muted-foreground">
           The selected workspace checkout is not currently active.

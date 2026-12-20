@@ -4,12 +4,17 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { JeonGuBotRouteShell } from "../components/jeongu/JeonGuBotRouteShell";
 import { parseScopeSearchParam } from "../components/jeongu/jeonguScopeRail.logic";
+import {
+  parseProjectBotLens,
+  type ProjectBotLens,
+} from "../components/jeongu/jeonguTeamRoom.logic";
 import { JeonGuTeamRoomView } from "../components/jeongu/JeonGuTeamRoomView";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 
 function BotProjectPage() {
   const { projectKey } = Route.useParams();
-  const { bot, env, root } = Route.useSearch();
+  const { bot, env, root, lens } = Route.useSearch();
+  const navigate = Route.useNavigate();
   const project = useSidebarProjectGroups().find(
     (group) => !group.archived && !group.isScratch && group.projectKey === projectKey,
   );
@@ -25,10 +30,16 @@ function BotProjectPage() {
   if (!bot)
     return (
       <JeonGuTeamRoomView
-        key={project.projectKey}
+        key={`${project.projectKey}:${env ?? ""}:${root ?? ""}`}
         projectKey={project.projectKey}
         displayName={project.displayName}
         members={live}
+        lens={lens ?? "room"}
+        onLens={(next) =>
+          void navigate({
+            search: (prev) => ({ ...prev, lens: next === "room" ? undefined : next }),
+          })
+        }
         initialEnv={env}
         initialRoot={root}
       />
@@ -58,13 +69,24 @@ function BotProjectPage() {
 export const Route = createFileRoute("/_chat/bots/$projectKey")({
   validateSearch: (
     raw: Record<string, unknown>,
-  ): { bot?: string | undefined; env?: string | undefined; root?: string | undefined } => {
+  ): {
+    bot?: string | undefined;
+    env?: string | undefined;
+    root?: string | undefined;
+    lens?: ProjectBotLens | undefined;
+  } => {
     const [bot, env, root] = [
       parseScopeSearchParam(raw.bot),
       parseScopeSearchParam(raw.env),
       parseScopeSearchParam(raw.root),
     ];
-    return { ...(bot ? { bot } : {}), ...(env ? { env } : {}), ...(root ? { root } : {}) };
+    const lens = parseProjectBotLens(raw.lens);
+    return {
+      ...(bot ? { bot } : {}),
+      ...(env ? { env } : {}),
+      ...(root ? { root } : {}),
+      ...(lens !== "room" ? { lens } : {}),
+    };
   },
   component: BotProjectPage,
 });
