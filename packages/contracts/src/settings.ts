@@ -666,6 +666,14 @@ export const ClientSettingsSchema = Schema.Struct({
   // Opt-in TeX typesetting in rendered Markdown. Off keeps math parsing and
   // KaTeX out of the render path entirely.
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // Per-device snoozed workflow questions keyed by `${environmentId}:${runId}:${name}:${askedAt}` -> ISO timestamp.
+  snoozedWorkflowQuestions: Schema.Record(Schema.String, Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  // Per-device restored unlisted workflow runs keyed by `${environmentId}:${runId}` -> ISO timestamp.
+  restoredWorkflowRuns: Schema.Record(Schema.String, Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
 });
 export type ClientSettings = typeof ClientSettingsSchema.Type;
 export type ClientSettingsPatch = Partial<ClientSettings>;
