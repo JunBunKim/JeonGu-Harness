@@ -4,6 +4,7 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -162,15 +163,30 @@ export const BOTS_PANEL_REF = scopeThreadRef(
   ThreadId.make("bots-panel"),
 );
 
+/** Per-`(environmentId, projectRoot)` panel ref so review roots never collide on shared paths. */
+export const makeBotsPanelRef = (
+  environmentId: EnvironmentId,
+  projectRoot: string,
+): ScopedThreadRef =>
+  scopeThreadRef(
+    environmentId,
+    ThreadId.make(
+      `bots-panel:${encodeURIComponent(normalizeProjectPathForComparison(projectRoot))}`,
+    ),
+  );
+
 /**
  * The pull-request, issues and workflows pages' shared panels are session
  * state: reopening the app should show the list, not last session's tabs and detail fetches.
  */
+const isBotsPanelKey = (threadKey: string) =>
+  threadKey.endsWith(":bots-panel") || threadKey.includes(":bots-panel:");
+
 const isPullRequestsPanelKey = (threadKey: string) =>
   threadKey.endsWith(":pull-requests-panel") ||
   threadKey.endsWith(":issues-panel") ||
   threadKey.endsWith(":workflows-panel") ||
-  threadKey.endsWith(":bots-panel");
+  isBotsPanelKey(threadKey);
 
 export interface ThreadRightPanelState {
   isOpen: boolean;
@@ -996,7 +1012,13 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
           Object.entries(
             persistedState.threadPanelVisibilityByThreadKey as Record<string, unknown>,
           ).flatMap(([threadKey, value]) => {
-            if (!value || typeof value !== "object" || !("inlineOpen" in value)) return [];
+            if (
+              isBotsPanelKey(threadKey) ||
+              !value ||
+              typeof value !== "object" ||
+              !("inlineOpen" in value)
+            )
+              return [];
             return value.inlineOpen === false
               ? [[threadKey, { inlineOpen: false, popoverOpen: false }]]
               : [];
@@ -1794,7 +1816,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         threadPanelVisibilityByThreadKey: Object.fromEntries(
           Object.entries(state.threadPanelVisibilityByThreadKey).flatMap(
             ([threadKey, visibility]) =>
-              visibility.inlineOpen ? [] : [[threadKey, { inlineOpen: false, popoverOpen: false }]],
+              isBotsPanelKey(threadKey) || visibility.inlineOpen
+                ? []
+                : [[threadKey, { inlineOpen: false, popoverOpen: false }]],
           ),
         ),
         terminalObservationsByThreadKey: Object.fromEntries(
@@ -1821,6 +1845,7 @@ useRightPanelStore.subscribe((next, previous) => {
   if (next.closeRevisionByThreadKey === previous.closeRevisionByThreadKey) return;
   for (const [threadKey, revision] of Object.entries(next.closeRevisionByThreadKey)) {
     if (revision === previous.closeRevisionByThreadKey[threadKey]) continue;
+    if (isBotsPanelKey(threadKey)) continue;
     const threadRef = parseScopedThreadKey(threadKey);
     if (!threadRef) continue;
     const before = previous.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;

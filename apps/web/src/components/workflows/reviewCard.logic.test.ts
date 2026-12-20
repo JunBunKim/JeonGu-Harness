@@ -1,4 +1,15 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
+
+import { useClosedViewStore } from "~/closedViewStore";
+import {
+  isPreviewFileSurface,
+  makeBotsPanelRef,
+  migratePersistedRightPanelState,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "~/rightPanelStore";
 
 import {
   appendReviewCheckReviseNote,
@@ -131,5 +142,68 @@ describe("reviewCard.logic", () => {
     expect(prefill).toContain("Slide 1");
     expect(prefill).toContain("Headline clips on right margin");
     expect(appendReviewCheckReviseNote(prefill, parsed.checks[1]!, parsed.items)).toBe(prefill);
+  });
+
+  it("isolates bots file-preview panel refs per (environmentId, projectRoot) and keeps them session-only", () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const refA = makeBotsPanelRef(envA, "C:\\proj-a\\");
+    const refB = makeBotsPanelRef(envA, "C:\\proj-b");
+    const refEnvB = makeBotsPanelRef(envB, "C:\\proj-a");
+
+    expect(scopedThreadKey(refA)).not.toBe(scopedThreadKey(refB));
+    expect(scopedThreadKey(refA)).not.toBe(scopedThreadKey(refEnvB));
+
+    const realRef = { environmentId: envA, threadId: ThreadId.make("real-thread") };
+    const [kA, kR] = [scopedThreadKey(refA), scopedThreadKey(realRef)];
+    useClosedViewStore.setState({ entries: [] });
+    const store = useRightPanelStore.getState();
+    store.openFile(refA, "brief.md", undefined, "kept");
+    store.openFile(refB, "brief.md", undefined, "preview");
+    store.setThreadPanelOpen(refA, "inline", false);
+    store.setThreadPanelOpen(realRef, "inline", false);
+    store.openFile(realRef, "src/app.ts", undefined, "kept");
+    const stateA = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    const stateB = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB);
+    expect([stateA.surfaces.length, isPreviewFileSurface(stateA.surfaces[0]!)]).toEqual([1, false]);
+    expect([stateB.surfaces[0]?.kind, isPreviewFileSurface(stateB.surfaces[0]!)]).toEqual([
+      "file",
+      true,
+    ]);
+    const partialize = () =>
+      useRightPanelStore.persist.getOptions().partialize!(useRightPanelStore.getState()) as {
+        byThreadKey: Record<string, unknown>;
+        threadPanelVisibilityByThreadKey: Record<string, unknown>;
+      };
+    const openPart = partialize();
+    expect([openPart.byThreadKey[kA], openPart.byThreadKey[kR] !== undefined]).toEqual([
+      undefined,
+      true,
+    ]);
+    expect([
+      openPart.threadPanelVisibilityByThreadKey[kA],
+      openPart.threadPanelVisibilityByThreadKey[kR] !== undefined,
+    ]).toEqual([undefined, true]);
+    store.closeAllSurfaces(refA);
+    store.closeAllSurfaces(refB);
+    expect(useClosedViewStore.getState().entries).toEqual([]);
+    store.closeAllSurfaces(realRef);
+    expect(useClosedViewStore.getState().entries).toHaveLength(1);
+    const closedPart = partialize();
+    expect([
+      closedPart.threadPanelVisibilityByThreadKey[kA],
+      closedPart.threadPanelVisibilityByThreadKey[kR] !== undefined,
+    ]).toEqual([undefined, true]);
+    const vis = { inlineOpen: false, popoverOpen: false };
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: { [kA]: stateA },
+      threadPanelVisibilityByThreadKey: { [kA]: vis, [kR]: vis },
+    });
+    expect([migrated.byThreadKey, Object.keys(migrated.threadPanelVisibilityByThreadKey)]).toEqual([
+      {},
+      [kR],
+    ]);
+    store.removeThread(realRef);
+    useClosedViewStore.setState({ entries: [] });
   });
 });
