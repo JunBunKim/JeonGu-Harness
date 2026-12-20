@@ -1,0 +1,107 @@
+import type { EnvironmentId, WorkflowCounts } from "@t3tools/contracts";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+
+export const JEONGU_SCOPE_RAIL_WIDTH_PX = 48;
+const MAX_SCOPE_PARAM_LENGTH = 4_096;
+export type ActiveScope =
+  | { readonly kind: "code" | "all" | "setup" | "settings" }
+  | { readonly kind: "project"; readonly projectKey: string };
+
+export interface ScopeRailProjectSource {
+  readonly projectKey: string;
+  readonly displayName: string;
+  readonly archived: boolean;
+  readonly isScratch?: boolean | undefined;
+  readonly memberProjects: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly workspaceRoot: string;
+  }>;
+}
+
+export function parseScopeSearchParam(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const s = raw.trim();
+  if (!s || s.length > MAX_SCOPE_PARAM_LENGTH) return undefined;
+  return [...s].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f) ? undefined : s;
+}
+
+export function validateThreadScopeSearch(raw: Record<string, unknown>): {
+  readonly scope?: string | undefined;
+} {
+  return { scope: parseScopeSearchParam(raw.scope) };
+}
+
+export function resolveActiveScope(
+  pathname: string,
+  validKeys: ReadonlySet<string>,
+  searchScope?: string,
+): ActiveScope {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  if (path === "/settings" || path.startsWith("/settings/")) return { kind: "settings" };
+  if (path === "/bots/setup") return { kind: "setup" };
+  if (path === "/bots") return { kind: "all" };
+  if (path.startsWith("/bots/")) {
+    const seg = path.slice(6);
+    if (!seg.includes("/")) {
+      try {
+        const key = parseScopeSearchParam(decodeURIComponent(seg));
+        if (key !== undefined) return { kind: "project", projectKey: key };
+      } catch {
+        return { kind: "code" };
+      }
+    }
+    return { kind: "code" };
+  }
+  const scope = parseScopeSearchParam(searchScope);
+  return scope && validKeys.has(scope) ? { kind: "project", projectKey: scope } : { kind: "code" };
+}
+
+export function projectTileMonogram(displayName: string): string {
+  const words = displayName
+    .trim()
+    .split(/[\s/_-]+/u)
+    .map((w) => w.replace(/^[^\p{L}\p{N}]+/u, ""))
+    .filter(Boolean);
+  if (words.length >= 2)
+    return `${[...words[0]!][0] ?? ""}${[...words[1]!][0] ?? ""}`.toUpperCase();
+  return [...(words[0] ?? "")].slice(0, 2).join("").toUpperCase() || "?";
+}
+
+export function summarizeScopeRail(
+  groups: ReadonlyArray<ScopeRailProjectSource>,
+  countsByEnv: ReadonlyMap<EnvironmentId, WorkflowCounts>,
+) {
+  const allAttention = { needsYou: 0, active: 0 };
+  for (const c of countsByEnv.values()) {
+    for (const entry of Object.values(c.byProject ?? {})) {
+      allAttention.needsYou += entry.needsYou;
+      allAttention.active += entry.active;
+    }
+  }
+  const projects = groups
+    .filter((g) => !g.archived && !g.isScratch)
+    .map((g) => {
+      let needsYou = 0;
+      let active = 0;
+      const seen = new Set<string>();
+      for (const { environmentId, workspaceRoot } of g.memberProjects) {
+        const canonical = normalizeProjectPathForComparison(workspaceRoot);
+        const key = `${environmentId}\0${canonical}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const entry = countsByEnv.get(environmentId)?.byProject?.[canonical];
+        if (entry) {
+          needsYou += entry.needsYou;
+          active += entry.active;
+        }
+      }
+      return {
+        projectKey: g.projectKey,
+        displayName: g.displayName,
+        monogram: projectTileMonogram(g.displayName),
+        needsYou,
+        active,
+      };
+    });
+  return { allAttention, projects };
+}
