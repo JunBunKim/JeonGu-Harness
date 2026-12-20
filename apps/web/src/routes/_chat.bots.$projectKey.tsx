@@ -4,6 +4,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { JeonGuBotRouteShell } from "../components/jeongu/JeonGuBotRouteShell";
 import { parseScopeSearchParam } from "../components/jeongu/jeonguScopeRail.logic";
+import { JeonGuTeamRoomView } from "../components/jeongu/JeonGuTeamRoomView";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 
 function BotProjectPage() {
@@ -12,31 +13,43 @@ function BotProjectPage() {
   const project = useSidebarProjectGroups().find(
     (group) => !group.archived && !group.isScratch && group.projectKey === projectKey,
   );
+  if (!project)
+    return (
+      <JeonGuBotRouteShell
+        parentLink
+        title={projectKey}
+        description="This project key does not match an active workspace project."
+      />
+    );
+  const live = project.memberProjects.filter((m) => m.archivedAt == null && !m.isScratch);
+  if (!bot)
+    return (
+      <JeonGuTeamRoomView
+        key={project.projectKey}
+        projectKey={project.projectKey}
+        displayName={project.displayName}
+        members={live}
+        initialEnv={env}
+        initialRoot={root}
+      />
+    );
   const member =
-    project && env && root
-      ? (project.memberProjects.find(
-          (m) =>
-            m.archivedAt == null &&
-            !m.isScratch &&
-            m.environmentId === env &&
-            normPath(m.workspaceRoot) === normPath(root),
+    env && root
+      ? (live.find(
+          (m) => m.environmentId === env && normPath(m.workspaceRoot) === normPath(root),
         ) ?? null)
       : null;
   const scoped = Boolean(env && root);
   return (
     <JeonGuBotRouteShell
       parentLink
-      title={project ? (bot ? `${project.displayName} · ${bot}` : project.displayName) : projectKey}
+      title={`${project.displayName} · ${bot}`}
       description={
-        !project
-          ? "This project key does not match an active workspace project."
-          : scoped && !member
-            ? "The pinned workspace checkout is not currently active in this project."
-            : bot
-              ? member
-                ? `Direct specialist view for ${bot} in ${project.displayName} (${member.workspaceRoot}).`
-                : `Direct specialist view for ${bot} in ${project.displayName}.`
-              : `${project.displayName} bot workspace shell.`
+        scoped && !member
+          ? "The pinned workspace checkout is not currently active in this project."
+          : member
+            ? `Direct specialist view for ${bot} in ${project.displayName} (${member.workspaceRoot}).`
+            : `Direct specialist view for ${bot} in ${project.displayName}.`
       }
     />
   );
