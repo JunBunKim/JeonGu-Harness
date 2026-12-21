@@ -532,6 +532,8 @@ interface WaitOptions<A, I> {
   readonly timeout?: Duration.Input | undefined;
   readonly channel?: string | undefined;
   readonly request?: Schema.Json | undefined;
+  /** Only open may read live inputs. Early mail and reopens use the static request metadata. */
+  readonly prepareRequest?: Effect.Effect<Schema.Json, never, RunContext> | undefined;
   /** What the engine looks at to end the wait by itself. */
   readonly watch?: Schema.Json | undefined;
   /** The pool a `queue` waits for a place in. */
@@ -673,6 +675,20 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
   yield* Activity.make({
     name: `wait/${name}/open`,
     execute: Effect.gen(function* () {
+      const request =
+        options.prepareRequest === undefined
+          ? options.request
+          : yield* options.prepareRequest.pipe(
+              // A failed activity suspends the body by interruption, bypassing its pause handler.
+              Effect.tapCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.void
+                  : Effect.andThen(
+                      run.store.runPaused(run.runId, text(Cause.squash(cause))),
+                      run.placesFreed,
+                    ),
+              ),
+            );
       const timeout =
         options.timeout === undefined ? undefined : Duration.fromInputUnsafe(options.timeout);
       const deadline =
@@ -687,7 +703,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
         key: options.channel,
         token: firstToken,
         schemaJson: question.schemaJson,
-        requestJson: options.request === undefined ? null : WorkflowStore.jsonText(options.request),
+        requestJson: request === undefined ? null : WorkflowStore.jsonText(request),
         watchJson: options.watch === undefined ? null : WorkflowStore.jsonText(options.watch),
         deadline,
       });

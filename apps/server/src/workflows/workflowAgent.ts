@@ -923,48 +923,53 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
         throw new Error(`ask("${name}")'s data.review is invalid.`);
       }
     }
-    return Effect.flatMap(RunContext, (run) =>
-      Effect.gen(function* () {
-        let data = options.data;
-        let finalRev = revisionHash;
-        if (rawReview !== null) {
-          const stampedReview = stampReviewProvenance(rawReview, yield* run.listStepAudits);
-          finalRev = yield* computeReviewRevisionHash(stampedReview).pipe(
-            Effect.tapError((error) =>
-              Effect.logWarning("Could not hash review files", {
-                runId: boundLogId(run.runId),
-                waitName: boundLogId(name),
-                code: getFsErrorCode(error.cause) ?? "unknown",
-              }),
-            ),
-            Effect.mapError(
-              (cause) => new WorkflowInputError({ problem: "Could not hash review files.", cause }),
-            ),
-            Effect.orDie,
-          );
-          data = {
-            ...(options.data as Record<string, Schema.Json>),
-            review: stampedReview as unknown as Schema.Json,
-          };
-        }
-        return yield* Effect.orDie(
-          waitAs("ask", name, {
-            returns: returns as unknown as Schema.Codec<AskAnswer<ChoiceValue<Choices[number]>>>,
-            timeout: options.timeout,
-            request: {
-              title: options.title,
-              // Plain values, so a client that knows no `choiceDetails` still offers every choice.
-              choices: values,
-              ...(described.length === 0 ? {} : { choiceDetails: described }),
-              ...(links.length === 0 ? {} : { links }),
-              ...(kind === undefined ? {} : { kind }),
-              ...(data === undefined ? {} : { data }),
-              ...(options.humanOnly === true ? { humanOnly: true } : {}),
-              ...(finalRev === undefined ? {} : { revisionHash: finalRev }),
-              ...(approvalScope === undefined ? {} : { approvalScope }),
-            },
-          }),
-        );
+    const request = {
+      title: options.title,
+      // Plain values, so a client that knows no `choiceDetails` still offers every choice.
+      choices: values,
+      ...(described.length === 0 ? {} : { choiceDetails: described }),
+      ...(links.length === 0 ? {} : { links }),
+      ...(kind === undefined ? {} : { kind }),
+      ...(options.data === undefined ? {} : { data: options.data }),
+      ...(humanOnly === true ? { humanOnly: true } : {}),
+      ...(revisionHash === undefined ? {} : { revisionHash }),
+      ...(approvalScope === undefined ? {} : { approvalScope }),
+    };
+    const prepareRequest =
+      rawReview === null
+        ? undefined
+        : Effect.gen(function* () {
+            const run = yield* RunContext;
+            const review = stampReviewProvenance(rawReview, yield* run.listStepAudits);
+            const hash = yield* computeReviewRevisionHash(review).pipe(
+              Effect.tapError((error) =>
+                Effect.logWarning("Could not hash review files", {
+                  runId: boundLogId(run.runId),
+                  waitName: boundLogId(name),
+                  code: getFsErrorCode(error.cause) ?? "unknown",
+                }),
+              ),
+              Effect.mapError(
+                (cause) =>
+                  new WorkflowInputError({ problem: "Could not hash review files.", cause }),
+              ),
+              Effect.orDie,
+            );
+            return {
+              ...request,
+              revisionHash: hash,
+              data: {
+                ...(options.data as Schema.JsonObject),
+                review: review as unknown as Schema.Json,
+              },
+            };
+          });
+    return Effect.orDie(
+      waitAs("ask", name, {
+        returns: returns as unknown as Schema.Codec<AskAnswer<ChoiceValue<Choices[number]>>>,
+        timeout: options.timeout,
+        request,
+        prepareRequest,
       }),
     );
   });
