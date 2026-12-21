@@ -14,15 +14,15 @@ import {
   type WorkflowRunNode,
   withWorkflowRun,
 } from "@t3tools/client-runtime/workflows";
-import type { EnvironmentId, WorkflowQuestion } from "@t3tools/contracts";
+import type { EnvironmentId, WorkflowOpenQuestion } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, TextInput, type TextInputRef, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
-import { openUrl } from "../../platform/native.ts";
+import { copyText, openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
@@ -32,6 +32,8 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
+import { useWorkflowAnswers } from "./useWorkflowAnswers.ts";
+import * as Answers from "./workflowAnswers.ts";
 import {
   Card,
   Facts,
@@ -57,52 +59,95 @@ function focusOnMount(input: TextInputRef | null) {
   input?.focus();
 }
 
-// Opened by a choice the server refuses without a reason; it goes with the answer sent next.
-type QuestionReason = { readonly for: string; readonly text: string };
+type RunAnswers = ReturnType<typeof useWorkflowAnswers>;
+const answerStatus = {
+  not_open: msg("Your answer wasn’t recorded"),
+  unconfirmed: msg("Answer unconfirmed"),
+  failed: msg("Could not send the answer"),
+};
+
+function AnswerNotes(props: {
+  readonly answers: RunAnswers;
+  readonly note: Answers.Note;
+  readonly editable?: boolean;
+}) {
+  const { answers, note } = props;
+  const theme = useTheme();
+  const m = useMessages();
+  const unsent = props.editable ? null : Answers.unsentText(note);
+  const copy = (text: string) => (
+    <Button tone="text" label={m(msg("Copy note"))} onPress={() => copyText(text)} />
+  );
+  return (
+    <>
+      {note.held.map((attempt) => {
+        const { choice, reason } = attempt.input;
+        return (
+          <View key={JSON.stringify([choice, reason])} layout={{ gap: 4 }}>
+            <Text fontSize={12} fontWeight="medium" color={theme.warningForeground}>
+              {m(answerStatus[attempt.outcome])}
+            </Text>
+            <Text fontSize={14} color={theme.foreground}>
+              {reason ? `${choice}: ${reason}` : choice}
+            </Text>
+            {reason ? copy(reason) : null}
+            {attempt.notice ? (
+              <Text fontSize={14} color={theme.secondary}>
+                {attempt.notice === "revision_changed"
+                  ? m(msg("The question changed. Review the updated version before answering."))
+                  : props.editable && answers.canAnswer
+                    ? m(msg("This question is still open. Choose an answer above."))
+                    : m(msg("This question is still open."))}
+              </Text>
+            ) : null}
+            {Answers.canRetry(attempt) ? (
+              <Button
+                label={m(msg("Retry confirmation"))}
+                disabled={!answers.canAnswer || note.busy || note.checking}
+                onPress={() => void answers.retryConfirmation(attempt)}
+              />
+            ) : null}
+          </View>
+        );
+      })}
+      {unsent ? (
+        <View layout={{ gap: 4 }}>
+          <Text fontSize={14} color={theme.foreground}>
+            {unsent}
+          </Text>
+          {copy(unsent)}
+        </View>
+      ) : null}
+    </>
+  );
+}
 
 function QuestionCard(props: {
-  readonly environmentId: EnvironmentId;
-  readonly question: WorkflowQuestion;
-  readonly canAnswer: boolean;
+  readonly question: WorkflowOpenQuestion;
+  readonly answers: RunAnswers;
   /** Null where this device cannot open the question's thread. */
   readonly onOpenThread: (() => void) | null;
   /** Under its step in the timeline, which already says that it asks. */
   readonly inline?: boolean;
-  /** Held by the run: the card is made again under its step once the steps load. */
-  readonly reason: QuestionReason | null;
-  readonly onReason: (reason: QuestionReason) => void;
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { question, reason, onReason: setReason } = props;
+  const { question, answers } = props;
+  const note = answers.notes.get(Answers.questionKey(question));
+  const reason = note?.draft ?? null;
+  const editable = answers.canEdit && !note?.closed;
+  const canAnswer = answers.canAnswer && !note?.closed && !note?.busy && !note?.checking;
   const view = readWorkflowQuestion(question);
   const review = parseWorkflowReviewCardData(question.request);
-  const [busy, setBusy] = useState<string | null>(null);
   const choose = async ({ value: choice, requireReason }: WorkflowQuestionChoice) => {
-    if (busy !== null || !props.canAnswer) return;
-    const given = reason?.text.trim() ?? "";
-    if (requireReason && given === "") {
-      setReason({ for: choice, text: reason?.text ?? "" });
+    if (!canAnswer) return;
+    if (requireReason && !reason?.text.trim()) {
+      answers.writeDraft(question, { for: choice, text: reason?.text ?? "" });
       return;
     }
-    setBusy(choice);
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.answerWorkflowQuestion,
-      {
-        environmentId: props.environmentId,
-        input: {
-          runId: question.runId,
-          name: question.name,
-          choice,
-          ...(given === "" ? {} : { reason: given }),
-          ...(view.revisionHash === null ? {} : { revisionHash: view.revisionHash }),
-        },
-      },
-      { reportFailure: false },
-    );
-    setBusy(null);
-    reportFailure(mNow(msg("Could not send the answer")), result);
+    const sent = await answers.sendAnswer(question, choice);
+    if (sent && sent.outcome !== "recorded")
+      reportFailure(mNow(answerStatus[sent.outcome]), sent.result);
   };
   return (
     <Card tone="input">
@@ -158,7 +203,7 @@ function QuestionCard(props: {
               label={choice.value}
               tone={index === 0 ? "primary" : "secondary"}
               fullWidth
-              disabled={!props.canAnswer || busy !== null}
+              disabled={!canAnswer}
               onPress={() => void choose(choice)}
             />
             {choice.description === null ? null : (
@@ -168,7 +213,7 @@ function QuestionCard(props: {
             )}
           </View>
         ))}
-        {reason === null ? null : (
+        {reason === null || !editable ? null : (
           <View layout={{ gap: 4 }}>
             <View
               layout={{ paddingLeft: 12, paddingRight: 12, borderWidth: 1 }}
@@ -179,10 +224,13 @@ function QuestionCard(props: {
               }}
             >
               <TextInput
+                key={answers.scope}
                 ref={focusOnMount}
                 defaultValue={reason.text}
                 placeholder={m(msg("Why, in a sentence. It goes with whichever answer you pick."))}
-                onTextChanged={(change) => setReason({ for: reason.for, text: change.text })}
+                onTextChanged={(change) =>
+                  answers.writeDraft(question, { for: reason.for, text: change.text })
+                }
                 layout={{ height: 44 }}
               />
             </View>
@@ -193,11 +241,12 @@ function QuestionCard(props: {
             )}
           </View>
         )}
+        {note ? <AnswerNotes answers={answers} note={note} editable={editable} /> : null}
         {props.onOpenThread === null ? null : (
           <Button tone="text" label={m(msg("Ask the agent first"))} onPress={props.onOpenThread} />
         )}
       </View>
-      {props.canAnswer ? null : (
+      {answers.canAnswer ? null : (
         <Text fontSize={12} color={theme.muted}>
           {m(msg("This connection can read runs but not answer them."))}
         </Text>
@@ -206,8 +255,42 @@ function QuestionCard(props: {
   );
 }
 
-function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: WorkflowRunNode }) {
-  const { environmentId, node } = props;
+function ClosedNotes(props: {
+  readonly answers: RunAnswers;
+  readonly closed: readonly Answers.Note[];
+  readonly collapsed: boolean;
+  readonly onToggle: () => void;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  return (
+    <View layout={{ gap: 8 }}>
+      <Button
+        tone="text"
+        label={props.collapsed ? m(msg("Show notes")) : m(msg("Hide notes"))}
+        onPress={props.onToggle}
+      />
+      {props.collapsed
+        ? null
+        : props.closed.map((note) => (
+            <Card key={Answers.questionKey(note.question)}>
+              <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
+                {readWorkflowQuestion(note.question).title}
+              </Text>
+              <AnswerNotes answers={props.answers} note={note} />
+            </Card>
+          ))}
+    </View>
+  );
+}
+
+function RunBody(props: {
+  readonly environmentId: EnvironmentId;
+  readonly node: WorkflowRunNode;
+  readonly answers: RunAnswers;
+  readonly retained: ReactNode;
+}) {
+  const { environmentId, node, answers } = props;
   const { run } = node;
   const theme = useTheme();
   const m = useMessages();
@@ -226,7 +309,6 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
     serverEnvironment.cancelWorkflowRun.permissionAtom(environmentId),
   );
   const [busy, setBusy] = useState(false);
-  const [reasons, setReasons] = useState<Readonly<Record<string, QuestionReason>>>({});
   // Taken in the handler itself: a second tap can land before the busy state renders.
   const acting = useRef(false);
   const act = async (work: () => Promise<void>) => {
@@ -281,22 +363,17 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
   const loose = node.questions.filter(
     (question) => !beats.some((beat) => questionOf(beat) === question),
   );
-  const question = (asked: WorkflowQuestion, inline = false) => {
+  const question = (asked: WorkflowOpenQuestion, inline = false) => {
     const thread = asked.thread === null ? null : threadTarget(asked.thread);
-    // A step asked again is a new question, so what was typed for the last one does not follow.
-    const reasonKey = `${asked.name}:${asked.askedAt}`;
     return (
       <QuestionCard
         inline={inline}
-        key={`question:${asked.name}`}
-        environmentId={environmentId}
+        key={Answers.questionKey(asked)}
         question={asked}
-        canAnswer={canOperate}
+        answers={answers}
         onOpenThread={
           thread === null ? null : () => openThread(thread, readWorkflowQuestion(asked).title)
         }
-        reason={reasons[reasonKey] ?? null}
-        onReason={(next) => setReasons((current) => ({ ...current, [reasonKey]: next }))}
       />
     );
   };
@@ -417,6 +494,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           ) : null}
         </View>
       )}
+      {props.retained}
       {!ended && canOperate ? (
         <View key="cancel" layout={{ alignItems: "center" }}>
           <View>
@@ -433,8 +511,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
   );
 }
 
-function CenteredMessage(props: { readonly title: string; readonly detail: string }) {
-  const theme = useTheme();
+function CenteredMessage(props: { readonly children: ReactNode }) {
   const insets = useSafeArea("left", "right");
   return (
     <View
@@ -449,12 +526,7 @@ function CenteredMessage(props: { readonly title: string; readonly detail: strin
         paddingRight: insets.right + 24,
       }}
     >
-      <Text fontSize={16} fontWeight="semibold" color={theme.foreground} textAlign="center">
-        {props.title}
-      </Text>
-      <Text fontSize={14} color={theme.muted} textAlign="center">
-        {props.detail}
-      </Text>
+      {props.children}
     </View>
   );
 }
@@ -462,9 +534,22 @@ function CenteredMessage(props: { readonly title: string; readonly detail: strin
 /** apps/mobile's WorkflowRunRouteScreen: one run, read from top to bottom. */
 export function WorkflowRunScreen() {
   const theme = useTheme();
+  const { environmentId, runId } = useRoute().params as DetailRoutes["WorkflowRun"];
+  return (
+    <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
+      <RunContent key={`${environmentId}:${runId}`} environmentId={environmentId} runId={runId} />
+    </View>
+  );
+}
+
+function RunContent({
+  environmentId,
+  runId,
+}: Pick<DetailRoutes["WorkflowRun"], "environmentId" | "runId">) {
+  const theme = useTheme();
   const m = useMessages();
-  const params = useRoute().params as DetailRoutes["WorkflowRun"];
-  const { environmentId, runId } = params;
+  const answers = useWorkflowAnswers(environmentId, runId);
+  const [hidden, setHidden] = useState<readonly Answers.Note[]>([]);
   const liveResult = useAtomValue(serverEnvironment.workflowsLive({ environmentId, input: {} }));
   // A run the list leaves out is read on its own: the list holds only the newest runs.
   const detailResult = useAtomValue(
@@ -482,30 +567,64 @@ export function WorkflowRunScreen() {
           live,
           AsyncResult.getOrElse(detailResult, () => null),
         );
-  const liveError = liveResult._tag === "Failure" ? workflowQueryError(liveResult.cause, m) : null;
-  const unlistedError =
-    detailResult._tag === "Failure" ? workflowQueryError(detailResult.cause, m) : null;
   const node =
     snapshot === null
       ? undefined
       : allWorkflowRunNodes(
           groupWorkflowRuns(snapshot.workflows, snapshot.runs, snapshot.questions),
         ).find((candidate) => candidate.run.runId === runId);
+  const { closed, collapsed } = Answers.closedNotes(
+    answers.notes,
+    runId,
+    node?.questions ?? [],
+    hidden,
+  );
+  const retained =
+    closed.length === 0 ? null : (
+      <ClosedNotes
+        key="notes"
+        answers={answers}
+        closed={closed}
+        collapsed={collapsed}
+        onToggle={() => setHidden(collapsed ? [] : closed)}
+      />
+    );
+  if (node !== undefined) {
+    return (
+      <RunBody
+        key={`${environmentId}:${runId}`}
+        environmentId={environmentId}
+        node={node}
+        answers={answers}
+        retained={retained}
+      />
+    );
+  }
+
+  const result = snapshot === null ? liveResult : detailResult;
+  const error = result._tag === "Failure" ? workflowQueryError(result.cause, m) : null;
+  const status = (
+    <>
+      <Text fontSize={16} fontWeight="semibold" color={theme.foreground} textAlign="center">
+        {snapshot !== null
+          ? m(msg("This run is not in the list"))
+          : error === null
+            ? m(msg("Loading the run…"))
+            : m(msg("Could not load the run"))}
+      </Text>
+      <Text fontSize={14} color={theme.muted} textAlign="center">
+        {error ??
+          (snapshot === null
+            ? m(msg("One moment."))
+            : m(msg("It may be older than the runs this server still lists.")))}
+      </Text>
+    </>
+  );
+  if (!retained) return <CenteredMessage>{status}</CenteredMessage>;
   return (
-    <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
-      {snapshot === null ? (
-        <CenteredMessage
-          title={liveError === null ? m(msg("Loading the run…")) : m(msg("Could not load the run"))}
-          detail={liveError ?? m(msg("One moment."))}
-        />
-      ) : node === undefined ? (
-        <CenteredMessage
-          title={m(msg("This run is not in the list"))}
-          detail={unlistedError ?? m(msg("It may be older than the runs this server still lists."))}
-        />
-      ) : (
-        <RunBody key={node.run.runId} environmentId={environmentId} node={node} />
-      )}
-    </View>
+    <ScrollPage lazy gap={12} paddingTop={12} paddingBottom={24} paddingHorizontal={16}>
+      <Card key="status">{status}</Card>
+      {retained}
+    </ScrollPage>
   );
 }
