@@ -1172,9 +1172,13 @@ function pendingRequestIdsOf(
 function isRetainedDependency(
   item: OrchestrationV2TurnItem,
   pendingRequestIds: ReadonlySet<string>,
+  runs: OrchestrationV2ThreadProjection["runs"],
 ): boolean {
   return (
     item.type === "run_interrupt_request" ||
+    (item.type === "system_notice" &&
+      item.proposalCard?.decision === "pending" &&
+      !runs.some((run) => run.id === item.runId && run.status === "rolled_back")) ||
     ((item.type === "user_input_request" || item.type === "approval_request") &&
       pendingRequestIds.has(String(item.requestId)))
   );
@@ -1195,7 +1199,7 @@ function retainedInterruptRequestTurnItems(
   const pendingRequestIds = pendingRequestIdsOf(projection);
   const retained: OrchestrationV2TurnItem[] = [];
   for (const item of projection.turnItems) {
-    if (!isRetainedDependency(item, pendingRequestIds)) {
+    if (!isRetainedDependency(item, pendingRequestIds, projection.runs)) {
       continue;
     }
     if (visibleLocalIds.has(String(item.id))) {
@@ -1437,7 +1441,7 @@ export function buildBoundedThreadProjection(input: {
     let reserve = 0;
     const pendingRequestIds = pendingRequestIdsOf(controlProjection);
     for (const item of controlProjection.turnItems) {
-      if (isRetainedDependency(item, pendingRequestIds)) {
+      if (isRetainedDependency(item, pendingRequestIds, controlProjection.runs)) {
         reserve += bytesOfJson(item);
       }
     }

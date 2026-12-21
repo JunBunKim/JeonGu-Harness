@@ -1,0 +1,173 @@
+// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
+import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+import type { EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
+import type {
+  EnvironmentId,
+  OrchestrationV2ThreadProjection as Projection,
+  ThreadId,
+  WorkflowEnforcementStatus,
+  WorkflowEnforcementTier,
+  WorkflowQuestion,
+} from "@t3tools/contracts";
+import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
+
+export interface HumanGateBlocker {
+  readonly kind: "approval" | "user_input" | "proposal_card" | "human_only_wait";
+  readonly label: string;
+  readonly runId?: string;
+  readonly questionKey?: string;
+}
+type GateState = "no_thread" | "loading" | "blocked" | "clear";
+export interface DirectModeGateResult {
+  readonly state: GateState;
+  readonly blockers: ReadonlyArray<HumanGateBlocker>;
+  readonly detail: string | null;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+export const isHumanOnlyWorkflowQuestion = (q: WorkflowQuestion): boolean =>
+  isRecord(q.request) &&
+  (q.request.humanOnly === true || (isRecord(q.request.data) && isRecord(q.request.data.review)));
+
+type GateProjection = Pick<Projection, "runtimeRequests" | "turnItems"> & {
+  readonly runs?: ReadonlyArray<Pick<Projection["runs"][number], "id" | "status">>;
+};
+export function detectThreadHumanGates(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId | null;
+  readonly threadStatus: EnvironmentThreadStatus;
+  readonly projection: GateProjection | null;
+  readonly shellHasPendingApprovals: boolean;
+  readonly shellHasPendingRuntimeRequest?: boolean;
+  readonly liveLoaded: boolean;
+  /** Only suppress older tag-page results. A fresh thread read can add waits to listed runs. */
+  readonly liveRunIds?: ReadonlySet<string>;
+  readonly liveQuestions: ReadonlyArray<WorkflowQuestion>;
+  readonly hasUnlistedQuestions: boolean;
+  readonly botQuestionsLoaded: boolean;
+  readonly botQuestionsError: boolean;
+  readonly botQuestionsHasMore?: boolean;
+  readonly botQuestions: ReadonlyArray<WorkflowQuestion>;
+}): DirectModeGateResult {
+  const { projection, threadId, threadStatus, hasUnlistedQuestions } = input;
+  const blockers: HumanGateBlocker[] = [];
+  const result = (state: GateState, detail: string | null) => ({ state, blockers, detail });
+  if (threadId === null)
+    return result(
+      "no_thread",
+      "No active thread is bound to this bot yet. Start a mission in # Team Room first.",
+    );
+  const incomplete = input.botQuestionsError || input.botQuestionsHasMore;
+  const loading = !input.liveLoaded || threadStatus !== "live" || !projection;
+  if (loading || incomplete || !input.botQuestionsLoaded)
+    return result(
+      "loading",
+      threadStatus === "deleted"
+        ? "The bot's thread no longer exists on this environment."
+        : incomplete
+          ? "Could not verify workflow waits on this thread. Retry before sending."
+          : "Waiting for live thread and workflow gate status before allowing direct messages.",
+    );
+
+  const { approvals, userInputs } = derivePendingThreadRequests(projection);
+  const pending = (
+    kind: HumanGateBlocker["kind"],
+    count: number,
+    noun: string,
+    suffix = "on this thread",
+  ) => {
+    const label = count > 1 ? `${count} pending ${noun}s` : `Pending ${noun}`;
+    blockers.push({ kind, label: `${label} ${suffix}` });
+  };
+  if (approvals.length || input.shellHasPendingApprovals)
+    pending("approval", approvals.length, "approval request");
+  const shellInput =
+    input.shellHasPendingRuntimeRequest && !input.shellHasPendingApprovals && !approvals.length;
+  if (
+    shellInput ||
+    projection.runtimeRequests.some((r) => r.status === "pending" && r.kind === "user_input")
+  ) {
+    const noun = userInputs.length > 1 ? "user-input question" : "user-input request";
+    pending("user_input", userInputs.length, noun);
+  }
+  const proposals = projection.turnItems.filter(
+    (item) =>
+      item.type === "system_notice" &&
+      item.proposalCard?.decision === "pending" &&
+      !projection.runs?.some((run) => run.id === item.runId && run.status === "rolled_back"),
+  );
+  if (proposals.length)
+    pending("proposal_card", proposals.length, "proposal card", "awaiting owner decision");
+
+  const seen = new Set<string>();
+  const extra = hasUnlistedQuestions
+    ? input.botQuestions.filter((q) => !input.liveRunIds?.has(q.runId))
+    : input.botQuestions;
+  for (const q of [...input.liveQuestions, ...extra]) {
+    if (q.thread?.threadId !== threadId || !isHumanOnlyWorkflowQuestion(q)) continue;
+    if (q.thread.environmentId !== null && q.thread.environmentId !== input.environmentId) continue;
+    const key = `${q.runId}\0${q.name}\0${q.askedAt}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const title =
+      isRecord(q.request) && typeof q.request.title === "string" && q.request.title.trim();
+    blockers.push({
+      kind: "human_only_wait",
+      questionKey: key,
+      label: `Open human-only workflow gate: ${title || q.name}`,
+      runId: q.runId,
+    });
+  }
+  return blockers.length
+    ? result(
+        "blocked",
+        "Resolve open human gates on this thread before messaging this specialist directly.",
+      )
+    : result("clear", null);
+}
+
+const BADGE_BY_TIER = {
+  host_enforced: "success",
+  detect_and_stop: "warning",
+  unsupported: "error",
+  advisory: "outline",
+} as const;
+export const enforcementBadgeVariant = (tier: WorkflowEnforcementTier) => BADGE_BY_TIER[tier];
+
+const MAX_ROOM_NOTE_CHARS = 1_200;
+export function formatDirectModeRoomNote(
+  botId: string,
+  text: string,
+  kind: "direct_message" | "exit",
+): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  const prefix =
+    kind === "direct_message"
+      ? `Owner messaged @${botId} directly (bypassed Coordinator): `
+      : `Owner exited direct mode with @${botId}: `;
+  const avail = Math.max(32, MAX_ROOM_NOTE_CHARS - prefix.length);
+  return `${prefix}${clean.length <= avail ? clean : `${clean.slice(0, avail - 1)}…`}`;
+}
+
+export function buildEnforcementPolicyTags(enf: WorkflowEnforcementStatus): string[] {
+  return [
+    ...(enf.readOnly ? ["readOnly"] : []),
+    ...enf.writeRoots.map((w) => `writeRoot: ${w}`),
+    ...enf.disallowedTools.map((t) => `disallowed: ${t}`),
+    ...(!enf.allowWorkflowControl ? ["no workflow control"] : []),
+  ];
+}
+
+export function resolveSpecialistCheckout<
+  M extends { readonly environmentId: EnvironmentId; readonly workspaceRoot: string },
+>(members: ReadonlyArray<M>, pickedKey: string | null, initialEnv?: string, initialRoot?: string) {
+  const keyOf = (m: M) => `${m.environmentId}\0${normPath(m.workspaceRoot)}`;
+  const pinnedKey = initialEnv && initialRoot ? `${initialEnv}\0${normPath(initialRoot)}` : null;
+  const pinned = members.some((m) => keyOf(m) === pinnedKey);
+  const selected = pinned ? pinnedKey : (pickedKey ?? pinnedKey);
+  const activeKey = selected ?? (members[0] ? keyOf(members[0]) : null);
+  const member = members.find((m) => keyOf(m) === activeKey) ?? null;
+  const showPicker = !pinned && (members.length > 1 || (members.length > 0 && !member));
+  return { keyOf, activeKey, member, showPicker };
+}

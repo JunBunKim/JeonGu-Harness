@@ -43,6 +43,7 @@ export const StoredOrchestrationThreadSnapshot = Schema.Struct({
   threadId: ThreadId,
   snapshot: OrchestrationV2ThreadDetailSnapshot.mapFields((fields) => ({
     ...fields,
+    retainsProposals: Schema.optionalKey(Schema.Literal(true)),
     projection: OrchestrationV2ThreadProjectionJson,
   })),
 });

@@ -456,6 +456,7 @@ export const WorkflowEnforcementTier = Schema.Literals([
 export type WorkflowEnforcementTier = typeof WorkflowEnforcementTier.Type;
 
 export const WorkflowEnforcementStatus = Schema.Struct({
+  openQuestions: Schema.optional(Schema.Array(WorkflowQuestion)),
   tier: WorkflowEnforcementTier,
   label: Schema.String,
   detail: Schema.String,

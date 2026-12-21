@@ -176,9 +176,9 @@ describe("SidebarTeamSection", () => {
     await userEvent.click(coordinator);
     expect(navigate).toHaveBeenCalledWith(
       expect.objectContaining({
-        to: "/$environmentId/$threadId",
-        params: { environmentId: "local", threadId: "mcp:current" },
-        search: { scope: "pilot-key" },
+        to: "/bots/$projectKey",
+        params: { projectKey: "pilot-key" },
+        search: { bot: "coordinator", env: "local", root: "C:/pilot/project" },
       }),
     );
 
@@ -189,12 +189,16 @@ describe("SidebarTeamSection", () => {
 
     const reviewerRow = document.querySelector('li[data-team-bot="shot-reviewer"]');
     expect(reviewerRow).not.toBeNull();
-    expect(screen.getByRole("button", { name: /^Shot reviewer/i }).query()).toBeNull();
-    expect(
-      [...reviewerRow!.querySelectorAll("button")].filter((b) => !b.hasAttribute("aria-pressed")),
-    ).toEqual([]);
     expect(reviewerRow!.textContent).toContain("No thread yet");
     expect(reviewerRow!.textContent).not.toContain("Working");
+    await userEvent.click(screen.getByRole("button", { name: /^Shot reviewer/i }));
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: "/bots/$projectKey",
+        params: { projectKey: "pilot-key" },
+        search: { bot: "shot-reviewer", env: "local", root: "C:/pilot/project" },
+      }),
+    );
 
     await userEvent.click(screen.getByRole("button", { name: "Pin shot-reviewer" }));
     expect(getClientSettings().botQuickDmPins).toHaveLength(1);
@@ -274,9 +278,14 @@ describe("SidebarTeamSection", () => {
       await userEvent.click(oldThreadBtn);
       expect(navigate).toHaveBeenCalledWith(
         expect.objectContaining({
-          to: "/$environmentId/$threadId",
-          params: expect.objectContaining({ threadId: "mcp:old" }),
-          search: { scope: "pilot-key" },
+          to: "/bots/$projectKey",
+          params: { projectKey: "pilot-key" },
+          search: {
+            bot: "coordinator",
+            env: "local",
+            root: "C:/pilot/project",
+            thread: "mcp:old",
+          },
         }),
       );
     } finally {

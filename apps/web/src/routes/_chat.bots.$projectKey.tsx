@@ -1,9 +1,9 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
-import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { JeonGuBotRouteShell } from "../components/jeongu/JeonGuBotRouteShell";
 import { parseScopeSearchParam } from "../components/jeongu/jeonguScopeRail.logic";
+import { JeonGuSpecialistView } from "../components/jeongu/JeonGuSpecialistView";
 import {
   parseProjectBotLens,
   type ProjectBotLens,
@@ -13,7 +13,7 @@ import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 
 function BotProjectPage() {
   const { projectKey } = Route.useParams();
-  const { bot, env, root, lens } = Route.useSearch();
+  const { bot, env, root, lens, thread } = Route.useSearch();
   const navigate = Route.useNavigate();
   const project = useSidebarProjectGroups().find(
     (group) => !group.archived && !group.isScratch && group.projectKey === projectKey,
@@ -44,24 +44,16 @@ function BotProjectPage() {
         initialRoot={root}
       />
     );
-  const member =
-    env && root
-      ? (live.find(
-          (m) => m.environmentId === env && normPath(m.workspaceRoot) === normPath(root),
-        ) ?? null)
-      : null;
-  const scoped = Boolean(env && root);
   return (
-    <JeonGuBotRouteShell
-      parentLink
-      title={`${project.displayName} · ${bot}`}
-      description={
-        scoped && !member
-          ? "The pinned workspace checkout is not currently active in this project."
-          : member
-            ? `Direct specialist view for ${bot} in ${project.displayName} (${member.workspaceRoot}).`
-            : `Direct specialist view for ${bot} in ${project.displayName}.`
-      }
+    <JeonGuSpecialistView
+      key={JSON.stringify([project.projectKey, bot, env ?? null, root ?? null, thread ?? null])}
+      projectKey={project.projectKey}
+      displayName={project.displayName}
+      botId={bot}
+      members={live}
+      initialEnv={env}
+      initialRoot={root}
+      initialThread={thread}
     />
   );
 }
@@ -74,11 +66,13 @@ export const Route = createFileRoute("/_chat/bots/$projectKey")({
     env?: string | undefined;
     root?: string | undefined;
     lens?: ProjectBotLens | undefined;
+    thread?: string | undefined;
   } => {
-    const [bot, env, root] = [
+    const [bot, env, root, thread] = [
       parseScopeSearchParam(raw.bot),
       parseScopeSearchParam(raw.env),
       parseScopeSearchParam(raw.root),
+      parseScopeSearchParam(raw.thread),
     ];
     const lens = parseProjectBotLens(raw.lens);
     return {
@@ -86,6 +80,7 @@ export const Route = createFileRoute("/_chat/bots/$projectKey")({
       ...(env ? { env } : {}),
       ...(root ? { root } : {}),
       ...(lens !== "room" ? { lens } : {}),
+      ...(thread ? { thread } : {}),
     };
   },
   component: BotProjectPage,
