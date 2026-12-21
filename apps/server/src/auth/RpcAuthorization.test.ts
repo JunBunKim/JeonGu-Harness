@@ -125,6 +125,16 @@ describe("RPC authorization scopes", () => {
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
+    expect(requiredScopeForRpcMethod(WS_METHODS.workflowsScanWorkspaceForSetup)).toBe(
+      AuthFilesystemReadScope,
+    );
+    for (const method of [
+      WS_METHODS.workflowsApplyTeamBlueprint,
+      WS_METHODS.workflowsRetireBot,
+      WS_METHODS.workflowsRestoreRetiredBot,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalOperateScope);
+    }
   });
 });
 

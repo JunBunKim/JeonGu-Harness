@@ -1,16 +1,26 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
 import { createFileRoute } from "@tanstack/react-router";
 
-import { JeonGuBotRouteShell } from "../components/jeongu/JeonGuBotRouteShell";
+import { JeonGuSetupArchitectView } from "../components/jeongu/JeonGuSetupArchitectView";
+import { parseScopeSearchParam as opt } from "../components/jeongu/jeonguScopeRail.logic";
 
 function BotsSetupPage() {
+  const s = Route.useSearch();
   return (
-    <JeonGuBotRouteShell
-      parentLink
-      title="Setup Architect"
-      description="Guided bot team setup mounts here."
+    <JeonGuSetupArchitectView
+      initialProjectKey={s.project}
+      initialEnv={s.env}
+      initialRoot={s.root}
     />
   );
 }
 
-export const Route = createFileRoute("/_chat/bots/setup")({ component: BotsSetupPage });
+type BotsSetupSearch = Partial<Record<"project" | "env" | "root", string | undefined>>;
+
+export const Route = createFileRoute("/_chat/bots/setup")({
+  validateSearch: (s: Record<string, unknown>): BotsSetupSearch => ({
+    project: opt(s.project),
+    env: opt(s.env),
+    root: opt(s.root),
+  }),
+  component: BotsSetupPage,
+});

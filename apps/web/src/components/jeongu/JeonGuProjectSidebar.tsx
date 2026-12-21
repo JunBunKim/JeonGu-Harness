@@ -139,6 +139,10 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
       </>
     );
   const hdrInset = isMobile ? undefined : { paddingLeft: "var(--workspace-titlebar-content-left)" };
+  const activeMember = project.memberProjects.find((m) => m.archivedAt == null && !m.isScratch);
+  const search = activeMember
+    ? { project: projectKey, env: activeMember.environmentId, root: activeMember.workspaceRoot }
+    : { project: projectKey };
   return (
     <>
       <SidebarHeader>
@@ -147,7 +151,12 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
             <span className="truncate text-sm font-semibold text-sidebar-foreground">
               {project.displayName}
             </span>
-            <Button size="xs" variant="ghost" onClick={close} render={<Link to="/bots/setup" />}>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={close}
+              render={<Link to="/bots/setup" search={search} />}
+            >
               Edit
             </Button>
           </div>

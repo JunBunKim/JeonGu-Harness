@@ -474,6 +474,121 @@ export const WorkflowGetThreadEnforcementInput = Schema.Struct({
 });
 export type WorkflowGetThreadEnforcementInput = typeof WorkflowGetThreadEnforcementInput.Type;
 
+export const WorkflowSetupCoordinatorPreset = Schema.Literals(["default", "fast-gemini"]);
+export type WorkflowSetupCoordinatorPreset = typeof WorkflowSetupCoordinatorPreset.Type;
+
+export const WorkflowSetupMakerBlueprint = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  job: Schema.String,
+  writeRoots: Schema.Array(Schema.String),
+});
+export type WorkflowSetupMakerBlueprint = typeof WorkflowSetupMakerBlueprint.Type;
+
+export const WorkflowSetupTeamBlueprint = Schema.Struct({
+  coordinatorPreset: WorkflowSetupCoordinatorPreset,
+  makers: Schema.Array(WorkflowSetupMakerBlueprint),
+  blindCriticEnabled: Schema.Boolean,
+  cliCheckCommand: Schema.optional(Schema.String),
+  cliCheckArgs: Schema.optional(Schema.Array(Schema.String)),
+});
+export type WorkflowSetupTeamBlueprint = typeof WorkflowSetupTeamBlueprint.Type;
+
+export const WorkflowScanWorkspaceForSetupInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type WorkflowScanWorkspaceForSetupInput = typeof WorkflowScanWorkspaceForSetupInput.Type;
+
+export const WorkflowScanWorkspaceForSetupResult = Schema.Struct({
+  projectId: ProjectId,
+  projectRoot: Schema.String,
+  workflowName: Schema.String,
+  workflowFileName: Schema.String,
+  existingWorkflowSource: Schema.NullOr(Schema.String),
+  isGitRepo: Schema.Boolean,
+  missingGitignoreEntries: Schema.Array(Schema.String),
+  hasDecisionsMd: Schema.Boolean,
+  decisionsExcerpt: Schema.NullOr(Schema.String),
+  activeHolds: Schema.Array(Schema.String),
+  scanWarnings: Schema.Array(Schema.String),
+  detectedCheckers: Schema.Array(
+    Schema.Struct({
+      label: Schema.String,
+      command: Schema.String,
+      args: Schema.Array(Schema.String),
+    }),
+  ),
+  hasTeamJson: Schema.Boolean,
+  configuredWorkflowName: Schema.NullOr(Schema.String),
+  activeBots: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      job: Schema.String,
+      primary: Schema.Boolean,
+      paused: Schema.Boolean,
+      writeRoots: Schema.Array(Schema.String),
+    }),
+  ),
+  retiredBots: Schema.Array(
+    Schema.Struct({
+      archiveId: Schema.String,
+      botId: Schema.String,
+      name: Schema.NullOr(Schema.String),
+      retiredAt: Schema.String,
+      hasWorkflowSnapshot: Schema.Boolean,
+    }),
+  ),
+});
+export type WorkflowScanWorkspaceForSetupResult = typeof WorkflowScanWorkspaceForSetupResult.Type;
+
+export const WorkflowApplyTeamBlueprintInput = Schema.Struct({
+  projectId: ProjectId,
+  blueprint: WorkflowSetupTeamBlueprint,
+  expectedScriptSha256: Schema.String,
+});
+export type WorkflowApplyTeamBlueprintInput = typeof WorkflowApplyTeamBlueprintInput.Type;
+
+export const WorkflowApplyTeamBlueprintResult = Schema.Struct({
+  workflowName: Schema.String,
+  workflowFileName: Schema.String,
+  scriptSha256: Schema.String,
+  writtenFiles: Schema.Array(Schema.String),
+  backupDir: Schema.NullOr(Schema.String),
+  gitignoreAdded: Schema.Array(Schema.String),
+});
+export type WorkflowApplyTeamBlueprintResult = typeof WorkflowApplyTeamBlueprintResult.Type;
+
+export const WorkflowRetireBotInput = Schema.Struct({
+  projectId: ProjectId,
+  botId: Schema.String,
+  archiveWorkflow: Schema.optional(Schema.Boolean),
+});
+export type WorkflowRetireBotInput = typeof WorkflowRetireBotInput.Type;
+
+export const WorkflowRetireBotResult = Schema.Struct({
+  archiveId: Schema.String,
+  botId: Schema.String,
+  archivePath: Schema.String,
+  workflowArchived: Schema.Boolean,
+});
+export type WorkflowRetireBotResult = typeof WorkflowRetireBotResult.Type;
+
+export const WorkflowRestoreRetiredBotInput = Schema.Struct({
+  projectId: ProjectId,
+  archiveId: Schema.String,
+  restoreWorkflow: Schema.optional(Schema.Boolean),
+});
+export type WorkflowRestoreRetiredBotInput = typeof WorkflowRestoreRetiredBotInput.Type;
+
+export const WorkflowRestoreRetiredBotResult = Schema.Struct({
+  archiveId: Schema.String,
+  botId: Schema.String,
+  restoredPath: Schema.String,
+  workflowRestored: Schema.Boolean,
+});
+export type WorkflowRestoreRetiredBotResult = typeof WorkflowRestoreRetiredBotResult.Type;
+
 export const WorkflowRunResumeInput = Schema.Struct({ runId: Schema.String });
 
 export const WorkflowRunCancelInput = Schema.Struct({

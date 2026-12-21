@@ -1749,6 +1749,11 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
     }),
+    workflowSetupScan: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:scan-setup",
+      tag: WS_METHODS.workflowsScanWorkspaceForSetup,
+      staleTimeMs: 0,
+    }),
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
@@ -2199,6 +2204,33 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.workflowsDeleteDefinition,
       scheduler: workflowDefinitionScheduler,
       concurrency: workflowDefinitionConcurrency,
+    }),
+    applyTeamBlueprint: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:apply-team-blueprint",
+      tag: WS_METHODS.workflowsApplyTeamBlueprint,
+      scheduler: workflowDefinitionScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
+      },
+    }),
+    retireWorkflowBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:retire-bot",
+      tag: WS_METHODS.workflowsRetireBot,
+      scheduler: workflowDefinitionScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
+      },
+    }),
+    restoreRetiredWorkflowBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:restore-retired-bot",
+      tag: WS_METHODS.workflowsRestoreRetiredBot,
+      scheduler: workflowDefinitionScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
+      },
     }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",
