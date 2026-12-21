@@ -58,15 +58,15 @@ export function detectThreadHumanGates(input: {
       "no_thread",
       "No active thread is bound to this bot yet. Start a mission in # Team Room first.",
     );
-  const incomplete = hasUnlistedQuestions && (input.botQuestionsError || input.botQuestionsHasMore);
+  const incomplete = input.botQuestionsError || input.botQuestionsHasMore;
   const loading = !input.liveLoaded || threadStatus !== "live" || !projection;
-  if (loading || incomplete || (hasUnlistedQuestions && !input.botQuestionsLoaded))
+  if (loading || incomplete || !input.botQuestionsLoaded)
     return result(
       "loading",
       threadStatus === "deleted"
         ? "The bot's thread no longer exists on this environment."
         : incomplete
-          ? "Could not verify all unlisted workflow waits on this bot; resolve open queue items or retry."
+          ? "Could not verify workflow waits on this thread. Retry before sending."
           : "Waiting for live thread and workflow gate status before allowing direct messages.",
     );
 
@@ -103,7 +103,7 @@ export function detectThreadHumanGates(input: {
   const seen = new Set<string>();
   const extra = hasUnlistedQuestions
     ? input.botQuestions.filter((q) => !input.liveRunIds?.has(q.runId))
-    : [];
+    : input.botQuestions;
   for (const q of [...input.liveQuestions, ...extra]) {
     if (q.thread?.threadId !== threadId || !isHumanOnlyWorkflowQuestion(q)) continue;
     if (q.thread.environmentId !== null && q.thread.environmentId !== input.environmentId) continue;

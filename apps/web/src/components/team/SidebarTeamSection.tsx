@@ -164,6 +164,24 @@ function TeamBotRow(props: {
   const pinned = isBotQuickDmPinned(quickPins, pinTarget);
   const current = thread.current;
   const pendingRunId = props.state.state === "waiting" ? (props.state.pendingRunId ?? null) : null;
+  const openBot = (threadId?: string) => {
+    props.onNavigate?.();
+    if (props.projectKey) {
+      void navigate({
+        to: "/bots/$projectKey",
+        params: { projectKey: props.projectKey },
+        search: {
+          bot: bot.id,
+          env: props.environmentId,
+          root: props.workspaceRoot,
+          ...(threadId ? { thread: threadId } : {}),
+        },
+      });
+      return;
+    }
+    const target = threadId ?? current;
+    if (target !== null) openThread(target);
+  };
   const openThread = (threadId: string) => {
     props.onNavigate?.();
     void navigate({
@@ -182,7 +200,11 @@ function TeamBotRow(props: {
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sidebar-foreground">{bot.name}</span>
         <span className="block truncate text-xs">{bot.job}</span>
-        {current === null ? (
+        {bot.paused ? (
+          <span className="block truncate text-2xs text-warning-foreground">
+            <T context="sidebar bot row that is paused">Paused</T>
+          </span>
+        ) : current === null ? (
           <span className="block truncate text-2xs text-sidebar-muted-foreground/80">
             <T context="sidebar bot row without an active thread">No thread yet</T>
           </span>
@@ -193,8 +215,8 @@ function TeamBotRow(props: {
   return (
     <li className="list-none" data-team-bot={bot.id}>
       <div className="flex items-center gap-1 pr-1.5">
-        {current !== null ? (
-          <button type="button" className={BOT_ROW_CLASS_NAME} onClick={() => openThread(current)}>
+        {props.projectKey || current !== null ? (
+          <button type="button" className={BOT_ROW_CLASS_NAME} onClick={() => openBot()}>
             {rowContent}
           </button>
         ) : (
@@ -245,7 +267,7 @@ function TeamBotRow(props: {
                 <button
                   type="button"
                   className="w-full truncate py-0.5 text-left hover:text-sidebar-foreground"
-                  onClick={() => openThread(entry.threadId)}
+                  onClick={() => openBot(entry.threadId)}
                 >
                   {entry.reason ?? entry.threadId}
                 </button>

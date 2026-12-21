@@ -65,7 +65,7 @@ export function JeonGuSpecialistReadOnlyThread(p: {
   readonly projectId: ProjectId;
   readonly threadId: ThreadId | null;
   readonly isEarlier: boolean;
-  readonly onBack: () => void;
+  readonly onBack?: (() => void) | undefined;
 }) {
   const state = useEnvironmentThread(p.environmentId, p.threadId);
   const proj = Option.getOrNull(state.data);
@@ -88,11 +88,12 @@ export function JeonGuSpecialistReadOnlyThread(p: {
           )
           .slice(-20)
       : [];
-  const backBtn = p.isEarlier ? (
-    <Button size="xs" variant="ghost" onClick={p.onBack}>
-      Current thread
-    </Button>
-  ) : null;
+  const backBtn =
+    p.isEarlier && p.onBack ? (
+      <Button size="xs" variant="ghost" onClick={p.onBack}>
+        Return to current thread
+      </Button>
+    ) : null;
 
   return (
     <SpecialistCard

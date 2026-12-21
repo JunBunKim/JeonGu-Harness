@@ -61,7 +61,7 @@ function DirectSession(p: DirectPanelProps) {
   const registry = useContext(RegistryContext);
   const hasUnlisted = (liveData?.unlisted?.questions ?? 0) > 0;
   const gateAtom =
-    open && hasUnlisted && threadId && !mismatch
+    open && threadId && !mismatch
       ? serverEnvironment.workflowThreadEnforcement({ environmentId, input: { threadId } })
       : null;
   const [evidence, setEvidence] = useState<{
@@ -83,7 +83,9 @@ function DirectSession(p: DirectPanelProps) {
     evidence?.atom === gateAtom && evidence.liveData === liveData ? evidence.result : null;
   if (evidence && !result) setEvidence(null);
   const questions =
-    result?._tag === "Success" && !result.waiting ? result.value.openQuestions : undefined;
+    result?._tag === "Success" && !result.waiting
+      ? (result.value.openQuestions ?? (hasUnlisted ? undefined : []))
+      : undefined;
   const failed = result !== null && !result.waiting && questions === undefined;
   const gate = Spec.detectThreadHumanGates({
     environmentId,
@@ -120,7 +122,7 @@ function DirectSession(p: DirectPanelProps) {
     open && canOperate && !sending && pendingNote === null && prompt && gate.state === "clear";
   const sendDirect = async () => {
     if (!canSend || !threadId || !thread) return;
-    if (gateAtom && registry.get(gateAtom) !== result) return;
+    if (!gateAtom || registry.get(gateAtom) !== result) return;
     patch({ sending: true, err: null, logged: false });
     const messageId = MessageId.make(randomUUID());
     const turn = await startTurnCmd({
@@ -156,7 +158,7 @@ function DirectSession(p: DirectPanelProps) {
   const threadLink = ref && (
     <Link to="/$environmentId/$threadId" params={buildThreadRouteParams(ref)} search={search} />
   );
-  const verifying = gate.state === "loading" && hasUnlisted && threadState.status === "live";
+  const verifying = gate.state === "loading" && threadState.status === "live";
   return (
     <section className="flex flex-col gap-2 rounded-lg border bg-card p-4 text-xs">
       <div className={ROW}>

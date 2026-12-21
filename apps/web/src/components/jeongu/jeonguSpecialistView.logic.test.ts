@@ -35,6 +35,8 @@ describe("jeonguSpecialistView.logic", () => {
     expect(unbound.state).toBe("no_thread");
     for (const patch of [
       { threadStatus: "synchronizing" as const },
+      { botQuestionsLoaded: false },
+      { botQuestionsError: true },
       { hasUnlistedQuestions: true, botQuestionsLoaded: false },
       { hasUnlistedQuestions: true, botQuestionsError: true },
       { hasUnlistedQuestions: true, botQuestionsHasMore: true },
@@ -44,6 +46,7 @@ describe("jeonguSpecialistView.logic", () => {
   });
 
   it("blocks direct mode on pending approvals, user inputs, proposal cards, and matching humanOnly waits only", () => {
+    expect(gate({ botQuestions: [question("ahead-of-live-feed")] }).state).toBe("blocked");
     const req = { id: "req-u1", createdAt: 0, responseCapability: { type: "live" } };
     const reqU1 = { ...req, kind: "user_input", status: "pending" } as never;
     const runId = RunId.make("proposal");
