@@ -40,9 +40,9 @@ function BotTab(p: Live & { workspaceRoot: string; botId: string }) {
   const state = useEnvironmentThread(environmentId, projectId ? tid : null);
   const owner = Option.getOrNull(state.data)?.thread.projectId;
   const unavailable =
-    tid && projectId && !owner && (state.status === "deleted" || Option.isSome(state.error));
+    tid && (!projectId || (!owner && (state.status === "deleted" || Option.isSome(state.error))));
   const enforcement = useEnvironmentQuery(
-    tid && (!projectId || owner === projectId)
+    tid && projectId && owner === projectId
       ? serverEnvironment.workflowThreadEnforcement({ environmentId, input: { threadId: tid } })
       : null,
   );
@@ -157,7 +157,7 @@ function ChecksTab(p: Live) {
       ) : (
         <RunTab {...p} checks />
       )}
-      {!onRevise && onOpenDecide && (
+      {question && !onRevise && onOpenDecide && (
         <Button size="sm" onClick={onOpenDecide}>
           Review &amp; Decide
         </Button>

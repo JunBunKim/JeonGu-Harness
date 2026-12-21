@@ -3,10 +3,10 @@ import { RegistryContext } from "@effect/atom-react";
 import { atomCommandFailureMessage, executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { AuthFilesystemWriteScope, ThreadId } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { ArrowLeftIcon, ChevronRightIcon, PauseIcon, PlayIcon } from "lucide-react";
-import { useContext, useRef, useState } from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 import { isElectron } from "../../env";
 import { useEnvironments } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
@@ -20,20 +20,84 @@ import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
-import { SpecialistGuardrailsCard, SpecialistMemoryCard } from "./JeonGuSpecialistCards";
+import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination";
+import { JeonGuRightPanel } from "./JeonGuRightPanel";
+import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
 import { JeonGuSpecialistDirectPanel } from "./JeonGuSpecialistDirectPanel";
 import * as Preview from "./JeonGuSpecialistReadOnlyThread";
 import * as Spec from "./jeonguSpecialistView.logic";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
-const HERO = "flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-card p-4";
 const STATUS_LABEL = { waiting: "Needs you", working: "Working", idle: "Idle" } as const;
 const historyTime = (h: Team.ThreadPointerEntry) => Date.parse(h.to ?? h.from ?? "") || 0;
 
-function SpecialistBody(p: SpecialistProps & { member: Member }) {
+function SpecialistSummary(p: {
+  member: Member;
+  bot: Team.Bot;
+  threadId: ThreadId | null;
+  onInspect: () => void;
+}) {
+  const { environmentId, id: projectId, workspaceRoot: cwd } = p.member;
+  const { threadId, bot } = p;
+  const thread = useEnvironmentThread(environmentId, threadId);
+  const owner = Option.getOrNull(thread.data)?.thread.projectId;
+  const policy = useEnvironmentQuery(
+    threadId && owner === projectId
+      ? serverEnvironment.workflowThreadEnforcement({ environmentId, input: { threadId } })
+      : null,
+  );
+  const memory = useEnvironmentQuery(
+    projectEnvironment.readFile({
+      environmentId,
+      input: { cwd, relativePath: `team/${bot.id}/MEMORY.md`, allowMissing: true },
+    }),
+  );
+  const tier = policy.isSuccess && !policy.error && !policy.isPending ? policy.data : null;
+  const unavailable = policy.error || thread.status === "deleted" || Option.isSome(thread.error);
+  const label = !threadId
+    ? "No thread yet"
+    : owner && owner !== projectId
+      ? "Guardrails unavailable for another project's thread."
+      : unavailable
+        ? "Guardrails unavailable"
+        : "Checking guardrails…";
+  const memoryStatus = memory.error
+    ? "unavailable"
+    : memory.isPending || !memory.data
+      ? "loading…"
+      : memory.data.exists === false
+        ? "missing"
+        : "available";
+  const count = new Set(bot.mayNot).size;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <Badge variant={tier ? Spec.enforcementBadgeVariant(tier.tier) : "outline"}>
+        {tier?.label ?? label}
+      </Badge>
+      <span>
+        {count} {count === 1 ? "anti-job" : "anti-jobs"}
+      </span>
+      <span>MEMORY.md {memoryStatus}</span>
+      <Button size="xs" variant="ghost" onClick={p.onInspect}>
+        Inspect in Panel
+      </Button>
+    </div>
+  );
+}
+
+function SpecialistBody(
+  p: SpecialistProps & {
+    member: Member;
+    panel: ReturnType<typeof useJeonGuPanel>;
+    header: (content?: ReactNode) => ReactNode;
+  },
+) {
+  const { panel, header } = p;
+  const navigate = useNavigate();
   const { environmentId, id: projectId, workspaceRoot: cwd } = p.member;
   const scope = { environmentId, projectId };
   const registry = useContext(RegistryContext);
@@ -53,39 +117,54 @@ function SpecialistBody(p: SpecialistProps & { member: Member }) {
   const target = pickedTid && history.has(pickedTid) ? pickedTid : (currentTid ?? latest?.threadId);
   const inspectedTid = target ? ThreadId.make(target) : null;
   const isEarlier = Boolean(inspectedTid && inspectedTid !== currentTid);
-  const proj = Option.getOrNull(useEnvironmentThread(environmentId, inspectedTid).data);
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
-  const enforcement = useEnvironmentQuery(
-    inspectedTid && proj?.thread.projectId === projectId
-      ? serverEnvironment.workflowThreadEnforcement({
-          environmentId,
-          input: { threadId: inspectedTid },
-        })
-      : null,
-  );
   const readFile = (relativePath: string) =>
     projectEnvironment.readFile({
       environmentId,
       input: { cwd, relativePath, allowMissing: true },
     });
-  const memory = useEnvironmentQuery(bot ? readFile(`team/${bot.id}/MEMORY.md`) : null);
   const canWrite = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
   const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
   const pauseBusyRef = useRef(false);
   const [pauseUi, setPauseUi] = useState({ busy: false, err: null as string | null });
-  if (team.isPending && team.members.length === 0)
-    return <Preview.SpecialistMsg text="Loading bot profile…" pad />;
-  if (team.error && !entry)
-    return <Preview.SpecialistErrRow msg={team.error} onRetry={team.refresh} cls="p-4" />;
-  if (entry?.kind === "problem")
-    return <Preview.SpecialistMsg text={`Profile unreadable: ${profile}`} alert pad />;
   if (!bot)
-    return <Preview.SpecialistMsg text={`Bot @${p.botId} not found in this workspace.`} pad />;
+    return (
+      <>
+        {header()}
+        {team.isPending && team.members.length === 0 ? (
+          <Preview.SpecialistMsg text="Loading bot profile…" pad />
+        ) : team.error && !entry ? (
+          <Preview.SpecialistErrRow msg={team.error} onRetry={team.refresh} cls="p-4" />
+        ) : entry?.kind === "problem" ? (
+          <Preview.SpecialistMsg text={`Profile unreadable: ${profile}`} alert pad />
+        ) : (
+          <Preview.SpecialistMsg text={`Bot @${p.botId} not found in this workspace.`} pad />
+        )}
+      </>
+    );
 
   const data = live.isSuccess ? live.data : null;
   const scoped = scopeWorkflowsToWorkspace(data?.runs ?? [], data?.questions ?? [], cwd);
   const { state, pendingRunId } = Team.teamState(bot, scoped.runs, scoped.questions);
-  const statusLabel = !live.isSuccess && live.error ? "Unavailable" : STATUS_LABEL[state];
+  const subtitle = `${bot.model.model} · ${bot.job}`;
+  const liveLabel =
+    !live.isSuccess && live.error
+      ? "Unavailable"
+      : live.isPending
+        ? "Loading…"
+        : STATUS_LABEL[state];
+  const statusLabel = bot.paused ? "Paused" : liveLabel;
+  const pendingQuestion = scoped.questions
+    .filter((q) => q.runId === pendingRunId)
+    .toSorted((a, b) => a.askedAt.localeCompare(b.askedAt))[0];
+  const decide = pendingRunId && {
+    to: "/bots/$projectKey" as const,
+    params: { projectKey: p.projectKey },
+    search: { env: environmentId, root: cwd, lens: "needs-you" as const, run: pendingRunId },
+  };
+  const inspect = () => panel.onTabChange("bot");
+  const { measure } = panel;
+  const measureStage = (stage: HTMLDivElement | null) => (stage ? measure(stage) : undefined);
   const togglePause = async () => {
     if (pauseBusyRef.current || !canWrite) return;
     pauseBusyRef.current = true;
@@ -112,47 +191,64 @@ function SpecialistBody(p: SpecialistProps & { member: Member }) {
     finish(null);
   };
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-      <section className={HERO}>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold">{bot.name}</h2>
-            {bot.paused && <Badge variant="warning">Paused</Badge>}
-            <Badge variant={state === "waiting" ? "warning" : "outline"}>{statusLabel}</Badge>
-            <Badge variant="outline">{bot.model.model}</Badge>
+  const heading = (
+    <>
+      <div className="flex min-w-48 flex-1 items-center gap-2 @max-xl:basis-full">
+        <span
+          aria-hidden
+          className={`grid size-8 shrink-0 place-items-center rounded-lg text-xs font-bold ${scopeAccent(bot.id)}`}
+        >
+          {projectTileMonogram(bot.name)}
+        </span>
+        <SharedTooltipTrigger
+          render={<div className="min-w-0" />}
+          label={`${bot.name} · ${subtitle}`}
+          side="bottom"
+        >
+          <div className="flex items-center gap-2">
+            <h1 className="truncate text-sm font-semibold">{bot.name}</h1>
+            <Badge variant={bot.paused || state === "waiting" ? "warning" : "outline"}>
+              {statusLabel}
+            </Badge>
           </div>
-          <p className="mt-1 text-xs text-muted-foreground">{bot.job}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {pendingRunId && (
-            <Button
-              size="xs"
-              variant="outline"
-              render={<Link to="/workflows" search={{ env: environmentId, run: pendingRunId }} />}
-            >
-              Open Needs You
-            </Button>
-          )}
-          <Button
-            size="xs"
-            variant={bot.paused ? "default" : "outline"}
-            disabled={!canWrite || pauseUi.busy}
-            onClick={() => void togglePause()}
-          >
-            {bot.paused ? <PlayIcon className="size-3.5" /> : <PauseIcon className="size-3.5" />}
-            {bot.paused ? "Resume" : "Pause"}
-          </Button>
-        </div>
-        {live.error && (
-          <Preview.SpecialistErrRow msg={live.error} onRetry={live.refresh} cls="w-full" />
-        )}
-        {pauseUi.err && <Preview.SpecialistErrRow msg={pauseUi.err} cls="w-full" />}
-      </section>
-      {proj && proj.thread.projectId !== projectId ? (
-        <Preview.SpecialistMsg text="Guardrails unavailable for another project's thread." alert />
-      ) : (
-        <SpecialistGuardrailsCard bot={bot} currentTid={inspectedTid} enforcement={enforcement} />
+          <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+        </SharedTooltipTrigger>
+      </div>
+      {decide && (
+        <Button size="xs" variant="warning-outline" render={<Link {...decide} />}>
+          Needs You
+        </Button>
+      )}
+      <Button
+        size="xs"
+        variant={bot.paused ? "default" : "outline"}
+        disabled={!canWrite || pauseUi.busy}
+        onClick={() => void togglePause()}
+      >
+        {bot.paused ? <PlayIcon className="size-3.5" /> : <PauseIcon className="size-3.5" />}
+        {bot.paused ? "Resume" : "Pause"}
+      </Button>
+      <Button
+        size="xs"
+        variant="outline"
+        aria-pressed={panel.open}
+        onClick={panel.open ? panel.onClose : inspect}
+      >
+        Panel: {panel.open ? "ON" : "OFF"}
+      </Button>
+    </>
+  );
+  const conversation = (
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-2 sm:p-4">
+      {live.error && <Preview.SpecialistErrRow msg={live.error} onRetry={live.refresh} />}
+      {pauseUi.err && <Preview.SpecialistErrRow msg={pauseUi.err} />}
+      {!panel.open && (
+        <SpecialistSummary
+          member={p.member}
+          bot={bot}
+          threadId={inspectedTid}
+          onInspect={inspect}
+        />
       )}
       <Preview.JeonGuSpecialistReadOnlyThread
         {...scope}
@@ -160,7 +256,6 @@ function SpecialistBody(p: SpecialistProps & { member: Member }) {
         isEarlier={isEarlier}
         onBack={currentTid ? () => setPickedTid(null) : undefined}
       />
-      <SpecialistMemoryCard botId={bot.id} memory={memory} />
       {isEarlier ? (
         <Preview.SpecialistMsg text="Historical threads are read-only. Direct Mode is unavailable." />
       ) : (
@@ -173,8 +268,9 @@ function SpecialistBody(p: SpecialistProps & { member: Member }) {
         />
       )}
       {history.size > 0 && (
-        <Preview.SpecialistCard title="Earlier threads">
-          <ul className="flex flex-col gap-1">
+        <details className="border-t pt-3">
+          <summary className="cursor-pointer text-xs font-semibold">Earlier threads</summary>
+          <ul className="mt-2 flex flex-col gap-1">
             {[...history.values()].map((h) => (
               <li key={h.threadId} className="flex items-center justify-between gap-2 text-xs">
                 <span className="truncate text-muted-foreground">{h.reason ?? h.threadId}</span>
@@ -188,9 +284,29 @@ function SpecialistBody(p: SpecialistProps & { member: Member }) {
               </li>
             ))}
           </ul>
-        </Preview.SpecialistCard>
+        </details>
       )}
     </div>
+  );
+  return (
+    <>
+      {header(heading)}
+      <div ref={measureStage} className="flex min-h-0 min-w-0 flex-1">
+        <div className="min-w-0 flex-1 overflow-y-auto">{conversation}</div>
+        <JeonGuRightPanel
+          {...panel}
+          {...scope}
+          workspaceRoot={cwd}
+          botId={bot.id}
+          threadId={inspectedTid}
+          runId={pendingRunId ?? null}
+          question={pendingQuestion ?? null}
+          onTogglePause={() => void togglePause()}
+          pauseBusy={pauseUi.busy}
+          {...(decide && { onOpenDecide: () => void navigate(decide) })}
+        />
+      </div>
+    </>
   );
 }
 
@@ -206,6 +322,7 @@ type SpecialistProps = {
 
 export function JeonGuSpecialistView(p: SpecialistProps) {
   const sidebar = useSidebar();
+  const panel = useJeonGuPanel(false);
   const { presentationById } = useEnvironments();
   const [pickedKey, setPickedKey] = useState<string | null>(null);
   const { keyOf, activeKey, member, showPicker } = Spec.resolveSpecialistCheckout(
@@ -220,20 +337,29 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
   const search = member ? { env: member.environmentId, root: member.workspaceRoot } : {};
   const backLink = <Link to="/bots/$projectKey" params={params} search={search} />;
   const bodyKey = JSON.stringify([activeKey, member?.id, p.botId, p.initialThread]);
-  return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden">
-      <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
-        {!sidebar.open && !sidebar.isMobile && (
-          <Button size="xs" variant="ghost" onClick={() => sidebar.setOpen(true)}>
+  const restore = () => {
+    clearSidebarAutoTuck();
+    sidebar.setOpen(true);
+  };
+  const header = (content?: ReactNode) => (
+    <>
+      <WorkspacePageHeader
+        electron={isElectron}
+        className="@container h-auto! max-h-none! flex-wrap gap-2 border-b py-1.5"
+      >
+        {(!sidebar.open || panel.tucked) && !sidebar.isMobile && (
+          <Button size="xs" variant="ghost" onClick={restore}>
             <ChevronRightIcon className="size-3.5" />
             Sidebar
           </Button>
         )}
+        {content ?? (
+          <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{`${p.displayName} · @${p.botId}`}</h1>
+        )}
         <Button size="xs" variant="ghost" render={backLink}>
           <ArrowLeftIcon className="size-3.5" />
-          Team Room
+          <span className="@max-md:sr-only">Back to Team Room</span>
         </Button>
-        <h1 className="min-w-0 truncate text-sm font-medium text-foreground">{`${p.displayName} · @${p.botId}`}</h1>
       </WorkspacePageHeader>
       {showPicker && activeKey && (
         <div className="flex shrink-0 items-center gap-2 border-b bg-muted/15 px-4 py-1.5">
@@ -255,8 +381,13 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
           </Select>
         </div>
       )}
+    </>
+  );
+  return (
+    <SidebarInset className="h-dvh min-h-0 overflow-hidden">
+      {!member && header()}
       {member ? (
-        <SpecialistBody key={bodyKey} {...p} member={member} />
+        <SpecialistBody key={bodyKey} {...p} member={member} panel={panel} header={header} />
       ) : (
         <Preview.SpecialistMsg
           text="The pinned workspace checkout is not currently active in this project."
