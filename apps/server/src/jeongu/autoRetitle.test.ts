@@ -3,9 +3,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as C from "@t3tools/contracts";
+import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -28,7 +30,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import type * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as F from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
-import { getOwnerTitleLock } from "./ownerTitleLock.ts";
+import { getOwnerTitleLock, lockOwnerThreadTitle } from "./ownerTitleLock.ts";
 
 const cid = C.CommandId.make;
 const mid = C.MessageId.make;
@@ -73,6 +75,17 @@ type ROpt = { a?: string; st?: "running"; at?: C.RunAttemptId; tk?: string; sr?:
 function makeHarness(genFn?: GenFn, worker = false, auto = true) {
   const db = SqlitePersistence.layerMemory;
   const gen = vi.fn(genFn ?? (() => Effect.succeed({ title: "Auto" })));
+  const q = Quiescence.makeController();
+  const firstReaction = Deferred.makeUnsafe<void>();
+  const tracker: Quiescence.QuiescenceTracker = {
+    ...q.tracker,
+    enqueue: () => {
+      // Register the work before waking the waiter, which can resume synchronously.
+      const release = q.tracker.enqueue();
+      Deferred.doneUnsafe(firstReaction, Exit.void);
+      return release;
+    },
+  };
   const orch = ProviderReplayHarness.layerWithRegistry(
     { name: "ar" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
@@ -82,9 +95,14 @@ function makeHarness(genFn?: GenFn, worker = false, auto = true) {
       settings: { autoRetitleThreads: auto },
       textGeneration: { generateThreadTitle: gen },
     },
-  );
+  ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, tracker)));
   const mcp = ThreadMetadataMcp.layer.pipe(Layer.provide(Layer.mergeAll(orch, db, baseLayer)));
-  return { layer: Layer.mergeAll(orch, mcp, db, baseLayer), gen };
+  return {
+    layer: Layer.mergeAll(orch, mcp, db, baseLayer),
+    gen,
+    quiesce: q.awaitIdle,
+    awaitFirstReaction: Deferred.await(firstReaction).pipe(Effect.andThen(q.awaitIdle)),
+  };
 }
 
 const makeOps = Effect.gen(function* () {
@@ -96,6 +114,10 @@ const makeOps = Effect.gen(function* () {
   const regen = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
   const ts = "2026-12-20T12:00:00.000Z";
   yield* sql`INSERT OR IGNORE INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at) VALUES (${pid}, 'P', '/repo', '[]', ${ts}, ${ts})`;
+  const rc = (id: string) =>
+    sql<S>`SELECT status s FROM orchestration_command_receipts WHERE command_id = ${id}`.pipe(
+      Effect.map((r) => r[0]?.s),
+    );
   const auto = (t: C.ThreadId, r: C.OrchestrationV2Run) =>
     regen.execute({
       threadId: t,
@@ -108,10 +130,15 @@ const makeOps = Effect.gen(function* () {
     outbox,
     auto,
     th: (t: C.ThreadId) => o.getThreadProjection(t).pipe(Effect.map((p) => p.thread)),
-    rc: (id: string) =>
-      sql<S>`SELECT status s FROM orchestration_command_receipts WHERE command_id = ${id}`.pipe(
-        Effect.map((r) => r[0]?.s),
-      ),
+    rc,
+    assertNoop: (id: C.CommandId) =>
+      Effect.gen(function* () {
+        const ev = yield* Stream.runCollect(sink.readByCommandId({ commandId: id }));
+        assert.deepEqual(
+          [yield* rc(id), Array.from(ev).length, (yield* outbox.listByCommandId(id)).length],
+          ["accepted", 0, 0],
+        );
+      }),
     meta: (t: C.ThreadId, id: string, title?: string) => {
       const m = title ? { title } : { regenerateTitle: true as const };
       const cmd = {
@@ -141,9 +168,19 @@ const makeOps = Effect.gen(function* () {
         title,
         initiatedBy: "owner",
       }),
-    seed: (id: string, title: string, tr?: boolean) => {
+    seed: (
+      id: string,
+      title: string,
+      tr?: boolean,
+      extra?: Partial<C.OrchestrationV2AppThread>,
+    ) => {
       const t = C.ThreadId.make(id);
-      const ov = { projectId: pid, title, ...(tr === undefined ? {} : { titleRenamed: tr }) };
+      const ov = {
+        projectId: pid,
+        title,
+        ...(tr === undefined ? {} : { titleRenamed: tr }),
+        ...extra,
+      };
       return sink
         .write({ events: [F.threadCreatedEvent(`e:t:${id}`, F.makeThread(t, t0, ov))] })
         .pipe(Effect.as(t));
@@ -277,11 +314,17 @@ describe("EventSink-transactional background auto-retitler", () => {
       const t2 = yield* x.seed("t:r2", "Old", false);
       const r2b = yield* x.addRun(t2, "r:r2b", 2, "T2", { a: "A2" });
       const pt = C.ProviderThreadId.make("pt:newer");
-      yield* TestClock.adjust("5 seconds");
-      const at = yield* DateTime.now;
-      const ptRow = F.makeProviderThread(t2, pt, at, { lastRunOrdinal: 2 });
-      const ev2 = F.providerThreadUpdatedEvent("e:pt:n", ptRow);
-      yield* x.gateAuto(t2, r2b, x.sink.write({ events: [ev2] }).pipe(Effect.asVoid));
+      let at = t0;
+      yield* x.gateAuto(
+        t2,
+        r2b,
+        Effect.gen(function* () {
+          yield* TestClock.adjust("5 seconds");
+          at = yield* DateTime.now;
+          const ptRow = F.makeProviderThread(t2, pt, at, { lastRunOrdinal: 2 });
+          yield* x.sink.write({ events: [F.providerThreadUpdatedEvent("e:pt:n", ptRow)] });
+        }),
+      );
       const l = yield* x.th(t2);
       assert.deepEqual([l.title, l.titleRenamed, l.activeProviderThreadId], ["Auto", false, pt]);
       assert.equal(DateTime.toEpochMillis(l.updatedAt), DateTime.toEpochMillis(at));
@@ -387,4 +430,299 @@ describe("EventSink-transactional background auto-retitler", () => {
       assert.deepEqual([un.title, un.titleRenamed, yield* lockOf(t)], ["Fresh", false, null]);
     }).pipe(Effect.provide(h.layer));
   });
+
+  it.effect("3. context bounding, mixed-origin non-supersession, and unchanged no-op", () => {
+    const seen: Array<string> = [];
+    let nextTitle = "Shifted Topic";
+    const h = makeHarness((input) => {
+      seen.push(input.message);
+      return Effect.succeed({ title: nextTitle });
+    });
+    return Effect.gen(function* () {
+      const x = yield* makeOps;
+      const tCtx = yield* x.seed("t:ctx", "Initial Topic", false);
+      const tCtrl = yield* x.seed("t:ctx-ctrl", "Ctrl", false);
+      const now = yield* DateTime.now;
+      yield* x.sink.write({
+        events: [
+          F.messageUpdatedEvent(
+            "e:v1:u",
+            F.makeMessage(tCtx, mid("m:v1:u"), now, {
+              runId: null,
+              role: "user",
+              text: "V1_USER_LEAK",
+            }),
+          ),
+          F.messageUpdatedEvent(
+            "e:v1:a",
+            F.makeMessage(tCtx, mid("m:v1:a"), now, {
+              runId: null,
+              role: "assistant",
+              text: "V1_ASST_LEAK",
+            }),
+          ),
+        ],
+      });
+      yield* x.addRun(tCtx, "r:c1", 1, "T1_KEEP", { a: "A1_KEEP" });
+      const rSched = yield* x.addRun(tCtx, "r:c2", 2, "SCHED_USER_LEAK", {
+        a: "SCHED_ASST_LEAK",
+        tk: "task:standalone",
+        em: 1,
+      });
+      const rMixedPre = yield* x.addRun(tCtx, "r:c3", 3, "MIXED_PRE_USER_LEAK", {
+        a: "MIXED_PRE_ASST_LEAK",
+        sr: "task:steer-pre",
+        em: 1,
+      });
+      const r4 = yield* x.addRun(tCtx, "r:c4", 4, "T4_KEEP", { a: "A4_KEEP" });
+      const rMixedPost = yield* x.addRun(tCtx, "r:c5", 5, "MIXED_POST_USER_LEAK", {
+        a: "MIXED_POST_ASST_LEAK",
+        sr: "task:steer-post",
+        em: 1,
+      });
+      yield* x.addRun(tCtx, "r:c6", 6, "RUNNING_USER_LEAK", {
+        a: "RUNNING_ASST_LEAK",
+        st: "running",
+      });
+      const rCtrl = yield* x.awaitEnqueued(
+        effId(C.RunId.make("r:ctx-ctrl:2")),
+        x.addRun(tCtrl, "r:ctx-ctrl:2", 2, "Ctrl2", { a: "AC2", em: 1 }),
+      );
+      yield* h.quiesce;
+      assert.isTrue(Option.isNone(yield* x.outbox.get(effId(rSched.id))));
+      assert.isTrue(Option.isNone(yield* x.outbox.get(effId(rMixedPre.id))));
+      assert.isTrue(Option.isNone(yield* x.outbox.get(effId(rMixedPost.id))));
+      assert.isTrue(Option.isSome(yield* x.outbox.get(effId(rCtrl.id))));
+      yield* x.auto(tCtx, r4);
+      const after = yield* x.th(tCtx);
+      assert.deepEqual([after.title, after.titleRenamed], ["Shifted Topic", false]);
+      assert.equal(seen.length, 1);
+      const body = seen[0]!;
+      for (const keep of ["T1_KEEP", "A1_KEEP", "T4_KEEP", "A4_KEEP"]) {
+        assert.include(body, keep);
+      }
+      for (const leak of [
+        "V1_USER_LEAK",
+        "V1_ASST_LEAK",
+        "SCHED_USER_LEAK",
+        "SCHED_ASST_LEAK",
+        "MIXED_PRE_USER_LEAK",
+        "MIXED_PRE_ASST_LEAK",
+        "MIXED_POST_USER_LEAK",
+        "MIXED_POST_ASST_LEAK",
+        "Steer leak",
+        "RUNNING_USER_LEAK",
+        "RUNNING_ASST_LEAK",
+      ]) {
+        assert.notInclude(body, leak);
+      }
+      yield* x.auto(tCtx, rSched);
+      yield* x.auto(tCtx, rMixedPre);
+      yield* x.auto(tCtx, rMixedPost);
+      assert.equal(seen.length, 1);
+      const tNoop = yield* x.seed("t:noop", "Keep Me", false);
+      const rNoop = yield* x.addRun(tNoop, "r:noop:2", 2, "NoopTurn", { a: "AN2" });
+      for (const same of ["Keep Me", "New thread"] as const) {
+        const beforeCalls = seen.length;
+        nextTitle = same;
+        yield* x.auto(tNoop, rNoop);
+        assert.equal(seen.length, beforeCalls + 1);
+        assert.isUndefined(yield* x.rc(doneCid(rNoop.id)));
+        assert.equal(
+          Array.from(
+            yield* Stream.runCollect(x.sink.readByCommandId({ commandId: doneCid(rNoop.id) })),
+          ).length,
+          0,
+        );
+        assert.equal((yield* x.outbox.listByCommandId(doneCid(rNoop.id))).length, 0);
+        assert.equal((yield* x.th(tNoop)).title, "Keep Me");
+      }
+      yield* x.o.dispatch({
+        type: "thread.title.regeneration.complete",
+        commandId: cid("c:noop:direct"),
+        threadId: tNoop,
+        requestId: cid("req:noop:direct"),
+        title: "Keep Me",
+        initiatedBy: "system",
+        autoRetitle: { expectedTitle: "Keep Me", runId: rNoop.id, runOrdinal: 2 },
+      });
+      yield* x.assertNoop(cid("c:noop:direct"));
+    }).pipe(Effect.provide(h.layer));
+  });
+
+  it.effect("4. eligibility matrix with eligible control", () => {
+    const h = makeHarness();
+    return Effect.gen(function* () {
+      const x = yield* makeOps;
+      const parent = yield* x.seed("t:m:parent", "Parent", false);
+      const tPre = yield* x.seed("t:m:pre", "Pre", true);
+      const tLk = yield* x.seed("t:m:lk", "Init", false);
+      yield* lockOwnerThreadTitle({ threadId: tLk, title: "Init", lockedBy: "owner" });
+      assert.deepEqual([(yield* x.th(tLk)).titleRenamed, yield* lockOf(tLk)], [false, "Init"]);
+      const tArch = yield* x.seed("t:m:arch", "Arch", false, { archivedAt: t0 });
+      const tSub = yield* x.seed("t:m:sub", "Sub", false, {
+        lineage: { parentThreadId: parent, relationshipToParent: "subagent", rootThreadId: parent },
+      });
+      const tSide = yield* x.seed("t:m:side", "Side", false, {
+        lineage: {
+          parentThreadId: parent,
+          relationshipToParent: null,
+          rootThreadId: parent,
+          sideChat: true,
+        },
+      });
+      const tOk = yield* x.seed("t:m:ok", "Eligible", false);
+      const blocked = [
+        { t: tPre, id: "r:m:pre", title: "Pre" },
+        { t: tLk, id: "r:m:lk", title: "Init" },
+        { t: tArch, id: "r:m:arch", title: "Arch" },
+        { t: tSub, id: "r:m:sub", title: "Sub" },
+        { t: tSide, id: "r:m:side", title: "Side" },
+      ] as const;
+      const runs = [];
+      for (const b of blocked) {
+        runs.push({ ...b, run: yield* x.addRun(b.t, b.id, 2, "Turn2", { a: "A2", em: 1 }) });
+      }
+      const rOk1 = yield* x.addRun(tOk, "r:m:ok1", 1, "Turn1", { a: "A1", em: 1 });
+      const rOk2 = yield* x.awaitEnqueued(
+        effId(C.RunId.make("r:m:ok2")),
+        x.addRun(tOk, "r:m:ok2", 2, "Turn2", { a: "A2", em: 1 }),
+      );
+      yield* h.quiesce;
+      for (const b of runs) {
+        assert.isTrue(Option.isNone(yield* x.outbox.get(effId(b.run.id))));
+      }
+      assert.isTrue(Option.isNone(yield* x.outbox.get(effId(rOk1.id))));
+      assert.isTrue(Option.isSome(yield* x.outbox.get(effId(rOk2.id))));
+      for (const b of runs) {
+        yield* x.auto(b.t, b.run);
+        assert.equal((yield* x.th(b.t)).title, b.title);
+      }
+      assert.equal(h.gen.mock.calls.length, 0);
+      for (const b of runs.filter(
+        (entry) => entry.t === tLk || entry.t === tSub || entry.t === tSide,
+      )) {
+        const directId = cid(`c:m:direct:${b.id}`);
+        yield* x.o.dispatch({
+          type: "thread.title.regeneration.complete",
+          commandId: directId,
+          threadId: b.t,
+          requestId: cid(`req:m:direct:${b.id}`),
+          title: "Blocked Direct",
+          initiatedBy: "system",
+          autoRetitle: { expectedTitle: b.title, runId: b.run.id, runOrdinal: 2 },
+        });
+        yield* x.assertNoop(directId);
+        assert.equal((yield* x.th(b.t)).title, b.title);
+      }
+      yield* x.auto(tOk, rOk2);
+      assert.equal(h.gen.mock.calls.length, 1);
+      const ok = yield* x.th(tOk);
+      assert.deepEqual([ok.title, ok.titleRenamed], ["Auto", false]);
+    }).pipe(Effect.provide(h.layer));
+  });
+
+  it.effect(
+    "5. EffectWorker Turn 2 vs Turn 3 serialization, soft-delete, and disabled mode",
+    () => {
+      const t2Started = Deferred.makeUnsafe<void>();
+      const t2Release = Deferred.makeUnsafe<void>();
+      const t3Started = Deferred.makeUnsafe<void>();
+      const delStarted = Deferred.makeUnsafe<void>();
+      const delRelease = Deferred.makeUnsafe<void>();
+      const h = makeHarness((input) => {
+        if (input.message.includes("T3_FINAL")) {
+          return Deferred.succeed(t3Started, undefined).pipe(Effect.as({ title: "T3 Final" }));
+        }
+        if (input.message.includes("T2_PIVOT")) {
+          return Deferred.succeed(t2Started, undefined).pipe(
+            Effect.andThen(Deferred.await(t2Release)),
+            Effect.as({ title: "T2 Stale" }),
+          );
+        }
+        if (input.message.includes("DEL_TURN")) {
+          return Deferred.succeed(delStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(delRelease)),
+            Effect.as({ title: "Ghost Title" }),
+          );
+        }
+        return Effect.succeed({ title: "Fallback" });
+      }, true);
+      const hDis = makeHarness(() => Effect.succeed({ title: "Disabled Late" }), false, false);
+      return Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          const x = yield* makeOps;
+          const tSer = yield* x.seed("t:ser", "Start", false);
+          yield* x.addRun(tSer, "r:s1", 1, "T1", { a: "A1" });
+          const r2 = yield* x.addRun(tSer, "r:s2", 2, "T2_PIVOT", { a: "A2", em: 1 });
+          yield* Deferred.await(t2Started);
+          const r3 = yield* x.awaitEnqueued(
+            effId(C.RunId.make("r:s3")),
+            x.addRun(tSer, "r:s3", 3, "T3_FINAL", { a: "A3", em: 1 }),
+          );
+          const tOther = yield* x.seed("t:other", "Other", false);
+          const rOther = yield* x.awaitEnqueued(
+            effId(C.RunId.make("r:o2")),
+            x.addRun(tOther, "r:o2", 2, "OTHER_TURN", { a: "AO2", em: 1 }),
+          );
+          yield* x.outbox.awaitSettled(effId(rOther.id));
+          assert.equal((yield* x.th(tOther)).title, "Fallback");
+          assert.equal(Option.getOrUndefined(yield* x.outbox.get(effId(r3.id)))?.status, "pending");
+          assert.isFalse(yield* Deferred.isDone(t3Started));
+          yield* Deferred.succeed(t2Release, undefined);
+          yield* x.outbox.awaitSettled(effId(r2.id));
+          yield* x.outbox.awaitSettled(effId(r3.id));
+          assert.equal(
+            Option.getOrUndefined(yield* x.outbox.get(effId(r2.id)))?.status,
+            "succeeded",
+          );
+          assert.equal(
+            Option.getOrUndefined(yield* x.outbox.get(effId(r3.id)))?.status,
+            "succeeded",
+          );
+          yield* x.assertNoop(doneCid(r2.id));
+          const ser = yield* x.th(tSer);
+          assert.deepEqual([ser.title, ser.titleRenamed], ["T3 Final", false]);
+          assert.isTrue(
+            (yield* x.outbox.listByCommandId(doneCid(r3.id))).some(
+              (e) => e.request.type === "provider-session.apply-thread-title",
+            ),
+          );
+          const tDel = yield* x.seed("t:del", "Alive", false);
+          const rDel = yield* x.addRun(tDel, "r:d2", 2, "DEL_TURN", { a: "AD2" });
+          const fDel = yield* Effect.forkChild(x.auto(tDel, rDel));
+          yield* Deferred.await(delStarted);
+          yield* x.o.dispatch({ type: "thread.delete", commandId: cid("c:del"), threadId: tDel });
+          yield* Deferred.succeed(delRelease, undefined);
+          yield* Fiber.join(fDel);
+          yield* x.assertNoop(doneCid(rDel.id));
+          const del = yield* x.th(tDel);
+          assert.equal(del.title, "Alive");
+          assert.isNotNull(del.deletedAt);
+        }).pipe(Effect.provide(h.layer));
+        yield* Effect.gen(function* () {
+          const x = yield* makeOps;
+          const tDis = yield* x.seed("t:dis", "Stay", false);
+          yield* x.addRun(tDis, "r:dis1", 1, "D1", { a: "AD1" });
+          const rDis2 = yield* x.addRun(tDis, "r:dis2", 2, "D2", { a: "AD2", em: 1 });
+          yield* hDis.awaitFirstReaction;
+          assert.isTrue(Option.isNone(yield* x.outbox.get(effId(rDis2.id))));
+          yield* x.auto(tDis, rDis2);
+          assert.equal(hDis.gen.mock.calls.length, 0);
+          const lateId = cid("c:dis:late");
+          yield* x.o.dispatch({
+            type: "thread.title.regeneration.complete",
+            commandId: lateId,
+            threadId: tDis,
+            requestId: cid("req:dis:late"),
+            title: "Disabled Late",
+            initiatedBy: "system",
+            autoRetitle: { expectedTitle: "Stay", runId: rDis2.id, runOrdinal: 2 },
+          });
+          yield* x.assertNoop(lateId);
+          assert.equal((yield* x.th(tDis)).title, "Stay");
+        }).pipe(Effect.provide(hDis.layer));
+      });
+    },
+  );
 });
