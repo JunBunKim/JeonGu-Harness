@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { useMessages, msg } from "gt-react";
 import {
@@ -40,6 +41,14 @@ export function optimisticFileAtom(
 const unsavedFileMounts = new Map<ReturnType<typeof optimisticFileAtom>, () => void>();
 const unsavedListeners = new Set<() => void>();
 let unsavedFileKeys: ReadonlySet<string> = new Set();
+let savedFileRevisions: ReadonlyMap<string, number> = new Map();
+export const projectFileComparisonKey = (environment: string, root: string, path: string) =>
+  `${environment}:${normalizeProjectPathForComparison(
+    `${root.replace(/[\\/]+$/u, "")}/${path
+      .split(/[\\/]/)
+      .filter((s) => s && s !== ".")
+      .join("/")}`,
+  )}`;
 const subUnsaved = (fn: () => void) => {
   unsavedListeners.add(fn);
   return () => {
@@ -48,7 +57,7 @@ const subUnsaved = (fn: () => void) => {
 };
 const markUnsaved = (e: EnvironmentId, cwd: string, rel: string, on: boolean) => {
   const k = `${e}\0${cwd}\0${rel}`;
-  if (on === unsavedFileKeys.has(k)) return;
+  if (on && unsavedFileKeys.has(k)) return;
   const next = new Set(unsavedFileKeys);
   if (on) next.add(k);
   else next.delete(k);
@@ -58,6 +67,9 @@ const markUnsaved = (e: EnvironmentId, cwd: string, rel: string, on: boolean) =>
 export const getUnsavedProjectFileKeys = () => unsavedFileKeys;
 export const useUnsavedProjectFileKeys = () =>
   useSyncExternalStore(subUnsaved, getUnsavedProjectFileKeys, getUnsavedProjectFileKeys);
+export const getSavedProjectFileRevisions = () => savedFileRevisions;
+export const useSavedProjectFileRevisions = () =>
+  useSyncExternalStore(subUnsaved, getSavedProjectFileRevisions, getSavedProjectFileRevisions);
 
 function releaseUnsavedFile(atom: ReturnType<typeof optimisticFileAtom>): void {
   const unmount = unsavedFileMounts.get(atom);
@@ -174,6 +186,9 @@ export function confirmProjectFileQueryData(
   // Refresh first: it restarts the idle read's TTL, so the read never outlives this overlay.
   appAtomRegistry.refresh(queryAtom);
   releaseUnsavedFile(atom);
+  // Publish the save together with the dirty flag so there is no clean-but-stale render.
+  const key = projectFileComparisonKey(environmentId, cwd, relativePath);
+  savedFileRevisions = new Map(savedFileRevisions).set(key, (savedFileRevisions.get(key) ?? 0) + 1);
   markUnsaved(environmentId, cwd, relativePath, false);
   return true;
 }

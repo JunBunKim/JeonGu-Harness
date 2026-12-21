@@ -9,7 +9,10 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { isTerminalFocused } from "~/lib/terminalFocus";
 import * as RightPanel from "~/rightPanelStore";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
-import { useUnsavedProjectFileKeys } from "../files/projectFilesQueryState";
+import {
+  projectFileComparisonKey as pendingReviewFileKey,
+  useUnsavedProjectFileKeys,
+} from "../files/projectFilesQueryState";
 import { RightPanelTabs } from "../RightPanelTabs";
 import {
   activeReviewPanelTargetAtom,
@@ -22,13 +25,6 @@ const NOOP = () => undefined;
 const normRel = (p: string) => p.replaceAll("\\", "/").replace(/^\.\//u, "");
 const store = () => RightPanel.useRightPanelStore.getState();
 const idOf = (x: { readonly id: string }) => x.id;
-export const pendingReviewFileKey = (e: string, r: string, p: string) =>
-  `${e}:${normPath(
-    `${r.replace(/[\\/]+$/u, "")}/${p
-      .split(/[\\/]/)
-      .filter((s) => s && s !== ".")
-      .join("/")}`,
-  )}`;
 const activeKeys = (raw: ReadonlySet<string>) =>
   new Set(
     [...raw].flatMap((k) => {
@@ -36,6 +32,26 @@ const activeKeys = (raw: ReadonlySet<string>) =>
       return e && r && p ? [pendingReviewFileKey(e, r, p)] : [];
     }),
   );
+function reviewFileKeys(e: EnvironmentId, review: ReviewCardData) {
+  const keys = new Set<string>();
+  const add = (path: string) => keys.add(pendingReviewFileKey(e, review.projectRoot, path));
+  for (const item of review.items) {
+    if (item.pathSafe) add(item.path);
+    if (item.beforeSafe && item.before) add(item.before);
+  }
+  for (const input of review.pinnedInputs) if (input.pathSafe) add(input.path);
+  return keys;
+}
+export function reviewFilesSaveToken(
+  savedRevisions: ReadonlyMap<string, number>,
+  environmentId: EnvironmentId,
+  review: ReviewCardData,
+) {
+  if (!review.projectRoot || savedRevisions.size === 0) return 0;
+  let token = 0;
+  for (const key of reviewFileKeys(environmentId, review)) token += savedRevisions.get(key) ?? 0;
+  return token;
+}
 export const hasPendingReviewFiles = (
   raw: ReadonlySet<string>,
   e: EnvironmentId,
@@ -43,12 +59,8 @@ export const hasPendingReviewFiles = (
 ) => {
   if (!r?.projectRoot || raw.size === 0) return false;
   const active = activeKeys(raw);
-  const has = (p: string) => active.has(pendingReviewFileKey(e, r.projectRoot, p));
-  return (
-    r.items.some(
-      (f) => (f.pathSafe && has(f.path)) || (f.beforeSafe && !!f.before && has(f.before)),
-    ) || r.pinnedInputs.some((f) => f.pathSafe && has(f.path))
-  );
+  for (const key of reviewFileKeys(e, r)) if (active.has(key)) return true;
+  return false;
 };
 const TABS_STATIC = {
   widthStorageKey: "t3code:bots-review-panel-width",

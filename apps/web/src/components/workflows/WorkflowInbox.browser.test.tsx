@@ -64,6 +64,8 @@ const state = vi.hoisted(() => ({
   /** Set when reading a run on its own fails other than with the server's answer. */
   lookupError: null as string | null,
   commands: [] as Array<unknown>,
+  rehashed: "rev-2",
+  fetched: 1,
   fail: null as string | null,
   references: {} as Record<string, ReadonlyArray<unknown>>,
   // What the live subscription says once an answer lands.
@@ -168,7 +170,11 @@ vi.mock(import("../../state/query"), async (original) => ({
       return { data: null, error: null, isPending: true, refresh: vi.fn() };
     const unlisted = state.unlisted[runId];
     if (unlisted !== undefined) {
-      return answered({ ...unlisted, steps: [], references: state.references[runId] ?? [] });
+      return {
+        ...answered({ ...unlisted, steps: [], references: state.references[runId] ?? [] }),
+        isSuccess: true,
+        dataUpdatedAt: state.fetched,
+      };
     }
     const message = `Workflow run ${runId} was not found.`;
     return {
@@ -195,7 +201,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
     const answer = value.input.submission && !state.lost ? { disposition } : undefined;
     const result =
       state.fail === null
-        ? AsyncResult.success(isRehash ? { revisionHash: "rev-2" } : answer)
+        ? AsyncResult.success(isRehash ? { revisionHash: state.rehashed } : answer)
         : AsyncResult.failure(Cause.fail({ problem: state.fail }));
     return (state.reply ?? Promise.resolve()).then(() => result);
   }) as never,
@@ -337,6 +343,8 @@ function setup() {
   state.unlisted = {};
   state.lookupError = null;
   state.commands = [];
+  state.rehashed = "rev-2";
+  state.fetched = 1;
   state.fail = null;
   state.references = {};
   state.onAnswer = null;
@@ -591,7 +599,7 @@ describe("WorkflowInbox", () => {
     const out = (text: string) => screen.getByRole("status").filter({ hasText: text });
     const btn = (name: string | RegExp, exact = false) =>
       screen.getByRole("button", { name, exact });
-    for (const t of ["Blind critic", "Unsafe path"])
+    for (const t of ["Cross-family critic", "Unsafe path", "Enforcement unknown"])
       await expect.element(screen.getByText(t)).toBeVisible();
     expect(btn("../outside.md").query()).toBeNull();
     await btn(a).click();
@@ -667,7 +675,7 @@ describe("WorkflowInbox", () => {
       questions: [reviewQ("filt-1", a, true, "rev-f2")],
     };
     await screen.rerender(el("filt-1"));
-    await expect.element(screen.getByText("rev-f2")).toBeVisible();
+    await expect.element(screen.getByText("Displayed rev-f2")).toBeVisible();
     await expect
       .element(screen.getByText("Answer Approve? Press", { exact: false }))
       .not.toBeInTheDocument();
@@ -877,6 +885,135 @@ describe("WorkflowInbox", () => {
     expect(state.commands).toHaveLength(2);
     expect(state.commands[1]).toEqual(state.commands[0]);
     await expect.element(screen.getByText("Later edit")).toBeVisible();
+  });
+
+  it("waits for an unlisted run refetch even when it reuses the question", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const revisionHash = state.rehashed;
+    const checks = [{ ...CHK, checkedRevisionHash: revisionHash, coverage: "current" }];
+    const request = { revisionHash, data: { review: { ...REV, items: [], checks } } };
+    state.snapshot = { workflows: [], runs: [], questions: [] };
+    const questions = [{ ...question("old", 1), request }];
+    state.unlisted.old = { run: run("old", "Old"), questions };
+    await using screen = await render(<Harness id="old" />);
+    const current = screen.getByText("Current");
+    await expect.element(current).toBeVisible();
+    await screen.getByRole("button", { name: "Refresh hash" }).click();
+    await expect.element(screen.getByText("Coverage unknown")).toBeVisible();
+    state.fetched++;
+    await screen.rerender(<Harness id="old" tick={1} />);
+    await expect.element(current).toBeVisible();
+  });
+
+  it("withdraws Current until a fresh hash and server evidence agree on the saved files", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const checkedRevisionHash = "71f3b508e82d";
+    const path = "staged/launch.md";
+    const snapshot = (revisionHash = checkedRevisionHash) => {
+      const coverage = revisionHash === checkedRevisionHash ? "current" : "earlier_version";
+      const critic = { status: "warn", provenance: "blind_critic" };
+      const prior = { checkedRevisionHash: "f78101029a32", coverage: "earlier_version" };
+      const copy = { ...critic, ...prior, label: "Copy review" };
+      const cli = { label: "Content validation", status: "pass", provenance: "cli" };
+      const checks = [
+        { ...cli, checkedRevisionHash, coverage },
+        { ...copy, enforcementTier: "host_enforced", freshThread: true },
+        { ...critic, label: "Layout", enforcementTier: "detect_and_stop", freshThread: false },
+        { ...critic, label: "Tone", enforcementTier: "advisory" },
+        { ...critic, label: "Accessibility", enforcementTier: "unsupported" },
+        { label: "Author notes", status: "pass", provenance: "self_claim" },
+      ];
+      const items = [{ id: "post", path, label: "Launch copy", status: "changed" }];
+      const summary = "Review the launch copy before publishing.";
+      const data = { review: { ...REV, items, checks, summary } };
+      const request = { title: "Review post", revisionHash, choices: ["Approve"], data };
+      const runs = [run("post", "Post"), run("other-post", "Same file")];
+      const questions = runs.map(({ runId }, i) => ({ ...question(runId, i), request }));
+      return { workflows: [], runs, questions };
+    };
+    state.snapshot = snapshot();
+    await using screen = await render(<Harness id={null} />);
+    const btn = (name: string | RegExp) => screen.getByRole("button", { name });
+    const row = (hasText: string) => screen.getByRole("listitem").filter({ hasText });
+    const cli = row("Content validation");
+    const label = (item: typeof cli, text: string) => item.getByText(text, { exact: true });
+    const unknown = () => expect.element(label(cli, "Coverage unknown")).toBeVisible();
+    await expect.element(label(cli, "Current")).toBeVisible();
+    await expect.element(label(cli, "CLI")).toBeVisible();
+    await expect.element(label(cli, "Enforcement unknown")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Displayed 71f3b508")).toBeVisible();
+    await expect.element(label(cli, "Checked 71f3b508")).toBeVisible();
+    await expect.element(label(row("Copy review"), "Host-enforced read-only")).toBeVisible();
+    await expect.element(label(row("Copy review"), "Fresh thread")).toBeVisible();
+    expect(screen.getByText("Fresh thread").all()).toHaveLength(1);
+    await expect.element(label(row("Layout"), "Detect-and-stop (after the fact)")).toBeVisible();
+    await expect.element(label(row("Tone"), "Advisory")).toBeVisible();
+    await expect.element(label(row("Accessibility"), "Unsupported / refused")).toBeVisible();
+    await expect.element(label(row("Author notes"), "Self-reported")).toBeVisible();
+    await expect.element(label(row("Author notes"), "Enforcement unknown")).toBeVisible();
+
+    const refresh = btn("Refresh hash");
+    const reply = Promise.withResolvers<void>();
+    state.reply = reply.promise;
+    state.rehashed = checkedRevisionHash;
+    await refresh.click();
+    await unknown();
+    reply.resolve();
+    await expect.element(refresh).toBeEnabled();
+    await unknown();
+    const publish = async (tick: number, hash?: string) => {
+      state.snapshot = snapshot(hash);
+      await screen.rerender(<Harness id={null} tick={tick} />);
+    };
+    await publish(1);
+    await expect.element(label(cli, "Current")).toBeVisible();
+    state.fail = "REVISION_MISMATCH: staged files changed";
+    await btn(/Approve/).click();
+    await expect.element(btn("Retarget")).toBeVisible();
+    await publish(2);
+    await unknown();
+    state.fail = null;
+    await refresh.click();
+    await unknown();
+    await publish(3);
+    await expect.element(label(cli, "Current")).toBeVisible();
+
+    await btn(path).click();
+    await screen.getByRole("textbox", { name: "Edit file" }).fill("FAIL");
+    await unknown();
+    await expect.element(label(row("Copy review"), "Earlier version")).toBeVisible();
+    await btn("Save").click();
+    await expect.element(refresh).toBeEnabled();
+    await unknown();
+    await screen.getByRole("option", { name: /^Same file / }).click();
+    await unknown();
+    await screen.getByRole("option", { name: /^Post / }).click();
+    state.rehashed = "169da825ddff";
+    await refresh.click();
+    await publish(4);
+    await unknown();
+    await publish(5, state.rehashed);
+    await expect.element(label(cli, "Earlier version")).toBeVisible();
+    await expect.element(label(cli, "Checked 71f3b508")).toBeVisible();
+    await expect.element(btn(/Approve/)).toBeEnabled();
+    // A save after the server hashed the files but before its snapshot arrives invalidates that hash.
+    state.rehashed = checkedRevisionHash;
+    await refresh.click();
+    await screen.getByRole("textbox", { name: "Edit file" }).fill("edited again");
+    await btn("Save").click();
+    await publish(6);
+    await unknown();
+    await refresh.click();
+    await publish(7);
+    await expect.element(label(cli, "Current")).toBeVisible();
+    expect(
+      FileState.confirmProjectFileQueryData(environmentId, REV.projectRoot, path, "edited"),
+    ).toBe(true);
+    await unknown();
   });
 
   it("disarms a replacement asking and never submits an earlier revision's note", async () => {

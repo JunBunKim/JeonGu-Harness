@@ -16,6 +16,7 @@ import * as Panel from "./ReviewFilePanel";
 import {
   appendReviewCheckReviseNote,
   appendReviewItemTag,
+  effectiveReviewCoverage as coverage,
   parseReviewCardData,
   pickDefaultTagItem,
   resolveSafeReviewFile,
@@ -36,6 +37,7 @@ const baseReview = {
     {
       id: "slide-changed",
       path: ".jeongu/bot-staging/r1/slide-1.png",
+      before: "original/slide-1.png",
       targetPath: "drafts/slide-1.png",
       label: "Slide 1",
       status: "changed",
@@ -55,6 +57,23 @@ const baseReview = {
 } as const;
 
 describe("reviewCard.logic", () => {
+  it("requires consistent server coverage and revisions to claim a match or drift", () => {
+    const audit = { enforcementTier: "host_enforced", freshThread: true };
+    const current = { coverage: "current", checkedRevisionHash: "a" } as const;
+    const earlier = { ...current, coverage: "earlier_version" } as const;
+    const evidence = { ...baseReview.checks[1], ...audit, ...current };
+    const review = { ...baseReview, checks: [evidence] };
+    const [check] = parseReviewCardData({ data: { review } })!.checks;
+    expect(check).toMatchObject(evidence);
+    expect(coverage(current, "b", false)).toBe("unknown");
+    expect(coverage({ coverage: "current" }, "a", false)).toBe("unknown");
+    expect(coverage({ checkedRevisionHash: "a" }, "a", false)).toBe("unknown");
+    expect(coverage({ ...current, coverage: "unknown" }, "a", false)).toBe("unknown");
+    expect(coverage(earlier, "a", false)).toBe("unknown");
+    expect(coverage(earlier, null, false)).toBe("unknown");
+    expect(coverage({ coverage: "earlier_version" }, "a", false)).toBe("unknown");
+  });
+
   it("parses valid review cards and flags unsafe paths across all path fields", () => {
     const parsed = parseReviewCardData({
       data: {
@@ -147,6 +166,9 @@ describe("reviewCard.logic", () => {
     const [e, w, p] = [EnvironmentId.make("e"), "C:/workspace/demo", "/d"];
     const has = (r = parsed) =>
       Panel.hasPendingReviewFiles(FileState.getUnsavedProjectFileKeys(), e, r);
+    const saved = () =>
+      Panel.reviewFilesSaveToken(FileState.getSavedProjectFileRevisions(), e, parsed);
+    const start = saved();
     const px = parseReviewCardData({ data: { review: { ...baseReview, projectRoot: p } } })!;
     FileState.setProjectFileQueryData(e, w, "BRIEF.md", "a");
     FileState.setProjectFileQueryData(e, w, "brief.md", "b");
@@ -154,6 +176,12 @@ describe("reviewCard.logic", () => {
     expect(has()).toBe(true);
     FileState.confirmProjectFileQueryData(e, w, "brief.md", "b");
     expect(has()).toBe(false);
+    expect(saved()).toBe(start + 2);
+    for (const path of ["original/slide-1.png", "unrelated.md"]) {
+      FileState.setProjectFileQueryData(e, w, path, "new");
+      FileState.confirmProjectFileQueryData(e, w, path, "new");
+    }
+    expect(saved()).toBe(start + 3);
     FileState.setProjectFileQueryData(e, p, "BRIEF.md", "x");
     expect(has(px)).toBe(false);
     FileState.setProjectFileQueryData(e, p, "brief.md", "y");

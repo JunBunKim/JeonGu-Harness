@@ -23,7 +23,10 @@ import {
   activeReviewPanelTargetAtom,
   appendReviewCheckReviseNote,
   appendReviewItemTag,
+  effectiveReviewCoverage,
   pickDefaultTagItem,
+  REVIEW_COVERAGE_META,
+  REVIEW_ENFORCEMENT_LABEL,
   REVIEW_PROVENANCE_META,
   resolveSafeReviewFile,
   reviewItemByPanelPathAtom,
@@ -76,7 +79,8 @@ export function ReviewCard(props: {
   readonly locked: boolean;
   readonly showTagShortcut?: boolean;
   readonly onInsertNote: (nextNote: string) => void;
-  readonly onRehashed?: (nextRevisionHash: string) => void;
+  readonly coverageInvalidated: boolean;
+  readonly onRehashStart: () => (nextRevisionHash: string) => void;
 }) {
   const { environmentId, runId, questionName, review, revisionHash, note, locked } = props;
   const gt = useGT();
@@ -115,6 +119,7 @@ export function ReviewCard(props: {
     if (rehashing || !canRehash || locked) return;
     setRehashing(true);
     setRehashError(null);
+    const onRehashed = props.onRehashStart();
     const result = await rehash({ environmentId, input: { runId, name: questionName } });
     setRehashing(false);
     if (result._tag === "Failure") {
@@ -128,20 +133,20 @@ export function ReviewCard(props: {
       setRehashError(msg || String(failure ?? gt`Could not refresh hash.`));
       return;
     }
-    props.onRehashed?.(result.value.revisionHash);
+    onRehashed(result.value.revisionHash);
   };
 
   return (
     <div className="mt-2 space-y-3" data-review-card="true">
       <div className="flex flex-wrap items-start justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs">
-        <p className="min-w-0 flex-1 break-words text-foreground">{review.summary}</p>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <p className="min-w-0 grow basis-48 break-words text-foreground">{review.summary}</p>
+        <div className="flex flex-wrap items-center gap-1.5">
           {revisionHash && (
             <span
               className="font-mono text-2xs text-muted-foreground"
               data-review-revision={revisionHash}
             >
-              {revisionHash.slice(0, 8)}
+              {gt`Displayed ${{ hash: revisionHash.slice(0, 8) }}`}
             </span>
           )}
           <Button
@@ -242,6 +247,10 @@ export function ReviewCard(props: {
           <ul className="mt-1.5 space-y-1.5">
             {review.checks.map((check, index) => {
               const prov = REVIEW_PROVENANCE_META[check.provenance];
+              const tier = check.enforcementTier ?? (check.provenance === "cli" ? null : "unknown");
+              const stale = rehashing || props.coverageInvalidated;
+              const coverage =
+                REVIEW_COVERAGE_META[effectiveReviewCoverage(check, revisionHash, stale)];
               return (
                 <li
                   key={`${check.label}:${check.stepName ?? index}`}
@@ -260,6 +269,16 @@ export function ReviewCard(props: {
                       >
                         {m(prov.label)}
                       </Badge>
+                      {tier && (
+                        <Badge size="sm" variant="outline">
+                          {m(REVIEW_ENFORCEMENT_LABEL[tier])}
+                        </Badge>
+                      )}
+                      {check.freshThread === true && (
+                        <Badge size="sm" variant="secondary">
+                          {gt`Fresh thread`}
+                        </Badge>
+                      )}
                     </div>
                     {(check.status === "fail" || check.status === "warn") && (
                       <Button
@@ -272,6 +291,19 @@ export function ReviewCard(props: {
                       >
                         {gt`Revise`}
                       </Button>
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <Badge size="sm" variant={coverage.variant}>
+                      {m(coverage.label)}
+                    </Badge>
+                    {check.checkedRevisionHash !== undefined && (
+                      <span
+                        className="font-mono text-2xs text-muted-foreground"
+                        data-review-checked-revision={check.checkedRevisionHash}
+                      >
+                        {gt`Checked ${{ hash: check.checkedRevisionHash.slice(0, 8) }}`}
+                      </span>
                     )}
                   </div>
                   {check.detail && (
