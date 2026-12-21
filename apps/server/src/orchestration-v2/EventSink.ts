@@ -1,5 +1,6 @@
 import {
   CommandId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -35,6 +36,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
+import { isAutoRetitleRunCurrent } from "../jeongu/autoRetitle.ts";
+import {
+  clearOwnerTitleLock,
+  getOwnerTitleLock,
+  lockOwnerThreadTitle,
+} from "../jeongu/ownerTitleLock.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
@@ -99,6 +106,17 @@ type EffectCancellation = Omit<
   Parameters<EffectOutbox.EffectOutboxV2Shape["cancelUnsettled"]>[0],
   "threadId"
 >;
+
+export interface AutoRetitleCommitGuard {
+  readonly runId: RunId;
+  readonly runOrdinal: number;
+  readonly expectedTitle: string;
+  readonly nextTitle: OrchestrationV2AppThread["title"];
+}
+
+export type OwnerTitleLockCommitOp =
+  | { readonly type: "lock"; readonly title: string; readonly lockedBy: string }
+  | { readonly type: "clear" };
 
 export interface EventSinkV2Shape {
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
@@ -234,6 +252,8 @@ export interface EventSinkV2Shape {
     readonly cancelUnsettledEffects?: EffectCancellation;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    readonly autoRetitleGuard?: AutoRetitleCommitGuard;
+    readonly ownerTitleLockOp?: OwnerTitleLockCommitOp;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -1160,11 +1180,74 @@ const layerBase: Layer.Layer<
             }
           }
 
+          let eventsToCommit = input.events;
+          if (input.autoRetitleGuard !== undefined) {
+            const guard = input.autoRetitleGuard;
+            const live = yield* projectionStore
+              .getThreadRecords(input.threadId, ["runs", "messages"], {
+                messageRoles: ["user"],
+              })
+              .pipe(
+                Effect.catchTags({
+                  ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+                }),
+              );
+            const ownerLock = yield* getOwnerTitleLock(input.threadId).pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+            );
+            if (
+              live === null ||
+              live.thread.deletedAt !== null ||
+              live.thread.archivedAt !== null ||
+              live.thread.titleRegeneration != null ||
+              live.thread.titleRenamed !== false ||
+              live.thread.title !== guard.expectedTitle ||
+              ownerLock !== null ||
+              !isAutoRetitleRunCurrent({
+                runs: live.runs,
+                messages: live.messages,
+                runId: guard.runId,
+                runOrdinal: guard.runOrdinal,
+              })
+            ) {
+              const receipt: CommandReceiptStore.CommandReceiptV2 = {
+                commandId: input.commandId,
+                threadId: input.threadId,
+                commandType: input.commandType,
+                acceptedAt: input.acceptedAt,
+                resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+                status: "accepted",
+                error: null,
+              };
+              yield* commandReceipts.upsert(receipt);
+              return {
+                receipt,
+                storedEvents: [],
+                committed: false as const,
+                cancelledEffectIds: [],
+              };
+            }
+            eventsToCommit = input.events.map((event) =>
+              event.type === "thread.metadata-updated" && event.threadId === input.threadId
+                ? {
+                    ...event,
+                    providerInstanceId: live.thread.providerInstanceId,
+                    payload: {
+                      ...live.thread,
+                      title: guard.nextTitle,
+                      titleRenamed: false,
+                      updatedAt: DateTime.max(live.thread.updatedAt, event.occurredAt),
+                    },
+                  }
+                : event,
+            );
+          }
+
           const runId = input.updateDelegatedCompletionOnlyRunId;
           const normalized = yield* normalizeEvents(
             runId === undefined
-              ? input.events
-              : yield* updateDelegatedCompletionOnly(input.events, (id) => id === runId),
+              ? eventsToCommit
+              : yield* updateDelegatedCompletionOnly(eventsToCommit, (id) => id === runId),
           );
           const storedEvents = yield* eventStore.append({
             commandId: input.commandId,
@@ -1187,6 +1270,17 @@ const layerBase: Layer.Layer<
             input.cancelUnsettledEffects,
           );
           yield* effectOutbox.enqueue(input.effects);
+          if (input.ownerTitleLockOp !== undefined && storedEvents.length > 0) {
+            yield* (
+              input.ownerTitleLockOp.type === "lock"
+                ? lockOwnerThreadTitle({
+                    threadId: input.threadId,
+                    title: input.ownerTitleLockOp.title,
+                    lockedBy: input.ownerTitleLockOp.lockedBy,
+                  }).pipe(Effect.asVoid)
+                : clearOwnerTitleLock(input.threadId)
+            ).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+          }
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
             threadId: input.threadId,

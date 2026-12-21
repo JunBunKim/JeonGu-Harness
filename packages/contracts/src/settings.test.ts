@@ -419,6 +419,15 @@ describe("sqliteRetentionEnabled", () => {
   });
 });
 
+describe("autoRetitleThreads", () => {
+  it("defaults to true and preserves explicit boolean values", () => {
+    expect(DEFAULT_SERVER_SETTINGS.autoRetitleThreads).toBe(true);
+    expect(decodeServerSettings({}).autoRetitleThreads).toBe(true);
+    expect(decodeServerSettings({ autoRetitleThreads: false }).autoRetitleThreads).toBe(false);
+    expect(decodeServerSettingsPatch({ autoRetitleThreads: false }).autoRetitleThreads).toBe(false);
+  });
+});
+
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {
