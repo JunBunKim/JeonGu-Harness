@@ -3180,6 +3180,7 @@ export const layer: Layer.Layer<
               newNativeThreadId: nextId,
               triggerTokens: nativeContextRollover.triggerTokens,
               thresholdTokens: nativeContextRollover.thresholdTokens,
+              threadRunId: run.id,
               integrity:
                 prevId !== null && nextId !== null && cwd !== null
                   ? {

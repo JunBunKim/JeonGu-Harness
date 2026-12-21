@@ -1793,11 +1793,16 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const stepProgress = progress.get(row.run_id);
         return stepProgress === undefined ? run : { ...run, progress: stepProgress };
       });
-      const open = yield* questionsOf(yield* store.requestsOf(runIds));
+      const [open, { rollovers, truncated }] = yield* Effect.all([
+        questionsOf(yield* store.requestsOf(runIds)),
+        store.rolloversOf(runIds, limit),
+      ]);
       return {
         runs,
         questions: open,
         nextCursor: hasMore ? (page.at(-1)?.run_id ?? null) : null,
+        ...(rollovers.length > 0 ? { rollovers } : {}),
+        ...(truncated ? { rolloversTruncated: true } : {}),
       };
     }),
     about: Effect.fn("Workflows.about")(function* (item) {

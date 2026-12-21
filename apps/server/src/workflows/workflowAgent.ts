@@ -412,6 +412,14 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         at,
         Opened,
         Effect.gen(function* () {
+          if (lost > 0)
+            yield* run.store.stepThread(
+              run.runId,
+              name,
+              turn.threadId,
+              turn.environment ?? null,
+              turn.turnId,
+            );
           yield* run.store.runStatus(run.runId, "waiting", `agent ${name}`);
           yield* run.store.waitOpened({
             runId: run.runId,

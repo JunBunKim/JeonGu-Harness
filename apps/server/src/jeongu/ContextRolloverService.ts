@@ -58,10 +58,14 @@ export interface RecordRolloverEpochInput {
   readonly newNativeThreadId: string | null;
   readonly triggerTokens: number;
   readonly thresholdTokens: number;
+  readonly threadRunId?: string | null | undefined;
   readonly integrity?: HandoffIntegrityInput | undefined;
 }
 
-export interface RolloverEpochRecord extends Omit<RecordRolloverEpochInput, "integrity"> {
+export interface RolloverEpochRecord extends Omit<
+  RecordRolloverEpochInput,
+  "integrity" | "threadRunId"
+> {
   readonly epoch: number;
   readonly handoffVerified: boolean;
   readonly createdAt: string;
@@ -89,15 +93,15 @@ export const recordRolloverEpoch = Effect.fn("ContextRolloverService.recordRollo
         const epoch = nextRow?.next_epoch ?? 1;
         const createdAt = DateTime.formatIso(yield* DateTime.now);
         const verifiedFlag = handoffVerified ? 1 : 0;
-        const { integrity: _, ...fields } = input;
+        const { integrity: _, threadRunId, ...fields } = input;
         yield* sql`
           INSERT INTO jeongu_rollover_epochs (
             thread_id, epoch, provider_thread_id, previous_native_thread_id, new_native_thread_id,
-            trigger_tokens, threshold_tokens, handoff_verified, created_at
+            trigger_tokens, threshold_tokens, handoff_verified, created_at, thread_run_id
           ) VALUES (
             ${fields.threadId}, ${epoch}, ${fields.providerThreadId}, ${fields.previousNativeThreadId},
             ${fields.newNativeThreadId}, ${fields.triggerTokens}, ${fields.thresholdTokens},
-            ${verifiedFlag}, ${createdAt}
+            ${verifiedFlag}, ${createdAt}, ${threadRunId ?? null}
           )
         `;
         return { ...fields, epoch, handoffVerified, createdAt } satisfies RolloverEpochRecord;

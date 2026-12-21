@@ -2,6 +2,7 @@ import {
   type MilestoneEvent,
   MilestoneId,
   type WorkflowCounts,
+  type WorkflowRolloverMarker,
   type WorkflowRunProgress,
   WorkflowReferenceKind,
   WorkflowRun,
@@ -443,6 +444,14 @@ export class WorkflowStore extends Context.Service<
     readonly requests: Effect.Effect<ReadonlyArray<WaitRow>>;
     /** The open questions of these runs. */
     readonly requestsOf: (runIds: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<WaitRow>>;
+    /** Bounded rollover epoch markers recorded on threads launched by these runs. */
+    readonly rolloversOf: (
+      runIds: ReadonlyArray<string>,
+      limit: number,
+    ) => Effect.Effect<{
+      readonly rollovers: ReadonlyArray<WorkflowRolloverMarker>;
+      readonly truncated: boolean;
+    }>;
     /** Those of these runs that wait on a person: paused or with a question open. */
     readonly waitingAmong: (
       runIds: ReadonlyArray<string>,
@@ -651,6 +660,40 @@ export const make = Effect.gen(function* () {
   const openQuestionRuns = sql`
     SELECT run_id FROM workflow_waits WHERE request_json IS NOT NULL AND signalled_at IS NULL
   `;
+  const hasTable = (name: string) =>
+    Effect.map(
+      sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${name}`,
+      (r) => r.length > 0,
+    );
+  const hasCol = (table: string, col: string) =>
+    Effect.map(sql<{ name: string }>`PRAGMA table_info(${sql.literal(table)})`, (r) =>
+      r.some((c) => c.name === col),
+    );
+  const legacySafe = (hasPr: boolean) =>
+    hasPr
+      ? sql`(s.attempts <= 1 OR s.status = 'completed' OR (s.turn_id IS NOT NULL AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs pr WHERE pr.run_id = s.turn_id AND pr.thread_id = s.thread_id AND strftime('%Y-%m-%dT%H:%M:%fZ', pr.requested_at) >= strftime('%Y-%m-%dT%H:%M:%fZ', s.started_at))))`
+      : sql`(s.attempts <= 1 OR s.status = 'completed')`;
+  const onSt = <A, E>(q: Effect.Effect<A, E>) =>
+    Effect.flatMap(hasTable("jeongu_workflow_step_threads"), (ok) => (ok ? q : Effect.void));
+  const saveLegacyStepThread = (r: string, n: string, at: string) =>
+    onSt(
+      Effect.flatMap(
+        hasTable("orchestration_v2_projection_runs"),
+        (hasPr) =>
+          sql`INSERT INTO jeongu_workflow_step_threads (run_id, step_name, attempt, thread_id, environment_id, turn_id, started_at, ended_at) SELECT s.run_id, s.name, s.attempts, s.thread_id, s.environment_id, s.turn_id, s.started_at, COALESCE(s.ended_at, ${at}) FROM workflow_steps s WHERE s.run_id = ${r} AND s.name = ${n} AND s.thread_id IS NOT NULL AND ${legacySafe(hasPr)} AND NOT EXISTS (SELECT 1 FROM jeongu_workflow_step_threads st WHERE st.run_id = s.run_id AND st.step_name = s.name)`,
+      ),
+    );
+  const closeStepThreads = (r: string, n: string, at: string) =>
+    onSt(
+      sql`UPDATE jeongu_workflow_step_threads SET ended_at = ${at} WHERE run_id = ${r} AND step_name = ${n} AND ended_at IS NULL`,
+    );
+  const recordStepThread = (a: [string, string, string, string | null, string | null, string]) =>
+    onSt(
+      Effect.andThen(
+        closeStepThreads(a[0], a[1], a[5]),
+        sql`INSERT INTO jeongu_workflow_step_threads (run_id, step_name, attempt, thread_id, environment_id, turn_id, started_at) SELECT s.run_id, s.name, s.attempts, ${a[2]}, ${a[3]}, ${a[4]}, CASE WHEN s.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM jeongu_workflow_step_threads st WHERE st.run_id = s.run_id AND st.step_name = s.name AND st.attempt = s.attempts) THEN s.started_at ELSE ${a[5]} END FROM workflow_steps s WHERE s.run_id = ${a[0]} AND s.name = ${a[1]}`,
+      ),
+    );
 
   /**
    * A run's subject is also among what it touched: when a touch learns that thing's title or web
@@ -1132,18 +1175,27 @@ export const make = Effect.gen(function* () {
     // Progress is cached by watchers. Once a step write commits, its notification must go out.
     stepStarted: Effect.fn("WorkflowStore.stepStarted")(function* (runId, name, kind) {
       const at = yield* now;
-      const rows = yield* sql<{ attempts: number | bigint }>`
+      const upsert = sql<{ attempts: number | bigint }>`
         INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at)
         VALUES (${runId}, ${name}, ${kind}, 'running', 1, ${at})
         ON CONFLICT (run_id, name) DO UPDATE
         SET status = 'running', attempts = attempts + 1, detail = NULL, ended_at = NULL,
             started_at = excluded.started_at
         RETURNING attempts
-      `.pipe(
-        Effect.orDie,
-        Effect.tap(() => PubSub.publish(changes, runId)),
-        Effect.uninterruptible,
-      );
+      `;
+      const rows = yield* sql
+        .withTransaction(
+          Effect.andThen(saveLegacyStepThread(runId, name, at), upsert).pipe(
+            Effect.tap((r) =>
+              Number(r[0]?.attempts ?? 1) > 1 ? closeStepThreads(runId, name, at) : Effect.void,
+            ),
+          ),
+        )
+        .pipe(
+          Effect.orDie,
+          Effect.tap(() => PubSub.publish(changes, runId)),
+          Effect.uninterruptible,
+        );
       return Number(rows[0]?.attempts ?? 1);
     }),
     stepEnded: Effect.fn("WorkflowStore.stepEnded")(function* (runId, name, status, detail) {
@@ -1156,7 +1208,7 @@ export const make = Effect.gen(function* () {
               UPDATE workflow_steps
               SET status = ${status}, detail = ${detail === null ? null : detailCut(detail)}, ended_at = ${at}
               WHERE run_id = ${runId} AND name = ${name}
-            `,
+            `.pipe(Effect.tap(() => closeStepThreads(runId, name, at))),
             // A step that finished is progress: the next pause is the first in a row again.
             status === "completed"
               ? // Not while paused: a step beside the one that failed is no progress past it.
@@ -1370,6 +1422,9 @@ export const make = Effect.gen(function* () {
                 ON CONFLICT DO NOTHING
               `;
               yield* sql`DELETE FROM workflow_steps WHERE ${sql.in("run_id", ids)}`;
+              yield* onSt(
+                sql`DELETE FROM jeongu_workflow_step_threads WHERE ${sql.in("run_id", ids)}`,
+              );
               yield* sql`DELETE FROM workflow_marks WHERE ${sql.in("run_id", ids)}`;
               yield* sql`DELETE FROM workflow_run_references WHERE ${sql.in("run_id", ids)}`;
               yield* sql`DELETE FROM workflow_runs WHERE ${sql.in("run_id", ids)}`;
@@ -1516,13 +1571,19 @@ export const make = Effect.gen(function* () {
     `.pipe(Effect.orDie),
     stepThread: Effect.fn("WorkflowStore.stepThread")(
       function* (runId, name, threadId, environment, turnId) {
+        const at = yield* now;
         yield* write(
           runId,
-          sql`
+          sql.withTransaction(
+            Effect.andThen(
+              sql`
           UPDATE workflow_steps
           SET thread_id = ${threadId}, environment_id = ${environment}, turn_id = ${turnId}
           WHERE run_id = ${runId} AND name = ${name}
         `,
+              recordStepThread([runId, name, threadId, environment, turnId, at]),
+            ),
+          ),
         );
       },
     ),
@@ -1743,6 +1804,51 @@ export const make = Effect.gen(function* () {
         ORDER BY opened_at, run_id, name
       `.pipe(Effect.orDie);
     }),
+    rolloversOf: Effect.fn("WorkflowStore.rolloversOf")(function* (runIds, limit) {
+      if (runIds.length === 0 || !(yield* hasTable("jeongu_rollover_epochs")))
+        return { rollovers: [], truncated: false };
+      const [ids, max] = [jsonText([...new Set(runIds)]), Math.min(Math.max(1, limit) * 5, 100)];
+      const [hasSt, hasPr, hasTi] = yield* Effect.all([
+        hasTable("jeongu_workflow_step_threads"),
+        hasTable("orchestration_v2_projection_runs"),
+        hasTable("orchestration_v2_projection_turn_items"),
+      ]);
+      const hasRunCol = yield* hasCol("jeongu_rollover_epochs", "thread_run_id");
+      const legWhere = sql`s.run_id IN (SELECT value FROM json_each(${ids})) AND s.environment_id IS NULL AND s.thread_id IS NOT NULL AND ${legacySafe(hasPr)}${hasSt ? sql` AND NOT EXISTS (SELECT 1 FROM jeongu_workflow_step_threads st WHERE st.run_id = s.run_id AND st.step_name = s.name)` : sql``}`;
+      const threadRows = yield* sql<{
+        readonly thread_id: string;
+      }>`${hasSt ? sql`SELECT thread_id FROM jeongu_workflow_step_threads WHERE run_id IN (SELECT value FROM json_each(${ids})) AND environment_id IS NULL UNION SELECT s.thread_id FROM workflow_steps s WHERE ${legWhere}` : sql`SELECT DISTINCT s.thread_id FROM workflow_steps s WHERE ${legWhere}`}`;
+      if (threadRows.length === 0) return { rollovers: [], truncated: false };
+      const [tIds, iso] = [
+        jsonText(threadRows.map((r) => r.thread_id)),
+        (c: string) => sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${sql.literal(c)})`,
+      ];
+      const spanSrc = hasSt
+        ? sql`SELECT seq, run_id, thread_id, turn_id, started_at, ended_at FROM jeongu_workflow_step_threads WHERE thread_id IN (SELECT value FROM json_each(${tIds})) AND environment_id IS NULL UNION ALL SELECT 1000000000 + s.rowid AS seq, s.run_id, s.thread_id, s.turn_id, s.started_at, s.ended_at FROM workflow_steps s WHERE ${legWhere}`
+        : sql`SELECT s.rowid AS seq, s.run_id, s.thread_id, s.turn_id, s.started_at, s.ended_at FROM workflow_steps s WHERE ${legWhere}`;
+      const executed = (a: string) => {
+        const col = (c: string) => sql.literal(`${a}.${c}`);
+        const ho = hasTi
+          ? sql` OR EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items ti WHERE ti.run_id = ${col("run_id")} AND ti.thread_id = ${col("thread_id")} AND ti.type = 'handoff')`
+          : sql``;
+        return sql`(${col("status")} IN ('starting','running','waiting','completed') OR (${col("status")} IN ('failed','cancelled','interrupted') AND ((json_valid(${col("payload_json")}) AND json_extract(${col("payload_json")}, '$.startedAt') IS NOT NULL)${ho})))`;
+      };
+      const execSpans = hasPr
+        ? sql`SELECT s.seq, s.run_id, s.thread_id, s.turn_id, CASE WHEN pr.run_id IS NOT NULL AND NOT (${executed("pr")}) THEN 1 ELSE 0 END AS is_queued, COALESCE(pr.ordinal, 9223372036854775807) AS ord, CASE WHEN pr.run_id IS NOT NULL THEN COALESCE(pr.requested_at, s.started_at) ELSE s.started_at END AS eff_start, CASE WHEN pr.run_id IS NOT NULL THEN COALESCE(pr.completed_at, s.ended_at, r.ended_at) ELSE COALESCE(s.ended_at, r.ended_at) END AS eff_end FROM span_src s JOIN workflow_runs r ON r.run_id = s.run_id LEFT JOIN orchestration_v2_projection_runs pr ON pr.run_id = s.turn_id AND pr.thread_id = s.thread_id`
+        : sql`SELECT s.seq, s.run_id, s.thread_id, s.turn_id, 0 AS is_queued, 9223372036854775807 AS ord, s.started_at AS eff_start, COALESCE(s.ended_at, r.ended_at) AS eff_end FROM span_src s JOIN workflow_runs r ON r.run_id = s.run_id`;
+      const prevOpen = hasPr
+        ? sql`AND (s.ord = 9223372036854775807 OR NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs prev WHERE prev.thread_id = e.thread_id AND prev.ordinal < s.ord AND (${executed("prev")}) AND (prev.completed_at IS NULL OR ${iso("prev.completed_at")} > ${iso("e.created_at")})))`
+        : sql``;
+      const byTurn = sql`(SELECT s.run_id FROM exec_spans s WHERE s.thread_id = e.thread_id AND s.turn_id = e.exact_turn_id ORDER BY s.ord ASC, ${iso("s.eff_start")} ASC, s.seq ASC LIMIT 1)`;
+      const byTime = sql`(SELECT s.run_id FROM exec_spans s WHERE s.thread_id = e.thread_id AND s.is_queued = 0 AND ${iso("e.created_at")} >= ${iso("s.eff_start")} AND (s.eff_end IS NULL OR ${iso("e.created_at")} <= ${iso("s.eff_end")}) ${prevOpen} ORDER BY s.ord ASC, ${iso("s.eff_start")} ASC, s.seq ASC LIMIT 1)`;
+      const handoffRunExpr = hasTi
+        ? sql`(SELECT ti.run_id FROM orchestration_v2_projection_turn_items ti WHERE ti.thread_id = e.thread_id AND ti.type = 'handoff' AND ti.status = 'completed' AND ti.run_id IS NOT NULL AND json_valid(ti.payload_json) AND json_extract(ti.payload_json, '$.rollover.triggerTokens') = e.trigger_tokens AND json_extract(ti.payload_json, '$.rollover.thresholdTokens') = e.threshold_tokens AND ABS(julianday(COALESCE(json_extract(ti.payload_json, '$.startedAt'), ti.updated_at)) - julianday(e.created_at)) * 86400 <= 5 ORDER BY ABS(julianday(COALESCE(json_extract(ti.payload_json, '$.startedAt'), ti.updated_at)) - julianday(e.created_at)) ASC LIMIT 1)`
+        : sql`NULL`;
+      const epSrc = sql`SELECT e.thread_id, e.epoch, e.trigger_tokens, e.threshold_tokens, e.created_at, ${hasRunCol ? sql`COALESCE(e.thread_run_id, ${handoffRunExpr})` : handoffRunExpr} AS exact_turn_id FROM jeongu_rollover_epochs e WHERE e.thread_id IN (SELECT value FROM json_each(${tIds}))`;
+      const rows =
+        yield* sql<WorkflowRolloverMarker>`WITH span_src AS (${spanSrc}), exec_spans AS (${execSpans}), ep_src AS (${epSrc}), owned AS (SELECT CASE WHEN e.exact_turn_id IS NOT NULL THEN ${byTurn} ELSE ${byTime} END AS runId, e.thread_id AS threadId, e.epoch AS epoch, e.trigger_tokens AS triggerTokens, e.threshold_tokens AS thresholdTokens, e.created_at AS createdAt FROM ep_src e) SELECT runId, threadId, epoch, triggerTokens, thresholdTokens, createdAt FROM owned WHERE runId IN (SELECT value FROM json_each(${ids})) ORDER BY ${iso("createdAt")} DESC, epoch DESC LIMIT ${max + 1}`;
+      return { rollovers: rows.slice(0, max), truncated: rows.length > max };
+    }, Effect.orDie),
     waitingAmong: Effect.fn("WorkflowStore.waitingAmong")(function* (runIds) {
       if (runIds.length === 0) return [];
       return yield* sql<RunSummaryRow>`

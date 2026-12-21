@@ -24,6 +24,7 @@ import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_Wo
 import WorkflowRunsByWorkflowIndexMigration from "../persistence/Migrations/154_WorkflowRunsByWorkflowIndex.ts";
 import WorkflowExpiryIndexesMigration from "../persistence/Migrations/155_WorkflowExpiryIndexes.ts";
 import WorkflowRunsParentWaitIndexMigration from "../persistence/Migrations/158_WorkflowRunsParentWaitIndex.ts";
+import { runJeonGuMigrations } from "../jeongu/JeonGuMigrations.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -582,9 +583,19 @@ it.effect("keeps each workflow's latest skipped runs and deletes older ones with
   withStore(
     Effect.gen(function* () {
       const store = yield* WorkflowStore.WorkflowStore;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runJeonGuMigrations();
+      const stepThreadRuns = () =>
+        Effect.map(
+          sql<{
+            run_id: string;
+          }>`SELECT DISTINCT run_id FROM jeongu_workflow_step_threads ORDER BY run_id`,
+          (rows) => rows.map((r) => r.run_id),
+        );
       const skipped = Effect.fnUntraced(function* (runId: string, workflow = "intake") {
         yield* started(store, runId, workflow);
         yield* store.stepStarted(runId, "look", "step");
+        yield* store.stepThread(runId, "look", `th-${runId}`, null, `t-${runId}`);
         yield* store.stepEnded(runId, "look", "completed", null);
         yield* store.runEnded(runId, "skipped", "only a ping", null);
         yield* store.enginePruned(runId);
@@ -618,6 +629,7 @@ it.effect("keeps each workflow's latest skipped runs and deletes older ones with
       ]);
       assert.deepStrictEqual(yield* store.steps("old1"), []);
       assert.equal((yield* store.steps("new1")).length, 1);
+      assert.deepStrictEqual(yield* stepThreadRuns(), ["new1", "new2", "other", "parent"]);
 
       // Keeping none deletes every skipped run the rules allow, in every workflow.
       assert.equal(yield* store.pruneSkipped(0, 100), 3);
@@ -627,6 +639,7 @@ it.effect("keeps each workflow's latest skipped runs and deletes older ones with
         "journaled",
         "parent",
       ]);
+      assert.deepStrictEqual(yield* stepThreadRuns(), ["parent"]);
     }),
   ),
 );
