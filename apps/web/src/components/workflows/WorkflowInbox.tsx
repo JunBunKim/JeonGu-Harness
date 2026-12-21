@@ -92,7 +92,7 @@ import {
   WorkflowRunFeed,
   type WorkflowThreadTarget,
 } from "./WorkflowRunFeed";
-import { useWorkflowRunPhase, WORKFLOW_TONE_TEXT, WorkflowRunTrack } from "./WorkflowRunProgress";
+import { useWorkflowRunPhase, WORKFLOW_TONE_TEXT } from "./WorkflowRunProgress";
 import * as Coverage from "./useReviewCoverageTracker";
 import { DecisionCard } from "./DecisionCard";
 import { parseDecisionCardData } from "./decisionCard.logic";
@@ -2172,7 +2172,6 @@ function InboxRowItem({
       <span className={cn("min-w-0 flex-1 truncate", answered !== null && "line-through")}>
         {title}
       </span>
-      {node === null ? null : <WorkflowRunTrack node={node} className="hidden sm:flex" />}
       {answered !== null || pending !== null || asks || node === null ? (
         <>
           <span
