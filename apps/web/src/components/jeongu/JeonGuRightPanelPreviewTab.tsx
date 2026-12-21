@@ -8,7 +8,10 @@ import { DraftId } from "../../composerDraftStore";
 import { cn } from "../../lib/utils";
 import { makeBotsPanelRef } from "../../rightPanelStore";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
-import { useUnsavedProjectFileKeys } from "../files/projectFilesQueryState";
+import {
+  projectFileComparisonKey,
+  useUnsavedProjectFileKeys,
+} from "../files/projectFilesQueryState";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import * as Review from "../workflows/reviewCard.logic";
@@ -54,8 +57,14 @@ function LivePreview(p: PreviewContext & { environmentId: EnvironmentId }) {
   const path = Review.resolveSafeReviewFile(cwd, item.path)?.relativePath;
   const file = location?.path ?? path;
   const key = `${environmentId}:${cwd}:${workflowInboxDraftKey(question)}`;
-  const pending = (rel: string) =>
-    unsaved.has(`${environmentId}\0${cwd}\0${rel.replaceAll("\\", "/")}`);
+  const title = location ? location.path || "/" : item.label;
+  const dirty = new Set(
+    [...unsaved].flatMap((key) => {
+      const [env, root, rel] = key.split("\0");
+      return env === environmentId && root && rel ? [projectFileComparisonKey(env, root, rel)] : [];
+    }),
+  );
+  const pending = (rel: string) => dirty.has(projectFileComparisonKey(environmentId, cwd, rel));
   const preview =
     path && file !== undefined ? (
       <ReviewItemPreview
@@ -114,7 +123,7 @@ function LivePreview(p: PreviewContext & { environmentId: EnvironmentId }) {
             + Tag
           </Button>
         )}
-        <div className="ml-auto truncate text-xs">{location?.path ?? item.label}</div>
+        <div className="ml-auto truncate text-xs">{title}</div>
         {path && (
           <Button
             size="icon-xs"
@@ -130,7 +139,7 @@ function LivePreview(p: PreviewContext & { environmentId: EnvironmentId }) {
         <Dialog open onOpenChange={expand}>
           <DialogPopup className="h-[90dvh] max-w-[94vw]">
             <div className="truncate p-3 pr-12">
-              <DialogTitle>{location?.path ?? item.label}</DialogTitle>
+              <DialogTitle>{title}</DialogTitle>
             </div>
             {preview}
           </DialogPopup>

@@ -2,9 +2,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
-import { useMessages } from "gt-react";
+import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
+import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { serverEnvironment } from "../../state/server";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -13,17 +14,26 @@ import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
 import { homeStage } from "./jeonguBotsHome.logic";
 import type { useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
+import { ReviewCheckBadges } from "./JeonGuRightPanelTabs";
 
 type Row = ReturnType<typeof homeStage>["rows"][number];
 type Ask = Row["open"][number];
 type Target = { key: string; ask: string | undefined; id?: string; nonce: number };
 const questionKey = (q: Ask) => JSON.stringify([q.name, q.askedAt, q.askingId]);
 const firstReview = (row: Row) =>
-  row.open.find((q) => Review.parseReviewCardData(q.request)?.items.length) ?? row.open[0];
+  row.open.find((q) => Review.parseReviewCardData(q.request)?.items.length) ??
+  row.open.find((q) => Review.parseReviewCardData(q.request)?.checks.length) ??
+  row.open[0];
 const line = "flex flex-wrap items-center gap-1.5";
 const card = "space-y-2 rounded-lg border bg-card p-3";
-const colors = { pass: "success", warn: "warning", fail: "error" } as const;
 const to = "/bots/$projectKey";
+const decision = ({ project, env, run }: Row) =>
+  project &&
+  ({
+    to,
+    params: { projectKey: project.projectKey },
+    search: { env, root: project.root, lens: "needs-you", run: run.runId },
+  } as const);
 const label = (s: string) => <span className="max-w-32 truncate">{s}</span>;
 
 function LiveReviews(p: {
@@ -32,7 +42,6 @@ function LiveReviews(p: {
   heading: (row: Row, q: Ask) => ReactNode;
 }) {
   const tracker = useLiveReviewCoverage(p.env);
-  const m = useMessages();
   return p.rows.flatMap((row) =>
     row.open.map((q) => {
       const review = Review.parseReviewCardData(q.request);
@@ -43,23 +52,12 @@ function LiveReviews(p: {
         <article className={`relative ${card}`} key={JSON.stringify([q.runId, q.name, q.askingId])}>
           {p.heading(row, q)}
           <p>{review.summary}</p>
-          {review.checks.map((check, i) => {
-            const source = Review.REVIEW_PROVENANCE_META[check.provenance];
-            const tier = check.enforcementTier ?? (check.provenance === "cli" ? null : "unknown");
-            const state = Review.effectiveReviewCoverage(check, hash, stale);
-            const coverage = Review.REVIEW_COVERAGE_META[state];
-            return (
-              <div className={line} key={`${check.label}:${check.stepName ?? i}`}>
-                <Badge variant={colors[check.status]}>{check.status}</Badge>
-                {check.label}
-                <Badge variant={source.variant}>{m(source.label)}</Badge>
-                {tier && (
-                  <Badge variant="outline">{m(Review.REVIEW_ENFORCEMENT_LABEL[tier])}</Badge>
-                )}
-                <Badge variant={coverage.variant}>{m(coverage.label)}</Badge>
-              </div>
-            );
-          })}
+          {review.checks.map((check, i) => (
+            <ReviewCheckBadges
+              key={`${check.label}:${check.stepName ?? i}`}
+              {...{ check, hash, stale }}
+            />
+          ))}
         </article>
       );
     }),
@@ -69,12 +67,13 @@ function LiveReviews(p: {
 export function JeonGuAllHomeViews(p: {
   panel: Omit<ReturnType<typeof useJeonGuPanel>, "measure">;
   checks: boolean;
-  groups: Parameters<typeof homeStage>[0];
+  groups: readonly SidebarProjectSnapshot[];
   envIds: readonly EnvironmentId[];
   filter: EnvironmentId | null;
   envLabel: (env: EnvironmentId) => string;
   onInbox: (env: EnvironmentId, run: string) => void;
 }) {
+  const navigate = useNavigate();
   const live = useAtomValue(
     serverEnvironment.workflowsLiveAcross(JSON.stringify(p.envIds.toSorted())),
   );
@@ -86,11 +85,26 @@ export function JeonGuAllHomeViews(p: {
   const [target, setTarget] = useState<Target | null>(null);
   const current = rows.find((r) => r.key === target?.key);
   const question = current?.open.find((q) => questionKey(q) === target?.ask);
-  const root = current?.project?.root ?? Review.parseReviewCardData(question?.request)?.projectRoot;
-  const preview = (row: Row, q = firstReview(row), id?: string) => {
+  const group = p.groups.find((g) => g.projectKey === current?.project?.projectKey);
+  const member = group?.memberProjects.find(
+    (m) =>
+      !m.archivedAt &&
+      !m.isScratch &&
+      m.environmentId === current?.env &&
+      normPath(m.workspaceRoot) === current.project?.root,
+  );
+  const tags = current?.run.tags;
+  const bot = tags?.find((t) => t.startsWith("now:")) ?? tags?.find((t) => t.startsWith("bot:"));
+  const openDecide = () => {
+    if (!current) return;
+    const route = decision(current);
+    if (route) void navigate(route);
+    else p.onInbox(current.env, current.run.runId);
+  };
+  const focus = (row: Row, q = firstReview(row), item?: { id?: string }) => {
     const nonce = (target?.nonce ?? 0) + 1;
-    setTarget({ key: row.key, ask: q && questionKey(q), nonce, ...(id && { id }) });
-    p.panel.onTabChange("preview");
+    setTarget({ key: row.key, ask: q && questionKey(q), nonce, ...item });
+    if (item || !p.panel.open) p.panel.onTabChange("preview");
   };
   const ended = rows.filter((r) => r.column === "Ended");
   const title = ({ run, project, env }: Row) => (
@@ -104,13 +118,14 @@ export function JeonGuAllHomeViews(p: {
   const actions = (row: Row, check?: Ask) => {
     const q = check ?? firstReview(row);
     const items = Review.parseReviewCardData(q?.request)?.items;
+    const preview = (id?: string) => focus(row, q, id ? { id } : {});
     const { env, run, project } = row;
     const runId = run.runId;
     const target = project && ({ to, params: { projectKey: project.projectKey } } as const);
     const search = { env, root: project?.root };
-    const review = { ...search, lens: "needs-you", run: runId } as const;
-    const decide = target ? (
-      <Link {...target} search={review} />
+    const review = decision(row);
+    const decide = review ? (
+      <Link {...review} />
     ) : (
       <button type="button" onClick={() => p.onInbox(env, runId)} />
     );
@@ -120,18 +135,18 @@ export function JeonGuAllHomeViews(p: {
           <button
             type="button"
             className="cursor-pointer text-left after:absolute after:inset-0 hover:underline"
-            onClick={() => preview(row, check)}
+            onClick={() => focus(row, check)}
           >
             {title(row)}
           </button>
         )}
         {items?.length ? (
           <div className="relative flex min-w-0 gap-1 overflow-x-auto">
-            <Button size="xs" variant="outline" onClick={() => preview(row, q)}>
+            <Button size="xs" variant="outline" onClick={() => preview()}>
               Preview
             </Button>
             {items.map((i) => (
-              <Button key={i.id} size="xs" variant="ghost" onClick={() => preview(row, q, i.id)}>
+              <Button key={i.id} size="xs" variant="ghost" onClick={() => preview(i.id)}>
                 {label(i.label)}
               </Button>
             ))}
@@ -155,8 +170,9 @@ export function JeonGuAllHomeViews(p: {
         aria-expanded={selected === row.key}
         className="w-full cursor-pointer text-left hover:underline"
         onClick={() => {
-          select(selected === row.key ? null : row.key);
-          preview(row);
+          if (selected === row.key) return select(null);
+          select(row.key);
+          focus(row);
         }}
       >
         {title(row)}
@@ -229,7 +245,10 @@ export function JeonGuAllHomeViews(p: {
       <JeonGuRightPanel
         {...p.panel}
         environmentId={current?.env ?? null}
-        workspaceRoot={root ?? null}
+        workspaceRoot={member?.workspaceRoot ?? null}
+        projectId={member?.id ?? null}
+        botId={bot?.slice(4) ?? null}
+        onOpenDecide={openDecide}
         runId={current?.run.runId ?? null}
         question={question ?? null}
         itemRequest={target}

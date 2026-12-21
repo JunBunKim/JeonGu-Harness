@@ -1,4 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
+import type { ProjectId, ThreadId } from "@t3tools/contracts";
 import { XIcon } from "lucide-react";
 import { type ReactNode, useLayoutEffect } from "react";
 import { useResizableWidth } from "../../hooks/useResizableWidth";
@@ -8,18 +9,20 @@ import { Sheet, SheetPopup } from "../ui/sheet";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { closeJeonGuPanel, panelSpace, type useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuRightPanelPreviewTab, type PreviewContext } from "./JeonGuRightPanelPreviewTab";
+import { JeonGuRightPanelSecondaryTab } from "./JeonGuRightPanelTabs";
 
 type Tab = ReturnType<typeof useJeonGuPanel>["activeTab"];
 const tabs = ["preview", "bot", "checks", "runs"] as const;
-const notes = {
-  bot: "Select a bot to inspect its guardrails and memory.",
-  checks: "Select a run to inspect checks.",
-  runs: "Select a run to inspect steps.",
-};
-type Context = PreviewContext & {
+export type Context = PreviewContext & {
   workspaceRoot?: string | null;
   runId?: string | null;
   botId?: string | null;
+  projectId?: ProjectId | null;
+  threadId?: ThreadId | null;
+  onRevise?: (note: string) => void;
+  onOpenDecide?: () => void;
+  onTogglePause?: () => void;
+  pauseBusy?: boolean;
 };
 
 export function JeonGuRightPanel(
@@ -67,7 +70,7 @@ export function JeonGuRightPanel(
         <JeonGuRightPanelPreviewTab {...p} />
       ) : (
         (p.renderSecondaryTab?.(activeTab, p) ?? (
-          <p className="p-4 text-sm text-muted-foreground">{notes[activeTab]}</p>
+          <JeonGuRightPanelSecondaryTab tab={activeTab} context={p} />
         ))
       )}
     </PreviewPanelShell>
