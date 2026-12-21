@@ -1,20 +1,25 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
-import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
+import { Link, useLocation, useMatch, useNavigate, useRouter } from "@tanstack/react-router";
 import { BotIcon, Code2Icon, PlusIcon, SettingsIcon } from "lucide-react";
-import type { ReactElement, ReactNode } from "react";
+import { cloneElement, type ReactElement, type ReactNode, useState } from "react";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { cn } from "../../lib/utils";
 import { jeonguWorkflowCountsAcross } from "../../state/jeonguWorkflowCounts";
 import { resolveThreadRouteRef } from "../../threadRoutes";
+import { useProjectTeam } from "../team/useProjectTeams";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import {
   parseScopeSearchParam,
+  projectTileMonogram,
   resolveActiveScope,
+  type ScopeRailProjectSource,
+  scopeAccent,
   summarizeScopeRail,
 } from "./jeonguScopeRail.logic";
+import { resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
 
 type Attention = { readonly needsYou: number; readonly active: number };
 const pipLabel = (base: string, { needsYou, active }: Attention) =>
@@ -27,8 +32,8 @@ function ScopePip({ needsYou, active }: Attention) {
       aria-hidden="true"
       data-scope-pip={needsYou > 0 ? "needs-you" : "active"}
       className={cn(
-        "pointer-events-none absolute top-1 right-1 rounded-full ring-2 ring-sidebar",
-        needsYou > 0 ? "size-2 bg-warning" : "size-1.5 bg-primary",
+        "pointer-events-none absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2 ring-sidebar",
+        needsYou > 0 ? "bg-warning" : "bg-info",
       )}
     />
   );
@@ -45,6 +50,13 @@ export function useActiveScope() {
   return resolveActiveScope(pathname, validKeys, searchScope);
 }
 
+export function useScopeSummary() {
+  const groups = useSidebarProjectGroups();
+  const envKey = JSON.stringify([...useWorkflowEnvironmentIds()].toSorted());
+  const counts = useAtomValue(jeonguWorkflowCountsAcross(envKey));
+  return { groups, ...summarizeScopeRail(groups, counts) };
+}
+
 function useRailModel() {
   const router = useRouter();
   const navigate = useNavigate();
@@ -52,9 +64,7 @@ function useRailModel() {
   const searchScope = useLocation({
     select: (l) => parseScopeSearchParam((l.search as Record<string, unknown>).scope),
   });
-  const envKey = JSON.stringify([...useWorkflowEnvironmentIds()].toSorted());
-  const counts = useAtomValue(jeonguWorkflowCountsAcross(envKey));
-  const { allAttention, projects } = summarizeScopeRail(useSidebarProjectGroups(), counts);
+  const { allAttention, projects, groups } = useScopeSummary();
   const activeScope = resolveActiveScope(
     pathname,
     new Set(projects.map((p) => p.projectKey)),
@@ -69,7 +79,7 @@ function useRailModel() {
     }
     void navigate({ to: "/" });
   };
-  return { activeScope, allAttention, goToClassicCode, projects };
+  return { activeScope, allAttention, goToClassicCode, projects, groups };
 }
 
 function RailItem({
@@ -78,6 +88,7 @@ function RailItem({
   label,
   render,
   onClick,
+  expanded,
   children,
 }: {
   readonly active: boolean;
@@ -85,25 +96,98 @@ function RailItem({
   readonly label: string;
   readonly render?: ReactElement<Record<string, unknown>>;
   readonly onClick?: () => void;
+  readonly expanded?: boolean | undefined;
   readonly children: ReactNode;
 }) {
-  const btn = (
-    <Button
-      aria-current={active ? "page" : undefined}
-      aria-label={label}
-      className="relative shrink-0"
-      data-active={active ? "true" : "false"}
-      data-scope-rail-item={itemKey}
-      onClick={onClick}
-      render={render}
-      size="icon"
-      variant={active ? "secondary" : "ghost"}
-    />
-  );
+  const btn = cloneElement(render ?? <button type="button" onClick={onClick} />, {
+    "aria-current": active ? "page" : undefined,
+    "aria-label": label,
+    "data-active": active ? "true" : "false",
+    "data-scope-rail-item": itemKey,
+    className: cn(
+      "relative grid shrink-0 cursor-pointer place-items-center text-xs font-semibold [&>svg]:size-4",
+      expanded
+        ? "-mx-1 h-5 w-[34px] rounded hover:bg-secondary"
+        : "size-[34px] rounded-(--tile-radius) border border-sidebar-border bg-secondary/70 hover:rounded-(--tile-active-radius) hover:border-ring",
+      active &&
+        !expanded &&
+        "rounded-(--tile-active-radius) border-primary bg-accent text-accent-foreground",
+    ),
+  });
   return (
     <SharedTooltipTrigger label={label} side="right" render={btn}>
+      {active && (
+        <span className="absolute -left-[7px] top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-full bg-primary" />
+      )}
       {children}
     </SharedTooltipTrigger>
+  );
+}
+
+type Project = ReturnType<typeof summarizeScopeRail>["projects"][number];
+type Members = ScopeRailProjectSource["memberProjects"];
+
+function projectTile(p: Project, active: boolean, header?: ReactElement, expanded?: boolean) {
+  const link = <Link to="/bots/$projectKey" params={{ projectKey: p.projectKey }} />;
+  const glyph = cn("grid size-5 place-items-center rounded-md text-2xs", scopeAccent(p.projectKey));
+  return (
+    <RailItem
+      key={p.projectKey}
+      active={active}
+      itemKey={`project:${p.projectKey}`}
+      label={pipLabel(p.displayName, p)}
+      expanded={expanded}
+      render={header ?? link}
+    >
+      <span className={glyph}>{p.monogram}</span>
+      <ScopePip active={p.active} needsYou={p.needsYou} />
+    </RailItem>
+  );
+}
+
+function ActiveProject({ project, live }: { project: Project; live: Members }) {
+  const match = useMatch({ from: "/_chat/bots/$projectKey", shouldThrow: false });
+  const { env, root } = match?.search ?? {};
+  const member = resolveSpecialistCheckout(live, null, env, root).member ?? live[0]!;
+  const place = { environmentId: member.environmentId, cwd: member.workspaceRoot };
+  const [expanded, setExpanded] = useState(false);
+  const bots = useProjectTeam(place).filter((m) => m.kind === "bot");
+  const canToggle = Boolean(match && !match.search.bot && !match.search.lens && bots.length > 0);
+  const open = expanded && bots.length > 0;
+  const search = { env: place.environmentId, root: place.cwd };
+  const params = { projectKey: project.projectKey };
+  const action = canToggle ? (
+    <button type="button" aria-expanded={open} onClick={() => setExpanded(!expanded)} />
+  ) : (
+    <Link to="/bots/$projectKey" params={params} search={match ? search : {}} />
+  );
+  const header = projectTile(project, true, action, open);
+  if (!open) return header;
+  return (
+    <div className="flex flex-col items-center gap-1 rounded-(--tile-radius) border border-sidebar-border bg-muted/60 p-0.75">
+      {header}
+      {bots.slice(0, 4).map(({ bot }) => (
+        <SharedTooltipTrigger
+          key={bot.id}
+          label={bot.name}
+          side="right"
+          render={
+            <Link
+              to="/bots/$projectKey"
+              params={params}
+              search={{ bot: bot.id, ...search }}
+              aria-label={bot.name}
+              className={cn(
+                "grid size-[26px] place-items-center rounded-md text-2xs font-bold hover:ring-1 hover:ring-ring aria-[current=page]:ring-1 aria-[current=page]:ring-primary",
+                scopeAccent(bot.id),
+              )}
+            />
+          }
+        >
+          {projectTileMonogram(bot.name)}
+        </SharedTooltipTrigger>
+      ))}
+    </div>
   );
 }
 
@@ -112,13 +196,19 @@ export function JeonGuScopeRail({
 }: {
   readonly reserveTrafficLights?: boolean;
 }) {
-  const { activeScope, allAttention, goToClassicCode, projects } = useRailModel();
+  const { activeScope, allAttention, goToClassicCode, projects, groups } = useRailModel();
+  const activeKey = activeScope.kind === "project" ? activeScope.projectKey : null;
+  const live =
+    groups
+      .find((g) => g.projectKey === activeKey)
+      ?.memberProjects.filter((m) => m.archivedAt == null && !m.isScratch) ?? [];
   return (
     <nav
       aria-label="Workspace scope"
       data-slot="jeongu-scope-rail"
       className={cn(
         "relative z-30 hidden h-full w-(--scope-rail-width) shrink-0 flex-col items-center border-r border-sidebar-border bg-sidebar surface-grain pb-2 [-webkit-app-region:no-drag] md:flex",
+        "[--tile-radius:11px] [--tile-active-radius:9px]",
         reserveTrafficLights ? "pt-(--workspace-topbar-height)" : "pt-2",
       )}
     >
@@ -142,19 +232,14 @@ export function JeonGuScopeRail({
         </RailItem>
       </div>
       <div aria-hidden="true" className="my-1.5 h-px w-6 shrink-0 bg-sidebar-border" />
-      <div className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden py-0.5">
-        {projects.map((p) => (
-          <RailItem
-            key={p.projectKey}
-            active={activeScope.kind === "project" && activeScope.projectKey === p.projectKey}
-            itemKey={`project:${p.projectKey}`}
-            label={pipLabel(p.displayName, p)}
-            render={<Link to="/bots/$projectKey" params={{ projectKey: p.projectKey }} />}
-          >
-            <span className="text-xs font-semibold tracking-tight leading-none">{p.monogram}</span>
-            <ScopePip active={p.active} needsYou={p.needsYou} />
-          </RailItem>
-        ))}
+      <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden py-1 [scrollbar-width:none]">
+        {projects.map((p) =>
+          p.projectKey === activeKey && live.length > 0 ? (
+            <ActiveProject key={p.projectKey} project={p} live={live} />
+          ) : (
+            projectTile(p, p.projectKey === activeKey)
+          ),
+        )}
       </div>
       <div className="mt-auto flex flex-col items-center gap-1 pt-2">
         <RailItem

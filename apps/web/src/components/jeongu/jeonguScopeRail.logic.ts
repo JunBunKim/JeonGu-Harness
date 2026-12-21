@@ -2,6 +2,13 @@ import type { EnvironmentId, WorkflowCounts } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 
 export const JEONGU_SCOPE_RAIL_WIDTH_PX = 48;
+const accents = ["bg-info", "bg-success", "bg-warning", "bg-primary"];
+export function scopeAccent(key: string) {
+  let hash = 0;
+  for (const c of key) hash = (Math.imul(hash, 31) + c.charCodeAt(0)) >>> 0;
+  return `${accents[hash % accents.length]} text-primary-foreground`;
+}
+
 const MAX_SCOPE_PARAM_LENGTH = 4_096;
 export type ActiveScope =
   | { readonly kind: "code" | "all" | "setup" | "settings" }

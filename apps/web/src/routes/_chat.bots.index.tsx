@@ -5,8 +5,9 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { ChevronRightIcon, XIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import * as Home from "../components/jeongu/jeonguBotsHome.logic";
+import { clearSidebarAutoTuck } from "../components/jeongu/jeonguPanelCoordination";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import {
@@ -17,17 +18,13 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { SidebarInset, useSidebar } from "../components/ui/sidebar";
-import { activeReviewPanelTargetAtom } from "../components/workflows/reviewCard.logic";
 import { useWorkflowEnvironmentIds } from "../components/workflows/useWorkflowEnvironmentIds";
 import { WorkflowInbox } from "../components/workflows/WorkflowInbox";
 import type { WorkflowPaneTab } from "../components/workflows/workflowPane.logic";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { isElectron } from "../env";
-import { useMediaQuery } from "../hooks/useMediaQuery";
 import { persistClientSettingsUpdate, useClientSettings } from "../hooks/useSettings";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
-import * as RP from "../rightPanelStore";
-import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { jeonguWorkflowCountsAcross } from "../state/jeonguWorkflowCounts";
 import { useEnvironmentQuery } from "../state/query";
@@ -42,17 +39,11 @@ const EMPTY = {
 };
 type View = typeof EMPTY;
 const pLink = (projectKey: string) => <Link to="/bots/$projectKey" params={{ projectKey }} />;
-const isPanelOpen = () => {
-  const t = appAtomRegistry.get(activeReviewPanelTargetAtom);
-  if (!t) return false;
-  const ref = RP.makeBotsPanelRef(t.environmentId, `${t.cwd}:${t.questionKey}`);
-  return RP.selectThreadRightPanelState(RP.useRightPanelStore.getState().byThreadKey, ref).isOpen;
-};
 
 function BotsIndexPage() {
   const navigate = useNavigate();
   const sidebar = useSidebar();
-  const widePanel = useMediaQuery("xl");
+  const { view: activeTab = "needs" } = Route.useSearch();
   const envIds = useWorkflowEnvironmentIds();
   const primaryEnvId = usePrimaryEnvironmentId();
   const { presentationById } = useEnvironments();
@@ -62,15 +53,12 @@ function BotsIndexPage() {
   const boardRows = Home.buildAllBoardRows(groups, counts);
   const showBoard = Home.shouldShowAllBoard(boardRows);
   const projects = Home.listSelectableProjects(groups, boardRows);
-  const [tab, setTab] = useState<"needs-you" | "board">("needs-you");
   const defaultEnv =
     primaryEnvId && envIds.includes(primaryEnvId) ? primaryEnvId : (envIds[0] ?? null);
   const [selectedEnv, setSelectedEnv] = useState<EnvironmentId | null>(defaultEnv);
   if (selectedEnv === null && defaultEnv !== null) setSelectedEnv(defaultEnv);
   const [view, setView] = useState<View>(EMPTY);
-  const openBeforeRef = useRef(false);
 
-  const activeTab = tab === "board" && showBoard ? "board" : "needs-you";
   const envId = selectedEnv && envIds.includes(selectedEnv) ? selectedEnv : null;
   const awayEnv = selectedEnv && envId === null ? selectedEnv : null;
   const live = useEnvironmentQuery(
@@ -82,25 +70,25 @@ function BotsIndexPage() {
   const envLabel = (id: EnvironmentId) => presentationById.get(id)?.entry.target.label ?? id;
   const setV = (p: Partial<View>) =>
     setView((v) => ({ ...(v.envId === envId ? v : EMPTY), ...p, envId }));
-  const onInboxClick = (ev: React.MouseEvent) => {
-    const hit = Boolean((ev.target as Element | null)?.closest("[data-review-path]"));
-    const tuck = widePanel && sidebar.open && !sidebar.isMobile && isPanelOpen();
-    if (tuck && (!openBeforeRef.current || hit)) sidebar.setOpen(false);
-  };
   const activeEnv = envId ?? awayEnv;
   const showEnvPicker =
     activeEnv !== null &&
     ((envIds.length > 1 && envId !== null) || (awayEnv !== null && envIds.length > 0));
-  const tabBtn = (k: "needs-you" | "board", label: string) => (
+  const setTab = (view: "needs" | "board") => void navigate({ to: "/bots", search: { view } });
+  const tabBtn = (k: "needs" | "board", label: string) => (
     <Button size="xs" variant={activeTab === k ? "secondary" : "ghost"} onClick={() => setTab(k)}>
       {label}
     </Button>
   );
+  const restoreSidebar = () => {
+    clearSidebarAutoTuck();
+    sidebar.setOpen(true);
+  };
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
       <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
         {!sidebar.open && !sidebar.isMobile && (
-          <Button size="xs" variant="ghost" onClick={() => sidebar.setOpen(true)}>
+          <Button size="xs" variant="ghost" onClick={restoreSidebar}>
             <ChevronRightIcon className="size-3.5" />
             Sidebar
           </Button>
@@ -117,7 +105,7 @@ function BotsIndexPage() {
       </WorkspacePageHeader>
 
       <div className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-muted/15 px-4 py-1.5">
-        {tabBtn("needs-you", "Needs You")}
+        {tabBtn("needs", "Needs You")}
         {showBoard && tabBtn("board", "All Board")}
         {showEnvPicker && (
           <Select
@@ -219,13 +207,7 @@ function BotsIndexPage() {
           ))}
         </div>
       ) : envId ? (
-        <div
-          className="flex min-h-0 min-w-0 flex-1 flex-col"
-          onClickCapture={() => {
-            openBeforeRef.current = isPanelOpen();
-          }}
-          onClick={onInboxClick}
-        >
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {pausedRuns.length > 0 && (
             <div
               role="region"
@@ -253,7 +235,7 @@ function BotsIndexPage() {
           <WorkflowInbox
             key={envId}
             environmentId={envId}
-            scope="needs-you"
+            scope={activeTab === "checks" ? "all" : "needs-you"}
             selectedRunId={cur.runId}
             selectedRunNonce={cur.nonce}
             runOpen={cur.runOpen}
@@ -291,4 +273,8 @@ function BotsIndexPage() {
   );
 }
 
-export const Route = createFileRoute("/_chat/bots/")({ component: BotsIndexPage });
+export const Route = createFileRoute("/_chat/bots/")({
+  validateSearch: ({ view }: Record<string, unknown>): { view?: "board" | "needs" | "checks" } =>
+    view === "board" || view === "needs" || view === "checks" ? { view } : {},
+  component: BotsIndexPage,
+});
