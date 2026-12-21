@@ -2191,14 +2191,13 @@ it.effect("pauses agent deadlines during human waits", () =>
         intervals,
       });
     const c = b(10_000, 50_000, 100_000, [iv(0, 25_000), iv(20_000, 40_000), iv(60_000)]);
-    const z = b(0, 100_000, 60_000, [iv(60_000)]);
-    expect([c.pausedMs, c.remainingActiveMs, c.hasOpenWait, z.hasOpenWait, z.nextWakeMs]).toEqual([
+    expect([c.pausedMs, c.remainingActiveMs, c.hasOpenWait, c.nextWakeMs]).toEqual([
       50_000,
       20_000,
       false,
-      true,
-      15_000,
+      20_000,
     ]);
+    expect(b(0, 1_200, 60_000, [iv(59_000), iv(59_100)]).nextWakeMs).toBe(200);
 
     const req = (nodeId: string, kind: string, status: string, s: number, r?: number) =>
       ({ nodeId, kind, status, createdAt: ts(s), resolvedAt: r ? ts(r) : null }) as never;
@@ -2255,6 +2254,7 @@ it.effect("pauses agent deadlines during human waits", () =>
       startedAt: number,
       maxPauseMs: number | undefined,
       humanWaitIntervals: WorkflowAgents["Service"]["humanWaitIntervals"],
+      prepareHumanWaitWake?: WorkflowAgents["Service"]["prepareHumanWaitWake"],
     ) =>
       Effect.gen(function* () {
         const done = yield* Deferred.make<AgentResult>();
@@ -2264,6 +2264,7 @@ it.effect("pauses agent deadlines during human waits", () =>
           result: () => Effect.andThen(Deferred.succeed(waiting, undefined), Deferred.await(done)),
           interrupt: () => Effect.succeed("stopped"),
           humanWaitIntervals,
+          ...(prepareHumanWaitWake && { prepareHumanWaitWake }),
         });
         const fiber = yield* settleTurn({
           agent: {
@@ -2279,6 +2280,53 @@ it.effect("pauses agent deadlines during human waits", () =>
         yield* Deferred.await(waiting);
         return { done, fiber };
       });
+    for (const left of [0, 1, 10, 100, 1_000]) {
+      const started = DateTime.toEpochMillis(yield* DateTime.now);
+      const open = [iv(started + 60_000 - left)];
+      const budget = b(started, 120_000, started + 60_000, open);
+      expect([budget.hasOpenWait, budget.remainingActiveMs, budget.nextWakeMs]).toEqual([
+        true,
+        left,
+        15_000,
+      ]);
+      let count = 0;
+      const paused = yield* settle(started, 120_000, () => {
+        count++;
+        return Effect.succeed(open);
+      });
+      yield* TestClock.adjust(74_999);
+      expect(count).toBe(1);
+      yield* TestClock.adjust(1);
+      expect(count).toBe(2);
+      yield* Deferred.succeed(paused.done, ok);
+      expect(yield* endOf(paused.fiber)).toBe("completed");
+    }
+    const ordinary = yield* settle(DateTime.toEpochMillis(yield* DateTime.now), 120_000, () =>
+      Effect.succeed([]),
+    );
+    yield* TestClock.adjust(59_999);
+    expect(ordinary.fiber.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust(1);
+    expect(yield* endOf(ordinary.fiber)).toBe("stopped");
+    const start = DateTime.toEpochMillis(yield* DateTime.now);
+    const stream = yield* Deferred.make<void, WorkflowAgentError>();
+    let readsBeforeCap = 0;
+    const disconnected = yield* settle(
+      start,
+      100,
+      () =>
+        Effect.sync(() => {
+          readsBeforeCap++;
+          return [iv(start + 59_999), iv(start + 60_000)];
+        }),
+      () => Effect.succeed(Deferred.await(stream)),
+    );
+    yield* TestClock.adjust(60_098);
+    yield* Deferred.fail(stream, new WorkflowAgentError({ reason: "offline" }));
+    yield* TestClock.adjust(1);
+    expect([readsBeforeCap, disconnected.fiber.pollUnsafe()]).toEqual([2, undefined]);
+    yield* TestClock.adjust(1);
+    expect(yield* endOf(disconnected.fiber)).toBe("stopped");
     const t0 = DateTime.toEpochMillis(yield* DateTime.now);
     let waits: ReadonlyArray<HumanWaitInterval> = [iv(t0 + 20_000)];
     let failures = 2;
@@ -2296,7 +2344,9 @@ it.effect("pauses agent deadlines during human waits", () =>
         ]),
       ),
     );
-    yield* TestClock.adjust("90 seconds");
+    yield* TestClock.adjust(89_999);
+    expect([failures, warnings]).toEqual([0, 1]);
+    yield* TestClock.adjust(1);
     waits = [iv(t0 + 20_000, t0 + 90_000)];
     yield* TestClock.adjust("30 seconds");
     yield* Deferred.succeed(resumed.done, ok);

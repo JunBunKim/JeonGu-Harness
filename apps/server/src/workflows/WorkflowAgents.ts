@@ -156,6 +156,10 @@ export class WorkflowAgents extends Context.Service<
       },
       options?: { readonly once?: boolean },
     ) => Effect.Effect<"stopped" | "ended", WorkflowAgentError>;
+    /** Prepare before reading intervals. Run the returned wait only if the clock is paused. */
+    readonly prepareHumanWaitWake?: (
+      turn: AgentTurn,
+    ) => Effect.Effect<Effect.Effect<void, WorkflowAgentError> | undefined, WorkflowAgentError>;
     /** Human approval, secret, and proposal wait intervals recorded on the turn's thread. */
     readonly humanWaitIntervals: (
       turn: AgentTurn,

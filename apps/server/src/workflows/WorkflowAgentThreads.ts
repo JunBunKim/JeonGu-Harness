@@ -23,6 +23,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import {
   requiresClaudeRolePolicyEnforcement,
@@ -53,7 +54,11 @@ import {
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
 import { noteReference } from "./runReferences.ts";
-import { extractHumanWaitIntervals, OPEN_WAIT_RECHECK_MS } from "./humanWaitBudget.ts";
+import {
+  canEndHumanWait,
+  extractHumanWaitIntervals,
+  OPEN_WAIT_RECHECK_MS,
+} from "./humanWaitBudget.ts";
 import { type IssueAddress, linkedPullRequestReferences, WorkflowForge } from "./WorkflowForge.ts";
 import { withoutRoutineSpans } from "@t3tools/shared/observability";
 
@@ -589,6 +594,22 @@ const make = Effect.gen(function* () {
     interrupt: Effect.fnUntraced(function* (target, options) {
       return yield* withoutRoutineSpans(agents.interrupt(target, options));
     }),
+    prepareHumanWaitWake: Effect.fn("WorkflowAgentThreads.prepareHumanWaitWake")(function* (turn) {
+      if (elsewhere(turn.environment) !== undefined) return;
+      const threadId = ThreadId.make(turn.threadId);
+      // Replay from before the snapshot, including answers committed before we subscribe.
+      const afterSequence = yield* threads
+        .getThreadEventSequence(threadId)
+        .pipe(Effect.mapError(failed("Could not read the thread event sequence")));
+      return Effect.gen(function* () {
+        const event = yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
+          Stream.filter(({ event }) => canEndHumanWait(event)),
+          Stream.runHead,
+          Effect.mapError(failed("Could not wait for a human response")),
+        );
+        if (Option.isNone(event)) return yield* Effect.never;
+      });
+    }, withoutRoutineSpans),
     humanWaitIntervals: Effect.fnUntraced(function* (turn, startedAtMs) {
       return yield* withoutRoutineSpans(agents.humanWaitIntervals(turn, startedAtMs));
     }),
