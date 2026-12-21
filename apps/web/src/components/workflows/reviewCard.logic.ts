@@ -32,10 +32,35 @@ export const reviewItemByPanelPathAtom = Atom.make<
 >({}).pipe(Atom.keepAlive);
 
 export const REVIEW_PROVENANCE_META = {
-  cli: { label: msg("CLI verified"), variant: "success" },
-  blind_critic: { label: msg("Blind critic"), variant: "info" },
+  cli: { label: msg("CLI"), variant: "info" },
+  blind_critic: { label: msg("Cross-family critic"), variant: "info" },
   self_claim: { label: msg("Self-reported"), variant: "warning" },
 } as const;
+
+export const REVIEW_ENFORCEMENT_LABEL = {
+  host_enforced: msg("Host-enforced read-only"),
+  detect_and_stop: msg("Detect-and-stop (after the fact)"),
+  advisory: msg("Advisory"),
+  unsupported: msg("Unsupported / refused"),
+  unknown: msg("Enforcement unknown"),
+};
+
+export const REVIEW_COVERAGE_META = {
+  current: { label: msg("Current"), variant: "success" },
+  earlier_version: { label: msg("Earlier version"), variant: "warning" },
+  unknown: { label: msg("Coverage unknown"), variant: "secondary" },
+} as const;
+
+export function effectiveReviewCoverage(
+  check: Pick<ParsedWorkflowReviewCheck, "coverage" | "checkedRevisionHash">,
+  revisionHash: string | null,
+  coverageInvalidated: boolean,
+) {
+  if (check.checkedRevisionHash === undefined || revisionHash === null) return "unknown";
+  if (check.checkedRevisionHash !== revisionHash)
+    return check.coverage === "earlier_version" ? "earlier_version" : "unknown";
+  return check.coverage === "current" && !coverageInvalidated ? "current" : "unknown";
+}
 
 export function resolveSafeReviewFile(
   projectRoot: string,

@@ -88,7 +88,10 @@ import {
   type WorkflowThreadTarget,
 } from "./WorkflowRunFeed";
 import { useWorkflowRunPhase, WORKFLOW_TONE_TEXT, WorkflowRunTrack } from "./WorkflowRunProgress";
-import { useUnsavedProjectFileKeys } from "../files/projectFilesQueryState";
+import {
+  useSavedProjectFileRevisions,
+  useUnsavedProjectFileKeys,
+} from "../files/projectFilesQueryState";
 import { DecisionCard } from "./DecisionCard";
 import { parseDecisionCardData } from "./decisionCard.logic";
 import { ReviewCard } from "./ReviewCard";
@@ -156,6 +159,15 @@ const inboxNotes = <T,>() =>
   });
 const workflowReasonsAtom = inboxNotes<InboxDraft>();
 const workflowAttemptsAtom = inboxNotes<InboxAttempt>();
+type ReviewSnapshot = WorkflowInboxAsk["question"] | number | null;
+type ReviewObservation = Readonly<
+  | { kind: "blocked" }
+  | { kind: "observed"; hash: string; saves: number }
+  | { kind: "refresh"; hash: string; saves: number; previous: ReviewSnapshot }
+>;
+const reviewObservationsAtom = inboxNotes<ReviewObservation>();
+const reviewKey = (q: WorkflowInboxAsk) =>
+  q.question.askingId === undefined ? q.draftKey : q.retargetKey;
 
 const EVERY_KIND = "*";
 const EVERY_WORKFLOW = "";
@@ -887,6 +899,58 @@ function SessionInbox({
 
   const reviewSavePending = (req: unknown) =>
     ReviewPanel.hasPendingReviewFiles(unsavedFiles, environmentId, parseReviewCardData(req));
+  const review = parseReviewCardData(ask?.question.request);
+  const savedFiles = useSavedProjectFileRevisions();
+  const saves = review ? ReviewPanel.reviewFilesSaveToken(savedFiles, environmentId, review) : 0;
+  const savePending = ReviewPanel.hasPendingReviewFiles(unsavedFiles, environmentId, review);
+  const observations = reviewObservationsAtom(session);
+  const observed = useAtomValue(observations);
+  const setObserved = useAtomSet(observations);
+  const last = ask && observed.get(reviewKey(ask));
+  const stale =
+    last?.kind !== "observed" || last.hash !== ask?.view.revisionHash || last.saves !== saves;
+  // Live deltas retain unchanged questions. A detail refetch can reuse them even on success.
+  const reviewSnapshot = (q: WorkflowInboxAsk) => {
+    const id = q.question.runId;
+    if (liveIds.has(id)) return q.question;
+    if (id === uId)
+      return unlisted.isSuccess && !unlisted.isPending ? unlisted.dataUpdatedAt : null;
+    const result = syncedById.get(id);
+    return result?._tag === "Success" && !result.waiting ? result.timestamp : null;
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sync server revisions to the session registry, including other reviews of the same files
+  useEffect(() => {
+    setObserved((current) => {
+      let next: Map<string, ReviewObservation> | undefined;
+      for (const { ask: q } of open) {
+        if (!q?.view.revisionHash) continue;
+        const hash = q.view.revisionHash;
+        const key = reviewKey(q);
+        const prior = current.get(key);
+        if (prior?.kind === "blocked" || (prior?.kind === "observed" && prior.hash === hash))
+          continue;
+        if (prior?.kind === "refresh") {
+          const fresh = reviewSnapshot(q);
+          if (prior.hash !== hash || fresh === null || fresh === prior.previous) continue;
+        }
+        const card = parseReviewCardData(q.question.request);
+        if (!card) continue;
+        const token = ReviewPanel.reviewFilesSaveToken(savedFiles, environmentId, card);
+        if (
+          prior?.kind === "refresh" &&
+          (prior.saves !== token ||
+            ReviewPanel.hasPendingReviewFiles(unsavedFiles, environmentId, card))
+        )
+          continue;
+        if (!next) next = new Map(current);
+        next.set(key, { kind: "observed", hash, saves: token });
+      }
+      return next ?? current;
+    });
+  }, [open, savedFiles, unsavedFiles, environmentId, setObserved, reviewSnapshot]);
+  const latestSnapshot = useStableCallback((q: WorkflowInboxAsk) =>
+    reviewSnapshot(openByKey.get(q.key)?.ask ?? q),
+  );
   const reviewSheet = ReviewPanel.useReviewSheetState(environmentId, ask?.draftKey ?? null);
 
   const refreshRun = useStableCallback((runId: string, refreshDetail = false) => {
@@ -980,6 +1044,7 @@ function SessionInbox({
       const message = failureText(result);
       setErrors((current) => setIn(current, askingKey, message));
       if (isRevisionMismatchError(message)) {
+        setObserved((current) => setIn(current, reviewKey(question), { kind: "blocked" }));
         setRetargets((current) => setIn(current, retargetKey, askingKey));
       }
       return;
@@ -1138,6 +1203,21 @@ function SessionInbox({
     setReasons((current) => retargetWorkflowDraft(current, mismatch, question.askingKey));
     setErrors((current) => setIn(current, mismatch, undefined));
     setRetargets((current) => setIn(current, question.retargetKey, undefined));
+  };
+
+  const startRehash = (q: WorkflowInboxAsk) => {
+    const pending = { kind: "blocked" } as const;
+    const id = reviewKey(q);
+    setObserved((current) => setIn(current, id, pending));
+    return (nextRevisionHash: string) => {
+      const previous = latestSnapshot(q) ?? reviewSnapshot(q);
+      setObserved((current) =>
+        current.get(id) === pending
+          ? setIn(current, id, { kind: "refresh", hash: nextRevisionHash, saves, previous })
+          : current,
+      );
+      handleRehashed(q, nextRevisionHash);
+    };
   };
 
   const handleRehashed = (q: WorkflowInboxAsk, nextRevisionHash: string) => {
@@ -1924,7 +2004,8 @@ function SessionInbox({
               narrow={!wide}
               onBack={() => setReading(false)}
               onReason={(value) => writeReason(ask, value)}
-              savePending={reviewSavePending(ask.question.request)}
+              savePending={savePending}
+              coverageInvalidated={stale || savePending}
               snoozeAct={
                 !allRuns && deciding
                   ? [
@@ -1933,7 +2014,7 @@ function SessionInbox({
                     ]
                   : null
               }
-              onRehashed={(hash) => handleRehashed(ask, hash)}
+              onRehashStart={() => startRehash(ask)}
               onRetarget={() => retarget(ask)}
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
               onSubmit={(choice) => void submit(selected, choice)}
@@ -1963,7 +2044,7 @@ function SessionInbox({
         <ReviewPanel.ReviewFilePanel
           environmentId={environmentId}
           activeQuestionKey={ask?.draftKey ?? null}
-          activeReview={ask === null ? null : parseReviewCardData(ask.question.request)}
+          activeReview={review}
           workspaceMutationId={ask?.view.revisionHash ?? null}
         />
       </div>
@@ -2233,8 +2314,9 @@ function InboxPreview({
   onBack,
   onReason,
   savePending,
+  coverageInvalidated,
   snoozeAct,
-  onRehashed,
+  onRehashStart,
   onRetarget,
   onArm,
   onSubmit,
@@ -2268,8 +2350,9 @@ function InboxPreview({
   readonly onBack: () => void;
   readonly onReason: (value: string) => void;
   readonly savePending: boolean;
+  readonly coverageInvalidated: boolean;
   readonly snoozeAct: readonly [boolean, () => void] | null;
-  readonly onRehashed: (nextRevisionHash: string) => void;
+  readonly onRehashStart: () => (nextRevisionHash: string) => void;
   readonly onRetarget: () => void;
   readonly onArm: (choice: string | null) => void;
   readonly onSubmit: (choice: WorkflowQuestionChoice) => void;
@@ -2400,7 +2483,8 @@ function InboxPreview({
                       onReason(next);
                       reasonRef.current?.focus();
                     }}
-                    onRehashed={onRehashed}
+                    coverageInvalidated={coverageInvalidated}
+                    onRehashStart={onRehashStart}
                   />
                 );
               const decision = parseDecisionCardData(ask.question.request);
