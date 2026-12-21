@@ -24,6 +24,21 @@ import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
 
+export interface CatalogModel {
+  readonly slug: string;
+  readonly aliases?: ReadonlyArray<string> | undefined;
+}
+
+/** The catalog entry `model` names: its slug, else a case-insensitive alias. */
+export const findCatalogModel = <Model extends CatalogModel>(
+  models: ReadonlyArray<Model>,
+  model: string,
+): Model | undefined =>
+  models.find((candidate) => candidate.slug === model) ??
+  models.find((candidate) =>
+    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
+  );
+
 // Seat-based Codex plans spend credits only after their plan windows. An empty
 // credit balance is a hard limit only on plans without those windows.
 export function planUsageWindows(

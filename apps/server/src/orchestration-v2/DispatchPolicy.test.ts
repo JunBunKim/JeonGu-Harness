@@ -4,9 +4,14 @@ import {
   ANTIGRAVITY_DEFAULT_MODEL,
   EnvironmentId,
   type ModelSelection,
+  ProviderDriverKind,
   type ProviderOptionSelection,
   ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderUsageWindow,
   ThreadId,
+  UsageLimitSourceId,
+  type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -617,6 +622,215 @@ const childRows: ReadonlyArray<readonly [string, ThreadShape, boolean]> = [
   ["a workflow step", { lineage: lineage("subagent", true), creationSource: "mcp" }, false],
   ["a top-level thread", { lineage: lineage(null), creationSource: "web" }, false],
 ];
+
+describe("classifyProviderQuota", () => {
+  const checkedAt = "2026-06-17T00:00:00Z";
+  const now = Date.parse(checkedAt);
+  const w = (id: string, usedPercent: number): ServerProviderUsageWindow => ({
+    id,
+    kind: "weekly",
+    label: id,
+    usedPercent,
+  });
+  const entry = (slug: string, ...aliases: string[]) => ({
+    slug,
+    name: slug,
+    aliases,
+    isCustom: false,
+    capabilities: null,
+  });
+  const provider = (
+    driver: string,
+    windows: ServerProviderUsageWindow[],
+    models: ServerProvider["models"] = [],
+  ): ServerProvider => ({
+    instanceId: ProviderInstanceId.make("test"),
+    driver: ProviderDriverKind.make(driver),
+    checkedAt,
+    enabled: true,
+    installed: true,
+    status: "ready",
+    version: null,
+    auth: { status: "authenticated" },
+    slashCommands: [],
+    skills: [],
+    models,
+    usageLimits: { checkedAt, windows },
+  });
+  const states = (p: ServerProvider, ...models: string[]) =>
+    [null, ...models].map((model) => classifyProviderQuota(p, [], now, model));
+
+  it("keeps Antigravity families independent up to and including exhaustion", () => {
+    const gemini = "gemini-4-neon";
+    const gpt = "gpt-test";
+    const models = [entry(gemini), entry(gpt)];
+    for (const [used, expected] of [
+      [80, "tight"],
+      [96, "low"],
+      [99, "low"],
+      [100, "out"],
+    ] as const) {
+      const windows = [w("gemini-weekly", used), w("3p-weekly", 10)];
+      const p = provider("antigravity", windows, models);
+      assert.deepStrictEqual(states(p, gemini, gpt), ["full", expected, "full"]);
+      assert.deepStrictEqual(states({ ...p, models: [] }), ["full"]);
+    }
+    for (const other of [w("3p-5h", 98), { ...w("3p-5h", 100), resetsAt: checkedAt }]) {
+      const p = provider("antigravity", [other, w("gemini-5h", 5)], models);
+      assert.strictEqual(classifyProviderQuota(p, [], now, gemini), "full");
+    }
+    const both = provider("antigravity", [w("3p-5h", 100), w("gemini-5h", 100)]);
+    const orchestrator = "Orchestrator (Neon)";
+    const catalog = [entry(gemini), entry("claude-opus-5-5"), entry(orchestrator)];
+    const mixed = provider("antigravity", [w("gemini-5h", 100), w("3p-5h", 10)], catalog);
+    assert.deepStrictEqual(
+      {
+        exhausted: states({ ...both, models: catalog }, orchestrator),
+        noCatalog: states(both, "antigravity-default"),
+        mixed: states(mixed, gemini, "GEMINI-4-NEON", "CLAUDE-OPUS-5-5", orchestrator),
+      },
+      {
+        exhausted: ["out", "out"],
+        noCatalog: ["out", "out"],
+        mixed: ["full", "out", "out", "full", "out"],
+      },
+    );
+  });
+
+  it("composes Go, Console and per-model budgets before comparing alternatives", () => {
+    const go = "opencode-go/a";
+    const a = "opencode/a";
+    const b = "opencode/b";
+    const catalog = [entry(go), entry(a), entry(b)];
+    const spent = w("go_monthly", 100);
+    const first = { ...w("budget_a", 100), modelIds: [a] };
+    const second = { ...w("budget_b", 20), modelIds: [b] };
+    for (const [used, available] of [
+      [100, "out"],
+      [20, "full"],
+    ] as const) {
+      const wide = { ...w("console", used), providerIds: ["opencode"] };
+      const p = provider("opencode", [spent, wide, first, second], catalog);
+      assert.deepStrictEqual(states(p, go, a, b), [available, "out", "out", available]);
+      assert.strictEqual(classifyProviderQuota({ ...p, models: [] }, [], now), available);
+    }
+    const unbudgeted = provider("opencode", [spent, first], catalog);
+    assert.deepStrictEqual(states(unbudgeted, b), ["unknown", "unknown"]);
+    const aggregate = [
+      { ...w("unknown_model", 100), modelIds: [] },
+      { ...w("unknown_provider", 100), providerIds: [] },
+    ];
+    assert.deepStrictEqual(states(provider("opencode", aggregate), b), ["unknown", "unknown"]);
+    const mixed = provider("opencode", [...aggregate, second], catalog);
+    assert.deepStrictEqual(states(mixed, b), ["full", "full"]);
+  });
+
+  it("uses the dispatch alias owner unless the slug is exact", () => {
+    const p = provider(
+      "opencode",
+      [
+        { ...w("budget_bar", 100), modelIds: ["bar"] },
+        { ...w("budget_foo", 20), modelIds: ["foo"] },
+      ],
+      [entry("bar", "foo"), entry("foo")],
+    );
+    assert.strictEqual(policyModel(undefined, p, "Foo").canonicalModel, "bar");
+    assert.strictEqual(policyModel(undefined, p, "foo").canonicalModel, "foo");
+    assert.deepStrictEqual(states(p, "Foo", "foo"), ["full", "out", "full"]);
+  });
+
+  it("routes Claude aliases before comparing accounts and matching weekly scopes", () => {
+    const opus = entry("claude-opus-5-5", "opus");
+    const sonnet = entry("claude-sonnet-5-5");
+    const windows = [w("five_hour", 5), w("monthly_spend", 100), w("seven_day_opus_5_5", 100)];
+    const p = provider("claudeAgent", windows, [opus, sonnet]);
+    assert.deepStrictEqual(states(p, "opus", sonnet.slug), ["full", "out", "full"]);
+    assert.deepStrictEqual(states({ ...p, models: [opus] }), ["out"]);
+    const origin = "https://hub.example";
+    const hub = { ...p, auth: { ...p.auth, endpoint: origin } };
+    const source: UsageLimitSourceSnapshot = {
+      id: UsageLimitSourceId.make("hub"),
+      kind: "cliproxy",
+      label: "Hub",
+      origin,
+      checkedAt,
+      accounts: [opus, sonnet].map(({ slug }) => ({
+        id: slug,
+        driver: p.driver,
+        models: [slug],
+        usageLimits: { checkedAt, windows: [w("five_hour", slug === opus.slug ? 100 : 10)] },
+      })),
+    };
+    assert.strictEqual(classifyProviderQuota(hub, [source], now, "opus"), "out");
+    assert.strictEqual(classifyProviderQuota(hub, [source], now), "full");
+    assert.strictEqual(classifyProviderQuota({ ...hub, models: [opus] }, [source], now), "out");
+  });
+
+  it("uses only reported Cursor pools and lets Auto fall back to API", () => {
+    const auto = w("autoPercentUsed", 100);
+    const api = w("apiPercentUsed", 100);
+    const total = w("totalPercentUsed", 100);
+    const cursor = (...windows: ServerProviderUsageWindow[]) =>
+      states(provider("cursor", windows), "composer-2", "claude");
+    assert.deepStrictEqual(cursor(auto), ["out", "out", "unknown"]);
+    assert.deepStrictEqual(cursor(api), ["out", "out", "out"]);
+    assert.deepStrictEqual(cursor(total), ["out", "out", "out"]);
+    assert.deepStrictEqual(cursor(auto, { ...api, usedPercent: 85 }, total), [
+      "tight",
+      "tight",
+      "tight",
+    ]);
+    assert.deepStrictEqual(cursor({ ...auto, usedPercent: 5 }, api, total), [
+      "full",
+      "full",
+      "out",
+    ]);
+    assert.deepStrictEqual(cursor(auto, api, { ...total, usedPercent: 5 }), ["out", "out", "out"]);
+  });
+
+  it("prefers usable native data, otherwise the freshest HTTP match for this instance", () => {
+    const p = provider("claudeAgent", [w("five_hour", 5)]);
+    const http = (
+      stamp: string,
+      used: number,
+      providerInstanceId = p.instanceId,
+    ): UsageLimitSourceSnapshot => ({
+      id: UsageLimitSourceId.make(stamp),
+      label: "HTTP",
+      kind: "http",
+      checkedAt: stamp,
+      accounts: [],
+      quotaAccounts: [
+        { id: "quota", label: "Quota", providerInstanceId, windows: [w("monthly", used)] },
+      ],
+    });
+    const sources = [
+      http("2026-06-16T00:00:00Z", 10),
+      http(checkedAt, 100),
+      http("2026-06-18T00:00:00Z", 10, ProviderInstanceId.make("other")),
+    ];
+    assert.strictEqual(classifyProviderQuota(p, sources, now), "full");
+    for (const usageLimits of [
+      undefined,
+      { checkedAt, windows: [], unavailable: { reason: "unsupported" } },
+      { checkedAt, windows: [], unavailable: { reason: "probeFailed" } },
+      { checkedAt, windows: [], needsUsageAccess: true },
+    ] as const) {
+      assert.strictEqual(classifyProviderQuota({ ...p, usageLimits }, sources, now), "out");
+      assert.strictEqual(classifyProviderQuota({ ...p, usageLimits }, [], now), "unknown");
+    }
+  });
+
+  it("distinguishes missing and expired evidence from a hard zero cap", () => {
+    const empty = provider("codex", []);
+    const capped = { ...empty, usageLimits: { checkedAt, windows: [], zeroSpendCap: true } };
+    const expired = provider("codex", [{ ...w("primary", 100), resetsAt: checkedAt }]);
+    assert.deepStrictEqual(
+      [empty, expired, capped].map((p) => classifyProviderQuota(p, [], now)),
+      ["unknown", "unknown", "out"],
+    );
+  });
+});
 
 describe("DispatchPolicy", () => {
   it.each(decideRows)("decideDispatch: %s", (_name, input, expected) => {
