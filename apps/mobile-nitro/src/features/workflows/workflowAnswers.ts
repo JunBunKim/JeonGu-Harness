@@ -197,7 +197,9 @@ export function workflowRunAnswers(
           closed: latest.closed || recorded || outcome === "not_open",
           draft: recorded && matches ? null : latest.draft,
           held: recorded
-            ? others.map((item) => ({ ...item, outcome: "not_open", notice: undefined }))
+            ? others
+                .filter((item) => item.input.reason !== undefined)
+                .map((item) => ({ ...item, outcome: "not_open", notice: undefined }))
             : [...others, { question, input, draft, outcome }],
         });
         if (active()) return { result, outcome };
@@ -207,7 +209,10 @@ export function workflowRunAnswers(
         refresh?.(registry);
       }
     };
-    const sendAnswer = (q: Question, choice: string) => submit(q, choice);
+    const sendAnswer = async (q: Question, choice: string) => {
+      const sent = await submit(q, choice);
+      return sent && "result" in sent ? sent : undefined;
+    };
     const retryConfirmation = (attempt: HeldAnswer) => submit(attempt.question, attempt);
     const notes = atom ? get(atom) : emptyNotes;
     const canAnswer = access?.canAnswer ?? false;
