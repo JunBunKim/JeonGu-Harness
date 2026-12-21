@@ -58,6 +58,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import * as CS from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { isEditableFocused as isEditable } from "../../lib/editableFocus";
+import { observeResize } from "../../lib/observeResize";
 import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
@@ -951,7 +952,20 @@ function SessionInbox({
   const latestSnapshot = useStableCallback((q: WorkflowInboxAsk) =>
     reviewSnapshot(openByKey.get(q.key)?.ask ?? q),
   );
-  const reviewSheet = ReviewPanel.useReviewSheetState(environmentId, ask?.draftKey ?? null);
+  const listHidden = !wide && reading && (selected !== null || namedMissing || shownTab !== null);
+  const [containerWidth, setContainerWidth] = useState(0);
+  const attachInboxRow = (element: HTMLDivElement) => {
+    setContainerWidth(element.clientWidth);
+    return observeResize(element, ([entry]) => {
+      if (entry) setContainerWidth(entry.contentRect.width);
+    });
+  };
+  const reviewSheet = ReviewPanel.useReviewSheetState(
+    environmentId,
+    ask?.draftKey ?? null,
+    containerWidth,
+    listHidden,
+  );
 
   const refreshRun = useStableCallback((runId: string, refreshDetail = false) => {
     live.refresh();
@@ -1468,7 +1482,6 @@ function SessionInbox({
   // Before LegendList loads, a scroll can move the rendered rows without moving the DOM scroller.
   const listLoaded = useRef(false);
   const scrolledTo = useRef<string | null>(null);
-  const listHidden = !wide && reading && (selected !== null || namedMissing || shownTab !== null);
   const scrollToPick = () => {
     const key = current?.key ?? null;
     // Hidden, the list has no size to scroll in: it scrolls once it shows again.
@@ -1690,13 +1703,18 @@ function SessionInbox({
           />
         </ul>
       ))}
-      <div className="flex min-h-0 min-w-0 flex-1">
+      <div ref={attachInboxRow} className="flex min-h-0 min-w-0 flex-1">
         <section
           aria-label={allRuns ? gt`Workflow runs` : gt`Questions waiting on you`}
           inert={reviewSheet.open}
           // An attribute, not a class: focus returns to the list once it is no longer hidden.
           hidden={listHidden}
-          className="flex min-h-0 w-full flex-col border-r md:w-[42%] md:max-w-[620px] md:min-w-[340px]"
+          className={cn(
+            "flex min-h-0 w-full flex-col border-r md:min-w-[340px]",
+            reviewSheet.panel?.inline
+              ? "md:w-[340px] md:max-w-[340px]"
+              : "md:w-[42%] md:max-w-[620px]",
+          )}
         >
           <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-2 py-1.5">
             <div className="relative min-w-36 flex-1">
@@ -2041,12 +2059,13 @@ function SessionInbox({
             />
           )}
         </section>
-        <ReviewPanel.ReviewFilePanel
-          environmentId={environmentId}
-          activeQuestionKey={ask?.draftKey ?? null}
-          activeReview={review}
-          workspaceMutationId={ask?.view.revisionHash ?? null}
-        />
+        {reviewSheet.panel && (
+          <ReviewPanel.ReviewFilePanel
+            panel={reviewSheet.panel}
+            activeReview={review}
+            workspaceMutationId={ask?.view.revisionHash ?? null}
+          />
+        )}
       </div>
       {wide ? (
         <ShortcutLegend
@@ -2370,6 +2389,8 @@ function InboxPreview({
   const armedChoice = view.choices.find((choice) => choice.value === armed) ?? null;
   const needsReason = armedChoice?.requireReason === true && reason.trim() === "";
   const locked = answered !== null || closedElsewhere || pending !== null || !canAnswer;
+  const covered = viewer !== null || runDetail !== null || sources.isOpen;
+  const compact = (closedElsewhere || answered !== null) && !covered;
   if (locked && reasonFocused) setReasonFocused(false);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -2456,12 +2477,13 @@ function InboxPreview({
       </header>
       {/* The linked item covers the question rather than replacing it, so the question keeps
           its scroll and nothing around it moves when the item opens or closes. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        <ScrollArea
-          className="min-h-0 flex-1"
-          focusRing={false}
-          inert={viewer !== null || runDetail !== null || sources.isOpen}
-        >
+      <div
+        className={cn(
+          "relative flex min-h-0 flex-col",
+          compact ? "flex-initial overflow-y-auto" : "flex-1",
+        )}
+      >
+        <ScrollArea className="min-h-0 flex-1" focusRing={false} inert={covered}>
           <div className="max-w-[72ch] px-4 py-3" onClickCapture={sources.onClickCapture}>
             <h3 className="text-sm font-medium">{view.title}</h3>
             {(() => {
@@ -2654,6 +2676,7 @@ function InboxPreview({
           </>
         )}
       </div>
+      {compact && <div className="min-h-0 flex-1" />}
     </div>
   );
 }

@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { useState } from "react";
-import { page as browserPage, userEvent } from "vite-plus/test/browser";
+import { commands, page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -326,10 +326,10 @@ const reviewQ = (id: string, path: string, full?: boolean, hash?: string): Workf
   };
 };
 
-async function desktop() {
+async function desktop(viewportWidth = 1280) {
   const width = window.innerWidth;
   const height = window.innerHeight;
-  await browserPage.viewport(1280, 800);
+  await browserPage.viewport(viewportWidth, 800);
   return { [Symbol.asyncDispose]: () => browserPage.viewport(width, height) };
 }
 
@@ -786,13 +786,6 @@ describe("WorkflowInbox", () => {
 
   const mkSnHarness = () => {
     const n = vi.fn();
-    const on = "OpenRunDetail,CloseRunDetail,OpenRun,OpenReference,OpenThread,OpenDefinitions";
-    const base = {
-      environmentId,
-      scope: "needs-you",
-      runOpen: false,
-      ...Object.fromEntries(on.split(",").map((x) => [`on${x}`, n])),
-    } as unknown as Parameters<typeof WorkflowInbox>[0];
     return function Harness(p: {
       id: string | null;
       scope?: "needs-you" | "all";
@@ -800,11 +793,18 @@ describe("WorkflowInbox", () => {
       tick?: number;
     }) {
       const [tab, setTab] = useState<WorkflowPaneTab | null>(p.initTab ?? null);
+      const [runOpen, setRunOpen] = useState(false);
       return (
         <WorkflowInbox
-          {...base}
+          environmentId={environmentId}
           scope={p.scope ?? "needs-you"}
+          runOpen={runOpen}
+          onOpenRunDetail={() => setRunOpen(true)}
+          onCloseRunDetail={() => setRunOpen(false)}
           onOpenRun={() => n(p.tick)}
+          onOpenReference={n}
+          onOpenThread={n}
+          onOpenDefinitions={n}
           selectedRunId={p.id}
           shownTab={tab}
           onCloseLinked={() => setTab(null)}
@@ -816,6 +816,134 @@ describe("WorkflowInbox", () => {
     ...question(runId, min),
     name,
     request: { title, choices: ["Bug", "Intended"] },
+  });
+
+  const renderReview = (width: number) => {
+    const Harness = mkSnHarness();
+    const container = document.createElement("div");
+    container.className = "flex h-screen";
+    container.style.width = `${width}px`;
+    const id = `review-${width}`;
+    state.snapshot = {
+      workflows: [],
+      runs: [run(id, "Review the carousel captions before publishing")],
+      questions: [reviewQ(id, "captions.md", true)],
+    };
+    return render(<Harness id={null} />, { container });
+  };
+
+  it.each([976, 1232])("opens a review sheet without crushing the %ipx inbox", async (width) => {
+    setup();
+    await using _ = await desktop();
+    await using screen = await renderReview(width);
+    const stage = screen.getByRole("region", { name: "The picked question" }).element();
+    const list = screen.getByRole("region", { name: "Questions waiting on you" }).element();
+    const heading = screen.getByRole("heading", { name: /Review the carousel/ }).element();
+    await screen.getByRole("button", { name: "captions.md" }).click();
+    const sheet = screen.getByRole("dialog", { name: "Review file preview" });
+    await expect.element(sheet).toBeVisible();
+    await expect
+      .element(sheet.getByRole("status").filter({ hasText: "captions.md" }))
+      .toBeVisible();
+    expect(sheet.element().getBoundingClientRect().width).toBe(560);
+    expect(stage.hasAttribute("inert") && list.hasAttribute("inert")).toBe(true);
+    expect(stage.getBoundingClientRect().width).toBeGreaterThanOrEqual(480);
+    expect(heading.getBoundingClientRect().height).toBeGreaterThan(0);
+    expect(heading.getBoundingClientRect().height).toBeLessThanOrEqual(
+      2 * parseFloat(getComputedStyle(heading).lineHeight),
+    );
+    await userEvent.keyboard("{Escape}");
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect(stage.hasAttribute("inert") || list.hasAttribute("inert")).toBe(false);
+  });
+
+  it("keeps the inline review resizable across drags and sidebar changes", async () => {
+    setup();
+    await using _ = await desktop(1600);
+    using _width = {
+      [Symbol.dispose]: () => localStorage.removeItem("t3code:bots-review-panel-width"),
+    };
+    await using screen = await renderReview(1296);
+    const stage = screen.getByRole("region", { name: "The picked question" });
+    const list = screen.getByRole("region", { name: "Questions waiting on you" });
+    const handle = screen.getByRole("separator");
+    await screen.getByRole("button", { name: "captions.md" }).click();
+    await expect.element(handle).toBeVisible();
+    const panelWidth = () => handle.element().parentElement!.getBoundingClientRect().width;
+    expect(panelWidth()).toBe(440);
+    for (const width of [1296, 1488]) {
+      screen.container.style.width = `${width}px`;
+      await vi.waitFor(() => {
+        expect(list.element().getBoundingClientRect().width).toBe(340);
+        expect(stage.element().getBoundingClientRect().width).toBe(width - 340 - panelWidth());
+      });
+      await userEvent.hover(handle);
+      await commands.pointerDown();
+      {
+        await using _release = { [Symbol.asyncDispose]: () => commands.pointerUp() };
+        await commands.resetPointer();
+        await vi.waitFor(() => expect(panelWidth()).toBe(width - 820));
+      }
+      await expect.element(handle).toBeVisible();
+      expect(stage.element().getBoundingClientRect().width).toBe(480);
+    }
+    // The saved 668px width must shrink with the inbox, without losing the handle.
+    screen.container.style.width = "1296px";
+    await vi.waitFor(() => expect(panelWidth()).toBe(476));
+    expect(stage.element().getBoundingClientRect().width).toBe(480);
+    screen.container.style.width = "1232px";
+    await expect.element(screen.getByRole("dialog", { name: "Review file preview" })).toBeVisible();
+    screen.container.style.width = "1260px";
+    await expect.element(handle).toBeVisible();
+    expect(panelWidth()).toBe(440);
+  });
+
+  it("keeps retry next to a closed question and usable with its run open", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const view = (tick: number) => (
+      <div className="flex h-screen">
+        <Harness id={null} tick={tick} />
+      </div>
+    );
+    state.snapshot = {
+      workflows: [],
+      runs: [run("retry", "Review run")],
+      questions: [{ ...question("retry", 1), askingId: "unconfirmed" }],
+    };
+    state.lost = true;
+    await using screen = await render(view(0));
+    await screen.getByRole("textbox", { name: /Reason/ }).fill("Retained reason");
+    await screen.getByRole("button", { name: /Intended/ }).click();
+    await expect.element(screen.getByText("Answer unconfirmed")).toBeVisible();
+    state.snapshot = { ...state.snapshot, questions: [] };
+    await screen.rerender(view(1));
+    const heading = screen.getByRole("heading", { name: "retry: bug or intended?" }).element();
+    const retry = screen.getByRole("button", { name: "Retry confirmation" });
+    const status = screen.getByText(/This question was closed somewhere else/);
+    await expect.element(retry).toBeVisible();
+    const gap =
+      retry.element().getBoundingClientRect().top - heading.getBoundingClientRect().bottom;
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThan(48);
+    const note = screen.getByText("Retained reason").element();
+    const statusGap =
+      status.element().getBoundingClientRect().top - note.getBoundingClientRect().bottom;
+    expect(statusGap).toBeGreaterThanOrEqual(0);
+    expect(statusGap).toBeLessThan(48);
+    expect(retry.element().closest("[inert]")).toBeNull();
+    await retry.click();
+    await vi.waitFor(() => expect(state.commands).toHaveLength(2));
+    await screen.getByRole("button", { name: /Open run/ }).click();
+    await expect.element(screen.getByText("Run detail Review run")).toBeVisible();
+    expect(heading.closest("[inert]")).not.toBeNull();
+    expect(retry.element().closest("[inert]")).toBeNull();
+    state.lost = false;
+    await retry.click();
+    await expect.element(retry).not.toBeInTheDocument();
+    const [original] = state.commands;
+    expect(state.commands).toEqual([original, original, original]);
   });
 
   it("isolates notes by session on one environment and restores only that session's drafts", async () => {
