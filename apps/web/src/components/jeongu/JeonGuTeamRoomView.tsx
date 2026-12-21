@@ -15,6 +15,7 @@ import {
   type EnvironmentId,
   type ProjectId,
   type WorkflowQuestion,
+  type WorkflowOpenQuestion,
   type WorkflowRun,
   type WorkflowRunDetail,
 } from "@t3tools/contracts";
@@ -22,8 +23,8 @@ import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/p
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { equals } from "effect/Equal";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { AlertTriangleIcon, ChevronRightIcon, HashIcon, SendIcon } from "lucide-react";
-import { useContext, useEffect, useRef, useState } from "react";
+import { AlertTriangleIcon, ChevronRightIcon, SendIcon } from "lucide-react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { isElectron } from "../../env";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
@@ -34,15 +35,22 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ComposerBanner } from "../chat/ComposerBanner";
+import type { Bot } from "../team/team.logic";
+import { useProjectTeam } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
+import * as Review from "../workflows/reviewCard.logic";
+import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
 import { WorkflowInbox } from "../workflows/WorkflowInbox";
 import type { WorkflowPaneTab } from "../workflows/workflowPane.logic";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
+import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination";
+import { JeonGuRightPanel } from "./JeonGuRightPanel";
+import { assignedBot, ReadyCard, RunCard, TeamHeading } from "./JeonGuTeamRoomCards";
 import * as Room from "./jeonguTeamRoom.logic";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
@@ -120,33 +128,13 @@ const ErrBar = (p: { err: string; onRetry: () => void }) => (
   </div>
 );
 
-function RunCard(p: { envId: EnvironmentId; run: WorkflowRun; hasQ: boolean }) {
-  return (
-    <article className="flex flex-col gap-1.5 rounded-lg border bg-card p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="truncate text-sm font-medium">{p.run.title}</span>
-        <div className="flex items-center gap-2">
-          <Badge variant={p.hasQ || p.run.status === "paused" ? "warning" : "outline"}>
-            {p.run.status}
-          </Badge>
-          <Button size="xs" variant="outline" render={runLink(p.envId, p.run.runId)}>
-            {p.hasQ ? "Answer" : "Open run"}
-          </Button>
-        </div>
-      </div>
-      {p.run.promptSummary && (
-        <p className="line-clamp-3 text-xs text-muted-foreground">{p.run.promptSummary}</p>
-      )}
-      {p.run.detail && <p className="truncate text-xs text-muted-foreground">{p.run.detail}</p>}
-    </article>
-  );
-}
+type Target = { runId: string; ask: string | undefined; id?: string; nonce: number };
+const askKey = (q: WorkflowOpenQuestion) => JSON.stringify([q.name, q.askedAt, q.askingId]);
+
 function TimelineRows(p: {
-  envId: EnvironmentId;
   items: ReadonlyArray<Room.RoomTimelineItem>;
-  qs: ReadonlyArray<WorkflowQuestion>;
+  card: (run: WorkflowRun) => ReactNode;
 }) {
-  const qIds = new Set(p.qs.map((q) => q.runId));
   return (
     <>
       {p.items.map((it) =>
@@ -157,7 +145,7 @@ function TimelineRows(p: {
             <span className="h-px flex-1 bg-border" />
           </div>
         ) : (
-          <RunCard key={it.key} envId={p.envId} run={it.run} hasQ={qIds.has(it.run.runId)} />
+          p.card(it.run)
         ),
       )}
     </>
@@ -242,7 +230,11 @@ function ProjectBoardCard({
   node,
   environmentId,
   onLens,
+  onSelect,
+  selected,
 }: {
+  onSelect: () => void;
+  selected: boolean;
   run: WorkflowRun;
   node: WorkflowRunNode | undefined;
   environmentId: EnvironmentId;
@@ -268,30 +260,46 @@ function ProjectBoardCard({
           {step ? `${step.name} · ${step.status}` : run.detail}
         </span>
       )}
-      <span className="text-primary">{onLens ? "Open in Needs You" : "Open in Workflows"}</span>
     </>
   );
   const style =
-    "flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border bg-card p-3 text-left text-xs hover:border-primary/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
-  return onLens ? (
-    <button type="button" className={style} onClick={() => onLens("needs-you", run.runId)}>
-      {card}
-    </button>
-  ) : (
-    <Link to="/workflows" search={{ env: environmentId, run: run.runId }} className={style}>
-      {card}
-    </Link>
+    "flex w-full cursor-pointer flex-col gap-1.5 text-left text-xs after:absolute after:inset-0";
+  return (
+    <article
+      aria-current={selected}
+      className="relative space-y-2 rounded-lg border bg-card p-3 hover:border-primary/50 aria-current:border-primary"
+    >
+      <button type="button" className={style} onClick={onSelect}>
+        {card}
+      </button>
+      <div className="relative w-fit">{runAction(run, environmentId, onLens)}</div>
+    </article>
   );
 }
 
+const runAction = (run: WorkflowRun, env: EnvironmentId, open?: OpenLens) =>
+  open ? (
+    <Button size="xs" onClick={() => open("needs-you", run.runId)}>
+      Review &amp; Decide
+    </Button>
+  ) : (
+    <Button size="xs" variant="outline" render={runLink(env, run.runId)}>
+      Open in Workflows
+    </Button>
+  );
+
 function TeamRoomBody({
   projectKey,
+  panel,
+  header,
   member,
   lens,
   initialRun,
   onLens,
 }: {
   projectKey: string;
+  panel: ReturnType<typeof useJeonGuPanel>;
+  header: (bots: Bot[]) => ReactNode;
   member: Member;
   lens: Room.ProjectBotLens;
   initialRun: string | undefined;
@@ -435,6 +443,58 @@ function TeamRoomBody({
     setComp(IDLE_COMP);
     refreshRoom();
   };
+  const bots = useProjectTeam({ environmentId, cwd: workspaceRoot }).flatMap((m) =>
+    m.kind === "bot" ? [m.bot] : [],
+  );
+  const { isReviewCoverageInvalidated: stale } = useLiveReviewCoverage(environmentId);
+  const [target, setTarget] = useState<Target>();
+  const current = target && byId.get(target.runId);
+  const asks = current?.questions;
+  const question =
+    asks?.find((q) => askKey(q) === target?.ask) ??
+    asks?.find((q) => Review.parseReviewCardData(q.request)?.items.length) ??
+    asks?.[0];
+  const select = ({ runId }: WorkflowRun, preview?: WorkflowOpenQuestion, id?: string) => {
+    const nonce = (target?.nonce ?? 0) + 1;
+    const ask = preview && askKey(preview);
+    setTarget({ runId, nonce, ask, ...(id && { id }) });
+    if (preview || !panel.open) panel.onTabChange("preview");
+  };
+  const input = useRef<HTMLTextAreaElement>(null);
+  const append = (text: string) => {
+    if (sendingRef.current) return;
+    keyRef.current = "";
+    setComp((c) => ({ ...c, text: [c.text.trimEnd(), text].filter(Boolean).join(" ") }));
+    input.current?.focus();
+  };
+  const { measure, open, activeTab, onTabChange, onClose, containerWidth } = panel;
+  const inbox = lens === "needs-you";
+  const measureStage = (el: HTMLDivElement | null) => (el ? measure(el) : undefined);
+  const stage = (body: ReactNode) => (
+    <>
+      {header(bots)}
+      <div ref={inbox ? undefined : measureStage} className="flex min-h-0 min-w-0 flex-1">
+        {body}
+        {!inbox && (
+          <JeonGuRightPanel
+            open={open}
+            activeTab={activeTab}
+            onTabChange={onTabChange}
+            onClose={onClose}
+            containerWidth={containerWidth}
+            environmentId={environmentId}
+            workspaceRoot={workspaceRoot}
+            runId={current?.run.runId ?? null}
+            botId={current ? (assignedBot(current.run) ?? null) : null}
+            question={question ?? null}
+            itemRequest={question && target?.ask === askKey(question) ? target : null}
+            {...(lens === "room" &&
+              !comp.sending && { onTagItem: (label: string) => append(`[item: ${label}] `) })}
+          />
+        )}
+      </div>
+    </>
+  );
   if (lens === "needs-you") {
     // Tagged history can reach beyond the live inbox. Naming an older run loads it on demand.
     const listed = new Set(ld?.runs.map((r) => r.runId));
@@ -442,7 +502,7 @@ function TeamRoomBody({
     for (const q of room.questions) {
       if (ld && !listed.has(q.runId) && !older.has(q.runId)) older.set(q.runId, q);
     }
-    return (
+    return stage(
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {pageError}
         {older.size > 0 && (
@@ -466,8 +526,10 @@ function TeamRoomBody({
           pausedRuns={holds.pausedRuns}
           onLens={onLens}
         />
-        {olderFooter}
-      </div>
+        {olderFooter && (
+          <div className="flex shrink-0 justify-center border-t py-1.5">{olderFooter}</div>
+        )}
+      </div>,
     );
   }
   if (lens === "board") {
@@ -480,9 +542,11 @@ function TeamRoomBody({
           environmentId={environmentId}
           node={byId.get(run.runId)}
           onLens={open}
+          selected={current?.run.runId === run.runId}
+          onSelect={() => select(run)}
         />
       ));
-    return (
+    return stage(
       <div className="@container flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
         {pageError}
         <div className="grid gap-3 @2xl:grid-cols-3">
@@ -504,22 +568,38 @@ function TeamRoomBody({
           <div className="mt-2 grid gap-3 @2xl:grid-cols-3">{cards(ended)}</div>
         </details>
         {olderFooter}
-      </div>
+      </div>,
     );
   }
   const items = Room.buildRoomTimeline(room.runs, room.rollovers);
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
+  const search = { project: projectKey, env: environmentId, root: workspaceRoot };
+  const { sending } = comp;
+  const chip = (text: string) => (
+    <Button key={text} size="xs" variant="outline" disabled={sending} onClick={() => append(text)}>
+      {text.trim()}
+    </Button>
+  );
+  const mission = (run: WorkflowRun) => {
+    const questions = byId.get(run.runId)?.questions ?? [];
+    const decide = questions.length || run.status === "paused" ? onLens : undefined;
+    const action = runAction(run, environmentId, decide);
+    const selected = current?.run.runId === run.runId;
+    const onSelect = (q?: WorkflowOpenQuestion, id?: string) => select(run, q, id);
+    const props = { run, questions, stale, selected, onSelect, action };
+    return <RunCard key={run.runId} {...props} />;
+  };
+  return stage(
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
         {pageError}
         {items.length ? (
-          <TimelineRows envId={environmentId} items={items} qs={allQs} />
+          <TimelineRows items={items} card={mission} />
+        ) : isPending && !data ? (
+          <p className="text-xs text-muted-foreground">Loading runs…</p>
         ) : (
-          <p className="text-xs text-muted-foreground">
-            {isPending && !data
-              ? "Loading runs…"
-              : "No Team Room mission runs yet. Post a prompt below to launch your project team."}
-          </p>
+          !pageError && (
+            <ReadyCard bots={bots} chip={chip} setup={<Link to="/bots/setup" search={search} />} />
+          )
         )}
         {olderFooter}
       </div>
@@ -553,8 +633,15 @@ function TeamRoomBody({
             </Link>
           </p>
         )}
+        {bots.length > 0 && (
+          <div className="mb-2 flex items-center gap-1 overflow-x-auto text-xs">
+            <span className="shrink-0 text-muted-foreground">Route @:</span>
+            {bots.map((b) => chip(`@${b.id} `))}
+          </div>
+        )}
         <div className="flex items-end gap-2">
           <Textarea
+            ref={input}
             aria-label="Team Room prompt"
             placeholder="Start a Team Room mission run…"
             disabled={comp.sending}
@@ -582,7 +669,7 @@ function TeamRoomBody({
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
   );
 }
 
@@ -606,20 +693,29 @@ export function JeonGuTeamRoomView(p: {
   const labelOf = (m: Member) =>
     `${presentationById.get(m.environmentId)?.entry.target.label ?? m.environmentId} · ${m.workspaceRoot}`;
   const showPicker = p.members.length > 1 || (p.members.length > 0 && !member);
-  return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden">
+  const panel = useJeonGuPanel(false);
+  const restore = () => {
+    clearSidebarAutoTuck();
+    sidebar.setOpen(true);
+  };
+  const toggle = () => (panel.open ? panel.onClose() : panel.onTabChange(panel.activeTab));
+  const title = p.lens === "room" ? "Team Room" : p.lens === "board" ? "Board" : "Needs You";
+  const header = (bots: Bot[]) => (
+    <>
       <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
-        {!sidebar.open && !sidebar.isMobile && (
-          <Button size="xs" variant="ghost" onClick={() => sidebar.setOpen(true)}>
+        {(!sidebar.open || panel.tucked) && !sidebar.isMobile && (
+          <Button size="xs" variant="ghost" onClick={restore}>
             <ChevronRightIcon className="size-3.5" />
             Sidebar
           </Button>
         )}
-        <HashIcon className="size-4 shrink-0 text-muted-foreground" />
-        <h1 className="min-w-0 truncate text-sm font-medium text-foreground">{p.displayName}</h1>
-        <Button className="ms-auto shrink-0" size="xs" variant="ghost" render={<Link to="/bots" />}>
-          All Bots
-        </Button>
+        <TeamHeading bots={bots} title={`${p.displayName} ${title}`} />
+        <span className="flex-1" />
+        {member && p.lens !== "needs-you" && (
+          <Button size="xs" variant="outline" aria-pressed={panel.open} onClick={toggle}>
+            Panel: {panel.open ? "ON" : "OFF"}
+          </Button>
+        )}
         <Button
           className="shrink-0"
           size="xs"
@@ -638,7 +734,7 @@ export function JeonGuTeamRoomView(p: {
           Edit
         </Button>
       </WorkspacePageHeader>
-      <div className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-muted/15 px-4 py-1.5">
+      <div className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-muted/15 px-4 py-1.5 md:hidden">
         {LENSES.map(([l, label]) => (
           <Button
             key={l}
@@ -650,7 +746,9 @@ export function JeonGuTeamRoomView(p: {
             {label}
           </Button>
         ))}
-        {showPicker && activeKey && (
+      </div>
+      {showPicker && activeKey && (
+        <div className="border-b px-4 py-1">
           <Select
             value={activeKey}
             onValueChange={(v) => {
@@ -673,11 +771,18 @@ export function JeonGuTeamRoomView(p: {
               ))}
             </SelectPopup>
           </Select>
-        )}
-      </div>
+        </div>
+      )}
+    </>
+  );
+  return (
+    <SidebarInset className="h-dvh min-h-0 overflow-hidden">
+      {!member && header([])}
       {member ? (
         <TeamRoomBody
           key={`${keyOf(member)}:${member.id}`}
+          header={header}
+          panel={panel}
           projectKey={p.projectKey}
           member={member}
           lens={p.lens}
