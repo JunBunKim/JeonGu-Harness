@@ -89,6 +89,7 @@ const runAtoms = Atom.family((runId: string) =>
           steps: [],
           references: state.references[runId] ?? [],
         });
+      if (runId === state.pendingRunId) return AsyncResult.initial(true);
       const unlisted = state.unlisted[runId];
       if (unlisted !== undefined)
         return AsyncResult.success({
@@ -337,6 +338,7 @@ const selectedRow = () => document.querySelector("[role=option][aria-selected=tr
 
 /** Fresh mock state for each test, before it sets its own. */
 function setup() {
+  state.pendingRunId = null;
   state.lost = false;
   state.read = null;
   state.session = "session-1";
@@ -789,6 +791,7 @@ describe("WorkflowInbox", () => {
     return function Harness(p: {
       id: string | null;
       scope?: "needs-you" | "all";
+      workspaceRoot?: string;
       initTab?: WorkflowPaneTab | null;
       tick?: number;
     }) {
@@ -798,6 +801,7 @@ describe("WorkflowInbox", () => {
         <WorkflowInbox
           environmentId={environmentId}
           scope={p.scope ?? "needs-you"}
+          {...(p.workspaceRoot && { workspaceRoot: p.workspaceRoot })}
           runOpen={runOpen}
           onOpenRunDetail={() => setRunOpen(true)}
           onCloseRunDetail={() => setRunOpen(false)}
@@ -1013,6 +1017,88 @@ describe("WorkflowInbox", () => {
     expect(state.commands).toHaveLength(2);
     expect(state.commands[1]).toEqual(state.commands[0]);
     await expect.element(screen.getByText("Later edit")).toBeVisible();
+  });
+
+  const checked = (id: string) => {
+    const revisionHash = state.rehashed;
+    const checks = [{ ...CHK, checkedRevisionHash: revisionHash, coverage: "current" }];
+    const pinnedInputs = [{ path: id }];
+    const review = { ...REV, items: [], checks, pinnedInputs };
+    return { ...question(id, 2), request: { revisionHash, data: { review } } };
+  };
+  const save = (path: string, time: number) => {
+    using _now = vi.spyOn(Date, "now").mockReturnValue(time);
+    const file = [environmentId, REV.projectRoot, path, "edit"] as const;
+    FileState.setProjectFileQueryData(...file);
+    expect(FileState.confirmProjectFileQueryData(...file)).toBe(true);
+  };
+
+  it("requires a fresh hash after a pre-mount save even with server clock skew", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const q = checked("skew.md");
+    state.snapshot = { workflows: [], runs: [run(q.runId, "Skew")], questions: [q] };
+    save(q.runId, Date.parse(q.askedAt) - 30_000);
+    await using screen = await render(<Harness id={null} />);
+    await expect.element(screen.getByText("Coverage unknown")).toBeVisible();
+    await expect.element(screen.getByText("Current")).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Refresh hash" }).click();
+    state.snapshot = { ...state.snapshot, questions: [{ ...q }] };
+    await screen.rerender(<Harness id={null} tick={1} />);
+    await expect.element(screen.getByText("Current")).toBeVisible();
+  });
+
+  it("scopes project and room rows while observing reviews outside the workspace", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const root = REV.projectRoot;
+    const q = checked("hidden.md");
+    const runs = [
+      { ...run("a", "Alpha"), tags: ["project:C:\\WORKSPACE\\Demo\\"] },
+      { ...run("b", "Beta"), tags: [`room:${root}`] },
+      { ...run(q.runId, "Foreign"), tags: [`project:${root}2`] },
+    ];
+    state.snapshot = { workflows: [], runs, questions: [question("a", 0), question("b", 1), q] };
+    await using screen = await render(<Harness id={null} workspaceRoot={root} />);
+    await expect.element(screen.getByText("2 waiting")).toBeVisible();
+    await expect.element(screen.getByRole("option", { name: /Alpha/ })).toBeVisible();
+    await expect.element(screen.getByRole("option", { name: /Beta/ })).toBeVisible();
+    // Outside the skew window, only an existing observation can detect this save.
+    save(q.runId, Date.parse(at(0)));
+    await screen.rerender(<Harness id={q.runId} workspaceRoot={root} scope="all" />);
+    await expect.element(screen.getByText("This run belongs to another workspace.")).toBeVisible();
+    await expect.element(screen.getByText(/Foreign/)).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Back to the runs" }).click();
+    await expect.element(screen.getByRole("option", { name: /Alpha/ })).toBeVisible();
+    await expect.element(screen.getByRole("option", { name: /Foreign/ })).not.toBeInTheDocument();
+    await screen.rerender(<Harness id={null} workspaceRoot={root + "2"} />);
+    await expect.element(screen.getByText("Coverage unknown")).toBeVisible();
+  });
+
+  it("keeps unresolved snoozes in the workspace tray until retry confirms foreign tags", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const snoozedWorkflowQuestions = { [`laptop:old:triage:${at(1)}`]: at(2) };
+    await updateClientSettings({ snoozedWorkflowQuestions, restoredWorkflowRuns: {} });
+    state.snapshot = { workflows: [], runs: [], questions: [] };
+    state.pendingRunId = "old";
+    await using screen = await render(<Harness id={null} workspaceRoot={REV.projectRoot} />);
+    await screen.getByRole("button", { name: /Snoozed \(1\)/ }).click();
+    await expect.element(screen.getByText(/Loading old/)).toBeVisible();
+    await expect.element(screen.getByText("0 waiting")).toBeVisible();
+    state.pendingRunId = null;
+    state.lookupError = "offline";
+    syncRuns();
+    const retry = screen.getByRole("button", { name: "Retry old" });
+    await expect.element(retry).toBeVisible();
+    const foreign = { ...run("old", "Remote"), tags: ["room:/other"] };
+    state.unlisted.old = { run: foreign, questions: [question("old", 1)] };
+    await retry.click();
+    await expect.element(screen.getByText(/Snoozed/)).not.toBeInTheDocument();
+    await updateClientSettings({ snoozedWorkflowQuestions: {} });
   });
 
   it("waits for an unlisted run refetch even when it reuses the question", async () => {
