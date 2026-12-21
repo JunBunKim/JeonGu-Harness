@@ -41,7 +41,7 @@ export class ThreadTitleRegenerationService extends Context.Service<
       readonly requestId: CommandId;
       readonly kind:
         | { readonly type: "initial"; readonly messageId: MessageId }
-        | { readonly type: "regenerate" };
+        | { readonly type: "regenerate"; readonly initiatedBy?: "owner" | "agent" | undefined };
     }) => Effect.Effect<
       void,
       | OrchestratorV2Error
@@ -91,7 +91,9 @@ const make = Effect.gen(function* () {
   const complete = (input: {
     readonly threadId: ThreadId;
     readonly requestId: CommandId;
-    readonly kind: { readonly type: "initial" | "regenerate" };
+    readonly kind:
+      | { readonly type: "initial" }
+      | { readonly type: "regenerate"; readonly initiatedBy?: "owner" | "agent" | undefined };
     readonly outcome: Outcome;
   }) =>
     threads
@@ -103,6 +105,9 @@ const make = Effect.gen(function* () {
         ...(input.outcome.status === "renamed" ? { title: input.outcome.title } : {}),
         ...(input.kind.type === "regenerate"
           ? {
+              ...(input.kind.initiatedBy === undefined
+                ? {}
+                : { initiatedBy: input.kind.initiatedBy }),
               outcome: {
                 status: input.outcome.status,
                 ...(input.outcome.status === "failed" ? { message: input.outcome.message } : {}),
@@ -169,6 +174,27 @@ const make = Effect.gen(function* () {
       );
       if (projection.thread.titleRegeneration?.requestId !== input.requestId) {
         return { status: "stale" as const };
+      }
+
+      if (input.kind.type === "regenerate" && input.kind.initiatedBy !== "owner") {
+        if (projection.thread.titleRenamed === true) {
+          return { status: "unchanged" as const };
+        }
+        if (Option.isSome(sqlClient)) {
+          const ownerLock = yield* getOwnerTitleLock(input.threadId).pipe(
+            Effect.provideService(SqlClient.SqlClient, sqlClient.value),
+            Effect.catchTags({
+              SqlError: (error) =>
+                Effect.logWarning(
+                  "Failed to read owner title lock; skipping non-owner regenerate",
+                  { threadId: input.threadId, cause: error },
+                ).pipe(Effect.as("blocked" as const)),
+            }),
+          );
+          if (ownerLock !== null) {
+            return { status: "unchanged" as const };
+          }
+        }
       }
 
       if (input.kind.type === "initial" && Option.isSome(sqlClient)) {

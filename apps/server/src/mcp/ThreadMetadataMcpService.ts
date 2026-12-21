@@ -2,7 +2,7 @@ import {
   CommandId,
   OrchestratorMcpFailure,
   type OrchestrationV2AppThread,
-  type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
   type ThreadMetadataMcpAction,
   type ThreadMetadataMcpUpdateInput,
   type ThreadMetadataMcpUpdateResult,
@@ -67,21 +67,22 @@ function metadataCommand(input: {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
   readonly update: ThreadMetadataMcpUpdateInput;
-}): Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }> {
+}): Extract<OrchestrationV2ServerCommand, { readonly type: "thread.title.agent.update" }> {
   switch (input.update.action) {
     case "rename":
       return {
-        type: "thread.metadata.update",
+        type: "thread.title.agent.update",
         commandId: input.commandId,
         threadId: input.threadId,
+        action: "rename",
         title: firstLineTitle(input.update.title) ?? input.update.title!,
       };
     case "regenerate_title":
       return {
-        type: "thread.metadata.update",
+        type: "thread.title.agent.update",
         commandId: input.commandId,
         threadId: input.threadId,
-        regenerateTitle: true,
+        action: "regenerate_title",
       };
   }
 }
@@ -191,12 +192,21 @@ const make = Effect.gen(function* () {
         }),
       )
       .pipe(
-        Effect.mapError((error) =>
-          failure(
+        Effect.mapError((error) => {
+          const refusal =
+            error._tag === "OrchestratorDispatchError" && typeof error.cause === "string"
+              ? error.cause
+              : error._tag === "OrchestratorCommandPreviouslyRejectedError"
+                ? error.detail
+                : undefined;
+          if (refusal?.includes("cannot be modified by an agent.")) {
+            return failure("invalid_request", refusal);
+          }
+          return failure(
             "orchestration_error",
             `Unable to ${input.action} for thread ${threadId}: ${errorMessage(error)}`,
-          ),
-        ),
+          );
+        }),
       );
     const metadataEvent = dispatched.storedEvents.find(
       (stored) => stored.event.type === "thread.metadata-updated",
