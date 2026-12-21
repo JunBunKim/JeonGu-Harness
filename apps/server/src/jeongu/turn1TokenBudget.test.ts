@@ -1,7 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { t3CodeOrchestrationInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -20,13 +18,19 @@ import {
 const loadLiveTurn1BudgetInput = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const systemPrompt = yield* fs.readFileString(
+  const text = yield* fs.readFileString(
     path.resolve(import.meta.dirname, "../../../../docs/SYSTEM.md"),
   );
+  const systemPrompt = text.replace(/\r?\n$/, "");
+  const withMcp = buildMinimalClaudeDynamicAppend(systemPrompt);
+  const withoutMcp = buildMinimalClaudeDynamicAppend(systemPrompt, { mcp: false });
   return {
     systemPrompt,
     memoryCue: CLAUDE_CUSTOM_SYSTEM_PROMPT_MEMORY_CUE,
-    minimalDynamicAppend: buildMinimalClaudeDynamicAppend(),
+    minimalDynamicAppend: withMcp.append,
+    minimalDynamicAppendWithoutMcp: withoutMcp.append,
+    combinedCustomTurn1Prompt: withMcp.combinedCustomTurn1Prompt,
+    combinedCustomTurn1PromptWithoutMcp: withoutMcp.combinedCustomTurn1Prompt,
     enableArtifactDefault: decodeDefaultClaudeSettings().enableArtifact,
   } satisfies Turn1PromptBudgetInput;
 });
@@ -39,12 +43,29 @@ describe("Turn-1 token-ceiling regression guard", () => {
 
   it.effect("passes live repo Turn-1 prompt sections and default ClaudeSettings", () =>
     Effect.gen(function* () {
-      const report = checkTurn1TokenCeilings(yield* loadLiveTurn1BudgetInput);
+      const live = yield* loadLiveTurn1BudgetInput;
+      const report = checkTurn1TokenCeilings(live);
 
       expect(report.measurement.enableArtifactDefault).toBe(false);
       expect(report.measurement.sections.systemPrompt.bytes).toBeGreaterThan(0);
       expect(report.measurement.sections.memoryCue.bytes).toBeGreaterThan(0);
       expect(report.measurement.sections.minimalDynamicAppend.bytes).toBeGreaterThan(0);
+      expect(report.measurement.sections.minimalDynamicAppendWithoutMcp.bytes).toBeGreaterThan(0);
+      for (const tool of ["t3_background_wait", "send_to_user"]) {
+        expect(live.minimalDynamicAppend).toContain(tool);
+        expect(live.minimalDynamicAppendWithoutMcp).not.toContain(tool);
+      }
+      for (const [combined, append] of [
+        [live.combinedCustomTurn1Prompt, live.minimalDynamicAppend],
+        [live.combinedCustomTurn1PromptWithoutMcp, live.minimalDynamicAppendWithoutMcp],
+      ] as const) {
+        expect(combined).toContain(live.systemPrompt);
+        expect(combined).toContain(append);
+        expect(combined).toContain(live.memoryCue);
+      }
+      expect(report.measurement.sections.combinedCustomTurn1PromptWithoutMcp.bytes).toBeLessThan(
+        report.measurement.sections.combinedCustomTurn1Prompt.bytes,
+      );
       expect(report.measurement.leakedMinimalDynamicMarkers).toEqual([]);
       expect(report.violations).toEqual([]);
       expect(report.ok).toBe(true);
@@ -95,10 +116,10 @@ describe("Turn-1 token-ceiling regression guard", () => {
       );
 
       const combinedDrift = checkTurn1TokenCeilings({
-        systemPrompt: "s".repeat(sysCeiling.maxBytes),
-        memoryCue: "m".repeat(cueCeiling.maxBytes),
-        minimalDynamicAppend: "d".repeat(TURN1_TOKEN_CEILINGS.minimalDynamicAppend.maxBytes),
-        enableArtifactDefault: false,
+        ...liveInput,
+        combinedCustomTurn1Prompt: "d".repeat(
+          TURN1_TOKEN_CEILINGS.combinedCustomTurn1Prompt.maxBytes + 1,
+        ),
       });
       expect(combinedDrift.ok).toBe(false);
       expect(combinedDrift.violations.map((v) => `${v.kind}:${v.section}`)).toEqual([
@@ -113,22 +134,24 @@ describe("Turn-1 token-ceiling regression guard", () => {
     () =>
       Effect.gen(function* () {
         const liveInput = yield* loadLiveTurn1BudgetInput;
-        const ungatedAppend =
-          buildRuntimeInstructions({
-            harness: "Claude Code",
-            agentFeedback: "off",
-            pullRequestLinking: true,
-            runtimePolicy: { cwd: null },
-          }) +
-          t3CodeOrchestrationInstructions({
-            widgetRouting: true,
-            browserTools: true,
-            peerLinks: true,
-          });
+        const oversizedWithoutMcp = checkTurn1TokenCeilings({
+          ...liveInput,
+          minimalDynamicAppendWithoutMcp: "x".repeat(441),
+        });
+        expect(oversizedWithoutMcp.ok).toBe(false);
+        expect(oversizedWithoutMcp.violations).toMatchObject([
+          { kind: "bytes_exceeded", section: "minimalDynamicAppendWithoutMcp", ceiling: 440 },
+          { kind: "tokens_exceeded", section: "minimalDynamicAppendWithoutMcp", ceiling: 110 },
+        ]);
+
+        const ungated = buildMinimalClaudeDynamicAppend(liveInput.systemPrompt, {
+          optionalCapabilities: true,
+        });
 
         const ungatedReport = checkTurn1TokenCeilings({
           ...liveInput,
-          minimalDynamicAppend: ungatedAppend,
+          minimalDynamicAppend: ungated.append,
+          combinedCustomTurn1Prompt: ungated.combinedCustomTurn1Prompt,
         });
         expect(ungatedReport.ok).toBe(false);
         expect(ungatedReport.violations).toEqual(
@@ -155,14 +178,18 @@ describe("Turn-1 token-ceiling regression guard", () => {
 
         const subtleLeak = checkTurn1TokenCeilings({
           ...liveInput,
-          minimalDynamicAppend: "minimal append with preview_* and t3_environment_links",
+          minimalDynamicAppend: "minimal append with preview_*",
+          minimalDynamicAppendWithoutMcp: "minimal append with t3_environment_links",
         });
         expect(subtleLeak.ok).toBe(false);
-        expect(
-          subtleLeak.violations.map((v) =>
-            v.kind === "forbidden_marker_leaked" ? v.marker : v.kind,
-          ),
-        ).toEqual(["preview_*", "t3_environment_links"]);
+        expect(subtleLeak.violations).toMatchObject([
+          { kind: "forbidden_marker_leaked", section: "minimalDynamicAppend", marker: "preview_*" },
+          {
+            kind: "forbidden_marker_leaked",
+            section: "minimalDynamicAppendWithoutMcp",
+            marker: "t3_environment_links",
+          },
+        ]);
 
         const artifactEnabled = checkTurn1TokenCeilings({
           ...liveInput,
