@@ -146,7 +146,15 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+
+import {
+  isAutoRetitleRunCurrent,
+  isAutoRetitleThreadEligible,
+  shouldScheduleAutoRetitle,
+} from "../jeongu/autoRetitle.ts";
+import { getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -195,7 +203,11 @@ import {
   isBufferedProviderNotification,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
-import { EventSinkV2 } from "./EventSink.ts";
+import {
+  type AutoRetitleCommitGuard,
+  EventSinkV2,
+  type OwnerTitleLockCommitOp,
+} from "./EventSink.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -823,6 +835,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pull-request-watch.checks-reopen":
     case "thread.pull-request.sync":
     case "thread.title.regeneration.complete":
+    case "thread.title.agent.update":
     case "thread.workspace.move":
     case "thread.project.adopt-folder":
     case "thread.runtime-mode.set":
@@ -893,9 +906,7 @@ const decodeUserInputAnswers = Schema.decodeUnknownEffect(
 function pendingThreadTitleGenerationEffect(
   commandId: CommandId,
   threadId: ThreadId,
-  kind:
-    | { readonly type: "initial"; readonly messageId: MessageId }
-    | { readonly type: "regenerate" },
+  kind: Extract<OrchestrationEffectRequestV2, { readonly type: "thread-title.generate" }>["kind"],
 ): PendingOrchestrationEffectV2 {
   return {
     id: `effect:${commandId}:thread-title.generate`,
@@ -1977,6 +1988,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const sqlClient = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const readOwnerTitleLock = (threadId: ThreadId) =>
+    Option.isSome(sqlClient)
+      ? getOwnerTitleLock(threadId).pipe(
+          Effect.provideService(SqlClient.SqlClient, sqlClient.value),
+        )
+      : Effect.succeed(null);
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -4061,6 +4079,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
+  const scheduleAutoRetitle = Effect.fn("Orchestrator.scheduleAutoRetitle")(function* (
+    threadId: ThreadId,
+    run: OrchestrationV2Run,
+  ) {
+    if (run.status !== "completed" || run.ordinal < 2) return;
+    const settings = yield* serverSettings.getSettings;
+    if (settings.autoRetitleThreads !== true) return;
+    const commandId = CommandId.make(`command:auto-thread-title:${run.id}`);
+    const effect = pendingThreadTitleGenerationEffect(commandId, threadId, {
+      type: "auto",
+      runId: run.id,
+      runOrdinal: run.ordinal,
+    });
+    if (Option.isSome(yield* effectOutbox.get(effect.id))) return;
+    const { thread, messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+      messageRoles: ["user"],
+    });
+    const ownerLock = yield* readOwnerTitleLock(threadId);
+    if (
+      !shouldScheduleAutoRetitle({
+        autoRetitleThreads: settings.autoRetitleThreads,
+        thread,
+        run,
+        messages,
+        ownerLock,
+      })
+    ) {
+      return;
+    }
+    yield* writeSystemEvents([], [effect]);
+  });
+
   // A steer still pending after its run ended was never read: the provider marks one it read
   // completed, and one Stop dropped cancelled. It runs next, in its place among waiting messages.
   // A run completes before its turn-end checkpoint capture. Steers and queued turns advance when
@@ -5139,6 +5189,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.pull-request-watch.checks-reopen"
           | "thread.pull-request.sync"
           | "thread.title.regeneration.complete"
+          | "thread.title.agent.update"
           | "thread.runtime-mode.set"
           | "thread.interaction-mode.set"
           | "thread.model-selection.set"
@@ -5159,6 +5210,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
     if (thread.deletedAt !== null) {
+      if (
+        command.type === "thread.title.regeneration.complete" &&
+        command.autoRetitle !== undefined
+      ) {
+        return;
+      }
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -5862,6 +5919,79 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    let ownerTitleLockOp: OwnerTitleLockCommitOp | undefined;
+    let autoRetitleGuard: AutoRetitleCommitGuard | undefined;
+    let regenerationCompleteMode: "noop" | "clear_blocked" | "auto" | "apply" = "apply";
+    if (command.type === "thread.title.agent.update") {
+      const ownerLock = yield* readOwnerTitleLock(command.threadId).pipe(mapDispatchError(command));
+      const refusal =
+        ownerLock !== null
+          ? `Thread ${command.threadId} has an owner-locked title ("${ownerLock.lockedTitle}") and cannot be modified by an agent.`
+          : thread.titleRenamed === true
+            ? `Thread ${command.threadId} has a protected title ("${thread.title}") and cannot be modified by an agent.`
+            : thread.titleRegeneration != null
+              ? `Thread ${command.threadId} has a pending title regeneration and cannot be modified by an agent.`
+              : command.action === "rename" && command.title === undefined
+                ? "Missing title for agent rename."
+                : undefined;
+      if (refusal !== undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: refusal,
+        });
+      }
+    }
+    if (command.type === "thread.title.regeneration.complete") {
+      if (command.autoRetitle !== undefined) {
+        const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
+        const ownerLock = yield* readOwnerTitleLock(command.threadId).pipe(
+          mapDispatchError(command),
+        );
+        const nextTitle = command.title?.trim();
+        if (
+          settings.autoRetitleThreads === true &&
+          isAutoRetitleThreadEligible(thread) &&
+          thread.title === command.autoRetitle.expectedTitle &&
+          nextTitle !== undefined &&
+          nextTitle.length > 0 &&
+          command.title !== thread.title &&
+          ownerLock === null
+        ) {
+          const { runs, messages } = yield* loadProjectionForCommand(
+            command,
+            ["runs", "messages"],
+            { messageRoles: ["user"] },
+          );
+          if (
+            isAutoRetitleRunCurrent({
+              runs,
+              messages,
+              runId: command.autoRetitle.runId,
+              runOrdinal: command.autoRetitle.runOrdinal,
+            })
+          ) {
+            regenerationCompleteMode = "auto";
+            autoRetitleGuard = { ...command.autoRetitle, nextTitle: command.title! };
+          } else {
+            regenerationCompleteMode = "noop";
+          }
+        } else {
+          regenerationCompleteMode = "noop";
+        }
+      } else if (thread.titleRegeneration?.requestId !== command.requestId) {
+        regenerationCompleteMode = "noop";
+      } else if (command.initiatedBy !== "owner") {
+        const ownerLock = yield* readOwnerTitleLock(command.threadId).pipe(
+          mapDispatchError(command),
+        );
+        if (ownerLock !== null || thread.titleRenamed === true) {
+          regenerationCompleteMode = "clear_blocked";
+        }
+      } else if (command.title !== undefined && command.title !== thread.title) {
+        ownerTitleLockOp = { type: "clear" };
+      }
+    }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -6101,10 +6231,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       : []),
                   ],
                 }),
-            ...(command.regenerateTitle === true
-              ? { titleRegeneration: { requestId: command.commandId, startedAt: now } }
-              : command.regenerateTitle === false || command.title !== undefined
-                ? { titleRegeneration: null }
+            ...(command.title !== undefined || command.regenerateTitle === false
+              ? { titleRegeneration: null }
+              : command.regenerateTitle === true
+                ? { titleRegeneration: { requestId: command.commandId, startedAt: now } }
                 : {}),
             updatedAt: now,
           };
@@ -6451,28 +6581,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 }),
             updatedAt: thread.updatedAt,
           };
-        case "thread.title.regeneration.complete":
-          return thread.titleRegeneration?.requestId === command.requestId
-            ? {
+        case "thread.title.agent.update":
+          return command.action === "rename"
+            ? { ...thread, title: command.title!, titleRenamed: false, updatedAt: now }
+            : {
                 ...thread,
-                ...(command.title === undefined
-                  ? thread.titleRenamed === true
-                    ? {}
-                    : { titleRenamed: false }
-                  : { title: command.title, titleRenamed: false }),
-                ...(command.outcome === undefined
-                  ? {}
-                  : {
-                      lastTitleRegeneration: {
-                        ...command.outcome,
-                        requestId: command.requestId,
-                        completedAt: now,
-                      },
-                    }),
-                titleRegeneration: null,
+                titleRegeneration: { requestId: command.commandId, startedAt: now },
                 updatedAt: now,
-              }
-            : thread;
+              };
+        case "thread.title.regeneration.complete":
+          if (regenerationCompleteMode === "noop") return thread;
+          if (regenerationCompleteMode === "auto") {
+            return { ...thread, title: command.title!, titleRenamed: false, updatedAt: now };
+          }
+          if (regenerationCompleteMode === "clear_blocked") {
+            return { ...thread, titleRegeneration: null, updatedAt: now };
+          }
+          return {
+            ...thread,
+            ...(command.title === undefined || command.title === thread.title
+              ? thread.titleRenamed === true
+                ? {}
+                : { titleRenamed: false }
+              : { title: command.title, titleRenamed: false }),
+            ...(command.outcome === undefined
+              ? {}
+              : {
+                  lastTitleRegeneration: {
+                    ...command.outcome,
+                    requestId: command.requestId,
+                    completedAt: now,
+                  },
+                }),
+            titleRegeneration: null,
+            updatedAt: now,
+          };
         case "thread.runtime-mode.set":
           return { ...thread, runtimeMode: command.runtimeMode, updatedAt: now };
         case "thread.interaction-mode.set":
@@ -6487,6 +6630,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
       }
     })();
+    if (command.type === "thread.title.regeneration.complete" && updatedThread === thread) {
+      return;
+    }
+    if (command.type === "thread.metadata.update" && command.title !== undefined) {
+      ownerTitleLockOp = { type: "lock", title: updatedThread.title, lockedBy: "owner" };
+    }
     if (command.type === "thread.pull-request-watch.checks-reopen") {
       if (updatedThread === thread) return;
       yield* emit(
@@ -6561,6 +6710,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.marked-unread" as const;
         case "thread.workspace.move":
         case "thread.metadata.update":
+        case "thread.title.agent.update":
         case "thread.title.regeneration.complete":
           return "thread.metadata-updated" as const;
         case "thread.pull-request.link":
@@ -6639,6 +6789,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Queued even while no session is live: it runs after any in-flight turn start publishes one.
     if (
       (command.type === "thread.metadata.update" ||
+        command.type === "thread.title.agent.update" ||
         command.type === "thread.title.regeneration.complete") &&
       updatedThread.title !== thread.title
     ) {
@@ -6653,11 +6804,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
     }
 
-    if (command.type === "thread.metadata.update" && command.regenerateTitle === true) {
+    if (
+      command.type === "thread.metadata.update" &&
+      command.regenerateTitle === true &&
+      command.title === undefined
+    ) {
       yield* Ref.update(effects, (existing) => [
         ...existing,
         pendingThreadTitleGenerationEffect(command.commandId, command.threadId, {
           type: "regenerate",
+          initiatedBy: "owner",
+        }),
+      ]);
+    }
+    if (command.type === "thread.title.agent.update" && command.action === "regenerate_title") {
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        pendingThreadTitleGenerationEffect(command.commandId, command.threadId, {
+          type: "regenerate",
+          initiatedBy: "agent",
         }),
       ]);
     }
@@ -6885,6 +7050,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }
+    return { ownerTitleLockOp, autoRetitleGuard };
   });
 
   const dispatchProviderSessionDetach = Effect.fn("orchestrationV2.dispatch.providerSessionDetach")(
@@ -18437,6 +18603,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly reason: string;
       };
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
+      readonly ownerTitleLockOp?: OwnerTitleLockCommitOp;
+      readonly autoRetitleGuard?: AutoRetitleCommitGuard;
     },
     OrchestratorV2Error
   > {
@@ -18456,6 +18624,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
+    let ownerTitleLockOp: OwnerTitleLockCommitOp | undefined;
+    let autoRetitleGuard: AutoRetitleCommitGuard | undefined;
     switch (command.type) {
       case "thread.create": {
         yield* dispatchThreadCreate(command, events);
@@ -18746,6 +18916,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pull-request.watch":
       case "thread.pull-request.sync":
       case "thread.title.regeneration.complete":
+      case "thread.title.agent.update": {
+        const titleCommit = yield* dispatchThreadMutation(command, events, effects);
+        ownerTitleLockOp = titleCommit?.ownerTitleLockOp;
+        autoRetitleGuard = titleCommit?.autoRetitleGuard;
+        break;
+      }
       case "thread.workspace.move":
       case "thread.runtime-mode.set":
       case "thread.interaction-mode.set":
@@ -18786,7 +18962,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const thread = yield* refuseNativeSubagentMessage(command);
           yield* refuseMovedThread(command, thread.handoff);
         }
-        yield* dispatchThreadMutation(command, events, effects);
+        const titleCommit = yield* dispatchThreadMutation(command, events, effects);
+        ownerTitleLockOp = titleCommit?.ownerTitleLockOp;
         if (continuation !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(continuation, events, effects);
           yield* recordSubagentFollowup(continuation, events).pipe(mapDispatchError(command));
@@ -19130,6 +19307,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(updateDelegatedCompletionOnlyRunId === undefined
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
+      ...(ownerTitleLockOp === undefined ? {} : { ownerTitleLockOp }),
+      ...(autoRetitleGuard === undefined ? {} : { autoRetitleGuard }),
     };
   });
 
@@ -19273,6 +19452,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          command.type === "thread.title.regeneration.complete" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
@@ -19309,6 +19489,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // The steer was already accepted. Its pending message drives recovery until
           // a follow-up commits, so a failed plan must not consume its command ID.
           if (command.type === "message.dispatch" && command.steerFollowUpOfRunId !== undefined) {
+            return yield* cause;
+          }
+          // Completion retries reuse a deterministic commandId; persisting a rejection on a
+          // transient planning/lock-read error would permanently strand titleRegeneration.
+          if (command.type === "thread.title.regeneration.complete") {
             return yield* cause;
           }
           const rejectedAt = yield* DateTime.now;
@@ -19427,6 +19612,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...(plan.ownerTitleLockOp === undefined ? {} : { ownerTitleLockOp: plan.ownerTitleLockOp }),
+        ...(plan.autoRetitleGuard === undefined ? {} : { autoRetitleGuard: plan.autoRetitleGuard }),
       })
       .pipe(
         Effect.mapError(
@@ -19863,6 +20050,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* threadDispatch.withLock(threadId, retitleVoiceThread(threadId, run)).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to retitle a voice thread", {
+              threadId,
+              runId: run.id,
+              cause,
+            }),
+          ),
+        );
+        yield* threadDispatch.withLock(threadId, scheduleAutoRetitle(threadId, run)).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to schedule background thread auto-retitle", {
               threadId,
               runId: run.id,
               cause,

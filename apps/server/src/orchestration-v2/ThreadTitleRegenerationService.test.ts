@@ -18,8 +18,10 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { getOwnerTitleLock, lockOwnerThreadTitle } from "../jeongu/ownerTitleLock.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -402,7 +404,7 @@ describe("ThreadTitleRegenerationService", () => {
         assert.equal(armed.thread.titleRegeneration?.requestId, firstRequest);
         assert.deepEqual(
           (yield* outbox.listByCommandId(firstRequest)).map((effect) => effect.request),
-          [{ type: "thread-title.generate", kind: { type: "regenerate" } }],
+          [{ type: "thread-title.generate", kind: { type: "regenerate", initiatedBy: "owner" } }],
         );
 
         yield* threads.dispatch({
@@ -642,5 +644,82 @@ describe("ThreadTitleRegenerationService", () => {
         assert.isNotOk(projection.thread.titleRegeneration);
       }).pipe(Effect.provide(harness.layer));
     }),
+  );
+
+  it.effect(
+    "recovers after a transient owner-lock read failure without stranding titleRegeneration",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness();
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+
+          for (const locked of [false, true]) {
+            const key = locked ? "locked" : "unlocked";
+            const threadId = yield* createThread({
+              command: `command:title:recover:${key}:create`,
+              thread: `thread:title:recover:${key}`,
+            });
+            yield* dispatchUserMessage({
+              command: `command:title:recover:${key}:message`,
+              threadId,
+              text: "Check retry recovery",
+            });
+            const requestId = yield* armRegeneration({
+              command: `command:title:recover:${key}:arm`,
+              threadId,
+            });
+            if (locked) {
+              yield* lockOwnerThreadTitle({ threadId, title: "Seed title", lockedBy: "owner" });
+            }
+
+            yield* sql.unsafe(
+              "ALTER TABLE jeongu_owner_title_locks RENAME TO jeongu_owner_title_locks_tmp",
+            );
+            const firstAttempt = yield* Effect.exit(
+              threads.dispatch({
+                type: "thread.title.regeneration.complete",
+                commandId: CommandId.make(`${requestId}:title-complete`),
+                threadId,
+                requestId,
+                title: "Transient title",
+                initiatedBy: "agent",
+              }),
+            );
+            yield* sql.unsafe(
+              "ALTER TABLE jeongu_owner_title_locks_tmp RENAME TO jeongu_owner_title_locks",
+            );
+            assert.equal(firstAttempt._tag, "Failure");
+            assert.equal((yield* threads.getThreadProjection(threadId)).thread.title, "Seed title");
+
+            yield* service.execute({
+              threadId,
+              requestId,
+              kind: { type: "regenerate", initiatedBy: "agent" },
+            });
+            const settled = (yield* threads.getThreadProjection(threadId)).thread;
+            assert.isNotOk(settled.titleRegeneration);
+            if (locked) {
+              assert.equal(settled.title, "Seed title");
+              assert.equal((yield* getOwnerTitleLock(threadId))?.lockedTitle, "Seed title");
+            } else {
+              assert.equal(settled.title, "Generated title");
+              yield* threads.dispatch({
+                type: "thread.title.agent.update",
+                commandId: CommandId.make(`command:title:recover:${key}:followup`),
+                threadId,
+                action: "rename",
+                title: "Agent follow-up",
+              });
+              assert.equal(
+                (yield* threads.getThreadProjection(threadId)).thread.title,
+                "Agent follow-up",
+              );
+            }
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }),
   );
 });

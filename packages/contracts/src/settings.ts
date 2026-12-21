@@ -1840,6 +1840,7 @@ export const ServerSettings = Schema.Struct({
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** Compact large settled subagent raw tool outputs in statev2.sqlite; edit in settings.json. */
   sqliteRetentionEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  autoRetitleThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2569,6 +2570,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
   sqliteRetentionEnabled: Schema.optionalKey(Schema.Boolean),
+  autoRetitleThreads: Schema.optionalKey(Schema.Boolean),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

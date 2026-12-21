@@ -22,6 +22,11 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import {
+  filterAutoRetitleContextMessages,
+  isAutoRetitleRunCurrent,
+  isAutoRetitleThreadEligible,
+} from "../jeongu/autoRetitle.ts";
 import { decideAutoRetitle, getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -41,7 +46,11 @@ export class ThreadTitleRegenerationService extends Context.Service<
       readonly requestId: CommandId;
       readonly kind:
         | { readonly type: "initial"; readonly messageId: MessageId }
-        | { readonly type: "regenerate" };
+        | {
+            readonly type: "regenerate";
+            readonly initiatedBy?: "owner" | "agent" | "system" | undefined;
+          }
+        | { readonly type: "auto"; readonly runId: RunId; readonly runOrdinal: number };
     }) => Effect.Effect<
       void,
       | OrchestratorV2Error
@@ -91,7 +100,12 @@ const make = Effect.gen(function* () {
   const complete = (input: {
     readonly threadId: ThreadId;
     readonly requestId: CommandId;
-    readonly kind: { readonly type: "initial" | "regenerate" };
+    readonly kind:
+      | { readonly type: "initial" }
+      | {
+          readonly type: "regenerate";
+          readonly initiatedBy?: "owner" | "agent" | "system" | undefined;
+        };
     readonly outcome: Outcome;
   }) =>
     threads
@@ -103,6 +117,9 @@ const make = Effect.gen(function* () {
         ...(input.outcome.status === "renamed" ? { title: input.outcome.title } : {}),
         ...(input.kind.type === "regenerate"
           ? {
+              ...(input.kind.initiatedBy === undefined
+                ? {}
+                : { initiatedBy: input.kind.initiatedBy }),
               outcome: {
                 status: input.outcome.status,
                 ...(input.outcome.status === "failed" ? { message: input.outcome.message } : {}),
@@ -156,9 +173,155 @@ const make = Effect.gen(function* () {
       : { title, history: context.message };
   });
 
+  const isOwnerLockBlocked = (threadId: ThreadId, reason: string) =>
+    Option.isNone(sqlClient)
+      ? Effect.succeed(false)
+      : getOwnerTitleLock(threadId).pipe(
+          Effect.provideService(SqlClient.SqlClient, sqlClient.value),
+          Effect.map((ownerLock) => ownerLock !== null),
+          Effect.catchTags({
+            SqlError: (error) =>
+              Effect.logWarning(`Failed to read owner title lock; skipping ${reason}`, {
+                threadId,
+                cause: error,
+              }).pipe(Effect.as(true)),
+          }),
+        );
+
+  const loadAutoRetitleCandidate = Effect.fn(
+    "ThreadTitleRegenerationService.loadAutoRetitleCandidate",
+  )(function* (input: {
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly runOrdinal: number;
+  }) {
+    const settingsSnapshot = yield* serverSettings.getSettings;
+    if (settingsSnapshot.autoRetitleThreads !== true) return null;
+    const projection = yield* threads
+      .getThreadRecords(input.threadId, ["messages", "runs"], {
+        messageRoles: ["user", "assistant"],
+      })
+      .pipe(
+        Effect.catchTags({
+          OrchestratorProjectionError: (error) =>
+            isProjectionStoreThreadNotFoundError(error.cause)
+              ? Effect.succeed(null)
+              : Effect.fail(error),
+        }),
+      );
+    if (
+      projection === null ||
+      !isAutoRetitleThreadEligible(projection.thread) ||
+      !isAutoRetitleRunCurrent({
+        runs: projection.runs,
+        messages: projection.messages,
+        runId: input.runId,
+        runOrdinal: input.runOrdinal,
+      }) ||
+      (yield* isOwnerLockBlocked(input.threadId, "auto-retitle"))
+    ) {
+      return null;
+    }
+    return { settingsSnapshot, projection };
+  });
+
+  const executeAuto = Effect.fn("ThreadTitleRegenerationService.executeAuto")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly requestId: CommandId;
+    readonly runId: RunId;
+    readonly runOrdinal: number;
+  }) {
+    const candidate = yield* loadAutoRetitleCandidate(input);
+    if (candidate === null) return;
+    const { settingsSnapshot, projection } = candidate;
+    const project = yield* projects.get(projection.thread.projectId);
+    if (Option.isNone(project)) return;
+    const context = formatThreadTitleContext(
+      filterAutoRetitleContextMessages({
+        runs: projection.runs,
+        messages: projection.messages,
+        maxRunOrdinal: input.runOrdinal,
+      }),
+    );
+    const inherited = yield* forkSource(projection.thread).pipe(
+      Effect.catchTags({
+        OrchestratorProjectionError: (error) =>
+          isProjectionStoreThreadNotFoundError(error.cause) ? Effect.undefined : Effect.fail(error),
+      }),
+    );
+    if (
+      context.message.length === 0 &&
+      context.attachments.length === 0 &&
+      inherited === undefined
+    ) {
+      return;
+    }
+    const settings = resolveProjectSettings(settingsSnapshot, projection.thread.projectId).settings;
+    const worktreePath = projection.thread.worktreePath;
+    const worktreeExists =
+      worktreePath !== null &&
+      (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
+    const baseTitle = projection.thread.title;
+    const generated = yield* textGeneration
+      .generateThreadTitle({
+        cwd: worktreeExists ? worktreePath : project.value.workspaceRoot,
+        message: context.message,
+        projectTitle: project.value.title,
+        attachments: context.attachments,
+        previousTitle: baseTitle,
+        ...(inherited === undefined ? {} : { forkSource: inherited }),
+        instructions: settings.threadTitleInstructions,
+        modelSelection: settings.textGenerationModelSelection,
+        projectId: projection.thread.projectId,
+      })
+      .pipe(
+        timeoutResponse({
+          operation: "generateThreadTitle",
+          responseTimeout: INITIAL_TITLE_TIMEOUT,
+        }),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Background auto-retitle generation failed", {
+                threadId: input.threadId,
+                requestId: input.requestId,
+                cause,
+              }).pipe(Effect.as(null)),
+        ),
+      );
+    const generatedTitle = generated?.title.trim() ?? "";
+    if (
+      generatedTitle.length === 0 ||
+      generatedTitle === "New thread" ||
+      generatedTitle === baseTitle.trim()
+    ) {
+      return;
+    }
+    yield* threads
+      .dispatch({
+        type: "thread.title.regeneration.complete",
+        commandId: CommandId.make(`${input.requestId}:title-complete`),
+        threadId: input.threadId,
+        requestId: input.requestId,
+        title: generatedTitle,
+        initiatedBy: "system",
+        autoRetitle: { expectedTitle: baseTitle, runId: input.runId, runOrdinal: input.runOrdinal },
+      })
+      .pipe(Effect.asVoid);
+  });
+
   const execute: ThreadTitleRegenerationService["Service"]["execute"] = Effect.fn(
     "ThreadTitleRegenerationService.execute",
-  )(function* (input) {
+  )(function* (rawInput) {
+    if (rawInput.kind.type === "auto") {
+      return yield* executeAuto({
+        threadId: rawInput.threadId,
+        requestId: rawInput.requestId,
+        runId: rawInput.kind.runId,
+        runOrdinal: rawInput.kind.runOrdinal,
+      });
+    }
+    const input = { ...rawInput, kind: rawInput.kind };
     const outcome: Outcome | { readonly status: "stale" } = yield* Effect.gen(function* () {
       const projection = yield* threads.getThreadRecords(
         input.threadId,
@@ -169,6 +332,27 @@ const make = Effect.gen(function* () {
       );
       if (projection.thread.titleRegeneration?.requestId !== input.requestId) {
         return { status: "stale" as const };
+      }
+
+      if (input.kind.type === "regenerate" && input.kind.initiatedBy !== "owner") {
+        if (projection.thread.titleRenamed === true) {
+          return { status: "unchanged" as const };
+        }
+        if (Option.isSome(sqlClient)) {
+          const ownerLock = yield* getOwnerTitleLock(input.threadId).pipe(
+            Effect.provideService(SqlClient.SqlClient, sqlClient.value),
+            Effect.catchTags({
+              SqlError: (error) =>
+                Effect.logWarning(
+                  "Failed to read owner title lock; skipping non-owner regenerate",
+                  { threadId: input.threadId, cause: error },
+                ).pipe(Effect.as("blocked" as const)),
+            }),
+          );
+          if (ownerLock !== null) {
+            return { status: "unchanged" as const };
+          }
+        }
       }
 
       if (input.kind.type === "initial" && Option.isSome(sqlClient)) {

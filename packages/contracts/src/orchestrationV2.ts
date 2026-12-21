@@ -3916,14 +3916,6 @@ export const OrchestrationV2Command = Schema.Union([
     linkedPullRequest: Schema.optional(ThreadLinkedPullRequest),
   }),
   Schema.Struct({
-    type: Schema.Literal("thread.title.regeneration.complete"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    requestId: CommandId,
-    title: Schema.optional(TrimmedNonEmptyString),
-    outcome: Schema.optional(ThreadTitleRegenerationOutcome),
-  }),
-  Schema.Struct({
     type: Schema.Literal("thread.runtime-mode.set"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -4520,6 +4512,29 @@ const OrchestrationV2InternalCommand = Schema.Union([
         notification: OrchestrationV2Notification,
       }),
     ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.title.regeneration.complete"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: CommandId,
+    title: Schema.optional(TrimmedNonEmptyString),
+    outcome: Schema.optional(ThreadTitleRegenerationOutcome),
+    initiatedBy: Schema.optional(Schema.Literals(["owner", "agent", "system"])),
+    autoRetitle: Schema.optional(
+      Schema.Struct({
+        expectedTitle: TrimmedNonEmptyString,
+        runId: RunId,
+        runOrdinal: NonNegativeInt,
+      }),
+    ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.title.agent.update"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    action: Schema.Literals(["rename", "regenerate_title"]),
+    title: Schema.optional(TrimmedNonEmptyString),
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;
