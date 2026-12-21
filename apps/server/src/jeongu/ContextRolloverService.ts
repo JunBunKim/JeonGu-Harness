@@ -71,6 +71,92 @@ export interface RolloverEpochRecord extends Omit<
   readonly createdAt: string;
 }
 
+interface RolloverHistoryGap {
+  readonly threadId: string;
+  readonly threadRunId: string | null;
+  readonly triggerTokens: number;
+  readonly thresholdTokens: number;
+  readonly occurredAt: string;
+}
+
+const encodeThreadIds = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+export const findRolloverHistoryGaps = Effect.fn("ContextRolloverService.findRolloverHistoryGaps")(
+  function* (sql: SqlClient.SqlClient, threadIds: ReadonlyArray<string>) {
+    if (threadIds.length === 0) return [];
+    const [schema] = yield* sql<{ hasItems: number; hasEpochs: number; hasRunId: number }>`
+      SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+        AND name = 'orchestration_v2_projection_turn_items') AS hasItems,
+        COUNT(*) > 0 AS hasEpochs, COUNT(*) FILTER (WHERE name = 'thread_run_id') > 0 AS hasRunId
+      FROM pragma_table_info('jeongu_rollover_epochs')
+    `;
+    if (!schema?.hasItems) return [];
+    const ids = yield* encodeThreadIds(threadIds);
+    const handoffs = sql`
+      SELECT ti.rowid AS itemId, ti.thread_id AS threadId, ti.run_id AS threadRunId,
+        json_extract(ti.payload_json, '$.rollover.triggerTokens') AS triggerTokens,
+        json_extract(ti.payload_json, '$.rollover.thresholdTokens') AS thresholdTokens,
+        COALESCE(json_extract(ti.payload_json, '$.startedAt'), ti.updated_at) AS occurredAt
+      FROM orchestration_v2_projection_turn_items ti
+      WHERE ti.thread_id IN (SELECT value FROM json_each(${ids}))
+        AND ti.type = 'handoff' AND ti.status = 'completed' AND json_valid(ti.payload_json)
+        AND triggerTokens IS NOT NULL AND thresholdTokens IS NOT NULL
+    `;
+    if (!schema.hasEpochs) {
+      return yield* sql<RolloverHistoryGap>`
+        SELECT threadId, threadRunId, triggerTokens, thresholdTokens, occurredAt FROM (${handoffs})
+      `;
+    }
+    // Separate the joins so SQLite can index exact matches by turn on long threads.
+    const rows = yield* sql<RolloverHistoryGap & { itemId: number; epochId: number | null }>`
+      WITH handoffs AS MATERIALIZED (${handoffs}), epochs AS MATERIALIZED (
+        SELECT rowid AS epochId, thread_id, trigger_tokens, threshold_tokens, created_at,
+          ${schema.hasRunId ? sql`thread_run_id` : sql`NULL`} AS turnId
+        FROM jeongu_rollover_epochs WHERE thread_id IN (SELECT value FROM json_each(${ids}))
+      ), matches AS (
+        SELECT e.epochId, h.itemId, 1 AS exact, 0 AS distance
+        FROM epochs e JOIN handoffs h ON e.thread_id = h.threadId AND e.turnId = h.threadRunId
+        WHERE e.turnId IS NOT NULL
+        UNION ALL
+        SELECT e.epochId, h.itemId, 0, ABS(julianday(h.occurredAt) - julianday(e.created_at)) AS distance
+        FROM epochs e JOIN handoffs h ON e.thread_id = h.threadId
+          AND e.trigger_tokens = h.triggerTokens AND e.threshold_tokens = h.thresholdTokens
+        WHERE e.turnId IS NULL AND distance * 86400 <= 5
+      )
+      SELECT h.*, m.epochId FROM handoffs h LEFT JOIN matches m ON h.itemId = m.itemId
+      ORDER BY m.exact DESC, h.threadRunId IS NULL, m.distance, h.itemId, m.epochId
+    `;
+    const handoffById = new Map<number, RolloverHistoryGap>();
+    const choices = new Map<number, number[]>();
+    for (const { itemId, epochId, ...handoff } of rows) {
+      handoffById.set(itemId, handoff);
+      if (epochId === null) continue;
+      const items = choices.get(epochId);
+      if (items) items.push(itemId);
+      else choices.set(epochId, [itemId]);
+    }
+
+    // Exact epochs go first. Overlapping legacy windows may require moving a previous
+    // match to its next nearest handoff so that neither epoch masks a second item.
+    const matched = new Map<number, number[]>();
+    const assign = (items: number[], seen: Set<number>): boolean => {
+      for (const id of items) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const previous = matched.get(id);
+        if (!previous || assign(previous, seen)) {
+          matched.set(id, items);
+          return true;
+        }
+      }
+      return false;
+    };
+    for (const items of choices.values()) assign(items, new Set());
+    for (const id of matched.keys()) handoffById.delete(id);
+    return [...handoffById.values()];
+  },
+);
+
 class RolloverConflictError extends Schema.TaggedError<RolloverConflictError>()(
   "RolloverConflictError",
   { threadId: Schema.String, threadRunId: Schema.String },
