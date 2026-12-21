@@ -8,6 +8,7 @@ import type {
   WorkflowAnswerInput,
   WorkflowAnswerResult,
   WorkflowOpenQuestion,
+  WorkflowRunDetail,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -15,6 +16,9 @@ import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 type QuestionReason = { readonly for: string; readonly text: string };
 interface Attempt {
+  readonly key: string;
+  readonly draft: QuestionReason | null;
+  readonly notice?: "still_open" | "revision_changed" | undefined;
   readonly input: WorkflowAnswerInput;
   readonly outcome: Exclude<Workflows.WorkflowAnswerOutcome, "recorded">;
 }
@@ -24,6 +28,7 @@ export interface WorkflowAnswerNote {
   readonly draft: QuestionReason | null;
   readonly attempts: ReadonlyArray<Attempt>;
   readonly sending: string | null;
+  readonly checking?: boolean;
   readonly closed: boolean;
 }
 
@@ -39,6 +44,7 @@ const emptyNotes: ReadonlyMap<string, WorkflowAnswerNote> = new Map();
 const notesFamily = Atom.family((_scope: string) => Atom.make(emptyNotes).pipe(Atom.keepAlive));
 
 interface Access {
+  readonly transport: object | null;
   readonly owner: string;
   readonly sessionId: string | null;
   readonly route: string;
@@ -64,6 +70,7 @@ export const workflowAnswerRegistration = (id: EnvironmentId) =>
   );
 
 export interface WorkflowAnswerClient {
+  readonly transport: object | null;
   readonly raw: AsyncResult.AsyncResult<AuthSessionState, unknown>;
   readonly entry: Connection.ConnectionCatalogEntry | undefined;
   readonly target: Connection.ConnectionTarget | undefined;
@@ -75,7 +82,7 @@ export interface WorkflowAnswerClient {
 
 export function workflowAnswerAccess(read: (get: Atom.AtomContext) => WorkflowAnswerClient) {
   return Atom.make((get): Access | null => {
-    const { raw, entry, target, registration, permitted, blocked } = read(get);
+    const { raw, entry, target, registration, permitted, blocked, transport } = read(get);
     if (blocked || !entry?.enabled || registration == null) return null;
     if (sessionDeniesScope(raw, "orchestration:operate")) return null;
     const last = Option.getOrNull(get.self<Access | null>());
@@ -92,10 +99,10 @@ export function workflowAnswerAccess(read: (get: Atom.AtomContext) => WorkflowAn
       return null;
     }
     const owner = JSON.stringify([registration, route, sessionId]);
-    if (!target || raw.waiting || raw._tag !== "Success") {
-      return last?.owner === owner ? { ...last, canAnswer: false } : null;
+    if (!target || !transport || raw.waiting || raw._tag !== "Success") {
+      return last?.owner === owner ? { ...last, transport: null, canAnswer: false } : null;
     }
-    return { owner, route, sessionId, canAnswer: permitted, canEdit: permitted };
+    return { owner, route, sessionId, transport, canAnswer: permitted, canEdit: permitted };
   });
 }
 
@@ -108,6 +115,10 @@ export function workflowRunAnswers(
     registry: AtomRegistry.AtomRegistry,
     input: WorkflowAnswerInput,
   ) => Promise<Runtime.AtomCommandResult<WorkflowAnswerResult, unknown>>,
+  readRun: (
+    registry: AtomRegistry.AtomRegistry,
+  ) => Promise<Runtime.AtomCommandResult<WorkflowRunDetail, unknown>>,
+  refresh?: (registry: AtomRegistry.AtomRegistry) => void,
 ) {
   return Atom.make((get) => {
     const registry = get.registry;
@@ -127,14 +138,15 @@ export function workflowRunAnswers(
         sending: null,
         closed: false,
       };
-    const save = (q: WorkflowOpenQuestion, note: WorkflowAnswerNote) =>
-      atom && registry.update(atom, (all) => new Map(all).set(workflowAnswerKey(q), note));
+    const save = (key: string, note: WorkflowAnswerNote) =>
+      atom && registry.update(atom, (all) => new Map(all).set(key, note));
     const edit = (q: WorkflowOpenQuestion, draft: QuestionReason) => {
       const note = read(q);
-      if (!note.closed && current()?.canEdit) save(q, { ...note, draft });
+      if (!note.closed && current()?.canEdit) save(workflowAnswerKey(q), { ...note, draft });
     };
     const submit = async (q: WorkflowOpenQuestion, choice: Workflows.WorkflowQuestionChoice) => {
       const note = read(q);
+      if (note.checking) return;
       if (note.sending !== null || note.closed || !access?.canAnswer || !current()?.canAnswer)
         return;
       const reason = note.draft?.text.trim() ?? "";
@@ -147,26 +159,71 @@ export function workflowRunAnswers(
       );
       const answer = { choice: choice.value, reason };
       const input = Workflows.workflowAnswerInput(q, answer, retry?.input ?? null, newId);
-      save(q, { ...note, sending: choice.value });
+      const key = workflowAnswerKey(q);
+      save(key, { ...note, sending: choice.value });
       const result = await send(registry, input);
       const told = Workflows.workflowAnswerOutcome(result);
       // A refused retry says nothing about whether the first send reached the server.
       const outcome = told === "failed" && retry?.outcome === "unconfirmed" ? "unconfirmed" : told;
-      const latest = read(q);
+      settle(read(q), { key, input, draft: note.draft }, retry, outcome);
+      if (outcome !== "recorded") refresh?.(registry);
+      if (outcome !== "recorded" && current()) return { result, outcome };
+    };
+    const settle = (
+      latest: WorkflowAnswerNote,
+      attempt: Omit<Attempt, "outcome">,
+      retry: Attempt | undefined,
+      outcome: Workflows.WorkflowAnswerOutcome,
+    ) => {
       const others = latest.attempts.filter((attempt) => attempt !== retry);
       const recorded = outcome === "recorded";
-      save(q, {
+      save(attempt.key, {
         ...latest,
         sending: null,
-        closed: recorded || outcome === "not_open",
-        draft: recorded && latest.draft === note.draft ? null : latest.draft,
+        checking: false,
+        closed: attempt.notice
+          ? attempt.notice === "revision_changed"
+          : latest.closed || recorded || outcome === "not_open",
+        draft: recorded && latest.draft === attempt.draft ? null : latest.draft,
         attempts: recorded
           ? others
               .filter(({ input }) => input.reason !== undefined)
-              .map((attempt) => ({ ...attempt, outcome: "not_open" }))
-          : [...others, { input, outcome }],
+              .map((other) => ({ ...other, notice: undefined, outcome: "not_open" }))
+          : [...others, { ...attempt, outcome }],
       });
-      if (!recorded && current()) return { result, outcome };
+    };
+    const retryConfirmation = async (attempt: Attempt) => {
+      const { key, input } = attempt;
+      const transport = current()?.transport;
+      const valid = () => {
+        const note = atom && registry.get(atom).get(key);
+        const active = current();
+        if (!transport || !active?.canAnswer || active.transport !== transport) return null;
+        if (attempt.outcome !== "unconfirmed" || input.submission === undefined) return null;
+        return note?.sending === null && note.attempts.includes(attempt) ? note : null;
+      };
+      const note = valid();
+      if (!note || note.checking) return;
+      save(key, { ...note, checking: true });
+      try {
+        const check = Workflows.inspectWorkflowRetryRead(input, await readRun(registry));
+        if (!valid()) return;
+        const told =
+          check.kind === "safe_to_retry"
+            ? Workflows.workflowAnswerOutcome(await send(registry, input))
+            : "unconfirmed";
+        const latest = valid();
+        if (!latest) return;
+        const notice =
+          check.kind === "still_open" || check.kind === "revision_changed" ? check.kind : undefined;
+        const outcome = told === "failed" ? "unconfirmed" : told;
+        settle(latest, { ...attempt, notice }, attempt, outcome);
+        return check;
+      } finally {
+        const latest = atom && registry.get(atom).get(key);
+        if (latest?.checking) save(key, { ...latest, checking: false });
+        refresh?.(registry);
+      }
     };
     return {
       notes: atom ? get(atom) : emptyNotes,
@@ -174,6 +231,7 @@ export function workflowRunAnswers(
       canEdit: access?.canEdit ?? false,
       edit,
       submit,
+      retryConfirmation,
       sessionId: access?.sessionId ?? null,
       scope,
     };
