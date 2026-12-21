@@ -4,7 +4,8 @@ import { ArchiveIcon, RotateCcwIcon } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 
-const ROW = "flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs";
+const ROW =
+  "flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-1.5 text-xs";
 const MUTED = "mt-1 text-xs text-muted-foreground";
 const LIST = "mt-1 flex flex-col gap-1.5";
 const HEAD = "text-xs font-medium text-foreground";
@@ -27,17 +28,26 @@ export function JeonGuSetupScanCard(p: {
   const noRetire = !p.canRetire || p.busy !== null;
   const noRestore = !p.canRestore || p.busy !== null;
   return (
-    <section className="flex flex-col gap-2 rounded-lg border bg-card p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          1. Read-Only Workspace Scan
-        </h2>
+    <section className="flex flex-col gap-3 rounded-xl border bg-muted/30 p-4 wrap-anywhere">
+      <div className="flex flex-wrap items-center gap-3">
+        <span
+          aria-hidden="true"
+          className="grid size-9 place-items-center rounded-lg bg-primary/15 text-lg text-primary"
+        >
+          ★
+        </span>
+        <div className="me-auto">
+          <h2 className="text-sm font-semibold">Setup Architect</h2>
+          <p className="text-xs text-muted-foreground">Read-only workspace scan</p>
+        </div>
         <div className="flex flex-wrap gap-1.5">
-          <Badge variant="outline">{data.isGitRepo ? "Git repo" : "Non-Git folder"}</Badge>
+          <Badge variant="outline">{data.isGitRepo ? "Git repo" : "Non-Git"}</Badge>
           <Badge variant="outline">
-            {data.hasDecisionsMd ? "decisions.md found" : "No decisions.md"}
+            {data.hasDecisionsMd ? "decisions.md" : "No decisions.md"}
           </Badge>
-          <Badge variant="outline">{data.workflowFileName}</Badge>
+          <Badge variant="info">
+            <span className="max-w-48 truncate">{data.workflowFileName}</span>
+          </Badge>
         </div>
       </div>
       {holds.length > 0 && (
@@ -58,13 +68,22 @@ export function JeonGuSetupScanCard(p: {
         </ul>
       )}
       {data.decisionsExcerpt && (
-        <pre className="max-h-28 overflow-auto whitespace-pre-wrap rounded-md bg-muted/40 p-2.5 font-mono text-2xs text-muted-foreground">
+        <pre
+          aria-label="decisions.md excerpt"
+          className="max-h-28 overflow-auto whitespace-pre-wrap rounded-md bg-card p-3 font-mono text-xs leading-relaxed"
+        >
           {data.decisionsExcerpt}
         </pre>
       )}
       <p className="text-xs text-muted-foreground">{gitNote}</p>
-      {(data.activeBots.length > 0 || data.retiredBots.length > 0) && (
-        <div className="grid gap-3 pt-1 sm:grid-cols-2">
+      <details
+        open={data.activeBots.length > 0 || data.retiredBots.length > 0}
+        className="border-t pt-3"
+      >
+        <summary className="cursor-pointer text-xs font-medium">
+          Active bots ({data.activeBots.length}) · Retired bots ({data.retiredBots.length})
+        </summary>
+        <div className="grid gap-3 pt-3 sm:grid-cols-2">
           <div>
             <div className={HEAD}>Active bots</div>
             {data.activeBots.length === 0 ? (
@@ -97,7 +116,7 @@ export function JeonGuSetupScanCard(p: {
                 {data.retiredBots.map((r) => (
                   <li key={r.archiveId} className={ROW}>
                     <span className="truncate">{`${r.name ?? r.botId} (${r.botId})`}</span>
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       <Button
                         size="xs"
                         variant="outline"
@@ -124,7 +143,7 @@ export function JeonGuSetupScanCard(p: {
             )}
           </div>
         </div>
-      )}
+      </details>
     </section>
   );
 }

@@ -72,7 +72,9 @@ const useDraft = () => useState(EMPTY_DRAFT);
 function Workspace({ target }: { target: Target | undefined }) {
   const state = useDraft();
   return target ? (
-    <SetupBody member={target.member} projectKey={target.projectKey} state={state} />
+    <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <SetupBody member={target.member} projectKey={target.projectKey} state={state} />
+    </div>
   ) : (
     <p className="p-4 text-xs text-muted-foreground">
       The selected workspace is disconnected or unavailable.
@@ -221,7 +223,7 @@ function SetupBody({ projectKey, member, state }: Target & { state: ReturnType<t
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
       <JeonGuSetupScanCard
         data={data}
         canRetire={canRetire}
@@ -261,6 +263,7 @@ function SetupBody({ projectKey, member, state }: Target & { state: ReturnType<t
         error={err}
         note={note}
         applied={applied}
+        blueprint={validation.ok ? validation.value : null}
         rendered={rendered}
         diffLines={diffLines}
         onApprove={onApprove}
@@ -306,31 +309,30 @@ export function JeonGuSetupArchitectView(p: {
             Sidebar
           </Button>
         )}
-        <h1 className="min-w-0 truncate text-sm font-medium text-foreground">Setup Architect</h1>
-        <Button className="ms-auto shrink-0" size="xs" variant="ghost" render={<Link to="/bots" />}>
-          All Bots
-        </Button>
-      </WorkspacePageHeader>
-      {targets.length > 0 && (
-        <div className="flex shrink-0 items-center gap-2 border-b bg-muted/15 px-4 py-1.5">
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-sm font-semibold">Setup Architect</h1>
+          <p className="truncate text-xs text-muted-foreground">
+            Consult-first team creation – review workspace boundaries, checks &amp; full script diff
+          </p>
+        </div>
+        {targets.length > 0 && (
           <Select value={target?.key ?? ""} onValueChange={(v) => v && setPicked({ base, key: v })}>
-            <SelectTrigger
-              size="sm"
-              className="w-auto max-w-60 min-w-0 sm:max-w-96"
-              aria-label="Workspace"
-            >
+            <SelectTrigger size="sm" className="w-auto max-w-1/3 min-w-0" aria-label="Workspace">
               <SelectValue>{target?.label ?? "Workspace unavailable"}</SelectValue>
             </SelectTrigger>
             <SelectPopup alignItemWithTrigger={false}>
               {targets.map((t) => (
                 <SelectItem key={t.key} value={t.key}>
-                  {t.label}
+                  <span className="block max-w-[80vw] wrap-anywhere">{t.label}</span>
                 </SelectItem>
               ))}
             </SelectPopup>
           </Select>
-        </div>
-      )}
+        )}
+        <Button size="xs" variant="ghost" render={<Link to="/bots" />}>
+          All Bots
+        </Button>
+      </WorkspacePageHeader>
       {picked.key || project ? (
         <Workspace key={picked.key} target={target} />
       ) : (

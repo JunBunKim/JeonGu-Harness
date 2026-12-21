@@ -13,13 +13,14 @@ export type SetupMakerRow = {
   roots: string;
 };
 const PRESETS = [
-  ["default", "Claude Sonnet 5.5 (Host-enforced read-only)"],
-  ["fast-gemini", "Gemini 4 Neon (Detect-and-stop)"],
+  ["default", "Claude Sonnet 5.5", "Host-enforced read-only"],
+  ["fast-gemini", "Gemini 4 Neon", "Detect-and-stop (after the fact)"],
 ] as const;
 const FIELDS = [
-  ["id", "id (e.g. copywriter)", "id"],
-  ["name", "Display name", "name"],
-  ["job", "One-line job", "job"],
+  ["id", "ID", "copywriter"],
+  ["name", "Display name", "Copywriter"],
+  ["job", "One-line job", "Draft product copy"],
+  ["roots", "Write roots (comma-separated)", "drafts, copy"],
 ] as const;
 const sameArgs = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
   a.length === b.length && a.every((v, i) => v === b[i]);
@@ -49,37 +50,40 @@ export function JeonGuSetupConfigCard(p: {
   include(p.saved?.cliCheckCommand, p.saved?.cliCheckArgs);
   include(p.cliCmd, p.cliArgs);
   return (
-    <section className="flex flex-col gap-3 rounded-lg border bg-card p-4">
-      <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        2. Three questions about your team
-      </h2>
-      <div className="flex flex-col gap-1.5">
-        <div className="text-xs font-medium text-foreground">Who should coordinate the team?</div>
-        <div className="flex flex-wrap gap-2">
-          {PRESETS.map(([id, lbl]) => (
-            <Button
-              key={id}
-              size="xs"
-              disabled={p.disabled}
-              variant={p.preset === id ? "default" : "outline"}
-              onClick={() => p.onPreset(id)}
-            >
-              {lbl}
-            </Button>
+    <section className="flex flex-col gap-4 rounded-xl border bg-card p-4">
+      <div className="flex flex-col gap-2">
+        <h2 className="text-sm font-semibold">Who should coordinate the team?</h2>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {PRESETS.map(([id, name, enforcement]) => (
+            <div key={id} className="rounded-lg border bg-muted/20 p-3 text-xs">
+              <Button
+                size="sm-pill"
+                disabled={p.disabled}
+                aria-pressed={p.preset === id}
+                aria-describedby={`enforcement-${id}`}
+                variant={p.preset === id ? "default" : "outline"}
+                onClick={() => p.onPreset(id)}
+              >
+                {name}
+              </Button>
+              <p id={`enforcement-${id}`} className="mt-1.5 text-muted-foreground">
+                {enforcement}
+              </p>
+            </div>
           ))}
         </div>
         {p.preset === "fast-gemini" && (
-          <p className="text-xs text-warning">
-            Detect-and-stop (after the fact): a write can land before the cancel takes effect.
+          <p role="alert" className="rounded-md bg-warning/10 p-2 text-xs text-warning-foreground">
+            Gemini can write a file before cancellation takes effect.
           </p>
         )}
       </div>
 
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">
             What should each maker do, and where can approved work go?
-          </span>
+          </h2>
           <Button
             size="xs"
             variant="outline"
@@ -91,77 +95,90 @@ export function JeonGuSetupConfigCard(p: {
           </Button>
         </div>
         {p.makers.map((m, idx) => (
-          <div key={m.rowKey} className="grid gap-2 rounded-md border p-2.5 sm:grid-cols-4">
-            {FIELDS.map(([field, ph, lbl]) => (
-              <Input
-                key={field}
-                aria-label={`Maker ${idx + 1} ${lbl}`}
-                disabled={p.disabled}
-                placeholder={ph}
-                value={m[field]}
-                onChange={(e) => p.onUpdateMaker(idx, { [field]: e.target.value })}
-              />
-            ))}
-            <div className="flex items-center gap-1">
-              <Input
-                aria-label={`Maker ${idx + 1} writeRoots`}
-                disabled={p.disabled}
-                placeholder="writeRoots (comma-separated)"
-                value={m.roots}
-                onChange={(e) => p.onUpdateMaker(idx, { roots: e.target.value })}
-              />
+          <div key={m.rowKey} className="rounded-lg border bg-muted/20 p-3">
+            <div className="mb-2 flex min-h-6 items-center justify-between">
+              <h3 className="text-xs font-semibold">Maker #{idx + 1}</h3>
               {p.makers.length > 1 && (
                 <Button
                   size="xs"
                   variant="ghost"
                   disabled={p.disabled}
-                  aria-label="Remove maker"
+                  aria-label={`Remove maker ${idx + 1}`}
                   onClick={() => p.onRemoveMaker(idx)}
                 >
                   <Trash2Icon className="size-3.5" />
+                  Remove
                 </Button>
               )}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {FIELDS.map(([field, label, placeholder]) => (
+                <label key={field} className="grid gap-1 text-xs text-muted-foreground">
+                  {label}
+                  <Input
+                    aria-label={`Maker ${idx + 1} ${label}`}
+                    disabled={p.disabled}
+                    placeholder={placeholder}
+                    value={m[field]}
+                    onChange={(e) => p.onUpdateMaker(idx, { [field]: e.target.value })}
+                  />
+                </label>
+              ))}
             </div>
           </div>
         ))}
       </div>
 
-      <div className="text-xs font-medium text-foreground">How should drafts be checked?</div>
-      <div className="flex flex-wrap items-center gap-3 text-xs">
-        <label className="flex items-center gap-1.5">
-          <input
-            type="checkbox"
-            disabled={p.disabled || !p.cliCmd}
-            checked={p.blindCritic && Boolean(p.cliCmd)}
-            onChange={(e) => p.onBlindCritic(e.target.checked)}
-          />
+      <div className="flex flex-col gap-2">
+        <h2 className="text-sm font-semibold">How should drafts be checked?</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          {checkers.map((chk) => {
+            const selected = p.cliCmd === chk.command && sameArgs(p.cliArgs, chk.args);
+            return (
+              <Button
+                key={`${chk.label}:${chk.command}:${chk.args.join("\0")}`}
+                size="xs-multiline"
+                disabled={p.disabled}
+                aria-pressed={selected}
+                variant={selected ? "default" : "outline"}
+                onClick={() => p.onSelectCli(chk.command, chk.args)}
+              >
+                <span className="max-w-56 wrap-anywhere">{`CLI: ${chk.label}`}</span>
+              </Button>
+            );
+          })}
+          {p.cliCmd && (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={p.disabled}
+              onClick={() => p.onSelectCli("", [])}
+            >
+              Clear CLI check
+            </Button>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {[false, true].map((critic) => (
+            <Button
+              key={String(critic)}
+              size="sm-pill"
+              disabled={p.disabled || !p.cliCmd}
+              aria-pressed={Boolean(p.cliCmd) && p.blindCritic === critic}
+              variant={p.cliCmd && p.blindCritic === critic ? "default" : "outline"}
+              onClick={() => p.onBlindCritic(critic)}
+            >
+              {critic ? "Cross-family blind critic" : "CLI check only"}
+            </Button>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">
           {p.cliCmd
-            ? "Cross-family blind critic (read-only)"
-            : "Cross-family blind critic (select a CLI checker first)"}
-        </label>
-        {checkers.map((chk) => (
-          <Button
-            key={`${chk.label}:${chk.command}:${chk.args.join("\0")}`}
-            size="xs"
-            disabled={p.disabled}
-            variant={
-              p.cliCmd === chk.command && sameArgs(p.cliArgs, chk.args) ? "secondary" : "outline"
-            }
-            onClick={() => p.onSelectCli(chk.command, chk.args)}
-          >
-            {`CLI: ${chk.label}`}
-          </Button>
-        ))}
-        {p.cliCmd && (
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={p.disabled}
-            onClick={() => p.onSelectCli("", [])}
-          >
-            Clear CLI check
-          </Button>
-        )}
+            ? "The optional read-only blind critic reviews drafts after the CLI check passes."
+            : checkers.length
+              ? "Select a CLI checker first to enable the read-only blind critic."
+              : "No CLI checker detected. The read-only blind critic requires a CLI check."}
+        </p>
       </div>
     </section>
   );
