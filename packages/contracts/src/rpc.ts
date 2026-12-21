@@ -461,6 +461,8 @@ import {
   WorkflowAnswerInput,
   WorkflowAppendRoomNoteInput,
   WorkflowAppendRoomNoteResult,
+  WorkflowApplyTeamBlueprintInput,
+  WorkflowApplyTeamBlueprintResult,
   WorkflowEnforcementStatus,
   WorkflowGetThreadEnforcementInput,
   WorkflowListByTagInput,
@@ -468,6 +470,12 @@ import {
   WorkflowRehashQuestionInput,
   WorkflowRehashQuestionResult,
   WorkflowRequestError,
+  WorkflowRestoreRetiredBotInput,
+  WorkflowRestoreRetiredBotResult,
+  WorkflowRetireBotInput,
+  WorkflowRetireBotResult,
+  WorkflowScanWorkspaceForSetupInput,
+  WorkflowScanWorkspaceForSetupResult,
   WorkflowStartInput,
   WorkflowStartResult,
   WorkflowDefinitionChangeResult,
@@ -740,6 +748,10 @@ export const WS_METHODS = {
   workflowsGetDefinition: "workflows.getDefinition",
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
+  workflowsScanWorkspaceForSetup: "workflows.scanWorkspaceForSetup",
+  workflowsApplyTeamBlueprint: "workflows.applyTeamBlueprint",
+  workflowsRetireBot: "workflows.retireBot",
+  workflowsRestoreRetiredBot: "workflows.restoreRetiredBot",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
@@ -2715,6 +2727,30 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const WsWorkflowsScanWorkspaceForSetupRpc = Rpc.make(WS_METHODS.workflowsScanWorkspaceForSetup, {
+  payload: WorkflowScanWorkspaceForSetupInput,
+  success: WorkflowScanWorkspaceForSetupResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsApplyTeamBlueprintRpc = Rpc.make(WS_METHODS.workflowsApplyTeamBlueprint, {
+  payload: WorkflowApplyTeamBlueprintInput,
+  success: WorkflowApplyTeamBlueprintResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsRetireBotRpc = Rpc.make(WS_METHODS.workflowsRetireBot, {
+  payload: WorkflowRetireBotInput,
+  success: WorkflowRetireBotResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsRestoreRetiredBotRpc = Rpc.make(WS_METHODS.workflowsRestoreRetiredBot, {
+  payload: WorkflowRestoreRetiredBotInput,
+  success: WorkflowRestoreRetiredBotResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2961,6 +2997,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
+  WsWorkflowsScanWorkspaceForSetupRpc,
+  WsWorkflowsApplyTeamBlueprintRpc,
+  WsWorkflowsRetireBotRpc,
+  WsWorkflowsRestoreRetiredBotRpc,
   WsScheduledTasksSubscribeRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,

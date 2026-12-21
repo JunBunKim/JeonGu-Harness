@@ -277,6 +277,7 @@ import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as HumanWorkflowApprovals from "./workflows/HumanWorkflowApprovals.ts";
 import * as WorkflowTeamRoom from "./jeongu/WorkflowTeamRoom.ts";
+import * as WorkflowTeamSetup from "./jeongu/WorkflowTeamSetup.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
@@ -3469,6 +3470,7 @@ const layerWsRpc = (
           yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
         const humanWorkflowApprovals = yield* HumanWorkflowApprovals.HumanWorkflowApprovals;
         const workflowTeamRoom = yield* WorkflowTeamRoom.WorkflowTeamRoom;
+        const workflowTeamSetup = yield* WorkflowTeamSetup.WorkflowTeamSetup;
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
@@ -4007,6 +4009,20 @@ const layerWsRpc = (
           [WS_METHODS.workflowsSaveDefinition]: (input) =>
             workflowDefinitions.save(input.name, input.source),
           [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+          [WS_METHODS.workflowsScanWorkspaceForSetup]: (input) =>
+            workflowTeamSetup
+              .scanWorkspaceForSetup(input)
+              .pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsApplyTeamBlueprint]: (input) =>
+            workflowTeamSetup
+              .applyTeamBlueprint(input)
+              .pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsRetireBot]: (input) =>
+            workflowTeamSetup.retireBot(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsRestoreRetiredBot]: (input) =>
+            workflowTeamSetup
+              .restoreRetiredBot(input)
+              .pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
             scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
           [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
@@ -5254,6 +5270,7 @@ export const layer = Layer.unwrap(
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const humanWorkflowApprovals = yield* HumanWorkflowApprovals.HumanWorkflowApprovals;
     const workflowTeamRoom = yield* WorkflowTeamRoom.WorkflowTeamRoom;
+    const workflowTeamSetup = yield* WorkflowTeamSetup.WorkflowTeamSetup;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5306,12 +5323,13 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
               Layer.provide(
-                Layer.merge(
+                Layer.mergeAll(
                   Layer.succeed(
                     HumanWorkflowApprovals.HumanWorkflowApprovals,
                     humanWorkflowApprovals,
                   ),
                   Layer.succeed(WorkflowTeamRoom.WorkflowTeamRoom, workflowTeamRoom),
+                  Layer.succeed(WorkflowTeamSetup.WorkflowTeamSetup, workflowTeamSetup),
                 ),
               ),
               Layer.provide(
