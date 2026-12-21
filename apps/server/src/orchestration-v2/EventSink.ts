@@ -37,6 +37,7 @@ import * as SqlError from "effect/sql/SqlError";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import { isAutoRetitleRunCurrent, isAutoRetitleThreadEligible } from "../jeongu/autoRetitle.ts";
+import * as Rollover from "../jeongu/ContextRolloverService.ts";
 import {
   clearOwnerTitleLock,
   getOwnerTitleLock,
@@ -138,6 +139,7 @@ export interface EventSinkV2Shape {
   ) => Effect.Effect<A, E | EventSinkV2Error, R>;
 
   readonly write: (input: {
+    readonly guardNativeIdentity?: boolean;
     readonly skipUnchangedNode?: boolean;
     /** Return no events if another thread owns this native session at commit time. */
     readonly unlessNativeThreadOwned?: Pick<
@@ -170,6 +172,7 @@ export interface EventSinkV2Shape {
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeIfRunCurrent: (input: {
+    readonly rolloverEpoch?: Rollover.RecordRolloverEpochInput;
     readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly threadId: ThreadId;
@@ -733,7 +736,7 @@ const layerBase: Layer.Layer<
 
     const writeEffect = Effect.fn("orchestrationV2.EventSink.write")(function* (
       input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0] &
-        Pick<Parameters<EventSinkV2Shape["write"]>[0], "moveTurnItemToEnd" | "skipUnchangedNode">,
+        Parameters<EventSinkV2Shape["write"]>[0],
     ) {
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.command_id": input.commandId ?? null,
@@ -806,6 +809,22 @@ const layerBase: Layer.Layer<
             return { committed: [], outcomes: [] };
           if (input.onlyIf !== undefined && !(yield* input.onlyIf)) {
             return { committed: [], outcomes: [] };
+          }
+          // A session report and its dependent rewinds must refer to the current native thread.
+          if (input.guardNativeIdentity && event?.type === "provider-thread.updated") {
+            const { id, nativeThreadRef: ref } = event.payload;
+            const conflicts = yield* sql`
+              SELECT 1 FROM orchestration_v2_projection_provider_threads
+              WHERE provider_thread_id = ${id} AND json_extract(payload_json, '$.nativeThreadRef') IS NOT NULL
+                AND (json_extract(payload_json, '$.nativeThreadRef.driver') IS NOT ${ref?.driver ?? null}
+                  OR json_extract(payload_json, '$.nativeThreadRef.nativeId') IS NOT ${ref?.nativeId ?? null})
+            `;
+            if (conflicts.length) {
+              yield* Effect.logWarning("Ignoring conflicting provider thread identity", {
+                providerThreadId: id,
+              });
+              return { committed: [], outcomes: [] };
+            }
           }
           // Check ownership in the same transaction that claims the native session.
           const imported = input.unlessNativeThreadOwned;
@@ -892,6 +911,7 @@ const layerBase: Layer.Layer<
             if (
               current === undefined ||
               current.status !== input.expectedStatus ||
+              (input.rolloverEpoch !== undefined && current.status !== "starting") ||
               current.active_attempt_id !== input.activeAttemptId
             ) {
               return {
@@ -918,6 +938,9 @@ const layerBase: Layer.Layer<
               }
             }
 
+            if (input.rolloverEpoch !== undefined) {
+              yield* Rollover.recordRolloverEpochInTransaction(sql, input.rolloverEpoch);
+            }
             const normalized = yield* normalizeEvents(
               input.guardPendingRequestCancellations === true
                 ? yield* guardRequestCancellations(input.events)

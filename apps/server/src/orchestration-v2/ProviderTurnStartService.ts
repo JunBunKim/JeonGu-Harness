@@ -44,7 +44,6 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import * as SqlClient from "effect/sql/SqlClient";
 import * as Struct from "effect/Struct";
 import * as EffectAcpErrors from "effect-acp/errors";
 
@@ -57,7 +56,7 @@ import { withTurnStartLease, withTurnStartReservation } from "../workspace/works
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import {
   evaluateTurnBoundaryRollover,
-  recordRolloverEpoch,
+  type RecordRolloverEpochInput,
 } from "../jeongu/ContextRolloverService.ts";
 import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
@@ -529,7 +528,6 @@ export const layer: Layer.Layer<
     const dispatchPolicyReader = yield* DispatchPolicyReader;
     const jeonguModeStore = yield* Effect.serviceOption(JeonGuModeStore.JeonGuModeStore);
     const builtWithRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
-    const builtWithSql = yield* Effect.serviceOption(SqlClient.SqlClient);
 
     const turnStartRefusal = Effect.fn("orchestrationV2.providerTurnStart.turnStartRefusal")(
       function* (
@@ -2506,6 +2504,10 @@ export const layer: Layer.Layer<
       let resumedHandoffContext: ReturnType<typeof handoffContextForThread> | undefined;
       let portableForkFallback: OrchestrationV2ContextHandoff | undefined;
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
+      let rollover:
+        | { events: OrchestrationV2DomainEvent[]; epoch: RecordRolloverEpochInput }
+        | undefined;
+      let forgetReplacementOnExit = true;
       // The summary handoff, its transfer and the item showing it, for a turn moved to a fresh session.
       const recoveryRecords = Effect.fn("ProviderTurnStartService.recoveryRecords")(function* (
         rollover?: { readonly triggerTokens: number; readonly thresholdTokens: number } | undefined,
@@ -3096,14 +3098,15 @@ export const layer: Layer.Layer<
           });
           if (!abandoned.committed) return undefined;
         }
-        yield* providerSessions.forgetLoadedProviderThread({
+        const loadKey = {
           providerSessionId: session.providerSessionId,
           threadId: projection.thread.id,
           providerThread,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
-        });
-        const replacement = yield* loadFromProvider(
+        };
+        yield* providerSessions.forgetLoadedProviderThread(loadKey);
+        const loadReplacement = loadFromProvider(
           session.ensureThread({
             threadId: projection.thread.id,
             title: projection.thread.title,
@@ -3118,6 +3121,15 @@ export const layer: Layer.Layer<
               : { forceNewNativeThread: true }),
           }),
         );
+        const forget = (thread: OrchestrationV2ProviderThread) =>
+          providerSessions.forgetLoadedProviderThread({ ...loadKey, providerThread: thread });
+        const replacement = yield* triggerNativeRollover
+          ? Effect.acquireRelease(
+              loadReplacement,
+              (loaded) => (loaded && forgetReplacementOnExit ? forget(loaded) : Effect.void),
+              { interruptible: true },
+            )
+          : loadReplacement;
         if (replacement === undefined) return undefined;
         if (
           replacement.nativeThreadRef?.nativeId != null &&
@@ -3126,13 +3138,8 @@ export const layer: Layer.Layer<
         ) {
           // Never retried. Forget the load first, or the next turn would skip resume and start on
           // the reused session without this error or the recovery handoff.
-          yield* providerSessions.forgetLoadedProviderThread({
-            providerSessionId: session.providerSessionId,
-            threadId: projection.thread.id,
-            providerThread: replacement,
-            modelSelection: run.modelSelection,
-            runtimePolicy: resolvedRuntimePolicy,
-          });
+          yield* forget(replacement);
+          forgetReplacementOnExit = false;
           yield* settleStartFailure({
             signal: "provider-thread-load-failure",
             title: "Provider turn failed to start",
@@ -3156,24 +3163,22 @@ export const layer: Layer.Layer<
                 thresholdTokens: nativeContextRollover.thresholdTokens,
               },
         );
-        const replacementWrite = yield* eventSink.writeIfRunCurrent({
+        const recovery = {
           threadId: projection.thread.id,
           runId: run.id,
           activeAttemptId: attempt.id,
-          expectedStatus: "starting",
+          expectedStatus: "starting" as const,
           events: recoveryEventList,
-        });
-        if (!replacementWrite.committed) return undefined;
-        if (nativeContextRollover !== undefined) {
-          const sqlOption = Option.orElse(
-            yield* Effect.serviceOption(SqlClient.SqlClient),
-            () => builtWithSql,
-          );
-          if (Option.isSome(sqlOption)) {
-            const prevId = providerThread.nativeThreadRef?.nativeId ?? null;
-            const nextId = replacement.nativeThreadRef?.nativeId ?? null;
-            const cwd = resolvedRuntimePolicy.cwd;
-            yield* recordRolloverEpoch({
+        };
+        if (nativeContextRollover === undefined) {
+          if (!(yield* eventSink.writeIfRunCurrent(recovery)).committed) return undefined;
+        } else {
+          const prevId = providerThread.nativeThreadRef?.nativeId ?? null;
+          const nextId = replacement.nativeThreadRef?.nativeId ?? null;
+          const cwd = resolvedRuntimePolicy.cwd;
+          rollover = {
+            events: recovery.events,
+            epoch: {
               threadId: projection.thread.id,
               providerThreadId: providerThread.id,
               previousNativeThreadId: prevId,
@@ -3194,16 +3199,8 @@ export const layer: Layer.Layer<
                       recipientThreadId: nextId,
                     }
                   : undefined,
-            }).pipe(
-              Effect.provideService(SqlClient.SqlClient, sqlOption.value),
-              Effect.catchTags({
-                RolloverIntegrityError: (error) =>
-                  Effect.logWarning("Rollover epoch integrity check failed", { runId, error }),
-                SqlError: (cause) =>
-                  Effect.logWarning("Failed to persist rollover epoch", { runId, cause }),
-              }),
-            );
-          }
+            },
+          };
         }
         effectiveHandoffs = withRecoveryHandoff(handoff);
         resumeFellBack = true;
@@ -3515,11 +3512,19 @@ export const layer: Layer.Layer<
         runId: run.id,
         activeAttemptId: attempt.id,
         expectedStatus: "starting",
-        events,
+        events: rollover ? [...rollover.events, ...events] : events,
+        ...(rollover && {
+          rolloverEpoch: rollover.epoch,
+          unlessInterruptRequested: {
+            requestId: idAllocator.derive.runSignalTurnItem({ runId, signal: "interrupt-request" }),
+            resultId: idAllocator.derive.runSignalTurnItem({ runId, signal: "interrupt-result" }),
+          },
+        }),
       });
       if (!runningWrite.committed) {
         return;
       }
+      forgetReplacementOnExit = false;
       // Delegated (app_owned) children run their own runs; getTurnStartContext selects only routable provider-native routes.
       const { routableSubagents } = projection;
       const persistHandoff = Effect.fn("ProviderTurnStartService.persist")(function* (
