@@ -28,3 +28,4 @@ export { assertDifferentFamily, modelFamilyOf } from "./WorkflowAgents.ts";
 export { agent, ask, check } from "./workflowAgent.ts";
 export * from "../jeongu/workflowTeamHelpers.ts";
 export { archiveRejectedStagingRun } from "../jeongu/workflowStagingFs.ts";
+export { promoteStagedReviewOutputs } from "../jeongu/workflowStagingPromote.ts";
