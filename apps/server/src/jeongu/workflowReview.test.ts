@@ -253,7 +253,11 @@ describe("workflowReview", () => {
         assert.notInclude(directErr.message, "DO_NOT_LEAK_TARGET");
         assert.strictEqual((directErr.cause as NodeJS.ErrnoException | undefined)?.code, "ENOENT");
         for (const eff of [
-          workflows.answer(r3.runId, "review", { choice: "Ship" }, human, { revisionHash: hash3 }),
+          Effect.asVoid(
+            workflows.answer(r3.runId, "review", { choice: "Ship" }, human, {
+              revisionHash: hash3,
+            }),
+          ),
           workflows.rehashQuestion(r3.runId, "review", human),
         ]) {
           const rpcErr = yield* Effect.flip(eff);

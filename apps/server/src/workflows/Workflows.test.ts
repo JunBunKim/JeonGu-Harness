@@ -1643,7 +1643,7 @@ it.effect(
           // Clicked twice: one answer, and nothing kept to answer it again.
           const before = yield* DateTime.now;
           const laptop = { label: "Laptop", sessionId: "session-laptop" };
-          yield* Effect.all(
+          const clicks = yield* Effect.all(
             [
               workflows.answer(runId, "merge", { choice: "Merge" }, laptop),
               workflows.answer(runId, "merge", { choice: "Merge" }, laptop),
@@ -1651,7 +1651,8 @@ it.effect(
             { concurrency: "unbounded" },
           );
           const after = yield* DateTime.now;
-          yield* workflows.answer(runId, "merge", { choice: "Leave" });
+          assert.sameMembers(clicks, ["recorded", "not_open"]);
+          assert.equal(yield* workflows.answer(runId, "merge", { choice: "Leave" }), "not_open");
           assert.isUndefined(yield* kept!.mailNext([{ runId, wait: "merge" }]));
 
           const land = yield* agents.started(runId, "land/0");
@@ -3263,7 +3264,7 @@ it.effect("a withdrawn question ends unanswered, and its run goes on and can ask
         const [withdrawn, by] = yield* withdrawer("x1", "wanted");
         assert.equal(withdrawn, "withdrawn");
         yield* Deferred.succeed(release, undefined);
-        yield* Fiber.join(answer);
+        assert.equal(yield* Fiber.join(answer), "not_open");
         assert.isUndefined(yield* kept.mailNext([{ runId, wait: "wanted" }]));
         yield* workflows.waitFor(runId, (run) => run.detail === "again");
         assert.deepStrictEqual(
@@ -3288,6 +3289,235 @@ it.effect("a withdrawn question ends unanswered, and its run goes on and can ask
         const again = (yield* workflows.get(runId)).steps.find((step) => step.name === "again");
         assert.equal(again?.detail, "withdrawn by t3 CLI");
         assert.deepStrictEqual(again?.result, { withdrawn: { by: "t3 CLI", reason: null } });
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+/** Questions whose answer can be held between its checks and its claim, for one thing to happen. */
+const answering = Effect.fnUntraced(function* () {
+  const reopened = yield* Deferred.make<void>();
+  let between: Effect.Effect<unknown> = Effect.void;
+  const store = Layer.effect(
+    WorkflowStore.WorkflowStore,
+    Effect.map(WorkflowStore.make, (real) =>
+      WorkflowStore.WorkflowStore.of({
+        ...real,
+        waitSignalled: (...claim) =>
+          Effect.suspend(() => {
+            const first = between;
+            between = Effect.void;
+            return Effect.andThen(first, real.waitSignalled(...claim));
+          }),
+        waitReopened: (...wait) =>
+          Effect.tap(real.waitReopened(...wait), () => Deferred.succeed(reopened, undefined)),
+      }),
+    ),
+  );
+  const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+  const review = workflow("reviewed", { version: 1, payload: Schema.Struct({}) }, () =>
+    Effect.map(
+      ask("review", {
+        title: "Ship it?",
+        choices: ["Approve", "Hold", { value: "Revise", approves: false }],
+        humanOnly: true,
+        approvalScope: "creative",
+        data: {
+          review: {
+            version: 1,
+            projectRoot: directory,
+            summary: "A draft",
+            items: [{ id: "i1", path: "draft.txt", label: "Draft", status: "changed" }],
+          },
+        },
+      }),
+      Option.getOrNull,
+    ),
+  );
+  // Its schema takes any reason and its codec does not, which is what makes a run ask again.
+  const reason = Schema.String.check(Schema.makeFilter((given) => given !== "unreadable"));
+  const reread = workflow("reread", { version: 1, payload: Schema.Struct({}) }, () =>
+    Effect.map(
+      waitAs("ask", "review", {
+        returns: Schema.Struct({ choice: Schema.Literals(["Hold", "Revise"]), reason }),
+        request: { title: "Which?", choices: ["Hold", "Revise"] },
+      }),
+      Option.getOrNull,
+    ),
+  );
+  const { boot } = yield* harness(store);
+  const asked = Effect.fnUntraced(function* (runId: string) {
+    const workflows = yield* Workflows.Workflows;
+    const [question] = (yield* workflows.get(runId)).questions;
+    const { revisionHash } = question!.request as { readonly revisionHash?: string };
+    return { askingId: question!.askingId, revisionHash };
+  });
+  const started = Effect.fnUntraced(function* (name: "reviewed" | "reread", key: string) {
+    const workflows = yield* Workflows.Workflows;
+    const { runId } = yield* workflows.start(name, {}, { idempotencyKey: key });
+    yield* workflows.waitFor(runId, (run) => run.detail === "review");
+    return { runId, ...(yield* asked(runId)) };
+  });
+  return {
+    boot: <A, E>(use: Effect.Effect<A, E, Workflows.Workflows>) => boot(use, [review, reread]),
+    asked,
+    started,
+    reopened: Deferred.await(reopened),
+    draft: (text: string) =>
+      Effect.flatMap(FileSystem.FileSystem, (files) =>
+        files.writeFileString(`${directory}/draft.txt`, text),
+      ),
+    beforeClaim: <E extends { readonly _tag: string }>(happens: Effect.Effect<unknown, E>) => {
+      between = Effect.orDie(happens);
+    },
+  };
+});
+const phone = { label: "App", sessionId: "session-phone" };
+const tablet = { label: "App", sessionId: "session-tablet" };
+
+it.effect("of two answers one is recorded, and only that very submission is confirmed again", () =>
+  Effect.gen(function* () {
+    const { boot, started, beforeClaim } = yield* answering();
+    const rounds = [
+      ["Hold", "Revise"],
+      ["Revise", "Hold"],
+      ["Hold", "Hold"],
+    ] as const;
+    const resends = yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const resends = [];
+        for (const [first, second] of rounds) {
+          const question = yield* started("reviewed", `${first}/${second}`);
+          const { runId, askingId, revisionHash } = question;
+          const send = (
+            submissionId: string,
+            value: { readonly choice: string; readonly reason: string },
+            who = phone,
+            revision = revisionHash,
+          ) =>
+            Workflows.Workflows.use((live) =>
+              live.answer(runId, "review", value, who, {
+                revisionHash: revision,
+                submission: { askingId, submissionId },
+              }),
+            );
+          const won = { choice: first, reason: "the phone's note" };
+          const lost = { choice: second, reason: "the tablet's note" };
+          // The phone answers while the tablet's answer is between its checks and its claim.
+          let phoneSaw: unknown;
+          beforeClaim(
+            Effect.provideService(
+              Effect.tap(send("p1", won), (saw) => Effect.sync(() => (phoneSaw = saw))),
+              Workflows.Workflows,
+              workflows,
+            ),
+          );
+          const tabletSaw = yield* send("t1", lost, tablet);
+          assert.deepStrictEqual([phoneSaw, tabletSaw], ["recorded", "not_open"]);
+          const done = yield* workflows.waitFor(runId, status("completed"));
+          const { choice, reason, answeredBySession } = done.result as Record<string, unknown>;
+          assert.deepStrictEqual(
+            [choice, reason, answeredBySession],
+            [first, "the phone's note", "session-phone"],
+          );
+          assert.equal(yield* send("p1", won), "already_recorded");
+          for (const other of [
+            send("t1", lost, tablet),
+            send("p1", { ...won, reason: "another note" }),
+            send("p1", won, tablet),
+            send("p2", won),
+            send("p1", won, phone, "another-revision"),
+          ]) {
+            assert.equal(yield* other, "not_open");
+          }
+          resends.push(send("p1", won));
+        }
+        return resends;
+      }),
+    );
+    // A client that was away longer than signals are kept still hears that its answer counted.
+    yield* TestClock.adjust("30 days");
+    yield* boot(
+      Effect.gen(function* () {
+        yield* (yield* Workflows.Workflows).sweep;
+        for (const resend of resends) assert.equal(yield* resend, "already_recorded");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an answer checked against one revision is not recorded for the next", () =>
+  Effect.gen(function* () {
+    const { boot, started, asked, draft, beforeClaim } = yield* answering();
+    yield* draft("v1");
+    const files = yield* Effect.context<FileSystem.FileSystem>();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId, askingId, revisionHash } = yield* started("reviewed", "rehash");
+        const approve = (submissionId: string, revision = revisionHash) =>
+          workflows.answer(runId, "review", { choice: "Approve" }, phone, {
+            revisionHash: revision,
+            submission: { askingId, submissionId },
+          });
+        beforeClaim(
+          Effect.andThen(
+            Effect.provideContext(draft("v2"), files),
+            workflows.rehashQuestion(runId, "review", tablet),
+          ),
+        );
+        const refused = yield* Effect.flip(approve("p1"));
+        assert.include(refused.message, "REVISION_MISMATCH");
+        const now = yield* asked(runId);
+        assert.notEqual(now.revisionHash, revisionHash);
+        // The same asking, so the same submission may still win it once it is given for v2.
+        assert.equal(now.askingId, askingId);
+        assert.include((yield* Effect.flip(approve("p1"))).message, "REVISION_MISMATCH");
+        assert.equal(yield* approve("p1", now.revisionHash), "recorded");
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(
+          (done.result as { approvedRevisionHash?: string }).approvedRevisionHash,
+          now.revisionHash,
+        );
+        assert.equal(yield* approve("p1"), "not_open");
+        assert.equal(yield* approve("p1", now.revisionHash), "already_recorded");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an answer to one asking of a question is not recorded for the next", () =>
+  Effect.gen(function* () {
+    const { boot, started, asked, reopened, beforeClaim } = yield* answering();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId, askingId } = yield* started("reread", "reopen");
+        const send = (submissionId: string, reason: string, asking = askingId) =>
+          workflows.answer(runId, "review", { choice: "Hold", reason }, phone, {
+            submission: { askingId: asking, submissionId },
+          });
+        beforeClaim(
+          Effect.andThen(
+            Effect.map(send("p1", "unreadable"), (saw) => assert.equal(saw, "recorded")),
+            reopened,
+          ),
+        );
+        // A caller that names no asking answers the one that was open when it called.
+        const late = workflows.answer(runId, "review", { choice: "Revise", reason: "late" });
+        assert.equal(yield* late, "not_open");
+        const again = yield* asked(runId);
+        assert.notEqual(again.askingId, askingId);
+        assert.equal(yield* send("p2", "for the first asking"), "not_open");
+        assert.equal(yield* send("p1", "unreadable"), "already_recorded");
+        assert.lengthOf((yield* workflows.get(runId)).questions, 1);
+        // Sent twice at once, as a client that reconnects does: one answers and both are told.
+        const answer = send("p3", "for this one", again.askingId);
+        const both = yield* Effect.all([answer, answer], { concurrency: "unbounded" });
+        assert.sameMembers(both, ["recorded", "already_recorded"]);
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.deepStrictEqual(done.result, { choice: "Hold", reason: "for this one" });
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
