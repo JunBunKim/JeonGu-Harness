@@ -1,8 +1,11 @@
 import {
+  type WorkflowAnswerDisposition,
+  type WorkflowAnswerSubmission,
   type WorkflowCounts,
   type WorkflowHook,
   type WorkflowListByTagInput,
   type WorkflowListByTagResult,
+  type WorkflowOpenQuestion,
   WorkflowQuestion,
   type WorkflowRunReference,
   type WorkflowRunsAboutInput,
@@ -70,21 +73,6 @@ export class WorkflowHookBusyError extends Schema.TaggedError<WorkflowHookBusyEr
 
 export { WorkflowQuestion };
 
-/** A person's one sending of an answer, for its sender to learn whether it was the one recorded. */
-export interface WorkflowAnswerSubmission {
-  /** The asking it answers, as `get` named it: a question asked again has another. */
-  readonly askingId: string;
-  /** Made by the sender, new for each answer it sends and the same for a resend of one. */
-  readonly submissionId: string;
-}
-
-/**
- * What became of an answer. `recorded`: this call answered the question. `already_recorded`: this
- * submission did, in an earlier call. `not_open`: the asking is closed, or never was open, and this
- * submission did not answer it; nothing is said of what closed it.
- */
-export type WorkflowAnswerDisposition = "recorded" | "already_recorded" | "not_open";
-
 export type WorkflowError =
   | WorkflowNotRegisteredError
   | WorkflowRunNotFoundError
@@ -130,7 +118,8 @@ export class Workflows extends Context.Service<
     /**
      * Answer the question a run asks a person. One answer per time it is asked: a second, a
      * double click, wakes nothing and is not kept for later. Without a `submission`, a resend of
-     * the recorded answer cannot be told from another's and is `not_open`.
+     * the recorded answer cannot be told from another's and is `not_open`, and a question that was
+     * asked again refuses the answer: it may have been given for the earlier asking.
      */
     readonly answer: (
       runId: string,
@@ -196,7 +185,7 @@ export class Workflows extends Context.Service<
     readonly about: (item: WorkflowRunsAboutInput) => Effect.Effect<
       {
         readonly runs: ReadonlyArray<WorkflowStore.WorkflowRun>;
-        readonly questions: ReadonlyArray<WorkflowQuestion>;
+        readonly questions: ReadonlyArray<WorkflowOpenQuestion>;
       },
       WorkflowInputError
     >;
@@ -206,7 +195,7 @@ export class Workflows extends Context.Service<
       done: (run: WorkflowStore.WorkflowRun) => boolean,
     ) => Effect.Effect<WorkflowStore.WorkflowRun>;
     /** The questions runs are waiting on a person to answer, oldest first. */
-    readonly questions: Effect.Effect<ReadonlyArray<WorkflowQuestion>, WorkflowInputError>;
+    readonly questions: Effect.Effect<ReadonlyArray<WorkflowOpenQuestion>, WorkflowInputError>;
     /** What each run that has not ended is a run of, however many: no list limit applies. */
     readonly unfinished: Effect.Effect<
       ReadonlyArray<{ readonly workflow: string; readonly version: number }>

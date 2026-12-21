@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, ProjectId, ThreadId } from "./baseSchemas.ts";
+import { EnvironmentId, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
@@ -120,6 +120,17 @@ export const WorkflowQuestion = Schema.Struct({
 });
 export type WorkflowQuestion = typeof WorkflowQuestion.Type;
 
+/**
+ * An open question as a person's client is told of it. `WorkflowQuestion` is also what
+ * `t3_workflow` shows a model, so what only a client needs is added here.
+ */
+export const WorkflowOpenQuestion = Schema.Struct({
+  ...WorkflowQuestion.fields,
+  /** This asking of it: asked again, it has another. Absent from an older server. */
+  askingId: Schema.optional(Schema.String),
+});
+export type WorkflowOpenQuestion = typeof WorkflowOpenQuestion.Type;
+
 /** Where a workflow takes requests. `path` holds the hook's secret. */
 export const WorkflowHook = Schema.Struct({
   workflow: Schema.String,
@@ -208,7 +219,7 @@ export const WorkflowRunsSnapshot = Schema.Struct({
   workflows: Schema.Array(WorkflowSummary),
   /** In a list, a large `result` is cut to its first line; the run alone has all of it. */
   runs: Schema.Array(WorkflowRun),
-  questions: Schema.Array(WorkflowQuestion),
+  questions: Schema.Array(WorkflowOpenQuestion),
   definition: Schema.optional(WorkflowDefinitionState),
   /** Absent when the list leaves nothing out. */
   unlisted: Schema.optional(WorkflowRunsUnlisted),
@@ -242,7 +253,7 @@ export const WorkflowRunsChange = Schema.TaggedStruct("changed", {
   /** Runs that left the list. */
   removed: Schema.Array(Schema.String),
   /** Questions newly asked or different from what was last sent. */
-  questions: Schema.Array(WorkflowQuestion),
+  questions: Schema.Array(WorkflowOpenQuestion),
   /** Questions no longer open, by run and question name. */
   closed: Schema.Array(Schema.Struct({ runId: Schema.String, name: Schema.String })),
   /** What the list leaves out now. Absent when it leaves nothing out. */
@@ -339,7 +350,7 @@ export type WorkflowRolloverMarker = typeof WorkflowRolloverMarker.Type;
 
 export const WorkflowListByTagResult = Schema.Struct({
   runs: Schema.Array(WorkflowRun),
-  questions: Schema.Array(WorkflowQuestion),
+  questions: Schema.Array(WorkflowOpenQuestion),
   nextCursor: Schema.NullOr(Schema.String),
   rollovers: Schema.optional(Schema.Array(WorkflowRolloverMarker)),
   rolloversTruncated: Schema.optional(Schema.Boolean),
@@ -359,7 +370,7 @@ export type WorkflowRunsAboutInput = typeof WorkflowRunsAboutInput.Type;
 /** Those runs, newest first and 500 at most, with the questions they have open. */
 export const WorkflowRunsAbout = Schema.Struct({
   runs: Schema.Array(WorkflowRun),
-  questions: Schema.Array(WorkflowQuestion),
+  questions: Schema.Array(WorkflowOpenQuestion),
 });
 export type WorkflowRunsAbout = typeof WorkflowRunsAbout.Type;
 
@@ -397,11 +408,20 @@ export const WorkflowRunDetail = Schema.Struct({
   steps: Schema.Array(WorkflowStep),
   references: Schema.Array(WorkflowRunReference),
   /** The questions it has open, for a run the list leaves out. Absent from an older server. */
-  questions: Schema.optional(Schema.Array(WorkflowQuestion)),
+  questions: Schema.optional(Schema.Array(WorkflowOpenQuestion)),
   /** Summaries of the runs it directly invoked, including runs the list leaves out. */
   children: Schema.optional(Schema.Array(WorkflowRun)),
 });
 export type WorkflowRunDetail = typeof WorkflowRunDetail.Type;
+
+/** A person's one sending of an answer, for its sender to learn whether it was the one recorded. */
+export const WorkflowAnswerSubmission = Schema.Struct({
+  /** The asking it answers, as `WorkflowOpenQuestion` named it. */
+  askingId: TrimmedNonEmptyString,
+  /** Made by the sender, new for each answer it sends and the same for a resend of one. */
+  submissionId: TrimmedNonEmptyString,
+});
+export type WorkflowAnswerSubmission = typeof WorkflowAnswerSubmission.Type;
 
 /** A person's answer to a `WorkflowQuestion`: one of its choices and, if they gave one, why. */
 export const WorkflowAnswerInput = Schema.Struct({
@@ -410,7 +430,33 @@ export const WorkflowAnswerInput = Schema.Struct({
   choice: Schema.String,
   reason: Schema.optional(Schema.String),
   revisionHash: Schema.optional(Schema.String),
+  /** Without it, as from an older client, an answer that was not recorded fails. */
+  submission: Schema.optional(WorkflowAnswerSubmission),
 });
+export type WorkflowAnswerInput = typeof WorkflowAnswerInput.Type;
+
+/**
+ * What became of an answer. `recorded`: this call answered the question. `already_recorded`: this
+ * submission did, in an earlier call. `not_open`: the asking is closed, or never was open, and this
+ * submission did not answer it; nothing is said of what closed it.
+ */
+export const WorkflowAnswerDisposition = Schema.Literals([
+  "recorded",
+  "already_recorded",
+  "not_open",
+]);
+export type WorkflowAnswerDisposition = typeof WorkflowAnswerDisposition.Type;
+
+/**
+ * A `submission` is told what became of it. Without one the reply is nothing, the only success an
+ * older client can read. An older server ignores `submission` and says nothing win or lose, so
+ * nothing confirms no answer.
+ */
+export const WorkflowAnswerResult = Schema.Union([
+  Schema.Struct({ disposition: WorkflowAnswerDisposition }),
+  Schema.Void,
+]);
+export type WorkflowAnswerResult = typeof WorkflowAnswerResult.Type;
 
 export const WorkflowRehashQuestionInput = Schema.Struct({
   runId: Schema.String,
@@ -456,7 +502,7 @@ export const WorkflowEnforcementTier = Schema.Literals([
 export type WorkflowEnforcementTier = typeof WorkflowEnforcementTier.Type;
 
 export const WorkflowEnforcementStatus = Schema.Struct({
-  openQuestions: Schema.optional(Schema.Array(WorkflowQuestion)),
+  openQuestions: Schema.optional(Schema.Array(WorkflowOpenQuestion)),
   tier: WorkflowEnforcementTier,
   label: Schema.String,
   detail: Schema.String,

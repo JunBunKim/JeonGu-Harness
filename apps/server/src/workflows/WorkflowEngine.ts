@@ -1079,6 +1079,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     digest.digestHex(Digest.sha256, new TextEncoder().encode(value));
   // Every asking has a wake of its own, also when a run asks again. Its token is not for clients.
   const askingIdOf = (wait: Pick<WorkflowStore.WaitRow, "token">) => sha256(wait.token);
+  const askedAgain = (wait: Pick<WorkflowStore.WaitRow, "name" | "token">) =>
+    DurableDeferred.TokenParsed.fromString(wait.token).deferredName !== wakeOf(wait.name).name;
   const questionsOf = Effect.fnUntraced(function* (open: ReadonlyArray<WorkflowStore.WaitRow>) {
     const waits = open.filter((wait) => wait.request_json !== null);
     const threads = yield* store.latestThreads(waits.map((wait) => wait.run_id));
@@ -1459,7 +1461,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const wait = yield* store.waitAt({ runId, wait: name });
       // Answered already, or never asked: kept, it would answer whatever asks there next.
       if (wait === undefined || wait.request_json === null) return yield* closed;
-      if (submission !== undefined && submission.askingId !== (yield* askingIdOf(wait))) {
+      if (submission === undefined) {
+        if (askedAgain(wait)) {
+          return yield* new WorkflowInputError({
+            problem: `ASKED_AGAIN: "${name}" was asked again, and this answer does not say which asking it is for.`,
+          });
+        }
+      } else if (submission.askingId !== (yield* askingIdOf(wait))) {
         return yield* closed;
       }
       const meta = waitMeta(wait);

@@ -3971,14 +3971,7 @@ const layerWsRpc = (
               // The label names it to others; the session tells its own client the answer is its own.
               Effect.map((label) => ({ label, sessionId: currentSessionId })),
               Effect.flatMap((answeredBy) =>
-                humanWorkflowApprovals.answer({
-                  runId: input.runId,
-                  name: input.name,
-                  choice: input.choice,
-                  ...(input.reason === undefined ? {} : { reason: input.reason }),
-                  ...(input.revisionHash === undefined ? {} : { revisionHash: input.revisionHash }),
-                  answeredBy,
-                }),
+                humanWorkflowApprovals.answer({ ...input, answeredBy }),
               ),
               Effect.mapError(toWorkflowRequestError),
             ),

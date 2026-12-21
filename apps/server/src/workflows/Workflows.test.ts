@@ -2,7 +2,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProjectId } from "@t3tools/contracts";
+import {
+  ProjectId,
+  WorkflowAnswerResult,
+  type WorkflowAnswerSubmission,
+  WorkflowRunDetail,
+  WorkflowRunsUpdate,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -3523,6 +3529,57 @@ it.effect("an answer to one asking of a question is not recorded for the next", 
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a client is told which asking it answers, and never that a loss counted", () =>
+  Effect.gen(function* () {
+    const { boot, started, asked } = yield* answering();
+    const replied = Schema.encodeEffect(Schema.toCodecJson(WorkflowAnswerResult));
+    const received = <A, I>(schema: Schema.Codec<A, I>, value: A) => {
+      const wire = Schema.toCodecJson(schema);
+      return Effect.flatMap(Schema.encodeEffect(wire)(value), Schema.decodeUnknownEffect(wire));
+    };
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const people = yield* HumanWorkflowApprovals.HumanWorkflowApprovals;
+        const { runId, askingId } = yield* started("reread", "wire");
+        const send = (reason: string, answeredBy: typeof phone, by?: WorkflowAnswerSubmission) => {
+          const answer = { runId, name: "review", choice: "Hold", reason, submission: by };
+          return Effect.flatMap(people.answer({ ...answer, answeredBy }), replied);
+        };
+        // An older client sends no submission, and null is the only success it can read.
+        const wins = Effect.map(send("unreadable", phone), (reply) => assert.isNull(reply));
+        const watched = yield* workflows.watch.pipe(
+          Stream.mapEffect((update) => received(WorkflowRunsUpdate, update)),
+          Stream.flatMap(({ questions }) => Stream.fromIterable(questions)),
+          Stream.zipWithIndex,
+          Stream.tap(([, index]) => (index === 0 ? wins : Effect.void)),
+          Stream.take(2),
+          Stream.map(([question]) => question.askingId),
+          Stream.runCollect,
+        );
+        const again = yield* asked(runId);
+        assert.deepStrictEqual(watched, [askingId, again.askingId]);
+        const detail = yield* received(WorkflowRunDetail, yield* workflows.get(runId));
+        assert.equal(detail.questions?.[0]?.askingId, again.askingId);
+
+        // What the tablet still shows is the first asking, which is not the one open now.
+        const older = Effect.flip(send("for the first asking", tablet));
+        assert.include((yield* older).message, "ASKED_AGAIN");
+        const stale = send("for the first asking", tablet, { askingId, submissionId: "t1" });
+        assert.deepStrictEqual(yield* stale, { disposition: "not_open" });
+        const won = send("for this one", phone, { askingId: again.askingId, submissionId: "p1" });
+        const lost = send("too late", tablet, { askingId: again.askingId, submissionId: "t2" });
+        assert.deepStrictEqual(yield* won, { disposition: "recorded" });
+        assert.deepStrictEqual(yield* lost, { disposition: "not_open" });
+        assert.deepStrictEqual(yield* won, { disposition: "already_recorded" });
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.deepStrictEqual(done.result, { choice: "Hold", reason: "for this one" });
+        assert.include((yield* older).message, "is not open");
+      }).pipe(Effect.provide(HumanWorkflowApprovals.layer)),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a list by tag keeps the runs that did something apart from skipped ones", () =>
   Effect.gen(function* () {
     const { boot, database } = yield* harness();
@@ -4630,7 +4687,7 @@ it.effect("humanOnly ask gates require HumanWorkflowApprovals and reject bypasse
           w.signal(addr, yes, { id: "open-1" }),
           w.withdraw(runId, "approve", { by: "mcp-client" }),
           w.answer(runId, "approve", yes),
-          app.answer({ ...req, answeredBy: { label: "App", sessionId: "  " } }),
+          Effect.asVoid(app.answer({ ...req, answeredBy: { label: "App", sessionId: "  " } })),
         ]) {
           yield* fail(bad, "HUMAN_ONLY_WAIT");
         }

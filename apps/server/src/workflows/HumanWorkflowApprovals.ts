@@ -1,3 +1,4 @@
+import type { WorkflowAnswerInput, WorkflowAnswerResult } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -8,14 +9,15 @@ import * as Workflows from "./Workflows.ts";
 export class HumanWorkflowApprovals extends Context.Service<
   HumanWorkflowApprovals,
   {
-    readonly answer: (input: {
-      readonly runId: string;
-      readonly name: string;
-      readonly choice: string;
-      readonly reason?: string | undefined;
-      readonly revisionHash?: string | undefined;
-      readonly answeredBy: { readonly label: string; readonly sessionId: string };
-    }) => Effect.Effect<void, Workflows.WorkflowInputError>;
+    /**
+     * Says what became of a `submission`. Without one, as from an older client, which takes any
+     * reply to say that its answer counted, an answer that was not recorded fails.
+     */
+    readonly answer: (
+      input: WorkflowAnswerInput & {
+        readonly answeredBy: { readonly label: string; readonly sessionId: string };
+      },
+    ) => Effect.Effect<WorkflowAnswerResult, Workflows.WorkflowInputError>;
     readonly rehashQuestion: (input: {
       readonly runId: string;
       readonly name: string;
@@ -35,13 +37,20 @@ export const layer = Layer.effect(
             problem: `HUMAN_ONLY_WAIT: "${input.name}" requires a human session.`,
           });
         }
-        yield* workflows.answer(
+        const disposition = yield* workflows.answer(
           input.runId,
           input.name,
           { choice: input.choice, ...(input.reason === undefined ? {} : { reason: input.reason }) },
           { label: input.answeredBy.label, sessionId },
-          input.revisionHash === undefined ? undefined : { revisionHash: input.revisionHash },
+          { revisionHash: input.revisionHash, submission: input.submission },
         );
+        if (input.submission !== undefined) return { disposition };
+        if (disposition === "not_open") {
+          return yield* new Workflows.WorkflowInputError({
+            problem: `Question "${input.name}" is not open.`,
+          });
+        }
+        return undefined;
       }),
       rehashQuestion: Effect.fn("HumanWorkflowApprovals.rehashQuestion")(function* (input) {
         const sessionId = input.answeredBy.sessionId.trim();

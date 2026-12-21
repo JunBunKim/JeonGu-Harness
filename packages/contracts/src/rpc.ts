@@ -459,6 +459,7 @@ import {
 } from "./settings.ts";
 import {
   WorkflowAnswerInput,
+  WorkflowAnswerResult,
   WorkflowAppendRoomNoteInput,
   WorkflowAppendRoomNoteResult,
   WorkflowApplyTeamBlueprintInput,
@@ -2690,6 +2691,7 @@ const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
 
 const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
   payload: WorkflowAnswerInput,
+  success: WorkflowAnswerResult,
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
