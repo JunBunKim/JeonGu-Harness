@@ -12,6 +12,8 @@ import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
   listedWorkflowRuns,
+  workflowAnswerInput,
+  workflowAnswerOutcome,
   workflowResultLines,
   workflowRunInvolves,
   workflowRunLists,
@@ -54,10 +56,11 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import * as CS from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { isEditableFocused as isEditable } from "../../lib/editableFocus";
-import { cn, isMacPlatform } from "../../lib/utils";
+import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
@@ -112,7 +115,7 @@ import {
 const isWorkflowRequestError = Schema.is(WorkflowRequestError);
 
 // Unsent reasons outlive the inbox, which unmounts while its environment reconnects.
-const workflowReasonsAtom = Atom.family((_environmentId: EnvironmentId) =>
+const workflowReasonsAtom = Atom.family((_session: string) =>
   Atom.make<ReadonlyMap<string, string>>(new Map()).pipe(Atom.keepAlive),
 );
 
@@ -195,15 +198,11 @@ const KEY_AREAS: ReadonlySet<FocusArea> = new Set<FocusArea>(["list", "viewer", 
 
 const rowId = (key: string) => `workflow-inbox-${encodeURIComponent(key)}`;
 
-interface Answered {
+interface LocalAnswer {
   /** The question's row as Needs you lists it, so it keeps its place there once answered. */
   readonly row: WorkflowInboxRow;
   readonly choice: string;
-}
-
-interface RevisionMismatch {
-  readonly sourceDraftKey: string;
-  readonly failedRevisionHash: string | null;
+  readonly status: "pending" | "answered" | "superseded";
 }
 
 export type WorkflowsScope = "needs-you" | "all";
@@ -224,7 +223,14 @@ const showsReference = (tab: WorkflowPaneTab | null, reference: WorkflowRunSubje
  * Needs you lists the open questions and moves on once one is answered; All runs lists every
  * piece of work, with the same rows, keys and detail.
  */
-export function WorkflowInbox({
+export function WorkflowInbox(props: Omit<React.ComponentProps<typeof SessionInbox>, "session">) {
+  const id = useEnvironmentSessionId(props.environmentId);
+  const session = JSON.stringify([props.environmentId, id]);
+  return <SessionInbox key={session} {...props} session={id === null ? null : session} />;
+}
+
+function SessionInbox({
+  session,
   environmentId,
   scope,
   selectedRunId,
@@ -239,6 +245,7 @@ export function WorkflowInbox({
   onOpenThread,
   onOpenDefinitions,
 }: {
+  readonly session: string | null;
   readonly environmentId: EnvironmentId;
   readonly scope: WorkflowsScope;
   /** The run the address names: the list opens on it, and moves to it when it changes. */
@@ -263,6 +270,12 @@ export function WorkflowInbox({
   readonly onOpenThread: (runId: string, thread: WorkflowThreadTarget) => void;
   readonly onOpenDefinitions: () => void;
 }) {
+  // Without a session identity, a note can only be shared within this mount.
+  const [reasonsAtom] = useState(() =>
+    session === null
+      ? Atom.make<ReadonlyMap<string, string>>(new Map())
+      : workflowReasonsAtom(session),
+  );
   const gt = useGT();
   const resolveMessages = useMessages();
   const wide = useMediaQuery("md");
@@ -291,18 +304,13 @@ export function WorkflowInbox({
   const [picked, setPicked] = useState<WorkflowInboxRow | null>(null);
   // On narrow screens the list and the detail take turns; a link to a run opens on the run.
   const [reading, setReading] = useState(selectedRunId !== null || shownTab !== null);
-  // Decisions are kept by question, so a draft or an answer is the same in either scope.
-  const [answered, setAnswered] = useState<ReadonlyMap<string, Answered>>(() => new Map());
-  const [pending, setPending] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [answers, setAnswers] = useState<ReadonlyMap<string, LocalAnswer>>(() => new Map());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const [revisionMismatches, setRevisionMismatches] = useState<
-    ReadonlyMap<string, RevisionMismatch>
-  >(() => new Map());
+  const [retargets, setRetargets] = useState<ReadonlyMap<string, string>>(() => new Map());
   // Read on demand: only the preview shows the draft, so typing re-renders it, not the list.
   const registry = useContext(RegistryContext);
-  const reasonFor = (draftKey: string) =>
-    registry.get(workflowReasonsAtom(environmentId)).get(draftKey)?.trim() ?? "";
-  const setReasons = useAtomSet(workflowReasonsAtom(environmentId));
+  const reasonFor = (askingKey: string) => registry.get(reasonsAtom).get(askingKey)?.trim() ?? "";
+  const setReasons = useAtomSet(reasonsAtom);
   const [armed, setArmed] = useState<{ readonly key: string; readonly choice: string } | null>(
     null,
   );
@@ -398,12 +406,29 @@ export function WorkflowInbox({
       }, baseSnap)
     : undefined;
   const open = snapshot === undefined ? [] : workflowInboxRows(snapshot);
+  const openByKey = new Map(open.map((row) => [row.key, row]));
+  const answered = new Map<string, LocalAnswer>();
+  const pending = new Map<string, string>();
+  let revised: Map<string, LocalAnswer> | undefined;
+  for (const [askingKey, entry] of answers) {
+    if (entry.status === "superseded") continue;
+    const liveAsk = openByKey.get(entry.row.key)?.ask;
+    if (liveAsk && liveAsk.askingKey !== askingKey) {
+      // Remember a replacement until the older request settles, even if it too has closed.
+      if (!revised) revised = new Map(answers);
+      if (entry.status === "pending") revised.set(askingKey, { ...entry, status: "superseded" });
+      else revised.delete(askingKey);
+    } else if (entry.status === "answered") answered.set(askingKey, entry);
+    else pending.set(askingKey, entry.choice);
+  }
+  if (revised) setAnswers(revised);
+  const readAnswer = useStableCallback((askingKey: string) => answers.get(askingKey));
   const { active: activeOpen, snoozedRows: rawSnoozed } = Sn.partitionSnoozedInboxRows(
     open,
     snoozedMap,
     environmentId,
   );
-  const snoozedRows = rawSnoozed.filter((r) => !answered.has(r.key));
+  const snoozedRows = rawSnoozed.filter((r) => !answered.has(r.ask?.askingKey ?? ""));
   const unlistedTray = snU.flatMap((u) => {
     const { res, data, error, gone } = readSynced(u.runId);
     const refresh = () => registry.refresh(wfRunQuery(environmentId, u.runId));
@@ -418,7 +443,7 @@ export function WorkflowInbox({
         }).filter(
           (r) =>
             r.ask &&
-            !answered.has(r.key) &&
+            !answered.has(r.ask.askingKey) &&
             Sn.isWorkflowRowSnoozed(snoozedMap, environmentId, r.ask.draftKey),
         )
       : [];
@@ -431,10 +456,11 @@ export function WorkflowInbox({
   const snoozedTotal =
     snoozedRows.length +
     unlistedTray.reduce((n, x) => n + (x.loading ? x.u.count : x.rows.length || x.u.count), 0);
-  const openKeys = new Set(open.map((row) => row.key));
   /** A question still to decide here: open on the server and not answered in this session. */
   const askOpen = (ask: WorkflowInboxAsk | null): ask is WorkflowInboxAsk =>
-    ask !== null && openKeys.has(ask.key) && !answered.has(ask.key);
+    ask !== null &&
+    openByKey.get(ask.key)?.ask?.askingKey === ask.askingKey &&
+    !answered.has(ask.askingKey);
   const groups =
     snapshot === undefined
       ? null
@@ -462,8 +488,8 @@ export function WorkflowInbox({
     picked !== null &&
     picked.ask !== null &&
     picked.key === picked.ask.key &&
-    !openKeys.has(picked.key) &&
-    !answered.has(picked.key)
+    !openByKey.has(picked.key) &&
+    !answered.has(picked.ask.askingKey)
       ? picked
       : null;
   const queue = allRuns
@@ -488,7 +514,7 @@ export function WorkflowInbox({
   const names = (row: WorkflowInboxRow, runId: string | null) =>
     runId !== null &&
     (row.runId === runId || row.runId === rootOf(runId) || row.ask?.question.runId === runId);
-  const waiting = activeOpen.filter((row) => !answered.has(row.key)).length;
+  const waiting = activeOpen.filter((row) => !answered.has(row.ask?.askingKey ?? "")).length;
   const shownWaiting = allRuns ? 0 : queue.filter((row) => askOpen(row.ask)).length;
   const hiddenWaiting = waiting - shownWaiting;
   const namedNode = named === null ? undefined : nodeById.get(named);
@@ -513,7 +539,6 @@ export function WorkflowInbox({
             names(row, picked.runId) || (picked.ask !== null && row.ask?.key === picked.ask.key),
         ) ??
         null);
-  const openByKey = new Map(open.map((row) => [row.key, row]));
   // Refresh filtered linked selections from the live snapshot while keeping picked key/runId stable.
   const liveAsk = picked?.ask ? openByKey.get(picked.ask.key) : undefined;
   const livePicked =
@@ -540,13 +565,20 @@ export function WorkflowInbox({
   // What shows is kept as picked, so the list reordering under it, an answer closing its question
   // or a switch of scope never moves the detail to another run, including one a link opened.
   const shownRow = current ?? selected;
-  if (shownRow !== null && (picked === null || (named !== null && picked.key !== shownRow.key))) {
+  if (
+    shownRow !== null &&
+    (picked === null ||
+      (named !== null && picked.key !== shownRow.key) ||
+      (picked.key === shownRow.key &&
+        picked.ask?.askingKey !== shownRow.ask?.askingKey &&
+        askOpen(shownRow.ask)))
+  ) {
     setPicked(shownRow);
   }
   const ask = selected?.ask ?? null;
   const deciding = askOpen(ask);
   // Primitive key so unlisted-run object churn never loops and A->B->A cannot resurrect armed state.
-  const askRev = !deciding ? null : `${ask.key}\0${ask.view.revisionHash ?? ""}`;
+  const askRev = deciding ? ask.askingKey : null;
   const [seenAskRev, setSeenAskRev] = useState(askRev);
   if (askRev !== seenAskRev) {
     setSeenAskRev(askRev);
@@ -603,7 +635,8 @@ export function WorkflowInbox({
   const kindCounts = new Map<string, number>();
   for (const row of activeOpen) {
     const kind = row.ask?.kind ?? "";
-    if (!answered.has(row.key)) kindCounts.set(kind, (kindCounts.get(kind) ?? 0) + 1);
+    if (!answered.has(row.ask?.askingKey ?? ""))
+      kindCounts.set(kind, (kindCounts.get(kind) ?? 0) + 1);
   }
 
   const setIn = <V,>(map: ReadonlyMap<string, V>, key: string, value: V | undefined) => {
@@ -818,10 +851,10 @@ export function WorkflowInbox({
 
   const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
     const question = row.ask;
-    if (!askOpen(question) || pending.has(question.key) || !canAnswer) return;
+    if (!askOpen(question) || pending.has(question.askingKey) || !canAnswer) return;
     if (choice.approves !== false && reviewSavePending(question.question.request)) return;
-    const draftKey = question.draftKey;
-    const reason = reasonFor(draftKey);
+    const { askingKey, draftKey, retargetKey } = question;
+    const reason = reasonFor(askingKey);
     if (choice.requireReason && reason === "") {
       setArmed({ key: question.key, choice: choice.value });
       reasonInput.current?.focus();
@@ -832,39 +865,38 @@ export function WorkflowInbox({
     const navAtAnswer = readNavSeq();
     const ansId = question.question.runId;
     const preAuth = readRunAuthoritative(ansId, question.key, snoozedMap);
-    setErrors((current) => setIn(current, question.key, undefined));
-    setRevisionMismatches((current) => setIn(current, question.key, undefined));
-    setPending((current) => setIn(current, question.key, choice.value));
-    const revisionHash = question.view.revisionHash;
-    const result = await answer({
-      environmentId,
-      input: {
-        runId: question.question.runId,
-        name: question.question.name,
-        choice: choice.value,
-        ...(reason === "" ? {} : { reason }),
-        ...(revisionHash === null ? {} : { revisionHash }),
-      },
+    setErrors((current) => setIn(current, askingKey, undefined));
+    setRetargets((current) => setIn(current, retargetKey, undefined));
+    const listed = openByKey.get(question.key) ?? row;
+    const sending: LocalAnswer = { row: listed, choice: choice.value, status: "pending" };
+    setAnswers((current) => setIn(current, askingKey, sending));
+    const decision = { choice: choice.value, reason };
+    const input = workflowAnswerInput(question.question, decision, null, randomUUID);
+    const result = await answer({ environmentId, input });
+    const recorded = workflowAnswerOutcome(result) === "recorded";
+    const latest = readAnswer(askingKey);
+    if (latest && latest !== sending && latest.status !== "superseded") return;
+    setAnswers((current) => {
+      const settled = recorded && current.get(askingKey) === sending;
+      return setIn(current, askingKey, settled ? { ...sending, status: "answered" } : undefined);
     });
-    setPending((current) => setIn(current, question.key, undefined));
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) return;
       const message = failureText(result);
-      setErrors((current) => setIn(current, question.key, message));
+      setErrors((current) => setIn(current, askingKey, message));
       if (isRevisionMismatchError(message)) {
-        setRevisionMismatches((current) =>
-          setIn(current, question.key, {
-            sourceDraftKey: draftKey,
-            failedRevisionHash: revisionHash,
-          }),
-        );
+        setRetargets((current) => setIn(current, retargetKey, askingKey));
       }
       return;
     }
-    // Kept as Needs you lists it, whichever scope it was answered in.
-    const listed = open.find((candidate) => candidate.key === question.key) ?? row;
-    setAnswered((current) => setIn(current, question.key, { row: listed, choice: choice.value }));
-    setReasons((current) => setIn(current, draftKey, undefined));
+    if (!recorded) {
+      live.refresh();
+      if (lookUp) unlisted.refresh();
+      return;
+    }
+    if (reasonFor(askingKey) === reason)
+      setReasons((current) => setIn(current, askingKey, undefined));
+    if (latest?.status === "superseded") return;
     const patch = (c: ReturnType<typeof CS.getClientSettings>) =>
       patchSnoozeState(c, ansId, question.key, draftKey, null, preAuth.hasOtherActive);
     const curS = CS.getClientSettings();
@@ -898,7 +930,7 @@ export function WorkflowInbox({
         (r) =>
           r.ask !== null &&
           r.key !== excludeKey &&
-          !answered.has(r.key) &&
+          !answered.has(r.ask.askingKey) &&
           !Sn.isWorkflowRowSnoozed(nextSnoozed, environmentId, r.ask.draftKey),
       );
       return { liveHas, gone: false, known: true, hasOtherActive };
@@ -1006,30 +1038,32 @@ export function WorkflowInbox({
     void setAskSnooze(q, !Sn.isWorkflowRowSnoozed(snoozedMap, environmentId, q.draftKey), row);
 
   const retarget = (question: WorkflowInboxAsk) => {
-    const mismatch = revisionMismatches.get(question.key);
+    const mismatch = retargets.get(question.retargetKey);
     if (mismatch === undefined) return;
     setArmed(null);
-    const hasLatestRevision =
-      question.draftKey !== mismatch.sourceDraftKey ||
-      question.view.revisionHash !== mismatch.failedRevisionHash;
-    if (!hasLatestRevision) {
+    if (question.askingKey === mismatch) {
       live.refresh();
       if (lookUp) unlisted.refresh();
       if (syncedById.has(question.question.runId))
         registry.refresh(wfRunQuery(environmentId, question.question.runId));
       return;
     }
-    setReasons((current) =>
-      retargetWorkflowDraft(current, mismatch.sourceDraftKey, question.draftKey),
-    );
-    setErrors((current) => setIn(current, question.key, undefined));
-    setRevisionMismatches((current) => setIn(current, question.key, undefined));
+    if (reasonFor(question.askingKey)) return;
+    setReasons((current) => retargetWorkflowDraft(current, mismatch, question.askingKey));
+    setErrors((current) => setIn(current, mismatch, undefined));
+    setRetargets((current) => setIn(current, question.retargetKey, undefined));
   };
 
-  const handleRehashed = (q: WorkflowInboxAsk) => {
+  const handleRehashed = (q: WorkflowInboxAsk, nextRevisionHash: string) => {
     setArmed(null);
-    setErrors((c) => setIn(c, q.key, undefined));
-    setRevisionMismatches((c) => setIn(c, q.key, undefined));
+    setErrors((c) => setIn(c, q.askingKey, undefined));
+    const changed = q.view.revisionHash !== nextRevisionHash;
+    const source = changed && reasonFor(q.askingKey) ? q.askingKey : undefined;
+    setRetargets((current) => {
+      // Refreshing a blank target again must not strand the earlier note.
+      if (!source && current.get(q.retargetKey) !== q.askingKey) return current;
+      return setIn(current, q.retargetKey, source);
+    });
     live.refresh();
     if (lookUp) unlisted.refresh();
   };
@@ -1080,11 +1114,11 @@ export function WorkflowInbox({
     const arm = (toList: boolean) => {
       if (!/^[1-9]$/.test(event.key) || !deciding) return false;
       const choice = ask.view.choices[Number(event.key) - 1];
-      if (choice === undefined || pending.has(ask.key)) return false;
+      if (choice === undefined || pending.has(ask.askingKey)) return false;
       if (choice.approves !== false && reviewSavePending(ask.question.request)) return false;
       event.preventDefault();
       setArmed({ key: ask.key, choice: choice.value });
-      if (choice.requireReason && reasonFor(ask.draftKey) === "") {
+      if (choice.requireReason && reasonFor(ask.askingKey) === "") {
         reasonInput.current?.focus();
       } else if (toList) {
         focusList();
@@ -1214,7 +1248,7 @@ export function WorkflowInbox({
         if (!item) return;
         event.preventDefault();
         setArmed(null);
-        const dk = ask.draftKey;
+        const dk = ask.askingKey;
         setReasons((c) => setIn(c, dk, appendReviewItemTag(reasonFor(dk), item)));
         return void reasonInput.current?.focus();
       }
@@ -1643,7 +1677,7 @@ export function WorkflowInbox({
                 pinnedIndex={currentIndex}
                 onLoad={handleListLoad}
                 renderRow={(row, index, nowMs) => {
-                  const askKey = row.ask?.key ?? "";
+                  const askKey = row.ask?.askingKey ?? "";
                   return (
                     <InboxRowItem
                       row={row}
@@ -1775,13 +1809,14 @@ export function WorkflowInbox({
               row={selected}
               ask={ask}
               kindLabel={kindLabel(ask.kind)}
-              answered={answered.get(ask.key)?.choice ?? null}
-              closedElsewhere={!openKeys.has(ask.key) && !answered.has(ask.key)}
-              pending={pending.get(ask.key) ?? null}
-              error={errors.get(ask.key) ?? null}
-              revisionMismatch={revisionMismatches.has(ask.key)}
+              answered={answered.get(ask.askingKey)?.choice ?? null}
+              closedElsewhere={!openByKey.has(ask.key) && !answered.has(ask.askingKey)}
+              pending={pending.get(ask.askingKey) ?? null}
+              error={errors.get(ask.askingKey) ?? null}
+              revisionMismatch={retargets.has(ask.retargetKey)}
               armed={armedChoice}
               canAnswer={canAnswer}
+              reasonsAtom={reasonsAtom}
               reasonRef={reasonInput}
               steps={detail.data?.steps ?? []}
               links={links ?? { inApp: [], external: [] }}
@@ -1793,7 +1828,7 @@ export function WorkflowInbox({
               onBack={() => setReading(false)}
               onReason={(value) =>
                 setReasons((current) =>
-                  setIn(current, ask.draftKey, value === "" ? undefined : value),
+                  setIn(current, ask.askingKey, value === "" ? undefined : value),
                 )
               }
               savePending={reviewSavePending(ask.question.request)}
@@ -1805,7 +1840,7 @@ export function WorkflowInbox({
                     ]
                   : null
               }
-              onRehashed={() => handleRehashed(ask)}
+              onRehashed={(hash) => handleRehashed(ask, hash)}
               onRetarget={() => retarget(ask)}
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
               onSubmit={(choice) => void submit(selected, choice)}
@@ -2023,6 +2058,7 @@ function InboxPreview({
   revisionMismatch,
   armed,
   canAnswer,
+  reasonsAtom,
   reasonRef,
   steps,
   links,
@@ -2054,6 +2090,7 @@ function InboxPreview({
   readonly revisionMismatch: boolean;
   readonly armed: string | null;
   readonly canAnswer: boolean;
+  readonly reasonsAtom: Atom.Atom<ReadonlyMap<string, string>>;
   readonly reasonRef: React.RefObject<HTMLTextAreaElement | null>;
   readonly steps: ReadonlyArray<WorkflowStep>;
   readonly links: WorkflowInboxLinks;
@@ -2068,7 +2105,7 @@ function InboxPreview({
   readonly onReason: (value: string) => void;
   readonly savePending: boolean;
   readonly snoozeAct: readonly [boolean, () => void] | null;
-  readonly onRehashed: () => void;
+  readonly onRehashed: (nextRevisionHash: string) => void;
   readonly onRetarget: () => void;
   readonly onArm: (choice: string | null) => void;
   readonly onSubmit: (choice: WorkflowQuestionChoice) => void;
@@ -2078,7 +2115,7 @@ function InboxPreview({
   readonly runDetail: ReactNode;
 }) {
   const gt = useGT();
-  const reason = useAtomValue(workflowReasonsAtom(environmentId)).get(ask.draftKey) ?? "";
+  const reason = useAtomValue(reasonsAtom).get(ask.askingKey) ?? "";
   const [reasonFocused, setReasonFocused] = useState(false);
   const sources = useCardSources(environmentId);
   const { view } = ask;

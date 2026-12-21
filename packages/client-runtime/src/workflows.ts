@@ -286,7 +286,7 @@ export interface WorkflowRunNode {
   /** The runs it invoked, in the order they started. */
   readonly children: ReadonlyArray<WorkflowRunNode>;
   /** Questions open on this run. */
-  readonly questions: ReadonlyArray<WorkflowQuestion>;
+  readonly questions: ReadonlyArray<WorkflowOpenQuestion>;
 }
 
 /** One workflow and the runs of it that nobody has to act on. */
@@ -334,7 +334,7 @@ export function listedWorkflowRuns(
 export function groupWorkflowRuns(
   workflows: ReadonlyArray<WorkflowSummary>,
   runs: ReadonlyArray<WorkflowRun>,
-  questions: ReadonlyArray<WorkflowQuestion>,
+  questions: ReadonlyArray<WorkflowOpenQuestion>,
 ): WorkflowRunGroups {
   const listed = new Set(runs.map((run) => run.runId));
   const childrenOf = new Map<string, WorkflowRun[]>();

@@ -9,7 +9,7 @@ import {
 } from "@t3tools/client-runtime/workflows";
 import {
   workflowQuestionKey,
-  type WorkflowQuestion,
+  type WorkflowOpenQuestion,
   type WorkflowRun,
   type WorkflowRunSubject,
   type WorkflowRunsSnapshot,
@@ -18,11 +18,15 @@ import { parseUrl } from "@t3tools/shared/url";
 
 /** A question open on a run: what a row is decided by. */
 export interface WorkflowInboxAsk {
-  /** The question's own key, which its answer and progress are kept under. */
+  /** The queue row, even when the question is asked again. */
   readonly key: string;
-  /** Draft key scoped to this asking (`runId:name:askedAt`). */
+  /** This asking as saved snoozes name it (`runId:name:askedAt`). */
   readonly draftKey: string;
-  readonly question: WorkflowQuestion;
+  /** Revisions can share a Retarget action. Older peers identify only the question. */
+  readonly retargetKey: string;
+  /** This asking at this revision, which its note and the answers sent for it are kept under. */
+  readonly askingKey: string;
+  readonly question: WorkflowOpenQuestion;
   readonly view: WorkflowQuestionView;
   /** The question's kind, or "" for one asked without one. */
   readonly kind: string;
@@ -67,13 +71,20 @@ export interface WorkflowInboxRow {
   readonly item: "issue" | "pr" | "other";
 }
 
-const workflowInboxAsk = (question: WorkflowQuestion): WorkflowInboxAsk => ({
-  key: workflowQuestionKey(question),
-  draftKey: workflowInboxDraftKey(question),
-  question,
-  view: readWorkflowQuestion(question),
-  kind: question.kind ?? "",
-});
+const workflowInboxAsk = (question: WorkflowOpenQuestion): WorkflowInboxAsk => {
+  const view = readWorkflowQuestion(question);
+  const { runId, name, askedAt, askingId } = question;
+  const key = workflowQuestionKey(question);
+  return {
+    key,
+    draftKey: workflowInboxDraftKey(question),
+    retargetKey: askingId === undefined ? key : JSON.stringify([key, askedAt, askingId]),
+    askingKey: JSON.stringify([runId, name, askedAt, askingId ?? null, view.revisionHash]),
+    question,
+    view,
+    kind: question.kind ?? "",
+  };
+};
 
 export type WorkflowInboxSort = "oldest" | "newest";
 
@@ -104,7 +115,7 @@ export function workflowInboxRows(snapshot: WorkflowRunsSnapshot): ReadonlyArray
   });
 }
 
-const firstQuestion = (node: WorkflowRunNode): WorkflowQuestion | undefined =>
+const firstQuestion = (node: WorkflowRunNode): WorkflowOpenQuestion | undefined =>
   node.questions[0] ?? node.children.map(firstQuestion).find((question) => question !== undefined);
 
 /** All runs as rows: one per piece of work, with the first question open in it, if any. */
@@ -154,8 +165,13 @@ export function workflowInboxQueue(
   answered: ReadonlyArray<WorkflowInboxRow>,
   filter: WorkflowInboxFilter,
 ): ReadonlyArray<WorkflowInboxRow> {
-  const openKeys = new Set(open.map((row) => row.key));
-  const rows = [...open, ...answered.filter((row) => !openKeys.has(row.key))];
+  const askedAt = (row: WorkflowInboxRow | undefined) => row?.ask?.question.askedAt ?? "";
+  const byKey = new Map<string, WorkflowInboxRow>();
+  for (const row of answered) {
+    if (askedAt(row) >= askedAt(byKey.get(row.key))) byKey.set(row.key, row);
+  }
+  for (const row of open) byKey.set(row.key, row);
+  const rows = [...byKey.values()];
   const matches = (row: WorkflowInboxRow) =>
     (filter.kind === null || row.ask?.kind === filter.kind) && matchesText(row, filter.text);
   const direction = filter.sort === "oldest" ? 1 : -1;

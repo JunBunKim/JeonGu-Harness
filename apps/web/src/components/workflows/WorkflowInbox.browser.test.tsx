@@ -48,6 +48,7 @@ const question = (runId: string, minute: number): WorkflowQuestion => ({
 });
 
 const state = vi.hoisted(() => ({
+  session: "session-1" as string | null,
   live: { query: "live" },
   snapshot: { workflows: [], runs: [], questions: [] } as {
     workflows: ReadonlyArray<unknown>;
@@ -113,6 +114,10 @@ vi.mock(import("../../hooks/useSettings"), async (o) => {
     },
   };
 });
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentSessionId: () => state.session,
+}));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   return {
@@ -167,9 +172,10 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
     state.commands.push(value.input);
     const isRehash = !("choice" in value.input);
     if (state.fail === null && !isRehash) state.onAnswer?.();
+    const answer = value.input.submission ? { disposition: "recorded" } : undefined;
     const result =
       state.fail === null
-        ? AsyncResult.success(isRehash ? { revisionHash: "rehashed-v2" } : undefined)
+        ? AsyncResult.success(isRehash ? { revisionHash: "rev-2" } : answer)
         : AsyncResult.failure(Cause.fail({ problem: state.fail }));
     return (state.reply ?? Promise.resolve()).then(() => result);
   }) as never,
@@ -305,6 +311,7 @@ const selectedRow = () => document.querySelector("[role=option][aria-selected=tr
 
 /** Fresh mock state for each test, before it sets its own. */
 function setup() {
+  state.session = "session-1";
   state.unlisted = {};
   state.lookupError = null;
   state.commands = [];
@@ -321,7 +328,10 @@ describe("WorkflowInbox", () => {
     state.snapshot = {
       workflows: [],
       runs: [run("a", "#1 Crash"), run("b", "#2 Slow")],
-      questions: [question("a", 1), question("b", 2)],
+      questions: [
+        { ...question("a", 1), askingId: "a1" },
+        { ...question("b", 2), askingId: "b2" },
+      ],
     };
     state.commands = [];
     state.fail = "This question is no longer open";
@@ -363,10 +373,12 @@ describe("WorkflowInbox", () => {
 
     await screen.getByRole("button", { name: /Intended/ }).click();
     await expect.element(screen.getByText("Queue clear.")).toBeVisible();
+    const a = { askingId: "a1", submissionId: expect.any(String) };
+    const b = { askingId: "b2", submissionId: expect.any(String) };
     expect(state.commands).toEqual([
-      { runId: "a", name: "triage", choice: "Bug" },
-      { runId: "a", name: "triage", choice: "Bug" },
-      { runId: "b", name: "triage", choice: "Intended" },
+      { runId: "a", name: "triage", choice: "Bug", submission: a },
+      { runId: "a", name: "triage", choice: "Bug", submission: a },
+      { runId: "b", name: "triage", choice: "Intended", submission: b },
     ]);
   });
 
@@ -494,6 +506,13 @@ describe("WorkflowInbox", () => {
       .not.toBeInTheDocument();
     // Never auto-submits Approve or any other choice against unseen content.
     expect(state.commands).toHaveLength(1);
+
+    // A copy leaves the source note intact.
+    state.snapshot = { ...state.snapshot, questions: [askRevision(1, "rev-1")] };
+    await screen.rerender(renderInbox());
+    await expect.element(reasonBox).toHaveValue("Check slide 3 lighting");
+    state.snapshot = { ...state.snapshot, questions: [askRevision(2, "rev-2")] };
+    await screen.rerender(renderInbox());
 
     // Explicit user submission now targets rev-2 with the retargeted draft note.
     state.fail = null;
@@ -768,6 +787,103 @@ describe("WorkflowInbox", () => {
     name,
     request: { title, choices: ["Bug", "Intended"] },
   });
+
+  it("isolates notes by session on one environment and restores only that session's drafts", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    state.snapshot = { workflows: [], runs: [run("s", "Shared")], questions: [question("s", 1)] };
+    await using screen = await render(<Harness id={null} />);
+    const box = screen.getByRole("textbox", { name: /Reason/ });
+    await box.fill("Private note");
+    state.session = null;
+    await screen.rerender(<Harness id={null} tick={1} />);
+    await expect.element(box).toHaveValue("");
+    state.session = "session-2";
+    await screen.rerender(<Harness id={null} tick={2} />);
+    await expect.element(box).toHaveValue("");
+    await screen.getByRole("button", { name: /Bug/ }).click();
+    expect(state.commands).toEqual([{ runId: "s", name: "triage", choice: "Bug" }]);
+    // An older peer's empty reply cannot confirm this session's answer.
+    await expect.element(box).toBeEnabled();
+    state.session = "session-1";
+    await screen.rerender(<Harness id={null} tick={3} />);
+    await expect.element(box).toHaveValue("Private note");
+  });
+
+  it("disarms a replacement asking and never submits an earlier revision's note", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const snapshot = (askingId: string, revisionHash: string) => ({
+      workflows: [],
+      runs: [run("edit", "Edited")],
+      questions: [{ ...reviewQ("edit", "edited.md", true, revisionHash), askingId }],
+    });
+    state.snapshot = snapshot("first", "rev-1");
+    await using screen = await render(<Harness id={null} />);
+    const box = screen.getByRole("textbox", { name: /Reason/ });
+    await box.fill("First note");
+    await userEvent.keyboard("{Escape}1");
+    await expect.element(screen.getByText("Answer Approve? Press", { exact: false })).toBeVisible();
+    state.snapshot = snapshot("again", "rev-1");
+    await screen.rerender(<Harness id={null} tick={1} />);
+    await userEvent.keyboard("{Enter}");
+    expect(state.commands).toEqual([]);
+    await expect.element(box).toHaveValue("");
+    await box.fill("For rev-1 only");
+    await screen.getByRole("button", { name: "Refresh hash" }).click();
+    state.snapshot = snapshot("again", "rev-2");
+    await screen.rerender(<Harness id={null} tick={2} />);
+    await expect.element(box).toHaveValue("");
+    await expect.element(screen.getByRole("button", { name: "Retarget" })).toBeVisible();
+    await screen.getByRole("button", { name: /2\s+Revise/ }).click();
+    const submission = { askingId: "again", submissionId: expect.any(String) };
+    expect(state.commands).toEqual([
+      { runId: "edit", name: "review" },
+      { runId: "edit", name: "review", choice: "Revise", revisionHash: "rev-2", submission },
+    ]);
+  });
+
+  it.each(["before", "after"])(
+    "keeps one closed row when an old reply arrives %s a question reopens and closes elsewhere",
+    async (arrival) => {
+      setup();
+      await using _ = await desktop();
+      const Harness = mkSnHarness();
+      const first = { ...question("late", 1), askingId: "first" };
+      const again = {
+        ...first,
+        askingId: "again",
+        request: { title: "Reopened", choices: ["Yes"] },
+      };
+      state.snapshot = { workflows: [], runs: [run("late", "Late")], questions: [first] };
+      const reply = Promise.withResolvers<void>();
+      state.reply = reply.promise;
+      await using screen = await render(<Harness id={null} />);
+      await screen.getByRole("button", { name: /Bug/ }).click();
+      await expect.element(screen.getByText("Sending Bug", { exact: false })).toBeVisible();
+      if (arrival === "before") {
+        reply.resolve();
+        await expect.element(screen.getByText("Queue clear.")).toBeVisible();
+        await screen.getByRole("option", { name: /Late.*Bug/ }).click();
+      }
+      state.snapshot = { ...state.snapshot, questions: [again] };
+      await screen.rerender(<Harness id={null} tick={1} />);
+      await expect.element(screen.getByRole("button", { name: /Yes/ })).toBeEnabled();
+      state.snapshot = { ...state.snapshot, questions: [] };
+      await screen.rerender(<Harness id={null} tick={2} />);
+      if (arrival === "after") {
+        reply.resolve();
+        await screen.rerender(<Harness id={null} tick={3} />);
+      }
+      await expect.element(screen.getByText("Reopened", { exact: true })).toBeVisible();
+      await expect
+        .element(screen.getByRole("option", { name: /Late.*Closed elsewhere/ }))
+        .toBeVisible();
+      expect(screen.getByRole("option").all()).toHaveLength(1);
+    },
+  );
 
   it("snoozes, rehydrates from storage, and unsnoozes listed and unlisted questions", async () => {
     setup();
