@@ -6,8 +6,10 @@ import type {
   ScopedProjectRef,
   ScopedThreadRef,
   WorkflowCounts,
+  WorkflowOpenQuestion,
   WorkflowQuestion,
   WorkflowRun,
+  WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import type { ScopeRailProjectSource } from "./jeonguScopeRail.logic";
@@ -120,6 +122,48 @@ export const listSelectableProjects = (
     }))
     .toSorted(byPri);
 };
+
+export function homeStage(
+  groups: readonly ScopeRailProjectSource[],
+  sources: readonly ({ env: EnvironmentId } & Pick<WorkflowRunsSnapshot, "runs" | "questions">)[],
+  filter: EnvironmentId | null,
+) {
+  const visible = sources.filter((s) => !filter || s.env === filter);
+  const roots = new Map<string, { projectKey: string; displayName: string; root: string }>();
+  const idle = new Map<string, { env: EnvironmentId; root: string }>();
+  for (const { archived, isScratch, projectKey, displayName, memberProjects } of groups) {
+    if (archived || isScratch) continue;
+    for (const { environmentId, workspaceRoot, archivedAt, isScratch } of memberProjects) {
+      if (archivedAt || isScratch || !visible.some((s) => s.env === environmentId)) continue;
+      const root = normPath(workspaceRoot);
+      roots.set(`${environmentId}\0${root}`, { projectKey, displayName, root });
+      idle.set(projectKey, { env: environmentId, root });
+    }
+  }
+  const rows = visible.flatMap(({ env, runs, questions }) => {
+    const byRun = new Map<string, WorkflowOpenQuestion[]>();
+    for (const q of questions) byRun.set(q.runId, [...(byRun.get(q.runId) ?? []), q]);
+    return runs.map((run) => {
+      const { runId, status } = run;
+      const open = byRun.get(runId) ?? [];
+      const active = status === "running" || status === "waiting" || status === "paused";
+      const unattended = status === "paused" ? "Held" : "Working";
+      const column = !active ? "Ended" : open.length ? "Needs You" : unattended;
+      const lookup = (tag: string) => {
+        const path = /^(?:project|room):(.+)$/.exec(tag)?.[1];
+        return path ? roots.get(`${env}\0${normPath(path)}`) : undefined;
+      };
+      const project = run.tags?.map(lookup).find((p) => p !== undefined);
+      if (active && project) idle.delete(project.projectKey);
+      return { key: JSON.stringify([env, runId]), env, run, open, project, column };
+    });
+  });
+  const projects = listSelectableProjects(groups, []).flatMap(({ projectKey, displayName }) => {
+    const search = idle.get(projectKey);
+    return search ? [{ projectKey, displayName, search }] : [];
+  });
+  return { rows, idle: projects };
+}
 
 const pinKey = (p: BotQuickDmPin) => `${p.environmentId}\0${normPath(p.workspaceRoot)}\0${p.botId}`;
 export const isBotQuickDmPinned = (pins: ReadonlyArray<BotQuickDmPin>, target: BotQuickDmPin) =>
