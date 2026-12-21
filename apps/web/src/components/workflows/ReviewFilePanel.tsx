@@ -5,7 +5,7 @@ import { useGT } from "gt-react";
 import { Suspense } from "react";
 import { DraftId } from "~/composerDraftStore";
 import { isElectron } from "~/env";
-import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { useResizableWidth } from "~/hooks/useResizableWidth";
 import { isTerminalFocused } from "~/lib/terminalFocus";
 import * as RightPanel from "~/rightPanelStore";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
@@ -62,9 +62,9 @@ export const hasPendingReviewFiles = (
   for (const key of reviewFileKeys(e, r)) if (active.has(key)) return true;
   return false;
 };
+const INBOX_RESERVED_WIDTH = 340 + 480;
+const DEFAULT_PANEL_WIDTH = 440;
 const TABS_STATIC = {
-  widthStorageKey: "t3code:bots-review-panel-width",
-  defaultWidth: 440,
   previewSessions: {},
   desktopByTabId: {},
   terminalLabelsById: new Map<string, string>(),
@@ -97,7 +97,12 @@ const TABS_STATIC = {
   onAddDevice: NOOP,
 };
 
-function useActiveReviewPanel(envId: EnvironmentId, qKey: string | null) {
+export function useReviewSheetState(
+  envId: EnvironmentId,
+  qKey: string | null,
+  containerWidth: number,
+  listHidden: boolean,
+) {
   const t = useAtomValue(activeReviewPanelTargetAtom);
   const byPanel = useAtomValue(reviewItemByPanelPathAtom);
   const cwd = qKey && t?.environmentId === envId && t.questionKey === qKey ? t.cwd : null;
@@ -106,32 +111,56 @@ function useActiveReviewPanel(envId: EnvironmentId, qKey: string | null) {
     RightPanel.selectThreadRightPanelState(s.byThreadKey, ref),
   );
   const sel = surfaces.find((x) => x.id === activeSurfaceId) ?? surfaces[0];
+  // A saved width can shrink to fit. Only the default width determines when to switch modes.
+  const inline = !listHidden && containerWidth >= INBOX_RESERVED_WIDTH + DEFAULT_PANEL_WIDTH;
+  const panel =
+    ref && cwd && qKey && isOpen && sel?.kind === "file"
+      ? {
+          cwd,
+          itemIdByPath: byPanel[`${envId}:${cwd}:${qKey}`],
+          ref,
+          surfaces,
+          sf: sel,
+          inline,
+          containerWidth,
+          environmentId: envId,
+          activeQuestionKey: qKey,
+        }
+      : null;
   return {
-    cwd,
-    itemIdByPath: cwd && qKey ? byPanel[`${envId}:${cwd}:${qKey}`] : undefined,
-    ref,
-    surfaces,
-    sf: ref && cwd && isOpen && sel?.kind === "file" ? sel : null,
+    panel,
+    open: panel !== null && !inline,
+    close: () => ref && store().closeAllSurfaces(ref),
   };
 }
-export const useReviewSheetState = (e: EnvironmentId, qk: string | null) => {
-  const wide = useMediaQuery("xl");
-  const { ref, sf } = useActiveReviewPanel(e, qk);
-  return { open: !wide && sf !== null, close: () => ref && store().closeAllSurfaces(ref) };
-};
+
 export function ReviewFilePanel(p: {
-  environmentId: EnvironmentId;
-  activeQuestionKey: string | null;
+  panel: NonNullable<ReturnType<typeof useReviewSheetState>["panel"]>;
   activeReview?: ReviewCardData | null;
   workspaceMutationId: string | null;
 }) {
   const gt = useGT();
-  const [e, qk, inlineWide] = [p.environmentId, p.activeQuestionKey, useMediaQuery("xl")];
-  const { cwd, itemIdByPath, ref, surfaces, sf } = useActiveReviewPanel(e, qk);
+  const {
+    environmentId: e,
+    activeQuestionKey: qk,
+    cwd,
+    itemIdByPath,
+    ref,
+    surfaces,
+    sf,
+    inline,
+    containerWidth,
+  } = p.panel;
+  const { width, handlers } = useResizableWidth({
+    storageKey: "t3code:bots-review-panel-width",
+    defaultWidth: DEFAULT_PANEL_WIDTH,
+    minWidth: 320,
+    maxWidth: Math.max(320, containerWidth - INBOX_RESERVED_WIDTH),
+    edge: "left",
+  });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const editors = useAtomValue(serverEnvironment.configValueAtom(e));
   const unsaved = useUnsavedProjectFileKeys();
-  if (!sf || !ref || !cwd || !qk) return null;
   const active = activeKeys(unsaved);
   const pendingIds = new Set(
     surfaces
@@ -161,7 +190,8 @@ export function ReviewFilePanel(p: {
   const content = (
     <RightPanelTabs
       {...TABS_STATIC}
-      mode={inlineWide ? "inline" : "sheet"}
+      mode={inline ? "inline" : "sheet"}
+      inlineSize={{ width, handlers, observeRow: () => NOOP }}
       keybindings={keybindings}
       surfaces={surfaces}
       pendingSurfaceIds={pendingIds}
@@ -200,14 +230,14 @@ export function ReviewFilePanel(p: {
       </Suspense>
     </RightPanelTabs>
   );
-  if (inlineWide) return content;
+  if (inline) return content;
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={gt`Review file preview`}
       tabIndex={-1}
-      className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[min(480px,100vw)] border-l bg-background shadow-xl"
+      className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[min(560px,90vw)] border-l bg-background shadow-xl"
     >
       {content}
     </div>
