@@ -147,12 +147,7 @@ function SpecialistBody(
   const scoped = scopeWorkflowsToWorkspace(data?.runs ?? [], data?.questions ?? [], cwd);
   const { state, pendingRunId } = Team.teamState(bot, scoped.runs, scoped.questions);
   const subtitle = `${bot.model.model} · ${bot.job}`;
-  const liveLabel =
-    !live.isSuccess && live.error
-      ? "Unavailable"
-      : live.isPending
-        ? "Loading…"
-        : STATUS_LABEL[state];
+  const liveLabel = live.isSuccess ? STATUS_LABEL[state] : live.error ? "Unavailable" : "Loading…";
   const statusLabel = bot.paused ? "Paused" : liveLabel;
   const pendingQuestion = scoped.questions
     .filter((q) => q.runId === pendingRunId)
