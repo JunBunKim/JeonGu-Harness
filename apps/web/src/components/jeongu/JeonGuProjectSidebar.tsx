@@ -2,8 +2,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import * as E from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { HashIcon } from "lucide-react";
+import { Link, useLocation, useNavigate, useParams } from "@tanstack/react-router";
+import { ChevronRightIcon, LayoutGridIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { registerAdvanceToNextThread } from "../../advanceToNextThread";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
@@ -11,20 +11,124 @@ import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import * as KB from "../../keybindings";
+import { cn } from "../../lib/utils";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../../shortcuts/dispatcher";
 import { readThreadShell } from "../../state/entities";
+import { jeonguWorkflowCountsAcross } from "../../state/jeonguWorkflowCounts";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
 import { buildThreadRouteParams, resolveThreadRouteTarget } from "../../threadRoutes";
 import * as SL from "../Sidebar.logic";
 import { SidebarTeams } from "../team/SidebarTeamSection";
 import { Button } from "../ui/button";
-import { SidebarHeader, useSidebar } from "../ui/sidebar";
+import { SidebarFooter, SidebarHeader, useSidebar } from "../ui/sidebar";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import * as H from "./jeonguBotsHome.logic";
+import {
+  parseScopeSearchParam,
+  resolveActiveScope,
+  summarizeScopeRail,
+  type ScopeRailProjectSource,
+} from "./jeonguScopeRail.logic";
+import { parseProjectBotLens } from "./jeonguTeamRoom.logic";
+
 const ROW =
   "w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
+const SECTION_LABEL =
+  "px-2 text-2xs font-semibold uppercase tracking-wide text-sidebar-muted-foreground";
+const LENSES = [
+  { lens: "room", title: "Team Room", icon: "#" },
+  { lens: "needs-you", title: "Needs You", icon: "!" },
+  { lens: "board", title: "Board", icon: <LayoutGridIcon className="size-3.5" /> },
+] as const;
+
+function ProjectLenses({
+  project,
+  envKey,
+  close,
+}: {
+  readonly project: ScopeRailProjectSource;
+  readonly envKey: string;
+  readonly close: () => void;
+}) {
+  const { projectKey } = project;
+  const counts = useAtomValue(jeonguWorkflowCountsAcross(envKey));
+  const { needsYou, active } = summarizeScopeRail([project], counts).projects[0]!;
+  const current = useLocation({
+    select: ({ pathname, search }) => {
+      const scope = resolveActiveScope(pathname, new Set());
+      return scope.kind === "project" &&
+        scope.projectKey === projectKey &&
+        !parseScopeSearchParam(search.bot)
+        ? parseProjectBotLens(search.lens)
+        : null;
+    },
+  });
+  return (
+    <nav aria-label="Project views" className="flex flex-col gap-0.5">
+      {LENSES.map(({ lens, title, icon }) => (
+        <Link
+          key={lens}
+          to="/bots/$projectKey"
+          params={{ projectKey }}
+          search={lens === "room" ? {} : { lens }}
+          onClick={close}
+          activeOptions={{ exact: true }}
+          aria-current={current === lens ? "page" : undefined}
+          className={cn(
+            "flex min-h-8 items-center gap-2 rounded-md px-2 py-1 text-xs font-medium text-sidebar-foreground",
+            current === lens
+              ? "bg-sidebar-row-active ring-1 ring-inset ring-sidebar-border"
+              : "hover:bg-sidebar-row-hover",
+          )}
+        >
+          <span
+            aria-hidden
+            className={cn(
+              "grid size-5 shrink-0 place-items-center rounded-md font-bold",
+              lens === "room"
+                ? "bg-primary text-primary-foreground"
+                : "border border-sidebar-border bg-secondary",
+            )}
+          >
+            {icon}
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            {title}
+            {lens === "room" && (
+              <span className="block text-2xs font-normal text-sidebar-muted-foreground">
+                1× router
+              </span>
+            )}
+          </span>
+          {lens === "room" && (needsYou > 0 || active > 0) && (
+            <span
+              aria-hidden
+              className={cn(
+                "size-2 shrink-0 rounded-full",
+                needsYou > 0 ? "bg-warning" : "bg-success",
+              )}
+            />
+          )}
+          {lens === "needs-you" && (
+            <span
+              className={cn(
+                "rounded-full px-1.5 text-2xs font-semibold tabular-nums",
+                needsYou > 0
+                  ? "bg-warning/16 text-warning-foreground"
+                  : "bg-secondary text-sidebar-muted-foreground",
+              )}
+            >
+              {needsYou}
+            </span>
+          )}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: string }) {
   const navigate = useNavigate();
   const newThread = useNewThreadHandler();
@@ -38,7 +142,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   const kb = useAtomValue(primaryServerKeybindingsAtom);
   const raw = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const del = useAtomValue(environmentThreadShells.delegatedUnderParentAtom);
-  const [shelves, setShelves] = useState({ sn: false, st: false });
+  const [shelves, setShelves] = useState({ threads: true, sn: false, st: false });
   const now = new Date(SL.useSnoozeWakeClock(raw)).toISOString();
   const close = () => isMobile && setOpenMobile(false);
   const refOf = (t: (typeof raw)[number]) => E.scopeThreadRef(t.environmentId, t.id);
@@ -112,7 +216,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
         </Link>
       </div>
     );
-  const toggle = (k: "sn" | "st") => setShelves((s) => ({ ...s, [k]: !s[k] }));
+  const toggle = (k: keyof typeof shelves) => setShelves((s) => ({ ...s, [k]: !s[k] }));
   const rows = (xs: typeof part.active) => (
     <ul className="flex flex-col gap-0.5">
       {xs.map((t) => (
@@ -138,7 +242,6 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
         {shelves[k] && rows(xs)}
       </>
     );
-  const hdrInset = isMobile ? undefined : { paddingLeft: "var(--workspace-titlebar-content-left)" };
   const activeMember = project.memberProjects.find((m) => m.archivedAt == null && !m.isScratch);
   const search = activeMember
     ? { project: projectKey, env: activeMember.environmentId, root: activeMember.workspaceRoot }
@@ -146,8 +249,13 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   return (
     <>
       <SidebarHeader>
-        <div className="flex flex-col gap-1 border-b border-sidebar-border px-1 pb-2">
-          <div className="flex items-center justify-between gap-2" style={hdrInset}>
+        <div className="px-1">
+          <div
+            className={cn(
+              "flex items-center justify-between gap-2",
+              !isMobile && "pl-(--workspace-titlebar-content-left)",
+            )}
+          >
             <span className="truncate text-sm font-semibold text-sidebar-foreground">
               {project.displayName}
             </span>
@@ -157,48 +265,79 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
               onClick={close}
               render={<Link to="/bots/setup" search={search} />}
             >
-              Edit
+              + Bot
             </Button>
           </div>
-          <Link
-            to="/bots/$projectKey"
-            params={{ projectKey }}
-            onClick={close}
-            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
-          >
-            <HashIcon className="size-3.5 shrink-0" />
-            Team Room
-          </Link>
         </div>
+        <ProjectLenses project={project} envKey={JSON.stringify(envIds.toSorted())} close={close} />
       </SidebarHeader>
       <div
         className="min-h-0 flex-1 overflow-y-auto overflow-x-clip [overflow-anchor:none] group-data-[collapsible=icon]:overflow-hidden"
         data-sidebar="content"
         data-slot="sidebar-content"
       >
-        <div className="flex flex-col gap-3 p-2">
-          <ul aria-label="Bot Team" className="flex flex-col gap-0.5">
-            <SidebarTeams
-              projectKey={projectKey}
-              projects={project.memberProjects}
-              workflowEnvironmentIds={envIds}
-              onNavigate={close}
-            />
-          </ul>
+        <div className="flex flex-col gap-3 px-2 pb-2">
+          <section className="flex flex-wrap items-center gap-1 [counter-reset:bots]">
+            <h3 className={cn(SECTION_LABEL, "pr-0")}>Bots</h3>
+            <ul
+              aria-label="Bots"
+              className="order-last flex w-full flex-col gap-0.5 [&>[data-team-bot]]:[counter-increment:bots]"
+            >
+              <SidebarTeams
+                projectKey={projectKey}
+                projects={project.memberProjects}
+                workflowEnvironmentIds={envIds}
+                onNavigate={close}
+                hideSectionHeader
+                onOpenPendingRun={(env, run, root) => {
+                  close();
+                  void navigate({
+                    to: "/bots/$projectKey",
+                    params: { projectKey },
+                    search: { lens: "needs-you", run, env, root },
+                  });
+                }}
+              />
+            </ul>
+            <span
+              aria-hidden
+              className="text-2xs font-semibold tabular-nums text-sidebar-muted-foreground"
+            >
+              (<span className="before:content-[counter(bots)]" />)
+            </span>
+          </section>
           <section aria-label="Code Threads">
-            <div className="px-2 pb-1 text-2xs font-semibold uppercase tracking-wide text-sidebar-muted-foreground">
+            <button
+              type="button"
+              aria-expanded={shelves.threads}
+              onClick={() => toggle("threads")}
+              className={cn(
+                SECTION_LABEL,
+                "group flex w-full cursor-pointer items-center justify-between rounded-md py-1 hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+              )}
+            >
               Code Threads
-            </div>
-            {part.active.length ? (
-              rows(part.active)
-            ) : (
-              <p className="px-2 text-xs text-sidebar-muted-foreground">No active threads.</p>
+              <ChevronRightIcon className="size-3.5 group-aria-expanded:rotate-90" />
+            </button>
+            {shelves.threads && (
+              <>
+                {part.active.length ? (
+                  rows(part.active)
+                ) : (
+                  <p className="px-2 text-xs text-sidebar-muted-foreground">No active threads.</p>
+                )}
+                {shelf("Snoozed", part.snoozed, "sn")}
+                {shelf("Settled", part.settled, "st")}
+              </>
             )}
-            {shelf("Snoozed", part.snoozed, "sn")}
-            {shelf("Settled", part.settled, "st")}
           </section>
         </div>
       </div>
+      <SidebarFooter>
+        <p className="border-t border-sidebar-border px-2 pt-2 text-2xs text-sidebar-muted-foreground">
+          Click ☆ to pin in Quick DMs
+        </p>
+      </SidebarFooter>
     </>
   );
 }

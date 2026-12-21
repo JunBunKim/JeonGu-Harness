@@ -1,16 +1,19 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId, type EnvironmentId, type WorkflowRunsSnapshot } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { useMatch, useNavigate } from "@tanstack/react-router";
+import * as Hash from "effect/Hash";
 import type { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT } from "gt-react";
-import { PinIcon } from "lucide-react";
+import { StarIcon } from "lucide-react";
 
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
+import { cn } from "../../lib/utils";
 import {
   isBotQuickDmPinned,
   scopeWorkflowsToWorkspace,
   toggleBotQuickDmPin,
 } from "../jeongu/jeonguBotsHome.logic";
+import { resolveSpecialistCheckout } from "../jeongu/jeonguSpecialistView.logic";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -24,10 +27,16 @@ import {
 } from "./useProjectTeams";
 
 const BOT_ROW_CLASS_NAME =
-  "flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
+  "flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md py-1 pl-2 text-left text-xs text-sidebar-muted-foreground";
 
-const STATIC_BOT_ROW_CLASS_NAME =
-  "flex min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-sm text-sidebar-muted-foreground";
+const BOT_COLORS = [
+  "bg-info-foreground",
+  "bg-success-foreground",
+  "bg-guest-foreground",
+  "bg-warning-foreground",
+  "bg-error-foreground",
+];
+type OpenPendingRun = (environmentId: EnvironmentId, runId: string, workspaceRoot: string) => void;
 
 /** What the team rows read from an environment: its team folders and its live workflow runs. */
 export interface TeamSources {
@@ -57,9 +66,19 @@ export function SidebarTeams(props: {
   readonly workflowEnvironmentIds: ReadonlyArray<EnvironmentId>;
   readonly sources?: TeamSources;
   readonly onNavigate?: (() => void) | undefined;
+  readonly hideSectionHeader?: boolean;
+  readonly onOpenPendingRun?: OpenPendingRun;
 }) {
   const sources = props.sources ?? LIVE_TEAM_SOURCES;
   const active = props.projects.filter((p) => p.archivedAt == null && !p.isScratch);
+  const selected = useMatch({
+    from: "/_chat/bots/$projectKey",
+    shouldThrow: false,
+    select: ({ params, search }) => (params.projectKey === props.projectKey ? search : undefined),
+  });
+  const checkout = selected?.bot
+    ? resolveSpecialistCheckout(active, null, selected.env, selected.root).member
+    : null;
   return (
     <>
       {active.map((project) => (
@@ -71,6 +90,9 @@ export function SidebarTeams(props: {
           workflowEnvironmentIds={props.workflowEnvironmentIds}
           sources={sources}
           onNavigate={props.onNavigate}
+          hideSectionHeader={props.hideSectionHeader ?? false}
+          onOpenPendingRun={props.onOpenPendingRun}
+          activeBotId={project === checkout ? selected?.bot : undefined}
         />
       ))}
     </>
@@ -84,6 +106,9 @@ function ProjectTeam(props: {
   readonly workflowEnvironmentIds: ReadonlyArray<EnvironmentId>;
   readonly sources: TeamSources;
   readonly onNavigate?: (() => void) | undefined;
+  readonly hideSectionHeader: boolean;
+  readonly onOpenPendingRun: OpenPendingRun | undefined;
+  readonly activeBotId: string | undefined;
 }) {
   const navigate = useNavigate();
   const members = useProjectTeam(props.place, props.sources.files);
@@ -100,22 +125,24 @@ function ProjectTeam(props: {
   );
   return (
     <>
-      <li className="flex list-none items-baseline gap-1.5 px-2.5 pt-1.5 pb-0.5 text-xs text-sidebar-muted-foreground">
-        <span className="font-medium text-sidebar-foreground">
-          <T context="sidebar section: a project's bots">Team</T>
-        </span>
-        <span className="min-w-0 flex-1 truncate">{props.title}</span>
-        <button
-          type="button"
-          className="shrink-0 cursor-pointer rounded-sm px-1 text-xs text-sidebar-muted-foreground hover:text-sidebar-foreground"
-          onClick={() => {
-            props.onNavigate?.();
-            void navigate({ to: "/workflows", search: { env: props.place.environmentId } });
-          }}
-        >
-          <T context="sidebar section: open the workflows inbox">Workflows</T>
-        </button>
-      </li>
+      {!props.hideSectionHeader && (
+        <li className="flex list-none items-baseline gap-1.5 px-2.5 pt-1.5 pb-0.5 text-xs text-sidebar-muted-foreground">
+          <span className="font-medium text-sidebar-foreground">
+            <T context="sidebar section: a project's bots">Team</T>
+          </span>
+          <span className="min-w-0 flex-1 truncate">{props.title}</span>
+          <button
+            type="button"
+            className="shrink-0 cursor-pointer rounded-sm px-1 text-xs text-sidebar-muted-foreground hover:text-sidebar-foreground"
+            onClick={() => {
+              props.onNavigate?.();
+              void navigate({ to: "/workflows", search: { env: props.place.environmentId } });
+            }}
+          >
+            <T context="sidebar section: open the workflows inbox">Workflows</T>
+          </button>
+        </li>
+      )}
       {members.map((member) =>
         member.kind === "bot" ? (
           <TeamBotRow
@@ -126,6 +153,8 @@ function ProjectTeam(props: {
             workspaceRoot={props.place.cwd}
             state={teamState(member.bot, scoped.runs, scoped.questions)}
             onNavigate={props.onNavigate}
+            onOpenPendingRun={props.onOpenPendingRun}
+            active={props.activeBotId === member.bot.id}
           />
         ) : (
           <li
@@ -139,7 +168,9 @@ function ProjectTeam(props: {
           </li>
         ),
       )}
-      <li aria-hidden className="mx-2.5 my-1.5 h-px list-none bg-sidebar-border/60" />
+      {!props.hideSectionHeader && (
+        <li aria-hidden className="mx-2.5 my-1.5 h-px list-none bg-sidebar-border/60" />
+      )}
     </>
   );
 }
@@ -151,6 +182,8 @@ function TeamBotRow(props: {
   readonly workspaceRoot: string;
   readonly state: TeamState;
   readonly onNavigate?: (() => void) | undefined;
+  readonly onOpenPendingRun: OpenPendingRun | undefined;
+  readonly active: boolean;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -193,13 +226,20 @@ function TeamBotRow(props: {
   const rowContent = (
     <>
       {picture === null ? (
-        <span aria-hidden className="size-6 shrink-0 rounded-full bg-sidebar-border" />
+        <span
+          aria-hidden
+          className={cn(
+            "grid size-6 shrink-0 place-items-center rounded-md text-xs font-semibold text-background",
+            BOT_COLORS[Math.abs(Hash.string(bot.id)) % BOT_COLORS.length],
+          )}
+        >
+          {bot.primary ? "★" : [...bot.name.trim()][0]?.toUpperCase()}
+        </span>
       ) : (
         <img src={picture} alt="" className="size-6 shrink-0 rounded-full" />
       )}
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sidebar-foreground">{bot.name}</span>
-        <span className="block truncate text-xs">{bot.job}</span>
+        <span className="block truncate font-medium text-sidebar-foreground">{bot.name}</span>
         {bot.paused ? (
           <span className="block truncate text-2xs text-warning-foreground">
             <T context="sidebar bot row that is paused">Paused</T>
@@ -208,25 +248,43 @@ function TeamBotRow(props: {
           <span className="block truncate text-2xs text-sidebar-muted-foreground/80">
             <T context="sidebar bot row without an active thread">No thread yet</T>
           </span>
-        ) : null}
+        ) : (
+          <span className="block truncate text-2xs">{bot.job}</span>
+        )}
       </span>
     </>
   );
   return (
     <li className="list-none" data-team-bot={bot.id}>
-      <div className="flex items-center gap-1 pr-1.5">
+      <div
+        className={cn(
+          "flex items-center gap-1 rounded-md pr-1",
+          props.active
+            ? "bg-sidebar-row-active ring-1 ring-inset ring-sidebar-border"
+            : "hover:bg-sidebar-row-hover",
+        )}
+      >
         {props.projectKey || current !== null ? (
-          <button type="button" className={BOT_ROW_CLASS_NAME} onClick={() => openBot()}>
+          <button
+            type="button"
+            aria-current={props.active ? "page" : undefined}
+            className={cn(BOT_ROW_CLASS_NAME, "cursor-pointer")}
+            onClick={() => openBot()}
+          >
             {rowContent}
           </button>
         ) : (
-          <div className={STATIC_BOT_ROW_CLASS_NAME}>{rowContent}</div>
+          <div className={BOT_ROW_CLASS_NAME}>{rowContent}</div>
         )}
         {pendingRunId !== null ? (
           <button
             type="button"
-            className="shrink-0 rounded-full bg-warning/16 px-2 py-0.5 text-xs font-medium text-warning-foreground hover:bg-warning/24"
+            className="shrink-0 cursor-pointer rounded-full bg-warning/16 px-1.5 py-0.5 text-2xs font-medium text-warning-foreground hover:bg-warning/24"
             onClick={() => {
+              if (props.onOpenPendingRun) {
+                props.onOpenPendingRun(props.environmentId, pendingRunId, props.workspaceRoot);
+                return;
+              }
               props.onNavigate?.();
               void navigate({
                 to: "/workflows",
@@ -253,7 +311,12 @@ function TeamBotRow(props: {
           }
           className="shrink-0 cursor-pointer rounded-sm p-1 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
         >
-          <PinIcon className={`size-3.5 ${pinned ? "fill-current text-sidebar-foreground" : ""}`} />
+          <StarIcon
+            className={cn(
+              "size-3.5",
+              pinned ? "fill-current text-warning" : "text-sidebar-muted-foreground",
+            )}
+          />
         </button>
       </div>
       {thread.history.length > 0 ? (

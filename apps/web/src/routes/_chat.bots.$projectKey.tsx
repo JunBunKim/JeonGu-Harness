@@ -66,6 +66,7 @@ export const Route = createFileRoute("/_chat/bots/$projectKey")({
     env?: string | undefined;
     root?: string | undefined;
     lens?: ProjectBotLens | undefined;
+    run?: string | undefined;
     thread?: string | undefined;
   } => {
     const [bot, env, root, thread] = [
@@ -75,11 +76,13 @@ export const Route = createFileRoute("/_chat/bots/$projectKey")({
       parseScopeSearchParam(raw.thread),
     ];
     const lens = parseProjectBotLens(raw.lens);
+    const run = parseScopeSearchParam(raw.run);
     return {
       ...(bot ? { bot } : {}),
       ...(env ? { env } : {}),
       ...(root ? { root } : {}),
       ...(lens !== "room" ? { lens } : {}),
+      ...(run ? { run } : {}),
       ...(thread ? { thread } : {}),
     };
   },
