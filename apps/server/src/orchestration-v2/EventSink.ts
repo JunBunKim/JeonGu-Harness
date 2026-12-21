@@ -36,7 +36,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
-import { isAutoRetitleRunCurrent } from "../jeongu/autoRetitle.ts";
+import { isAutoRetitleRunCurrent, isAutoRetitleThreadEligible } from "../jeongu/autoRetitle.ts";
 import {
   clearOwnerTitleLock,
   getOwnerTitleLock,
@@ -1197,10 +1197,7 @@ const layerBase: Layer.Layer<
             );
             if (
               live === null ||
-              live.thread.deletedAt !== null ||
-              live.thread.archivedAt !== null ||
-              live.thread.titleRegeneration != null ||
-              live.thread.titleRenamed !== false ||
+              !isAutoRetitleThreadEligible(live.thread) ||
               live.thread.title !== guard.expectedTitle ||
               ownerLock !== null ||
               !isAutoRetitleRunCurrent({

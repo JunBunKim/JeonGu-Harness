@@ -149,7 +149,11 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
-import { isAutoRetitleRunCurrent, shouldScheduleAutoRetitle } from "../jeongu/autoRetitle.ts";
+import {
+  isAutoRetitleRunCurrent,
+  isAutoRetitleThreadEligible,
+  shouldScheduleAutoRetitle,
+} from "../jeongu/autoRetitle.ts";
 import { getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
 
 import * as ProjectStore from "./ProjectStore.ts";
@@ -5947,10 +5951,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const nextTitle = command.title?.trim();
         if (
           settings.autoRetitleThreads === true &&
-          thread.archivedAt === null &&
-          thread.deletedAt === null &&
-          thread.titleRegeneration == null &&
-          thread.titleRenamed === false &&
+          isAutoRetitleThreadEligible(thread) &&
           thread.title === command.autoRetitle.expectedTitle &&
           nextTitle !== undefined &&
           nextTitle.length > 0 &&

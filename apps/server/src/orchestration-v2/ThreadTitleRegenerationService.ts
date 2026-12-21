@@ -25,6 +25,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import {
   filterAutoRetitleContextMessages,
   isAutoRetitleRunCurrent,
+  isAutoRetitleThreadEligible,
 } from "../jeongu/autoRetitle.ts";
 import { decideAutoRetitle, getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -210,10 +211,7 @@ const make = Effect.gen(function* () {
       );
     if (
       projection === null ||
-      projection.thread.deletedAt !== null ||
-      projection.thread.archivedAt !== null ||
-      projection.thread.titleRegeneration != null ||
-      projection.thread.titleRenamed !== false ||
+      !isAutoRetitleThreadEligible(projection.thread) ||
       !isAutoRetitleRunCurrent({
         runs: projection.runs,
         messages: projection.messages,

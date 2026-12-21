@@ -38,6 +38,17 @@ export function isEligibleOwnerRun(input: {
   );
 }
 
+export function isAutoRetitleThreadEligible(thread: OrchestrationV2AppThread): boolean {
+  return (
+    thread.archivedAt === null &&
+    thread.deletedAt === null &&
+    thread.lineage.relationshipToParent === null &&
+    thread.lineage.sideChat !== true &&
+    thread.titleRenamed === false &&
+    thread.titleRegeneration == null
+  );
+}
+
 export function shouldScheduleAutoRetitle(input: {
   readonly autoRetitleThreads: boolean;
   readonly thread: OrchestrationV2AppThread;
@@ -49,12 +60,7 @@ export function shouldScheduleAutoRetitle(input: {
     input.autoRetitleThreads === true &&
     input.run.ordinal >= 2 &&
     isEligibleOwnerRun({ run: input.run, messages: input.messages }) &&
-    input.thread.archivedAt === null &&
-    input.thread.deletedAt === null &&
-    input.thread.lineage.relationshipToParent === null &&
-    input.thread.lineage.sideChat !== true &&
-    input.thread.titleRenamed === false &&
-    input.thread.titleRegeneration == null &&
+    isAutoRetitleThreadEligible(input.thread) &&
     input.ownerLock === null
   );
 }
