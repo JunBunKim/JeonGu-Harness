@@ -59,17 +59,41 @@ export function shouldScheduleAutoRetitle(input: {
   );
 }
 
+function indexOwnerEligibility(messages: ReadonlyArray<OrchestrationV2ConversationMessage>) {
+  const byId = new Map<string, OrchestrationV2ConversationMessage>();
+  const ineligibleRuns = new Set<RunId>();
+  for (const message of messages) {
+    byId.set(message.id, message);
+    if (message.runId !== null && message.role === "user" && !isEligibleOwnerTurnMessage(message)) {
+      ineligibleRuns.add(message.runId);
+    }
+  }
+  return { byId, ineligibleRuns };
+}
+
+function isEligibleOwnerRunIndexed(
+  run: OrchestrationV2Run,
+  index: ReturnType<typeof indexOwnerEligibility>,
+): boolean {
+  return (
+    run.status === "completed" &&
+    !index.ineligibleRuns.has(run.id) &&
+    isEligibleOwnerTurnMessage(index.byId.get(run.userMessageId))
+  );
+}
+
 export function isAutoRetitleRunCurrent(input: {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
   readonly runId: RunId;
   readonly runOrdinal: number;
 }): boolean {
+  const index = indexOwnerEligibility(input.messages);
   const target = input.runs.find((run) => run.id === input.runId);
   if (
     target === undefined ||
     target.ordinal !== input.runOrdinal ||
-    !isEligibleOwnerRun({ run: target, messages: input.messages })
+    !isEligibleOwnerRunIndexed(target, index)
   ) {
     return false;
   }
@@ -77,7 +101,7 @@ export function isAutoRetitleRunCurrent(input: {
     (run) =>
       run.id !== target.id &&
       run.ordinal > input.runOrdinal &&
-      isEligibleOwnerRun({ run, messages: input.messages }),
+      isEligibleOwnerRunIndexed(run, index),
   );
 }
 
@@ -86,13 +110,10 @@ export function filterAutoRetitleContextMessages(input: {
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
   readonly maxRunOrdinal: number;
 }): ReadonlyArray<OrchestrationV2ConversationMessage> {
+  const index = indexOwnerEligibility(input.messages);
   const eligibleRunIds = new Set(
     input.runs
-      .filter(
-        (run) =>
-          run.ordinal <= input.maxRunOrdinal &&
-          isEligibleOwnerRun({ run, messages: input.messages }),
-      )
+      .filter((run) => run.ordinal <= input.maxRunOrdinal && isEligibleOwnerRunIndexed(run, index))
       .map((run) => run.id),
   );
   return input.messages.filter(

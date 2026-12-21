@@ -139,7 +139,12 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
       Schema.Struct({ type: Schema.Literal("initial"), messageId: MessageId }),
       Schema.Struct({
         type: Schema.Literal("regenerate"),
-        initiatedBy: Schema.optional(Schema.Literals(["owner", "agent"])),
+        initiatedBy: Schema.optional(Schema.Literals(["owner", "agent", "system"])),
+      }),
+      Schema.Struct({
+        type: Schema.Literal("auto"),
+        runId: RunId,
+        runOrdinal: NonNegativeInt,
       }),
     ]),
   }),

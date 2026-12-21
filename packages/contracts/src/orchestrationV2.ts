@@ -4521,6 +4521,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     title: Schema.optional(TrimmedNonEmptyString),
     outcome: Schema.optional(ThreadTitleRegenerationOutcome),
     initiatedBy: Schema.optional(Schema.Literals(["owner", "agent", "system"])),
+    autoRetitle: Schema.optional(
+      Schema.Struct({
+        expectedTitle: TrimmedNonEmptyString,
+        runId: RunId,
+        runOrdinal: NonNegativeInt,
+      }),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.title.agent.update"),
