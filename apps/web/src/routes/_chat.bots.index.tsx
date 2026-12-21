@@ -3,11 +3,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { workflowReferenceThreadId } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Link, Navigate, createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon, PanelRightIcon } from "lucide-react";
 import { useState } from "react";
 import { JeonGuAllHomeViews } from "../components/jeongu/JeonGuAllHomeViews";
 import * as Home from "../components/jeongu/jeonguBotsHome.logic";
-import { clearSidebarAutoTuck } from "../components/jeongu/jeonguPanelCoordination";
+import { clearSidebarAutoTuck, useJeonGuPanel } from "../components/jeongu/jeonguPanelCoordination";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import {
@@ -52,6 +52,7 @@ function BotsIndexPage() {
   const showBoard = Home.shouldShowAllBoard(boardRows);
   const activeTab = requested ?? (showBoard ? "board" : "needs");
   const inbox = activeTab === "needs";
+  const { measure, ...panel } = useJeonGuPanel();
   const [filter, setFilter] = useState<EnvironmentId | null>(null);
   const scope = filter && envIds.includes(filter) ? filter : null;
   const defaultEnv =
@@ -75,13 +76,13 @@ function BotsIndexPage() {
   const showEnvPicker = envIds.length > 1 || (inbox && awayEnv && envIds.length > 0);
   const restoreSidebar = () => {
     clearSidebarAutoTuck();
-    sidebar.setOpen(true);
+    if (!sidebar.open) sidebar.setOpen(true);
   };
   return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden">
+    <SidebarInset ref={measure} className="h-dvh min-h-0 overflow-hidden">
       {!requested && showBoard && <Navigate to="/bots" replace search={{ view: "board" }} />}
       <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
-        {!sidebar.open && !sidebar.isMobile && (
+        {(!sidebar.open || panel.tucked) && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={restoreSidebar}>
             <ChevronRightIcon className="size-3.5" />
             Sidebar
@@ -114,6 +115,16 @@ function BotsIndexPage() {
             </SelectPopup>
           </Select>
         )}
+        {!inbox && (
+          <Button
+            size="xs"
+            variant="outline"
+            aria-pressed={panel.open}
+            onClick={() => (panel.open ? panel.onClose() : panel.onTabChange(panel.activeTab))}
+          >
+            <PanelRightIcon /> Panel
+          </Button>
+        )}
         <Button size="xs" variant="outline" render={<Link to="/bots/setup" />}>
           Setup
         </Button>
@@ -121,6 +132,7 @@ function BotsIndexPage() {
 
       {!inbox ? (
         <JeonGuAllHomeViews
+          panel={panel}
           checks={activeTab === "checks"}
           groups={groups}
           envIds={envIds}
