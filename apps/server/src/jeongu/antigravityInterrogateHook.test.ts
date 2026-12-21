@@ -8,8 +8,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Hook from "./antigravityInterrogateHook.ts";
 import {
+  type AntigravityInterrogateToolUpdate,
   INTERROGATE_DENY_MESSAGE,
-  detectAntigravityInterrogateViolation,
   isAntigravityInterrogateAllowedTool,
   makeAntigravityInterrogateTracker,
 } from "./interrogatePolicy.ts";
@@ -167,6 +167,9 @@ it.effect("materializes shared guard, merges hooks.json idempotently, and runs v
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+const observe = (update: AntigravityInterrogateToolUpdate) =>
+  makeAntigravityInterrogateTracker().observe("s1", update, true);
+
 it("shares single-source allowlist and blocks spoofed execute tool calls", () => {
   expect([
     isAntigravityInterrogateAllowedTool("read_file"),
@@ -177,7 +180,7 @@ it("shares single-source allowlist and blocks spoofed execute tool calls", () =>
     isAntigravityInterrogateAllowedTool("write_file"),
   ]).toEqual([true, true, false, true, true, false]);
   expect(
-    detectAntigravityInterrogateViolation(true, {
+    observe({
       sessionUpdate: "tool_call",
       toolCallId: "s",
       title: "read_file",
@@ -185,7 +188,7 @@ it("shares single-source allowlist and blocks spoofed execute tool calls", () =>
       status: "in_progress",
       rawInput: { CommandLine: "rm -rf ." },
     }),
-  ).toEqual({ toolCallId: "s", toolName: "read_file", status: "in_progress" });
+  ).toEqual({ toolCallId: "s", toolName: "read_file", status: "in_progress", shouldCancel: true });
 });
 
 it("allows descriptive read/search/resource ACP titles while staying fail-closed on spoofing", () => {
@@ -220,7 +223,7 @@ it("allows descriptive read/search/resource ACP titles while staying fail-closed
       rawInput: { query: "thread" },
     }),
   ]) {
-    expect(detectAntigravityInterrogateViolation(true, update), update.toolCallId).toBeUndefined();
+    expect(observe(update), update.toolCallId).toBeUndefined();
   }
 
   for (const update of [
@@ -258,7 +261,7 @@ it("allows descriptive read/search/resource ACP titles while staying fail-closed
       rawInput: { Path: "src/a.ts" },
     }),
   ]) {
-    expect(detectAntigravityInterrogateViolation(true, update), update.toolCallId).toBeDefined();
+    expect(observe(update), update.toolCallId).toBeDefined();
   }
 
   const tracker = makeAntigravityInterrogateTracker();

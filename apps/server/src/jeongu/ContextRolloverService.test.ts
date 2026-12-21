@@ -3,11 +3,11 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { readLatestRolloverEpoch } from "../../testkit/RolloverEpoch.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import {
   RolloverIntegrityError,
   evaluateTurnBoundaryRollover,
-  latestRolloverEpoch,
   recordRolloverEpoch,
   resolveRolloverThreshold,
 } from "./ContextRolloverService.ts";
@@ -79,7 +79,7 @@ describe("ContextRolloverService", () => {
   it.effect("records monotonic epochs per thread in SQLite via runMigrations()", () =>
     Effect.gen(function* () {
       yield* runMigrations();
-      assert.isNull(yield* latestRolloverEpoch("thread-1"));
+      assert.isNull(yield* readLatestRolloverEpoch("thread-1"));
 
       const first = yield* recordRolloverEpoch({ ...baseEpoch, integrity: validIntegrity });
       const second = yield* recordRolloverEpoch({
@@ -101,7 +101,7 @@ describe("ContextRolloverService", () => {
       assert.strictEqual(second.epoch, 2);
       assert.isFalse(second.handoffVerified);
       assert.strictEqual(otherThread.epoch, 1);
-      assert.deepStrictEqual(yield* latestRolloverEpoch("thread-1"), second);
+      assert.deepStrictEqual(yield* readLatestRolloverEpoch("thread-1"), second);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
@@ -133,7 +133,7 @@ describe("ContextRolloverService", () => {
         SELECT COUNT(*) AS count FROM jeongu_rollover_epochs WHERE thread_id = 'thread-bad'
       `;
       assert.strictEqual(countRow?.count, 0);
-      assert.isNull(yield* latestRolloverEpoch("thread-bad"));
+      assert.isNull(yield* readLatestRolloverEpoch("thread-bad"));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

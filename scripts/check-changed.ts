@@ -750,6 +750,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         ]
       : []),
     ...(runKnip ? [command("knip", ["run", "knip:check"])] : []),
+    ...(files.some(
+      (file) => file.startsWith("apps/server/src/") || file === "scripts/check-jeongu-wiring.ts",
+    )
+      ? [command("JeonGu wiring", ["run", "check:jeongu-wiring"])]
+      : []),
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
     ),

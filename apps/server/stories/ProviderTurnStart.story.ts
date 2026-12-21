@@ -8,8 +8,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { latestRolloverEpoch } from "../src/jeongu/ContextRolloverService.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
+import { readLatestRolloverEpoch } from "../testkit/RolloverEpoch.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 const decodeServerSettings = Schema.decodeEffect(ServerSettings);
@@ -482,7 +482,7 @@ describe("Regressions: Provider turn startup", () => {
           }),
         );
 
-        const epoch = yield* latestRolloverEpoch(thread);
+        const epoch = yield* readLatestRolloverEpoch(thread);
         if (nativeContextRollover) {
           assert.isNotNull(epoch);
           assert.equal(epoch?.epoch, 1);
@@ -565,7 +565,7 @@ describe("Regressions: Provider turn startup", () => {
           }),
         );
 
-        const epoch = yield* latestRolloverEpoch(thread);
+        const epoch = yield* readLatestRolloverEpoch(thread);
         assert.isNotNull(epoch);
         assert.equal(epoch?.epoch, 1);
         assert.equal(epoch?.previousNativeThreadId, initialNativeId);

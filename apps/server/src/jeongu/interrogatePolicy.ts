@@ -226,22 +226,6 @@ function inspectToolUpdate(
   return { toolName, allowed, hardDisallowed: disallowed || hasHardDisallowedName };
 }
 
-export function detectAntigravityInterrogateViolation(
-  interrogateActive: boolean,
-  update: AntigravityInterrogateToolUpdate,
-):
-  | {
-      readonly toolCallId: string;
-      readonly toolName: string;
-      readonly status: "in_progress" | "completed";
-    }
-  | undefined {
-  if (!interrogateActive || !isToolUpdate(update)) return undefined;
-  if (update.status !== "in_progress" && update.status !== "completed") return undefined;
-  const { toolName, allowed } = inspectToolUpdate(update);
-  return allowed ? undefined : { toolCallId: update.toolCallId, toolName, status: update.status };
-}
-
 export function makeAntigravityInterrogateTracker() {
   const seen = new Map<
     string,
