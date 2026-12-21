@@ -912,6 +912,7 @@ const makeLaptop = (
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
   /** The dispatch policy file the laptop reads; without one, it has no policy reader. */
   policyPath?: string,
+  localProviders: ReadonlyArray<ServerProvider> = [],
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -967,6 +968,7 @@ const makeLaptop = (
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
+          Layer.provide(ProviderRegistryMock.layer(localProviders)),
           Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
@@ -1625,6 +1627,7 @@ const recordingForwarded = <A, E>(
  */
 const linkedLaptop = Effect.fnUntraced(function* (options: {
   readonly policy: boolean;
+  readonly localProviders?: ReadonlyArray<ServerProvider>;
   readonly boxPolicy?: boolean;
   readonly parentSelection?: ModelSelection;
   readonly providers?: ReadonlyArray<ServerProvider> | "unreadable";
@@ -1653,6 +1656,7 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
     undefined,
     undefined,
     options.policy ? policyPath : undefined,
+    options.localProviders,
   );
   yield* linkTo(a.links, b, "full-access");
   yield* seedParent(a, options.parentSelection);
@@ -1798,6 +1802,124 @@ it.effect(
           "orchestrator_capabilities search=opus",
         ]);
         expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      }),
+    ),
+);
+
+const fable = "claude-fable-5-2";
+const hydrogen = "gemini-4-hydrogen";
+const restrictLinkedModels = (raw: { models: Record<string, unknown> }) => {
+  delete raw.models[fable];
+  Object.assign(raw, {
+    prohibitedModels: [fable],
+    manualOnlyModels: [hydrogen, "gemini-3.8-flash"],
+  });
+};
+
+it.effect(
+  "linked delegation refuses restricted ids and aliases before launch without effort rows",
+  () =>
+    recordingForwarded((forwarded) =>
+      Effect.gen(function* () {
+        const agy: ServerProvider = {
+          ...boxClaude,
+          instanceId: ProviderInstanceId.make("antigravity-default-box"),
+          driver: ProviderDriverKind.make("antigravity"),
+          models: [
+            { ...describedModel(hydrogen, []), aliases: ["antigravity-default"] },
+            describedModel("gemini-3.8-flash-high", []),
+          ],
+        };
+        const claude = {
+          ...boxClaude,
+          models: [{ ...describedModel(fable, []), aliases: ["fable-5.2"] }],
+        };
+        const hidden = {
+          ...boxClaude,
+          instanceId: ProviderInstanceId.make("claude-hidden"),
+          models: [{ ...describedModel(fable, []), aliases: ["custom-fable-alias"] }],
+        };
+        const { a, delegate, writePolicy } = yield* linkedLaptop({
+          policy: true,
+          providers: [claude, agy, hidden],
+          localProviders: [
+            { ...boxClaude, models: [{ ...describedModel(fable, []), aliases: ["local-only"] }] },
+            {
+              ...agy,
+              models: [
+                { ...describedModel("gemini-4-neon", []), aliases: ["antigravity-default"] },
+              ],
+            },
+          ],
+          hiddenModels: { [agy.instanceId]: [hydrogen], [hidden.instanceId]: [fable] },
+        });
+        yield* writePolicy(restrictLinkedModels);
+        const search = (term: string) =>
+          a.call("orchestrator_capabilities", { environmentId: box.environmentId, search: term });
+        expect((yield* search("fable-5.")).structuredContent).toMatchObject({
+          providers: [{ models: [{ id: fable }] }, { models: [] }, { models: [] }],
+        });
+        expect((yield* search("custom-fable")).structuredContent).toMatchObject({
+          providers: [{ models: [] }, { models: [] }, { models: [] }],
+        });
+        for (const [providerInstanceId, model, restrictedId] of [
+          [claude.instanceId, fable, fable],
+          [claude.instanceId, "fable-5.2", fable],
+          [claude.instanceId, "local-only", fable],
+          [hidden.instanceId, "CUSTOM-FABLE-ALIAS", fable],
+          [agy.instanceId, "gemini-3.8-flash-high", "gemini-3.8-flash"],
+          [agy.instanceId, "antigravity-default", hydrogen],
+        ] as const) {
+          const result = yield* delegate({ providerInstanceId, model });
+          expect(result.failure?.code, model).toBe("invalid_request");
+          expect(result.failure?.message, model).toContain(restrictedId);
+        }
+        expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      }),
+    ),
+);
+
+it.effect("a linked custom id takes precedence over a prohibited bundled alias", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { delegate, writePolicy } = yield* linkedLaptop({
+        policy: true,
+        providers: [{ ...boxClaude, models: [{ ...describedModel("fable", []), isCustom: true }] }],
+        localProviders: [
+          { ...boxClaude, models: [{ ...describedModel(fable, []), aliases: ["fable"] }] },
+        ],
+      });
+      yield* writePolicy(restrictLinkedModels);
+      const result = yield* delegate({ providerInstanceId: boxClaude.instanceId, model: "fable" });
+      expect(result.isError, result.text).toBe(false);
+      expect(result.reply?.dispatch?.model).toBe("fable");
+      expect(count(forwarded, "t3_thread_launch")).toBe(1);
+    }),
+  ),
+);
+
+it.effect(
+  "a linked peer returning a prohibited model after launch is stopped without a receipt",
+  () =>
+    recordingForwarded((forwarded) =>
+      Effect.gen(function* () {
+        const { thread, a, delegate, writePolicy } = yield* linkedLaptop({
+          policy: true,
+          providers: [{ ...boxClaude, models: [] }],
+        });
+        yield* writePolicy(restrictLinkedModels);
+        yield* Ref.set(thread.overrideLaunchedModelSelection, {
+          instanceId: boxClaude.instanceId,
+          model: fable,
+        });
+        const result = yield* delegate({
+          providerInstanceId: boxClaude.instanceId,
+          model: "old-peer-default",
+        });
+        expect(result.failure?.code).toBe("invalid_request");
+        expect(count(forwarded, "t3_thread_launch")).toBe(1);
+        expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toEqual([]);
       }),
     ),
 );

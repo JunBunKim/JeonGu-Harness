@@ -1165,6 +1165,7 @@ describe("DispatchPolicy", () => {
         policy,
         driver: "codex",
         canonicalModel: "gpt-6.2-sol",
+        launchedModel: "gpt-6.2-sol",
         dispatch: {
           model: "gpt-6.2-sol",
           effort: { id: "reasoningEffort", value: "ultra" },
@@ -1188,6 +1189,7 @@ describe("DispatchPolicy", () => {
         policy: undefined,
         driver: undefined,
         canonicalModel: "gpt-5.4",
+        launchedModel: "gpt-5.4",
         dispatch: {
           model: "gpt-5.4",
           effort: null,
@@ -1211,6 +1213,7 @@ describe("DispatchPolicy", () => {
         policy: undefined,
         driver: undefined,
         canonicalModel: "claude-opus-5-5",
+        launchedModel: "claude-opus-5-5",
         dispatch: {
           model: "claude-opus-5-5",
           effort: { id: "effort", value: "ultracode" },
@@ -1237,6 +1240,7 @@ describe("DispatchPolicy", () => {
         policy,
         driver: "claudeAgent",
         canonicalModel: "claude-opus-5-5",
+        launchedModel: "claude-opus-5-5",
         dispatch: {
           model: "claude-opus-5-5",
           effort: { id: "effort", value: "ultracode" },
@@ -1262,6 +1266,7 @@ describe("DispatchPolicy", () => {
       policy: undefined,
       driver: undefined,
       canonicalModel: "claude-opus-5-5",
+      launchedModel: "claude-opus-5-5",
       dispatch: {
         model: "claude-opus-5-5",
         effort: { id: "effort", value: "ultracode" },
@@ -1285,6 +1290,7 @@ describe("DispatchPolicy", () => {
       policy: decodeOrThrow(lockedHighRaw),
       driver: "claudeAgent",
       canonicalModel: "claude-opus-5-5",
+      launchedModel: "claude-opus-5-5",
       dispatch: {
         model: "claude-opus-5-5",
         effort: { id: "effort", value: "ultracode" },
@@ -1303,6 +1309,7 @@ describe("DispatchPolicy", () => {
         policy: undefined,
         driver: undefined,
         canonicalModel: "gpt-6.2-sol",
+        launchedModel: "gpt-6.2-sol",
         dispatch: {
           model: "gpt-6.2-sol",
           effort: null,
@@ -1326,6 +1333,7 @@ describe("DispatchPolicy", () => {
         policy,
         driver: "claudeAgent",
         canonicalModel: "claude-opus-5-5",
+        launchedModel: "claude-opus-5-5",
         dispatch: {
           model: "claude-opus-5-5",
           effort: null,
@@ -1348,6 +1356,7 @@ describe("DispatchPolicy", () => {
       policy,
       driver: "claudeAgent",
       canonicalModel: "claude-opus-5-5",
+      launchedModel: "claude-opus-5-5",
       dispatch: {
         model: "claude-opus-5-5",
         effort: null,
@@ -1362,6 +1371,7 @@ describe("DispatchPolicy", () => {
       policy,
       driver: "codex",
       canonicalModel: "gpt-6.2-astra",
+      launchedModel: "gpt-6.2-astra",
       dispatch: {
         model: "gpt-6.2-astra",
         effort: { id: "reasoningEffort", value: "high" },
@@ -1376,6 +1386,7 @@ describe("DispatchPolicy", () => {
       policy: undefined,
       driver: undefined,
       canonicalModel: "gpt-6.2-astra",
+      launchedModel: "gpt-6.2-astra",
       dispatch: {
         model: "gpt-6.2-astra",
         effort: { id: "reasoningEffort", value: "high" },
@@ -1384,6 +1395,17 @@ describe("DispatchPolicy", () => {
       launchedOptions: [],
     });
     assert.strictEqual(dropped.kind, "mismatch");
+
+    // Matching effort must not mask a different model chosen by the peer.
+    const restricted = reconcileRemoteDispatch({
+      policy: { ...policy, manualOnlyModels: new Set(["gemini-3.8-flash"]) },
+      driver: "antigravity",
+      canonicalModel: "gemini-4-neon",
+      dispatch: { model: "gemini-4-neon", effort: null, effortSource: "provider-default" },
+      launchedModel: "gemini-3.8-flash-high",
+      launchedOptions: undefined,
+    });
+    assert.strictEqual(restricted.kind, "mismatch");
   });
 
   it("decodes optional tiers from orchestration-policy.json while keeping omission valid", () => {

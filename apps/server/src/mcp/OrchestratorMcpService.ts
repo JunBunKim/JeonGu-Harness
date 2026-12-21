@@ -415,7 +415,7 @@ function visibleModels(provider: ServerProvider, preferences: ModelPreferences) 
 }
 
 /**
- * Lists visible models, keeping pinned models and limiting large catalogs by default.
+ * Lists visible models by default. Only an exact alias can reveal a hidden model.
  * Whole provider words select the provider; partial words filter models when any match.
  */
 function listCapabilityModels(input: {
@@ -435,25 +435,37 @@ function listCapabilityModels(input: {
     ...providerText.split(/[^\p{L}\p{N}\p{M}]+/u),
   ]);
   const modelText = (model: ServerProviderModel) =>
-    `${model.slug} ${model.name} ${model.subProvider ?? ""}`.normalize("NFD").toLowerCase();
+    `${model.slug} ${model.name} ${model.subProvider ?? ""} ${(model.aliases ?? []).join(" ")}`
+      .normalize("NFD")
+      .toLowerCase();
+  const hasAlias = (model: ServerProviderModel, term: string) =>
+    model.aliases?.some((alias) => alias.normalize("NFD").toLowerCase() === term) &&
+    model.slug.normalize("NFD").toLowerCase() !== term;
   // Part of a provider word ("agent" in "claudeAgent") names the provider unless a model matches it.
   const modelTerms = input.searchTerms.filter(
     (term) =>
-      !providerWords.has(term) &&
-      (!providerText.includes(term) || visible.some((model) => modelText(model).includes(term))),
+      (!providerWords.has(term) &&
+        (!providerText.includes(term) ||
+          visible.some((model) => modelText(model).includes(term)))) ||
+      input.provider.models.some((model) => hasAlias(model, term)),
   );
   if (modelTerms.length > 0) {
+    const term = modelTerms.length === 1 ? modelTerms[0] : undefined;
+    const aliases = new Set(
+      term === undefined ? [] : input.provider.models.filter((model) => hasAlias(model, term)),
+    );
+    // Like findCatalogModel, prefer exact ids, then aliases in catalog order, even past the cap.
+    const matches = new Set(aliases);
+    for (const model of visible) {
+      const text = modelText(model);
+      if (modelTerms.every((term) => text.includes(term))) matches.add(model);
+    }
     const isExactId = (model: ServerProviderModel) =>
-      modelTerms.length === 1 && model.slug.normalize("NFD").toLowerCase() === modelTerms[0];
-    // An exact id is listed even when more than the cap of other models contain it.
-    const matches = visible
-      .filter((model) => {
-        const text = modelText(model);
-        return modelTerms.every((term) => text.includes(term));
-      })
-      .toSorted((a, b) => Number(isExactId(b)) - Number(isExactId(a)));
-    const listed = matches.slice(0, LISTED_MODEL_LIMIT);
-    return { listed, omitted: matches.length - listed.length };
+      model.slug.normalize("NFD").toLowerCase() === term;
+    const listed = [...matches]
+      .sort((a, b) => Number(isExactId(b)) - Number(isExactId(a)))
+      .slice(0, LISTED_MODEL_LIMIT);
+    return { listed, omitted: matches.size - listed.length, aliases };
   }
   const current = visible.filter((model) => !model.isLegacy);
   const shown = new Set(
@@ -3403,7 +3415,7 @@ const make = Effect.gen(function* () {
                 favorite.provider === provider.instanceId &&
                 resolveModelFavoriteSlug([provider], favorite) === model.slug,
             );
-          const { listed, omitted } = listCapabilityModels({
+          const { listed, omitted, aliases } = listCapabilityModels({
             provider,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
             searchTerms,
@@ -3420,6 +3432,9 @@ const make = Effect.gen(function* () {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {
                 id: model.slug,
+                ...(searchTerms.length === 1 && aliases?.has(model)
+                  ? { matchedAlias: true as const }
+                  : {}),
                 ...(model.name.toLowerCase() === model.slug.toLowerCase()
                   ? {}
                   : { label: model.name }),

@@ -385,6 +385,7 @@ export const checkTurnStartModelPolicy = (input: {
   readonly models?: ReadonlyArray<CatalogModel> | undefined;
   readonly model?: string | undefined;
   readonly canonicalModel: string;
+  readonly remoteModelResolved?: boolean;
   readonly isNonDirectRun: boolean;
 }): string | undefined => {
   const { policy, driver, canonicalModel, model = canonicalModel, models = [] } = input;
@@ -405,6 +406,8 @@ export const checkTurnStartModelPolicy = (input: {
         .add(slug.replace(/-\d{8}$/, ""));
     }
     for (const id of candidates) {
+      // A peer's catalog owns its ids. Still check the id itself and any wire decorations.
+      if (input.remoteModelResolved && (id === model || id === canonicalModel)) continue;
       candidates.add(findCatalogModel(models, id)?.slug ?? id);
       candidates.add(findCatalogModel(bundled, id)?.slug ?? id);
     }
@@ -446,6 +449,7 @@ export const decideDispatch = (input: {
   readonly instanceId: string;
   readonly model: string;
   readonly canonicalModel: string;
+  readonly remoteModelResolved?: boolean;
   readonly options: ReadonlyArray<ProviderOptionSelection> | undefined;
   readonly explicitOptionIds: ReadonlySet<string>;
   readonly genuineInheritance: boolean;
@@ -543,7 +547,7 @@ export type ReconcileRemoteDispatchOutcome =
   | { readonly kind: "mismatch"; readonly message: string };
 
 /**
- * Reconciles the receiver's launched options against the sender's pre-launch dispatch decision so
+ * Reconciles the receiver's launched selection against the sender's pre-launch dispatch decision so
  * linked receipts remain truthful when sender and receiver policies differ.
  */
 export const reconcileRemoteDispatch = (input: {
@@ -551,9 +555,21 @@ export const reconcileRemoteDispatch = (input: {
   readonly driver: string | undefined;
   readonly canonicalModel: string;
   readonly dispatch: OrchestrationV2DispatchDecision;
+  readonly launchedModel: string;
+  readonly remoteModelResolved?: boolean;
   readonly launchedOptions: ReadonlyArray<ProviderOptionSelection> | undefined;
   readonly reasoningOptionId?: string | undefined;
 }): ReconcileRemoteDispatchOutcome => {
+  const refusal = checkTurnStartModelPolicy({
+    policy: input.policy,
+    driver: input.driver ?? "remote",
+    model: input.launchedModel,
+    canonicalModel:
+      input.launchedModel === input.dispatch.model ? input.canonicalModel : input.launchedModel,
+    remoteModelResolved: input.remoteModelResolved === true,
+    isNonDirectRun: true,
+  });
+  if (refusal !== undefined) return { kind: "mismatch", message: refusal };
   const row =
     input.driver === undefined
       ? undefined

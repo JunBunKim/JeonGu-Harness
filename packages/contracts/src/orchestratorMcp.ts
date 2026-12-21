@@ -806,6 +806,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       id: Schema.String,
       /** Omitted when it only restates the id. */
       label: Schema.optional(Schema.String),
+      /** The search matched an exact catalog alias, rather than just part of a name. */
+      matchedAlias: Schema.optional(Schema.Literal(true)),
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),

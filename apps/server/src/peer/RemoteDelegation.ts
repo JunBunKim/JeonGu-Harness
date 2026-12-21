@@ -49,8 +49,10 @@ import {
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import {
+  checkTurnStartModelPolicy,
   decideDispatch,
   DispatchPolicyReader,
+  findCatalogModel,
   policyRow,
   reconcileRemoteDispatch,
   resolveDispatchPolicy,
@@ -59,6 +61,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -404,26 +407,48 @@ const make = Effect.gen(function* () {
         return { provider, model: provider?.models.find((candidate) => candidate.id === model) };
       };
       const listedThere = providersThere === undefined ? undefined : offeredThere(providersThere);
-      // The default list leaves out hidden, legacy and long-tail models, which a search finds.
+      // Search also covers legacy and long-tail ids, and exact aliases of hidden models.
       const searchedThere =
         listedThere === undefined || listedThere.model !== undefined
           ? undefined
           : offeredThere(yield* readProvidersForPolicy(model));
       const modelThere = listedThere?.model ?? searchedThere?.model;
       const driverThere = (listedThere?.provider ?? searchedThere?.provider)?.driverKind;
-      // A name that is neither an id there nor a policy id is held back only when a search there
-      // finds a policy model for it, as an alias such as `opus` would; any other name is the
-      // destination's to accept or refuse, as upstream.
+      const matches = searchedThere?.provider?.models ?? [];
+      const resolvedThere = modelThere ?? matches.find((candidate) => candidate.matchedAlias);
       const isPolicyId = (id: string) =>
-        driverThere !== undefined && policyRow(policy, driverThere, id) !== undefined;
-      if (modelThere === undefined && !isPolicyId(model)) {
-        const found = searchedThere?.provider?.models.map((candidate) => candidate.id) ?? [];
+        driverThere !== undefined &&
+        (policyRow(policy, driverThere, id) !== undefined ||
+          checkTurnStartModelPolicy({
+            policy,
+            driver: driverThere,
+            canonicalModel: id,
+            remoteModelResolved: true,
+            isNonDirectRun: true,
+          }) !== undefined);
+      let canonicalModel = resolvedThere?.id ?? model;
+      if (modelThere === undefined && driverThere !== undefined && !isPolicyId(model)) {
+        // Older peers only return search hits. Keep requiring explicit ids for policy models.
+        const found = resolvedThere ? [resolvedThere.id] : matches.map((candidate) => candidate.id);
         if (found.some(isPolicyId)) {
           const listed = listedThere?.provider?.models.map((candidate) => candidate.id) ?? [];
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: `${model} is not a model id that ${there} lists for ${instanceId}. Choices: ${(listed.length === 0 ? found : listed).join(", ")}.`,
           });
+        }
+        if (
+          resolvedThere === undefined &&
+          (policy?.prohibitedModels?.size || policy?.manualOnlyModels?.size)
+        ) {
+          const local = (yield* providerRegistry.getProviders).find(
+            (provider) => provider.instanceId === instanceId && provider.driver === driverThere,
+          );
+          canonicalModel =
+            findCatalogModel(local?.models ?? [], model)?.slug ??
+            findCatalogModel(BUNDLED_MODEL_MANIFEST.providers?.[driverThere]?.models ?? [], model)
+              ?.slug ??
+            model;
         }
       }
       // The receiver runs a legacy `effort: "ultracode"` as xhigh plus the toggle; so does the record.
@@ -437,7 +462,8 @@ const make = Effect.gen(function* () {
         driver: driverThere ?? "remote",
         instanceId,
         model,
-        canonicalModel: model,
+        canonicalModel,
+        remoteModelResolved: resolvedThere !== undefined,
         options: ultracodeToggle
           ? withLegacyUltracodeEffort(
               [{ id: "ultracode", label: "Ultracode", type: "boolean" }],
@@ -526,11 +552,19 @@ const make = Effect.gen(function* () {
       };
       let recordedDispatch = decision.dispatch;
       if (!replaying) {
+        const launchedModel = launched.modelSelection.model;
         const reconciled = reconcileRemoteDispatch({
           policy,
           driver: driverThere,
-          canonicalModel: model,
+          canonicalModel,
           dispatch: decision.dispatch,
+          launchedModel,
+          remoteModelResolved:
+            launchedModel === model
+              ? resolvedThere !== undefined
+              : [listedThere, searchedThere].some((result) =>
+                  result?.provider?.models.some((candidate) => candidate.id === launchedModel),
+                ),
           launchedOptions: launched.modelSelection.options,
         });
         if (reconciled.kind === "mismatch") {
