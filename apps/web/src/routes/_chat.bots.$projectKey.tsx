@@ -13,7 +13,7 @@ import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 
 function BotProjectPage() {
   const { projectKey } = Route.useParams();
-  const { bot, env, root, lens, thread } = Route.useSearch();
+  const { bot, env, root, lens, thread, run } = Route.useSearch();
   const navigate = Route.useNavigate();
   const project = useSidebarProjectGroups().find(
     (group) => !group.archived && !group.isScratch && group.projectKey === projectKey,
@@ -30,14 +30,29 @@ function BotProjectPage() {
   if (!bot)
     return (
       <JeonGuTeamRoomView
-        key={`${project.projectKey}:${env ?? ""}:${root ?? ""}`}
+        key={project.projectKey}
         projectKey={project.projectKey}
         displayName={project.displayName}
         members={live}
         lens={lens ?? "room"}
-        onLens={(next) =>
+        initialRun={run}
+        onCheckout={(member) =>
           void navigate({
-            search: (prev) => ({ ...prev, lens: next === "room" ? undefined : next }),
+            search: (prev) => ({
+              ...prev,
+              env: member.environmentId,
+              root: member.workspaceRoot,
+              run: undefined,
+            }),
+          })
+        }
+        onLens={(next, runId) =>
+          void navigate({
+            search: (prev) => ({
+              ...prev,
+              lens: next === "room" ? undefined : next,
+              run: next === "needs-you" ? runId : undefined,
+            }),
           })
         }
         initialEnv={env}
