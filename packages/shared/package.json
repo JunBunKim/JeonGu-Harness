@@ -346,6 +346,10 @@
       "types": "./src/safeRelativePath.ts",
       "import": "./src/safeRelativePath.ts"
     },
+    "./teamBlueprint": {
+      "types": "./src/teamBlueprint.ts",
+      "import": "./src/teamBlueprint.ts"
+    },
     "./keybindings": {
       "types": "./src/keybindings.ts",
       "import": "./src/keybindings.ts"
