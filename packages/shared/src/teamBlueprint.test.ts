@@ -57,7 +57,7 @@ describe("teamBlueprint", () => {
       primary: false,
       writeRoots: [".jeongu/bot-staging/<runId>/"],
       promotionRoots: ["drafts/ig"],
-      model: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+      model: { instanceId: "claudeAgent", model: "claude-opus-5-6" },
     });
     const summary = r.permissionSummary.join("\n");
     expect(
