@@ -70,6 +70,27 @@ describe("WebSocket RPC contracts", () => {
     ).toBe(true);
   });
 
+  it("takes a workflow answer's whole identity or none, and reads no win in an empty reply", () => {
+    const answer = WsRpcGroup.requests.get(WS_METHODS.workflowsAnswer);
+    if (answer === undefined) throw new Error("workflows.answer is not registered");
+    const payload = Schema.decodeUnknownExit(Schema.toCodecJson(answer.payloadSchema));
+    const older = { runId: "run", name: "review", choice: "Hold" };
+    expect(Exit.isSuccess(payload(older))).toBe(true);
+    for (const submission of [
+      { askingId: "asking" },
+      { submissionId: "submission" },
+      { askingId: "asking", submissionId: " " },
+      { askingId: "", submissionId: "submission" },
+    ]) {
+      expect(Exit.isFailure(payload({ ...older, submission }))).toBe(true);
+    }
+
+    const reply = Schema.decodeUnknownExit(Schema.toCodecJson(answer.successSchema));
+    // All an older server says, win or lose.
+    expect(reply(null)).toEqual(Exit.succeed(undefined));
+    expect(Exit.isFailure(reply({ disposition: "lost" }))).toBe(true);
+  });
+
   it("lets the server pick a new worktree's folder", () => {
     const createWorktree = WsRpcGroup.requests.get(WS_METHODS.vcsCreateWorktree);
     if (createWorktree === undefined) throw new Error("vcs.createWorktree is not registered");

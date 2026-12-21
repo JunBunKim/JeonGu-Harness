@@ -71,15 +71,16 @@ const makeRun = (runId: string): WorkflowRun => ({
 });
 
 const emptyRun = { run: makeRun("run-1"), steps: [], references: [], questions: [] };
-const call = (input: WorkflowCallInput) =>
+const handled = (input: WorkflowCallInput) =>
   Effect.gen(function* () {
     const toolkit = yield* WorkflowToolkit;
     return yield* toolkit.handle("t3_workflow", input).pipe(
       Stream.unwrap,
       Stream.runCollect,
-      Effect.map((parts) => parts.at(-1)?.result),
+      Effect.map((parts) => parts.at(-1)),
     );
   });
+const call = (input: WorkflowCallInput) => Effect.map(handled(input), (part) => part?.result);
 
 const changes: ReadonlyArray<WorkflowCallInput> = [
   { action: "start", workflow: "release", idempotencyKey: "trial" },
@@ -121,6 +122,23 @@ it.effect("a caller below the broadest mode reads runs but does not start or cha
     }
     expect(reached).toEqual([]);
     expect(results.slice(changes.length)).toEqual([{ runs: [] }, { questions: [] }]);
+  }),
+);
+
+it.effect("what identifies an asking to a person's client is not shown to a model", () =>
+  Effect.gen(function* () {
+    const question = {
+      runId: "run-1",
+      name: "review",
+      request: null,
+      askedAt: "now",
+      thread: null,
+    };
+    const shown = yield* Effect.provide(
+      handled({ action: "questions" }),
+      handlersWith({ questions: Effect.succeed([{ ...question, askingId: "asking-1" }]) }),
+    );
+    expect(shown?.encodedResult).toEqual({ questions: [question] });
   }),
 );
 
