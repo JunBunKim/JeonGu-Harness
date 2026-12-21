@@ -260,7 +260,10 @@ const showsReference = (tab: WorkflowPaneTab | null, reference: WorkflowRunSubje
 export function WorkflowInbox(props: Omit<React.ComponentProps<typeof SessionInbox>, "session">) {
   const session = useAtomValue(inboxSession(props.environmentId));
   const key = typeof session === "string" ? session : (session?.key ?? props.environmentId);
-  const scopeKey = JSON.stringify([key, props.workspaceRoot]);
+  const scopeKey = JSON.stringify([
+    key,
+    props.workspaceRoot === undefined ? null : normalize(props.workspaceRoot),
+  ]);
   return <SessionInbox key={scopeKey} {...props} session={session} />;
 }
 
@@ -1540,14 +1543,14 @@ function SessionInbox({
       <WorkflowsEmpty
         title={gt`This run belongs to another workspace.`}
         description={
-          <>
+          <span className="mt-2 inline-flex items-center gap-2">
             <Button size="sm" variant="ghost" onClick={leaveNamed}>
               <T>Back to the runs</T>
             </Button>
             <Button size="sm" variant="outline" render={<Link to="/bots" />}>
               <T>All Bots</T>
             </Button>
-          </>
+          </span>
         }
       />
     );

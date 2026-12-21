@@ -213,3 +213,28 @@ export const partitionRoomBoardColumns = (
     ["Ended", runs.filter((r) => r.endedAt !== null)],
   ];
 };
+
+export function partitionProjectBoardColumns(
+  runs: ReadonlyArray<WorkflowRun>,
+  questions: ReadonlyArray<WorkflowQuestion>,
+) {
+  const qIds = new Set(questions.map((q) => q.runId));
+  const working: WorkflowRun[] = [];
+  const needsYou: WorkflowRun[] = [];
+  const held: WorkflowRun[] = [];
+  const ended: WorkflowRun[] = [];
+  for (const run of runs) {
+    if (run.endedAt !== null) ended.push(run);
+    else if (qIds.has(run.runId)) needsYou.push(run);
+    else if (run.status === "paused") held.push(run);
+    else working.push(run);
+  }
+  return {
+    columns: [
+      ["Working", working],
+      ["Needs You", needsYou],
+      ["Held", held],
+    ] as const,
+    ended,
+  };
+}

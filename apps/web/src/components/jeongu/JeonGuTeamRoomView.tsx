@@ -7,6 +7,7 @@ import {
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
+  workflowReferenceThreadId,
   type WorkflowRunNode,
 } from "@t3tools/client-runtime/workflows";
 import {
@@ -18,7 +19,7 @@ import {
   type WorkflowRunDetail,
 } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { equals } from "effect/Equal";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { AlertTriangleIcon, ChevronRightIcon, HashIcon, SendIcon } from "lucide-react";
@@ -38,12 +39,15 @@ import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
+import { WorkflowInbox } from "../workflows/WorkflowInbox";
+import type { WorkflowPaneTab } from "../workflows/workflowPane.logic";
 import { WorkflowRunTrack } from "../workflows/WorkflowRunProgress";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
 import * as Room from "./jeonguTeamRoom.logic";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
+type OpenLens = (next: Room.ProjectBotLens, runId?: string) => void;
 const runLink = (env: EnvironmentId, run?: string) => (
   <Link to="/workflows" search={run ? { env, run } : { env }} />
 );
@@ -174,16 +178,139 @@ function TimelineRows(p: {
   );
 }
 
+function ProjectInbox({
+  member: { environmentId, workspaceRoot },
+  initialRun,
+  pausedRuns,
+  onLens,
+}: {
+  member: Member;
+  initialRun: string | undefined;
+  pausedRuns: ReadonlyArray<WorkflowRun>;
+  onLens: OpenLens;
+}) {
+  const navigate = useNavigate();
+  // A repeated sidebar link reloads the same history entry. Reselect without remounting drafts.
+  const loadedAt = useRouterState({ select: (s) => s.loadedAt });
+  const initial = {
+    loadedAt,
+    initialRun,
+    runId: initialRun ?? null,
+    runOpen: false,
+    tab: null as WorkflowPaneTab | null,
+  };
+  const [view, setView] = useState(initial);
+  if (view.loadedAt !== loadedAt || view.initialRun !== initialRun) setView(initial);
+  const openRun = (runId: string) => onLens("needs-you", runId);
+  const show = (runId: string, tab: WorkflowPaneTab) => setView((v) => ({ ...v, runId, tab }));
+  return (
+    <>
+      {pausedRuns.length > 0 && (
+        <section
+          aria-label="Paused runs"
+          className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-warning/5 px-4 py-1.5"
+        >
+          <Badge variant="warning">{pausedRuns.length} paused</Badge>
+          {pausedRuns.map((run) => (
+            <Button
+              key={run.runId}
+              size="xs"
+              variant="outline"
+              title={run.title || run.runId}
+              onClick={() => openRun(run.runId)}
+            >
+              <span className="max-w-44 truncate">{run.title || run.workflow}</span>
+            </Button>
+          ))}
+        </section>
+      )}
+      <WorkflowInbox
+        environmentId={environmentId}
+        workspaceRoot={workspaceRoot}
+        scope="needs-you"
+        selectedRunId={view.runId}
+        selectedRunNonce={loadedAt}
+        runOpen={view.runOpen}
+        shownTab={view.tab}
+        onOpenRunDetail={(runId) => setView((v) => ({ ...v, runId, runOpen: true }))}
+        onCloseRunDetail={() => setView((v) => ({ ...v, runOpen: false }))}
+        onOpenRun={openRun}
+        onOpenReference={(runId, ref) => {
+          const thread = workflowReferenceThreadId(ref);
+          show(runId, thread === null ? { kind: ref.kind, key: ref.key } : { thread });
+        }}
+        onOpenThread={(runId, t) =>
+          show(runId, { thread: t.threadId, ...(t.environmentId ? { env: t.environmentId } : {}) })
+        }
+        onCloseLinked={() => setView((v) => ({ ...v, tab: null }))}
+        onOpenDefinitions={() =>
+          void navigate({ to: "/workflows", search: { env: environmentId, definitions: true } })
+        }
+      />
+    </>
+  );
+}
+
+function ProjectBoardCard({
+  run,
+  node,
+  environmentId,
+  onLens,
+}: {
+  run: WorkflowRun;
+  node: WorkflowRunNode | undefined;
+  environmentId: EnvironmentId;
+  onLens?: OpenLens | undefined;
+}) {
+  const question = onLens && node?.questions[0];
+  const step = run.progress?.step;
+  const card = (
+    <>
+      <span className="line-clamp-2 text-sm font-medium break-words">
+        {run.title || run.workflow}
+      </span>
+      <span className="flex flex-wrap items-center gap-2">
+        <Badge variant={onLens ? "warning" : "outline"}>
+          {run.status.charAt(0).toUpperCase() + run.status.slice(1)}
+        </Badge>
+        {node && <WorkflowRunTrack node={node} />}
+      </span>
+      {question && (
+        <span className="line-clamp-2 break-words">{Room.roomQuestionTitle(question)}</span>
+      )}
+      {(step || run.detail) && (
+        <span className="line-clamp-2 break-words text-muted-foreground">
+          {step ? `${step.name} · ${step.status}` : run.detail}
+        </span>
+      )}
+      <span className="text-primary">{onLens ? "Open in Needs You" : "Open in Workflows"}</span>
+    </>
+  );
+  const style =
+    "flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border bg-card p-3 text-left text-xs hover:border-primary/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  return onLens ? (
+    <button type="button" className={style} onClick={() => onLens("needs-you", run.runId)}>
+      {card}
+    </button>
+  ) : (
+    <Link to="/workflows" search={{ env: environmentId, run: run.runId }} className={style}>
+      {card}
+    </Link>
+  );
+}
+
 function TeamRoomBody({
   projectKey,
   member,
   lens,
+  initialRun,
   onLens,
 }: {
   projectKey: string;
   member: Member;
   lens: Room.ProjectBotLens;
-  onLens: (l: Room.ProjectBotLens) => void;
+  initialRun: string | undefined;
+  onLens: OpenLens;
 }) {
   const { environmentId, id: projectId, workspaceRoot } = member;
   const tag = Room.roomTagForWorkspace(workspaceRoot);
@@ -323,73 +450,78 @@ function TeamRoomBody({
     setComp(IDLE_COMP);
     refreshRoom();
   };
-  const qIds = new Set(allQs.map((q) => q.runId));
-  const pausedOnly = holds.pausedRuns.filter((r) => !qIds.has(r.runId));
-  const loadingInitial = isPending && !data && !ld;
-  if (lens === "needs-you")
+  if (lens === "needs-you") {
+    // Tagged history can reach beyond the live inbox. Naming an older run loads it on demand.
+    const listed = new Set(ld?.runs.map((r) => r.runId));
+    const older = new Map<string, WorkflowQuestion>();
+    for (const q of room.questions) {
+      if (ld && !listed.has(q.runId) && !older.has(q.runId)) older.set(q.runId, q);
+    }
     return (
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {pageError}
-        {allQs.map((q) => (
-          <div
-            key={`${q.runId}:${q.name}:${q.askedAt}`}
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3"
-          >
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-sm font-medium">{Room.roomQuestionTitle(q)}</div>
-              <div className="text-2xs text-muted-foreground">{q.runId}</div>
-            </div>
-            <Button size="xs" variant="outline" render={runLink(environmentId, q.runId)}>
-              Review
-            </Button>
+        {older.size > 0 && (
+          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-4 py-1.5">
+            <span className="shrink-0 text-xs text-muted-foreground">Older questions</span>
+            {[...older.values()].map((q) => (
+              <Button
+                key={q.runId}
+                size="xs"
+                variant="outline"
+                onClick={() => onLens("needs-you", q.runId)}
+              >
+                <span className="max-w-44 truncate">{Room.roomQuestionTitle(q)}</span>
+              </Button>
+            ))}
           </div>
-        ))}
-        {pausedOnly.map((r) => (
-          <RunCard
-            key={r.runId}
-            envId={environmentId}
-            run={r}
-            node={byId.get(r.runId)}
-            hasQ={false}
-          />
-        ))}
-        {!allQs.length && !pausedOnly.length && (
-          <p className="text-xs text-muted-foreground">
-            {loadingInitial ? "Loading…" : "Nothing waits on you in this project."}
-          </p>
         )}
+        <ProjectInbox
+          member={member}
+          initialRun={initialRun}
+          pausedRuns={holds.pausedRuns}
+          onLens={onLens}
+        />
         {olderFooter}
       </div>
     );
-  if (lens === "board")
+  }
+  if (lens === "board") {
+    const { columns, ended } = Room.partitionProjectBoardColumns(allRuns, allQs);
+    const cards = (runs: ReadonlyArray<WorkflowRun>, open?: OpenLens) =>
+      runs.map((run) => (
+        <ProjectBoardCard
+          key={run.runId}
+          run={run}
+          environmentId={environmentId}
+          node={byId.get(run.runId)}
+          onLens={open}
+        />
+      ));
     return (
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+      <div className="@container flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
         {pageError}
-        <div className="grid gap-3 md:grid-cols-3">
-          {Room.partitionRoomBoardColumns(allRuns, allQs).map(([title, xs]) => (
-            <section key={title} className="flex flex-col gap-2">
+        <div className="grid gap-3 @2xl:grid-cols-3">
+          {columns.map(([title, xs]) => (
+            <section key={title} className="flex min-w-0 flex-col gap-2">
               <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 {`${title} (${xs.length})`}
               </h2>
               {xs.length ? (
-                xs.map((r) => (
-                  <RunCard
-                    key={r.runId}
-                    envId={environmentId}
-                    run={r}
-                    node={byId.get(r.runId)}
-                    hasQ={qIds.has(r.runId)}
-                  />
-                ))
+                cards(xs, title === "Working" ? undefined : onLens)
               ) : (
                 <p className="text-xs text-muted-foreground">None.</p>
               )}
             </section>
           ))}
         </div>
+        <details className="border-t pt-3">
+          <summary className="cursor-pointer text-xs font-semibold">Ended ({ended.length})</summary>
+          <div className="mt-2 grid gap-3 @2xl:grid-cols-3">{cards(ended)}</div>
+        </details>
         {olderFooter}
       </div>
     );
+  }
   const items = Room.buildRoomTimeline(room.runs, room.rollovers);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -474,7 +606,9 @@ export function JeonGuTeamRoomView(p: {
   readonly displayName: string;
   readonly members: ReadonlyArray<Member>;
   readonly lens: Room.ProjectBotLens;
-  readonly onLens: (l: Room.ProjectBotLens) => void;
+  readonly onCheckout: (member: Member) => void;
+  readonly onLens: OpenLens;
+  readonly initialRun?: string | undefined;
   readonly initialEnv?: string | undefined;
   readonly initialRoot?: string | undefined;
 }) {
@@ -482,11 +616,7 @@ export function JeonGuTeamRoomView(p: {
   const keyOf = (m: Member) => `${m.environmentId}\0${normPath(m.workspaceRoot)}`;
   const pinnedKey =
     p.initialEnv && p.initialRoot ? `${p.initialEnv}\0${normPath(p.initialRoot)}` : null;
-  const [picked, setPicked] = useState<{ base: string | null; key: string } | null>(null);
-  const activeKey =
-    (picked?.base === pinnedKey ? picked.key : null) ??
-    pinnedKey ??
-    (p.members[0] ? keyOf(p.members[0]) : null);
+  const activeKey = pinnedKey ?? (p.members[0] ? keyOf(p.members[0]) : null);
   const member = p.members.find((m) => keyOf(m) === activeKey) ?? null;
   const labelOf = (m: Member) =>
     `${presentationById.get(m.environmentId)?.entry.target.label ?? m.environmentId} · ${m.workspaceRoot}`;
@@ -538,7 +668,10 @@ export function JeonGuTeamRoomView(p: {
         {showPicker && activeKey && (
           <Select
             value={activeKey}
-            onValueChange={(v) => v !== null && setPicked({ base: pinnedKey, key: v })}
+            onValueChange={(v) => {
+              const next = p.members.find((m) => keyOf(m) === v);
+              if (next) p.onCheckout(next);
+            }}
           >
             <SelectTrigger
               size="sm"
@@ -559,10 +692,11 @@ export function JeonGuTeamRoomView(p: {
       </div>
       {member ? (
         <TeamRoomBody
-          key={`${member.environmentId}:${member.id}`}
+          key={`${keyOf(member)}:${member.id}`}
           projectKey={p.projectKey}
           member={member}
           lens={p.lens}
+          initialRun={p.initialRun}
           onLens={p.onLens}
         />
       ) : (

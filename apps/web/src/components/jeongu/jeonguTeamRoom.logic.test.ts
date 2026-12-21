@@ -44,6 +44,24 @@ const detailFor = (run: WorkflowRun, extra?: Partial<WorkflowRunDetail>) =>
   ]);
 
 describe("jeonguTeamRoom.logic", () => {
+  it("keeps a paused question actionable once and separates holds and ended runs", () => {
+    const working = op("work", "01:00", "running");
+    const asking = op("ask", "01:01", "waiting");
+    const both = op("both", "01:02", "paused");
+    const held = op("hold", "01:03", "paused");
+    const ended = mkRun("done", "01:04");
+    const board = Room.partitionProjectBoardColumns(
+      [working, asking, both, held, ended],
+      [mkQ("ask", "review", "01:05"), mkQ("both", "q", "01:06"), mkQ("done", "old", "01:00")],
+    );
+    expect(board.columns).toEqual([
+      ["Working", [working]],
+      ["Needs You", [asking, both]],
+      ["Held", [held]],
+    ]);
+    expect(board.ended).toEqual([ended]);
+  });
+
   it("rechecks an unlisted hold and clears it even when the run timestamp hasn't advanced", () => {
     const run = op("old", "00:20", "waiting", { updatedAt: T("03:05") });
     const page = { runs: [run], questions: [mkQ("old", "rev", "03:06")], nextCursor: null };
