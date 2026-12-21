@@ -8,9 +8,15 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import {
   RolloverIntegrityError,
   evaluateTurnBoundaryRollover,
-  recordRolloverEpoch,
+  recordRolloverEpochInTransaction,
+  type RecordRolloverEpochInput,
   resolveRolloverThreshold,
 } from "./ContextRolloverService.ts";
+
+const recordRolloverEpoch = (input: RecordRolloverEpochInput) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql.withTransaction(recordRolloverEpochInTransaction(sql, input)),
+  );
 
 const validIntegrity = {
   sourceWorkspacePath: "C:\\repo\\project",
@@ -81,7 +87,15 @@ describe("ContextRolloverService", () => {
       yield* runMigrations();
       assert.isNull(yield* readLatestRolloverEpoch("thread-1"));
 
-      const first = yield* recordRolloverEpoch({ ...baseEpoch, integrity: validIntegrity });
+      const receipt = { ...baseEpoch, threadRunId: "run-1", integrity: validIntegrity };
+      const first = yield* recordRolloverEpoch(receipt);
+      const replay = yield* recordRolloverEpoch({ ...receipt, triggerTokens: 400_000 });
+      assert.deepStrictEqual(replay, first);
+      const conflicts = [{ previousNativeThreadId: null }, { newNativeThreadId: "native-2" }];
+      for (const conflict of conflicts) {
+        const error = yield* Effect.flip(recordRolloverEpoch({ ...receipt, ...conflict }));
+        assert.equal(error._tag, "RolloverConflictError");
+      }
       const second = yield* recordRolloverEpoch({
         ...baseEpoch,
         previousNativeThreadId: "native-1",
