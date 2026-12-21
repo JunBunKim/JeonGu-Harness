@@ -6,6 +6,7 @@ import {
   type AuthSessionState,
   type WorkflowAnswerInput,
   type WorkflowAnswerResult,
+  type WorkflowRunDetail,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -49,23 +50,30 @@ const revise = { value: "Revise", requireReason: true, description: null };
 
 function setup(entry = pair(), target = entry.target, raw = signedIn()) {
   const registry = AtomRegistry.make();
-  const state = { raw, entry, target, registration: 1, permitted: true, blocked: false };
+  const transport = {};
+  const state = { raw, entry, target, registration: 1, permitted: true, blocked: false, transport };
   const client = Atom.make<Answers.WorkflowAnswerClient>(state).pipe(Atom.keepAlive);
   const access = Answers.workflowAnswerAccess((get) => get(client));
   const sent: WorkflowAnswerInput[] = [];
   const late = Promise.withResolvers<WorkflowAnswerResult>();
+  const replies = [Promise.resolve(undefined), late.promise];
   const send = async (_: unknown, input: WorkflowAnswerInput) => {
     sent.push(input);
-    return AsyncResult.success(sent.length === 1 ? undefined : await late.promise);
+    return AsyncResult.success(await (replies.shift() ?? late.promise));
   };
   const nextId = () => String(sent.length);
-  const mount = () => Answers.workflowRunAnswers(environmentId, q.runId, access, nextId, send);
+  const fresh = Promise.withResolvers<WorkflowRunDetail>();
+  const readRun = async () => AsyncResult.success(await fresh.promise);
+  const mount = () =>
+    Answers.workflowRunAnswers(environmentId, q.runId, access, nextId, send, readRun);
   let screen = mount();
   const read = () => registry.get(screen);
   return {
     read,
     sent,
     late,
+    replies,
+    fresh,
     raw,
     set: (change: Partial<Answers.WorkflowAnswerClient>) =>
       registry.update(client, (previous) => ({ ...previous, ...change })),
@@ -80,6 +88,81 @@ function setup(entry = pair(), target = entry.target, raw = signedIn()) {
     [Symbol.dispose]: () => registry.dispose(),
   };
 }
+
+const detail = (questions?: WorkflowRunDetail["questions"]): WorkflowRunDetail => ({
+  run: {
+    runId: "run",
+    workflow: "w",
+    title: "Run",
+    status: "running",
+    version: 1,
+    startedAt: "t",
+    updatedAt: "t",
+    endedAt: null,
+    parentRunId: null,
+    parentStep: null,
+    resumesAt: null,
+    retired: false,
+    pauses: 0,
+    result: null,
+    detail: null,
+  },
+  steps: [],
+  references: [],
+  questions,
+});
+
+it("cannot retry an older host's answer without a submission", async () => {
+  using screen = setup();
+  const legacy = { ...q, askingId: undefined };
+  await screen.read().submit(legacy, { ...revise, requireReason: false });
+  const attempt = screen.read().notes.get(Answers.workflowAnswerKey(legacy))!.attempts[0]!;
+  screen.fresh.resolve(detail([]));
+  expect(await screen.read().retryConfirmation(attempt)).toBeUndefined();
+  expect(screen.sent).toHaveLength(1);
+});
+
+it.each([
+  ["still_open", [q]],
+  ["revision_changed", [{ ...q, request: { revisionHash: "new" } }]],
+  ["uncertain", undefined],
+  ["reconnected", []],
+] as const)("never replays an answer when %s", async (kind, questions) => {
+  using screen = setup();
+  screen.edit("mine");
+  await screen.submit();
+  const pending = screen.read().retryConfirmation(screen.note()!.attempts[0]!);
+  if (kind === "reconnected") screen.set({ transport: {} });
+  screen.fresh.resolve(detail(questions));
+  expect((await pending)?.kind).toBe(kind === "reconnected" ? undefined : kind);
+  expect(screen.sent).toHaveLength(1);
+  expect(screen.note()?.attempts[0]?.outcome).toBe("unconfirmed");
+});
+
+it.each([
+  ["not_open", "mine", ["mine"]],
+  ["already_recorded", undefined, []],
+  ["already_recorded", "other", ["other"]],
+] as const)("confirms original only (%s, draft %s)", async (disposition, draft, kept) => {
+  using screen = setup();
+  screen.edit("mine");
+  await screen.submit();
+  screen.fresh.resolve(detail([]));
+  screen.late.resolve({ disposition });
+  if (draft === "other") {
+    screen.replies.unshift(Promise.resolve(undefined));
+    screen.edit("other");
+    await screen.submit();
+  }
+  await screen.read().retryConfirmation(screen.note()!.attempts[0]!);
+  expect(screen.sent).toHaveLength(draft === "other" ? 3 : 2);
+  expect(screen.sent.at(-1)).toEqual(screen.sent[0]);
+  expect(screen.note()?.closed).toBe(true);
+  expect(screen.note()?.attempts.map((a) => [a.input.reason, a.outcome])).toEqual(
+    kept.map((reason) => [reason, "not_open"]),
+  );
+  expect(screen.note()?.draft?.text).toBe(draft);
+});
 
 it.each([
   ["direct", pair(), undefined],
