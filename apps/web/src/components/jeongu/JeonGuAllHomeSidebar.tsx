@@ -1,12 +1,15 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 sidebar defers gt-react translations until post-release
 import { Link, useMatch } from "@tanstack/react-router";
 import { AlertCircleIcon, CheckIcon, LayoutGridIcon, XIcon } from "lucide-react";
+import { useState } from "react";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { useEnvironments } from "../../state/environments";
 import { Button } from "../ui/button";
+import { Dialog, DialogTrigger } from "../ui/dialog";
 import { SidebarContent, SidebarHeader, useSidebar } from "../ui/sidebar";
 import * as Home from "./jeonguBotsHome.logic";
+import { JeonGuQuickDmPinDialog } from "./JeonGuQuickDmPinDialog";
 import { useScopeSummary } from "./JeonGuScopeRail";
 import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
 
@@ -21,6 +24,7 @@ export function JeonGuAllHomeSidebar() {
   const { isMobile, setOpenMobile } = useSidebar();
   const { presentationById } = useEnvironments();
   const pins = useClientSettings((s) => s.botQuickDmPins);
+  const [editingPins, setEditingPins] = useState(false);
   const home = useMatch({ from: "/_chat/bots/", shouldThrow: false });
   const active = home && (home.search.view ?? "needs");
   const close = () => isMobile && setOpenMobile(false);
@@ -46,7 +50,7 @@ export function JeonGuAllHomeSidebar() {
               search={{ view }}
               aria-current={active === view ? "page" : undefined}
               onClick={close}
-              className={cn(row, active === view && "border-border bg-card")}
+              className={cn(row, active === view && "border-border bg-sidebar-row-selected")}
             >
               <span className={cn(tile, color, "text-primary-foreground")}>
                 <Icon className="size-3.5" />
@@ -55,9 +59,20 @@ export function JeonGuAllHomeSidebar() {
               <span className={cn(pill, view === "needs" && count > 0 && warning)}>{count}</span>
             </Link>
           ))}
-          <h2 className="mt-3 px-2 text-2xs font-semibold tracking-wide text-muted-foreground uppercase">
-            Quick DMs ({pins.length})
-          </h2>
+          <div className="mt-3 flex items-center justify-between ps-2">
+            <h2 className="text-2xs font-semibold tracking-wide text-muted-foreground uppercase">
+              Quick DMs ({pins.length})
+            </h2>
+            <Dialog open={editingPins} onOpenChange={setEditingPins}>
+              <DialogTrigger
+                aria-label="Edit Quick DMs"
+                render={<Button size="xs" variant="ghost" />}
+              >
+                Edit
+              </DialogTrigger>
+              {editingPins && <JeonGuQuickDmPinDialog groups={groups} />}
+            </Dialog>
+          </div>
           {pins.map((pin) => {
             const env = presentationById.get(pin.environmentId);
             const target = Home.resolvePinnedBotTarget(groups, pin);

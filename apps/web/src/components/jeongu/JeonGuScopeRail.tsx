@@ -107,7 +107,7 @@ function RailItem({
     className: cn(
       "relative grid shrink-0 cursor-pointer place-items-center text-xs font-semibold [&>svg]:size-4",
       expanded
-        ? "-mx-1 h-5 w-[34px] rounded hover:bg-secondary"
+        ? "h-5 w-[26px] rounded-md hover:bg-secondary"
         : "size-[34px] rounded-(--tile-radius) border border-sidebar-border bg-secondary/70 hover:rounded-(--tile-active-radius) hover:border-ring",
       active &&
         !expanded &&
