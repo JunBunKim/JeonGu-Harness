@@ -1790,7 +1790,22 @@ it.effect(
   () =>
     recordingForwarded((forwarded) =>
       Effect.gen(function* () {
-        const { delegate } = yield* linkedLaptop({ policy: true });
+        const neon = "gemini-4-neon";
+        const agy: ServerProvider = {
+          ...boxClaude,
+          instanceId: ProviderInstanceId.make("antigravity-box"),
+          driver: ProviderDriverKind.make("antigravity"),
+          models: [
+            {
+              ...describedModel(neon, [selectOption("thought_level", ["high"])]),
+              aliases: ["antigravity-default"],
+            },
+          ],
+        };
+        const { delegate, writePolicy } = yield* linkedLaptop({
+          policy: true,
+          providers: [boxPolicyClaude, agy],
+        });
         const alias = yield* delegate({ providerInstanceId: boxClaude.instanceId, model: "opus" });
         expect(alias.failure).toMatchObject({
           code: "invalid_request",
@@ -1801,6 +1816,23 @@ it.effect(
           "orchestrator_capabilities",
           "orchestrator_capabilities search=opus",
         ]);
+        yield* writePolicy((raw) => {
+          restrictLinkedModels(raw);
+          editRow(raw, neon, {
+            providerDriver: agy.driver,
+            effortOption: "thought_level",
+            defaultEffort: "high",
+            allowedEfforts: ["high"],
+          });
+        });
+        const defaultAlias = yield* delegate({
+          providerInstanceId: agy.instanceId,
+          model: "antigravity-default",
+        });
+        expect(defaultAlias.failure).toMatchObject({
+          code: "invalid_request",
+          message: `antigravity-default is not a model id that Box lists for ${agy.instanceId}. Choices: ${neon}.`,
+        });
         expect(count(forwarded, "t3_thread_launch")).toBe(0);
       }),
     ),
@@ -1872,7 +1904,9 @@ it.effect(
         ] as const) {
           const result = yield* delegate({ providerInstanceId, model });
           expect(result.failure?.code, model).toBe("invalid_request");
-          expect(result.failure?.message, model).toContain(restrictedId);
+          expect(result.failure?.message, model).toContain(
+            `${restrictedId} is ${restrictedId === fable ? "prohibited" : "manual-only"}`,
+          );
         }
         expect(count(forwarded, "t3_thread_launch")).toBe(0);
       }),

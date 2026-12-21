@@ -416,21 +416,28 @@ const make = Effect.gen(function* () {
       const driverThere = (listedThere?.provider ?? searchedThere?.provider)?.driverKind;
       const matches = searchedThere?.provider?.models ?? [];
       const resolvedThere = modelThere ?? matches.find((candidate) => candidate.matchedAlias);
-      const isPolicyId = (id: string) =>
+      const isRestricted = (id: string) =>
         driverThere !== undefined &&
-        (policyRow(policy, driverThere, id) !== undefined ||
-          checkTurnStartModelPolicy({
-            policy,
-            driver: driverThere,
-            canonicalModel: id,
-            remoteModelResolved: true,
-            isNonDirectRun: true,
-          }) !== undefined);
+        checkTurnStartModelPolicy({
+          policy,
+          driver: driverThere,
+          canonicalModel: id,
+          remoteModelResolved: true,
+          isNonDirectRun: true,
+        }) !== undefined;
       let canonicalModel = resolvedThere?.id ?? model;
-      if (modelThere === undefined && driverThere !== undefined && !isPolicyId(model)) {
+      // Dispatch reports restrictions on the resolved id. An alias like antigravity-default can resolve to an allowed model.
+      if (
+        modelThere === undefined &&
+        driverThere !== undefined &&
+        policyRow(policy, driverThere, model) === undefined &&
+        !isRestricted(canonicalModel)
+      ) {
         // Older peers only return search hits. Keep requiring explicit ids for policy models.
         const found = resolvedThere ? [resolvedThere.id] : matches.map((candidate) => candidate.id);
-        if (found.some(isPolicyId)) {
+        if (
+          found.some((id) => policyRow(policy, driverThere, id) !== undefined || isRestricted(id))
+        ) {
           const listed = listedThere?.provider?.models.map((candidate) => candidate.id) ?? [];
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
