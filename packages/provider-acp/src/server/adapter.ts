@@ -10974,6 +10974,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               liveOptions.some(
                 (option) =>
                   option.id === selection.id &&
+                  option.category !== "model" &&
                   option.category !== "mode" &&
                   option.category !== "collaboration_mode",
               ),
@@ -11051,12 +11052,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           for (const selection of configSelections) {
             if (!availableConfigIds.has(selection.id)) continue;
             // Advertised values union models; skip per-model rejections instead of failing session open.
-            const option = configOptions.find((candidate) => candidate.id === selection.id);
-            if (
-              option !== undefined &&
-              option.type === "select" &&
-              typeof selection.value === "string"
-            ) {
+            const option = (yield* runtime.getConfigOptions).find(
+              (candidate) => candidate.id === selection.id,
+            );
+            // A previous config write can refresh the selector. Only the model pick may set it.
+            if (!option || option.category === "model") continue;
+            if (option.type === "select" && typeof selection.value === "string") {
               const advertisedValues = option.options.flatMap((entry) =>
                 "value" in entry ? [entry.value] : entry.options.map((choice) => choice.value),
               );
@@ -11158,7 +11159,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 yield* runtime.setMode(nativeBuild.modeId);
               }
               for (const saved of nativeBuild.configOptions) {
-                const option = effectiveConfigOptions.find(
+                const option = planSensitiveOptions.find(
                   (candidate) => candidate.type === "select" && candidate.id === saved.id,
                 );
                 if (

@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   EnvironmentId,
   type ModelSelection,
   type ProviderOptionSelection,
@@ -16,6 +17,7 @@ import * as PlatformError from "effect/PlatformError";
 
 import {
   checkDelegatedRun,
+  checkTurnStartModelPolicy,
   decideDispatch,
   decodeDispatchPolicy,
   delegatedRunNeedsAcceptedTask,
@@ -102,6 +104,11 @@ const decideRows: ReadonlyArray<readonly [string, DecideInput, Expected]> = [
   [
     "Sol inherited medium is refused",
     codexTarget("gpt-6.2-sol", { options: [effort("medium")] }),
+    { kind: "refuse", includes: ['reasoningEffort: "ultra"'] },
+  ],
+  [
+    "a conflicting second option cannot override the effort lock",
+    codexTarget("gpt-6.2-sol", { options: [effort("ultra"), effort("medium")] }),
     { kind: "refuse", includes: ['reasoningEffort: "ultra"'] },
   ],
   [
@@ -1419,5 +1426,61 @@ describe("DispatchPolicy", () => {
         },
       }),
     );
+  });
+
+  it("enforces prohibitedModels and manualOnlyModels across suffixes, filtered catalogs, and exact locks", () => {
+    const raw = {
+      ...rawLivePolicy(),
+      prohibitedModels: ["claude-fable-5-2", "gemini-3.8-flash"],
+      manualOnlyModels: ["gemini-4-hydrogen", "Orchestrator (Neon)", "claude-opus-4-6"],
+    };
+    const { models } = raw;
+    delete models["claude-fable-5-2"];
+    models["gemini-3.8-flash-low"] = {
+      providerDriver: "antigravity",
+      effortOption: "thought_level",
+      defaultEffort: "high",
+      lockedEffort: "high",
+      allowedEfforts: ["high"],
+    };
+    const policy = decodeDispatchPolicy(raw);
+    assert.isDefined(policy);
+    assert.isUndefined(decodeDispatchPolicy({ ...raw, prohibitedModels: [""] }));
+    assert.isUndefined(decodeDispatchPolicy({ ...raw, manualOnlyModels: ["  "] }));
+    const opusOnly = [{ slug: "claude-opus-5-5", aliases: ["opus"] }];
+    const bedrock = "US.Anthropic.Claude-Fable-5-2-20260401-V1:0[1M]";
+    const custom1m = [{ slug: "claude-fable-5-2[1m]" }, ...opusOnly];
+    const agy13 = [{ slug: "gemini-3.8-flash-high" }, { slug: "gemini-4-hydrogen-high" }];
+    for (const [driver, ms, model, isNonDirectRun, expected] of [
+      ["claudeAgent", custom1m, "claude-fable-5-2[1m]", false, "prohibited"],
+      ["claudeAgent", opusOnly, "claude-fable-5-2-20260401", false, "prohibited"],
+      ["claudeAgent", opusOnly, bedrock, false, "prohibited"],
+      ["claudeAgent", opusOnly, "opus-4.6@20260401[1m]", true, "manual-only"],
+      ["claudeAgent", opusOnly, "fable", false, "prohibited"],
+      ["claudeAgent", opusOnly, "fable[1m]", false, "prohibited"],
+      ["antigravity", agy13, "gemini-3.8-flash-high", false, "prohibited"],
+      ["antigravity", agy13, "gemini-4-hydrogen-high", true, "manual-only"],
+      ["antigravity", agy13, "GEMINI-3.8-FLASH-HIGH-MAX", false, "prohibited"],
+      ["antigravity", agy13, ANTIGRAVITY_DEFAULT_MODEL, false, "cannot be verified"],
+    ] as const) {
+      const { canonicalModel } = policyModel(policy, { driver, models: ms }, model);
+      const args = { policy, driver, models: ms, model, canonicalModel, isNonDirectRun };
+      assert.include(checkTurnStartModelPolicy(args) ?? "", expected, model);
+    }
+    const agyCat = { driver: "antigravity", models: [{ slug: "gemini-3.8-flash" }] };
+    const r = policyModel(policy, agyCat, "gemini-3.8-flash-low");
+    assert.strictEqual(r.canonicalModel, "gemini-3.8-flash-low");
+    assert.strictEqual(r.row?.lockedEffort, "high");
+    const opts = { policy, surface: "t3_thread_launch" as const, genuineInheritance: true };
+    for (const id of [
+      "claude-fable-5-2",
+      "us.anthropic.claude-fable-5-2-v1",
+      "us.anthropic.claude-opus-4-6-v1",
+    ]) {
+      assert.strictEqual(decideDispatch(claudeTarget(id, { policy })).kind, "refuse", id);
+    }
+    assert.strictEqual(decideDispatch(claudeTarget("gemini-4-hydrogen", opts)).kind, "refuse");
+    const allowed = claudeTarget("us.anthropic.claude-sonnet-5-5-v1:0[1m]", { policy });
+    assert.strictEqual(decideDispatch(allowed).kind, "accept");
   });
 });

@@ -171,7 +171,7 @@ const CLAUDE_EFFORT_LABELS: Readonly<Record<string, string>> = {
   max: "Max",
 };
 
-function stripClaudeContextWindowSuffix(value: string): string {
+export function stripClaudeContextWindowSuffix(value: string): string {
   return value.replace(/\[[^\]]*\]$/, "").trim();
 }
 
@@ -275,11 +275,11 @@ export function resolveClaudeCatalogModel(
 
 // Cloud backends decorate first-party ids: Bedrock adds a region prefix and a
 // version ("us.anthropic.claude-opus-4-6-v1"), Vertex adds "@<date>".
-function stripClaudeBackendDecoration(wireModel: string): string {
+export function stripClaudeBackendDecoration(wireModel: string): string {
   return wireModel
-    .replace(/^(?:[a-z-]+\.)?anthropic\./, "")
-    .replace(/-v\d+(?::\d+)?$/, "")
-    .replace(/@[^@]*$/, "");
+    .replace(/^(?:[a-z0-9-]+\.)?anthropic\./i, "")
+    .replace(/@[^@]*$/, "")
+    .replace(/-v\d+(?::\d+)?$/i, "");
 }
 
 /**

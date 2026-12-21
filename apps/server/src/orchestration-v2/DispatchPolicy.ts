@@ -4,6 +4,7 @@ import type {
   OrchestrationV2DispatchDecision,
   ProviderOptionSelection,
 } from "@t3tools/contracts";
+import { ANTIGRAVITY_DEFAULT_MODEL, TrimmedNonEmptyString } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -15,6 +16,11 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
+import {
+  stripClaudeBackendDecoration,
+  stripClaudeContextWindowSuffix,
+} from "../provider/ClaudeModelCatalog.ts";
+import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 
 const DISPATCH_POLICY_FILE = "orchestration-policy.json";
 
@@ -89,6 +95,8 @@ const PolicyTiers = Schema.Record(Schema.String, PolicyTierEntry).check(
 const PolicyFile = Schema.Struct({
   crossProviderOmittedModel: Schema.Literals(["refuse", "upstream"]),
   models: Schema.Record(Schema.String, PolicyRow),
+  prohibitedModels: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  manualOnlyModels: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   tiers: Schema.optionalKey(PolicyTiers),
 });
 
@@ -119,6 +127,8 @@ export interface DispatchPolicyModel {
 export interface DispatchPolicy {
   readonly crossProviderOmittedModel: "refuse" | "upstream";
   readonly models: ReadonlyMap<string, DispatchPolicyModel>;
+  readonly prohibitedModels?: ReadonlySet<string>;
+  readonly manualOnlyModels?: ReadonlySet<string>;
   readonly tiers?: ReadonlyMap<DispatchPolicyTierNumber, DispatchPolicyTier>;
 }
 
@@ -177,6 +187,8 @@ const toPolicy = (file: typeof PolicyFile.Type): DispatchPolicy => ({
       },
     ]),
   ),
+  ...(file.prohibitedModels && { prohibitedModels: new Set(file.prohibitedModels) }),
+  ...(file.manualOnlyModels && { manualOnlyModels: new Set(file.manualOnlyModels) }),
   ...(file.tiers === undefined ? {} : { tiers: toTiers(file.tiers) }),
 });
 
@@ -192,7 +204,11 @@ export type DispatchPolicyState =
   | { readonly kind: "Missing"; readonly path: string }
   | { readonly kind: "Invalid"; readonly path: string; readonly reason: string };
 
-type Reader = { readonly read: Effect.Effect<DispatchPolicyState>; readonly testUnchecked?: true };
+type Reader = {
+  readonly read: Effect.Effect<DispatchPolicyState>;
+  readonly readOptional?: Effect.Effect<DispatchPolicyState>;
+  readonly testUnchecked?: true;
+};
 const DEFAULT_MISSING: DispatchPolicyState = { kind: "Missing", path: DISPATCH_POLICY_FILE };
 
 export class DispatchPolicyReader extends Context.Reference<Reader>(
@@ -207,15 +223,16 @@ export const layerUncheckedForTest = Layer.succeed(DispatchPolicyReader, {
 
 export function resolveDispatchPolicy(
   r: Reader,
+  allowMissing = false,
 ): Effect.Effect<DispatchPolicy | undefined, string> {
   if (r.testUnchecked) return Effect.undefined;
-  return Effect.flatMap(r.read, (s) =>
-    s.kind === "Loaded"
-      ? Effect.succeed(s.policy)
-      : Effect.fail(
-          `Dispatch policy ${s.kind === "Missing" ? "missing" : `invalid (${s.reason})`} at ${s.path} (fail-closed).`,
-        ),
-  );
+  const read = allowMissing ? (r.readOptional ?? r.read) : r.read;
+  return Effect.flatMap(read, (s) => {
+    if (s.kind === "Loaded") return Effect.succeed(s.policy);
+    if (s.kind === "Missing" && allowMissing) return Effect.undefined;
+    const reason = s.kind === "Missing" ? "missing" : `invalid (${s.reason})`;
+    return Effect.fail(`Dispatch policy ${reason} at ${s.path} (fail-closed).`);
+  });
 }
 
 const MISSING = "missing";
@@ -268,21 +285,26 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
     return yield* load(version, text.success);
   });
 
-  const read = Effect.gen(function* () {
+  const readState = Effect.fn("DispatchPolicyReader.read")(function* (optional: boolean) {
     const version = yield* fileSystem.stat(policyPath).pipe(
       Effect.map((info) => `${Option.getOrUndefined(info.mtime)?.getTime()}:${info.size}`),
       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(MISSING)),
       Effect.catch((error) => Effect.succeed(`${UNREADABLE}${error.message}`)),
     );
     if (cached?.version === version) return cached.policy;
+    // Leave the first missing-file warning for a dispatch that actually requires the file.
+    if (optional && version === MISSING) {
+      cached = undefined;
+      return { kind: "Missing" as const, path: policyPath };
+    }
     const policy = yield* loadVersion(version);
     if (policy === RETRY)
       return { kind: "Invalid" as const, path: policyPath, reason: failedReadReason };
     cached = { version, policy };
     return policy;
-  }).pipe(lock.withPermits(1), Effect.withSpan("DispatchPolicyReader.read"));
+  }, lock.withPermits(1));
 
-  return { read };
+  return { read: readState(false), readOptional: readState(true) };
 });
 
 export const layerFromPath = (path: string) => Layer.effect(DispatchPolicyReader, makeReader(path));
@@ -344,6 +366,10 @@ const selectedEffort = (
   return option && { id: option.id, value: String(option.value) };
 };
 
+// ACP applies options in sequence, so a later duplicate must not undo a locked effort.
+const matchesLock = (options: ModelSelection["options"], id: string, value: string) =>
+  options?.every((option) => option.id !== id || option.value === value);
+
 export const unnamedSwitchRefusal = (
   policy: DispatchPolicy | undefined,
   instanceId: string,
@@ -352,6 +378,52 @@ export const unnamedSwitchRefusal = (
   policy?.crossProviderOmittedModel === "refuse"
     ? `Name target.model when delegating to ${instanceId}. Choices: ${modelChoices.join(", ")}.`
     : undefined;
+
+export const checkTurnStartModelPolicy = (input: {
+  readonly policy: DispatchPolicy | undefined;
+  readonly driver: string;
+  readonly models?: ReadonlyArray<CatalogModel> | undefined;
+  readonly model?: string | undefined;
+  readonly canonicalModel: string;
+  readonly isNonDirectRun: boolean;
+}): string | undefined => {
+  const { policy, driver, canonicalModel, model = canonicalModel, models = [] } = input;
+  const prohibited = policy?.prohibitedModels;
+  const manual = input.isNonDirectRun ? policy?.manualOnlyModels : undefined;
+  if (!prohibited?.size && !manual?.size) return undefined;
+
+  // Broaden restriction matching only. Effort locks still use the exact policyModel row.
+  const candidates = new Set([model, canonicalModel]);
+  if (driver === "claudeAgent") {
+    const bundled = BUNDLED_MODEL_MANIFEST.providers?.claudeAgent?.models ?? [];
+    for (const seed of [model, canonicalModel]) {
+      const wire = stripClaudeContextWindowSuffix(seed);
+      const slug = stripClaudeBackendDecoration(wire);
+      candidates
+        .add(wire)
+        .add(slug)
+        .add(slug.replace(/-\d{8}$/, ""));
+    }
+    for (const id of candidates) {
+      candidates.add(findCatalogModel(models, id)?.slug ?? id);
+      candidates.add(findCatalogModel(bundled, id)?.slug ?? id);
+    }
+  }
+  const ids = Array.from(candidates, (id) => id.toLowerCase());
+  const matches = (entry: string) => {
+    const key = entry.toLowerCase();
+    return ids.some((id) => id === key || (driver === "antigravity" && id.startsWith(`${key}-`)));
+  };
+  const blocked = prohibited && [...prohibited].find(matches);
+  if (blocked) return `${blocked} is prohibited by the dispatch policy and cannot run.`;
+  const restricted = manual && [...manual].find(matches);
+  if (restricted)
+    return `${restricted} is manual-only under the dispatch policy and cannot run on delegated, scheduled, or workflow runs.`;
+  if (driver === "antigravity" && canonicalModel.toLowerCase() === ANTIGRAVITY_DEFAULT_MODEL) {
+    return `${ANTIGRAVITY_DEFAULT_MODEL} cannot be verified against the dispatch policy; select an explicit Antigravity model.`;
+  }
+  return undefined;
+};
 
 type DispatchOutcome =
   | {
@@ -382,6 +454,8 @@ export const decideDispatch = (input: {
 }): DispatchOutcome => {
   const { options, model, canonicalModel, instanceId } = input;
   const surface = input.surface ?? "delegate_task";
+  const refusal = checkTurnStartModelPolicy({ ...input, isNonDirectRun: true });
+  if (refusal !== undefined) return { kind: "refuse", message: refusal };
   const row = policyRow(input.policy, input.driver, canonicalModel);
   const effortId =
     row?.effortOption ??
@@ -414,7 +488,7 @@ export const decideDispatch = (input: {
   if (row.lockedEffort !== undefined) {
     const lock = row.lockedEffort;
     if (effort !== undefined) {
-      return effort.value === lock
+      return matchesLock(options, option, lock)
         ? carried()
         : {
             kind: "refuse",
@@ -604,7 +678,7 @@ export const checkDelegatedRun = (input: {
   const option = row.effortOption;
   const effort = selectedEffort(selection.options, option);
   if (row.lockedEffort !== undefined) {
-    return effort?.value === row.lockedEffort
+    return effort !== undefined && matchesLock(selection.options, option, row.lockedEffort)
       ? undefined
       : `${canonicalModel} runs only at ${option} "${row.lockedEffort}". Set ${option} to "${row.lockedEffort}" on this thread before it runs.`;
   }

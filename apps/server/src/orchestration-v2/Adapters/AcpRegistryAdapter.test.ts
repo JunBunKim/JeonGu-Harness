@@ -733,6 +733,7 @@ describe("AcpRegistryAdapter", () => {
           const { controller } = yield* openPicks({
             agentId: "github-copilot-cli",
             storedModel: "claude-sonnet-5.5",
+            storedOptions: [{ id: "model", value: "claude-haiku-4.5" }],
             liveConfiguration: {
               models: [],
               currentModelId: null,

@@ -3207,6 +3207,18 @@ describe("AntigravityAdapter runtime mode ceiling", () => {
       assert.deepEqual(agy.controller().modeWrites().at(-1), "default");
     }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect("ignores a conflicting model option so applyModelSelection stays authoritative", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("antigravity-model-option-test");
+      const options = [{ id: "model", value: "gemini-test-high" }];
+      const agy = yield* openAgyHarness({
+        instanceId,
+        modelSelection: { instanceId, model: "gemini-test-low", options },
+      });
+      assert.deepEqual(agy.controller().configWrites(), []);
+    }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 // regression: #39917 a runtime replacing a dead agent must resume rather than dropping the model list

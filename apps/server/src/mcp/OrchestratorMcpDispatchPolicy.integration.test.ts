@@ -143,6 +143,7 @@ function makeProviderSnapshot(input: {
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly model: string;
+  readonly aliases?: ReadonlyArray<string>;
   readonly optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor>;
 }): ServerProvider {
   return {
@@ -158,6 +159,7 @@ function makeProviderSnapshot(input: {
       {
         slug: input.model,
         name: input.model,
+        ...(input.aliases ? { aliases: input.aliases } : {}),
         isCustom: false,
         capabilities:
           input.optionDescriptors === undefined
@@ -494,7 +496,7 @@ const claudePolicyOptions = [
 ];
 const claudePolicyModels = [
   describedModel(currentOpus, claudePolicyOptions),
-  describedModel(fableModel, claudePolicyOptions),
+  describedModel(fableModel, claudePolicyOptions, ["fable"]),
   // Its `effort` id is an agent mode, which a policy fill must never pick.
   describedModel(currentSonnet, [selectOption("effort", ["low", "medium", "high"], "mode")]),
 ];
@@ -519,6 +521,7 @@ const policyProviders: ReadonlyArray<ServerProvider> = [
     instanceId: antigravityInstanceId,
     driver: antigravityDriver,
     model: antigravityModel,
+    aliases: ["antigravity-default"],
     optionDescriptors: [selectOption("thinking", ["low", "high"], "reasoning")],
   }),
 ];
@@ -1139,8 +1142,8 @@ const runOfMessage = (threadId: ThreadId, messageId: MessageId) =>
     return run.id;
   });
 
-/** jbk's own message to `threadId`, sent from the T3 app; returns its run. */
-const userSend = (threadId: ThreadId, label: string) =>
+/** Defaults to a direct user message from the app. */
+const userSend = (threadId: ThreadId, label: string, overrides = {}) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const messageId = MessageId.make(`message:${label}:user`);
@@ -1154,6 +1157,7 @@ const userSend = (threadId: ThreadId, label: string) =>
       text: "Carry on from here.",
       attachments: [],
       dispatchMode: { type: "start_immediately" },
+      ...overrides,
     });
     return yield* runOfMessage(threadId, messageId);
   });
@@ -1873,8 +1877,8 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
     Effect.gen(function* () {
       const fixture = yield* makePolicyFixture(`fallback-${label}`, opusParent);
       yield* Effect.gen(function* () {
-        if (edit !== undefined) yield* fixture.writePolicy(edit);
         const { callTool } = yield* startDispatchParent(fixture.cwd, opusParent);
+        if (edit !== undefined) yield* fixture.writePolicy(edit);
         for (const clientRequestId of ["first", "second"]) {
           const call = yield* callTool("delegate_task", {
             task: `Report for ${clientRequestId}.`,
@@ -2491,5 +2495,92 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
           ]);
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("enforces prohibitedModels across all runs and manualOnlyModels on non-direct runs", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makePolicyFixture("prohibited-manual-startup", opusParent);
+      const prohibitedAgy = `${antigravityModel}-orchestrator`;
+      yield* fixture.writePolicy((raw) => {
+        delete raw.models[fableModel];
+        Object.assign(raw, {
+          prohibitedModels: [fableModel, prohibitedAgy],
+          manualOnlyModels: [antigravityModel],
+        });
+      });
+      yield* Effect.gen(function* () {
+        const { orchestrator } = yield* startDispatchParent(fixture.cwd, opusParent);
+        const mk = (id: string, modelSelection: ModelSelection, extra = {}) =>
+          orchestrator
+            .dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`c:${id}`),
+              threadId: ThreadId.make(`thread:b3b:${id}`),
+              projectId,
+              title: id,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              ...extra,
+            })
+            .pipe(Effect.as(ThreadId.make(`thread:b3b:${id}`)));
+        const send = (threadId: ThreadId, label: string, extra = {}) =>
+          Effect.flatMap(userSend(threadId, label, extra), (runId) => runEnded(threadId, runId));
+        const sel = (instanceId: ProviderInstanceId, model: string) => ({ instanceId, model });
+        const fableSel = sel(claudeInstanceId, fableModel);
+        const f1m = { modelSelection: sel(claudeInstanceId, `${fableModel}[1m]`) };
+        const pAgy = { modelSelection: sel(antigravityInstanceId, prohibitedAgy) };
+        const manualSel = sel(antigravityInstanceId, `${antigravityModel}-high`);
+        const env = peerEnvironmentId;
+        const del = {
+          linkOrigin: { sessionId: "link:b3b", label: "L" },
+          delegatedFrom: { environmentId: env, threadId: parentThreadId, title: "p" },
+        };
+        const wf = { workflowRun: { environmentId: env, runId: "wf:1", workflow: "w", step: "s" } };
+        const agent = { createdBy: "agent", creationSource: "mcp" } as const;
+        const sched = { scheduledTaskId: ScheduledTaskId.make("task:b3b:1") };
+        const [tOpus, tDirP, tDirM, tDef] = [
+          yield* mk("opus", opusParent),
+          yield* mk("dp", fableSel),
+          yield* mk("dm", manualSel),
+          yield* mk("def", sel(antigravityInstanceId, "antigravity-default")),
+        ];
+        for (const [tid, lbl, needle, extra] of [
+          [tDirP, "direct-inh", "prohibited", undefined],
+          [tOpus, "direct-exp", "prohibited", { modelSelection: fableSel }],
+          [tOpus, "direct-1m", "prohibited", f1m],
+          [tOpus, "direct-agy-prohib", "prohibited", pAgy],
+          [yield* mk("ap", sel(claudeInstanceId, "fable")), "alias-fable", "prohibited", undefined],
+          [tDirP, "sched-fable", "prohibited", sched],
+          [yield* mk("delp", fableSel, del), "del-fable", "prohibited", agent],
+          [yield* mk("wfp", fableSel, wf), "wf-fable", "prohibited", agent],
+          [tDirM, "sched-manual", "manual-only", sched],
+          [yield* mk("delm", manualSel, del), "del-manual", "manual-only", agent],
+          [yield* mk("wfm", manualSel, wf), "wf-manual", "manual-only", agent],
+          [tDef, "sched-def", "manual-only", sched],
+        ] as const) {
+          const res = yield* send(tid, lbl, extra);
+          expect(res.errors[0]?.message, lbl).toContain(needle);
+          expect([res.status, yield* turnsOn(fixture.turns, tid)], lbl).toEqual(["failed", []]);
+        }
+        const ok = [yield* send(tDirM, "direct-manual"), yield* send(tDef, "direct-def")];
+        expect(ok).toEqual([ran, ran]);
+        const started = [yield* turnsOn(fixture.turns, tDirM), yield* turnsOn(fixture.turns, tDef)];
+        expect(started).toEqual([[[`${antigravityModel}-high`, []]], [[antigravityModel, []]]]);
+        yield* fixture.writePolicy((raw) => editRow(raw, currentOpus, { effortOption: "efort" }));
+        for (const [label, extra] of [
+          ["direct-invalid", undefined],
+          ["scheduled-invalid", sched],
+        ] as const) {
+          const inv = yield* send(tOpus, label, extra);
+          expect([inv.status, yield* turnsOn(fixture.turns, tOpus)]).toEqual(["failed", []]);
+          expect(inv.errors[0]?.message).toContain("fail-closed");
+        }
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

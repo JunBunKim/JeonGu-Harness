@@ -7,6 +7,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   CommandId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
@@ -118,6 +119,7 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import {
   checkDelegatedRun,
+  checkTurnStartModelPolicy,
   delegatedRunNeedsAcceptedTask,
   DispatchPolicyReader,
   isAppOwnedDelegatedChild,
@@ -529,14 +531,28 @@ export const layer: Layer.Layer<
     const builtWithRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
     const builtWithSql = yield* Effect.serviceOption(SqlClient.SqlClient);
 
-    /** Why an agent run of an app-owned delegated child may not start on `selection`. */
-    const delegatedRunRefusal = Effect.fn("orchestrationV2.providerTurnStart.delegatedRunRefusal")(
-      function* (thread: OrchestrationV2ThreadProjection["thread"], selection: ModelSelection) {
-        const policy = yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
-          Effect.catch(Effect.succeed),
-        );
+    const turnStartRefusal = Effect.fn("orchestrationV2.providerTurnStart.turnStartRefusal")(
+      function* (
+        thread: OrchestrationV2ThreadProjection["thread"],
+        selection: ModelSelection,
+        scope: {
+          readonly driver: string;
+          readonly isNonDirectRun: boolean;
+          readonly checkDelegatedEffort: boolean;
+        },
+      ) {
+        const policy = yield* resolveDispatchPolicy(
+          dispatchPolicyReader,
+          !scope.checkDelegatedEffort,
+        ).pipe(Effect.catch(Effect.succeed));
         if (typeof policy === "string") return policy;
         if (policy === undefined) return undefined;
+        if (
+          !scope.checkDelegatedEffort &&
+          !policy.prohibitedModels?.size &&
+          !(scope.isNonDirectRun && policy.manualOnlyModels?.size)
+        )
+          return undefined;
         const registry = Option.orElse(
           yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
           () => builtWithRegistry,
@@ -546,7 +562,7 @@ export const layer: Layer.Layer<
               (candidate) => candidate.instanceId === selection.instanceId,
             )
           : undefined;
-        if (provider === undefined) return undefined;
+        const driver = provider?.driver ?? scope.driver;
         // The run's folder can list its own models, as `delegate_task` saw them at acceptance.
         const cwd =
           thread.worktreePath ??
@@ -554,14 +570,26 @@ export const layer: Layer.Layer<
             .get(thread.projectId, { includeDeleted: true })
             .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
         const models =
-          provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd)?.models ??
-          provider.models;
-        const { canonicalModel, row } = policyModel(
+          provider?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd)?.models ??
+          provider?.models ??
+          [];
+        const { canonicalModel, row } = policyModel(policy, { driver, models }, selection.model);
+        const modelRefusal = checkTurnStartModelPolicy({
           policy,
-          { driver: provider.driver, models },
-          selection.model,
-        );
-        if (row === undefined) return undefined;
+          driver,
+          models,
+          model: selection.model,
+          canonicalModel,
+          isNonDirectRun: scope.isNonDirectRun,
+        });
+        if (modelRefusal !== undefined) return modelRefusal;
+        const bound =
+          driver === "antigravity" &&
+          selection.model.toLowerCase() === ANTIGRAVITY_DEFAULT_MODEL &&
+          canonicalModel.toLowerCase() !== ANTIGRAVITY_DEFAULT_MODEL
+            ? { boundModel: canonicalModel }
+            : undefined;
+        if (!scope.checkDelegatedEffort || row === undefined) return bound;
         // Only a local child's own task can exempt its run; a linked receiver's task is elsewhere.
         const taskId =
           thread.delegatedFrom == null &&
@@ -585,9 +613,9 @@ export const layer: Layer.Layer<
                   candidate.origin === "app_owned" &&
                   candidate.childThreadId === thread.id,
               );
-        return checkDelegatedRun({
+        const delegatedRefusal = checkDelegatedRun({
           policy,
-          driver: provider.driver,
+          driver,
           canonicalModel,
           selection,
           accepted:
@@ -595,6 +623,7 @@ export const layer: Layer.Layer<
               ? undefined
               : { selection: task.modelSelection, effortSource: task.dispatch.effortSource },
         });
+        return delegatedRefusal ?? bound;
       },
     );
 
@@ -1054,10 +1083,11 @@ export const layer: Layer.Layer<
     ) {
       const { runId, threadId } = input;
       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
-      const run = projection.runs.find((candidate) => candidate.id === runId);
-      if (run === undefined) {
+      const storedRun = projection.runs.find((candidate) => candidate.id === runId);
+      if (storedRun === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
       }
+      let run: OrchestrationV2Run = storedRun;
       if (projection.thread.deletedAt != null || run.status !== "starting") {
         return;
       }
@@ -1610,14 +1640,19 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      // A run a person sends, or a scheduled delivery, starts on whatever its thread is set to.
-      const dispatchRefusal =
+      const isDelegatedOrWorkflow =
+        isAppOwnedDelegatedChild(projection.thread) || isWorkflowAgentThread(projection.thread);
+      const isNonDirectRun = message.scheduledTaskId !== undefined || isDelegatedOrWorkflow;
+      const checkDelegatedEffort =
         isRunHeldToModelFreshness(message) &&
         message.scheduledTaskId === undefined &&
-        (isAppOwnedDelegatedChild(projection.thread) || isWorkflowAgentThread(projection.thread))
-          ? yield* delegatedRunRefusal(projection.thread, run.modelSelection)
-          : undefined;
-      if (dispatchRefusal !== undefined) {
+        isDelegatedOrWorkflow;
+      const dispatchRefusal = yield* turnStartRefusal(projection.thread, run.modelSelection, {
+        driver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
+        isNonDirectRun,
+        checkDelegatedEffort,
+      });
+      if (typeof dispatchRefusal === "string") {
         yield* writeBeforeStart({
           run,
           rootNode,
@@ -1635,6 +1670,12 @@ export const layer: Layer.Layer<
           },
         });
         return;
+      }
+      if (dispatchRefusal !== undefined) {
+        run = {
+          ...run,
+          modelSelection: { ...run.modelSelection, model: dispatchRefusal.boundModel },
+        };
       }
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
