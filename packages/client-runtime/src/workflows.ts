@@ -144,6 +144,45 @@ export function workflowAnswerInput(
   return { ...input, submission: { askingId, submissionId: newSubmissionId() } };
 }
 
+export type WorkflowRetryRead =
+  | {
+      readonly kind: "uncertain";
+      readonly reason:
+        | "missing-submission"
+        | "read-failed"
+        | "wrong-run"
+        | "incomplete-read"
+        | "legacy-server";
+    }
+  | { readonly kind: "still_open"; readonly question: WorkflowOpenQuestion }
+  | { readonly kind: "revision_changed"; readonly question: WorkflowOpenQuestion }
+  | { readonly kind: "safe_to_retry" };
+
+/** A retry can itself answer an open question. Check a fresh read before replaying the submission. */
+export function inspectWorkflowRetryRead(
+  input: WorkflowAnswerInput,
+  readResult: AtomCommandResult<WorkflowRunDetail, unknown>,
+): WorkflowRetryRead {
+  const { submission } = input;
+  if (submission === undefined) return { kind: "uncertain", reason: "missing-submission" };
+  if (readResult._tag === "Failure") return { kind: "uncertain", reason: "read-failed" };
+  const { run, questions } = readResult.value;
+  if (run.runId !== input.runId) return { kind: "uncertain", reason: "wrong-run" };
+  if (questions === undefined) return { kind: "uncertain", reason: "incomplete-read" };
+  if (
+    questions.some(
+      (q) => q.runId === input.runId && q.name === input.name && q.askingId === undefined,
+    )
+  ) {
+    return { kind: "uncertain", reason: "legacy-server" };
+  }
+  const question = questions.find((q) => q.askingId === submission.askingId);
+  if (question === undefined) return { kind: "safe_to_retry" };
+  return readWorkflowQuestion(question).revisionHash === (input.revisionHash ?? null)
+    ? { kind: "still_open", question }
+    : { kind: "revision_changed", question };
+}
+
 /**
  * What a client may say of an answer it sent. `recorded`: the server confirmed this submission.
  * `not_open`: the asking closed without it. `failed`: it was refused or never sent, and the error

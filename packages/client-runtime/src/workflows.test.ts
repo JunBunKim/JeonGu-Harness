@@ -2,6 +2,7 @@ import {
   applyWorkflowRunsUpdate,
   IssueTrackerKind,
   ProjectId,
+  type WorkflowOpenQuestion,
   type WorkflowQuestion,
   WorkflowRequestError,
   type WorkflowRun,
@@ -20,6 +21,7 @@ import {
   defaultWorkflowListTab,
   defaultWorkflowRunId,
   groupWorkflowRuns,
+  inspectWorkflowRetryRead,
   readWorkflowQuestion,
   workflowAgentSummary,
   workflowAnswerInput,
@@ -501,6 +503,57 @@ describe("workflowAnswerInput", () => {
     expect(
       workflowAnswerInput(asked(undefined, "rev-1"), hold, null, newId).submission,
     ).toBeUndefined();
+  });
+});
+
+describe("inspectWorkflowRetryRead", () => {
+  const input = {
+    runId: "r",
+    name: "approve",
+    choice: "Hold",
+    revisionHash: "rev-1",
+    submission: { askingId: "first", submissionId: "sent" },
+  };
+  const open = { ...question("r", { revisionHash: "rev-1" }), askingId: "first" };
+  const unrelated = { ...question("r"), name: "other" };
+  const read = (questions: readonly WorkflowOpenQuestion[] | undefined, runId = "r") =>
+    AsyncResult.success({ run: run(runId), steps: [], references: [], questions });
+
+  it("keeps the answer unconfirmed without proof about the original asking", () => {
+    const closed = read([]);
+    for (const [result, reason] of [
+      [inspectWorkflowRetryRead({ ...input, submission: undefined }, closed), "missing-submission"],
+      [inspectWorkflowRetryRead(input, AsyncResult.fail("offline")), "read-failed"],
+      [inspectWorkflowRetryRead(input, read([], "other")), "wrong-run"],
+      [inspectWorkflowRetryRead(input, read(undefined)), "incomplete-read"],
+      [inspectWorkflowRetryRead(input, read([unrelated, question("r")])), "legacy-server"],
+    ] as const) {
+      expect(result).toEqual({ kind: "uncertain", reason });
+    }
+  });
+
+  it("returns the current question while the original asking is open, even after an edit", () => {
+    const edited = { ...open, request: { revisionHash: "rev-2" } };
+    expect(inspectWorkflowRetryRead(input, read([unrelated, open]))).toEqual({
+      kind: "still_open",
+      question: open,
+    });
+    expect(inspectWorkflowRetryRead(input, read([edited]))).toEqual({
+      kind: "revision_changed",
+      question: edited,
+    });
+    const unversioned = { ...question("r"), askingId: "first" };
+    expect(
+      inspectWorkflowRetryRead({ ...input, revisionHash: undefined }, read([unversioned])),
+    ).toEqual({ kind: "still_open", question: unversioned });
+  });
+
+  it("allows confirmation after closure or a new asking of the same question", () => {
+    const reopened = { ...open, askingId: "second" };
+    expect(inspectWorkflowRetryRead(input, read([]))).toEqual({ kind: "safe_to_retry" });
+    expect(inspectWorkflowRetryRead(input, read([unrelated, reopened]))).toEqual({
+      kind: "safe_to_retry",
+    });
   });
 });
 
