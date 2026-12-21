@@ -796,6 +796,7 @@ export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 const QUOTA_POOL_STATES = ["full", "tight", "low", "out", "unknown"] as const;
 export const OrchestratorMcpQuotaPoolState = Schema.Literals(QUOTA_POOL_STATES);
 export type OrchestratorMcpQuotaPoolState = typeof OrchestratorMcpQuotaPoolState.Type;
+export const ORCHESTRATOR_MCP_QUOTA_CONSTRAINT = "Provider quota pool is exhausted (out).";
 
 export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
@@ -808,6 +809,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       label: Schema.optional(Schema.String),
       /** The search matched an exact catalog alias, rather than just part of a name. */
       matchedAlias: Schema.optional(Schema.Literal(true)),
+      /** Overrides the instance quota only when this model uses a different pool state. */
+      quotaPoolState: Schema.optional(OrchestratorMcpQuotaPoolState),
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),

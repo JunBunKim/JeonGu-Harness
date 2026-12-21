@@ -10,6 +10,8 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  UsageLimitSourceId,
+  type UsageLimitSourceSnapshot,
   type ModelSelection,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadShell,
@@ -36,6 +38,7 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as Project from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegistryMock.ts";
+import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -56,6 +59,7 @@ const clientLaunchHarness = (input: {
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly fallbackModel?: ModelSelection;
   readonly providers?: readonly ServerProvider[];
+  readonly sources?: readonly UsageLimitSourceSnapshot[];
   readonly defaultProjectScripts?: ReadonlyArray<import("@t3tools/contracts").ProjectScript>;
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
@@ -253,6 +257,14 @@ const clientLaunchHarness = (input: {
   const layerDependencies = Layer.mergeAll(
     layerSupport,
     ProviderRegistryMock.layer(input.providers ?? []),
+    input.sources === undefined
+      ? Layer.empty
+      : Layer.succeed(UsageLimitSources.UsageLimitSources, {
+          current: Effect.succeed(input.sources),
+          streamChanges: Stream.empty,
+          refresh: Effect.void,
+          consumeResetCredit: () => Effect.die("No quota resets expected"),
+        }),
     layerWrappedThreads,
     layerWrappedLaunch,
     layerWrappedProjects,
@@ -717,6 +729,62 @@ it.effect("only a full-access client may pick the agent's own mode at launch", (
       expect(fullAccess.launched.map((launch) => launch.modelSelection.options)).toEqual([
         [{ id: "_t3/session-mode", value: "yolo" }],
       ]);
+    }),
+  ),
+);
+
+it.effect("a fresh linked delegation checks live model quotas but an accepted launch replays", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const providers = [...makePolicyProviders()];
+      const base = providers[0]!;
+      const { instanceId, checkedAt } = base;
+      const window = { id: "monthly", label: "Budget", kind: "weekly" as const, usedPercent: 100 };
+      const account = {
+        id: "q",
+        label: "Quota",
+        providerInstanceId: instanceId,
+        windows: [window],
+      };
+      const { projectId, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        linked: true,
+        providers,
+        launched,
+        sources: [
+          {
+            id: UsageLimitSourceId.make("http"),
+            kind: "http",
+            label: "HTTP",
+            checkedAt,
+            accounts: [],
+            quotaAccounts: [account],
+          },
+        ],
+      });
+      const launch = (clientRequestId: string, model = "sol") =>
+        call("t3_thread_launch", {
+          projectId,
+          clientRequestId,
+          title: "Check",
+          delegatedFrom: { environmentId, threadId: ThreadId.make("parent"), title: "Parent" },
+          modelSelection: { instanceId, model },
+        }).pipe(Effect.map((events) => events.at(-1)?.result));
+      const refusal = { code: "provider_unavailable", message: "codex (sol) quota out." };
+      expect(yield* launch("http")).toMatchObject(refusal);
+      const windows = [{ ...window, modelIds: ["gpt-6.2-sol"] }];
+      providers[0] = { ...base, usageLimits: { checkedAt, windows } };
+      expect(yield* launch("native")).toMatchObject(refusal);
+      expect(launched).toHaveLength(0);
+      const sibling = "gpt-6.3-astra";
+      const accepted = yield* launch("once", sibling);
+      expect(accepted).toMatchObject({ modelSelection: { instanceId, model: sibling } });
+      providers[0] = { ...base, usageLimits: { checkedAt, windows: [window] } };
+      expect(yield* launch("fresh", sibling)).toMatchObject({ code: "provider_unavailable" });
+      expect(launched).toHaveLength(1);
+      expect(yield* launch("once", sibling)).toEqual(accepted);
+      expect(launched[1]?.threadId).toBe(launched[0]?.threadId);
     }),
   ),
 );

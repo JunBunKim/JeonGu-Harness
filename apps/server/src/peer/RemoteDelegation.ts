@@ -4,6 +4,7 @@ import {
   type EnvironmentId,
   MessageId,
   NodeId,
+  ORCHESTRATOR_MCP_QUOTA_CONSTRAINT,
   RuntimeRequestId,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -269,8 +270,13 @@ const make = Effect.gen(function* () {
       }
       return requested.providerInstanceId;
     }
+    // Pick the account before checking quota. Exhaustion must not redirect work to another account.
     const candidates = providers.filter(
-      (provider) => provider.driverKind === requested.driverKind && provider.canRunChildTask,
+      (provider) =>
+        provider.driverKind === requested.driverKind &&
+        (provider.canRunChildTask ||
+          (provider.quotaPoolState === "out" &&
+            provider.constraints.every((reason) => reason === ORCHESTRATOR_MCP_QUOTA_CONSTRAINT))),
     );
     const chosen =
       candidates.find(
@@ -353,7 +359,8 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
-      const providersThere = policy === undefined ? undefined : yield* readProvidersForPolicy();
+      const readProviders = policy === undefined ? readProvidersThere : readProvidersForPolicy;
+      const providersThere = replaying ? undefined : yield* readProviders();
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
@@ -411,11 +418,20 @@ const make = Effect.gen(function* () {
       const searchedThere =
         listedThere === undefined || listedThere.model !== undefined
           ? undefined
-          : offeredThere(yield* readProvidersForPolicy(model));
+          : offeredThere(yield* readProviders(model));
       const modelThere = listedThere?.model ?? searchedThere?.model;
       const driverThere = (listedThere?.provider ?? searchedThere?.provider)?.driverKind;
       const matches = searchedThere?.provider?.models ?? [];
       const resolvedThere = modelThere ?? matches.find((candidate) => candidate.matchedAlias);
+      const quota =
+        resolvedThere?.quotaPoolState ??
+        (searchedThere?.provider ?? listedThere?.provider)?.quotaPoolState;
+      if (quota === "out") {
+        return yield* new OrchestratorMcpFailure({
+          code: "provider_unavailable",
+          message: `${instanceId} (${model}) quota out.`,
+        });
+      }
       const isRestricted = (id: string) =>
         driverThere !== undefined &&
         checkTurnStartModelPolicy({
@@ -465,7 +481,6 @@ const make = Effect.gen(function* () {
       );
       const decision = decideDispatch({
         policy,
-        // Under a policy the instance was read there, so its driver is known; nothing else reads it.
         driver: driverThere ?? "remote",
         instanceId,
         model,

@@ -9,6 +9,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  ORCHESTRATOR_MCP_QUOTA_CONSTRAINT,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
   type OrchestrationV2DispatchDecision,
@@ -2252,7 +2253,8 @@ const make = Effect.gen(function* () {
     if (input.applyDispatchPolicy) {
       const src = yield* quotaSources();
       const q = classifyProviderQuota(provider, src, yield* Clock.currentTimeMillis, model);
-      if (q === "out") return yield* failure("provider_unavailable", `${instanceId} quota out.`);
+      if (q === "out")
+        return yield* failure("provider_unavailable", `${instanceId} (${model}) quota out.`);
       if (q === "unknown") yield* Effect.logWarning(`Quota for ${instanceId} (${model}) unknown.`);
     }
     return {
@@ -3407,7 +3409,7 @@ const make = Effect.gen(function* () {
           );
           const quotaPoolState = classifyProviderQuota(provider, sources, nowMs);
           if (enabledForCaller(provider) && provider.enabled && quotaPoolState === "out") {
-            constraints.push("Provider quota pool is exhausted (out).");
+            constraints.push(ORCHESTRATOR_MCP_QUOTA_CONSTRAINT);
           }
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
@@ -3430,8 +3432,10 @@ const make = Effect.gen(function* () {
             displayName: provider.displayName ?? null,
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
+              const modelQuota = classifyProviderQuota(provider, sources, nowMs, model.slug);
               return {
                 id: model.slug,
+                ...(modelQuota === quotaPoolState ? {} : { quotaPoolState: modelQuota }),
                 ...(searchTerms.length === 1 && aliases?.has(model)
                   ? { matchedAlias: true as const }
                   : {}),

@@ -33,6 +33,8 @@ import {
   policyModel,
   resolveDispatchPolicy,
 } from "../../../orchestration-v2/DispatchPolicy.ts";
+import { classifyProviderQuota } from "../../../orchestration-v2/DispatchQuota.ts";
+import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -680,6 +682,17 @@ const launchesThread = McpToolAccess.startsThreads(
           (candidate) => candidate.instanceId === modelSelection.instanceId,
         );
         if (provider !== undefined) {
+          if (input.delegatedFrom !== undefined) {
+            const limits = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+            const sources = Option.isSome(limits) ? yield* limits.value.current : [];
+            const now = DateTime.toEpochMillis(yield* DateTime.now);
+            if (classifyProviderQuota(provider, sources, now, modelSelection.model) === "out") {
+              return yield* new OrchestratorMcpFailure({
+                code: "provider_unavailable",
+                message: `${modelSelection.instanceId} (${modelSelection.model}) quota out.`,
+              });
+            }
+          }
           // Explicit modelSelection, linked delegatedFrom, and quota-switched fallback selections
           // never qualify for inherited Astra exemption.
           const isExplicitOrQuotaFallback =
