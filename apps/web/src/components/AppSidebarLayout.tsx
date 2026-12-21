@@ -42,6 +42,8 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
+import { JeonGuAllHomeSidebar } from "./jeongu/JeonGuAllHomeSidebar";
+import { JeonGuPanelCoordination } from "./jeongu/jeonguPanelCoordination";
 import { JeonGuProjectSidebar } from "./jeongu/JeonGuProjectSidebar";
 import {
   JeonGuNarrowScopeSwitcher,
@@ -502,6 +504,7 @@ export function AppSidebarLayout({
         storageKey="chat_thread_sidebar_open"
         style={sidebarProviderStyle}
       >
+        <JeonGuPanelCoordination scope={activeScope} />
         {showSidebar ? (
           <>
             <JeonGuScopeRail reserveTrafficLights={isMacosDesktop && !isWindowFullscreen} />
@@ -525,7 +528,9 @@ export function AppSidebarLayout({
               }}
               style={windowControlsInsetStyle}
             >
-              {activeScope.kind === "project" ? (
+              {activeScope.kind === "all" || activeScope.kind === "setup" ? (
+                <JeonGuAllHomeSidebar />
+              ) : activeScope.kind === "project" ? (
                 <JeonGuProjectSidebar projectKey={activeScope.projectKey} />
               ) : (
                 <ThreadSidebar routeReveal={sidebarRouteReveal} />
