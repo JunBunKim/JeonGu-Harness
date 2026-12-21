@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  EnvironmentId,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
@@ -354,6 +360,7 @@ export const WorkflowListByTagResult = Schema.Struct({
   nextCursor: Schema.NullOr(Schema.String),
   rollovers: Schema.optional(Schema.Array(WorkflowRolloverMarker)),
   rolloversTruncated: Schema.optional(Schema.Boolean),
+  rolloverGaps: Schema.optional(NonNegativeInt),
 });
 export type WorkflowListByTagResult = typeof WorkflowListByTagResult.Type;
 

@@ -8,6 +8,7 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import {
   RolloverIntegrityError,
   evaluateTurnBoundaryRollover,
+  findRolloverHistoryGaps,
   recordRolloverEpochInTransaction,
   type RecordRolloverEpochInput,
   resolveRolloverThreshold,
@@ -116,6 +117,44 @@ describe("ContextRolloverService", () => {
       assert.isFalse(second.handoffVerified);
       assert.strictEqual(otherThread.epoch, 1);
       assert.deepStrictEqual(yield* readLatestRolloverEpoch("thread-1"), second);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("matches exact rollover turns and overlapping legacy windows one to one", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      const at = (second: string) => `2026-01-01T00:00:${second}.000Z`;
+      const rollover = { triggerTokens: 310000, thresholdTokens: 300000 };
+      for (const [id, second] of [
+        ["a", "00"],
+        ["b", "05"],
+        ["c", "30"],
+        ["d", "40"],
+      ] as const) {
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+          VALUES (${id}, 'th', ${id}, 1, 'handoff', 'completed', ${at("59")},
+            ${JSON.stringify({ startedAt: at(second), rollover })})`;
+      }
+      yield* sql`INSERT INTO jeongu_rollover_epochs
+        (thread_id, epoch, provider_thread_id, thread_run_id, trigger_tokens, threshold_tokens, created_at)
+        VALUES ('th', 1, 'p', NULL, 310000, 300000, ${at("04")}),
+               ('th', 2, 'p', 'c', 123, 120, ${at("01")}),
+               ('th', 3, 'p', 'other', 310000, 300000, ${at("40")})`;
+      const gaps = findRolloverHistoryGaps(sql, ["th"]);
+      const gap = (threadRunId: string, second: string) => ({
+        threadId: "th",
+        threadRunId,
+        ...rollover,
+        occurredAt: at(second),
+      });
+      assert.sameDeepMembers([...(yield* gaps)], [gap("a", "00"), gap("d", "40")]);
+      // The new epoch can cover only b, freeing the first epoch to cover a.
+      yield* sql`INSERT INTO jeongu_rollover_epochs
+        (thread_id, epoch, provider_thread_id, trigger_tokens, threshold_tokens, created_at)
+        VALUES ('th', 4, 'p', 310000, 300000, ${at("09")})`;
+      assert.deepStrictEqual(yield* gaps, [gap("d", "40")]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

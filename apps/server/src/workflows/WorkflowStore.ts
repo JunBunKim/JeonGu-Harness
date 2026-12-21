@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
+import { findRolloverHistoryGaps } from "../jeongu/ContextRolloverService.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import {
   extractReservedWorkflowTags,
@@ -456,6 +457,7 @@ export class WorkflowStore extends Context.Service<
     ) => Effect.Effect<{
       readonly rollovers: ReadonlyArray<WorkflowRolloverMarker>;
       readonly truncated: boolean;
+      readonly rolloverGaps: number;
     }>;
     /** Those of these runs that wait on a person: paused or with a question open. */
     readonly waitingAmong: (
@@ -669,10 +671,6 @@ export const make = Effect.gen(function* () {
     Effect.map(
       sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${name}`,
       (r) => r.length > 0,
-    );
-  const hasCol = (table: string, col: string) =>
-    Effect.map(sql<{ name: string }>`PRAGMA table_info(${sql.literal(table)})`, (r) =>
-      r.some((c) => c.name === col),
     );
   const legacySafe = (hasPr: boolean) =>
     hasPr
@@ -1818,22 +1816,25 @@ export const make = Effect.gen(function* () {
       `.pipe(Effect.orDie);
     }),
     rolloversOf: Effect.fn("WorkflowStore.rolloversOf")(function* (runIds, limit) {
-      if (runIds.length === 0 || !(yield* hasTable("jeongu_rollover_epochs")))
-        return { rollovers: [], truncated: false };
+      const empty = { rollovers: [], truncated: false, rolloverGaps: 0 };
+      if (runIds.length === 0) return empty;
       const [ids, max] = [jsonText([...new Set(runIds)]), Math.min(Math.max(1, limit) * 5, 100)];
       const [hasSt, hasPr, hasTi] = yield* Effect.all([
         hasTable("jeongu_workflow_step_threads"),
         hasTable("orchestration_v2_projection_runs"),
         hasTable("orchestration_v2_projection_turn_items"),
       ]);
-      const hasRunCol = yield* hasCol("jeongu_rollover_epochs", "thread_run_id");
+      const epochCols = yield* sql<{ name: string }>`PRAGMA table_info(jeongu_rollover_epochs)`;
+      if (!hasTi && epochCols.length === 0) return empty;
+      const hasRunCol = epochCols.some((c) => c.name === "thread_run_id");
       const legWhere = sql`s.run_id IN (SELECT value FROM json_each(${ids})) AND s.environment_id IS NULL AND s.thread_id IS NOT NULL AND ${legacySafe(hasPr)}${hasSt ? sql` AND NOT EXISTS (SELECT 1 FROM jeongu_workflow_step_threads st WHERE st.run_id = s.run_id AND st.step_name = s.name)` : sql``}`;
       const threadRows = yield* sql<{
         readonly thread_id: string;
       }>`${hasSt ? sql`SELECT thread_id FROM jeongu_workflow_step_threads WHERE run_id IN (SELECT value FROM json_each(${ids})) AND environment_id IS NULL UNION SELECT s.thread_id FROM workflow_steps s WHERE ${legWhere}` : sql`SELECT DISTINCT s.thread_id FROM workflow_steps s WHERE ${legWhere}`}`;
-      if (threadRows.length === 0) return { rollovers: [], truncated: false };
+      if (threadRows.length === 0) return empty;
+      const threadIds = threadRows.map((r) => r.thread_id);
       const [tIds, iso] = [
-        jsonText(threadRows.map((r) => r.thread_id)),
+        jsonText(threadIds),
         (c: string) => sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${sql.literal(c)})`,
       ];
       const spanSrc = hasSt
@@ -1854,13 +1855,30 @@ export const make = Effect.gen(function* () {
         : sql``;
       const byTurn = sql`(SELECT s.run_id FROM exec_spans s WHERE s.thread_id = e.thread_id AND s.turn_id = e.exact_turn_id ORDER BY s.ord ASC, ${iso("s.eff_start")} ASC, s.seq ASC LIMIT 1)`;
       const byTime = sql`(SELECT s.run_id FROM exec_spans s WHERE s.thread_id = e.thread_id AND s.is_queued = 0 AND ${iso("e.created_at")} >= ${iso("s.eff_start")} AND (s.eff_end IS NULL OR ${iso("e.created_at")} <= ${iso("s.eff_end")}) ${prevOpen} ORDER BY s.ord ASC, ${iso("s.eff_start")} ASC, s.seq ASC LIMIT 1)`;
+      const spans = sql`WITH span_src AS (${spanSrc}), exec_spans AS (${execSpans})`;
+      const owner = sql`CASE WHEN e.exact_turn_id IS NOT NULL THEN ${byTurn} ELSE ${byTime} END`;
+      const gaps = hasTi ? yield* findRolloverHistoryGaps(sql, threadIds) : [];
+      let rolloverGaps = 0;
+      if (gaps.length > 0) {
+        const events = gaps.map((g) => [g.threadId, g.threadRunId, g.occurredAt]);
+        const [count] = yield* sql<{ total: number }>`
+          ${spans}, gaps AS (
+            SELECT value ->> 0 AS thread_id, value ->> 1 AS exact_turn_id, value ->> 2 AS created_at
+            FROM json_each(${jsonText(events)})
+          )
+          SELECT COUNT(*) AS total FROM gaps e
+          WHERE ${owner} IN (SELECT value FROM json_each(${ids}))
+        `;
+        rolloverGaps = count?.total ?? 0;
+      }
+      if (epochCols.length === 0) return { ...empty, rolloverGaps };
       const handoffRunExpr = hasTi
         ? sql`(SELECT ti.run_id FROM orchestration_v2_projection_turn_items ti WHERE ti.thread_id = e.thread_id AND ti.type = 'handoff' AND ti.status = 'completed' AND ti.run_id IS NOT NULL AND json_valid(ti.payload_json) AND json_extract(ti.payload_json, '$.rollover.triggerTokens') = e.trigger_tokens AND json_extract(ti.payload_json, '$.rollover.thresholdTokens') = e.threshold_tokens AND ABS(julianday(COALESCE(json_extract(ti.payload_json, '$.startedAt'), ti.updated_at)) - julianday(e.created_at)) * 86400 <= 5 ORDER BY ABS(julianday(COALESCE(json_extract(ti.payload_json, '$.startedAt'), ti.updated_at)) - julianday(e.created_at)) ASC LIMIT 1)`
         : sql`NULL`;
       const epSrc = sql`SELECT e.thread_id, e.epoch, e.trigger_tokens, e.threshold_tokens, e.created_at, ${hasRunCol ? sql`COALESCE(e.thread_run_id, ${handoffRunExpr})` : handoffRunExpr} AS exact_turn_id FROM jeongu_rollover_epochs e WHERE e.thread_id IN (SELECT value FROM json_each(${tIds}))`;
       const rows =
-        yield* sql<WorkflowRolloverMarker>`WITH span_src AS (${spanSrc}), exec_spans AS (${execSpans}), ep_src AS (${epSrc}), owned AS (SELECT CASE WHEN e.exact_turn_id IS NOT NULL THEN ${byTurn} ELSE ${byTime} END AS runId, e.thread_id AS threadId, e.epoch AS epoch, e.trigger_tokens AS triggerTokens, e.threshold_tokens AS thresholdTokens, e.created_at AS createdAt FROM ep_src e) SELECT runId, threadId, epoch, triggerTokens, thresholdTokens, createdAt FROM owned WHERE runId IN (SELECT value FROM json_each(${ids})) ORDER BY ${iso("createdAt")} DESC, epoch DESC LIMIT ${max + 1}`;
-      return { rollovers: rows.slice(0, max), truncated: rows.length > max };
+        yield* sql<WorkflowRolloverMarker>`${spans}, ep_src AS (${epSrc}), owned AS (SELECT ${owner} AS runId, e.thread_id AS threadId, e.epoch AS epoch, e.trigger_tokens AS triggerTokens, e.threshold_tokens AS thresholdTokens, e.created_at AS createdAt FROM ep_src e) SELECT runId, threadId, epoch, triggerTokens, thresholdTokens, createdAt FROM owned WHERE runId IN (SELECT value FROM json_each(${ids})) ORDER BY ${iso("createdAt")} DESC, epoch DESC LIMIT ${max + 1}`;
+      return { rollovers: rows.slice(0, max), truncated: rows.length > max, rolloverGaps };
     }, Effect.orDie),
     waitingAmong: Effect.fn("WorkflowStore.waitingAmong")(function* (runIds) {
       if (runIds.length === 0) return [];
