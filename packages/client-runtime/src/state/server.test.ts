@@ -8,6 +8,7 @@ import {
   type UsageSummary,
   type WorkflowAnswerInput,
   type WorkflowAnswerResult,
+  type WorkflowRunDetail,
   WS_METHODS,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -32,6 +33,7 @@ import {
   AVAILABLE_CONNECTION_STATE,
   type PreparedConnection,
   PrimaryConnectionTarget,
+  type SupervisorConnectionState,
 } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -558,10 +560,12 @@ describe("usage summary revision deduplication", () => {
 });
 
 describe("answering a workflow question", () => {
-  /** The command every client answers with, on a host that hears `workflows.answer` as `hears`. */
-  const answering = Effect.fn("TestWorkflowAnswer.answering")(function* (
-    hears: (input: WorkflowAnswerInput) => Effect.Effect<WorkflowAnswerResult>,
-  ) {
+  const workflowHost = Effect.fn("TestWorkflowAnswer.workflowHost")(function* (client: {
+    [WS_METHODS.workflowsAnswer]?: (
+      input: WorkflowAnswerInput,
+    ) => Effect.Effect<WorkflowAnswerResult>;
+    [WS_METHODS.workflowsGet]?: (input: { runId: string }) => Effect.Effect<WorkflowRunDetail>;
+  }) {
     const target = new PrimaryConnectionTarget({
       environmentId: ENVIRONMENT_ID,
       label: "Workflow host",
@@ -576,10 +580,16 @@ describe("answering a workflow question", () => {
       httpAuthorization: { _tag: "Bearer", token: "token" },
       target,
     };
-    const session = { client: { [WS_METHODS.workflowsAnswer]: hears } } as unknown as RpcSession;
+    const session = {
+      client: { ...client, [WS_METHODS.workflowsSubscribe]: () => Stream.never },
+    } as unknown as RpcSession;
     const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
       target,
-      state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+      state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        phase: "connected",
+      }),
       session: yield* SubscriptionRef.make(Option.some(session)),
       prepared: yield* SubscriptionRef.make(Option.some(prepared)),
       connect: Effect.void,
@@ -614,8 +624,7 @@ describe("answering a workflow question", () => {
         RpcHttp.layerRemoteHttpClient(async () => Response.json(operator)),
       ),
     );
-    // Answering reads neither the cache nor the server config, which the other atoms need.
-    const { answerWorkflowQuestion } = createServerEnvironmentAtoms(
+    const server = createServerEnvironmentAtoms(
       runtime as Atom.AtomRuntime<
         | EnvironmentRegistry.EnvironmentRegistry
         | Persistence.EnvironmentCacheStore
@@ -625,11 +634,55 @@ describe("answering a workflow question", () => {
     );
     const registry = AtomRegistry.make();
     yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
-    return (input: WorkflowAnswerInput) =>
-      answerWorkflowQuestion
-        .run(registry, { environmentId: ENVIRONMENT_ID, input })
-        .pipe(Effect.forkChild({ startImmediately: true }));
+    return { server, registry };
   });
+
+  it.effect("reads the run afresh for each retry even with a finished run cached", () =>
+    Effect.gen(function* () {
+      const target = { environmentId: ENVIRONMENT_ID, input: { runId: "run" } };
+      const replies = yield* Latch.make(true);
+      const endedAt = "2026-11-01T00:05:00.000Z";
+      let reads = 0;
+      const { server, registry } = yield* workflowHost({
+        [WS_METHODS.workflowsGet]: ({ runId }) => {
+          const number = ++reads;
+          return Effect.as(replies.await, {
+            run: {
+              runId,
+              workflow: "release",
+              version: 1,
+              title: "Release",
+              status: "completed" as const,
+              detail: `read ${number}`,
+              result: null,
+              pauses: 0,
+              retired: false,
+              resumesAt: null,
+              parentRunId: null,
+              parentStep: null,
+              startedAt: "2026-11-01T00:00:00.000Z",
+              updatedAt: endedAt,
+              endedAt,
+            },
+            steps: [],
+            references: [],
+            questions: [],
+          });
+        },
+      });
+      const query = server.workflowRun(target);
+      yield* AtomRegistry.mount(registry, query);
+      expect((yield* AtomRegistry.getResult(registry, query)).run.detail).toBe("read 1");
+      const read = () => server.readWorkflowRun.run(registry, target);
+      yield* replies.close;
+      const first = yield* read().pipe(Effect.forkChild({ startImmediately: true }));
+      const second = yield* read().pipe(Effect.forkChild({ startImmediately: true }));
+      yield* replies.open;
+      expect((yield* Fiber.join(first)).run).toMatchObject({ runId: "run", detail: "read 2" });
+      expect((yield* Fiber.join(second)).run).toMatchObject({ runId: "run", detail: "read 3" });
+      expect((yield* read()).run.detail).toBe("read 4");
+    }),
+  );
 
   it.effect("tells each of two overlapping answers what became of it, not of the other", () =>
     Effect.gen(function* () {
@@ -642,13 +695,18 @@ describe("answering a workflow question", () => {
         const arrived = Latch.makeUnsafe();
         const decided = Latch.makeUnsafe();
         const heard: Array<WorkflowAnswerInput> = [];
-        const answer = yield* answering((input) =>
-          Effect.suspend(() => {
-            const disposition = heard.push(input) === 1 ? "recorded" : "not_open";
-            arrived.openUnsafe();
-            return Effect.as(decided.await, { disposition } as const);
-          }),
-        );
+        const { server, registry } = yield* workflowHost({
+          [WS_METHODS.workflowsAnswer]: (input) =>
+            Effect.suspend(() => {
+              const disposition = heard.push(input) === 1 ? "recorded" : "not_open";
+              arrived.openUnsafe();
+              return Effect.as(decided.await, { disposition } as const);
+            }),
+        });
+        const answer = (input: WorkflowAnswerInput) =>
+          server.answerWorkflowQuestion
+            .run(registry, { environmentId: ENVIRONMENT_ID, input })
+            .pipe(Effect.forkChild({ startImmediately: true }));
         const earlier = yield* answer(first);
         yield* arrived.await;
         const later = yield* answer(second);

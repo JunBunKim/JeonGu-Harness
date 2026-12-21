@@ -2161,6 +2161,11 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    // Each retry needs its own fresh read, even when workflowRun has a final result.
+    readWorkflowRun: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:get",
+      tag: WS_METHODS.workflowsGet,
+    }),
     // Never shared: the server lets one answer win, and each caller must hear about its own.
     answerWorkflowQuestion: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:answer",
