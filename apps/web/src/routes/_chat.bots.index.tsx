@@ -2,10 +2,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { workflowReferenceThreadId } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
-import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ChevronRightIcon, XIcon } from "lucide-react";
+import { Link, Navigate, createFileRoute, useNavigate } from "@tanstack/react-router";
+import { ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
+import { JeonGuAllHomeViews } from "../components/jeongu/JeonGuAllHomeViews";
 import * as Home from "../components/jeongu/jeonguBotsHome.logic";
 import { clearSidebarAutoTuck } from "../components/jeongu/jeonguPanelCoordination";
 import { Badge } from "../components/ui/badge";
@@ -23,7 +23,6 @@ import { WorkflowInbox } from "../components/workflows/WorkflowInbox";
 import type { WorkflowPaneTab } from "../components/workflows/workflowPane.logic";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { isElectron } from "../env";
-import { persistClientSettingsUpdate, useClientSettings } from "../hooks/useSettings";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { jeonguWorkflowCountsAcross } from "../state/jeonguWorkflowCounts";
@@ -38,21 +37,23 @@ const EMPTY = {
   tab: null as WorkflowPaneTab | null,
 };
 type View = typeof EMPTY;
-const pLink = (projectKey: string) => <Link to="/bots/$projectKey" params={{ projectKey }} />;
+const titles = { board: "All Board", needs: "Needs You", checks: "Checks & Runs" };
 
 function BotsIndexPage() {
   const navigate = useNavigate();
   const sidebar = useSidebar();
-  const { view: activeTab = "needs" } = Route.useSearch();
+  const { view: requested } = Route.useSearch();
   const envIds = useWorkflowEnvironmentIds();
   const primaryEnvId = usePrimaryEnvironmentId();
   const { presentationById } = useEnvironments();
   const groups = useSidebarProjectGroups();
   const counts = useAtomValue(jeonguWorkflowCountsAcross(JSON.stringify([...envIds].toSorted())));
-  const quickPins = useClientSettings((s) => s.botQuickDmPins);
   const boardRows = Home.buildAllBoardRows(groups, counts);
   const showBoard = Home.shouldShowAllBoard(boardRows);
-  const projects = Home.listSelectableProjects(groups, boardRows);
+  const activeTab = requested ?? (showBoard ? "board" : "needs");
+  const inbox = activeTab === "needs";
+  const [filter, setFilter] = useState<EnvironmentId | null>(null);
+  const scope = filter && envIds.includes(filter) ? filter : null;
   const defaultEnv =
     primaryEnvId && envIds.includes(primaryEnvId) ? primaryEnvId : (envIds[0] ?? null);
   const [selectedEnv, setSelectedEnv] = useState<EnvironmentId | null>(defaultEnv);
@@ -62,7 +63,7 @@ function BotsIndexPage() {
   const envId = selectedEnv && envIds.includes(selectedEnv) ? selectedEnv : null;
   const awayEnv = selectedEnv && envId === null ? selectedEnv : null;
   const live = useEnvironmentQuery(
-    envId ? serverEnvironment.workflowsLive({ environmentId: envId, input: {} }) : null,
+    inbox && envId ? serverEnvironment.workflowsLive({ environmentId: envId, input: {} }) : null,
   );
   const pausedRuns = (live.data?.runs ?? []).filter((r) => r.status === "paused");
   const openQuestions = live.data?.questions.length ?? 0;
@@ -70,22 +71,15 @@ function BotsIndexPage() {
   const envLabel = (id: EnvironmentId) => presentationById.get(id)?.entry.target.label ?? id;
   const setV = (p: Partial<View>) =>
     setView((v) => ({ ...(v.envId === envId ? v : EMPTY), ...p, envId }));
-  const activeEnv = envId ?? awayEnv;
-  const showEnvPicker =
-    activeEnv !== null &&
-    ((envIds.length > 1 && envId !== null) || (awayEnv !== null && envIds.length > 0));
-  const setTab = (view: "needs" | "board") => void navigate({ to: "/bots", search: { view } });
-  const tabBtn = (k: "needs" | "board", label: string) => (
-    <Button size="xs" variant={activeTab === k ? "secondary" : "ghost"} onClick={() => setTab(k)}>
-      {label}
-    </Button>
-  );
+  const activeEnv = inbox ? selectedEnv : scope;
+  const showEnvPicker = envIds.length > 1 || (inbox && awayEnv && envIds.length > 0);
   const restoreSidebar = () => {
     clearSidebarAutoTuck();
     sidebar.setOpen(true);
   };
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
+      {!requested && showBoard && <Navigate to="/bots" replace search={{ view: "board" }} />}
       <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
         {!sidebar.open && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={restoreSidebar}>
@@ -93,29 +87,22 @@ function BotsIndexPage() {
             Sidebar
           </Button>
         )}
-        <h1 className="min-w-0 truncate text-sm font-medium text-foreground">All Bots</h1>
-        <Button
-          className="ms-auto shrink-0"
-          render={<Link to="/bots/setup" />}
-          size="xs"
-          variant="outline"
-        >
-          Setup
-        </Button>
-      </WorkspacePageHeader>
-
-      <div className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-muted/15 px-4 py-1.5">
-        {tabBtn("needs", "Needs You")}
-        {showBoard && tabBtn("board", "All Board")}
+        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">
+          <span className="hidden text-muted-foreground sm:inline">Bots / All Projects / </span>
+          {titles[activeTab]}
+        </h1>
         {showEnvPicker && (
           <Select
-            value={activeEnv}
-            onValueChange={(v) => v !== null && setSelectedEnv(v as EnvironmentId)}
+            value={activeEnv ?? ""}
+            onValueChange={(v) =>
+              (inbox ? setSelectedEnv : setFilter)(envIds.find((id) => id === v) ?? null)
+            }
           >
             <SelectTrigger size="sm" className="w-auto max-w-48 min-w-0" aria-label="Environment">
-              <SelectValue>{envLabel(activeEnv)}</SelectValue>
+              <SelectValue>{activeEnv ? envLabel(activeEnv) : "All environments"}</SelectValue>
             </SelectTrigger>
             <SelectPopup alignItemWithTrigger={false}>
+              {!inbox && <SelectItem value="">All environments</SelectItem>}
               {envIds.map((id) => {
                 const n = counts.get(id)?.needsYou ?? 0;
                 return (
@@ -127,85 +114,24 @@ function BotsIndexPage() {
             </SelectPopup>
           </Select>
         )}
-        {projects.length > 0 && (
-          <nav aria-label="Bot projects" className="flex flex-wrap items-center gap-1.5">
-            <span className="text-2xs font-medium text-muted-foreground">Projects</span>
-            {projects.map((p) => (
-              <Button key={p.projectKey} size="xs" variant="outline" render={pLink(p.projectKey)}>
-                <span className="max-w-40 truncate">{p.displayName}</span>
-                {p.needsYou > 0 && <Badge variant="warning">{p.needsYou}</Badge>}
-              </Button>
-            ))}
-          </nav>
-        )}
-        {quickPins.length > 0 && (
-          <nav aria-label="Pinned bots" className="flex flex-wrap items-center gap-1.5">
-            <span className="text-2xs font-medium text-muted-foreground">Pinned</span>
-            {quickPins.map((pin) => {
-              const resolved = Home.resolvePinnedBotTarget(groups, pin);
-              const label = Home.formatQuickDmPinLabel(pin, resolved, envLabel);
-              const k = `${pin.environmentId}:${normPath(pin.workspaceRoot)}:${pin.botId}`;
-              return (
-                <span key={k} className="inline-flex items-center gap-0.5">
-                  {resolved ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      render={
-                        <Link
-                          to="/bots/$projectKey"
-                          params={{ projectKey: resolved.group.projectKey }}
-                          search={resolved.search}
-                        />
-                      }
-                    >
-                      <span className="max-w-56 truncate">{label}</span>
-                    </Button>
-                  ) : (
-                    <Badge variant="outline">{label}</Badge>
-                  )}
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={`Unpin ${label}`}
-                    onClick={() =>
-                      void persistClientSettingsUpdate((cur) => ({
-                        ...cur,
-                        botQuickDmPins: Home.toggleBotQuickDmPin(cur.botQuickDmPins, pin),
-                      })).catch(() => undefined)
-                    }
-                  >
-                    <XIcon className="size-3" />
-                  </Button>
-                </span>
-              );
-            })}
-          </nav>
-        )}
-      </div>
+        <Button size="xs" variant="outline" render={<Link to="/bots/setup" />}>
+          Setup
+        </Button>
+      </WorkspacePageHeader>
 
-      {activeTab === "board" ? (
-        <div className="grid gap-3 overflow-y-auto p-4 sm:grid-cols-2 lg:grid-cols-3">
-          {boardRows.map((row) => (
-            <div
-              key={`${row.projectKey ?? row.workspaceRoot}:${row.environmentId}`}
-              className="flex flex-col gap-2 rounded-lg border bg-card p-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-sm font-medium">{row.displayName}</span>
-                {row.needsYou > 0 && <Badge variant="warning">{row.needsYou} waiting</Badge>}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                {row.active} active · {row.total} total
-              </div>
-              {row.projectKey && (
-                <Button size="xs" variant="outline" render={pLink(row.projectKey)}>
-                  Open workspace
-                </Button>
-              )}
-            </div>
-          ))}
-        </div>
+      {!inbox ? (
+        <JeonGuAllHomeViews
+          checks={activeTab === "checks"}
+          groups={groups}
+          envIds={envIds}
+          filter={scope}
+          envLabel={envLabel}
+          onInbox={(envId, runId) => {
+            setSelectedEnv(envId);
+            setView({ ...EMPTY, envId, runId });
+            void navigate({ to: "/bots", search: { view: "needs" } });
+          }}
+        />
       ) : envId ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {pausedRuns.length > 0 && (
@@ -235,7 +161,7 @@ function BotsIndexPage() {
           <WorkflowInbox
             key={envId}
             environmentId={envId}
-            scope={activeTab === "checks" ? "all" : "needs-you"}
+            scope="needs-you"
             selectedRunId={cur.runId}
             selectedRunNonce={cur.nonce}
             runOpen={cur.runOpen}

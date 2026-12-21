@@ -41,6 +41,29 @@ const GROUPS = [
 ];
 
 describe("jeonguBotsHome.logic", () => {
+  it("keeps questions and project handoffs in their own environment across board filters", () => {
+    const run = (runId: string, status: string, ...tags: string[]) => ({ runId, status, tags });
+    const first = [run("same", "running"), run("hold", "paused"), run("done", "completed")];
+    const second = [run("same", "paused", "room:/work/ig/"), run("ask", "waiting")];
+    const sources = [
+      { env: A, runs: first, questions: [] },
+      { env: B, runs: second, questions: [{ runId: "same" }, { runId: "ask" }] },
+    ] as never;
+    const all = Home.homeStage(GROUPS, sources, null);
+    expect(all.rows.map((r) => [r.env, r.run.runId, r.column])).toEqual([
+      [A, "same", "Working"],
+      [A, "hold", "Held"],
+      [A, "done", "Ended"],
+      [B, "same", "Needs You"],
+      [B, "ask", "Needs You"],
+    ]);
+    expect(all.idle.map((p) => p.projectKey)).toEqual(["shorts"]);
+    const filtered = Home.homeStage(GROUPS, sources, B);
+    expect(filtered.rows.map((r) => r.project?.projectKey)).toEqual(["ig", undefined]);
+    expect(filtered.idle).toEqual([]);
+    expect(Home.shouldShowAllBoard([])).toBe(false);
+  });
+
   it("merges multi-env rows, gates All Board at >= 2 live projects, and excludes archived/scratch members", () => {
     const one = Home.buildAllBoardRows(
       GROUPS,
