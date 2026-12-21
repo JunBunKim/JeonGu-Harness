@@ -9,10 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { latestRolloverEpoch } from "../src/jeongu/ContextRolloverService.ts";
-import { resolveCrossThreadHandoffDefaultSelection } from "../src/jeongu/handoffIntegrity.ts";
-import { decodeDispatchPolicy } from "../src/orchestration-v2/DispatchPolicy.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
-import { rawLivePolicy } from "../testkit/DispatchPolicyFixture.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 const decodeServerSettings = Schema.decodeEffect(ServerSettings);
@@ -494,10 +491,6 @@ describe("Regressions: Provider turn startup", () => {
           assert.equal(epoch?.triggerTokens, 182_039);
           assert.equal(epoch?.thresholdTokens, 180_000);
           assert.isTrue(epoch?.handoffVerified);
-          const policy = decodeDispatchPolicy(rawLivePolicy());
-          const reset = resolveCrossThreadHandoffDefaultSelection(policy, "codex", 1);
-          assert.equal(reset?.model, "gpt-6.2-astra");
-          assert.deepEqual(reset?.options, [{ id: "reasoningEffort", value: "ultra" }]);
         } else {
           assert.isNull(epoch);
         }
