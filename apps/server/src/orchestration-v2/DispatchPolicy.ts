@@ -5,6 +5,7 @@ import type {
   ProviderOptionSelection,
 } from "@t3tools/contracts";
 import { ANTIGRAVITY_DEFAULT_MODEL, TrimmedNonEmptyString } from "@t3tools/contracts";
+import { type CatalogModel, findCatalogModel } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -330,20 +331,7 @@ export const policyRow = (
   return row?.providerDriver === driver ? row : undefined;
 };
 
-interface CatalogModel {
-  readonly slug: string;
-  readonly aliases?: ReadonlyArray<string> | undefined;
-}
-
-/** The catalog entry `model` names: its slug, else a case-insensitive alias. */
-export const findCatalogModel = <Model extends CatalogModel>(
-  models: ReadonlyArray<Model>,
-  model: string,
-): Model | undefined =>
-  models.find((candidate) => candidate.slug === model) ??
-  models.find((candidate) =>
-    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-  );
+export { findCatalogModel };
 
 /**
  * The canonical slug `model` resolves to in `catalog`, and the policy row that holds it there.
