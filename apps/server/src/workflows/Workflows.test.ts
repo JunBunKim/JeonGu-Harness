@@ -1,3 +1,4 @@
+import * as NodeModule from "node:module";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
@@ -26,7 +27,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { expect } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
 import { daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
 import { issues, pullRequests } from "./forgeApi.ts";
@@ -3430,6 +3431,239 @@ const answering = Effect.fnUntraced(function* () {
 });
 const phone = { label: "App", sessionId: "session-phone" };
 const tablet = { label: "App", sessionId: "session-tablet" };
+
+const reviewReplay = Effect.gen(function* () {
+  const files = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* files.realPath(yield* files.makeTempDirectoryScoped());
+  const at = (...parts: string[]) => path.join(root, ...parts);
+  const stage = Effect.fnUntraced(function* (name: string) {
+    yield* files.makeDirectory(at(name, "refs"), { recursive: true });
+    yield* files.writeFileString(at(name, "draft"), "original");
+    yield* files.writeFileString(at(name, "refs", "brief"), "pinned");
+  });
+  const replace = Effect.fnUntraced(function* (target: string) {
+    yield* files.rename(target, target + "-saved");
+    yield* files.writeFileString(target, "no longer a directory");
+  });
+  const fs: typeof import("node:fs") = NodeModule.createRequire(import.meta.url)("node:fs");
+  const reads = vi.spyOn(fs, "createReadStream");
+  const lookups = vi.spyOn(fs.promises, "realpath");
+  NodeModule.syncBuiltinESMExports();
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      reads.mockRestore();
+      lookups.mockRestore();
+      NodeModule.syncBuiltinESMExports();
+    }),
+  );
+  const accesses = (name: string) => {
+    const inside = (file: unknown) =>
+      typeof file === "string" && (file === at(name) || file.startsWith(at(name) + path.sep));
+    return {
+      reads: reads.mock.calls.map(([file]) => file).filter(inside),
+      paths: lookups.mock.calls.map(([file]) => file).filter(inside),
+    };
+  };
+  const continued = yield* Ref.make(0);
+  const review = workflow(
+    "review-files",
+    { version: 1, payload: Schema.Struct({ names: Schema.Array(Schema.String) }), resumeAfter: [] },
+    ({ names }) =>
+      Effect.gen(function* () {
+        const answers = [];
+        for (const name of names) {
+          const answer = yield* ask(name, {
+            title: "Ship?",
+            choices: [
+              "Ship",
+              ...["Revise", "Hold", "Reject"].map((value) => ({ value, approves: false })),
+            ],
+            humanOnly: true,
+            approvalScope: "creative",
+            data: {
+              review: {
+                version: 1,
+                projectRoot: at(name),
+                summary: name,
+                items: [{ id: "draft", path: "draft", label: "Draft", status: "changed" }],
+                pinnedInputs: [{ path: "refs/brief" }],
+              },
+            },
+          });
+          const { choice, approvedRevisionHash } = Option.getOrThrow(answer);
+          answers.push([choice, approvedRevisionHash ?? null]);
+        }
+        yield* step(
+          "continue",
+          { returns: Schema.Void },
+          Ref.update(continued, (n) => n + 1),
+        );
+        return answers;
+      }),
+  );
+  const startRun = Effect.fnUntraced(function* (names: string[]) {
+    yield* Effect.forEach(names, stage);
+    const w = yield* Workflows.Workflows;
+    return yield* w.start(review.name, { names }, { idempotencyKey: names.join() });
+  });
+  const question = Effect.fnUntraced(function* (runId: string, name: string) {
+    const w = yield* Workflows.Workflows;
+    const waiting = yield* w.waitFor(runId, (r) => r.detail === name || r.status === "paused");
+    assert.equal(waiting.status, "waiting");
+    const [q] = (yield* w.get(runId)).questions;
+    const { revisionHash } = q!.request as { revisionHash: string };
+    assert.isString(revisionHash);
+    return {
+      revisionHash,
+      answer: (choice: string) => w.answer(runId, name, { choice }, phone, { revisionHash }),
+    };
+  });
+  const completed = Effect.fnUntraced(function* (runId: string) {
+    const w = yield* Workflows.Workflows;
+    const done = yield* w.waitFor(runId, status("completed", "paused"));
+    assert.equal(done.status, "completed", done.detail ?? undefined);
+    assert.isEmpty((yield* w.get(runId)).questions);
+    return done.result;
+  });
+  return { review, replace, at, files, accesses, startRun, question, completed, continued };
+});
+
+it.effect("review replay leaves non-approvals and completed reviews independent of old files", () =>
+  Effect.gen(function* () {
+    const { review, at, replace, accesses, files, startRun, question, completed } =
+      yield* reviewReplay;
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        for (const [choice, damage] of [
+          ["Revise", replace(at("Revise", "refs"))],
+          ["Hold", replace(at("Hold"))],
+          ["Reject", files.rename(at("Reject", "draft"), at("Reject", "moved"))],
+        ] as const) {
+          const { runId } = yield* startRun([choice]);
+          const q = yield* question(runId, choice);
+          const before = accesses(choice);
+          yield* damage;
+          assert.equal(yield* q.answer(choice), "recorded");
+          assert.deepStrictEqual(yield* completed(runId), [[choice, null]]);
+          assert.deepStrictEqual(accesses(choice), before);
+        }
+        const { runId } = yield* startRun(["A", "B"]);
+        const a = yield* question(runId, "A");
+        assert.equal(yield* a.answer("Ship"), "recorded");
+        const b = yield* question(runId, "B");
+        const before = accesses("A");
+        yield* replace(at("A"));
+        yield* files.writeFileString(at("B", "draft"), "changed");
+        assert.include((yield* Effect.flip(b.answer("Ship"))).message, "REVISION_MISMATCH");
+        yield* replace(at("B", "refs"));
+        const error = yield* Effect.flip(b.answer("Ship"));
+        assert.equal(error._tag, "WorkflowInputError");
+        assert.equal(error.message, "Could not hash review files.");
+        yield* files.rename(at("B", "refs"), at("B", "blocker"));
+        yield* files.rename(at("B", "refs-saved"), at("B", "refs"));
+        yield* files.writeFileString(at("B", "draft"), "original");
+        assert.equal(yield* b.answer("Ship"), "recorded");
+        assert.deepStrictEqual(yield* completed(runId), [
+          ["Ship", a.revisionHash],
+          ["Ship", b.revisionHash],
+        ]);
+        assert.deepStrictEqual(accesses("A"), before);
+      }),
+      [review],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "each review file is read once on open and once on approval across 1, 4 and 10 rounds",
+  () =>
+    Effect.gen(function* () {
+      const { review, at, accesses, startRun, question, completed } = yield* reviewReplay;
+      const { boot } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          for (const n of [1, 4, 10]) {
+            const names = Array.from({ length: n }, (_, i) => `round-${n}-${i}`);
+            const { runId } = yield* startRun(names);
+            const expected = [];
+            for (const name of names) {
+              const q = yield* question(runId, name);
+              assert.lengthOf(accesses(name).reads, 2);
+              assert.equal(yield* q.answer("Ship"), "recorded");
+              expected.push(["Ship", q.revisionHash]);
+            }
+            assert.deepStrictEqual(yield* completed(runId), expected);
+            for (const name of names) {
+              const pair = [at(name, "draft"), at(name, "refs", "brief")];
+              assert.sameMembers(accesses(name).reads, [...pair, ...pair]);
+            }
+          }
+        }),
+        [review],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a committed review answer resumes once from the pre-H1 open journal after restart", () =>
+  Effect.gen(function* () {
+    const { review, at, replace, accesses, startRun, question, continued, completed } =
+      yield* reviewReplay;
+    const exposed = exposedStore();
+    const { boot, database } = yield* harness(exposed.layer);
+    const { runId, revisionHash, pending } = yield* boot(
+      Effect.gen(function* () {
+        const pending = yield* startRun(["B"]);
+        yield* question(pending.runId, "B");
+        const { runId } = yield* startRun(["A"]);
+        const q = yield* question(runId, "A");
+        // A pause holds delivery while answer commits the real signal and receipt.
+        const store = yield* exposed.store;
+        yield* store.runPaused(runId, "hold wake", true);
+        assert.equal(yield* q.answer("Ship"), "recorded");
+        assert.lengthOf(yield* store.waitsClaimed(runId), 1);
+        return { runId, revisionHash: q.revisionHash, pending };
+      }),
+      [review],
+    );
+    assert.equal(yield* Ref.get(continued), 0);
+    // Pre-H1 saved just the void open reply and the question, with no preparation activity.
+    const history = yield* Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql`
+        SELECT json_extract(m.payload, '$.name') AS name,
+               json_extract(r.payload, '$.value.exit._tag') AS reply,
+               json_type(r.payload, '$.value.exit.value') AS result
+        FROM cluster_messages m JOIN cluster_replies r ON r.id = m.last_reply_id
+        JOIN workflow_waits w ON w.run_id = m.entity_id AND w.woke_json IS NOT NULL
+        WHERE m.entity_id = ${runId} AND m.tag = 'activity'
+          AND json_extract(m.payload, '$.name') != 'run/begin'
+      `,
+    ).pipe(Effect.provide(database));
+    assert.deepStrictEqual(history, [{ name: "wait/A/open", reply: "Success", result: "null" }]);
+    const before = accesses("A");
+    const beforePending = accesses("B");
+    yield* replace(at("A"));
+    yield* replace(at("B"));
+    yield* boot(
+      Effect.gen(function* () {
+        const w = yield* Workflows.Workflows;
+        yield* w.resume(runId);
+        assert.deepStrictEqual(yield* completed(runId), [["Ship", revisionHash]]);
+        assert.equal(yield* Ref.get(continued), 1);
+        const b = yield* question(pending.runId, "B");
+        assert.equal(yield* b.answer("Hold"), "recorded");
+        assert.deepStrictEqual(yield* completed(pending.runId), [["Hold", null]]);
+        yield* w.sweep;
+      }),
+      [review],
+    );
+    assert.equal(yield* Ref.get(continued), 2);
+    assert.deepStrictEqual(accesses("A"), before);
+    assert.deepStrictEqual(accesses("B"), beforePending);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
 
 it.effect("of two answers one is recorded, and only that very submission is confirmed again", () =>
   Effect.gen(function* () {
