@@ -1,5 +1,6 @@
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import {
   EnvironmentId,
   WorkflowRequestError,
@@ -49,6 +50,9 @@ const question = (runId: string, minute: number): WorkflowQuestion => ({
 
 const state = vi.hoisted(() => ({
   session: "session-1" as string | null,
+  refreshSession: vi.fn<() => void>(),
+  lost: false,
+  read: null as Promise<void> | null,
   live: { query: "live" },
   snapshot: { workflows: [], runs: [], questions: [] } as {
     workflows: ReadonlyArray<unknown>;
@@ -114,9 +118,20 @@ vi.mock(import("../../hooks/useSettings"), async (o) => {
     },
   };
 });
+const session = Atom.make((get) => {
+  state.refreshSession.mockImplementation(() => get.refreshSelf());
+  const sessionId = state.session;
+  return AsyncResult.success({ authenticated: true, sessionId, scopes: ["orchestration:operate"] });
+});
+const transport = Atom.make(AsyncResult.success(Option.some({})));
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
   useEnvironmentSessionId: () => state.session,
+  environmentSession: {
+    ...(await original()).environmentSession,
+    sessionStateAtom: () => session,
+    transportSessionAtom: () => transport,
+  } as never,
 }));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
@@ -169,10 +184,15 @@ vi.mock(import("../../state/query"), async (original) => ({
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: (() => (value: { readonly input: Record<string, unknown> }) => {
+    if (!("name" in value.input)) {
+      const run = state.snapshot.runs[0];
+      return Promise.resolve(state.read).then(() => AsyncResult.success({ run, questions: [] }));
+    }
     state.commands.push(value.input);
     const isRehash = !("choice" in value.input);
     if (state.fail === null && !isRehash) state.onAnswer?.();
-    const answer = value.input.submission ? { disposition: "recorded" } : undefined;
+    const disposition = state.read ? "already_recorded" : "recorded";
+    const answer = value.input.submission && !state.lost ? { disposition } : undefined;
     const result =
       state.fail === null
         ? AsyncResult.success(isRehash ? { revisionHash: "rev-2" } : answer)
@@ -311,6 +331,8 @@ const selectedRow = () => document.querySelector("[role=option][aria-selected=tr
 
 /** Fresh mock state for each test, before it sets its own. */
 function setup() {
+  state.lost = false;
+  state.read = null;
   state.session = "session-1";
   state.unlisted = {};
   state.lookupError = null;
@@ -797,9 +819,11 @@ describe("WorkflowInbox", () => {
     const box = screen.getByRole("textbox", { name: /Reason/ });
     await box.fill("Private note");
     state.session = null;
+    state.refreshSession();
     await screen.rerender(<Harness id={null} tick={1} />);
     await expect.element(box).toHaveValue("");
     state.session = "session-2";
+    state.refreshSession();
     await screen.rerender(<Harness id={null} tick={2} />);
     await expect.element(box).toHaveValue("");
     await screen.getByRole("button", { name: /Bug/ }).click();
@@ -807,8 +831,52 @@ describe("WorkflowInbox", () => {
     // An older peer's empty reply cannot confirm this session's answer.
     await expect.element(box).toBeEnabled();
     state.session = "session-1";
+    state.refreshSession();
     await screen.rerender(<Harness id={null} tick={3} />);
     await expect.element(box).toHaveValue("Private note");
+  });
+
+  it("checks a closed answer in its original session and preserves a later edit", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const view = (tick: number) => <Harness id="lost" scope="all" tick={tick} />;
+    state.snapshot = {
+      workflows: [],
+      runs: [run("lost", "Lost reply")],
+      questions: [{ ...question("lost", 1), askingId: "old" }],
+    };
+    state.lost = true;
+    await using screen = await render(view(0));
+    const box = screen.getByRole("textbox", { name: /Reason/ });
+    await box.fill("Original");
+    await screen.getByRole("button", { name: /Intended/ }).click();
+    await expect.element(screen.getByText("Answer unconfirmed")).toBeVisible();
+    await box.fill("Later edit");
+    state.snapshot = { ...state.snapshot, questions: [] };
+    await screen.rerender(view(1));
+    const retry = screen.getByRole("button", { name: "Retry confirmation" });
+    const read = Promise.withResolvers<void>();
+    state.read = read.promise;
+    await retry.click();
+    await expect.element(retry).toBeDisabled();
+    state.session = "session-2";
+    state.refreshSession();
+    await screen.rerender(view(2));
+    expect(screen.getByText("Original").query()).toBeNull();
+    read.resolve();
+    await read.promise;
+    state.session = "session-1";
+    state.refreshSession();
+    state.lost = false;
+    await screen.rerender(view(3));
+    await expect.element(retry).toBeEnabled();
+    expect(state.commands).toHaveLength(1);
+    await retry.click();
+    await expect.element(screen.getByText("Original")).not.toBeInTheDocument();
+    expect(state.commands).toHaveLength(2);
+    expect(state.commands[1]).toEqual(state.commands[0]);
+    await expect.element(screen.getByText("Later edit")).toBeVisible();
   });
 
   it("disarms a replacement asking and never submits an earlier revision's note", async () => {

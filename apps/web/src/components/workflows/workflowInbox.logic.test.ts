@@ -2,7 +2,9 @@ import type { WorkflowRunsSnapshot } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  type InboxAttempt,
   retargetWorkflowDraft,
+  prepareInboxAnswer,
   workflowInboxNext,
   workflowInboxQueue,
   workflowInboxRows,
@@ -103,12 +105,29 @@ describe("workflow inbox queue", () => {
   it("does not overwrite a draft already typed on the latest revision when retargeting", () => {
     const preserved = retargetWorkflowDraft(
       new Map([
-        ["a:ask:t1", "Old note"],
-        ["a:ask:t2", "Newer note"],
+        ["a:ask:t1", { runId: "a", reason: "Old note" }],
+        ["a:ask:t2", { runId: "a", reason: "Newer note" }],
       ]),
       "a:ask:t1",
       "a:ask:t2",
     );
-    expect(preserved.get("a:ask:t2")).toBe("Newer note");
+    expect(preserved.get("a:ask:t2")?.reason).toBe("Newer note");
+  });
+
+  it("reuses only the same submission even after intervening edits", () => {
+    const ask = workflowInboxRows({
+      ...snapshot,
+      questions: [{ ...snapshot.questions[0]!, askingId: "first" }],
+    })[0]!.ask!;
+    const held = new Map<string, InboxAttempt>();
+    let id = 0;
+    const send = (reason: string) =>
+      prepareInboxAnswer(ask, "Yes", reason, held, () => String(++id));
+    const first = send("original");
+    held.set(first.key, first);
+    const edit = send("edit");
+    held.set(edit.key, edit);
+    expect(edit.input.submission?.submissionId).not.toBe(first.input.submission?.submissionId);
+    expect(send(" original ").input).toEqual(first.input);
   });
 });
