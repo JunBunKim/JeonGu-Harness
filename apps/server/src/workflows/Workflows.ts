@@ -70,6 +70,21 @@ export class WorkflowHookBusyError extends Schema.TaggedError<WorkflowHookBusyEr
 
 export { WorkflowQuestion };
 
+/** A person's one sending of an answer, for its sender to learn whether it was the one recorded. */
+export interface WorkflowAnswerSubmission {
+  /** The asking it answers, as `get` named it: a question asked again has another. */
+  readonly askingId: string;
+  /** Made by the sender, new for each answer it sends and the same for a resend of one. */
+  readonly submissionId: string;
+}
+
+/**
+ * What became of an answer. `recorded`: this call answered the question. `already_recorded`: this
+ * submission did, in an earlier call. `not_open`: the asking is closed, or never was open, and this
+ * submission did not answer it; nothing is said of what closed it.
+ */
+export type WorkflowAnswerDisposition = "recorded" | "already_recorded" | "not_open";
+
 export type WorkflowError =
   | WorkflowNotRegisteredError
   | WorkflowRunNotFoundError
@@ -114,7 +129,8 @@ export class Workflows extends Context.Service<
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
     /**
      * Answer the question a run asks a person. One answer per time it is asked: a second, a
-     * double click, wakes nothing and is not kept for later.
+     * double click, wakes nothing and is not kept for later. Without a `submission`, a resend of
+     * the recorded answer cannot be told from another's and is `not_open`.
      */
     readonly answer: (
       runId: string,
@@ -122,8 +138,11 @@ export class Workflows extends Context.Service<
       value: Schema.Json,
       /** Who answered, as the server knows them; kept with the answer. */
       answeredBy?: { readonly label: string; readonly sessionId?: string | undefined },
-      options?: { readonly revisionHash?: string | undefined },
-    ) => Effect.Effect<void, WorkflowInputError>;
+      options?: {
+        readonly revisionHash?: string | undefined;
+        readonly submission?: WorkflowAnswerSubmission | undefined;
+      },
+    ) => Effect.Effect<WorkflowAnswerDisposition, WorkflowInputError>;
     readonly rehashQuestion: (
       runId: string,
       name: string,
@@ -146,8 +165,8 @@ export class Workflows extends Context.Service<
         readonly run: WorkflowStore.WorkflowRun;
         readonly steps: ReadonlyArray<WorkflowStore.WorkflowStep>;
         readonly references: ReadonlyArray<WorkflowRunReference>;
-        /** Its open questions. */
-        readonly questions: ReadonlyArray<WorkflowQuestion>;
+        /** Its open questions, each with the id of this asking of it. */
+        readonly questions: ReadonlyArray<WorkflowQuestion & { readonly askingId: string }>;
         readonly children?: ReadonlyArray<WorkflowStore.WorkflowRun>;
       },
       WorkflowRunNotFoundError | WorkflowInputError

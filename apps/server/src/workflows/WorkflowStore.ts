@@ -222,6 +222,8 @@ export const WAITING_LISTED = 500;
 const DETAIL_KEPT = 2_000;
 export const detailCut = (text: string) => cutGraphemes(text, DETAIL_KEPT);
 const SIGNAL_IDS_KEPT = Duration.days(7);
+/** Expiries compare as ISO text; this one is after every other. */
+export const KEPT_FOR_GOOD = "9999-12-31T23:59:59.999Z";
 const REFERENCE_TITLE_KEPT = 300;
 const SUBJECT_TITLE_KEPT = 200;
 const subjectTitle = (title: string) => cutGraphemes(title, SUBJECT_TITLE_KEPT);
@@ -347,12 +349,15 @@ export class WorkflowStore extends Context.Service<
     /**
      * Claims an open wait for one wake and keeps what it is woken with. False when something else
      * already claimed it. A signal's id is recorded with the claim, so a retry never claims twice.
+     * With `asked`, claims it only while it is still that asking with that request, and keeps the
+     * id for good: a person's client may ask after its answer however long it was away.
      */
     readonly waitSignalled: (
       runId: string,
       name: string,
       woke: Schema.Json,
       signalId?: string,
+      asked?: Pick<WaitRow, "token" | "request_json">,
     ) => Effect.Effect<boolean>;
     /** Waits claimed a while ago whose runs are still not past them: their wake is redone. */
     readonly waitsToWake: Effect.Effect<ReadonlyArray<WaitRow>>;
@@ -762,10 +767,17 @@ export const make = Effect.gen(function* () {
     return typeof title === "string" && title.trim() !== "" ? title : wait.name;
   };
   // Capture the question id with the claim. Cancellation can delete the wait after commit.
-  const claimWait = (runId: string, name: string, woke: Schema.Json, at: string) =>
+  const claimWait = (
+    runId: string,
+    name: string,
+    woke: Schema.Json,
+    at: string,
+    asked?: Pick<WaitRow, "token" | "request_json">,
+  ) =>
     sql<{ signalled_at: string; question_at: string | null }>`
       UPDATE workflow_waits SET signalled_at = ${at}, woke_json = ${jsonText(woke)}
       WHERE run_id = ${runId} AND name = ${name} AND signalled_at IS NULL
+      ${asked === undefined ? sql`` : sql`AND token = ${asked.token} AND request_json IS ${asked.request_json}`}
       RETURNING signalled_at, CASE WHEN request_json IS NOT NULL THEN opened_at END AS question_at
     `;
   const questionClaimed = Effect.fn("WorkflowStore.questionClaimed")(function* (
@@ -1271,13 +1283,14 @@ export const make = Effect.gen(function* () {
       );
     }),
     waitSignalled: Effect.fn("WorkflowStore.waitSignalled")(
-      function* (runId, name, woke, signalId) {
+      function* (runId, name, woke, signalId, asked) {
         const at = yield* now;
-        const [taken] = yield* claimWait(runId, name, woke, at);
+        const [taken] = yield* claimWait(runId, name, woke, at, asked);
         if (taken !== undefined && signalId !== undefined) {
+          const keptUntil = asked === undefined ? yield* idsKeptUntil : KEPT_FOR_GOOD;
           const receipt = yield* sql`
             INSERT INTO workflow_signals (signal_id, kept_until)
-            VALUES (${signalId}, MAX(${yield* idsKeptUntil}, COALESCE(
+            VALUES (${signalId}, MAX(${keptUntil}, COALESCE(
               (SELECT expires_at FROM workflow_mail WHERE signal_id = ${signalId}), ''
             )))
             ON CONFLICT (signal_id) DO NOTHING

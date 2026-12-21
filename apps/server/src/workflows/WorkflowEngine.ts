@@ -99,6 +99,7 @@ import {
 } from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { routineSpan, withoutRoutineSpans } from "@t3tools/shared/observability";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 
 const SWEEP_EVERY = Duration.seconds(15);
 const STOP_RETRY_EVERY = Duration.seconds(30);
@@ -1074,10 +1075,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     yield* prune(at);
   }).pipe(Effect.withSpan("Workflows.sweep"));
 
+  const sha256 = (value: string) =>
+    digest.digestHex(Digest.sha256, new TextEncoder().encode(value));
+  // Every asking has a wake of its own, also when a run asks again. Its token is not for clients.
+  const askingIdOf = (wait: Pick<WorkflowStore.WaitRow, "token">) => sha256(wait.token);
   const questionsOf = Effect.fnUntraced(function* (open: ReadonlyArray<WorkflowStore.WaitRow>) {
     const waits = open.filter((wait) => wait.request_json !== null);
     const threads = yield* store.latestThreads(waits.map((wait) => wait.run_id));
-    return waits.map((wait) => {
+    const askingIds = yield* Effect.forEach(waits, askingIdOf);
+    return waits.map((wait, index) => {
       const request = WorkflowStore.jsonValue(wait.request_json ?? "null");
       const kind =
         request !== null && typeof request === "object" && !Array.isArray(request)
@@ -1089,6 +1095,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         request,
         ...(typeof kind === "string" ? { kind } : {}),
         askedAt: wait.opened_at,
+        askingId: askingIds[index]!,
         thread: threads.get(wait.run_id) ?? null,
       };
     });
@@ -1295,7 +1302,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     source:
       | "signal"
       | "grant"
-      | { readonly questionToken: string; readonly trusted?: TrustedApprovalStamp } = "signal",
+      | {
+          readonly asked: WorkflowStore.WaitRow;
+          readonly trusted: TrustedApprovalStamp;
+        } = "signal",
   ): Effect.fn.Return<"delivered" | "buffered" | "already_delivered", WorkflowInputError> {
     // A sender's retry of a signal that already woke a wait is not a second signal.
     if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
@@ -1312,8 +1322,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     // One signal per wait: a wait another signal took first sends this one to the next.
     while (true) {
       const wait = yield* store.waitAt(address);
-      // An answer belongs to one asking. If it closed, never keep the answer for another.
-      if (typeof source === "object" && wait?.token !== source.questionToken) {
+      // An answer belongs to one asking, at the revision it was checked against. If either moved
+      // on, never keep the answer for another.
+      if (
+        typeof source === "object" &&
+        (wait?.token !== source.asked.token || wait.request_json !== source.asked.request_json)
+      ) {
         return "already_delivered" as const;
       }
       if (wait === undefined) break;
@@ -1341,7 +1355,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
         });
       }
-      if (yield* store.waitSignalled(wait.run_id, wait.name, answered ?? woke, options.id)) {
+      const asked = typeof source === "object" ? source.asked : undefined;
+      if (yield* store.waitSignalled(wait.run_id, wait.name, answered ?? woke, options.id, asked)) {
         yield* wake(wait, answered ?? woke);
         return "delivered" as const;
       }
@@ -1355,7 +1370,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ? DateTime.formatIso(DateTime.addDuration(now, ttl))
       : Duration.isNegative(ttl)
         ? DateTime.formatIso(now)
-        : "9999-12-31T23:59:59.999Z";
+        : WorkflowStore.KEPT_FOR_GOOD;
     if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
     yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt, sender });
     // A copy the same signal kept first, while this one looked for a wait, is the one that stays.
@@ -1415,17 +1430,42 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     );
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
     function* (runId, name, value, answeredBy, options) {
+      const sessionId = answeredBy?.sessionId?.trim();
+      const rev = options?.revisionHash?.trim();
+      const submission = options?.submission;
+      // Everything the submission said and who sent it, so only a resend of the whole of it is it.
+      const receipt =
+        submission === undefined
+          ? undefined
+          : `answer:${yield* sha256(
+              stableStringify([
+                runId,
+                name,
+                submission.askingId,
+                submission.submissionId,
+                sessionId || null,
+                rev || null,
+                value,
+              ]),
+            )}`;
+      const closed = Effect.map(
+        receipt === undefined ? Effect.succeed(false) : store.signalSeen(receipt),
+        (seen) => (seen ? ("already_recorded" as const) : ("not_open" as const)),
+      );
+      const revisionMismatch = (expected: string | undefined) =>
+        new WorkflowInputError({
+          problem: `REVISION_MISMATCH: "${name}" expects ${expected ?? "(none)"}, got ${rev || "(empty)"}.`,
+        });
       const wait = yield* store.waitAt({ runId, wait: name });
       // Answered already, or never asked: kept, it would answer whatever asks there next.
-      if (wait === undefined || wait.request_json === null) return;
+      if (wait === undefined || wait.request_json === null) return yield* closed;
+      if (submission !== undefined && submission.askingId !== (yield* askingIdOf(wait))) {
+        return yield* closed;
+      }
       const meta = waitMeta(wait);
-      const sessionId = answeredBy?.sessionId?.trim();
       if (meta.humanOnly && !sessionId) return yield* humanOnlyError(wait.name);
-      const rev = options?.revisionHash?.trim();
       if (meta.revisionHash !== undefined && rev !== meta.revisionHash) {
-        return yield* new WorkflowInputError({
-          problem: `REVISION_MISMATCH: "${wait.name}" expects ${meta.revisionHash}, got ${rev || "(empty)"}.`,
-        });
+        return yield* revisionMismatch(meta.revisionHash);
       }
       const reqObj = WorkflowStore.jsonValue(wait.request_json);
       const review = extractReviewCardData(reqObj);
@@ -1450,17 +1490,21 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         ...(meta.revisionHash && approving ? { approvedRevisionHash: meta.revisionHash } : {}),
         ...(meta.approvalScope ? { approvalScope: meta.approvalScope } : {}),
       };
-      // Named by this asking of the question, so every answer to it is one signal.
-      yield* signalWait(
+      const sent = yield* signalWait(
         { runId, wait: name },
         value,
         {
-          id: `answer:${wait.token}`,
+          id: receipt ?? `answer:${wait.token}`,
           answeredBy: answeredBy?.label,
           answeredBySession: sessionId || undefined,
         },
-        { questionToken: wait.token, trusted },
+        { asked: wait, trusted },
       );
+      if (sent === "delivered") return "recorded" as const;
+      // Still open, so nothing answered it: its revision changed after the checks above.
+      const left = yield* store.waitAt({ runId, wait: name });
+      if (left?.token === wait.token) return yield* revisionMismatch(waitMeta(left).revisionHash);
+      return yield* closed;
     },
   );
   const rehashQuestion: Workflows["Service"]["rehashQuestion"] = Effect.fn(
