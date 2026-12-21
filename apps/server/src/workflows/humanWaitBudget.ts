@@ -1,5 +1,6 @@
 import type {
   NodeId,
+  OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2TurnItem,
@@ -32,6 +33,28 @@ const isHumanRuntimeRequest = (kind: OrchestrationV2RuntimeRequest["kind"]): boo
       const exhaustive: never = kind;
       return exhaustive;
     }
+  }
+};
+
+export const canEndHumanWait = (event: OrchestrationV2DomainEvent): boolean => {
+  switch (event.type) {
+    case "runtime-request.updated":
+      return isHumanRuntimeRequest(event.payload.kind) && event.payload.status !== "pending";
+    case "turn-item.updated": {
+      const item = event.payload;
+      return (
+        (item.type === "secret_request" && item.secretStatus !== "pending") ||
+        (item.type === "system_notice" &&
+          item.proposalCard !== undefined &&
+          item.proposalCard.decision !== "pending")
+      );
+    }
+    case "run.updated":
+      return isTerminalRunStatus(event.payload.status);
+    case "thread.deleted":
+      return true;
+    default:
+      return false;
   }
 };
 
@@ -115,10 +138,8 @@ export const computePauseAwareDeadline = (input: {
   const activeElapsedMs = Math.max(0, Math.max(0, input.nowMs - input.startedAtMs) - pausedMs);
   const remainingActiveMs = Math.max(0, Math.max(0, input.timeoutMs) - activeElapsedMs);
   const expired = remainingActiveMs === 0 && !hasOpenWait;
-  const nextWakeMs = expired
-    ? 0
-    : remainingActiveMs > 0
-      ? remainingActiveMs
-      : Math.max(1, Math.min(remainingPauseCapMs, OPEN_WAIT_RECHECK_MS));
+  const nextWakeMs = hasOpenWait
+    ? Math.max(1, Math.min(remainingPauseCapMs, OPEN_WAIT_RECHECK_MS))
+    : remainingActiveMs;
   return { pausedMs, activeElapsedMs, remainingActiveMs, hasOpenWait, expired, nextWakeMs };
 };

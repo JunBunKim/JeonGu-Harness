@@ -182,12 +182,23 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
     } else {
       const { timeoutMs, maxPauseMs } = watch;
       let warnedReadError = false;
+      let warnedWakeError = false;
+      const warnWakeError = Effect.fnUntraced(function* () {
+        if (warnedWakeError) return;
+        warnedWakeError = true;
+        yield* Effect.logWarning("Could not watch workflow agent human waits", {
+          threadId: turn.threadId,
+        });
+      });
       const deadlineBudget = Effect.fnUntraced(function* () {
         const nowMs = yield* Clock.currentTimeMillis;
         const wallLeft = startedAt + timeoutMs - nowMs;
-        if (wallLeft > 0) return wallLeft;
-        const hardLeft = startedAt + timeoutMs + maxPauseMs - nowMs;
-        if (hardLeft <= 0) return 0;
+        if (wallLeft > 0) return Effect.sleep(Duration.millis(wallLeft));
+        const hardDeadline = startedAt + timeoutMs + maxPauseMs;
+        if (hardDeadline <= nowMs) return;
+        const wake = agents.prepareHumanWaitWake
+          ? yield* agents.prepareHumanWaitWake(turn).pipe(Effect.catch(warnWakeError))
+          : undefined;
         const intervals = yield* agents.humanWaitIntervals(turn, startedAt).pipe(
           Effect.asSome,
           Effect.catch((cause) => {
@@ -199,22 +210,35 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
             }).pipe(Effect.as(Option.none()));
           }),
         );
-        if (Option.isNone(intervals)) return Math.max(1, Math.min(hardLeft, OPEN_WAIT_RECHECK_MS));
+        const readAt = yield* Clock.currentTimeMillis;
+        if (hardDeadline <= readAt) return;
+        if (Option.isNone(intervals)) {
+          return Effect.sleep(
+            Duration.millis(Math.max(1, Math.min(hardDeadline - readAt, OPEN_WAIT_RECHECK_MS))),
+          );
+        }
         const budget = computePauseAwareDeadline({
           startedAtMs: startedAt,
           timeoutMs,
           maxPauseMs,
-          nowMs,
+          nowMs: readAt,
           intervals: intervals.value,
         });
-        return budget.expired ? 0 : budget.nextWakeMs;
+        if (budget.expired) return;
+        const timer = Effect.sleep(Duration.millis(budget.nextWakeMs));
+        if (!budget.hasOpenWait || !wake) return timer;
+        // A failed stream leaves the original timer running, even if it fails just before the cap.
+        return Effect.raceFirst(
+          timer,
+          wake.pipe(Effect.catch(() => Effect.andThen(warnWakeError(), Effect.never))),
+        );
       });
-      let wakeMs = yield* deadlineBudget();
-      if (wakeMs > 0) {
+      let nextWake = yield* deadlineBudget();
+      if (nextWake) {
         const deadline = Effect.gen(function* () {
-          while (wakeMs > 0) {
-            yield* Effect.sleep(Duration.millis(wakeMs));
-            wakeMs = yield* deadlineBudget();
+          while (nextWake) {
+            yield* nextWake;
+            nextWake = yield* deadlineBudget();
           }
         });
         const res = yield* resultOf(watch.quietMs).pipe(
