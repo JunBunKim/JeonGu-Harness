@@ -1,4 +1,4 @@
-import type { WorkflowReviewCheck } from "@t3tools/contracts";
+import { WorkflowEnforcementTier, type WorkflowReviewCheck } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -15,6 +15,10 @@ export interface WorkflowStepAuditRecord {
   readonly stepName: string;
   readonly role: WorkflowStepAuditRole;
   readonly executedModel: string | null;
+  readonly executedDriver?: string | null;
+  readonly enforcementTier?: WorkflowEnforcementTier | null;
+  readonly checkedRevisionHash?: string | null;
+  readonly mutatedDuringCheck?: boolean;
   readonly executedFamily: Family | null;
   readonly excludedFamily: string | null;
   readonly readOnly: boolean;
@@ -28,6 +32,10 @@ type AuditRow = {
   readonly step_name: string;
   readonly role: string;
   readonly executed_model: string | null;
+  readonly executed_driver: string | null;
+  readonly enforcement_tier: string | null;
+  readonly checked_revision_hash: string | null;
+  readonly mutated_during_check: number | bigint;
   readonly executed_family: string | null;
   readonly excluded_family: string | null;
   readonly read_only: number | bigint;
@@ -72,15 +80,31 @@ export function resolveReviewCheckProvenance(
   check: WorkflowReviewCheck,
   audits: ReadonlyArray<WorkflowStepAuditRecord>,
   producerSteps?: ReadonlyArray<string>,
-): Pick<WorkflowReviewCheck, "provenance" | "status"> {
-  const selfClaim = { provenance: "self_claim" as const, status: check.status };
+  displayedRevisionHash?: string,
+) {
   const stepName = check.stepName?.trim();
   const row = stepName ? audits.find((entry) => entry.stepName === stepName) : undefined;
+  const critic = row?.role === "critic" ? row : undefined;
+  const checkedRevisionHash =
+    displayedRevisionHash && !row?.mutatedDuringCheck
+      ? row?.checkedRevisionHash || undefined
+      : undefined;
+  const evidence = {
+    freshThread: critic && !critic.threadInherited ? true : undefined,
+    enforcementTier: row?.role === "cli" ? undefined : (critic?.enforcementTier ?? "unknown"),
+    checkedRevisionHash,
+    coverage: !checkedRevisionHash
+      ? "unknown"
+      : checkedRevisionHash === displayedRevisionHash
+        ? "current"
+        : "earlier_version",
+  } as const;
+  const selfClaim = { ...evidence, provenance: "self_claim" as const, status: check.status };
   if (row === undefined) return selfClaim;
   if (row.role === "cli") {
     return row.exitCode === null
       ? selfClaim
-      : { provenance: "cli", status: row.exitCode === 0 ? "pass" : "fail" };
+      : ({ ...evidence, provenance: "cli", status: row.exitCode === 0 ? "pass" : "fail" } as const);
   }
   if (row.role !== "critic" || !row.readOnly || row.threadInherited) return selfClaim;
   const criticFamily = canonicalFamily(row.executedFamily);
@@ -104,14 +128,19 @@ export function resolveReviewCheckProvenance(
     const family = canonicalFamily(maker.executedFamily);
     if (family === null || family === criticFamily) return selfClaim;
   }
-  return { provenance: "blind_critic", status: verdict.verdict };
+  return { ...evidence, provenance: "blind_critic", status: verdict.verdict } as const;
 }
 
+const isTier = Schema.is(WorkflowEnforcementTier);
 const toRecord = (row: AuditRow): WorkflowStepAuditRecord => ({
   runId: row.run_id,
   stepName: row.step_name,
   role: row.role === "cli" || row.role === "critic" ? row.role : "maker",
   executedModel: row.executed_model,
+  executedDriver: row.executed_driver,
+  enforcementTier: isTier(row.enforcement_tier) ? row.enforcement_tier : null,
+  checkedRevisionHash: row.checked_revision_hash,
+  mutatedDuringCheck: Number(row.mutated_during_check) !== 0,
   executedFamily: canonicalFamily(row.executed_family),
   excludedFamily: row.excluded_family,
   readOnly: Number(row.read_only) === 1,
@@ -140,15 +169,21 @@ const makeStore = Effect.gen(function* () {
       yield* sql`
         INSERT INTO jeongu_workflow_step_audit (
           run_id, step_name, role, executed_model, executed_family, excluded_family,
+          executed_driver, enforcement_tier, checked_revision_hash, mutated_during_check,
           read_only, thread_inherited, structured_verdict_json, exit_code, recorded_at
         ) VALUES (
           ${entry.runId}, ${entry.stepName}, ${entry.role}, ${entry.executedModel},
-          ${entry.executedFamily}, ${entry.excludedFamily}, ${entry.readOnly ? 1 : 0},
+          ${entry.executedFamily}, ${entry.excludedFamily}, ${entry.executedDriver ?? null},
+          ${entry.enforcementTier ?? null}, ${entry.checkedRevisionHash ?? null},
+          ${entry.mutatedDuringCheck ? 1 : 0}, ${entry.readOnly ? 1 : 0},
           ${entry.threadInherited ? 1 : 0}, ${entry.structuredVerdictJson}, ${entry.exitCode},
           ${recordedAt}
         )
         ON CONFLICT (run_id, step_name) DO UPDATE SET
           role = excluded.role, executed_model = excluded.executed_model,
+          executed_driver = excluded.executed_driver, enforcement_tier = excluded.enforcement_tier,
+          checked_revision_hash = excluded.checked_revision_hash,
+          mutated_during_check = excluded.mutated_during_check,
           executed_family = excluded.executed_family, excluded_family = excluded.excluded_family,
           read_only = excluded.read_only, thread_inherited = excluded.thread_inherited,
           structured_verdict_json = excluded.structured_verdict_json,
@@ -158,6 +193,7 @@ const makeStore = Effect.gen(function* () {
     listForRun: Effect.fn("WorkflowStepAuditStore.listForRun")(function* (runId: string) {
       const rows = yield* sql<AuditRow>`
         SELECT run_id, step_name, role, executed_model, executed_family, excluded_family,
+               executed_driver, enforcement_tier, checked_revision_hash, mutated_during_check,
                read_only, thread_inherited, structured_verdict_json, exit_code
         FROM jeongu_workflow_step_audit WHERE run_id = ${runId} ORDER BY rowid ASC
       `.pipe(mapErr);

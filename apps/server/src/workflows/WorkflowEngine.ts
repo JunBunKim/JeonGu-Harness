@@ -48,7 +48,9 @@ import {
   computeReviewRevisionHash,
   extractReviewCardData,
   isApprovingChoice,
+  stampReviewProvenance,
 } from "../jeongu/workflowReview.ts";
+import { WorkflowStepAuditStore } from "../jeongu/workflowStepAudit.ts";
 import { boundLogId, getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
 import { checkOutput, rejectionText } from "../orchestration-v2/runOutput.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -146,6 +148,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   registered: ReadonlyArray<readonly [WorkflowDefinition, EngineWorkflow]>,
 ) {
   const store = yield* WorkflowStore.WorkflowStore;
+  const stepAuditStore = Option.getOrUndefined(yield* Effect.serviceOption(WorkflowStepAuditStore));
   const keyValues = yield* KeyValues;
   const link = yield* EngineLink;
   const trackers = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
@@ -1525,13 +1528,28 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }
     const reqObj = WorkflowStore.jsonValue(wait.request_json);
     const review = extractReviewCardData(reqObj);
-    if (review === null || typeof reqObj !== "object" || reqObj === null || Array.isArray(reqObj)) {
+    if (review === null || typeof reqObj !== "object" || reqObj === null || !("data" in reqObj)) {
       return yield* new WorkflowInputError({
         problem: `Question "${name}" has no review card to rehash.`,
       });
     }
     const revisionHash = yield* hashReviewForWait(runId, wait.name, review);
-    const updated = WorkflowStore.jsonText({ ...reqObj, revisionHash });
+    const audits = stepAuditStore
+      ? yield* stepAuditStore
+          .listForRun(runId)
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new WorkflowInputError({ problem: "Could not read review evidence.", cause }),
+            ),
+          )
+      : [];
+    const stamped = stampReviewProvenance(review, audits, revisionHash);
+    const updated = WorkflowStore.jsonText({
+      ...reqObj,
+      revisionHash,
+      data: { ...(reqObj.data as Schema.JsonObject), review: stamped as unknown as Schema.Json },
+    });
     if (!(yield* store.waitRequestUpdated(runId, name, updated))) {
       return yield* new WorkflowInputError({ problem: `Question "${name}" is no longer open.` });
     }

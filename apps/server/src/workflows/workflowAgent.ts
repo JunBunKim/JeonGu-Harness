@@ -11,8 +11,11 @@ import { Activity, DurableDeferred } from "effect/workflow";
 import {
   computeReviewRevisionHash,
   extractReviewCardData,
+  type ReviewCoverage,
   stampReviewProvenance,
 } from "../jeongu/workflowReview.ts";
+import { computeRolePolicyEnforcementTier } from "../jeongu/workflowRolePolicy.ts";
+import type { WorkflowStepAuditRecord } from "../jeongu/workflowStepAudit.ts";
 import { boundLogId, getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import { computePauseAwareDeadline, OPEN_WAIT_RECHECK_MS } from "./humanWaitBudget.ts";
@@ -61,6 +64,7 @@ const nonNegativeFiniteMillis = (label: string, input: Duration.Input): number =
 
 export interface AgentOptions<A, I> extends AgentLaunch {
   readonly brief: string;
+  readonly coverage?: ReviewCoverage;
   /** The new thread's title. `<workflow>: <step>` by default. */
   readonly title?: string;
   readonly returns?: Schema.Codec<A, I>;
@@ -96,6 +100,7 @@ type Attempt<A> =
 
 const AGENT_OPTIONS = [
   "brief",
+  "coverage",
   "returns",
   "model",
   "project",
@@ -295,6 +300,25 @@ const Opened = Schema.Union([AgentResult, Schema.Struct({ ending: Schema.Literal
 const decodeTurnEnd = Schema.decodeUnknownEffect(Schema.toCodecJson(TurnEnd));
 const encodeWatch = Schema.encodeEffect(Schema.toCodecJson(TurnWatch));
 
+const coverageHash = (coverage?: ReviewCoverage) =>
+  coverage
+    ? computeReviewRevisionHash(coverage).pipe(Effect.orElseSucceed(() => null))
+    : Effect.succeed(null);
+
+const auditWithCoverage = Effect.fn("workflow.auditWithCoverage")(function* (
+  run: RunContext["Service"],
+  coverage: ReviewCoverage | undefined,
+  beforeHash: string | null,
+  entry: WorkflowStepAuditRecord,
+) {
+  const afterHash = yield* coverageHash(coverage);
+  yield* run.recordStepAudit({
+    ...entry,
+    checkedRevisionHash: beforeHash === afterHash ? beforeHash : null,
+    mutatedDuringCheck: beforeHash !== null && afterHash !== null && beforeHash !== afterHash,
+  });
+});
+
 const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   name: string,
   options: AgentOptions<A, I>,
@@ -478,8 +502,25 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       );
     }
   });
-  const done = (round: number, produced: Schema.Json, auditResult: AgentResult, said?: string) =>
-    journaled(
+  const done = (
+    round: number,
+    beforeHash: string | null,
+    isLinkedEnvironment: boolean,
+    produced: Schema.Json,
+    auditResult: AgentResult,
+    said?: string,
+  ) => {
+    const executedDriver = auditResult.executedDriver?.trim() || null;
+    const { rolePolicy } = options;
+    const enforcementTier =
+      executedDriver !== null || (isLinkedEnvironment && rolePolicy !== undefined)
+        ? computeRolePolicyEnforcementTier({
+            driver: executedDriver,
+            rolePolicy,
+            isLinkedEnvironment,
+          }).tier
+        : null;
+    return journaled(
       run,
       name,
       `agent/${name}/${round}/done`,
@@ -488,11 +529,13 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         [
           run.store.stepEnded(run.runId, name, "completed", null),
           run.store.stepResult(run.runId, name, produced, said),
-          run.recordStepAudit({
+          auditWithCoverage(run, options.coverage, beforeHash, {
             runId: run.runId,
             stepName: name,
             role: options.rolePolicy?.readOnly === true ? "critic" : "maker",
             executedModel: auditResult.executedModel ?? null,
+            executedDriver,
+            enforcementTier,
             executedFamily: modelFamilyOf(
               auditResult.executedFamily,
               null,
@@ -510,8 +553,19 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         { discard: true },
       ),
     );
+  };
 
   for (let round = 0; ; round++) {
+    // Replay reuses this round's starting revision. A fresh attempt samples its own.
+    const beforeHash = options.coverage
+      ? yield* journaled(
+          run,
+          name,
+          `agent/${name}/${round}/coverage`,
+          Schema.NullOr(Schema.String),
+          coverageHash(options.coverage),
+        )
+      : null;
     let turn = yield* journaled(
       run,
       name,
@@ -535,8 +589,9 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         problem = `the agent's turn was ${stopped ? "stopped" : "cut short"}: ${result.detail}`;
         break;
       }
+      const isLinkedEnvironment = turn.environment !== undefined;
       if (decodeOutput === undefined) {
-        yield* done(round, result.reply, result);
+        yield* done(round, beforeHash, isLinkedEnvironment, result.reply, result);
         return { outcome: "done", value: result.reply as A, thread: threadOf(turn) };
       }
       // What the submitted result got wrong; undefined when nothing was submitted.
@@ -544,7 +599,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       if (result.output !== undefined) {
         const decoded = yield* Effect.result(decodeOutput(result.output));
         if (Result.isSuccess(decoded)) {
-          yield* done(round, result.output, result, result.reply);
+          yield* done(round, beforeHash, isLinkedEnvironment, result.output, result, result.reply);
           return { outcome: "done", value: decoded.success, thread: threadOf(turn) };
         }
         misfit = text(decoded.failure);
@@ -670,7 +725,7 @@ export const CheckResult = Schema.Struct({
 });
 export type CheckResult = typeof CheckResult.Type;
 
-const CHECK_OPTIONS = ["command", "args", "cwd", "timeout"];
+const CHECK_OPTIONS = ["command", "args", "cwd", "timeout", "coverage"];
 const CHECK_MAX_OUTPUT_BYTES = 32_768;
 
 /** Deterministic CLI check step run via `ProcessRunner` (never via shell) and audited as `cli`. */
@@ -678,6 +733,7 @@ export const check = (
   name: string,
   options: {
     readonly command: string;
+    readonly coverage?: ReviewCoverage;
     readonly args?: ReadonlyArray<string>;
     readonly cwd: string;
     readonly timeout?: Duration.Input;
@@ -709,6 +765,7 @@ export const check = (
           if (run.runCheckProcess === undefined) {
             return yield* Effect.fail("ProcessRunner is unavailable for workflow check steps.");
           }
+          const beforeHash = yield* coverageHash(options.coverage);
           const output = yield* run.runCheckProcess({
             command: options.command,
             args: options.args ?? [],
@@ -720,7 +777,7 @@ export const check = (
             maxOutputBytes: CHECK_MAX_OUTPUT_BYTES,
           });
           const exitCode = output.timedOut || output.code === null ? -1 : Number(output.code);
-          yield* run.recordStepAudit({
+          yield* auditWithCoverage(run, options.coverage, beforeHash, {
             runId: run.runId,
             stepName: name,
             role: "cli",
@@ -940,8 +997,7 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
         ? undefined
         : Effect.gen(function* () {
             const run = yield* RunContext;
-            const review = stampReviewProvenance(rawReview, yield* run.listStepAudits);
-            const hash = yield* computeReviewRevisionHash(review).pipe(
+            const hash = yield* computeReviewRevisionHash(rawReview).pipe(
               Effect.tapError((error) =>
                 Effect.logWarning("Could not hash review files", {
                   runId: boundLogId(run.runId),
@@ -955,6 +1011,7 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
               ),
               Effect.orDie,
             );
+            const review = stampReviewProvenance(rawReview, yield* run.listStepAudits, hash);
             return {
               ...request,
               revisionHash: hash,

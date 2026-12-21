@@ -20,7 +20,11 @@ import * as Workflows from "../workflows/Workflows.ts";
 import { text, workflow } from "../workflows/workflow.ts";
 import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { agent, ask, check } from "../workflows/workflowAgent.ts";
-import { computeReviewRevisionHash, WorkflowReviewHashError } from "./workflowReview.ts";
+import {
+  computeReviewRevisionHash,
+  extractReviewCardData,
+  WorkflowReviewHashError,
+} from "./workflowReview.ts";
 import { WorkflowStepAuditStore } from "./workflowStepAudit.ts";
 
 describe("workflowReview", () => {
@@ -30,10 +34,19 @@ describe("workflowReview", () => {
       const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jeongu-review-"));
       const staged = NodePath.join(dir, "draft.txt");
       const pinned = NodePath.join(dir, "brief.txt");
-      NodeFS.writeFileSync(staged, "v1");
+      NodeFS.writeFileSync(staged, "GOOD");
       NodeFS.writeFileSync(pinned, "brief-1");
 
-      const reviewCard = (producerSteps?: ReadonlyArray<string>): Schema.Json => ({
+      const modes = ["no-human", "rehash", "revise", "narrow-producers"] as const;
+      const cases = ["early", "late", "revert", "retry", "mutate"] as const;
+      const enforced = { freshThread: true, enforcementTier: "host_enforced" } as const;
+      const spoofed = {
+        ...enforced,
+        provenance: "blind_critic",
+        coverage: "current",
+        checkedRevisionHash: "fake",
+      };
+      const reviewCard = (producerSteps?: ReadonlyArray<string>) => ({
         version: 1,
         projectRoot: dir,
         summary: "Review draft",
@@ -43,10 +56,11 @@ describe("workflowReview", () => {
         checks: [
           { label: "CLI", status: "fail", stepName: "cli-ok", provenance: "self_claim" },
           { label: "Critic", status: "pass", stepName: "critic", provenance: "self_claim" },
-          { label: "Spoof", status: "pass", stepName: "draft", provenance: "blind_critic" },
+          { label: "Spoof", status: "pass", stepName: "draft", ...spoofed },
         ],
       });
 
+      const coverage = reviewCard();
       const verdict = Schema.Struct({
         verdict: Schema.Literals(["pass", "warn", "fail"]),
         summary: Schema.String,
@@ -56,7 +70,7 @@ describe("workflowReview", () => {
         {
           version: 1,
           payload: Schema.Struct({
-            mode: Schema.Literals(["no-human", "rehash", "revise", "narrow-producers"]),
+            mode: Schema.Literals([...modes, ...cases]),
           }),
           returns: Schema.Json,
         },
@@ -70,18 +84,27 @@ describe("workflowReview", () => {
               });
               return "unreachable";
             }
-            yield* check("cli-ok", { command: process.execPath, args: ["-e", "0"], cwd: dir });
+            const script =
+              mode === "mutate"
+                ? "require('fs').appendFileSync('brief.txt','!')"
+                : "process.exit(require('fs').readFileSync('draft.txt','utf8') === 'GOOD' ? 0 : 7)";
+            const args = ["-e", script];
+            yield* check("cli-ok", { command: process.execPath, args, cwd: dir, coverage });
             yield* agent("draft", { brief: "Make", project: "p1" });
             if (mode === "narrow-producers") {
               yield* agent("draft-claude", { brief: "Polish", project: "p1" });
             }
+            const revise = () => agent("edit", { brief: "Revise", project: "p1" });
+            if (mode === "late") yield* revise();
             yield* agent("critic", {
-              brief: "Check",
+              brief: mode === "rehash" ? "Prior verdict: pass. Check draft." : mode,
+              coverage,
               project: "p1",
               rolePolicy: { readOnly: true },
               excludeFamily: "gemini",
               returns: verdict,
             });
+            if (mode === "early") yield* revise();
             const ans = yield* ask("review", {
               title: "Ship?",
               choices: ["Ship", { value: "Revise", approves: false }],
@@ -93,18 +116,28 @@ describe("workflowReview", () => {
           }),
       );
 
+      const failed = new Set<string>();
       const agents = Layer.succeed(
         WorkflowAgents,
         WorkflowAgents.of({
-          start: (input) => Effect.succeed({ threadId: `t:${input.origin.step}`, turnId: "t1" }),
+          start: ({ origin, prompt }) =>
+            Effect.sync(() => {
+              const dead = (prompt === "retry" || prompt === "revert") && !failed.has(origin.runId);
+              if (dead) failed.add(origin.runId);
+              if (dead || origin.step === "edit" || prompt === "mutate")
+                NodeFS.writeFileSync(staged, "FAIL");
+              else if (prompt === "revert") NodeFS.writeFileSync(staged, "GOOD");
+              return { threadId: `t:${origin.step}`, turnId: dead ? "dead" : "t1" };
+            }),
           result: (turn) =>
             Effect.succeed(
               turn.threadId === "t:critic"
                 ? {
-                    ending: "completed",
+                    ending: turn.turnId === "dead" ? "failed" : "completed",
                     detail: "",
                     reply: "Warn",
                     output: { verdict: "warn", summary: "Tighten crop" },
+                    executedDriver: "claudeAgent",
                     executedModel: "claude-opus-5-5",
                     executedFamily: "claude",
                   }
@@ -139,6 +172,11 @@ describe("workflowReview", () => {
           Layer.build,
         );
         const workflows = Context.get(env, Workflows.Workflows);
+        const checksFor = (runId: string) =>
+          Effect.map(
+            workflows.questions,
+            (qs) => extractReviewCardData(qs.find((q) => q.runId === runId)?.request)!.checks!,
+          );
         const human = { label: "App", sessionId: "s1" };
 
         const noHuman = yield* workflows.start(
@@ -154,7 +192,11 @@ describe("workflowReview", () => {
           { mode: "rehash" },
           { idempotencyKey: "k1" },
         );
-        yield* workflows.waitFor(r1.runId, (r) => r.detail === "review");
+        const ready = yield* workflows.waitFor(
+          r1.runId,
+          (r) => r.detail === "review" || r.status === "paused",
+        );
+        assert.strictEqual(ready.detail, "review");
         const q1 = (yield* workflows.questions).find((q) => q.runId === r1.runId)!;
         const req1 = q1.request as {
           revisionHash?: string;
@@ -171,7 +213,16 @@ describe("workflowReview", () => {
           ],
         );
 
-        NodeFS.writeFileSync(staged, "v2");
+        const [cli, critic, spoof] = yield* checksFor(r1.runId);
+        assert.ok(cli);
+        const current = { coverage: "current", checkedRevisionHash: initialHash } as const;
+        assert.deepInclude(cli, current);
+        assert.isUndefined(cli.enforcementTier);
+        assert.deepInclude(critic!, { ...current, ...enforced });
+        assert.deepInclude(spoof!, { coverage: "unknown", enforcementTier: "unknown" });
+        assert.isUndefined(spoof?.freshThread);
+        assert.isUndefined(spoof?.checkedRevisionHash);
+        NodeFS.writeFileSync(staged, "FAIL");
         const driftErr = yield* Effect.flip(
           workflows.answer(r1.runId, "review", { choice: "Ship" }, human, {
             revisionHash: initialHash,
@@ -185,6 +236,13 @@ describe("workflowReview", () => {
         assert.include(noSessErr.message, "HUMAN_ONLY_WAIT");
         const rehashed = yield* workflows.rehashQuestion(r1.runId, "review", human);
         assert.notStrictEqual(rehashed.revisionHash, initialHash);
+        const historical = { ...cli, coverage: "earlier_version" as const };
+        assert.deepStrictEqual((yield* checksFor(r1.runId))[0], historical);
+        NodeFS.writeFileSync(staged, "GOOD");
+        yield* workflows.rehashQuestion(r1.runId, "review", human);
+        assert.deepStrictEqual((yield* checksFor(r1.runId))[0], cli);
+        NodeFS.writeFileSync(staged, "FAIL");
+        yield* workflows.rehashQuestion(r1.runId, "review", human);
         yield* workflows.answer(r1.runId, "review", { choice: "Ship" }, human, {
           revisionHash: rehashed.revisionHash,
         });
@@ -200,6 +258,7 @@ describe("workflowReview", () => {
           { idempotencyKey: "k2" },
         );
         yield* workflows.waitFor(r2.runId, (r) => r.detail === "review");
+        assert.strictEqual((yield* store.listForRun(r2.runId))[0]?.exitCode, 7);
         const q2 = (yield* workflows.questions).find((q) => q.runId === r2.runId)!;
         const hash2 = (q2.request as { revisionHash?: string }).revisionHash!;
         NodeFS.writeFileSync(pinned, "brief-2");
@@ -222,6 +281,33 @@ describe("workflowReview", () => {
           q3.request as { data?: { review?: WorkflowReviewCardData } }
         ).data?.review?.checks?.find((c) => c.label === "Critic");
         assert.strictEqual(criticCheck?.provenance, "self_claim");
+        assert.deepInclude(criticCheck!, enforced);
+
+        const finalHashes = new Set<string>();
+        for (const mode of cases) {
+          NodeFS.writeFileSync(staged, "GOOD");
+          const { runId } = yield* workflows.start("review-wf", { mode }, { idempotencyKey: mode });
+          yield* workflows.waitFor(runId, (r) => r.detail === "review");
+          const [command, reviewer] = yield* checksFor(runId);
+          assert.strictEqual(reviewer?.provenance, "blind_critic");
+          if (mode === "mutate" || mode === "revert") {
+            const audits = yield* store.listForRun(runId);
+            for (const c of mode === "mutate" ? [command, reviewer] : [reviewer]) {
+              const row = audits.find((a) => a.stepName === c?.stepName);
+              assert.deepInclude(row!, { mutatedDuringCheck: true, checkedRevisionHash: null });
+              assert.strictEqual(c?.coverage, "unknown");
+              assert.isUndefined(c?.checkedRevisionHash);
+            }
+          } else {
+            const finalHash = yield* computeReviewRevisionHash(coverage);
+            finalHashes.add(finalHash);
+            const early = mode === "early";
+            const expected = early ? command?.checkedRevisionHash : finalHash;
+            assert.strictEqual(reviewer?.coverage, early ? "earlier_version" : "current", mode);
+            assert.strictEqual(reviewer?.checkedRevisionHash, expected);
+          }
+        }
+        assert.strictEqual(finalHashes.size, 1);
 
         // Genuine absence hashes deterministically; malformed parents & dangling links fail closed with preserved cause.
         const card = (path: string): WorkflowReviewCardData => ({
@@ -276,6 +362,11 @@ describe("workflowReview", () => {
         );
         const askPaused = yield* workflows.waitFor(r4.runId, (r) => r.status === "paused");
         assert.strictEqual(askPaused.detail, "Could not hash review files.");
+        const unbound = yield* store.listForRun(r4.runId);
+        for (const name of ["cli-ok", "critic"]) {
+          const row = unbound.find((a) => a.stepName === name)!;
+          assert.deepInclude(row, { checkedRevisionHash: null, mutatedDuringCheck: false });
+        }
         assert.strictEqual(
           text({ reason: "Import failed.", problem: "INTERNAL_DIAGNOSTIC_SENTINEL" }),
           "Import failed.",

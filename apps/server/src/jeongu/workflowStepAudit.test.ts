@@ -14,12 +14,20 @@ import * as Workflows from "../workflows/Workflows.ts";
 import { workflow } from "../workflows/workflow.ts";
 import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { agent, ask, check } from "../workflows/workflowAgent.ts";
-import { WorkflowStepAuditStore } from "./workflowStepAudit.ts";
+import { resolveReviewCheckProvenance, WorkflowStepAuditStore } from "./workflowStepAudit.ts";
 
 describe("workflowStepAudit", () => {
   it.live(
     "persists check() CLI exit codes, agent() audit rows, and ask() approves metadata",
     () => {
+      const tiers = [
+        ["linked-missing", undefined, "unsupported", "remote"],
+        ["critic", "claudeAgent", "host_enforced", "local"],
+        ["detect", " antigravity ", "detect_and_stop", "local"],
+        ["advisory", "codex", "advisory", "local"],
+        ["linked", "codex", "unsupported", "remote"],
+        ["missing", undefined, "unknown", "local"],
+      ] as const;
       const verdict = Schema.Struct({
         verdict: Schema.Literals(["pass", "warn", "fail"]),
         summary: Schema.String,
@@ -40,13 +48,15 @@ describe("workflowStepAudit", () => {
               cwd: process.cwd(),
             });
             yield* agent("draft", { brief: "Make draft", project: "p1" });
-            yield* agent("critic", {
+            const critic = {
               brief: "Review draft",
               project: "p1",
               rolePolicy: { readOnly: true },
               excludeFamily: "gemini",
               returns: verdict,
-            });
+            };
+            for (const [name, , , environment] of tiers)
+              yield* agent(name, { ...critic, environment });
             yield* ask("review", {
               title: "Ship?",
               choices: ["Approve", { value: "Revise", approves: false }],
@@ -57,16 +67,21 @@ describe("workflowStepAudit", () => {
       const agents = Layer.succeed(
         WorkflowAgents,
         WorkflowAgents.of({
-          start: (input) =>
-            Effect.succeed({ threadId: `t:${input.origin.step}`, turnId: "turn-1" }),
+          start: ({ origin, environment }) =>
+            Effect.succeed({
+              threadId: `t:${origin.step}`,
+              turnId: "turn-1",
+              environment: environment === "local" ? undefined : environment,
+            }),
           result: (turn) =>
             Effect.succeed(
-              turn.threadId === "t:critic"
+              turn.threadId !== "t:draft"
                 ? {
                     ending: "completed",
                     detail: "",
                     reply: "Done",
                     output: { verdict: "pass", summary: "Solid" },
+                    executedDriver: tiers.find(([name]) => turn.threadId === `t:${name}`)?.[1],
                     executedModel: "claude-opus-5-5",
                     executedFamily: "claude",
                   }
@@ -101,13 +116,21 @@ describe("workflowStepAudit", () => {
             ["cli-ok", "cli", null, false, 0],
             ["cli-fail", "cli", null, false, 2],
             ["draft", "maker", "gemini", false, null],
-            ["critic", "critic", "claude", true, null],
+            ...tiers.map(([name]) => [name, "critic", "claude", true, null]),
           ],
         );
         assert.strictEqual(
           recorded.find((r) => r.stepName === "critic")?.structuredVerdictJson,
           JSON.stringify({ verdict: "pass", summary: "Solid" }),
         );
+        for (const [stepName, driver, tier] of tiers) {
+          const row = recorded.find((r) => r.stepName === stepName)!;
+          assert.strictEqual(row.executedDriver, driver?.trim() ?? null);
+          assert.strictEqual(row.enforcementTier, tier === "unknown" ? null : tier);
+          const claim = { stepName, label: stepName, status: "warn", provenance: "cli" } as const;
+          const evidence = resolveReviewCheckProvenance(claim, recorded, [], "displayed");
+          assert.deepInclude(evidence, { enforcementTier: tier, coverage: "unknown" });
+        }
         const [q] = yield* workflows.questions;
         assert.deepStrictEqual((q?.request as { choiceDetails?: unknown })?.choiceDetails, [
           { value: "Revise", approves: false },
