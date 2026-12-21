@@ -92,7 +92,7 @@ export function RunCard(p: {
   return (
     <article
       aria-current={p.selected}
-      className="relative mx-auto w-full max-w-4xl space-y-3 rounded-xl border bg-card p-3 text-xs wrap-anywhere hover:border-primary/50 aria-current:border-primary"
+      className="relative isolate mx-auto w-full max-w-4xl space-y-3 rounded-xl border bg-card p-3 text-xs wrap-anywhere hover:border-primary/50 aria-current:border-primary"
     >
       <button
         type="button"

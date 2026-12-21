@@ -36,7 +36,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import type { Bot } from "../team/team.logic";
-import { useProjectTeam } from "../team/useProjectTeams";
+import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -443,9 +443,8 @@ function TeamRoomBody({
     setComp(IDLE_COMP);
     refreshRoom();
   };
-  const bots = useProjectTeam({ environmentId, cwd: workspaceRoot }).flatMap((m) =>
-    m.kind === "bot" ? [m.bot] : [],
-  );
+  const team = useProjectTeamQuery({ environmentId, cwd: workspaceRoot });
+  const bots = team.members.flatMap((m) => (m.kind === "bot" ? [m.bot] : []));
   const { isReviewCoverageInvalidated: stale } = useLiveReviewCoverage(environmentId);
   const [target, setTarget] = useState<Target>();
   const current = target && byId.get(target.runId);
@@ -484,9 +483,14 @@ function TeamRoomBody({
             containerWidth={containerWidth}
             environmentId={environmentId}
             workspaceRoot={workspaceRoot}
+            projectId={member.id}
             runId={current?.run.runId ?? null}
-            botId={current ? (assignedBot(current.run) ?? null) : null}
+            botId={current ? assignedBot(current.run) || null : null}
             question={question ?? null}
+            {...(current &&
+              (question || current.run.status === "paused") && {
+                onOpenDecide: () => onLens("needs-you", current.run.runId),
+              })}
             itemRequest={question && target?.ask === askKey(question) ? target : null}
             {...(lens === "room" &&
               !comp.sending && { onTagItem: (label: string) => append(`[item: ${label}] `) })}
@@ -597,7 +601,8 @@ function TeamRoomBody({
         ) : isPending && !data ? (
           <p className="text-xs text-muted-foreground">Loading runs…</p>
         ) : (
-          !pageError && (
+          !pageError &&
+          !(team.isPending && team.members.length === 0) && (
             <ReadyCard bots={bots} chip={chip} setup={<Link to="/bots/setup" search={search} />} />
           )
         )}
