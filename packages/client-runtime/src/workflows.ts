@@ -3,8 +3,11 @@ import type { M } from "gt-i18n";
 import {
   type IssueRef,
   type PullRequestRef,
+  type WorkflowAnswerInput,
+  type WorkflowAnswerResult,
   WorkflowIssueAddress,
   WorkflowPullRequestAddress,
+  type WorkflowOpenQuestion,
   WorkflowReferenceKind,
   WorkflowReviewCardData,
   type WorkflowReviewCheck,
@@ -20,6 +23,7 @@ import {
   type WorkflowStep,
   type WorkflowSummary,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
@@ -28,6 +32,8 @@ import { normalizeProjectPathForDispatch } from "@t3tools/shared/path";
 import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import { parseUrl } from "@t3tools/shared/url";
+
+import { type AtomCommandResult, isAtomCommandOutcomeUnknown } from "./state/runtime.ts";
 
 export interface WorkflowQuestionChoice {
   readonly value: string;
@@ -102,6 +108,68 @@ export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuesti
       : [],
     revisionHash: text(field(question.request, "revisionHash"))?.trim() ?? null,
   };
+}
+
+/**
+ * What to send as `answer` to `question`. `lastSent` is what was last sent for it: keep it from
+ * before it goes out until it is recorded. The same answer then goes again as the same submission,
+ * which the server can say it already recorded, and a changed one as another. An older server names
+ * no asking and is sent no submission.
+ */
+export function workflowAnswerInput(
+  question: WorkflowOpenQuestion,
+  answer: { readonly choice: string; readonly reason: string },
+  lastSent: WorkflowAnswerInput | null,
+  newSubmissionId: () => string,
+): WorkflowAnswerInput {
+  const { revisionHash } = readWorkflowQuestion(question);
+  const reason = answer.reason.trim();
+  const input: WorkflowAnswerInput = {
+    runId: question.runId,
+    name: question.name,
+    choice: answer.choice,
+    ...(reason === "" ? {} : { reason }),
+    ...(revisionHash === null ? {} : { revisionHash }),
+  };
+  const { askingId } = question;
+  if (askingId === undefined) return input;
+  if (
+    lastSent?.submission?.askingId === askingId &&
+    lastSent.revisionHash === input.revisionHash &&
+    lastSent.choice === input.choice &&
+    lastSent.reason === input.reason
+  ) {
+    return lastSent;
+  }
+  return { ...input, submission: { askingId, submissionId: newSubmissionId() } };
+}
+
+/**
+ * What a client may say of an answer it sent. `recorded`: the server confirmed this submission.
+ * `not_open`: the asking closed without it. `failed`: it was refused or never sent, and the error
+ * says why. `unconfirmed`: it may have been recorded; the reply was lost, or is an older server's,
+ * which is empty win or lose.
+ */
+export type WorkflowAnswerOutcome = "recorded" | "not_open" | "failed" | "unconfirmed";
+
+export function workflowAnswerOutcome(
+  result: AtomCommandResult<WorkflowAnswerResult, unknown>,
+): WorkflowAnswerOutcome {
+  if (result._tag === "Failure") {
+    // The server can also break after it recorded the answer.
+    return isAtomCommandOutcomeUnknown(result) || Cause.hasDies(result.cause)
+      ? "unconfirmed"
+      : "failed";
+  }
+  switch (result.value?.disposition) {
+    case "recorded":
+    case "already_recorded":
+      return "recorded";
+    case "not_open":
+      return "not_open";
+    case undefined:
+      return "unconfirmed";
+  }
 }
 
 export type ParsedWorkflowReviewItem = WorkflowReviewItem & {

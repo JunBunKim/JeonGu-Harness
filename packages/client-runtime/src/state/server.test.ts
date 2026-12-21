@@ -1,10 +1,14 @@
 import {
+  type AuthSessionState,
   EnvironmentId,
   ProviderInstanceId,
   UsageDay,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type UsageSummary,
+  type WorkflowAnswerInput,
+  type WorkflowAnswerResult,
+  WS_METHODS,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -12,15 +16,30 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Latch from "effect/Latch";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { AtomRegistry } from "effect/reactivity";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { RpcClientError } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 
 import {
+  AVAILABLE_CONNECTION_STATE,
+  type PreparedConnection,
+  PrimaryConnectionTarget,
+} from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import type * as Persistence from "../platform/persistence.ts";
+import * as RpcHttp from "../rpc/http.ts";
+import type { RpcSession } from "../rpc/session.ts";
+import {
+  createServerEnvironmentAtoms,
   diagnosticsHistorySinceTimestamp,
   hydrateUsageSummary,
   isLegacyUpdateHandoffLoss,
@@ -34,6 +53,7 @@ import {
   waitForDesktopUpdateTarget,
 } from "./server.ts";
 import {
+  type EnvironmentServers,
   recordFetchedWorkspaceSnapshot,
   resolveServerConfigValue,
   withFetchedWorkspaceSnapshots,
@@ -535,4 +555,108 @@ describe("usage summary revision deduplication", () => {
       missingRevisionReply,
     );
   });
+});
+
+describe("answering a workflow question", () => {
+  /** The command every client answers with, on a host that hears `workflows.answer` as `hears`. */
+  const answering = Effect.fn("TestWorkflowAnswer.answering")(function* (
+    hears: (input: WorkflowAnswerInput) => Effect.Effect<WorkflowAnswerResult>,
+  ) {
+    const target = new PrimaryConnectionTarget({
+      environmentId: ENVIRONMENT_ID,
+      label: "Workflow host",
+      httpBaseUrl: "https://workflows.example.test",
+      wsBaseUrl: "wss://workflows.example.test",
+    });
+    const prepared: PreparedConnection = {
+      environmentId: ENVIRONMENT_ID,
+      label: target.label,
+      httpBaseUrl: target.httpBaseUrl,
+      socketUrl: `${target.wsBaseUrl}/ws`,
+      httpAuthorization: { _tag: "Bearer", token: "token" },
+      target,
+    };
+    const session = { client: { [WS_METHODS.workflowsAnswer]: hears } } as unknown as RpcSession;
+    const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+      target,
+      state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+      session: yield* SubscriptionRef.make(Option.some(session)),
+      prepared: yield* SubscriptionRef.make(Option.some(prepared)),
+      connect: Effect.void,
+      disconnect: Effect.void,
+      retryNow: Effect.void,
+    } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+    const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+      Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+    const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+      _id,
+      stream,
+    ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+    const operator = {
+      authenticated: true,
+      auth: {
+        policy: "remote-reachable",
+        bootstrapMethods: [],
+        sessionMethods: [],
+        sessionCookieName: "t3_session",
+      },
+      scopes: ["orchestration:operate"],
+    } satisfies AuthSessionState;
+    const runtime = Atom.runtime(
+      Layer.mergeAll(
+        Layer.succeed(
+          EnvironmentRegistry.EnvironmentRegistry,
+          EnvironmentRegistry.EnvironmentRegistry.of({
+            run,
+            followStream,
+          } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+        ),
+        RpcHttp.layerRemoteHttpClient(async () => Response.json(operator)),
+      ),
+    );
+    // Answering reads neither the cache nor the server config, which the other atoms need.
+    const { answerWorkflowQuestion } = createServerEnvironmentAtoms(
+      runtime as Atom.AtomRuntime<
+        | EnvironmentRegistry.EnvironmentRegistry
+        | Persistence.EnvironmentCacheStore
+        | EnvironmentServers
+      >,
+      { initialConfigValueAtom: () => Atom.make(null) },
+    );
+    const registry = AtomRegistry.make();
+    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+    return (input: WorkflowAnswerInput) =>
+      answerWorkflowQuestion
+        .run(registry, { environmentId: ENVIRONMENT_ID, input })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+  });
+
+  it.effect("tells each of two overlapping answers what became of it, not of the other", () =>
+    Effect.gen(function* () {
+      const submission = { askingId: "asking-1", submissionId: "submission-1" };
+      const first = { runId: "run", name: "review", choice: "Hold", reason: "a note", submission };
+      for (const second of [
+        { ...first, reason: "the note, edited" },
+        { ...first, submission: { ...submission, askingId: "asking-2" } },
+      ]) {
+        const arrived = Latch.makeUnsafe();
+        const decided = Latch.makeUnsafe();
+        const heard: Array<WorkflowAnswerInput> = [];
+        const answer = yield* answering((input) =>
+          Effect.suspend(() => {
+            const disposition = heard.push(input) === 1 ? "recorded" : "not_open";
+            arrived.openUnsafe();
+            return Effect.as(decided.await, { disposition } as const);
+          }),
+        );
+        const earlier = yield* answer(first);
+        yield* arrived.await;
+        const later = yield* answer(second);
+        decided.openUnsafe();
+        expect(yield* Fiber.join(earlier)).toEqual({ disposition: "recorded" });
+        expect(yield* Fiber.join(later)).toEqual({ disposition: "not_open" });
+        expect(heard).toEqual([first, second]);
+      }
+    }),
+  );
 });

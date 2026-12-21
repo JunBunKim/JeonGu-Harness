@@ -3,9 +3,14 @@ import {
   IssueTrackerKind,
   ProjectId,
   type WorkflowQuestion,
+  WorkflowRequestError,
   type WorkflowRun,
   type WorkflowStep,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { RpcClientError } from "effect/rpc";
+import * as Socket from "effect/socket/Socket";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -17,6 +22,8 @@ import {
   groupWorkflowRuns,
   readWorkflowQuestion,
   workflowAgentSummary,
+  workflowAnswerInput,
+  workflowAnswerOutcome,
   workflowChip,
   workflowFlowFocus,
   workflowPausedBeat,
@@ -455,6 +462,75 @@ describe("readWorkflowQuestion", () => {
     } finally {
       URL.parse = parse;
     }
+  });
+});
+
+describe("workflowAnswerInput", () => {
+  const asked = (askingId: string | undefined, revisionHash: string) => ({
+    ...question("r", { revisionHash }),
+    askingId,
+  });
+  const hold = { choice: "Hold", reason: "a note" };
+  let made = 0;
+  const newId = () => `submission-${++made}`;
+
+  it("sends an answer again as the same submission only while nothing in it changed", () => {
+    const sent = workflowAnswerInput(asked("asking-1", "rev-1"), hold, null, newId);
+    expect(sent).toEqual({
+      runId: "r",
+      name: "approve",
+      choice: "Hold",
+      reason: "a note",
+      revisionHash: "rev-1",
+      submission: { askingId: "asking-1", submissionId: "submission-1" },
+    });
+    const again = { ...hold, reason: " a note " };
+    expect(workflowAnswerInput(asked("asking-1", "rev-1"), again, sent, newId)).toEqual(sent);
+    const changed = [
+      workflowAnswerInput(asked("asking-1", "rev-1"), { ...hold, reason: "edited" }, sent, newId),
+      workflowAnswerInput(asked("asking-1", "rev-1"), { ...hold, choice: "Revise" }, sent, newId),
+      workflowAnswerInput(asked("asking-1", "rev-2"), hold, sent, newId),
+      workflowAnswerInput(asked("asking-2", "rev-1"), hold, sent, newId),
+    ];
+    const ids = changed.map((input) => input.submission?.submissionId);
+    expect(new Set([...ids, "submission-1"]).size).toBe(5);
+    expect(changed[3]?.submission?.askingId).toBe("asking-2");
+  });
+
+  it("sends an older server, which names no asking, no submission", () => {
+    expect(
+      workflowAnswerInput(asked(undefined, "rev-1"), hold, null, newId).submission,
+    ).toBeUndefined();
+  });
+});
+
+describe("workflowAnswerOutcome", () => {
+  it("calls an answer recorded only when the server says so, and lost only when that is known", () => {
+    const lostReply = new RpcClientError.RpcClientError({
+      reason: new Socket.SocketCloseError({ code: 1006 }),
+    });
+    const outcomes = {
+      recorded: workflowAnswerOutcome(AsyncResult.success({ disposition: "recorded" })),
+      resent: workflowAnswerOutcome(AsyncResult.success({ disposition: "already_recorded" })),
+      closed: workflowAnswerOutcome(AsyncResult.success({ disposition: "not_open" })),
+      olderServer: workflowAnswerOutcome(AsyncResult.success(undefined)),
+      refused: workflowAnswerOutcome(
+        AsyncResult.fail(new WorkflowRequestError({ message: "REVISION_MISMATCH" })),
+      ),
+      lostReply: workflowAnswerOutcome(AsyncResult.fail(lostReply)),
+      stopped: workflowAnswerOutcome(AsyncResult.failure(Cause.interrupt())),
+      serverBroke: workflowAnswerOutcome(AsyncResult.failure(Cause.die("wake failed"))),
+    };
+    expect(outcomes).toEqual({
+      recorded: "recorded",
+      resent: "recorded",
+      closed: "not_open",
+      olderServer: "unconfirmed",
+      refused: "failed",
+      lostReply: "unconfirmed",
+      stopped: "unconfirmed",
+      serverBroke: "unconfirmed",
+    });
   });
 });
 
