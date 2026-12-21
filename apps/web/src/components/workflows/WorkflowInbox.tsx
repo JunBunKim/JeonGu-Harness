@@ -27,11 +27,15 @@ import {
   EnvironmentId,
   sessionGrantsScope,
   ThreadId,
+  type WorkflowOpenQuestion,
+  type WorkflowRun,
   type WorkflowRunReference,
   type WorkflowRunSubject,
   WorkflowRequestError,
   type WorkflowStep,
 } from "@t3tools/contracts";
+import { normalizeProjectPathForComparison as normalize } from "@t3tools/shared/path";
+import { Link } from "@tanstack/react-router";
 import { useMessages, part, plural, T, useGT, Var } from "gt-react";
 import {
   ArrowLeftIcon,
@@ -89,10 +93,7 @@ import {
   type WorkflowThreadTarget,
 } from "./WorkflowRunFeed";
 import { useWorkflowRunPhase, WORKFLOW_TONE_TEXT, WorkflowRunTrack } from "./WorkflowRunProgress";
-import {
-  useSavedProjectFileRevisions,
-  useUnsavedProjectFileKeys,
-} from "../files/projectFilesQueryState";
+import * as Coverage from "./useReviewCoverageTracker";
 import { DecisionCard } from "./DecisionCard";
 import { parseDecisionCardData } from "./decisionCard.logic";
 import { ReviewCard } from "./ReviewCard";
@@ -124,7 +125,7 @@ import {
 const isWorkflowRequestError = Schema.is(WorkflowRequestError);
 const isSending = (a: InboxAttempt) => a.status === "checking" || a.status === "sending";
 
-type InboxSession = string | { key: string; matches: (value: unknown) => boolean } | null;
+type InboxSession = string | Coverage.LegacySession;
 const inboxSession = Atom.family((id: EnvironmentId) =>
   Atom.readable((get): InboxSession => {
     const result = get(environmentSession.sessionStateAtom(id));
@@ -132,16 +133,7 @@ const inboxSession = Atom.family((id: EnvironmentId) =>
     if (!auth || sessionDeniesScope(result, "orchestration:operate")) return null;
     if (!sessionGrantsScope(auth, "orchestration:operate")) return null;
     if (auth.sessionId) return JSON.stringify([id, auth.sessionId]);
-    // Old hosts reissue the session object on refresh. Never put a credential in a key.
-    const last = Option.getOrNull(get.self<InboxSession>());
-    const previous = typeof last === "string" ? null : last;
-    const prepared = Option.getOrNull(get(environmentSession.preparedConnectionValueAtom(id)));
-    if (!prepared) return previous;
-    const grant = prepared.httpAuthorization;
-    const identity =
-      grant?._tag === "Bearer" ? grant.token : (grant?.accessToken ?? prepared.target);
-    if (previous?.matches(identity)) return previous;
-    return { key: randomUUID(), matches: (value) => value === identity };
+    return get(Coverage.legacySessionAtom(id));
   }),
 );
 const inboxTransport = Atom.family((id: EnvironmentId) =>
@@ -160,15 +152,6 @@ const inboxNotes = <T,>() =>
   });
 const workflowReasonsAtom = inboxNotes<InboxDraft>();
 const workflowAttemptsAtom = inboxNotes<InboxAttempt>();
-type ReviewSnapshot = WorkflowInboxAsk["question"] | number | null;
-type ReviewObservation = Readonly<
-  | { kind: "blocked" }
-  | { kind: "observed"; hash: string; saves: number }
-  | { kind: "refresh"; hash: string; saves: number; previous: ReviewSnapshot }
->;
-const reviewObservationsAtom = inboxNotes<ReviewObservation>();
-const reviewKey = (q: WorkflowInboxAsk) =>
-  q.question.askingId === undefined ? q.draftKey : q.retargetKey;
 
 const EVERY_KIND = "*";
 const EVERY_WORKFLOW = "";
@@ -277,13 +260,15 @@ const showsReference = (tab: WorkflowPaneTab | null, reference: WorkflowRunSubje
 export function WorkflowInbox(props: Omit<React.ComponentProps<typeof SessionInbox>, "session">) {
   const session = useAtomValue(inboxSession(props.environmentId));
   const key = typeof session === "string" ? session : (session?.key ?? props.environmentId);
-  return <SessionInbox key={key} {...props} session={session} />;
+  const scopeKey = JSON.stringify([key, props.workspaceRoot]);
+  return <SessionInbox key={scopeKey} {...props} session={session} />;
 }
 
 function SessionInbox({
   session,
   environmentId,
   scope,
+  workspaceRoot,
   selectedRunId,
   selectedRunNonce,
   runOpen,
@@ -299,6 +284,7 @@ function SessionInbox({
   readonly session: InboxSession;
   readonly environmentId: EnvironmentId;
   readonly scope: WorkflowsScope;
+  readonly workspaceRoot?: string;
   /** The run the address names: the list opens on it, and moves to it when it changes. */
   readonly selectedRunId: string | null;
   readonly selectedRunNonce?: number;
@@ -328,7 +314,14 @@ function SessionInbox({
   const gt = useGT();
   const resolveMessages = useMessages();
   const wide = useMediaQuery("md");
-  const unsavedFiles = useUnsavedProjectFileKeys();
+  const rootPath = workspaceRoot === undefined ? undefined : normalize(workspaceRoot);
+  const matches = (run: WorkflowRun) =>
+    rootPath === undefined ||
+    (run.tags ?? []).some(
+      (tag) =>
+        (tag.startsWith("project:") || tag.startsWith("room:")) &&
+        normalize(tag.slice(tag.indexOf(":") + 1)) === rootPath,
+    );
   const snoozedMap = CS.useClientSettings((s) => s.snoozedWorkflowQuestions);
   const restoredMap = CS.useClientSettings((s) => s.restoredWorkflowRuns);
   const restoredIds = Sn.restoredWorkflowRunIds(restoredMap, environmentId);
@@ -452,12 +445,18 @@ function SessionInbox({
     (named !== null && lookUp && unlisted.data === null && unlisted.error === null)
       ? undefined
       : withWorkflowRun(live.data, unlisted.data);
-  const snapshot = baseSnap
+  const unfiltered = baseSnap
     ? restoredTracked.reduce((a, id) => {
         const d = id === uId ? null : readSynced(id).data;
         return d ? withWorkflowRun(a, d) : a;
       }, baseSnap)
     : undefined;
+  let snapshot = unfiltered;
+  if (snapshot && rootPath !== undefined) {
+    const runs = snapshot.runs.filter(matches);
+    const ids = new Set(runs.map((run) => run.runId));
+    snapshot = { ...snapshot, runs, questions: snapshot.questions.filter((q) => ids.has(q.runId)) };
+  }
   const open = snapshot === undefined ? [] : workflowInboxRows(snapshot);
   const openByKey = new Map(open.map((row) => [row.key, row]));
   const answered = new Map<string, LocalAnswer>();
@@ -487,7 +486,7 @@ function SessionInbox({
     const refresh = () => registry.refresh(wfRunQuery(environmentId, u.runId));
     if (!res || (!data && !error && !gone))
       return [{ u, loading: true, rows: [] as WorkflowInboxRow[], error, refresh }];
-    if (gone) return [];
+    if (gone || (data && !matches(data.run))) return [];
     const rows = data
       ? workflowInboxRows({
           workflows: [],
@@ -898,66 +897,28 @@ function SessionInbox({
     focusViewer();
   };
 
-  const reviewSavePending = (req: unknown) =>
-    ReviewPanel.hasPendingReviewFiles(unsavedFiles, environmentId, parseReviewCardData(req));
-  const review = parseReviewCardData(ask?.question.request);
-  const savedFiles = useSavedProjectFileRevisions();
-  const saves = review ? ReviewPanel.reviewFilesSaveToken(savedFiles, environmentId, review) : 0;
-  const savePending = ReviewPanel.hasPendingReviewFiles(unsavedFiles, environmentId, review);
-  const observations = reviewObservationsAtom(session);
-  const observed = useAtomValue(observations);
-  const setObserved = useAtomSet(observations);
-  const last = ask && observed.get(reviewKey(ask));
-  const stale =
-    last?.kind !== "observed" || last.hash !== ask?.view.revisionHash || last.saves !== saves;
   // Live deltas retain unchanged questions. A detail refetch can reuse them even on success.
-  const reviewSnapshot = (q: WorkflowInboxAsk) => {
-    const id = q.question.runId;
-    if (liveIds.has(id)) return q.question;
+  const reviewSnapshot = (q: WorkflowOpenQuestion) => {
+    const id = q.runId;
+    if (liveIds.has(id)) return q;
     if (id === uId)
       return unlisted.isSuccess && !unlisted.isPending ? unlisted.dataUpdatedAt : null;
     const result = syncedById.get(id);
     return result?._tag === "Success" && !result.waiting ? result.timestamp : null;
   };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sync server revisions to the session registry, including other reviews of the same files
-  useEffect(() => {
-    setObserved((current) => {
-      let next: Map<string, ReviewObservation> | undefined;
-      for (const { ask: q } of open) {
-        if (!q?.view.revisionHash) continue;
-        const hash = q.view.revisionHash;
-        const key = reviewKey(q);
-        const prior = current.get(key);
-        if (prior?.kind === "blocked" || (prior?.kind === "observed" && prior.hash === hash))
-          continue;
-        if (prior?.kind === "refresh") {
-          const fresh = reviewSnapshot(q);
-          if (prior.hash !== hash || fresh === null || fresh === prior.previous) continue;
-        }
-        const card = parseReviewCardData(q.question.request);
-        if (!card) continue;
-        const token = ReviewPanel.reviewFilesSaveToken(savedFiles, environmentId, card);
-        if (
-          prior?.kind === "refresh" &&
-          (prior.saves !== token ||
-            ReviewPanel.hasPendingReviewFiles(unsavedFiles, environmentId, card))
-        )
-          continue;
-        if (!next) next = new Map(current);
-        next.set(key, { kind: "observed", hash, saves: token });
-      }
-      return next ?? current;
-    });
-  }, [open, savedFiles, unsavedFiles, environmentId, setObserved, reviewSnapshot]);
-  const latestSnapshot = useStableCallback((q: WorkflowInboxAsk) =>
-    reviewSnapshot(openByKey.get(q.key)?.ask ?? q),
-  );
+  const questions = (unfiltered ?? live.data)?.questions ?? [];
+  const coverage = Coverage.useReviewCoverageTracker(environmentId, questions, reviewSnapshot);
+  const reviewSavePending = (req: unknown) => coverage.pending(parseReviewCardData(req));
+  const review = parseReviewCardData(ask?.question.request);
+  const savePending = coverage.pending(review);
+  const stale = !!ask && !!review && coverage.isReviewCoverageInvalidated(ask.question, review);
   const listHidden = !wide && reading && (selected !== null || namedMissing || shownTab !== null);
   const [containerWidth, setContainerWidth] = useState(0);
   const attachInboxRow = (element: HTMLDivElement) => {
-    setContainerWidth(element.clientWidth);
+    const resize = (width: number) => setContainerWidth(width < 1260 ? 0 : Math.floor(width));
+    resize(element.clientWidth);
     return observeResize(element, ([entry]) => {
-      if (entry) setContainerWidth(entry.contentRect.width);
+      if (entry) resize(entry.contentRect.width);
     });
   };
   const reviewSheet = ReviewPanel.useReviewSheetState(
@@ -1058,7 +1019,7 @@ function SessionInbox({
       const message = failureText(result);
       setErrors((current) => setIn(current, askingKey, message));
       if (isRevisionMismatchError(message)) {
-        setObserved((current) => setIn(current, reviewKey(question), { kind: "blocked" }));
+        coverage.block(question.question);
         setRetargets((current) => setIn(current, retargetKey, askingKey));
       }
       return;
@@ -1220,16 +1181,9 @@ function SessionInbox({
   };
 
   const startRehash = (q: WorkflowInboxAsk) => {
-    const pending = { kind: "blocked" } as const;
-    const id = reviewKey(q);
-    setObserved((current) => setIn(current, id, pending));
+    const finish = review && coverage.startRehash(q.question, review);
     return (nextRevisionHash: string) => {
-      const previous = latestSnapshot(q) ?? reviewSnapshot(q);
-      setObserved((current) =>
-        current.get(id) === pending
-          ? setIn(current, id, { kind: "refresh", hash: nextRevisionHash, saves, previous })
-          : current,
-      );
+      finish?.(nextRevisionHash);
       handleRehashed(q, nextRevisionHash);
     };
   };
@@ -1576,9 +1530,28 @@ function SessionInbox({
     );
   const leaveNamed = () => {
     picks.current += 1;
+    if (rootPath !== undefined && shownTab) onCloseLinked();
+    if (rootPath !== undefined && runOpen) onCloseRunDetail();
     setNamed(null);
     setReading(false);
   };
+  if (rootPath !== undefined && namedMissing && unfiltered?.runs.some((r) => r.runId === named)) {
+    return (
+      <WorkflowsEmpty
+        title={gt`This run belongs to another workspace.`}
+        description={
+          <>
+            <Button size="sm" variant="ghost" onClick={leaveNamed}>
+              <T>Back to the runs</T>
+            </Button>
+            <Button size="sm" variant="outline" render={<Link to="/bots" />}>
+              <T>All Bots</T>
+            </Button>
+          </>
+        }
+      />
+    );
+  }
   const notHere = (
     <WorkflowsEmpty
       title={gt`This run is not here`}
@@ -1609,7 +1582,12 @@ function SessionInbox({
       }
     />
   );
-  if (snapshot !== undefined && snapshot.runs.length === 0 && snapshot.workflows.length === 0) {
+  if (
+    snapshot !== undefined &&
+    snapshot.runs.length === 0 &&
+    snapshot.workflows.length === 0 &&
+    (rootPath === undefined || !snoozedTotal)
+  ) {
     // A link to an item or a run still shows, saying why it cannot, rather than vanishing.
     if (viewer !== null) {
       return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{viewer}</div>;
@@ -2023,7 +2001,7 @@ function SessionInbox({
               onBack={() => setReading(false)}
               onReason={(value) => writeReason(ask, value)}
               savePending={savePending}
-              coverageInvalidated={stale || savePending}
+              coverageInvalidated={stale}
               snoozeAct={
                 !allRuns && deciding
                   ? [

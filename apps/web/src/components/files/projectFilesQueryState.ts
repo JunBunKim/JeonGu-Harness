@@ -42,6 +42,7 @@ const unsavedFileMounts = new Map<ReturnType<typeof optimisticFileAtom>, () => v
 const unsavedListeners = new Set<() => void>();
 let unsavedFileKeys: ReadonlySet<string> = new Set();
 let savedFileRevisions: ReadonlyMap<string, number> = new Map();
+let savedFileTimestamps: ReadonlyMap<string, number> = new Map();
 export const projectFileComparisonKey = (environment: string, root: string, path: string) =>
   `${environment}:${normalizeProjectPathForComparison(
     `${root.replace(/[\\/]+$/u, "")}/${path
@@ -70,6 +71,9 @@ export const useUnsavedProjectFileKeys = () =>
 export const getSavedProjectFileRevisions = () => savedFileRevisions;
 export const useSavedProjectFileRevisions = () =>
   useSyncExternalStore(subUnsaved, getSavedProjectFileRevisions, getSavedProjectFileRevisions);
+export const getSavedProjectFileTimestamps = () => savedFileTimestamps;
+export const useSavedProjectFileTimestamps = () =>
+  useSyncExternalStore(subUnsaved, getSavedProjectFileTimestamps, getSavedProjectFileTimestamps);
 
 function releaseUnsavedFile(atom: ReturnType<typeof optimisticFileAtom>): void {
   const unmount = unsavedFileMounts.get(atom);
@@ -189,6 +193,7 @@ export function confirmProjectFileQueryData(
   // Publish the save together with the dirty flag so there is no clean-but-stale render.
   const key = projectFileComparisonKey(environmentId, cwd, relativePath);
   savedFileRevisions = new Map(savedFileRevisions).set(key, (savedFileRevisions.get(key) ?? 0) + 1);
+  savedFileTimestamps = new Map(savedFileTimestamps).set(key, Date.now());
   markUnsaved(environmentId, cwd, relativePath, false);
   return true;
 }
