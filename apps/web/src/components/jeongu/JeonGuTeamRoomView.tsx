@@ -175,10 +175,12 @@ function TimelineRows(p: {
 }
 
 function TeamRoomBody({
+  projectKey,
   member,
   lens,
   onLens,
 }: {
+  projectKey: string;
   member: Member;
   lens: Room.ProjectBotLens;
   onLens: (l: Room.ProjectBotLens) => void;
@@ -425,7 +427,11 @@ function TeamRoomBody({
         {comp.err && (
           <p role="alert" className="mb-2 text-xs text-destructive">
             {comp.err}{" "}
-            <Link to="/bots/setup" className="underline">
+            <Link
+              to="/bots/setup"
+              search={{ project: projectKey, env: environmentId, root: workspaceRoot }}
+              className="underline"
+            >
               Open Setup
             </Link>
           </p>
@@ -499,7 +505,21 @@ export function JeonGuTeamRoomView(p: {
         <Button className="ms-auto shrink-0" size="xs" variant="ghost" render={<Link to="/bots" />}>
           All Bots
         </Button>
-        <Button className="shrink-0" size="xs" variant="outline" render={<Link to="/bots/setup" />}>
+        <Button
+          className="shrink-0"
+          size="xs"
+          variant="outline"
+          render={
+            <Link
+              to="/bots/setup"
+              search={
+                member
+                  ? { project: p.projectKey, env: member.environmentId, root: member.workspaceRoot }
+                  : { project: p.projectKey }
+              }
+            />
+          }
+        >
           Edit
         </Button>
       </WorkspacePageHeader>
@@ -540,6 +560,7 @@ export function JeonGuTeamRoomView(p: {
       {member ? (
         <TeamRoomBody
           key={`${member.environmentId}:${member.id}`}
+          projectKey={p.projectKey}
           member={member}
           lens={p.lens}
           onLens={p.onLens}

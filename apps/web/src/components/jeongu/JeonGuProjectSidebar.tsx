@@ -20,7 +20,7 @@ import { buildThreadRouteParams, resolveThreadRouteTarget } from "../../threadRo
 import * as SL from "../Sidebar.logic";
 import { SidebarTeams } from "../team/SidebarTeamSection";
 import { Button } from "../ui/button";
-import { SidebarContent, SidebarHeader, useSidebar } from "../ui/sidebar";
+import { SidebarHeader, useSidebar } from "../ui/sidebar";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import * as H from "./jeonguBotsHome.logic";
 const ROW =
@@ -171,7 +171,11 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
           </Link>
         </div>
       </SidebarHeader>
-      <SidebarContent>
+      <div
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-clip [overflow-anchor:none] group-data-[collapsible=icon]:overflow-hidden"
+        data-sidebar="content"
+        data-slot="sidebar-content"
+      >
         <div className="flex flex-col gap-3 p-2">
           <ul aria-label="Bot Team" className="flex flex-col gap-0.5">
             <SidebarTeams
@@ -194,7 +198,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
             {shelf("Settled", part.settled, "st")}
           </section>
         </div>
-      </SidebarContent>
+      </div>
     </>
   );
 }
