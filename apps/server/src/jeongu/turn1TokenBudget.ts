@@ -1,13 +1,19 @@
+import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeSettings } from "@t3tools/contracts";
-import { t3CodeOrchestrationInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as Schema from "effect/Schema";
 
+import {
+  CLAUDE_DEFAULT_INSTANCE_ID,
+  makeClaudeQueryOptions,
+} from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
+
+const DYNAMIC_SECTIONS = ["minimalDynamicAppend", "minimalDynamicAppendWithoutMcp"] as const;
 const SECTION_NAMES = [
   "systemPrompt",
   "memoryCue",
-  "minimalDynamicAppend",
+  ...DYNAMIC_SECTIONS,
   "combinedCustomTurn1Prompt",
+  "combinedCustomTurn1PromptWithoutMcp",
 ] as const;
 
 export type Turn1SectionName = (typeof SECTION_NAMES)[number];
@@ -23,16 +29,13 @@ export interface Turn1SectionCeiling {
 }
 
 export interface Turn1TokenCeilings extends Readonly<
-  Record<Turn1SectionName, Turn1SectionCeiling>
+  Record<Exclude<Turn1SectionName, "combinedCustomTurn1PromptWithoutMcp">, Turn1SectionCeiling>
 > {
   readonly requireEnableArtifactFalse: boolean;
   readonly forbiddenMinimalDynamicMarkers: ReadonlyArray<string>;
 }
 
-export interface Turn1PromptBudgetInput {
-  readonly systemPrompt: string;
-  readonly memoryCue: string;
-  readonly minimalDynamicAppend: string;
+export interface Turn1PromptBudgetInput extends Readonly<Record<Turn1SectionName, string>> {
   readonly enableArtifactDefault: boolean;
 }
 
@@ -52,7 +55,7 @@ export type Turn1BudgetViolation =
     }
   | {
       readonly kind: "forbidden_marker_leaked";
-      readonly section: "minimalDynamicAppend";
+      readonly section: (typeof DYNAMIC_SECTIONS)[number];
       readonly marker: string;
       readonly message: string;
     }
@@ -77,14 +80,14 @@ export const FORBIDDEN_MINIMAL_DYNAMIC_MARKERS = [
   "t3_widget_set",
 ] as const;
 
-// Ceilings give ~10-15% headroom above baseline measurements (updated for upstream
-// T3_CODE_ORCHESTRATION_INSTRUCTIONS +477B reviewer guidance in v0.1.18-nightly.20261219.6465)
-// while catching re-bloated prompt sections or re-enabled gated prose well below pre-M2a sizes.
+// Allow ~10–11% growth from Claude's 5,030 B / 395 B appends (MCP on / off)
+// and 8,103 B custom prompt with MCP on and optional capabilities off.
 export const TURN1_TOKEN_CEILINGS: Turn1TokenCeilings = {
   systemPrompt: { maxBytes: 2_760, maxEstimatedTokens: 690 },
   memoryCue: { maxBytes: 620, maxEstimatedTokens: 155 },
-  minimalDynamicAppend: { maxBytes: 4_880, maxEstimatedTokens: 1_220 },
-  combinedCustomTurn1Prompt: { maxBytes: 8_080, maxEstimatedTokens: 2_020 },
+  minimalDynamicAppend: { maxBytes: 5_600, maxEstimatedTokens: 1_400 },
+  minimalDynamicAppendWithoutMcp: { maxBytes: 440, maxEstimatedTokens: 110 },
+  combinedCustomTurn1Prompt: { maxBytes: 8_900, maxEstimatedTokens: 2_225 },
   requireEnableArtifactFalse: true,
   forbiddenMinimalDynamicMarkers: FORBIDDEN_MINIMAL_DYNAMIC_MARKERS,
 };
@@ -97,20 +100,44 @@ export function measureUtf8Text(text: string): Turn1SizeMeasurement {
   return { bytes, estimatedTokens: Math.ceil(bytes / 4) };
 }
 
-export function buildMinimalClaudeDynamicAppend(): string {
-  return (
-    buildRuntimeInstructions({
-      harness: "Claude Code",
-      agentFeedback: "off",
-      pullRequestLinking: false,
-      runtimePolicy: { cwd: null },
-    }) +
-    t3CodeOrchestrationInstructions({
-      widgetRouting: false,
-      browserTools: false,
-      peerLinks: false,
-    })
-  );
+export function buildMinimalClaudeDynamicAppend(
+  systemPromptFileText: string,
+  { mcp = true, optionalCapabilities = false } = {},
+) {
+  const options = {
+    modelSelection: { instanceId: CLAUDE_DEFAULT_INSTANCE_ID, model: "claude-opus-5-5" },
+    nativeThreadId: "turn-1-budget",
+    resume: false,
+    cwd: null,
+    mcpServers: mcp ? { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } } : undefined,
+    agentFeedback: "off",
+    browserToolsAvailable: optionalCapabilities,
+    deviceToolsAvailable: optionalCapabilities,
+    homeWidgetsAvailable: optionalCapabilities,
+    peerLinksAvailable: optionalCapabilities,
+    pullRequestLinking: optionalCapabilities,
+  } satisfies Parameters<typeof makeClaudeQueryOptions>[0];
+  const preset = makeClaudeQueryOptions(options).systemPrompt;
+  const custom = makeClaudeQueryOptions({ ...options, systemPromptFileText }).systemPrompt;
+  if (
+    typeof preset !== "object" ||
+    !("type" in preset) ||
+    preset.type !== "preset" ||
+    !preset.append ||
+    typeof custom !== "object" ||
+    !("type" in custom) ||
+    custom.type !== "custom" ||
+    !Array.isArray(custom.prompt) ||
+    custom.prompt.length !== 3 ||
+    custom.prompt[1] !== SYSTEM_PROMPT_DYNAMIC_BOUNDARY
+  ) {
+    throw new Error("Expected Claude preset append and custom Turn-1 prompt blocks");
+  }
+  // The SDK boundary marks the cache split. Only the text blocks reach the model.
+  return {
+    append: preset.append,
+    combinedCustomTurn1Prompt: custom.prompt.filter((_, index) => index !== 1).join("\n\n"),
+  };
 }
 
 export function decodeDefaultClaudeSettings(): ClaudeSettings {
@@ -121,17 +148,20 @@ export function measureTurn1PromptBudget(
   input: Turn1PromptBudgetInput,
   forbiddenMarkers: ReadonlyArray<string> = FORBIDDEN_MINIMAL_DYNAMIC_MARKERS,
 ): Turn1PromptBudgetMeasurement {
-  const combined = [input.systemPrompt, input.minimalDynamicAppend, input.memoryCue].join("\n\n");
   return {
     sections: {
       systemPrompt: measureUtf8Text(input.systemPrompt),
       memoryCue: measureUtf8Text(input.memoryCue),
       minimalDynamicAppend: measureUtf8Text(input.minimalDynamicAppend),
-      combinedCustomTurn1Prompt: measureUtf8Text(combined),
+      minimalDynamicAppendWithoutMcp: measureUtf8Text(input.minimalDynamicAppendWithoutMcp),
+      combinedCustomTurn1Prompt: measureUtf8Text(input.combinedCustomTurn1Prompt),
+      combinedCustomTurn1PromptWithoutMcp: measureUtf8Text(
+        input.combinedCustomTurn1PromptWithoutMcp,
+      ),
     },
     enableArtifactDefault: input.enableArtifactDefault,
     leakedMinimalDynamicMarkers: forbiddenMarkers.filter((marker) =>
-      input.minimalDynamicAppend.includes(marker),
+      DYNAMIC_SECTIONS.some((section) => input[section].includes(marker)),
     ),
   };
 }
@@ -145,7 +175,10 @@ export function checkTurn1TokenCeilings(
 
   for (const section of SECTION_NAMES) {
     const actual = measurement.sections[section];
-    const ceiling = ceilings[section];
+    const ceiling =
+      section === "combinedCustomTurn1PromptWithoutMcp"
+        ? ceilings.combinedCustomTurn1Prompt
+        : ceilings[section];
     if (actual.bytes > ceiling.maxBytes) {
       violations.push({
         kind: "bytes_exceeded",
@@ -167,12 +200,16 @@ export function checkTurn1TokenCeilings(
   }
 
   for (const marker of measurement.leakedMinimalDynamicMarkers) {
-    violations.push({
-      kind: "forbidden_marker_leaked",
-      section: "minimalDynamicAppend",
-      marker,
-      message: `minimalDynamicAppend leaked gated Turn-1 marker "${marker}".`,
-    });
+    for (const section of DYNAMIC_SECTIONS) {
+      if (input[section].includes(marker)) {
+        violations.push({
+          kind: "forbidden_marker_leaked",
+          section,
+          marker,
+          message: `${section} leaked gated Turn-1 marker "${marker}".`,
+        });
+      }
+    }
   }
 
   if (ceilings.requireEnableArtifactFalse && measurement.enableArtifactDefault) {
