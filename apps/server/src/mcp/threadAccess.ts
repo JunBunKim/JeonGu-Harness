@@ -125,10 +125,9 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
       ? null
       : yield* threads.getThreadShell(scope.thread.threadId).pipe(Effect.orElseSucceed(() => null));
   const blindReview =
-    resolved ??
-    (scope.thread !== undefined && caller === null
+    scope.thread !== undefined && caller === null
       ? null
-      : yield* BlindReview.resolveBlindReviewPolicy(threads, caller));
+      : (resolved ?? (yield* BlindReview.resolveBlindReviewPolicy(threads, caller)));
   let suggested: ThreadId | null = null;
   for (const candidate of candidateThreadIds(threadId, scope.environmentId)) {
     if (blindReview === null || blindReview.isBlocked(candidate)) continue;
