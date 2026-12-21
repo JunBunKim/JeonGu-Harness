@@ -8,11 +8,12 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { sessionDeniesScope } from "@t3tools/client-runtime/state/session";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
   listedWorkflowRuns,
-  workflowAnswerInput,
+  inspectWorkflowRetryRead,
   workflowAnswerOutcome,
   workflowResultLines,
   workflowRunInvolves,
@@ -24,6 +25,7 @@ import {
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   EnvironmentId,
+  sessionGrantsScope,
   ThreadId,
   type WorkflowRunReference,
   type WorkflowRunSubject,
@@ -60,7 +62,7 @@ import { cn, isMacPlatform, randomUUID } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentSessionId } from "../../state/session";
+import { environmentSession } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
@@ -96,7 +98,10 @@ import * as Sn from "./reviewItemPreview.logic";
 import { useCardSources } from "./workflowCardSources";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import {
+  type InboxAttempt,
+  type InboxDraft,
   isRevisionMismatchError,
+  prepareInboxAnswer,
   retargetWorkflowDraft,
   workflowInboxLinks,
   workflowInboxNext,
@@ -113,11 +118,44 @@ import {
 } from "./workflowInbox.logic";
 
 const isWorkflowRequestError = Schema.is(WorkflowRequestError);
+const isSending = (a: InboxAttempt) => a.status === "checking" || a.status === "sending";
 
-// Unsent reasons outlive the inbox, which unmounts while its environment reconnects.
-const workflowReasonsAtom = Atom.family((_session: string) =>
-  Atom.make<ReadonlyMap<string, string>>(new Map()).pipe(Atom.keepAlive),
+type InboxSession = string | { key: string; matches: (value: unknown) => boolean } | null;
+const inboxSession = Atom.family((id: EnvironmentId) =>
+  Atom.readable((get): InboxSession => {
+    const result = get(environmentSession.sessionStateAtom(id));
+    const auth = AsyncResult.getOrElse(result, () => null);
+    if (!auth || sessionDeniesScope(result, "orchestration:operate")) return null;
+    if (!sessionGrantsScope(auth, "orchestration:operate")) return null;
+    if (auth.sessionId) return JSON.stringify([id, auth.sessionId]);
+    // Old hosts reissue the session object on refresh. Never put a credential in a key.
+    const last = Option.getOrNull(get.self<InboxSession>());
+    const previous = typeof last === "string" ? null : last;
+    const prepared = Option.getOrNull(get(environmentSession.preparedConnectionValueAtom(id)));
+    if (!prepared) return previous;
+    const grant = prepared.httpAuthorization;
+    const identity =
+      grant?._tag === "Bearer" ? grant.token : (grant?.accessToken ?? prepared.target);
+    if (previous?.matches(identity)) return previous;
+    return { key: randomUUID(), matches: (value) => value === identity };
+  }),
 );
+const inboxTransport = Atom.family((id: EnvironmentId) =>
+  Atom.readable((get) => {
+    const auth = get(environmentSession.sessionStateAtom(id));
+    if (auth._tag !== "Success" || auth.waiting) return null;
+    if (!get(serverEnvironment.answerWorkflowQuestion.permissionAtom(id))) return null;
+    const rpc = get(environmentSession.transportSessionAtom(id));
+    return rpc._tag === "Success" ? Option.getOrNull(rpc.value) : null;
+  }),
+);
+const inboxNotes = <T,>() =>
+  Atom.family((session: InboxSession) => {
+    const notes = Atom.make<ReadonlyMap<string, T>>(new Map());
+    return typeof session === "string" ? Atom.keepAlive(notes) : notes;
+  });
+const workflowReasonsAtom = inboxNotes<InboxDraft>();
+const workflowAttemptsAtom = inboxNotes<InboxAttempt>();
 
 const EVERY_KIND = "*";
 const EVERY_WORKFLOW = "";
@@ -224,9 +262,9 @@ const showsReference = (tab: WorkflowPaneTab | null, reference: WorkflowRunSubje
  * piece of work, with the same rows, keys and detail.
  */
 export function WorkflowInbox(props: Omit<React.ComponentProps<typeof SessionInbox>, "session">) {
-  const id = useEnvironmentSessionId(props.environmentId);
-  const session = JSON.stringify([props.environmentId, id]);
-  return <SessionInbox key={session} {...props} session={id === null ? null : session} />;
+  const session = useAtomValue(inboxSession(props.environmentId));
+  const key = typeof session === "string" ? session : (session?.key ?? props.environmentId);
+  return <SessionInbox key={key} {...props} session={session} />;
 }
 
 function SessionInbox({
@@ -245,7 +283,7 @@ function SessionInbox({
   onOpenThread,
   onOpenDefinitions,
 }: {
-  readonly session: string | null;
+  readonly session: InboxSession;
   readonly environmentId: EnvironmentId;
   readonly scope: WorkflowsScope;
   /** The run the address names: the list opens on it, and moves to it when it changes. */
@@ -270,12 +308,10 @@ function SessionInbox({
   readonly onOpenThread: (runId: string, thread: WorkflowThreadTarget) => void;
   readonly onOpenDefinitions: () => void;
 }) {
-  // Without a session identity, a note can only be shared within this mount.
-  const [reasonsAtom] = useState(() =>
-    session === null
-      ? Atom.make<ReadonlyMap<string, string>>(new Map())
-      : workflowReasonsAtom(session),
-  );
+  const reasonsAtom = workflowReasonsAtom(session);
+  const attemptsAtom = workflowAttemptsAtom(session);
+  const attempts = useAtomValue(attemptsAtom);
+  const setAttempts = useAtomSet(attemptsAtom);
   const gt = useGT();
   const resolveMessages = useMessages();
   const wide = useMediaQuery("md");
@@ -286,9 +322,8 @@ function SessionInbox({
   const [trayOpen, setTrayOpen] = useState(false);
   const [trayError, setTrayError] = useState<string | null>(null);
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
-  const canAnswer = useAtomValue(
-    serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
-  );
+  const canAnswer = useAtomValue(inboxTransport(environmentId)) !== null && session !== null;
+  const readRun = useAtomCommand(serverEnvironment.readWorkflowRun, { reportFailure: false });
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
     label: "workflow answer",
     reportFailure: false,
@@ -309,8 +344,13 @@ function SessionInbox({
   const [retargets, setRetargets] = useState<ReadonlyMap<string, string>>(() => new Map());
   // Read on demand: only the preview shows the draft, so typing re-renders it, not the list.
   const registry = useContext(RegistryContext);
-  const reasonFor = (askingKey: string) => registry.get(reasonsAtom).get(askingKey)?.trim() ?? "";
+  const reasonFor = (askingKey: string) =>
+    registry.get(reasonsAtom).get(askingKey)?.reason.trim() ?? "";
   const setReasons = useAtomSet(reasonsAtom);
+  const writeReason = (q: WorkflowInboxAsk, reason: string) => {
+    const draft = reason ? { runId: q.question.runId, reason } : undefined;
+    if (session) setReasons((current) => setIn(current, q.askingKey, draft));
+  };
   const [armed, setArmed] = useState<{ readonly key: string; readonly choice: string } | null>(
     null,
   );
@@ -849,11 +889,62 @@ function SessionInbox({
     ReviewPanel.hasPendingReviewFiles(unsavedFiles, environmentId, parseReviewCardData(req));
   const reviewSheet = ReviewPanel.useReviewSheetState(environmentId, ask?.draftKey ?? null);
 
+  const refreshRun = useStableCallback((runId: string, refreshDetail = false) => {
+    live.refresh();
+    if (lookUp) unlisted.refresh();
+    if (refreshDetail || syncedById.has(runId)) registry.refresh(wfRunQuery(environmentId, runId));
+  });
+
+  const answerConnection = () =>
+    root.current && session && registry.get(inboxSession(environmentId)) === session
+      ? registry.get(inboxTransport(environmentId))
+      : null;
+
+  const settle = (attempt: InboxAttempt, status?: InboxAttempt["status"] | "recorded") => {
+    const { key, askingKey, input } = attempt;
+    if (status === "recorded" && reasonFor(askingKey) === (input.reason ?? "")) {
+      setReasons((current) => setIn(current, askingKey, undefined));
+    }
+    setAttempts((current) => {
+      if (status !== "recorded") return setIn(current, key, status && { ...attempt, status });
+      const remaining = setIn(current, key, undefined);
+      for (const [id, other] of remaining) {
+        if (other.askingKey === askingKey) remaining.set(id, { ...other, status: "not_open" });
+      }
+      return remaining;
+    });
+  };
+
+  const retry = async (attempt: InboxAttempt) => {
+    const { input, key } = attempt;
+    const connection = answerConnection();
+    if (!connection || !input.submission || registry.get(attemptsAtom).get(key) !== attempt) return;
+    setArmed(null);
+    settle(attempt, "checking");
+    const result = await readRun({ environmentId, input: { runId: input.runId } });
+    if (answerConnection() !== connection) return settle(attempt, "unconfirmed");
+    const read = inspectWorkflowRetryRead(input, result);
+    if (read.kind === "uncertain") return settle(attempt, "unconfirmed");
+    if (read.kind === "safe_to_retry") {
+      const reply = await answer({ environmentId, input });
+      if (answerConnection() !== connection) return settle(attempt, "unconfirmed");
+      const outcome = workflowAnswerOutcome(reply);
+      settle(attempt, outcome === "failed" ? "unconfirmed" : outcome);
+    } else {
+      settle(attempt, read.kind);
+    }
+    refreshRun(input.runId, true);
+  };
+
   const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
     const question = row.ask;
     if (!askOpen(question) || pending.has(question.askingKey) || !canAnswer) return;
     if (choice.approves !== false && reviewSavePending(question.question.request)) return;
     const { askingKey, draftKey, retargetKey } = question;
+    const connection = answerConnection();
+    if (!connection) return;
+    const saved = registry.get(attemptsAtom);
+    if ([...saved.values()].some((a) => a.askingKey === askingKey && isSending(a))) return;
     const reason = reasonFor(askingKey);
     if (choice.requireReason && reason === "") {
       setArmed({ key: question.key, choice: choice.value });
@@ -870,17 +961,21 @@ function SessionInbox({
     const listed = openByKey.get(question.key) ?? row;
     const sending: LocalAnswer = { row: listed, choice: choice.value, status: "pending" };
     setAnswers((current) => setIn(current, askingKey, sending));
-    const decision = { choice: choice.value, reason };
-    const input = workflowAnswerInput(question.question, decision, null, randomUUID);
-    const result = await answer({ environmentId, input });
-    const recorded = workflowAnswerOutcome(result) === "recorded";
+    const attempt = prepareInboxAnswer(question, choice.value, reason, saved, randomUUID);
+    settle(attempt, "sending");
+    const result = await answer({ environmentId, input: attempt.input });
+    const outcome =
+      answerConnection() === connection ? workflowAnswerOutcome(result) : "unconfirmed";
+    const recorded = outcome === "recorded";
+    settle(attempt, outcome === "failed" ? saved.get(attempt.key)?.status : outcome);
+    if (!recorded) refreshRun(ansId);
     const latest = readAnswer(askingKey);
     if (latest && latest !== sending && latest.status !== "superseded") return;
     setAnswers((current) => {
       const settled = recorded && current.get(askingKey) === sending;
       return setIn(current, askingKey, settled ? { ...sending, status: "answered" } : undefined);
     });
-    if (result._tag === "Failure") {
+    if (outcome === "failed" && result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) return;
       const message = failureText(result);
       setErrors((current) => setIn(current, askingKey, message));
@@ -889,13 +984,7 @@ function SessionInbox({
       }
       return;
     }
-    if (!recorded) {
-      live.refresh();
-      if (lookUp) unlisted.refresh();
-      return;
-    }
-    if (reasonFor(askingKey) === reason)
-      setReasons((current) => setIn(current, askingKey, undefined));
+    if (!recorded) return;
     if (latest?.status === "superseded") return;
     const patch = (c: ReturnType<typeof CS.getClientSettings>) =>
       patchSnoozeState(c, ansId, question.key, draftKey, null, preAuth.hasOtherActive);
@@ -1042,10 +1131,7 @@ function SessionInbox({
     if (mismatch === undefined) return;
     setArmed(null);
     if (question.askingKey === mismatch) {
-      live.refresh();
-      if (lookUp) unlisted.refresh();
-      if (syncedById.has(question.question.runId))
-        registry.refresh(wfRunQuery(environmentId, question.question.runId));
+      refreshRun(question.question.runId);
       return;
     }
     if (reasonFor(question.askingKey)) return;
@@ -1064,8 +1150,7 @@ function SessionInbox({
       if (!source && current.get(q.retargetKey) !== q.askingKey) return current;
       return setIn(current, q.retargetKey, source);
     });
-    live.refresh();
-    if (lookUp) unlisted.refresh();
+    refreshRun(q.question.runId);
   };
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -1249,7 +1334,7 @@ function SessionInbox({
         event.preventDefault();
         setArmed(null);
         const dk = ask.askingKey;
-        setReasons((c) => setIn(c, dk, appendReviewItemTag(reasonFor(dk), item)));
+        writeReason(ask, appendReviewItemTag(reasonFor(dk), item));
         return void reasonInput.current?.focus();
       }
       case "o":
@@ -1496,6 +1581,16 @@ function SessionInbox({
     <p className="p-4 text-xs text-muted-foreground" role="status">
       <T>Loading the run…</T>
     </p>
+  );
+
+  const notes = selected && session && (
+    <RetainedNotes
+      reasonsAtom={reasonsAtom}
+      attempts={attempts}
+      belongs={(id) => id === selected.runId || rootOf(id) === selected.runId}
+      open={new Set(open.flatMap(({ ask }) => (askOpen(ask) ? [ask.askingKey] : [])))}
+      onRetry={canAnswer ? retry : null}
+    />
   );
 
   return (
@@ -1783,6 +1878,7 @@ function SessionInbox({
             // A run that asks nothing: its run is the detail, under any linked item.
             <div className="relative flex min-h-0 flex-1 flex-col">
               <RunLayer boxRef={runBox} scrollRef={attachRunScroll} covered={shownTab !== null}>
+                {notes}
                 {runNode === undefined
                   ? loadingRun
                   : runFeed(
@@ -1804,6 +1900,7 @@ function SessionInbox({
             </div>
           ) : (
             <InboxPreview
+              notes={notes}
               key={ask.key}
               environmentId={environmentId}
               row={selected}
@@ -1826,11 +1923,7 @@ function SessionInbox({
               viewer={viewer}
               narrow={!wide}
               onBack={() => setReading(false)}
-              onReason={(value) =>
-                setReasons((current) =>
-                  setIn(current, ask.askingKey, value === "" ? undefined : value),
-                )
-              }
+              onReason={(value) => writeReason(ask, value)}
               savePending={reviewSavePending(ask.question.request)}
               snoozeAct={
                 !allRuns && deciding
@@ -2046,7 +2139,77 @@ function RowAge({ value, nowMs }: { readonly value: string | null; readonly nowM
   );
 }
 
+function RetainedNotes(props: {
+  readonly reasonsAtom: Atom.Atom<ReadonlyMap<string, InboxDraft>>;
+  readonly attempts: ReadonlyMap<string, InboxAttempt>;
+  readonly belongs: (id: string) => boolean;
+  readonly open: ReadonlySet<string>;
+  readonly onRetry: ((attempt: InboxAttempt) => void) | null;
+}) {
+  const gt = useGT();
+  const { reasonsAtom, attempts, belongs, open, onRetry } = props;
+  const drafts = useAtomValue(reasonsAtom);
+  const held = [...attempts.values()].filter((a) => belongs(a.input.runId));
+  const unsent = [...drafts].filter(
+    ([key, draft]) =>
+      !open.has(key) &&
+      belongs(draft.runId) &&
+      !held.some((a) => a.askingKey === key && a.input.reason === draft.reason.trim()),
+  );
+  if (!held.length && !unsent.length) return null;
+  const busy = held.some(isSending);
+  const notice = (status: InboxAttempt["status"]) => {
+    if (status === "not_open") return gt`Your answer wasn't recorded`;
+    if (status === "sending") return gt`Sending answer…`;
+    return gt`Answer unconfirmed`;
+  };
+  return (
+    <div
+      aria-live="polite"
+      className="max-h-40 shrink-0 space-y-2 overflow-y-auto border-b bg-muted/30 px-4 py-2 text-xs wrap-anywhere"
+    >
+      {held.map((a) => (
+        <div key={a.key}>
+          <div className="flex flex-wrap items-center gap-2">
+            <strong>{notice(a.status)}</strong>
+            <span>{a.input.choice}</span>
+            {a.input.submission &&
+              a.status !== "not_open" &&
+              a.status !== "sending" &&
+              !open.has(a.askingKey) &&
+              onRetry && (
+                <Button size="xs" variant="outline" disabled={busy} onClick={() => onRetry(a)}>
+                  <T>Retry confirmation</T>
+                </Button>
+              )}
+          </div>
+          {a.status === "still_open" && (
+            <p>{gt`This question is still open. Choose an answer to send it.`}</p>
+          )}
+          {a.status === "revision_changed" && (
+            <p>{gt`The revision changed. Review it and choose again.`}</p>
+          )}
+          {a.input.reason && (
+            <p dir="auto" className="select-text whitespace-pre-wrap">
+              {a.input.reason}
+            </p>
+          )}
+        </div>
+      ))}
+      {unsent.map(([key, draft]) => (
+        <div key={key}>
+          <strong>{gt`Unsent note`}</strong>
+          <p dir="auto" className="select-text whitespace-pre-wrap">
+            {draft.reason}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function InboxPreview({
+  notes,
   environmentId,
   row,
   ask,
@@ -2083,6 +2246,7 @@ function InboxPreview({
   readonly row: WorkflowInboxRow;
   readonly ask: WorkflowInboxAsk;
   readonly kindLabel: string;
+  readonly notes: ReactNode;
   readonly answered: string | null;
   readonly closedElsewhere: boolean;
   readonly pending: string | null;
@@ -2090,7 +2254,7 @@ function InboxPreview({
   readonly revisionMismatch: boolean;
   readonly armed: string | null;
   readonly canAnswer: boolean;
-  readonly reasonsAtom: Atom.Atom<ReadonlyMap<string, string>>;
+  readonly reasonsAtom: Atom.Atom<ReadonlyMap<string, InboxDraft>>;
   readonly reasonRef: React.RefObject<HTMLTextAreaElement | null>;
   readonly steps: ReadonlyArray<WorkflowStep>;
   readonly links: WorkflowInboxLinks;
@@ -2115,7 +2279,7 @@ function InboxPreview({
   readonly runDetail: ReactNode;
 }) {
   const gt = useGT();
-  const reason = useAtomValue(reasonsAtom).get(ask.askingKey) ?? "";
+  const reason = useAtomValue(reasonsAtom).get(ask.askingKey)?.reason ?? "";
   const [reasonFocused, setReasonFocused] = useState(false);
   const sources = useCardSources(environmentId);
   const { view } = ask;
@@ -2264,6 +2428,7 @@ function InboxPreview({
         {viewer}
         {sources.viewer}
       </div>
+      {notes}
       <div className="shrink-0 border-t bg-card px-4 py-3">
         {closedElsewhere ? (
           <p className="text-sm text-muted-foreground">
@@ -2321,7 +2486,7 @@ function InboxPreview({
               className="mt-2"
               value={reason}
               dir={textDirection(reason) ?? "auto"}
-              disabled={locked}
+              readOnly={locked}
               aria-label={gt`Reason for ${{ title: view.title }}`}
               placeholder={gt`Reason (r). Goes with whichever answer you pick.`}
               onFocus={() => setReasonFocused(true)}

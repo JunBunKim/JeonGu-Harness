@@ -1,6 +1,7 @@
 import {
   readWorkflowQuestion,
   type WorkflowRunNode,
+  workflowAnswerInput,
   workflowReferenceIssue,
   workflowReferenceLabel,
   workflowReferencePullRequest,
@@ -9,6 +10,7 @@ import {
 } from "@t3tools/client-runtime/workflows";
 import {
   workflowQuestionKey,
+  type WorkflowAnswerInput,
   type WorkflowOpenQuestion,
   type WorkflowRun,
   type WorkflowRunSubject,
@@ -42,17 +44,55 @@ export const workflowInboxDraftKey = (question: {
 export const isRevisionMismatchError = (error: string): boolean =>
   error.includes("REVISION_MISMATCH");
 
+export interface InboxAttempt {
+  readonly key: string;
+  readonly askingKey: string;
+  readonly input: WorkflowAnswerInput;
+  readonly status:
+    | "sending"
+    | "checking"
+    | "unconfirmed"
+    | "not_open"
+    | "still_open"
+    | "revision_changed";
+}
+
+export function prepareInboxAnswer(
+  ask: WorkflowInboxAsk,
+  choice: string,
+  reason: string,
+  attempts: ReadonlyMap<string, InboxAttempt>,
+  newId: () => string,
+): InboxAttempt {
+  const { askingKey, question } = ask;
+  const previous = [...attempts.values()].find(
+    (a) =>
+      a.askingKey === askingKey &&
+      a.input.choice === choice &&
+      (a.input.reason ?? "") === reason.trim(),
+  );
+  const input = workflowAnswerInput(question, { choice, reason }, previous?.input ?? null, newId);
+  return {
+    key: previous?.key ?? input.submission?.submissionId ?? newId(),
+    askingKey,
+    input,
+    status: "sending",
+  };
+}
+
+export type InboxDraft = { readonly runId: string; readonly reason: string };
+
 /** Copies only the typed draft note to the latest revision's key when that target has no draft. */
 export function retargetWorkflowDraft(
-  reasons: ReadonlyMap<string, string>,
+  reasons: ReadonlyMap<string, InboxDraft>,
   sourceDraftKey: string,
   targetDraftKey: string,
-): ReadonlyMap<string, string> {
+): ReadonlyMap<string, InboxDraft> {
   if (sourceDraftKey === targetDraftKey) return reasons;
   const source = reasons.get(sourceDraftKey);
-  if (source === undefined || source === "") return reasons;
+  if (!source?.reason) return reasons;
   const target = reasons.get(targetDraftKey);
-  if (target !== undefined && target.trim() !== "") return reasons;
+  if (target !== undefined && target.reason.trim() !== "") return reasons;
   const next = new Map(reasons);
   next.set(targetDraftKey, source);
   return next;
