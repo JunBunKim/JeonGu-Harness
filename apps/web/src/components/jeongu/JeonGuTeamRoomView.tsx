@@ -41,7 +41,6 @@ import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { WorkflowInbox } from "../workflows/WorkflowInbox";
 import type { WorkflowPaneTab } from "../workflows/workflowPane.logic";
-import { WorkflowRunTrack } from "../workflows/WorkflowRunProgress";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
 import * as Room from "./jeonguTeamRoom.logic";
@@ -121,18 +120,12 @@ const ErrBar = (p: { err: string; onRetry: () => void }) => (
   </div>
 );
 
-function RunCard(p: {
-  envId: EnvironmentId;
-  run: WorkflowRun;
-  node: WorkflowRunNode | undefined;
-  hasQ: boolean;
-}) {
+function RunCard(p: { envId: EnvironmentId; run: WorkflowRun; hasQ: boolean }) {
   return (
     <article className="flex flex-col gap-1.5 rounded-lg border bg-card p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="truncate text-sm font-medium">{p.run.title}</span>
         <div className="flex items-center gap-2">
-          {p.node && <WorkflowRunTrack node={p.node} />}
           <Badge variant={p.hasQ || p.run.status === "paused" ? "warning" : "outline"}>
             {p.run.status}
           </Badge>
@@ -151,7 +144,6 @@ function RunCard(p: {
 function TimelineRows(p: {
   envId: EnvironmentId;
   items: ReadonlyArray<Room.RoomTimelineItem>;
-  nodes: ReadonlyMap<string, WorkflowRunNode>;
   qs: ReadonlyArray<WorkflowQuestion>;
 }) {
   const qIds = new Set(p.qs.map((q) => q.runId));
@@ -165,13 +157,7 @@ function TimelineRows(p: {
             <span className="h-px flex-1 bg-border" />
           </div>
         ) : (
-          <RunCard
-            key={it.key}
-            envId={p.envId}
-            run={it.run}
-            node={p.nodes.get(it.run.runId)}
-            hasQ={qIds.has(it.run.runId)}
-          />
+          <RunCard key={it.key} envId={p.envId} run={it.run} hasQ={qIds.has(it.run.runId)} />
         ),
       )}
     </>
@@ -273,7 +259,6 @@ function ProjectBoardCard({
         <Badge variant={onLens ? "warning" : "outline"}>
           {run.status.charAt(0).toUpperCase() + run.status.slice(1)}
         </Badge>
-        {node && <WorkflowRunTrack node={node} />}
       </span>
       {question && (
         <span className="line-clamp-2 break-words">{Room.roomQuestionTitle(question)}</span>
@@ -528,7 +513,7 @@ function TeamRoomBody({
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
         {pageError}
         {items.length ? (
-          <TimelineRows envId={environmentId} items={items} nodes={byId} qs={allQs} />
+          <TimelineRows envId={environmentId} items={items} qs={allQs} />
         ) : (
           <p className="text-xs text-muted-foreground">
             {isPending && !data
