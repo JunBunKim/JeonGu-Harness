@@ -1,6 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 Setup Architect defers gt-react translations until post-release
 import type { WorkflowScanWorkspaceForSetupResult } from "@t3tools/contracts";
-import type { SetupCoordinatorPreset } from "@t3tools/shared/teamBlueprint";
+import type { SetupCoordinatorPreset, SetupTeamBlueprint } from "@t3tools/shared/teamBlueprint";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -34,18 +34,27 @@ export function JeonGuSetupConfigCard(p: {
   readonly blindCritic: boolean;
   readonly onBlindCritic: (enabled: boolean) => void;
   readonly checkers: WorkflowScanWorkspaceForSetupResult["detectedCheckers"];
+  readonly saved?: SetupTeamBlueprint | undefined;
   readonly cliCmd: string;
   readonly cliArgs: ReadonlyArray<string>;
   readonly disabled: boolean;
   readonly onSelectCli: (cmd: string, args: ReadonlyArray<string>) => void;
 }) {
+  const checkers = [...p.checkers];
+  const include = (command: string | undefined, args: readonly string[] = []) => {
+    if (command && !checkers.some((c) => c.command === command && sameArgs(c.args, args))) {
+      checkers.push({ command, args, label: [command, ...args].join(" ") });
+    }
+  };
+  include(p.saved?.cliCheckCommand, p.saved?.cliCheckArgs);
+  include(p.cliCmd, p.cliArgs);
   return (
     <section className="flex flex-col gap-3 rounded-lg border bg-card p-4">
       <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        2. Team Configuration
+        2. Three questions about your team
       </h2>
       <div className="flex flex-col gap-1.5">
-        <div className="text-xs font-medium text-foreground">Coordinator model</div>
+        <div className="text-xs font-medium text-foreground">Who should coordinate the team?</div>
         <div className="flex flex-wrap gap-2">
           {PRESETS.map(([id, lbl]) => (
             <Button
@@ -69,7 +78,7 @@ export function JeonGuSetupConfigCard(p: {
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <span className="text-xs font-medium text-foreground">
-            Specialist makers (Claude defaults: Bash & PowerShell blocked)
+            What should each maker do, and where can approved work go?
           </span>
           <Button
             size="xs"
@@ -117,6 +126,7 @@ export function JeonGuSetupConfigCard(p: {
         ))}
       </div>
 
+      <div className="text-xs font-medium text-foreground">How should drafts be checked?</div>
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <label className="flex items-center gap-1.5">
           <input
@@ -129,7 +139,7 @@ export function JeonGuSetupConfigCard(p: {
             ? "Cross-family blind critic (read-only)"
             : "Cross-family blind critic (select a CLI checker first)"}
         </label>
-        {p.checkers.map((chk) => (
+        {checkers.map((chk) => (
           <Button
             key={`${chk.label}:${chk.command}:${chk.args.join("\0")}`}
             size="xs"
