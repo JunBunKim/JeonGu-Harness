@@ -156,6 +156,16 @@ export const JEONGU_MIGRATIONS: ReadonlyArray<JeonGuMigration> = [
       }
     }),
   },
+  {
+    id: 7,
+    name: "WorkflowStepAuditCoverage",
+    apply: Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+      yield* sql`ALTER TABLE jeongu_workflow_step_audit ADD COLUMN executed_driver TEXT`;
+      yield* sql`ALTER TABLE jeongu_workflow_step_audit ADD COLUMN enforcement_tier TEXT`;
+      yield* sql`ALTER TABLE jeongu_workflow_step_audit ADD COLUMN checked_revision_hash TEXT`;
+      yield* sql`ALTER TABLE jeongu_workflow_step_audit ADD COLUMN mutated_during_check INTEGER NOT NULL DEFAULT 0`;
+    }),
+  },
 ];
 
 const JEONGU_MIGRATION_HEAD = Math.max(...JEONGU_MIGRATIONS.map((migration) => migration.id));

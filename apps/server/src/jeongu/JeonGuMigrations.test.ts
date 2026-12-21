@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import {
@@ -15,6 +16,7 @@ import {
   hasPendingJeonGuMigrations,
   runJeonGuMigrations,
 } from "./JeonGuMigrations.ts";
+import { resolveReviewCheckProvenance, WorkflowStepAuditStore } from "./workflowStepAudit.ts";
 
 const expectedJeonGuManifest = JEONGU_MIGRATIONS.map(
   (migration) => [migration.id, migration.name] as const,
@@ -31,6 +33,40 @@ const jeonGuSchemaNames = (type: "table" | "index") =>
   });
 
 describe("JeonGuMigrations", () => {
+  it.effect("keeps pre-v7 critic evidence unknown after migrating a live audit table", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE jeongu_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`;
+      for (const migration of JEONGU_MIGRATIONS.slice(0, 6)) {
+        yield* migration.apply(sql);
+        yield* sql`INSERT INTO jeongu_migrations VALUES (${migration.id}, ${migration.name}, 'then')`;
+      }
+      yield* sql`INSERT INTO jeongu_workflow_step_audit (run_id, step_name, role, read_only, thread_inherited, recorded_at)
+                 VALUES ('run', 'critic', 'critic', 1, 1, 'then')`;
+      yield* runJeonGuMigrations();
+      const rows = yield* (yield* WorkflowStepAuditStore).listForRun("run");
+      assert.deepInclude(rows[0]!, {
+        executedDriver: null,
+        checkedRevisionHash: null,
+        mutatedDuringCheck: false,
+      });
+      const evidence = resolveReviewCheckProvenance(
+        { stepName: "critic", label: "legacy", status: "pass", provenance: "cli" },
+        rows,
+        [],
+        "displayed",
+      );
+      assert.deepInclude(evidence, { enforcementTier: "unknown", coverage: "unknown" });
+      assert.isUndefined(evidence.freshThread);
+    }).pipe(
+      Effect.provide(
+        WorkflowStepAuditStore.layer.pipe(
+          Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+        ),
+      ),
+    ),
+  );
+
   it.effect("runs via runMigrations() without modifying effect_sql_migrations", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

@@ -2,7 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { WorkflowReviewCardData } from "@t3tools/contracts";
+import { WorkflowReviewCardData, type WorkflowReviewItem } from "@t3tools/contracts";
 import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -105,7 +105,11 @@ const feedRecord = (hash: NodeCrypto.Hash, ...parts: ReadonlyArray<string>): voi
   hash.update("\n");
 };
 
-export const computeDigestAsync = async (review: WorkflowReviewCardData): Promise<string> => {
+export type ReviewCoverage = Pick<WorkflowReviewCardData, "projectRoot" | "pinnedInputs"> & {
+  readonly items: ReadonlyArray<Pick<WorkflowReviewItem, "path" | "targetPath">>;
+};
+
+export const computeDigestAsync = async (review: ReviewCoverage): Promise<string> => {
   const hash = NodeCrypto.createHash("sha256");
   const rootRaw = review.projectRoot.trim();
   const realRoot = rootRaw ? await tryRealpath(rootRaw) : null;
@@ -166,7 +170,7 @@ export const computeDigestAsync = async (review: WorkflowReviewCardData): Promis
  * without blocking the event loop, and fails closed on I/O errors instead of hashing a constant.
  */
 export const computeReviewRevisionHash = (
-  review: WorkflowReviewCardData,
+  review: ReviewCoverage,
 ): Effect.Effect<string, WorkflowReviewHashError> =>
   Effect.tryPromise({
     try: () => computeDigestAsync(review),
@@ -181,13 +185,14 @@ export const computeReviewRevisionHash = (
 export function stampReviewProvenance(
   review: WorkflowReviewCardData,
   audits: ReadonlyArray<WorkflowStepAuditRecord>,
+  displayedRevisionHash: string,
 ): WorkflowReviewCardData {
   if (review.checks === undefined) return review;
   return {
     ...review,
     checks: review.checks.map((entry) => ({
       ...entry,
-      ...resolveReviewCheckProvenance(entry, audits, review.producerSteps),
+      ...resolveReviewCheckProvenance(entry, audits, review.producerSteps, displayedRevisionHash),
     })),
   };
 }

@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import { RunContext } from "../workflows/workflow.ts";
 import * as WorkflowAgents from "../workflows/WorkflowAgents.ts";
 import type * as WorkflowAgent from "../workflows/workflowAgent.ts";
+import type { ReviewCoverage } from "./workflowReview.ts";
 
 const READ_ONLY: WorkflowRolePolicy = {
   readOnly: true,
@@ -166,7 +167,12 @@ export const runGatedCritic = Effect.fn("team.gatedCritic")(function* <
     readonly result?: WorkflowAgent.CheckResult;
   }>;
   readonly makerFamily: string;
-  readonly critic: Readonly<{ project: string; brief: string; model: WorkflowAgents.AgentModel }>;
+  readonly critic: Readonly<{
+    project: string;
+    brief: string;
+    model: WorkflowAgents.AgentModel;
+    coverage?: ReviewCoverage;
+  }>;
   readonly invoke?: (
     launch: WorkflowAgent.AgentOptions<Verdict, Verdict>,
   ) => Effect.Effect<R, E, C>;

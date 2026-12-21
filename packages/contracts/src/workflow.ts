@@ -673,11 +673,27 @@ export const WorkflowReviewPinnedInput = Schema.Struct({
 });
 export type WorkflowReviewPinnedInput = typeof WorkflowReviewPinnedInput.Type;
 
+export const WorkflowReviewCheckCoverage = Schema.Literals([
+  "current",
+  "earlier_version",
+  "unknown",
+]);
+export type WorkflowReviewCheckCoverage = typeof WorkflowReviewCheckCoverage.Type;
+export const WorkflowReviewCheckEnforcementTier = Schema.Literals([
+  ...WorkflowEnforcementTier.literals,
+  "unknown",
+]);
+export type WorkflowReviewCheckEnforcementTier = typeof WorkflowReviewCheckEnforcementTier.Type;
+
 export const WorkflowReviewCheck = Schema.Struct({
   label: Schema.String,
   status: Schema.Literals(["pass", "warn", "fail"]),
   stepName: Schema.optional(Schema.String),
   provenance: Schema.Literals(["cli", "blind_critic", "self_claim"]),
+  enforcementTier: Schema.optional(WorkflowReviewCheckEnforcementTier),
+  freshThread: Schema.optional(Schema.Boolean),
+  coverage: Schema.optional(WorkflowReviewCheckCoverage),
+  checkedRevisionHash: Schema.optional(Schema.String),
   detail: Schema.optional(Schema.String),
   targetItemId: Schema.optional(Schema.String),
   sourcePath: Schema.optional(Schema.String),

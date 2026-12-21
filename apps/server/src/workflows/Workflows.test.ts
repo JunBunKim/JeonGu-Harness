@@ -5189,7 +5189,11 @@ it.effect(
           const [mH0, mH1] = yield* Effect.all([histId(0), histId(1)]);
           yield* db((s, tNow) =>
             Effect.all([
-              s`DELETE FROM jeongu_migrations WHERE id = 6`,
+              s`DELETE FROM jeongu_migrations WHERE id >= 6`,
+              s`ALTER TABLE jeongu_workflow_step_audit DROP COLUMN executed_driver`,
+              s`ALTER TABLE jeongu_workflow_step_audit DROP COLUMN enforcement_tier`,
+              s`ALTER TABLE jeongu_workflow_step_audit DROP COLUMN checked_revision_hash`,
+              s`ALTER TABLE jeongu_workflow_step_audit DROP COLUMN mutated_during_check`,
               s`DROP TABLE jeongu_workflow_step_threads`,
               s`ALTER TABLE jeongu_rollover_epochs DROP COLUMN thread_run_id`,
               s`INSERT INTO workflow_steps (run_id, name, kind, status, attempts, thread_id, turn_id, started_at, ended_at) VALUES (${p2.runId}, 'hist', 'agent', 'completed', 2, 'th-h1', 'h-1', ${tReq}, ${tNow})`,
