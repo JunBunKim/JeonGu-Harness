@@ -1,0 +1,164 @@
+// oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
+import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
+import type { WorkflowOpenQuestion, WorkflowRun } from "@t3tools/contracts";
+import { useMessages } from "gt-react";
+import type { ReactNode, ReactElement } from "react";
+import type { Bot } from "../team/team.logic";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import * as Review from "../workflows/reviewCard.logic";
+import type { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
+import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
+
+const pill = "max-w-full rounded-xl wrap-anywhere bg-muted px-3 py-1";
+const row = "flex flex-wrap items-center gap-1.5";
+const tile = (id: string) =>
+  `grid size-6 place-items-center rounded-lg border border-background text-2xs font-bold ${scopeAccent(id)}`;
+const coordinator = (bots: Bot[]) => bots.find((b) => b.primary);
+
+export function TeamHeading({ bots, title }: { bots: Bot[]; title: string }) {
+  const lead = coordinator(bots);
+  return (
+    <>
+      <div className="hidden shrink-0 items-center -space-x-0.5 empty:hidden sm:flex">
+        {bots.slice(0, 4).map((b) => (
+          <span key={b.id} role="img" aria-label={b.name} className={tile(b.id)}>
+            {projectTileMonogram(b.name)}
+          </span>
+        ))}
+        {bots.length > 4 && <span className="pl-2 text-xs">+{bots.length - 4}</span>}
+      </div>
+      <h1 className="min-w-0 truncate text-sm font-semibold"># {title}</h1>
+      {lead && (
+        <Badge variant="info" className="hidden lg:inline-flex">
+          <span className="max-w-48 truncate">1× ★ {lead.name} router</span>
+        </Badge>
+      )}
+    </>
+  );
+}
+
+export function ReadyCard(p: { bots: Bot[]; setup: ReactElement; chip: (s: string) => ReactNode }) {
+  const lead = coordinator(p.bots);
+  return (
+    <section className="m-auto w-full max-w-xl space-y-4 rounded-xl border bg-card p-5 text-center text-xs">
+      {p.bots.length ? (
+        <>
+          <h2 className="text-base font-semibold">Your team is ready</h2>
+          <div className={`${row} justify-center`}>
+            {p.bots.map((b) => (
+              <span key={b.id} className={pill}>
+                <strong>{b.name}</strong> · {b.job}
+              </span>
+            ))}
+          </div>
+          {lead && <p>Prompts route through {lead.name}, your Coordinator (1× router).</p>}
+          <div className={`${row} justify-center`}>
+            {["Plan the next milestone", "Review recent changes", "Summarize blockers"].map(p.chip)}
+          </div>
+        </>
+      ) : (
+        <>
+          <h2 className="text-sm font-semibold">This project doesn’t have a bot team yet.</h2>
+          <Button size="sm" render={p.setup}>
+            Open Setup
+          </Button>
+        </>
+      )}
+    </section>
+  );
+}
+
+export const assignedBot = ({ tags }: WorkflowRun) =>
+  (tags?.find((t) => t.startsWith("now:")) ?? tags?.find((t) => t.startsWith("bot:")))?.slice(4);
+
+const colors = { pass: "success", fail: "error", warn: "warning" } as const;
+
+export function RunCard(p: {
+  run: WorkflowRun;
+  questions: readonly WorkflowOpenQuestion[];
+  stale: ReturnType<typeof useLiveReviewCoverage>["isReviewCoverageInvalidated"];
+  selected: boolean;
+  onSelect: (preview?: WorkflowOpenQuestion, id?: string) => void;
+  action: ReactNode;
+}) {
+  const m = useMessages();
+  const { run, questions } = p;
+  const bot = assignedBot(run);
+  const step = run.progress?.step;
+  const failed = run.status === "stopped" && step?.status === "failed";
+  const state = failed ? "Failed" : run.status.charAt(0).toUpperCase() + run.status.slice(1);
+  const status = questions.length ? "Needs You" : run.status === "running" ? "Working" : state;
+  return (
+    <article
+      aria-current={p.selected}
+      className="relative mx-auto w-full max-w-4xl space-y-3 rounded-xl border bg-card p-3 text-xs wrap-anywhere hover:border-primary/50 aria-current:border-primary"
+    >
+      <button
+        type="button"
+        onClick={() => p.onSelect()}
+        className="block w-fit max-w-full cursor-pointer rounded-lg bg-primary/10 px-3 py-2 text-left after:absolute after:inset-0 after:z-10"
+      >
+        <strong className="text-sm">{run.title || run.workflow}</strong>
+        {run.promptSummary && <span className="mt-1 block">{run.promptSummary}</span>}
+      </button>
+      <details>
+        <summary className="relative z-20 w-fit cursor-pointer [&>span]:mr-1">
+          <Badge variant={questions.length || run.status === "paused" ? "warning" : "secondary"}>
+            {status}
+          </Badge>
+          {bot && <Badge variant="info">@{bot}</Badge>} {step?.name ?? run.detail}
+        </summary>
+        <p className="mt-1 text-muted-foreground">
+          {run.workflow} · {run.runId} {step && run.detail}
+        </p>
+      </details>
+      {questions.map((q) => {
+        const review = Review.parseReviewCardData(q.request);
+        if (!review) return null;
+        const stale = p.stale(q, review);
+        const hash = readWorkflowQuestion(q).revisionHash;
+        return (
+          <section
+            key={JSON.stringify([q.name, q.askingId, q.askedAt])}
+            className="space-y-2 rounded-lg border bg-background/60 p-3"
+          >
+            <h3 className="font-semibold">Sign-off</h3>
+            <p>{review.summary}</p>
+            {review.items.length > 0 && (
+              <div className={`relative z-20 ${row}`}>
+                <Button size="xs" variant="ghost" onClick={() => p.onSelect(q)}>
+                  Preview
+                </Button>
+                {review.items.map(({ id, label }) => (
+                  <Button key={id} size="xs" variant="outline" onClick={() => p.onSelect(q, id)}>
+                    <span className="max-w-40 truncate">{label}</span>
+                  </Button>
+                ))}
+              </div>
+            )}
+            {review.checks.map((check, i) => {
+              const key = JSON.stringify([check.label, check.stepName ?? i, check.targetItemId]);
+              const source = Review.REVIEW_PROVENANCE_META[check.provenance];
+              const tier = check.enforcementTier ?? (check.provenance === "cli" ? null : "unknown");
+              const coverage =
+                Review.REVIEW_COVERAGE_META[Review.effectiveReviewCoverage(check, hash, stale)];
+              return (
+                <div key={key} className={row}>
+                  <Badge variant={colors[check.status]}>{check.status}</Badge>
+                  {check.label}
+                  <Badge variant={source.variant}>{m(source.label)}</Badge>
+                  {tier && (
+                    <Badge variant="outline">{m(Review.REVIEW_ENFORCEMENT_LABEL[tier])}</Badge>
+                  )}
+                  <Badge variant={coverage.variant}>{m(coverage.label)}</Badge>
+                </div>
+              );
+            })}
+          </section>
+        );
+      })}
+      <div className="relative z-20 w-fit">{p.action}</div>
+    </article>
+  );
+}
