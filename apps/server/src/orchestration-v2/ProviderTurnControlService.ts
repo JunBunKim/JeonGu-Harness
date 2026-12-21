@@ -21,6 +21,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import { resolveBlindReviewPolicy } from "../mcp/blindReviewIsolation.ts";
 import * as EventSink from "./EventSink.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -432,6 +433,8 @@ export const layer: Layer.Layer<
             });
           }
           const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          const br = yield* resolveBlindReviewPolicy(projections, loaded.context.thread);
+          const hideSenderThreadId = br.isSenderBlocked(message);
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
@@ -454,6 +457,7 @@ export const layer: Layer.Layer<
                     text: message.text,
                     records: message.context?.records ?? [],
                   }),
+                  { hideSenderThreadId },
                 ),
                 attachments: message.attachments,
                 createdBy: message.createdBy,
@@ -461,7 +465,7 @@ export const layer: Layer.Layer<
                 ...(message.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: message.scheduledTaskId }),
-                ...(message.senderThreadId === undefined
+                ...(message.senderThreadId === undefined || hideSenderThreadId
                   ? {}
                   : { senderThreadId: message.senderThreadId }),
               },

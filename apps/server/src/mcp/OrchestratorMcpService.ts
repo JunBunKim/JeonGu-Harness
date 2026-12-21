@@ -145,7 +145,7 @@ import {
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
-import { resolveBlindReviewScope } from "./blindReviewIsolation.ts";
+import { type BlindReviewScope, resolveBlindReviewScope } from "./blindReviewIsolation.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -1153,6 +1153,7 @@ function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
+  blindReview: BlindReviewScope,
 ): OrchestratorMcpThreadListItem {
   return {
     threadId: shell.id,
@@ -1175,7 +1176,7 @@ function listItemFromShell(
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...threadBackgroundWork(shell),
     waitingForInput: shell.pendingRuntimeRequest !== null,
-    parentThreadId: shell.lineage.parentThreadId,
+    parentThreadId: blindReview.redactParent(shell.lineage.parentThreadId),
     relationshipToParent: shell.lineage.relationshipToParent,
     ...orchestratorMcpThreadReadOnly(shell),
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
@@ -1222,6 +1223,7 @@ function threadDetail(
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
+  blindReview: BlindReviewScope,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
@@ -1260,7 +1262,7 @@ function threadDetail(
         }),
     branch: projection.thread.branch,
     worktreePath: projection.thread.worktreePath,
-    parentThreadId: projection.thread.lineage.parentThreadId,
+    parentThreadId: blindReview.redactParent(projection.thread.lineage.parentThreadId),
     relationshipToParent: projection.thread.lineage.relationshipToParent,
     ...orchestratorMcpThreadReadOnly(projection.thread),
     ...(projection.thread.delegatedFrom == null
@@ -1476,9 +1478,17 @@ function timelineItem(input: {
   readonly maxChars: number;
   readonly textOffset?: number;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
+  readonly blindReview: BlindReviewScope;
 }): OrchestratorMcpThreadTimelineItem {
   const { item } = input.row;
-  const itemText = turnItemText(item);
+  const blkTarget =
+    (item.type === "fork" || item.type === "thread_created") &&
+    input.blindReview.isBlocked(item.targetThreadId);
+  const itemText = blkTarget
+    ? `Withheld ${item.type}.`
+    : item.type === "handoff" && input.blindReview.isReview
+      ? `${item.strategy} handoff to ${item.toProviderInstanceId}`
+      : turnItemText(item);
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
   const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
@@ -1501,6 +1511,7 @@ function timelineItem(input: {
       ? withoutWebhookUrlToken(activity.description)
       : undefined;
   const descriptionEnd = textPageEnd(description ?? null, 0, input.maxChars);
+  const senderThreadId = input.blindReview.redactParent(message?.senderThreadId ?? null);
   return {
     position: input.row.position,
     visibility: input.row.visibility,
@@ -1512,11 +1523,11 @@ function timelineItem(input: {
     createdBy:
       message === undefined ? null : idleCompactionOf(message) ? "system" : message.createdBy,
     creationSource: message?.creationSource ?? null,
-    ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+    ...(senderThreadId === null ? {} : { senderThreadId }),
     type: input.row.item.type,
     ...(operation === undefined ? {} : { fileOperation: operation }),
     status: input.row.item.status,
-    title: input.row.item.title,
+    title: blkTarget ? null : input.row.item.title,
     ...(description === undefined
       ? {}
       : { commandDescription: description.slice(0, descriptionEnd) }),
@@ -1884,6 +1895,7 @@ const make = Effect.gen(function* () {
         scope,
         threadId,
         `Thread ${threadId} is no longer available.`,
+        blindReview,
       );
     }
     yield* blindReview.assertAllowed(shell.id);
@@ -4348,7 +4360,7 @@ const make = Effect.gen(function* () {
         counted = page;
       }
       const currentThreadId = parent?.thread.id ?? null;
-      const rows = page.map((shell) => listItemFromShell(scope, shell, nowMs));
+      const rows = page.map((shell) => listItemFromShell(scope, shell, nowMs, blindReview));
       const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
       // A page cut short for size resumes at the first thread left out.
       const leftOut = page.at(kept);
@@ -4422,6 +4434,7 @@ const make = Effect.gen(function* () {
         shell,
         yield* Clock.currentTimeMillis,
         firstPage,
+        blindReview,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
@@ -4444,6 +4457,7 @@ const make = Effect.gen(function* () {
           row,
           maxChars,
           messagesByThreadId,
+          blindReview,
           ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
         })),
         newestFirst,

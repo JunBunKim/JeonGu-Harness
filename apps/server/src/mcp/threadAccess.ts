@@ -33,7 +33,7 @@ import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
-import { resolveBlindReviewScope } from "./blindReviewIsolation.ts";
+import * as BlindReview from "./blindReviewIsolation.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
@@ -96,10 +96,11 @@ const candidateThreadIds = (threadId: ThreadId, environmentId: EnvironmentId) =>
  * machine miss here too. The link hint is static: listing links probes peers.
  */
 export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")(function* (
-  threads: Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadShell">,
+  threads: Pick<Caller["threads"], "getThreadShell" | "getLineageAncestors">,
   scope: McpInvocationContext.McpInvocationScope,
   threadId: ThreadId,
   message: string,
+  resolved?: BlindReview.BlindReviewScope,
 ) {
   if ((threadId as string) === (scope.environmentId as string)) {
     return yield* new OrchestratorMcpFailure({
@@ -119,8 +120,18 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
       });
     }
   }
+  const caller =
+    scope.thread === undefined
+      ? null
+      : yield* threads.getThreadShell(scope.thread.threadId).pipe(Effect.orElseSucceed(() => null));
+  const blindReview =
+    resolved ??
+    (scope.thread !== undefined && caller === null
+      ? null
+      : yield* BlindReview.resolveBlindReviewPolicy(threads, caller));
   let suggested: ThreadId | null = null;
   for (const candidate of candidateThreadIds(threadId, scope.environmentId)) {
+    if (blindReview === null || blindReview.isBlocked(candidate)) continue;
     const shell = yield* threads.getThreadShell(candidate).pipe(Effect.orElseSucceed(() => null));
     if (shell !== null && shell.deletedAt === null) {
       suggested = candidate;
@@ -134,10 +145,6 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
     });
   }
   const mcpHint = suggested === null ? "" : ` Did you mean \`${suggested}\`?`;
-  const caller =
-    scope.thread === undefined
-      ? null
-      : yield* threads.getThreadShell(scope.thread.threadId).pipe(Effect.orElseSucceed(() => null));
   // A peer link's caller would be pointed at this machine's links, and a fenced one may not use them.
   const linksHint =
     scope.linkedEnvironments === false ||
@@ -355,7 +362,7 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
 >(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: ProjectionRecordFilter) {
   const context = yield* readCaller();
   const targetId = yield* resolveThreadId(context, threadId);
-  const blindReview = yield* resolveBlindReviewScope(context.threads, context.caller);
+  const blindReview = yield* BlindReview.resolveBlindReviewScope(context.threads, context.caller);
   yield* blindReview.assertAllowed(targetId, readableDelegatedTaskId(targetId));
   const shell = yield* context.threads.getThreadShell(targetId).pipe(Effect.mapError(unavailable));
   if (shell === null || shell.deletedAt !== null) {
@@ -364,6 +371,7 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
       context.scope,
       targetId,
       "The thread was not found.",
+      blindReview,
     );
   }
   const projection = yield* context.threads
@@ -381,7 +389,7 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
           : unavailable(),
       ),
     );
-  return { ...context, projection };
+  return { ...context, projection, blindReview };
 });
 
 // Return recoverable handles before common MCP client timeouts and T3 Connect's ~100 s idle drop.

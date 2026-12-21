@@ -258,16 +258,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     (input) => input.action === "status",
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const { projection } = yield* readThread(input.threadId, ["contextTransfers"]);
+        const { projection, blindReview } = yield* readThread(input.threadId, ["contextTransfers"]);
+        const ok = (t: (typeof projection.contextTransfers)[number]) =>
+          !blindReview.isBlocked(t.sourceThreadId) && !blindReview.isBlocked(t.targetThreadId);
         return {
-          transfers: projection.contextTransfers.map(
-            ({ id, sourceThreadId, targetThreadId, status }) => ({
+          transfers: projection.contextTransfers
+            .filter(ok)
+            .map(({ id, sourceThreadId, targetThreadId, status }) => ({
               id,
               sourceThreadId,
               targetThreadId,
               status,
-            }),
-          ),
+            })),
         };
       }),
     ),

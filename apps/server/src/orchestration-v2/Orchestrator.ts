@@ -112,6 +112,7 @@ import {
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
+import { resolveBlindReviewPolicy } from "../mcp/blindReviewIsolation.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
@@ -2240,6 +2241,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getHandoffItems(threadId, runIds)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
+  const blindReviewHideSender = (t: Pick<OrchestrationV2AppThread, "id" | "lineage">) =>
+    Effect.map(resolveBlindReviewPolicy(projectionStore, t), (s) => s.isSenderBlocked);
   // Only a thread that ran on several instances can hold a session another one compacted past,
   // and a command read keeps every run of such a thread.
   const readProviderThreadsRetiredByCompaction = (
@@ -3403,6 +3406,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                         coveredRuns.map((run) => run.id),
                       )),
                 ],
+                hideSenderThreadId: yield* blindReviewHideSender(projection.thread),
                 createdAt: now,
               })
               .pipe(
@@ -8031,6 +8035,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   .map((run) => run.id),
           ),
           runs: input.projection.runs,
+          hideSenderThreadId: yield* blindReviewHideSender(input.projection.thread),
           createdAt: now,
         })
         .pipe(mapDispatchError(input.command));
@@ -10442,6 +10447,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               strategy: "full_thread_summary",
               items: portableForkItems,
               runs: sourceProjection.runs,
+              hideSenderThreadId: yield* blindReviewHideSender(projection.thread),
               createdAt: now,
             })
             .pipe(
@@ -10605,6 +10611,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : "delta_since_target_last_seen",
               items: providerSwitchItems,
               runs: projection.runs,
+              hideSenderThreadId: yield* blindReviewHideSender(projection.thread),
               createdAt: now,
             })
             .pipe(
@@ -10743,6 +10750,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 mergeBackDeltaItems,
               ),
               deltaItems: mergeBackDeltaItems,
+              hideSenderThreadId: yield* blindReviewHideSender(projection.thread),
               createdAt: now,
             })
             .pipe(

@@ -103,6 +103,7 @@ import {
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { resolveBlindReviewPolicy } from "../mcp/blindReviewIsolation.ts";
 import { restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -1984,12 +1985,14 @@ export const layer: Layer.Layer<
                 ? { ...item, text: promptMessage.text }
                 : item,
             );
+      const blindReview = yield* resolveBlindReviewPolicy(projectionStore, projection.thread);
       const { promptText, promptAttachments, carriedSteerMessageIds } = yield* restartSteerPrompt({
         attempt,
         attempts: projection.attempts,
         providerMessage: promptMessage,
         manualResume,
         session,
+        hideSenderThreadId: blindReview.isSenderBlocked,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
@@ -2363,6 +2366,7 @@ export const layer: Layer.Layer<
                     strategy: "delta_since_target_last_seen",
                     items: historyWithPromptReference(missedItems),
                     runs: projection.runs,
+                    hideSenderThreadId: blindReview.isSenderBlocked,
                     createdAt: yield* DateTime.now,
                   }),
                 ];
@@ -2426,6 +2430,7 @@ export const layer: Layer.Layer<
             coveredRunOrdinals: { from, to },
             strategy: "full_thread_summary",
             runs: projection.runs,
+            hideSenderThreadId: blindReview.isSenderBlocked,
             items: [
               ...(boundary === 0
                 ? yield* ContextHandoffService.readInheritedHandoffItems(
@@ -2674,6 +2679,7 @@ export const layer: Layer.Layer<
             strategy: "full_thread_summary",
             items: sourceItems,
             runs: sourceProjection.runs,
+            hideSenderThreadId: blindReview.isSenderBlocked,
             createdAt,
           });
           const loaded = yield* loadFromProvider(
@@ -3848,7 +3854,7 @@ export const layer: Layer.Layer<
           ...(message.scheduledTaskId === undefined
             ? {}
             : { scheduledTaskId: message.scheduledTaskId }),
-          ...(message.senderThreadId === undefined
+          ...(message.senderThreadId === undefined || blindReview.isSenderBlocked(message)
             ? {}
             : { senderThreadId: message.senderThreadId }),
         },

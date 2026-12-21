@@ -779,16 +779,20 @@ export function withMessageSenderNote(
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
   },
   text: string,
+  options?: { readonly hideSenderThreadId?: boolean },
 ): string {
   const agent = message.createdBy === "agent";
+  const hide = options?.hideSenderThreadId === true;
   const note =
-    agent && message.linkedSender !== undefined
+    agent && !hide && message.linkedSender !== undefined
       ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.linkedSender.threadId)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user.]`
-      : agent && message.senderThreadId !== undefined
+      : agent && !hide && message.senderThreadId !== undefined
         ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.senderThreadId)} sent this message, not the user.]`
         : message.scheduledTaskId !== undefined
           ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
-          : agent && message.creationSource === "mcp"
+          : agent &&
+              (message.creationSource === "mcp" ||
+                (hide && (message.senderThreadId ?? message.linkedSender) !== undefined))
             ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
             : undefined;
   if (note === undefined || LEADING_COMMAND.test(text)) return text;
