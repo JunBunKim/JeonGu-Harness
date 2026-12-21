@@ -13,7 +13,7 @@ import {
   type ModelSelection,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  type OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpThreadListResult,
   type Project,
   OrchestratorMcpTarget,
@@ -2365,6 +2365,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         Effect.provide(
           layerOrchestratorMcp({
             settings: {
+              providerInstances: { [opencodeInstanceId]: { driver: "opencode", enabled: true } },
               favorites: [
                 { provider: codexInstanceId, model: "gpt-4" },
                 { provider: opencodeInstanceId, model: "oc/m10-previous" },
@@ -2511,6 +2512,152 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         ]);
       }),
     );
+    const go = "opencode-go/a";
+    const consoleModel = "opencode/b";
+    const openCode = (goUsed: number | null, consoleUsed: number): ServerProvider => {
+      const base = catalog[1]!;
+      const w = { kind: "weekly" as const, label: "Budget", usedPercent: consoleUsed };
+      return {
+        ...base,
+        models: [model(go, { aliases: ["go-alias"] }), model(consoleModel)],
+        usageLimits: {
+          checkedAt: base.checkedAt,
+          windows:
+            goUsed === null
+              ? [{ ...w, id: "unknown", modelIds: [] }]
+              : [
+                  { ...w, id: "go_monthly", usedPercent: goUsed },
+                  { ...w, id: "console", providerIds: ["opencode"] },
+                ],
+        },
+      };
+    };
+
+    it.effect("reports only differing OpenCode quotas in the catalog and alias search", () =>
+      Effect.gen(function* () {
+        const decode = Schema.decodeUnknownEffect(OrchestratorMcpCapabilitiesResult);
+        const spent = { quotaPoolState: "out" } as const;
+        for (const [goUsed, consoleUsed, pool, goOverride, consoleOverride] of [
+          [100, 20, "full", spent, {}],
+          [20, 100, "full", {}, spent],
+          [100, 100, "out", {}, {}],
+          [null, 100, "unknown", {}, {}],
+        ] as const) {
+          const providers = [openCode(goUsed, consoleUsed)];
+          const [cap] = (yield* decode(yield* capabilitiesWith(undefined, providers))).providers;
+          assert.equal(cap?.quotaPoolState, pool);
+          assert.equal(cap?.canRunChildTask, pool !== "out");
+          assert.deepEqual(cap?.models, [
+            { id: go, ...goOverride },
+            { id: consoleModel, ...consoleOverride },
+          ]);
+          const search = yield* decode(yield* capabilitiesWith("GO-ALIAS", providers));
+          assert.deepEqual(search.providers[0]?.models, [
+            { id: go, matchedAlias: true, ...goOverride },
+          ]);
+        }
+      }),
+    );
+
+    it.effect.each([true, false])(
+      "keeps local quota on the chosen account (spent first: %s)",
+      (first) =>
+        Effect.gen(function* () {
+          const spent = openCode(100, 20);
+          const other = {
+            ...openCode(20, 100),
+            instanceId: ProviderInstanceId.make("opencode-alt"),
+          };
+          const providers = first ? [spent, other] : [other, spent];
+          const driverKind = spent.driver;
+          const layer = layerIsolatedMcpEnvironment({
+            name: "mcp-quota",
+            providers,
+            adapters: [
+              makeStubAdapter(codexInstanceId),
+              ...providers.map((p) => makeStubAdapter(p.instanceId, p.driver)),
+            ],
+            settings: {
+              providerInstances: {
+                [codexInstanceId]: { driver: "codex", enabled: true },
+                [opencodeInstanceId]: { driver: driverKind, enabled: true },
+                [other.instanceId]: { driver: driverKind, enabled: true },
+              },
+            },
+          });
+          yield* Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make("parent:create"),
+              threadId: parentThreadId,
+              projectId,
+              title: "Parent",
+              modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            });
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make("parent:start"),
+              threadId: parentThreadId,
+              messageId: MessageId.make("parent:message"),
+              text: "Delegate",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+            });
+            const delegate = (target: OrchestratorMcpTarget, clientRequestId: string) =>
+              service.delegateTask(scope, {
+                target,
+                clientRequestId,
+                task: "Check",
+                mode: "async",
+              });
+            const pin = { providerInstanceId: opencodeInstanceId, model: "GO-ALIAS" };
+            const blocked = yield* delegate(pin, "pin").pipe(Effect.flip);
+            assert.equal(blocked.code, "provider_unavailable");
+            assert.equal(blocked.message, "opencode (GO-ALIAS) quota out.");
+            const byDriver = { driverKind, model: go };
+            if (first) {
+              const error = yield* delegate(byDriver, "driver").pipe(Effect.flip);
+              assert.equal(error.message, `opencode (${go}) quota out.`);
+            } else {
+              assert.equal(
+                (yield* delegate(byDriver, "driver")).providerInstanceId,
+                other.instanceId,
+              );
+            }
+            const target = { ...pin, model: consoleModel };
+            const consolePin = { ...target, providerInstanceId: other.instanceId };
+            const exhausted = yield* delegate(consolePin, "other").pipe(Effect.flip);
+            assert.equal(exhausted.code, "provider_unavailable");
+            assert.equal(exhausted.message, `${other.instanceId} (${consoleModel}) quota out.`);
+            const accepted = yield* delegate(target, "console");
+            assert.equal(accepted.providerInstanceId, opencodeInstanceId);
+            providers[first ? 0 : 1] = openCode(100, 100);
+            assert.equal(
+              (yield* delegate(target, "fresh").pipe(Effect.flip)).code,
+              "provider_unavailable",
+            );
+            assert.equal((yield* delegate(target, "console")).taskId, accepted.taskId);
+            providers[first ? 0 : 1] = openCode(null, 100);
+            assert.equal(
+              (yield* delegate(pin, "aggregate")).providerInstanceId,
+              opencodeInstanceId,
+            );
+            const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+            assert.equal(parent.subagents.length, first ? 2 : 3);
+          }).pipe(Effect.provide(layer));
+        }),
+    );
+
     it.effect("enforces live quota pools on capabilities and delegateTask", () =>
       Effect.gen(function* () {
         const w = { id: "w", kind: "weekly" as const, label: "W", usedPercent: 100 };
@@ -2540,6 +2687,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           const q = { task: "T", mode: "async" as const, target, clientRequestId: "qo" };
           const err = yield* svc.delegateTask(scope, q).pipe(Effect.flip);
           assert.equal(err.code, "provider_unavailable");
+          assert.equal(err.message, `${codexInstanceId} (gpt-6) quota out.`);
           const ut = { ...target, providerInstanceId: claudeId };
           const uq = { ...q, target: ut, clientRequestId: "qu" };
           yield* svc.delegateTask(scope, uq).pipe(Effect.result);
@@ -2549,7 +2697,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     );
   });
 
-  it.effect.each(["already advertised", "newly advertised", "still unavailable"] as const)(
+  it.effect.each(["already advertised", "newly advertised", "still unavailable", "stale"] as const)(
     "rechecks a delegated model that is %s",
     (availability) =>
       Effect.gen(function* () {
@@ -2601,7 +2749,16 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           Effect.provide(
             layerOrchestratorMcp({
               providers: [
-                provider(availability === "already advertised" ? model : "muse-spark-1.3"),
+                availability === "stale"
+                  ? {
+                      ...provider(model),
+                      usageLimits: {
+                        checkedAt: "2026-06-17T00:00:00Z",
+                        windows: [],
+                        zeroSpendCap: true,
+                      },
+                    }
+                  : provider(availability === "already advertised" ? model : "muse-spark-1.3"),
               ],
               wrapProviderRegistry: (real) =>
                 ProviderRegistry.ProviderRegistry.of({

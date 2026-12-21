@@ -2263,7 +2263,7 @@ it.effect(
     ),
 );
 
-it.effect("with no policy here, a linked call reads nothing there before it launches", () =>
+it.effect("with no policy here, a linked call checks quota and preserves inherited effort", () =>
   recordingForwarded((forwarded) =>
     Effect.gen(function* () {
       const { delegate } = yield* linkedLaptop({
@@ -2273,7 +2273,8 @@ it.effect("with no policy here, a linked call reads nothing there before it laun
       });
       const result = yield* delegate({});
       expect(result.isError, result.text).toBe(false);
-      expect(count(forwarded, "orchestrator_capabilities")).toBe(0);
+      expect(forwarded[0]).toBe("orchestrator_capabilities");
+      expect(count(forwarded, "orchestrator_capabilities")).toBe(1);
       expect(count(forwarded, "t3_thread_launch")).toBe(1);
       expect(result.reply?.dispatch).toEqual({
         model: "gpt-5.4",
@@ -2282,6 +2283,95 @@ it.effect("with no policy here, a linked call reads nothing there before it laun
       });
     }),
   ),
+);
+
+it.effect.each([
+  {
+    policy: false,
+    driver: "opencode",
+    blocked: "opencode-go/a",
+    sibling: "opencode/b",
+    id: "go_monthly",
+  },
+  {
+    policy: true,
+    driver: "antigravity",
+    blocked: "gemini-probe",
+    sibling: "claude-probe",
+    id: "gemini-weekly",
+  },
+])(
+  "checks linked $driver model quotas before forwarding (policy: $policy)",
+  ({ policy, driver, blocked, sibling, id }) =>
+    recordingForwarded((forwarded) =>
+      Effect.gen(function* () {
+        const providerInstanceId = ProviderInstanceId.make(driver);
+        const window = { id, label: "Budget", kind: "weekly" as const, usedPercent: 100 };
+        const provider: ServerProvider = {
+          ...boxClaude,
+          driver: ProviderDriverKind.make(driver),
+          instanceId: providerInstanceId,
+          models: [
+            { ...describedModel(blocked, []), aliases: ["spent"] },
+            describedModel(sibling, []),
+          ],
+          usageLimits: {
+            checkedAt: boxClaude.checkedAt,
+            windows: [window, { ...window, id: "budget", modelIds: [sibling], usedPercent: 20 }],
+          },
+        };
+        const alternate = {
+          ...provider,
+          instanceId: ProviderInstanceId.make("other"),
+          usageLimits: { checkedAt: boxClaude.checkedAt, windows: [] },
+        };
+        const { thread, delegate, a } = yield* linkedLaptop({
+          policy,
+          providers: [provider, alternate],
+        });
+        for (const target of [
+          { providerInstanceId, model: blocked },
+          { providerInstanceId, model: "SPENT" },
+          { driverKind: driver, model: blocked },
+        ]) {
+          const result = yield* delegate(target);
+          expect(count(forwarded, "t3_thread_launch")).toBe(0);
+          expect(result.failure).toMatchObject({
+            code: "provider_unavailable",
+            message: `${driver} (${target.model}) quota out.`,
+          });
+        }
+        expect(yield* Ref.get(thread.launches)).toHaveLength(0);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
+          0,
+        );
+        const target = { driverKind: driver, model: sibling };
+        const first = yield* delegate(target, "once");
+        expect(first.isError, first.text).toBe(false);
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toMatchObject({
+          instanceId: providerInstanceId,
+          model: sibling,
+        });
+        yield* Ref.set(thread.providers, [
+          {
+            ...provider,
+            usageLimits: { checkedAt: boxClaude.checkedAt, windows: [{ ...window, id: "shared" }] },
+          },
+          alternate,
+        ]);
+        const refused = yield* delegate(target, "fresh");
+        expect(refused.failure).toMatchObject({
+          code: "provider_unavailable",
+          message: `${driver} (${sibling}) quota out.`,
+        });
+        expect(count(forwarded, "t3_thread_launch")).toBe(1);
+        const replay = yield* delegate(target, "once");
+        expect(replay.isError, replay.text).toBe(false);
+        expect(replay.reply?.taskId).toBe(first.reply?.taskId);
+        expect(new Set(yield* Ref.get(thread.launches)).size).toBe(1);
+        expect(count(forwarded, "t3_thread_launch")).toBe(2);
+      }),
+    ),
 );
 
 it.effect("follows an open task again after the laptop restarts", () =>
