@@ -1,7 +1,10 @@
 import { trimUnescapedCliArgEdges } from "@t3tools/contracts";
+import { isWindowsRenameLock } from "@t3tools/shared/atomicWrite";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Schedule from "effect/Schedule";
 
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import {
@@ -235,8 +238,11 @@ export const materializePiT3McpExtension = Effect.fn("materializePiT3McpExtensio
   const fs = yield* FileSystem.FileSystem;
   yield* fs.makeDirectory(cacheDir, { recursive: true });
   const dest = piT3McpExtensionDestPath(cacheDir);
-  const existing = yield* fs.readFileString(dest).pipe(Effect.orElseSucceed(() => ""));
-  if (existing !== PI_T3_MCP_EXTENSION_SOURCE) {
+  const isCurrent = fs.readFileString(dest).pipe(
+    Effect.map((existing) => existing === PI_T3_MCP_EXTENSION_SOURCE),
+    Effect.orElseSucceed(() => false),
+  );
+  if (!(yield* isCurrent)) {
     // Concurrent pi launches read this file: stage it in a per-call directory
     // and rename so readers and other writers never see a partial file.
     yield* Effect.scoped(
@@ -244,7 +250,22 @@ export const materializePiT3McpExtension = Effect.fn("materializePiT3McpExtensio
         const stagingDir = yield* fs.makeTempDirectoryScoped({ directory: cacheDir });
         const staging = `${stagingDir.replace(/\\/g, "/")}/${PI_T3_MCP_EXTENSION_FILENAME}`;
         yield* fs.writeFileString(staging, PI_T3_MCP_EXTENSION_SOURCE);
-        yield* fs.rename(staging, dest).pipe(Effect.retry({ times: 3 }));
+        const replace = fs.rename(staging, dest);
+        if ((yield* HostProcess.Platform) !== "win32") {
+          return yield* replace.pipe(Effect.retry({ times: 3 }));
+        }
+        // Windows refuses to replace a file a pi process has open, even one another launch just
+        // wrote with this content.
+        yield* replace.pipe(
+          Effect.catchIf(isWindowsRenameLock, (error) =>
+            Effect.flatMap(isCurrent, (current) => (current ? Effect.void : Effect.fail(error))),
+          ),
+          Effect.retry({
+            times: 100,
+            schedule: Schedule.spaced("20 millis"),
+            while: isWindowsRenameLock,
+          }),
+        );
       }),
     );
   }

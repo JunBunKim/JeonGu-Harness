@@ -649,6 +649,19 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
         Effect.scoped,
         Effect.uninterruptible,
       );
+      // Windows stops deleting a release at its running codex.exe. What is left is no install, but its
+      // folder still moves out of the way; startup sweeps it. A file that cannot be read is not missing.
+      if (platform === "win32" && (yield* fs.exists(destination))) {
+        const complete =
+          (yield* fs.exists(path.join(destination, ".install-complete.json"))) &&
+          (yield* fs.exists(path.join(destination, "codex-package.json")));
+        if (!complete) {
+          yield* fs.rename(
+            destination,
+            path.join(managedDirectory, `.install-${yield* random.uuidV4()}`),
+          );
+        }
+      }
       if (yield* fs.exists(destination)) {
         const existing = yield* completedRelease(release.version);
         const record = yield* readRecord(
