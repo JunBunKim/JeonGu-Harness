@@ -25,12 +25,12 @@ Audited directly across `docs/user/`, `packages/contracts/`, `packages/client-ru
 
 ## 2. Candidate Additive UX Backlog (Verified Gaps / Extensions vs. `8b2794c6f9`)
 
-*(Note: prior candidate `UX-7` — editable workspace Markdown tab with inline comments — was moved to Section 1 and dropped after verifying `apps/web/src/components/files/FilePreviewPanel.tsx` already implements file editing, rendered/raw Markdown toggling, and line-range inline comments.)*
+_(Note: prior candidate `UX-7` — editable workspace Markdown tab with inline comments — was moved to Section 1 and dropped after verifying `apps/web/src/components/files/FilePreviewPanel.tsx` already implements file editing, rendered/raw Markdown toggling, and line-range inline comments.)_
 
 ### Track A — From Orca (`1.4.313`, observed in local PC install)
 
 1. **UX-1 · Background Windows GUI Control (Focus-Safe)**
-   - **Outcome:** Build beyond passive user-triggered `SnapShot` captures (`apps/desktop/src/snapShot/SnapShotAccessibility.ts`) so agents can drive native Windows desktop apps (Blender, local creative/media tools, external browsers) via UI Automation / WinForms / user32 window messages *without stealing foreground focus or pointer*, returning a compact indexed accessibility tree and measured `delivery: "background" | "foreground"`. Focus-stealing actions refuse unless explicitly approved.
+   - **Outcome:** Build beyond passive user-triggered `SnapShot` captures (`apps/desktop/src/snapShot/SnapShotAccessibility.ts`) so agents can drive native Windows desktop apps (Blender, local creative/media tools, external browsers) via UI Automation / WinForms / user32 window messages _without stealing foreground focus or pointer_, returning a compact indexed accessibility tree and measured `delivery: "background" | "foreground"`. Focus-stealing actions refuse unless explicitly approved.
    - **Candidate seam:** New desktop-control toolkit beside `preview_*` / `device_*`, reusing accessibility patterns from `apps/desktop/src/snapShot/SnapShotAccessibility.ts` + explicit desktop permission gate (Windows desktop surface; gracefully flagged unavailable on web/mobile).
 
 2. **UX-2 · Multi-Pane Desktop Split Workspace & Quiet Non-Focus-Stealing File/Diff Tabs**

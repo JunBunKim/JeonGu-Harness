@@ -20,12 +20,16 @@
 // running past the timeout is killed with its process group and reported as
 // TIMEOUT. A rerun on exactly the files of the last passing run prints that
 // run's summary.
+//
+// On Windows the check step runs in batches, and the summary names i18n and
+// knip as not run instead of failing on them.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
@@ -61,6 +65,12 @@ const GiB = 1024 ** 3;
 // allow one step per two cores and per 6 GiB of available memory.
 export const defaultConcurrency = (cores: number, availableBytes: number) =>
   Math.max(1, Math.min(Math.floor(cores / 2), Math.floor(availableBytes / (6 * GiB))));
+
+// JeonGu caps an agent's processes on Windows at 8 GB each (apps/server/src/process/windowsJob.ts),
+// and one Oxlint process over apps/web needs more. Its React Compiler rules take 7.4 GB on
+// ChatView.tsx by itself, so a component file this large shares its process with no other file.
+const CHECK_BATCH_FILES = 300;
+const LARGE_COMPONENT_BYTES = 200_000;
 
 export type Outcome = "pass" | "FAIL" | "TIMEOUT";
 
@@ -668,6 +678,53 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           ...affectedDirs,
           ...code.filter((file) => !affectedDirs.some((dir) => file.startsWith(`${dir}/`))),
         ];
+  const checkArgs = ["check", "--no-fmt", "--no-error-on-unmatched-pattern"];
+  const checkInBatches = Effect.gen(function* () {
+    const listed = yield* gitPaths(root, "ls-files", [
+      "--cached",
+      "--others",
+      "--exclude-standard",
+    ]);
+    const targets = listed.filter(
+      (file) =>
+        CODE.test(file) &&
+        !file.startsWith(".repos/") &&
+        (checkPaths.length === 0 ||
+          checkPaths.some((checked) => file === checked || file.startsWith(`${checked}/`))),
+    );
+    const large = yield* Effect.filter(
+      targets.filter((file) => file.endsWith(".tsx")),
+      (file) =>
+        fs.stat(inRoot(file)).pipe(
+          Effect.map((info) => info.size > LARGE_COMPONENT_BYTES),
+          Effect.orElseSucceed(() => false),
+        ),
+      { concurrency: 16 },
+    );
+    const rest = targets.filter((file) => !large.includes(file));
+    const batches = [...large.map((file) => [file]), ...Arr.chunksOf(rest, CHECK_BATCH_FILES)];
+    const results = yield* Effect.forEach(batches, (batch, index) =>
+      // The .cmd shim behind `vp exec effect-tsgo` cuts off at 8,191 characters.
+      vp(
+        ["exec", "node", "node_modules/@effect/tsgo/dist/effect-tsgo.cjs", "vp"].concat(
+          checkArgs,
+          batch,
+        ),
+      ).pipe(
+        Effect.map(({ ok, output }) => ({
+          ok,
+          output: `batch ${index + 1}/${batches.length}: ${batch.length === 1 ? batch[0] : `${batch.length} files`}\n${output}`,
+        })),
+      ),
+    );
+    return {
+      ok: results.every((result) => result.ok),
+      output: results.map((result) => result.output).join("\n"),
+    };
+  }).pipe(
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    Effect.catch((error) => Effect.succeed({ ok: false, output: String(error) })),
+  );
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
   const checkAllowlistMonotonic = Effect.fnUntraced(
@@ -736,20 +793,16 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       ? [
           {
             // Lint rules, type errors and the Effect rules, which only this build of Oxlint has.
-            ...command("check", [
-              "exec",
-              "effect-tsgo",
-              "vp",
-              "check",
-              "--no-fmt",
-              "--no-error-on-unmatched-pattern",
-              ...checkPaths,
-            ]),
+            name: "check",
+            run:
+              platform === "win32"
+                ? checkInBatches
+                : vp(["exec", "effect-tsgo", "vp", ...checkArgs, ...checkPaths]),
             weight: concurrency,
           },
         ]
       : []),
-    ...(runKnip ? [command("knip", ["run", "knip:check"])] : []),
+    ...(runKnip && platform !== "win32" ? [command("knip", ["run", "knip:check"])] : []),
     ...(files.some(
       (file) => file.startsWith("apps/server/src/") || file === "scripts/check-jeongu-wiring.ts",
     )
@@ -761,7 +814,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(affected.includes("@t3tools/shared") || files.includes("scripts/generate-html-render.ts")
       ? [command("HTML preview assets", ["run", "html-render:generate", "--check"])]
       : []),
-    ...(runI18n ? [command("i18n", ["run", "i18n:check"])] : []),
+    ...(runI18n && platform !== "win32" ? [command("i18n", ["run", "i18n:check"])] : []),
     ...(affected.includes("@t3tools/marketing")
       ? [command("astro check", ["run", "--filter", "@t3tools/marketing", "typecheck"])]
       : []),
@@ -830,6 +883,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
+  if (platform === "win32") {
+    if (runI18n) summary.push("  i18n (translations): postponed");
+    if (runKnip) summary.push("  knip (unused code): not run here, needs more than 8 GB");
+  }
   yield* Console.log(`\n${summary.join("\n")}`);
 
   if (results.some((result) => result.outcome !== "pass")) return false;
