@@ -19,6 +19,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as Workflows from "../workflows/Workflows.ts";
+import { makeRequireBotsOn } from "./botsGate.ts";
 import { computeRolePolicyEnforcementTier, WorkflowRolePolicyStore } from "./workflowRolePolicy.ts";
 import {
   appendRoomLogLine,
@@ -84,6 +85,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const environment = yield* ServerEnvironment.ServerEnvironment;
+  const requireBotsOn = yield* makeRequireBotsOn;
   const roomLogLocks = yield* KeyedLock.make<string>();
 
   const requireProject = (projectId: WorkflowStartInput["projectId"]) =>
@@ -107,6 +109,7 @@ const make = Effect.gen(function* () {
 
   return WorkflowTeamRoom.of({
     startRoomRun: Effect.fn("WorkflowTeamRoom.startRoomRun")(function* (input) {
+      yield* requireBotsOn;
       const prompt = input.prompt.trim();
       if (!prompt) return yield* failInput("Prompt must not be empty.");
       const key = input.idempotencyKey.trim();
@@ -153,6 +156,7 @@ const make = Effect.gen(function* () {
       );
     }),
     appendRoomNote: Effect.fn("WorkflowTeamRoom.appendRoomNote")(function* (input) {
+      yield* requireBotsOn;
       const note = input.note.trim();
       if (!note) return yield* failInput("Room note must not be empty.");
       if (note.length > MAX_NOTE_CHARS) {

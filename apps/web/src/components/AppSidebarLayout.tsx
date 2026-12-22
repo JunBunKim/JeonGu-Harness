@@ -51,6 +51,7 @@ import {
   useActiveScope,
 } from "./jeongu/JeonGuScopeRail";
 import { JEONGU_SCOPE_RAIL_WIDTH_PX } from "./jeongu/jeonguScopeRail.logic";
+import { useBotsEnabled } from "./jeongu/useBotsEnabled";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
@@ -328,7 +329,13 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
   };
 }
 
-function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
+function SidebarControl({
+  showSidebar,
+  showScopes,
+}: {
+  readonly showSidebar: boolean;
+  readonly showScopes: boolean;
+}) {
   const gt = useGT();
   const router = useRouter();
   const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
@@ -426,7 +433,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
           side="bottom"
         />
       ) : null}
-      {showSidebar ? <JeonGuNarrowScopeSwitcher /> : null}
+      {showScopes ? <JeonGuNarrowScopeSwitcher /> : null}
     </div>
   );
 }
@@ -440,6 +447,7 @@ export function AppSidebarLayout({
 }) {
   const gt = useGT();
   const activeScope = useActiveScope();
+  const showScopes = useBotsEnabled() && showSidebar;
   const sidebarArea = workspaceAreaProps("sidebar", 0, gt`Threads`);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
@@ -460,7 +468,7 @@ export function AppSidebarLayout({
   // A clamped drag may not change width, so viewport changes need a separate subscription.
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
   const isNarrowViewport = useMediaQuery("(max-width: 767px)");
-  const scopeRailWidth = showSidebar && !isNarrowViewport ? JEONGU_SCOPE_RAIL_WIDTH_PX : 0;
+  const scopeRailWidth = showScopes && !isNarrowViewport ? JEONGU_SCOPE_RAIL_WIDTH_PX : 0;
   const [brandWidth, setBrandWidth] = useState(0);
   const interfaceFontSize = useClientSettings((settings) => settings.fontSizeInterface);
   const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(brandWidth, interfaceFontSize);
@@ -490,7 +498,7 @@ export function AppSidebarLayout({
   const sidebarProviderStyle = {
     "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     "--scope-rail-width": `${scopeRailWidth}px`,
-    "--narrow-scope-switcher-offset": showSidebar && isNarrowViewport ? "5.375rem" : "0px",
+    "--narrow-scope-switcher-offset": showScopes && isNarrowViewport ? "5.375rem" : "0px",
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     ...windowControlsInsetStyle,
   } as CSSProperties;
@@ -507,7 +515,9 @@ export function AppSidebarLayout({
         <JeonGuPanelCoordination scope={activeScope} />
         {showSidebar ? (
           <>
-            <JeonGuScopeRail reserveTrafficLights={isMacosDesktop && !isWindowFullscreen} />
+            {showScopes ? (
+              <JeonGuScopeRail reserveTrafficLights={isMacosDesktop && !isWindowFullscreen} />
+            ) : null}
             <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
             <Sidebar
               side="left"
@@ -542,7 +552,7 @@ export function AppSidebarLayout({
         {children}
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
-        <SidebarControl showSidebar={showSidebar} />
+        <SidebarControl showSidebar={showSidebar} showScopes={showScopes} />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

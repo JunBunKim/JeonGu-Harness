@@ -12,6 +12,7 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import {
+  type ActiveScope,
   parseScopeSearchParam,
   projectTileMonogram,
   resolveActiveScope,
@@ -20,6 +21,7 @@ import {
   summarizeScopeRail,
 } from "./jeonguScopeRail.logic";
 import { resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
+import { useBotsEnabled } from "./useBotsEnabled";
 
 type Attention = { readonly needsYou: number; readonly active: number };
 const pipLabel = (base: string, { needsYou, active }: Attention) =>
@@ -39,7 +41,9 @@ function ScopePip({ needsYou, active }: Attention) {
   );
 }
 
-export function useActiveScope() {
+/** Always the normal code view while bots are off, whatever `/bots` or `?scope=` the address has. */
+export function useActiveScope(): ActiveScope {
+  const botsOn = useBotsEnabled();
   const pathname = useLocation({ select: (l) => l.pathname });
   const searchScope = useLocation({
     select: (l) => parseScopeSearchParam((l.search as Record<string, unknown>).scope),
@@ -47,7 +51,7 @@ export function useActiveScope() {
   const validKeys = new Set(
     useSidebarProjectGroups().flatMap((g) => (g.archived || g.isScratch ? [] : [g.projectKey])),
   );
-  return resolveActiveScope(pathname, validKeys, searchScope);
+  return botsOn ? resolveActiveScope(pathname, validKeys, searchScope) : { kind: "code" };
 }
 
 export function useScopeSummary() {

@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import { OFF } from "../workflows/Workflows.ts";
+import { makeRequireBotsOn } from "./botsGate.ts";
 import {
   boundLogId,
   expectedProjectTeamWorkflowName,
@@ -81,6 +82,7 @@ export class WorkflowTeamSetup extends Context.Service<
 const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
+  const requireBotsOn = yield* makeRequireBotsOn;
   const setupLocks = yield* KeyedLock.make<string>();
   const workflowLocks = yield* KeyedLock.make<string>();
 
@@ -166,6 +168,7 @@ const make = Effect.gen(function* () {
     }),
 
     applyTeamBlueprint: Effect.fn("WorkflowTeamSetup.applyTeamBlueprint")(function* (input) {
+      yield* requireBotsOn;
       const validated = TeamBlueprint.validateTeamBlueprint(input.blueprint);
       if (!validated.ok) return yield* failInput(validated.problem);
       const expectedHash = input.expectedScriptSha256.toLowerCase();
@@ -206,6 +209,7 @@ const make = Effect.gen(function* () {
     }),
 
     retireBot: Effect.fn("WorkflowTeamSetup.retireBot")(function* (input) {
+      yield* requireBotsOn;
       const botId = input.botId.trim();
       if (!isSafeBotId(botId)) return yield* failInput("Invalid botId.");
       const { id, root, workflowName, workflowFileName } = yield* requireProject(input.projectId);
@@ -242,6 +246,7 @@ const make = Effect.gen(function* () {
     }),
 
     restoreRetiredBot: Effect.fn("WorkflowTeamSetup.restoreRetiredBot")(function* (input) {
+      yield* requireBotsOn;
       const archiveId = input.archiveId.trim();
       if (!TeamBlueprint.ARCHIVE_ID_PATTERN.test(archiveId))
         return yield* failInput("Invalid archiveId.");

@@ -21,6 +21,7 @@ import * as Stream from "effect/Stream";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import * as WorkflowEngine from "../workflows/WorkflowEngine.ts";
@@ -214,14 +215,19 @@ describe("WorkflowTeamSetup", () => {
         Effect.succeed(
           roots[id] ? Option.some({ id, workspaceRoot: roots[id] } as never) : Option.none(),
         );
-      const layer = Layer.provide(
-        WorkflowTeamSetup.layer,
-        Layer.mergeAll(
-          stub(ProjectService.ProjectService, { getById }),
-          mkDefsStub(j(base, "workflows"), savedDefs, state),
-        ),
-      );
-      const setup = yield* Effect.provide(WorkflowTeamSetup.WorkflowTeamSetup, layer);
+      const makeSetup = (settings: Parameters<typeof ServerSettings.layerTest>[0]) =>
+        Effect.provide(
+          WorkflowTeamSetup.WorkflowTeamSetup,
+          Layer.provide(
+            WorkflowTeamSetup.layer,
+            Layer.mergeAll(
+              stub(ProjectService.ProjectService, { getById }),
+              ServerSettings.layerTest(settings),
+              mkDefsStub(j(base, "workflows"), savedDefs, state),
+            ),
+          ),
+        );
+      const setup = yield* makeSetup({ botsEnabled: true });
       const scan = (projectId: ProjectId) => setup.scanWorkspaceForSetup({ projectId });
       const s0 = yield* scan(pGit);
       eq(
@@ -243,6 +249,13 @@ describe("WorkflowTeamSetup", () => {
         setup.retireBot({ projectId: pGit, botId, archiveWorkflow });
       const hash = hashOf(s0.workflowName);
 
+      const botsOff = yield* makeSetup({});
+      const save = { projectId: pGit, blueprint: BP, expectedScriptSha256: hash };
+      inc(yield* failMsg(botsOff.applyTeamBlueprint(save)), "Bots are off");
+      const retiring = { projectId: pGit, botId: "copywriter" };
+      inc(yield* failMsg(botsOff.retireBot(retiring)), "Bots are off");
+      const restoring = { projectId: pGit, archiveId: "a" };
+      inc(yield* failMsg(botsOff.restoreRetiredBot(restoring)), "Bots are off");
       inc(yield* failMsg(apply(pGit, "0".repeat(64))), "digest");
       assert.equal(savedDefs.size, 0);
       state.failNextSave = true;
