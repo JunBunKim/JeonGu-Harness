@@ -7023,7 +7023,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       "hash-object",
       "-t",
       "tree",
-      (yield* HostProcess.Platform) === "win32" ? "NUL" : "/dev/null",
+      // Git for Windows opens this too, but reads "NUL" as a file in a nested project's folder.
+      "/dev/null",
     ]);
     return stdout.trim();
   });
