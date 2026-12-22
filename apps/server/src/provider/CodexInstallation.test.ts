@@ -71,8 +71,8 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
       script(
         `#!/bin/sh\nprintf '%s\\n' "$*" >> '${probeLog}'\ncase "$1" in\n--version) ${input.local.versionFails ? "exit 1" : `printf '%s\\n' 'codex-cli ${input.local.version}'`};;\napp-server) exit ${input.local.appServerFails ? "1" : "0"};;\nesac\n`,
         [
-          `if "%~1"=="--version" >>"${probeLog}" echo --version`,
-          `if "%~1"=="app-server" >>"${probeLog}" echo app-server %~2`,
+          "set args=%*",
+          `>>"${probeLog}" echo %args:"=%`,
           `if "%~1"=="--version" ${input.local.versionFails ? "exit /b 1" : `echo codex-cli ${input.local.version}`}`,
           `if "%~1"=="app-server" exit /b ${input.local.appServerFails ? "1" : "0"}`,
         ],
