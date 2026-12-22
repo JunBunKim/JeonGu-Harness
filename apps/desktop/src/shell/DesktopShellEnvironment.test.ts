@@ -25,6 +25,9 @@ import * as DesktopShellEnvironment from "./DesktopShellEnvironment.ts";
 
 vi.mock("node:os", { spy: true });
 
+// Windows finds its temp folder through the environment these tests replace.
+const temporaryDirectory = NodeOS.tmpdir();
+
 const textEncoder = new TextEncoder();
 const cacheCodec = Schema.fromJsonString(
   Schema.Struct({
@@ -126,7 +129,8 @@ function runShellEnvironment(input: {
     DesktopEnvironment.DesktopEnvironment,
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const stateDir = input.stateDir ?? (yield* fs.makeTempDirectoryScoped());
+      const stateDir =
+        input.stateDir ?? (yield* fs.makeTempDirectoryScoped({ directory: temporaryDirectory }));
       return DesktopEnvironment.DesktopEnvironment.of({
         platform: input.platform,
         stateDir,
@@ -770,7 +774,8 @@ describe("DesktopShellEnvironment", () => {
         ];
 
         for (const testCase of cases) {
-          const home = yield* fileSystem.makeTempDirectoryScoped();
+          // A drive letter's colon would split this POSIX PATH.
+          const home = (yield* fileSystem.makeTempDirectoryScoped()).replace(/^[A-Za-z]:/, "");
           if (testCase.localBin) {
             yield* fileSystem.makeDirectory(`${home}/.local/bin`, { recursive: true });
           }
@@ -976,7 +981,7 @@ describe("DesktopShellEnvironment", () => {
 
   it.effect("replaces a Path-spelled Windows PATH instead of adding a second key", () =>
     Effect.gen(function* () {
-      const env: NodeJS.ProcessEnv = { Path: "C:\\Windows\\System32" };
+      const env: NodeJS.ProcessEnv = { Path: "C:\\Windows\\System32", Java_Home: "C:\\jdk" };
 
       yield* runShellEnvironment({
         env,
@@ -987,7 +992,12 @@ describe("DesktopShellEnvironment", () => {
             : "",
       });
 
-      assert.deepEqual(env, { PATH: "C:\\Shell\\Bin;C:\\Windows\\System32" });
+      // Windows itself folds the two spellings of JAVA_HOME into one variable.
+      assert.deepEqual(env, {
+        PATH: "C:\\Shell\\Bin;C:\\Windows\\System32",
+        Java_Home: "C:\\jdk",
+        JAVA_HOME: "C:\\jdk",
+      });
     }),
   );
 });
