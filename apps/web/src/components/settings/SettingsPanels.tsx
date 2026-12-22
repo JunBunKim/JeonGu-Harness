@@ -671,6 +671,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit ? [gt`Quit shortcut`] : []),
     ...(isTextGenerationModelDirty ? [gt`Text generation model`] : []),
+    ...(settings.autoRetitleThreads !== DEFAULT_UNIFIED_SETTINGS.autoRetitleThreads
+      ? [gt`Automatic thread titles`]
+      : []),
     ...(settings.threadTitleInstructions !== DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions
       ? [gt`Thread title instructions`]
       : []),
@@ -791,6 +794,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       confirmThreadUnpin: DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin,
       confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
+      autoRetitleThreads: DEFAULT_UNIFIED_SETTINGS.autoRetitleThreads,
       threadTitleInstructions: DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions,
       sidebarRowLayout: DEFAULT_UNIFIED_SETTINGS.sidebarRowLayout,
       sidebarRowLayoutSetAt: localSidebarRowLayoutSetAt(),
@@ -1940,6 +1944,29 @@ export function DiffsSettingsPanel() {
   );
 }
 
+function AutoThreadTitlesRow() {
+  const setting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...setting("auto-thread-titles")}
+      settingKeys={["autoRetitleThreads"]}
+      description={gt`Retitle a thread when your later messages change its goal. Titles you typed stay. Each check is an extra request to the text generation model. New threads get a first title either way.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["autoRetitleThreads"]}
+          checked={settings.autoRetitleThreads}
+          onCheckedChange={(checked) => updateSettings({ autoRetitleThreads: Boolean(checked) })}
+          aria-label={gt`Automatic thread titles`}
+        />
+      }
+    />
+  );
+}
+
 function PromptSuggestionsRow() {
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
@@ -2429,6 +2456,7 @@ export function ThreadsSettingsPanel() {
             )
           }
         />
+        <AutoThreadTitlesRow />
         <PromptSuggestionsRow />
         <AdvancedSettings
           targetIds={[

@@ -236,4 +236,40 @@ describe("JeonGuMigrations", () => {
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect("marks threads a scheduled task made, not threads it only posted into", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: BUILD_MIGRATION_HEAD });
+      const at = "2026-12-20T00:00:00.000Z";
+      const store = (id: string, version: number, type: string, commandId: string) => sql`
+        INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json, application_event_version)
+        VALUES (${`${id}:${version}`}, 'thread', ${id}, ${version}, ${type}, ${at}, ${commandId}, 'user', ${`{"id":"${id}","lineage":{"rootThreadId":"${id}"}}`}, '{}', 2)
+      `;
+      for (const id of ["made", "posted-into"]) {
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+          VALUES (${id}, 'project', ${id}, 'codex', 'full-access', 'default', ${at}, ${at}, ${`{"id":"${id}","lineage":{"rootThreadId":"${id}"}}`})
+        `;
+      }
+      yield* store("made", 1, "thread.created", "scheduled-task:task:1");
+      yield* store("made", 2, "thread.metadata-updated", "command:rename");
+      yield* store("posted-into", 1, "thread.created", "command:launch");
+      yield* store("posted-into", 2, "thread.metadata-updated", "scheduled-task:task:2");
+
+      yield* runJeonGuMigrations();
+      const marked = yield* sql<{ readonly source: string }>`
+        SELECT thread_id AS source FROM orchestration_v2_projection_threads
+        WHERE json_extract(payload_json, '$.lineage.scheduledTask') = 1
+        UNION ALL
+        SELECT event_id FROM orchestration_events
+        WHERE json_extract(payload_json, '$.lineage.scheduledTask') = 1
+        ORDER BY source
+      `;
+      assert.deepStrictEqual(
+        marked.map((row) => row.source),
+        ["made", "made:1", "made:2"],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });

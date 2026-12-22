@@ -1132,6 +1132,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("generated thread titles source control content default provider")],
   },
   {
+    id: "auto-thread-titles",
+    title: msg("Automatic thread titles"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("rename retitle regenerate update new goal topic")],
+  },
+  {
     id: "prompt-suggestions",
     title: msg("Suggest next prompt"),
     to: "/settings/threads",

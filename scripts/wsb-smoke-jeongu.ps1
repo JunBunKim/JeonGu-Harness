@@ -12,7 +12,7 @@ param(
     # The highest id in JEONGU_MIGRATIONS for each build. The main database version can match on both.
     [int]$ExpectedPreviousDatabaseVersion = 4,
 
-    [int]$ExpectedDatabaseVersion = 7,
+    [int]$ExpectedDatabaseVersion = 8,
 
     [string]$T3InstallerPath = "C:\Users\junny\Downloads\T3-Code-0.1.15-nightly.20261206.5799-x64.exe",
 

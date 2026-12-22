@@ -6,6 +6,7 @@ import {
   type RunId,
 } from "@t3tools/contracts";
 
+import { isWorkflowAgentThread } from "../orchestration-v2/DispatchPolicy.ts";
 import type { OwnerTitleLock } from "./ownerTitleLock.ts";
 
 export function isEligibleOwnerTurnMessage(
@@ -38,14 +39,21 @@ export function isEligibleOwnerRun(input: {
   );
 }
 
+/** A workflow step or a scheduled task's own thread, whose title names that work. */
+export function isAutomationThread(thread: OrchestrationV2AppThread): boolean {
+  return isWorkflowAgentThread(thread) || thread.lineage.scheduledTask === true;
+}
+
 export function isAutoRetitleThreadEligible(thread: OrchestrationV2AppThread): boolean {
   return (
     thread.archivedAt === null &&
     thread.deletedAt === null &&
     thread.lineage.relationshipToParent === null &&
     thread.lineage.sideChat !== true &&
-    thread.titleRenamed === false &&
-    thread.titleRegeneration == null
+    thread.titleRegeneration == null &&
+    // A moved or imported title arrives without its owner's lock, so only a generated one may change.
+    (thread.historyOrigin !== "v1_import" || thread.titleRenamed === false) &&
+    !isAutomationThread(thread)
   );
 }
 

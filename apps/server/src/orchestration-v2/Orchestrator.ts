@@ -152,6 +152,7 @@ import * as Stream from "effect/Stream";
 import {
   isAutoRetitleRunCurrent,
   isAutoRetitleThreadEligible,
+  isAutomationThread,
   shouldScheduleAutoRetitle,
 } from "../jeongu/autoRetitle.ts";
 import { getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
@@ -4825,6 +4826,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         relationshipToParent: null,
         rootThreadId: command.threadId,
         ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
+        ...(command.initialMessage?.scheduledTaskId === undefined ? {} : { scheduledTask: true }),
       },
       forkedFrom: null,
       createdAt: now,
@@ -5927,7 +5929,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const refusal =
         ownerLock !== null
           ? `Thread ${command.threadId} has an owner-locked title ("${ownerLock.lockedTitle}") and cannot be modified by an agent.`
-          : thread.titleRenamed === true
+          : isAutomationThread(thread)
             ? `Thread ${command.threadId} has a protected title ("${thread.title}") and cannot be modified by an agent.`
             : thread.titleRegeneration != null
               ? `Thread ${command.threadId} has a pending title regeneration and cannot be modified by an agent.`
@@ -5985,7 +5987,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const ownerLock = yield* readOwnerTitleLock(command.threadId).pipe(
           mapDispatchError(command),
         );
-        if (ownerLock !== null || thread.titleRenamed === true) {
+        if (ownerLock !== null || isAutomationThread(thread)) {
           regenerationCompleteMode = "clear_blocked";
         }
       } else if (command.title !== undefined && command.title !== thread.title) {

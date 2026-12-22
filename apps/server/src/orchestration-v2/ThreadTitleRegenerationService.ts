@@ -26,6 +26,7 @@ import {
   filterAutoRetitleContextMessages,
   isAutoRetitleRunCurrent,
   isAutoRetitleThreadEligible,
+  isAutomationThread,
 } from "../jeongu/autoRetitle.ts";
 import { decideAutoRetitle, getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -335,7 +336,7 @@ const make = Effect.gen(function* () {
       }
 
       if (input.kind.type === "regenerate" && input.kind.initiatedBy !== "owner") {
-        if (projection.thread.titleRenamed === true) {
+        if (isAutomationThread(projection.thread)) {
           return { status: "unchanged" as const };
         }
         if (Option.isSome(sqlClient)) {
