@@ -632,6 +632,7 @@ describe("EventSink-transactional background auto-retitler", () => {
       for (const b of blocked) {
         runs.push({ ...b, run: yield* x.addRun(b.t, b.id, 2, "Turn2", { a: "A2", em: 1 }) });
       }
+      const rFirst = yield* x.addRun(parent, "r:m:first", 1, "Turn1", { a: "A1", em: 1 });
       const rOk1 = yield* x.addRun(tOk, "r:m:ok1", 1, "Turn1", {
         a: "A1",
         em: 1,
@@ -645,6 +646,7 @@ describe("EventSink-transactional background auto-retitler", () => {
       for (const b of runs) {
         assert.isTrue(Option.isNone(yield* x.outbox.get(effId(b.run.id))));
       }
+      assert.isTrue(Option.isNone(yield* x.outbox.get(effId(rFirst.id))));
       assert.isTrue(Option.isNone(yield* x.outbox.get(effId(rOk1.id))));
       assert.isTrue(Option.isSome(yield* x.outbox.get(effId(rOk2.id))));
       for (const b of runs) {
