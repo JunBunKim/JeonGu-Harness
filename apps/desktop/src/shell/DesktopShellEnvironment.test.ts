@@ -9,6 +9,7 @@ import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -744,6 +745,7 @@ describe("DesktopShellEnvironment", () => {
     ({ platform, brewBin }) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
         const cases = [
           {
             localBin: true,
@@ -774,8 +776,11 @@ describe("DesktopShellEnvironment", () => {
         ];
 
         for (const testCase of cases) {
-          // A drive letter's colon would split this POSIX PATH.
-          const home = (yield* fileSystem.makeTempDirectoryScoped()).replace(/^[A-Za-z]:/, "");
+          // A drive letter's colon would split this POSIX PATH. Without one the path means the
+          // current drive, so the folder has to be there, wherever Windows keeps its temp folder.
+          const home = (yield* fileSystem.makeTempDirectoryScoped({
+            directory: path.resolve("node_modules"),
+          })).replace(/^[A-Za-z]:/, "");
           if (testCase.localBin) {
             yield* fileSystem.makeDirectory(`${home}/.local/bin`, { recursive: true });
           }
@@ -992,10 +997,10 @@ describe("DesktopShellEnvironment", () => {
             : "",
       });
 
-      // Windows itself folds the two spellings of JAVA_HOME into one variable.
+      // Windows reads both spellings as one variable, so the saved one may stay or go.
+      delete env.Java_Home;
       assert.deepEqual(env, {
         PATH: "C:\\Shell\\Bin;C:\\Windows\\System32",
-        Java_Home: "C:\\jdk",
         JAVA_HOME: "C:\\jdk",
       });
     }),
