@@ -5,7 +5,9 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
 import {
   acpClientExecuteDisposition,
@@ -282,8 +284,12 @@ describe("acpPermissionDisposition", () => {
       });
       const outsideFile = path.join(outside, "existing.ts");
       yield* fileSystem.writeFileString(outsideFile, "outside");
-      yield* fileSystem.symlink(outsideFile, path.join(workspace, "linked-file.ts"));
-      yield* fileSystem.symlink(outside, path.join(workspace, "linked-directory"));
+      const windows = NodePath.sep === "\\";
+      // A junction needs no rights on Windows; a file link does.
+      if (symlinksSupported) {
+        yield* fileSystem.symlink(outsideFile, path.join(workspace, "linked-file.ts"));
+      }
+      NodeFS.symlinkSync(outside, path.join(workspace, "linked-directory"), "junction");
 
       const realPolicy: AcpRuntimePolicy = {
         runtimeMode: "full-access",
@@ -296,13 +302,11 @@ describe("acpPermissionDisposition", () => {
         },
       };
 
-      assert.equal(
-        acpPermissionDisposition(
-          realPolicy,
-          permissionRequest("edit", [{ path: "linked-file.ts" }]),
-        ),
-        "deny",
-      );
+      const edit = (target: string) =>
+        acpPermissionDisposition(realPolicy, permissionRequest("edit", [{ path: target }]));
+      if (symlinksSupported) assert.equal(edit("linked-file.ts"), "deny");
+      // Windows opens `linked-directory.` as `linked-directory`.
+      if (windows) assert.equal(edit("linked-directory.\\existing.ts"), "deny");
       assert.equal(
         acpPermissionDisposition(
           realPolicy,
@@ -316,7 +320,8 @@ describe("acpPermissionDisposition", () => {
           realPolicy,
           permissionRequest("edit", [{ path: "linked-directory/../escaped-file.ts" }]),
         ),
-        "deny",
+        // Windows drops `linked-directory/..` before following the link, so this stays inside.
+        windows ? "allow" : "deny",
         "physical symlink traversal must be resolved before parent segments",
       );
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -335,7 +340,7 @@ describe("acpPermissionDisposition", () => {
       const workspaceLink = path.join(workspaceLinkParent, "workspace-link");
       yield* fileSystem.makeDirectory(path.join(workspace, "src"), { recursive: true });
       yield* fileSystem.writeFileString(path.join(workspace, "src", "existing.ts"), "existing");
-      yield* fileSystem.symlink(workspace, workspaceLink);
+      NodeFS.symlinkSync(workspace, workspaceLink, "junction");
 
       const realPolicy: AcpRuntimePolicy = {
         runtimeMode: "full-access",

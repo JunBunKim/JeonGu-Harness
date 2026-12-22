@@ -89,6 +89,8 @@ function acpCheckablePath(value: unknown): string | undefined {
   if (typeof value !== "string" || value.trim().length === 0 || value.includes("\0")) {
     return undefined;
   }
+  // Windows drops dots and spaces that end a name, but realpath keeps them and so misses a link.
+  if (NodePath.sep === "\\" && /[^\\/.][. ]+(?:[\\/]|$)/.test(value)) return undefined;
   if (NodePath.isAbsolute(value)) return value;
   if (value.startsWith("~") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)) return undefined;
   if (NodePath.sep === "/" && value.includes("\\")) return undefined;

@@ -754,6 +754,12 @@ export const make = Effect.gen(function* () {
   };
   stripAppImagePaths(env);
   const inherited = { ...env };
+  if (environment.platform === "win32") {
+    // Windows ignores case in names, this copy doesn't, and the patch deletes each name it misses.
+    for (const [name, value] of Object.entries(env)) {
+      if (name.toUpperCase() in ShellEnvironmentPatch.fields) inherited[name.toUpperCase()] = value;
+    }
+  }
   const key = encodeCacheKey([
     environment.platform,
     environment.homeDirectory,

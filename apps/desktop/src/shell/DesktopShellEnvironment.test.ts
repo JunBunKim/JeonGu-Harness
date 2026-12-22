@@ -9,6 +9,7 @@ import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -24,6 +25,9 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopShellEnvironment from "./DesktopShellEnvironment.ts";
 
 vi.mock("node:os", { spy: true });
+
+// Windows finds its temp folder through the environment these tests replace.
+const temporaryDirectory = NodeOS.tmpdir();
 
 const textEncoder = new TextEncoder();
 const cacheCodec = Schema.fromJsonString(
@@ -126,7 +130,8 @@ function runShellEnvironment(input: {
     DesktopEnvironment.DesktopEnvironment,
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const stateDir = input.stateDir ?? (yield* fs.makeTempDirectoryScoped());
+      const stateDir =
+        input.stateDir ?? (yield* fs.makeTempDirectoryScoped({ directory: temporaryDirectory }));
       return DesktopEnvironment.DesktopEnvironment.of({
         platform: input.platform,
         stateDir,
@@ -740,6 +745,7 @@ describe("DesktopShellEnvironment", () => {
     ({ platform, brewBin }) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
         const cases = [
           {
             localBin: true,
@@ -770,7 +776,11 @@ describe("DesktopShellEnvironment", () => {
         ];
 
         for (const testCase of cases) {
-          const home = yield* fileSystem.makeTempDirectoryScoped();
+          // A drive letter's colon would split this POSIX PATH. Without one the path means the
+          // current drive, so the folder has to be there, wherever Windows keeps its temp folder.
+          const home = (yield* fileSystem.makeTempDirectoryScoped({
+            directory: path.resolve("node_modules"),
+          })).replace(/^[A-Za-z]:/, "");
           if (testCase.localBin) {
             yield* fileSystem.makeDirectory(`${home}/.local/bin`, { recursive: true });
           }
@@ -976,7 +986,7 @@ describe("DesktopShellEnvironment", () => {
 
   it.effect("replaces a Path-spelled Windows PATH instead of adding a second key", () =>
     Effect.gen(function* () {
-      const env: NodeJS.ProcessEnv = { Path: "C:\\Windows\\System32" };
+      const env: NodeJS.ProcessEnv = { Path: "C:\\Windows\\System32", Java_Home: "C:\\jdk" };
 
       yield* runShellEnvironment({
         env,
@@ -987,7 +997,12 @@ describe("DesktopShellEnvironment", () => {
             : "",
       });
 
-      assert.deepEqual(env, { PATH: "C:\\Shell\\Bin;C:\\Windows\\System32" });
+      // Windows reads both spellings as one variable, so the saved one may stay or go.
+      delete env.Java_Home;
+      assert.deepEqual(env, {
+        PATH: "C:\\Shell\\Bin;C:\\Windows\\System32",
+        JAVA_HOME: "C:\\jdk",
+      });
     }),
   );
 });

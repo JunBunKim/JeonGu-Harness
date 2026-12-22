@@ -2786,11 +2786,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         allowNonZeroExit: true,
         onSpawn,
       });
+      // Git reports a workspace holding only untracked files as './'. Windows lets it remove that
+      // folder, empty or not, on every pass; other systems refuse, which fails the clean.
+      const workspaceIsEmpty = fileSystem.readDirectory(input.cwd).pipe(
+        Effect.map((entries) => entries.length === 0),
+        Effect.orElseSucceed(() => false),
+      );
       let cleaned = yield* clean;
       // Removing a new .gitignore exposes the files it hid; clean again until nothing is left.
       for (
         let pass = 1;
-        pass < 4 && cleaned.exitCode === 0 && /^Removing /m.test(cleaned.stdout);
+        pass < 4 && cleaned.exitCode === 0 && /^Removing (?!\.\/$)/m.test(cleaned.stdout);
         pass++
       ) {
         yield* recreateWorkspace;
@@ -2804,7 +2810,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           args: [...longPaths, "clean", "-dn", "--", ...scope],
           env: { LC_ALL: "C" },
         });
-        if (/^Would remove /m.test(remaining.stdout)) {
+        if (
+          /^Would remove (?!\.\/$)/m.test(remaining.stdout) ||
+          (/^Would remove \.\/$/m.test(remaining.stdout) && !(yield* workspaceIsEmpty))
+        ) {
           yield* resetIndex;
           return yield* new VcsProcessExitError({
             operation,
@@ -2820,10 +2829,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const emptiedWorkspace =
           cleaned.exitCode === 1 &&
           /^warning: failed to remove \.\/: [^\n]+$/.test(cleaned.stderr.trim()) &&
-          (yield* fileSystem.readDirectory(input.cwd).pipe(
-            Effect.map((entries) => entries.length === 0),
-            Effect.orElseSucceed(() => false),
-          ));
+          (yield* workspaceIsEmpty);
         if (!emptiedWorkspace) {
           yield* resetIndex;
           return yield* new VcsProcessExitError({
