@@ -68,6 +68,15 @@ const effId = (r: C.RunId) => `effect:command:auto-thread-title:${r}:thread-titl
 const doneCid = (r: C.RunId) => cid(`command:auto-thread-title:${r}:title-complete`);
 const lockOf = (t: C.ThreadId) =>
   getOwnerTitleLock(t).pipe(Effect.map((l) => l?.lockedTitle ?? null));
+const automationLineage = (
+  id: string,
+  kind: "workflowStep" | "scheduledTask",
+): C.OrchestrationV2AppThread["lineage"] => ({
+  parentThreadId: null,
+  relationshipToParent: null,
+  rootThreadId: C.ThreadId.make(id),
+  [kind]: true,
+});
 type S = { s: string };
 type GenFn = TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
 type ROpt = { a?: string; st?: "running"; at?: C.RunAttemptId; tk?: string; sr?: string; em?: 1 };
@@ -399,13 +408,45 @@ describe("EventSink-transactional background auto-retitler", () => {
       assert.equal(yield* lockOf(tPend), "OwnBoth");
       const bE = yield* x.outbox.listByCommandId(cid("c:both"));
       assert.isFalse(bE.some((e) => e.request.type === "thread-title.generate"));
-      const tPre = yield* x.seed("t:pre", "Hand", true);
-      assert.isNull(yield* lockOf(tPre));
-      assert.equal((yield* Effect.flip(x.mcp(tPre, "No"))).code, "invalid_request");
-      assert.equal((yield* Effect.flip(x.mcp(tPre))).code, "invalid_request");
-      yield* x.reg(tPre, yield* x.meta(tPre, "c:pre:blk"), "agent");
-      const p = yield* x.th(tPre);
-      assert.deepEqual([p.title, p.titleRenamed, p.titleRegeneration], ["Hand", true, null]);
+      const tPre = yield* x.seed("t:pre", "Handoff", true);
+      yield* x.addRun(tPre, "r:pre1", 1, "Posted here", { tk: "task:other" });
+      yield* x.mcp(tPre, "Agent Named");
+      assert.deepEqual([(yield* x.th(tPre)).title, yield* lockOf(tPre)], ["Agent Named", null]);
+      const tWf = yield* x.seed("t:wf", "Kept", true, {
+        lineage: automationLineage("t:wf", "workflowStep"),
+      });
+      const tSch = C.ThreadId.make("t:sch");
+      yield* x.o.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: cid("c:sch:create"),
+        threadId: tSch,
+        projectId: pid,
+        title: "Kept",
+        titleRenamed: true,
+        modelSelection: { instanceId: F.TEST_PROVIDER_INSTANCE_ID, model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        initialMessage: {
+          messageId: mid("m:sch"),
+          text: "Nightly",
+          attachments: [],
+          scheduledTaskId: C.ScheduledTaskId.make("task:own"),
+        },
+      });
+      const calls = h.gen.mock.calls.length;
+      for (const own of [tWf, tSch]) {
+        assert.equal((yield* Effect.flip(x.mcp(own, "No"))).code, "invalid_request");
+        assert.equal((yield* Effect.flip(x.mcp(own))).code, "invalid_request");
+        yield* x.reg(own, yield* x.meta(own, `c:${own}:blk`), "agent");
+        const p = yield* x.th(own);
+        assert.deepEqual([p.title, p.titleRegeneration], ["Kept", null]);
+        assert.isUndefined(p.lastTitleRegeneration);
+      }
+      assert.equal(h.gen.mock.calls.length, calls);
       yield* x.reg(t, yield* x.meta(t, "c:lk:blk"), "agent");
       const lk = yield* x.th(t);
       assert.deepEqual([lk.title, lk.titleRegeneration, yield* lockOf(t)], ["Own", null, "Own"]);
@@ -555,7 +596,13 @@ describe("EventSink-transactional background auto-retitler", () => {
     return Effect.gen(function* () {
       const x = yield* makeOps;
       const parent = yield* x.seed("t:m:parent", "Parent", false);
-      const tPre = yield* x.seed("t:m:pre", "Pre", true);
+      const tWf = yield* x.seed("t:m:wf", "Step", true, {
+        lineage: automationLineage("t:m:wf", "workflowStep"),
+      });
+      const tSch = yield* x.seed("t:m:sch", "Nightly", true, {
+        lineage: automationLineage("t:m:sch", "scheduledTask"),
+      });
+      const tMoved = yield* x.seed("t:m:moved", "Moved", undefined, { historyOrigin: "v1_import" });
       const tLk = yield* x.seed("t:m:lk", "Init", false);
       yield* lockOwnerThreadTitle({ threadId: tLk, title: "Init", lockedBy: "owner" });
       assert.deepEqual([(yield* x.th(tLk)).titleRenamed, yield* lockOf(tLk)], [false, "Init"]);
@@ -571,9 +618,11 @@ describe("EventSink-transactional background auto-retitler", () => {
           sideChat: true,
         },
       });
-      const tOk = yield* x.seed("t:m:ok", "Eligible", false);
+      const tOk = yield* x.seed("t:m:ok", "Agent started", true);
       const blocked = [
-        { t: tPre, id: "r:m:pre", title: "Pre" },
+        { t: tWf, id: "r:m:wf", title: "Step" },
+        { t: tSch, id: "r:m:sch", title: "Nightly" },
+        { t: tMoved, id: "r:m:moved", title: "Moved" },
         { t: tLk, id: "r:m:lk", title: "Init" },
         { t: tArch, id: "r:m:arch", title: "Arch" },
         { t: tSub, id: "r:m:sub", title: "Sub" },
@@ -583,7 +632,11 @@ describe("EventSink-transactional background auto-retitler", () => {
       for (const b of blocked) {
         runs.push({ ...b, run: yield* x.addRun(b.t, b.id, 2, "Turn2", { a: "A2", em: 1 }) });
       }
-      const rOk1 = yield* x.addRun(tOk, "r:m:ok1", 1, "Turn1", { a: "A1", em: 1 });
+      const rOk1 = yield* x.addRun(tOk, "r:m:ok1", 1, "Turn1", {
+        a: "A1",
+        em: 1,
+        tk: "task:other",
+      });
       const rOk2 = yield* x.awaitEnqueued(
         effId(C.RunId.make("r:m:ok2")),
         x.addRun(tOk, "r:m:ok2", 2, "Turn2", { a: "A2", em: 1 }),
@@ -599,9 +652,7 @@ describe("EventSink-transactional background auto-retitler", () => {
         assert.equal((yield* x.th(b.t)).title, b.title);
       }
       assert.equal(h.gen.mock.calls.length, 0);
-      for (const b of runs.filter(
-        (entry) => entry.t === tLk || entry.t === tSub || entry.t === tSide,
-      )) {
+      for (const b of runs.filter((entry) => entry.t !== tArch)) {
         const directId = cid(`c:m:direct:${b.id}`);
         yield* x.o.dispatch({
           type: "thread.title.regeneration.complete",

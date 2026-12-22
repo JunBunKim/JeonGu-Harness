@@ -39,6 +39,7 @@ import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import { lockOwnerThreadTitle } from "../jeongu/ownerTitleLock.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import { expandHomePath } from "../os-jank.ts";
@@ -963,6 +964,12 @@ const launchTitle = (title: Option.Option<string>, message: string) =>
     }),
   });
 
+/** Agents' shells carry their thread's id. So do the app's own terminals, where the owner types. */
+const inOwnerShell = Effect.map(
+  HostProcess.Environment,
+  (env) => !env.T3CODE_THREAD_ID?.trim() || env.TERM_PROGRAM === "t3code",
+);
+
 const launchWorkspaceStrategy = (input: {
   readonly worktree: Option.Option<string>;
   readonly branch: Option.Option<string>;
@@ -1180,6 +1187,17 @@ const threadStartCommand = Command.make("start", {
             },
             ThreadLaunchResult,
           );
+          // The launch tool also serves agents, so it has no way to ask for an owner lock.
+          if (Option.isSome(flags.title) && !flags.generateTitle && (yield* inOwnerShell)) {
+            yield* lockOwnerThreadTitle({ threadId: launched.threadId, title }).pipe(
+              Effect.catchTags({
+                SqlError: (error) =>
+                  Console.error(
+                    `Started, but its title is not protected from changes: ${error.message}`,
+                  ),
+              }),
+            );
+          }
           if (flags.wait && launched.runId !== null) {
             if (!flags.json) yield* Console.error(`Thread ${launched.threadId}`);
             return yield* finishRun(tools, {

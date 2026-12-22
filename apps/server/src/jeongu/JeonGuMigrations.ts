@@ -166,6 +166,35 @@ export const JEONGU_MIGRATIONS: ReadonlyArray<JeonGuMigration> = [
       yield* sql`ALTER TABLE jeongu_workflow_step_audit ADD COLUMN mutated_during_check INTEGER NOT NULL DEFAULT 0`;
     }),
   },
+  {
+    id: 8,
+    name: "MarkScheduledTaskThreads",
+    apply: Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+      const tables = yield* sql`
+        SELECT name FROM sqlite_master WHERE type = 'table'
+          AND name IN ('orchestration_events', 'orchestration_v2_projection_threads')
+      `;
+      if (tables.length < 2) return;
+      const made = sql`
+        SELECT stream_id FROM orchestration_events
+        WHERE aggregate_kind = 'thread' AND event_type = 'thread.created'
+          AND command_id >= 'scheduled-task:' AND command_id < 'scheduled-task;'
+      `;
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.lineage.scheduledTask', json('true'))
+        WHERE thread_id IN (${made}) AND json_type(payload_json, '$.lineage.scheduledTask') IS NULL
+      `;
+      // The source events too, so rebuilding projections cannot drop the mark.
+      yield* sql`
+        UPDATE orchestration_events
+        SET payload_json = json_set(payload_json, '$.lineage.scheduledTask', json('true'))
+        WHERE aggregate_kind = 'thread' AND event_type LIKE 'thread.%' AND stream_id IN (${made})
+          AND json_type(payload_json, '$.lineage') = 'object'
+          AND json_type(payload_json, '$.lineage.scheduledTask') IS NULL
+      `;
+    }),
+  },
 ];
 
 const JEONGU_MIGRATION_HEAD = Math.max(...JEONGU_MIGRATIONS.map((migration) => migration.id));
