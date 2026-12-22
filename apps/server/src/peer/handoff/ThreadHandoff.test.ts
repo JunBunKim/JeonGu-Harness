@@ -39,6 +39,7 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../../http.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
+import * as DispatchPolicy from "../../orchestration-v2/DispatchPolicy.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -208,7 +209,7 @@ const layerOrchestration = (
       }),
     ),
     { databaseLayer: layerDatabase },
-  );
+  ).pipe(Layer.provide(DispatchPolicy.layerUncheckedForTest));
   return ThreadManagement.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
     Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),

@@ -1613,6 +1613,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         .pipe(Effect.exit);
       assert.equal(Exit.isFailure(steered), scenario.rejected);
       assert.equal((yield* turn.awaitTerminal()).status, scenario.end);
+      if (scenario.rejected || scenario.recorded) {
+        yield* harness.awaitEventOf("steer.updated", (event) => event.status === "completed");
+      }
       assert.deepEqual(
         harness.eventsOf("steer.updated").map((event) => ({
           messageId: event.messageId,

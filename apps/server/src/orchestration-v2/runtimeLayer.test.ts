@@ -4598,6 +4598,8 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent replies", (it) => 
         detail: "",
         reply:
           "Requested model gpt-5.4; the provider reported running gpt-5.4-mini.\n\nThis step's reply.",
+        executedModel: "gpt-5.4-mini",
+        executedFamily: "codex",
       });
     }),
   );
