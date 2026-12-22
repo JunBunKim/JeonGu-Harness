@@ -11,18 +11,26 @@ import * as Path from "effect/Path";
 const CLAUDE_TASK_OUTPUT_POLL_MS = 250;
 /** Bound discovery when Claude never writes the file. */
 const MAX_LOCATE_ATTEMPTS = 40;
+/** Claude creates the file before it reports the task, so the first attempt normally finds it.
+ * Later ones take turns through old projects: a temp root can hold thousands. */
+const OLD_PROJECTS_PER_RETRY = 400;
 /** Skip ahead of fast writers; only the tail is displayed. */
 const MAX_READ_BYTES = 256 * 1024;
 
-/** Claude Code's per-user temp root, or none where it has no uid (Windows). */
+/** Claude Code's per-user temp root. */
 export function claudeTaskOutputRoot(
   environment: Readonly<Record<string, string | undefined>> | undefined,
   path: Path.Path,
   cwd: string | null,
   platform: NodeJS.Platform,
-): string | undefined {
-  const uid = process.getuid?.();
-  if (uid === undefined) return undefined;
+): string {
+  const override = environment?.CLAUDE_CODE_TMPDIR?.trim();
+  if (platform === "win32") {
+    // `os.tmpdir()` on Windows prefers TEMP and never reads TMPDIR; the folder has no uid.
+    const windows = environment?.SystemRoot || environment?.windir;
+    const fallback = environment?.TEMP || environment?.TMP || `${windows}\\temp`;
+    return path.resolve(cwd ?? ".", override || fallback, "claude");
+  }
   // Claude Code's macOS build falls back to /tmp and ignores the TMPDIR that
   // launchd always sets. Its other builds use `os.tmpdir()`, which reads these
   // from the environment it was launched with. A relative value is relative
@@ -31,14 +39,15 @@ export function claudeTaskOutputRoot(
     platform === "darwin"
       ? "/tmp"
       : environment?.TMPDIR || environment?.TMP || environment?.TEMP || "/tmp";
-  const base = environment?.CLAUDE_CODE_TMPDIR?.trim() || fallback;
-  return path.resolve(cwd ?? ".", base, `claude-${uid}`);
+  return path.resolve(cwd ?? ".", override || fallback, `claude-${process.getuid?.()}`);
 }
 
 const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
   readonly root: string;
   readonly sessionId: string;
   readonly taskId: string;
+  /** Projects seen without this session, longest unchecked first. */
+  readonly old: Set<string>;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -46,14 +55,18 @@ const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
     Effect.map(directoryCandidateNames),
     Effect.orElseSucceed(() => []),
   );
-  for (const project of projects) {
-    const candidate = path.join(
-      input.root,
-      project,
-      input.sessionId,
-      "tasks",
-      `${input.taskId}.output`,
-    );
+  const due = [
+    ...projects.filter((project) => !input.old.has(project)),
+    ...[...input.old].slice(0, OLD_PROJECTS_PER_RETRY),
+  ];
+  for (const project of due) {
+    const session = path.join(input.root, project, input.sessionId);
+    input.old.delete(project);
+    if (!(yield* fileSystem.exists(session).pipe(Effect.orElseSucceed(() => false)))) {
+      input.old.add(project);
+      continue;
+    }
+    const candidate = path.join(session, "tasks", `${input.taskId}.output`);
     if (yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
       return Option.some(candidate);
     }
@@ -77,9 +90,10 @@ export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(funct
       orElse: () => Effect.succeed(false),
     }),
   );
+  const old = new Set<string>();
   let file = Option.none<string>();
   for (let attempt = 0; Option.isNone(file); attempt += 1) {
-    file = yield* locate(input);
+    file = yield* locate({ ...input, old });
     if (Option.isSome(file)) break;
     if (attempt + 1 >= MAX_LOCATE_ATTEMPTS || (yield* pause)) return;
   }
