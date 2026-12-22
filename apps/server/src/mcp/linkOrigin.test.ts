@@ -40,6 +40,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as DispatchPolicy from "../orchestration-v2/DispatchPolicy.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -195,6 +196,7 @@ const makeTestLayer = () => {
     Layer.provide(layerSeed),
     Layer.provide(layerLaunches),
     Layer.provideMerge(layerSupport),
+    Layer.provide(DispatchPolicy.layerUncheckedForTest),
   );
 };
 
