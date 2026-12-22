@@ -1182,7 +1182,10 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     yield* revisions.observe(
       {
         workspaceRoot: claims.workspaceRoot,
-        entryRelativePath: path.join(claims.baseRelativePath, claims.entryFileName),
+        // The page is registered with '/' on every host.
+        entryRelativePath: path
+          .join(claims.baseRelativePath, claims.entryFileName)
+          .replaceAll(path.sep, "/"),
       },
       joinedRelativePath,
     );
