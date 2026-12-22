@@ -15,11 +15,13 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { WorkflowRolePolicyError, WorkflowRolePolicyStore } from "./workflowRolePolicy.ts";
 import * as WorkflowTeamRoom from "./WorkflowTeamRoom.ts";
 
 const stub = <I, S>(tag: Context.Service<I, S>, impl: Partial<S>) => Layer.succeed(tag, impl as S);
+const botsOn = Layer.orDie(ServerSettings.layerTest({ botsEnabled: true }));
 const unused = Layer.mergeAll(
   stub(WorkflowRolePolicyStore, {
     get: () =>
@@ -58,6 +60,7 @@ describe("WorkflowTeamRoom", () => {
                 getThreadShell: () => Effect.succeed(null),
               }),
               ProviderRegistry.layerEmpty,
+              botsOn,
               stub(ServerEnvironment.ServerEnvironment, { getEnvironmentId: Effect.succeed(here) }),
             ]),
           );
@@ -94,6 +97,26 @@ describe("WorkflowTeamRoom", () => {
       }),
   );
 
+  it.effect("refuses missions and room notes while bots are off", () =>
+    Effect.gen(function* () {
+      const room = yield* WorkflowTeamRoom.WorkflowTeamRoom;
+      const projectId = ProjectId.make("p:off");
+      const mission = { projectId, prompt: "draft", idempotencyKey: "k" };
+      const started = yield* Effect.flip(room.startRoomRun(mission));
+      assert.include(started._tag === "RoomDomainError" ? started.problem : "", "Bots are off");
+      const noted = yield* Effect.flip(room.appendRoomNote({ projectId, note: "hi" }));
+      assert.include(noted.problem, "Bots are off");
+    }).pipe(
+      Effect.provide(WorkflowTeamRoom.layer),
+      Effect.provide([
+        unused,
+        ServerSettings.layerTest(),
+        stub(Workflows.Workflows, {}),
+        stub(ProjectService.ProjectService, {}),
+      ]),
+    ),
+  );
+
   it.effect(
     "enforces team.json bounds, botId/UTF-8 limits, serialized appends, and safe RPC errors",
     () =>
@@ -113,6 +136,7 @@ describe("WorkflowTeamRoom", () => {
           WorkflowTeamRoom.layer,
           Layer.mergeAll(
             unused,
+            botsOn,
             stub(Workflows.Workflows, {
               ...Workflows.disabled,
               start: (wf, input, o) => {

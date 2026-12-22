@@ -71,6 +71,7 @@ import { environmentSession } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
+import { useBotsEnabled } from "../jeongu/useBotsEnabled";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Kbd } from "../ui/kbd";
@@ -317,6 +318,7 @@ function SessionInbox({
   const gt = useGT();
   const resolveMessages = useMessages();
   const wide = useMediaQuery("md");
+  const botsOn = useBotsEnabled();
   const rootPath = workspaceRoot === undefined ? undefined : normalize(workspaceRoot);
   const matches = (run: WorkflowRun) =>
     rootPath === undefined ||
@@ -1547,9 +1549,11 @@ function SessionInbox({
             <Button size="sm" variant="ghost" onClick={leaveNamed}>
               <T>Back to the runs</T>
             </Button>
-            <Button size="sm" variant="outline" render={<Link to="/bots" />}>
-              <T>All Bots</T>
-            </Button>
+            {botsOn ? (
+              <Button size="sm" variant="outline" render={<Link to="/bots" />}>
+                <T>All Bots</T>
+              </Button>
+            ) : null}
           </span>
         }
       />

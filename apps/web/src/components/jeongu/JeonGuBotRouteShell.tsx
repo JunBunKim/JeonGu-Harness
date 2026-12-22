@@ -15,7 +15,7 @@ export function JeonGuBotRouteShell({
   readonly title: string;
   readonly parentLink?: boolean;
   readonly action?: ReactNode;
-  readonly description: string;
+  readonly description: ReactNode;
 }) {
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
