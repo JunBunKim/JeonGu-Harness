@@ -1840,6 +1840,28 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
         assert.isTrue(yield* fileSystem.exists(cwd));
         assert.isFalse(yield* fileSystem.exists(addedPath));
       }
+      // Each .gitignore hides the next, so every clean removes one and exposes one.
+      const hideFile = Effect.fnUntraced(function* (gitignores: number) {
+        let deepest = cwd;
+        for (let depth = 1; depth < gitignores; depth++) {
+          yield* fileSystem.writeFileString(path.join(deepest, ".gitignore"), "d/.gitignore\n");
+          deepest = path.join(deepest, "d");
+          yield* fileSystem.makeDirectory(deepest);
+        }
+        yield* fileSystem.writeFileString(path.join(deepest, ".gitignore"), "hidden.txt\n");
+        yield* fileSystem.writeFileString(path.join(deepest, "hidden.txt"), "remove\n");
+        return path.join(deepest, "hidden.txt");
+      });
+      // The last clean leaves only untracked files, which Git reports as './' alone.
+      const leftover = yield* hideFile(4);
+      assert.strictEqual(
+        (yield* driver.checkpoints
+          .restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false })
+          .pipe(Effect.flip))._tag,
+        "VcsProcessExitError",
+      );
+      assert.isTrue(yield* fileSystem.exists(leftover));
+      yield* fileSystem.remove(path.join(cwd, "d"), { recursive: true });
       yield* fileSystem.writeFileString(
         path.join(root, ".git", "info", "exclude"),
         "ignored.txt\n",
@@ -1869,14 +1891,7 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
       yield* fileSystem.writeFileString(path.join(cwd, "checkpoint.txt"), "checkpoint\n");
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
       yield* fileSystem.writeFileString(path.join(cwd, "checkpoint.txt"), "later\n");
-      let deepest = cwd;
-      for (let depth = 0; depth < 4; depth++) {
-        yield* fileSystem.writeFileString(path.join(deepest, ".gitignore"), "d/.gitignore\n");
-        deepest = path.join(deepest, "d");
-        yield* fileSystem.makeDirectory(deepest);
-      }
-      yield* fileSystem.writeFileString(path.join(deepest, ".gitignore"), "hidden.txt\n");
-      yield* fileSystem.writeFileString(path.join(deepest, "hidden.txt"), "remove\n");
+      yield* hideFile(5);
       const incomplete = yield* driver.checkpoints
         .restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false })
         .pipe(Effect.flip);
