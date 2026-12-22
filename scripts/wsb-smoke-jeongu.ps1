@@ -3,11 +3,22 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$JeonGuInstallerPath,
 
+    [Parameter(Mandatory = $true)]
+    [string]$PreviousInstallerPath,
+
+    # Defaults to the version stamped on the JeonGu installer.
+    [string]$ExpectedVersion = "",
+
+    # The highest id in JEONGU_MIGRATIONS for each build. The main database version can match on both.
+    [int]$ExpectedPreviousDatabaseVersion = 4,
+
+    [int]$ExpectedDatabaseVersion = 7,
+
     [string]$T3InstallerPath = "C:\Users\junny\Downloads\T3-Code-0.1.15-nightly.20261206.5799-x64.exe",
 
     [string]$ReceiptPath = "",
 
-    [int]$TimeoutSec = 300
+    [int]$TimeoutSec = 360
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,6 +32,15 @@ $jeonguExeResolved = (Resolve-Path $JeonGuInstallerPath).Path
 $t3ExeResolved = (Resolve-Path $T3InstallerPath).Path
 $jeonguFile = Split-Path -Leaf $jeonguExeResolved
 $t3File = Split-Path -Leaf $t3ExeResolved
+$previousExeResolved = (Resolve-Path $PreviousInstallerPath).Path
+$previousFile = "previous-$(Split-Path -Leaf $previousExeResolved)"
+$previousVersion = "$((Get-Item -LiteralPath $previousExeResolved).VersionInfo.ProductVersion)".Trim()
+if (-not $ExpectedVersion) {
+    $ExpectedVersion = "$((Get-Item -LiteralPath $jeonguExeResolved).VersionInfo.ProductVersion)".Trim()
+}
+if (-not $previousVersion -or -not $ExpectedVersion) {
+    throw "An installer has no product version to test against."
+}
 
 $runId = [Guid]::NewGuid().ToString("N").Substring(0, 10)
 $stageRoot = Join-Path $env:TEMP "jeongu-wsb-$runId"
@@ -30,9 +50,22 @@ $outDir = Join-Path $stageRoot "out"
 New-Item -ItemType Directory -Force -Path $inDir, $installersDir, $outDir | Out-Null
 Copy-Item -LiteralPath $t3ExeResolved -Destination (Join-Path $installersDir $t3File)
 Copy-Item -LiteralPath $jeonguExeResolved -Destination (Join-Path $installersDir $jeonguFile)
+Copy-Item -LiteralPath $previousExeResolved -Destination (Join-Path $installersDir $previousFile)
 
 $sandboxScript = @'
 $ErrorActionPreference = "Stop"
+# Everything below installs, deletes and shuts down. Windows keeps this account disabled outside the Sandbox.
+$guestHome = "C:\Users\WDAGUtilityAccount"
+$account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+if ($account -notlike "*\WDAGUtilityAccount" -or $env:USERPROFILE -ine $guestHome) {
+    throw "Refusing to run outside Windows Sandbox (account $account)."
+}
+$jgHome = "$guestHome\.jeongu"
+$jgAppData = "$guestHome\AppData\Roaming\jeongu"
+$jgInstallDir = "$guestHome\AppData\Local\Programs\jeongu"
+$jgExePath = "$jgInstallDir\JeonGu.exe"
+$jgRuntimePath = "$jgHome\userdata\server-runtime.json"
+
 $cfg = Get-Content "C:\wsb-in\config.json" -Raw | ConvertFrom-Json
 $outPath = "C:\wsb-out\receipt.txt"
 $lines = New-Object System.Collections.Generic.List[string]
@@ -113,6 +146,69 @@ function Get-ProcsInDir([string]$dirPath) {
     return @(Get-CimInstance Win32_Process | Where-Object {
         $_.ExecutablePath -and ($_.ExecutablePath.ToLowerInvariant().StartsWith("$norm\"))
     })
+}
+
+function Stop-JeonGu {
+    foreach ($proc in (Get-ProcsInDir $jgInstallDir)) {
+        Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    $stopDeadline = (Get-Date).AddSeconds(15)
+    # Without @(), one remaining process has no Count in Windows PowerShell and reads as stopped.
+    while ((Get-Date) -lt $stopDeadline -and @(Get-ProcsInDir $jgInstallDir).Count -gt 0) {
+        Start-Sleep -Milliseconds 400
+    }
+    return @(Get-ProcsInDir $jgInstallDir).Count
+}
+
+function Install-AndStartJeonGu([string]$name, [string]$installer) {
+    $install = Start-Process -FilePath $installer -ArgumentList "/S" -PassThru -Wait
+    Assert-True "${name}_INSTALL_OK" ($install.ExitCode -eq 0) "exit=$($install.ExitCode)"
+    Start-Process -FilePath $jgExePath
+}
+
+# server-runtime.json outlives a killed server, so the process it names must be running from JeonGu's folder.
+function Assert-JeonGuServer([string]$name, [string]$expectedVersion) {
+    $answer = $null
+    $why = ""
+    $deadline = (Get-Date).AddSeconds(60)
+    while ($null -eq $answer -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 750
+        try {
+            $state = Get-Content -LiteralPath $jgRuntimePath -Raw | ConvertFrom-Json
+            if (@(Get-ProcsInDir $jgInstallDir | ForEach-Object { $_.ProcessId }) -notcontains $state.pid) {
+                throw "server process $($state.pid) is not running"
+            }
+            $answer = Invoke-RestMethod "$($state.origin)/.well-known/t3/environment" -UseBasicParsing -TimeoutSec 5
+        } catch {
+            $why = $_.Exception.Message
+        }
+    }
+    Assert-True "${name}_SERVER_ANSWERS" ($null -ne $answer) "no answer within 60s: $why"
+    if ($null -ne $answer) {
+        Add-Line "${name}_VERSION" $answer.serverVersion
+        Add-Line "${name}_ENVIRONMENT_ID" $answer.environmentId
+        Assert-True "${name}_VERSION_OK" ($answer.serverVersion -ceq $expectedVersion) "expected=$expectedVersion got=$($answer.serverVersion)"
+    }
+    return $answer
+}
+
+function Assert-JeonGuDatabase([string]$name, [int]$expectedVersion) {
+    $js = "const db = new (require('node:sqlite').DatabaseSync)(process.argv[1], { readOnly: true, timeout: 5000 });" +
+        "console.log(db.prepare('SELECT max(id) AS v FROM jeongu_migrations').get().v + ' ' + db.prepare('PRAGMA integrity_check(1)').get().integrity_check)"
+    $start = New-Object System.Diagnostics.ProcessStartInfo $jgExePath, "--no-warnings -e `"$js`" `"$jgHome\userdata\statev2.sqlite`""
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    # Set on this child only: JeonGu itself would start as plain Node if it inherited this.
+    $start.EnvironmentVariables["ELECTRON_RUN_AS_NODE"] = "1"
+    $node = [System.Diagnostics.Process]::Start($start)
+    $version, $integrity = $node.StandardOutput.ReadToEnd().Trim() -split " ", 2
+    $nodeError = $node.StandardError.ReadToEnd().Trim() -replace "\s+", " "
+    $node.WaitForExit()
+    Add-Line "${name}_DATABASE_VERSION" $version
+    Add-Line "${name}_DATABASE_INTEGRITY" $integrity
+    Assert-True "${name}_DATABASE_VERSION_OK" ($version -ceq "$expectedVersion") "expected=$expectedVersion got=$version $nodeError"
+    Assert-True "${name}_DATABASE_INTEGRITY_OK" ($integrity -ceq "ok") "got=$integrity"
 }
 
 Add-Type -TypeDefinition @"
@@ -270,8 +366,6 @@ try {
     Add-Line "JEONGU_INSTALL_SEC" ([math]::Round($swJg.Elapsed.TotalSeconds, 2))
     Assert-True "JEONGU_INSTALL_OK" ($pJgInst.ExitCode -eq 0) "exit=$($pJgInst.ExitCode)"
 
-    $jgInstallDir = Join-Path $env:LOCALAPPDATA "Programs\jeongu"
-    $jgExePath = Join-Path $jgInstallDir "JeonGu.exe"
     Add-Line "JEONGU_INSTALL_DIR" $jgInstallDir
     Add-Line "JEONGU_INSTALLED_EXE" $jgExePath
     Assert-True "JEONGU_SEPARATE_DIR" ((Test-Path $jgExePath) -and ($jgInstallDir -ine $t3InstallDir)) "JeonGu.exe missing or collided with T3 dir"
@@ -291,8 +385,7 @@ try {
 
     # Launch JeonGu concurrently while T3 stays alive
     $jgProc = Start-Process -FilePath $jgExePath -PassThru
-    $dotJgUserdata = Join-Path $env:USERPROFILE ".jeongu\userdata"
-    $jgAppData = Join-Path $env:APPDATA "jeongu"
+    $dotJgUserdata = "$jgHome\userdata"
     $jgDeadline = (Get-Date).AddSeconds(30)
     $jgProcs = @()
     while ((Get-Date) -lt $jgDeadline) {
@@ -323,6 +416,7 @@ try {
         Add-Line "JEONGU_APPDATA_ITEMS" ((Get-ChildItem $jgAppData -Name | Sort-Object) -join ",")
     }
     Assert-True "JEONGU_STATE_DIRS_CREATED" ($jgDotExists -and $jgAppExists) "dot=$jgDotExists appdata=$jgAppExists"
+    $null = Assert-JeonGuServer "JEONGU" $cfg.ExpectedVersion
 
     # 3. Verify T3 byte-identical AFTER JeonGu install + concurrent launch
     $t3DotHashAfter = Get-FileSha256 $t3DotSentinel
@@ -343,14 +437,7 @@ try {
     Assert-True "T3_INTACT_AFTER_LAUNCH" $sameAfterLaunch "dot=$($t3DotHashAfter -eq $t3DotHashBefore) app=$($t3AppHashAfter -eq $t3AppHashBefore) lnk=$($t3LnkHashAfter -eq $t3LnkHashBefore) uninst=$($t3UninstHashAfter -eq $t3UninstHashBefore) cmd=$($t3CmdHashAfter -eq $t3CmdHashBefore) path=$($userPathHashAfter -eq $userPathHashBefore)"
 
     # 4. Stop JeonGu ONLY, uninstall JeonGu /S, and re-verify T3
-    foreach ($proc in (Get-ProcsInDir $jgInstallDir)) {
-        Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
-    }
-    $stopDeadline = (Get-Date).AddSeconds(15)
-    while ((Get-Date) -lt $stopDeadline -and (Get-ProcsInDir $jgInstallDir).Count -gt 0) {
-        Start-Sleep -Milliseconds 400
-    }
-    Add-Line "JEONGU_POST_STOP_PROC_COUNT" (Get-ProcsInDir $jgInstallDir).Count
+    Add-Line "JEONGU_POST_STOP_PROC_COUNT" (Stop-JeonGu)
 
     $jgUninstaller = Join-Path $jgInstallDir "Uninstall JeonGu.exe"
     $swUn = [System.Diagnostics.Stopwatch]::StartNew()
@@ -396,6 +483,22 @@ try {
     }
     Start-Sleep -Seconds 1
     Add-Line "T3_POST_STOP_PROC_COUNT" (Get-ProcsInDir $t3InstallDir).Count
+
+    # 6. Upgrade the previous JeonGu in place. Uninstalling left its data behind, so clear that first.
+    foreach ($dir in $jgHome, $jgAppData) {
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    }
+    Install-AndStartJeonGu "PREVIOUS" (Join-Path "C:\wsb-installers" $cfg.PreviousInstallerFile)
+    $previous = Assert-JeonGuServer "PREVIOUS" $cfg.PreviousVersion
+    Assert-JeonGuDatabase "PREVIOUS" $cfg.ExpectedPreviousDatabaseVersion
+    $stillRunning = Stop-JeonGu
+    Assert-True "PREVIOUS_STOPPED" ($stillRunning -eq 0) "$stillRunning processes left"
+    if (Test-Path -LiteralPath $jgRuntimePath) { Remove-Item -LiteralPath $jgRuntimePath -Force }
+
+    Install-AndStartJeonGu "UPGRADED" $jgInstaller
+    $upgraded = Assert-JeonGuServer "UPGRADED" $cfg.ExpectedVersion
+    Assert-True "UPGRADE_KEEPS_ENVIRONMENT" ($previous.environmentId -and $previous.environmentId -ceq $upgraded.environmentId) "before=$($previous.environmentId) after=$($upgraded.environmentId)"
+    Assert-JeonGuDatabase "UPGRADED" $cfg.ExpectedDatabaseVersion
 } catch {
     $failures.Add("EXCEPTION: $($_.Exception.Message)")
     Add-Line "EXCEPTION" $_.Exception.Message
@@ -416,6 +519,11 @@ try {
         HostUserProfile = $env:USERPROFILE
         T3InstallerFile = $t3File
         JeonGuInstallerFile = $jeonguFile
+        PreviousInstallerFile = $previousFile
+        PreviousVersion = $previousVersion
+        ExpectedVersion = $ExpectedVersion
+        ExpectedPreviousDatabaseVersion = $ExpectedPreviousDatabaseVersion
+        ExpectedDatabaseVersion = $ExpectedDatabaseVersion
     } | ConvertTo-Json
     Set-Content -Path (Join-Path $inDir "config.json") -Value $config -Encoding UTF8
     Set-Content -Path (Join-Path $inDir "run-smoke.ps1") -Value $sandboxScript -Encoding UTF8
@@ -485,6 +593,9 @@ try {
     $receiptLines.Add("T3_INSTALLER_SHA256=$((Get-FileHash $t3ExeResolved -Algorithm SHA256).Hash.ToLowerInvariant())")
     $receiptLines.Add("JEONGU_INSTALLER=$jeonguExeResolved")
     $receiptLines.Add("JEONGU_INSTALLER_SHA256=$((Get-FileHash $jeonguExeResolved -Algorithm SHA256).Hash.ToLowerInvariant())")
+    $receiptLines.Add("PREVIOUS_INSTALLER=$previousExeResolved")
+    $receiptLines.Add("PREVIOUS_INSTALLER_SHA256=$((Get-FileHash $previousExeResolved -Algorithm SHA256).Hash.ToLowerInvariant())")
+    $receiptLines.Add("EXPECTED_UPGRADE=$previousVersion (database $ExpectedPreviousDatabaseVersion) -> $ExpectedVersion (database $ExpectedDatabaseVersion)")
     $receiptLines.Add("WSB_RECEIPT_FOUND=$receiptFound")
     $receiptLines.Add("WSB_BOOT_TO_RECEIPT_SEC=$receiptReadySec")
     if ($receiptFound) {
