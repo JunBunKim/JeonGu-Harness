@@ -114,8 +114,8 @@ export const resolveClaudeSdkExecutablePath = Effect.fn("resolveClaudeSdkExecuta
 );
 
 /**
- * Returns an effect reading the real path of the installed Claude binary.
- * Updates repoint the installed link to a new version file, so comparing this
+ * Returns an effect identifying the installed Claude binary, to compare only.
+ * Updates repoint the installed link to a new version file, so a changed value
  * detects when a live CLI process was started from an older version.
  */
 export const claudeProgramReader = Effect.fn("claudeProgramReader")(function* (
@@ -127,7 +127,12 @@ export const claudeProgramReader = Effect.fn("claudeProgramReader")(function* (
   return Effect.promise(async () => {
     try {
       const resolved = await resolveExecutable(binaryPath, platform, environment);
-      return resolved === undefined ? undefined : await NodeFS.promises.realpath(resolved);
+      if (resolved === undefined) return undefined;
+      const program = await NodeFS.promises.realpath(resolved);
+      if (platform !== "win32") return program;
+      // The Windows installer overwrites claude.exe itself, so its path never changes.
+      const { size, mtimeMs } = await NodeFS.promises.stat(program);
+      return `${program}|${size}|${mtimeMs}`;
     } catch {
       return undefined;
     }
