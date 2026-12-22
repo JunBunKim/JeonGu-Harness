@@ -3254,7 +3254,7 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       });
       assert.equal(h.claude.latestOptions()?.resume, forkedSessionId);
       assert.isUndefined(h.claude.latestOptions()?.sessionId);
-      assert.equal(h.claude.latestOptions()?.cwd, NodePath.resolve("/workspace"));
+      assert.equal(h.claude.latestOptions()?.cwd, "/workspace");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -4694,12 +4694,15 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-program-" });
-      const link = NodePath.join(root, "claude");
+      const windows = (yield* HostProcess.Platform) === "win32";
+      const program = NodePath.join(root, windows ? "claude.exe" : "claude");
       const install = (version: string) => {
         const file = NodePath.join(root, version);
-        NodeFS.writeFileSync(file, "#!/bin/sh\n", { mode: 0o755 });
-        NodeFS.rmSync(link, { force: true });
-        NodeFS.symlinkSync(file, link);
+        NodeFS.writeFileSync(file, `#!/bin/sh\n# ${version}\n`, { mode: 0o755 });
+        // The Windows installer overwrites the program; the others repoint a link.
+        if (windows) return NodeFS.copyFileSync(file, program);
+        NodeFS.rmSync(program, { force: true });
+        NodeFS.symlinkSync(file, program);
       };
       install("1.0.0");
 
@@ -4709,7 +4712,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       };
       const sonnet: ModelSelection = { ...opus, model: "claude-sonnet-4-6" };
       const h = yield* makeClaudeHarness({
-        settings: { ...DEFAULT_CLAUDE_SETTINGS, binaryPath: link },
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, binaryPath: program },
         modelSelection: opus,
       });
       yield* h.startTurn("One", { modelSelection: opus });

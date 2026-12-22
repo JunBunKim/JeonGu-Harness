@@ -92,7 +92,17 @@ function writeStatus(failure?: unknown): void {
     }),
     "utf8",
   );
-  NodeFS.renameSync(temporaryStatusPath, replayStatusPath);
+  // Windows refuses the rename while another agent of this replay is replacing the file. Failing
+  // here would skip the agent's reply, and T3 would wait for it forever on the test clock.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      NodeFS.renameSync(temporaryStatusPath, replayStatusPath);
+      return;
+    } catch (error) {
+      if (attempt === 100) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
 }
 
 function stableStringify(value: unknown): string {
