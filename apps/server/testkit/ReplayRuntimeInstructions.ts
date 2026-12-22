@@ -30,6 +30,8 @@ export function materializeReplayTranscriptRuntimeInstructions(
       harness,
       model: sessionModels.get(sessionId) ?? runtime.model,
       reasoningEffort: sessionEfforts.get(sessionId),
+      // Replay workspaces have no Git remote.
+      pullRequestLinking: false,
     });
   // Like the adapter: notes go out until a prompt carrying that text succeeds, and a new runtime
   // or compaction resets that. Not mirrored, as no recording has them: Copilot compaction events,

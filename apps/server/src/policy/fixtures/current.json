@@ -6,6 +6,7 @@
     "addProjectBaseDirectory": { "value": "", "locked": true },
     "agentFeedback": { "value": { "mode": "off" }, "locked": true },
     "autoResumeLimitedThreads": { "value": false, "locked": true },
+    "autoRetitleThreads": { "value": true, "locked": true },
     "autoUpdateProviders": { "value": false, "locked": true },
     "automaticGitFetchInterval": { "value": 30000, "locked": true },
     "backgroundActivity": {
@@ -63,11 +64,13 @@
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
     "mcpGatewayEnabled": { "value": false, "locked": true },
     "mcpServers": { "value": {}, "locked": true },
+    "nativeContextRollover": { "value": false, "locked": true },
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },
     "previousWorktreesDirectories": { "value": [], "locked": true },
     "projectSettingsFolded": { "value": false, "locked": true },
     "promptSuggestionsEnabled": { "value": true, "locked": true },
+    "proposalReviewPolicy": { "value": "cross-family", "locked": true },
     "providerDisplayNamesMigrated": { "value": false, "locked": true },
     "providerHealthRefreshInterval": { "value": 300000, "locked": true },
     "providerInstances": { "value": {}, "locked": true },
@@ -111,6 +114,7 @@
     "speechModelUnloadTimeout": { "value": "min_15", "locked": true },
     "speechPostProcessingModelSelection": { "value": null, "locked": true },
     "speechProjectCustomWords": { "value": [], "locked": true },
+    "sqliteRetentionEnabled": { "value": false, "locked": true },
     "storageCleanup": {
       "value": {
         "worktreeKeepWhen": "uncommitted-changes",

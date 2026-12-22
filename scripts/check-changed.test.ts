@@ -200,8 +200,8 @@ function launcherFixture() {
   write(
     "scripts/check-changed.ts",
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check-changed.ts"), "utf8").replace(
-      "vitePlusCommand(args, platform)",
-      'vitePlusCommand(args, "win32")',
+      "yield* HostProcess.Platform",
+      '"win32"',
     ),
   );
   for (const name of ["effect", "@effect/platform-node", "@t3tools/shared"]) {
@@ -291,12 +291,13 @@ it("checks changed source paths through the Windows launcher", () => {
   expect(calls.find(({ args }) => args[0] === "exec")).toEqual({
     args: [
       "exec",
-      "effect-tsgo",
+      "node",
+      "node_modules/@effect/tsgo/dist/effect-tsgo.cjs",
       "vp",
       "check",
       "--no-fmt",
       "--no-error-on-unmatched-pattern",
-      "packages/example",
+      project.source,
     ],
     cwd: project.root,
   });

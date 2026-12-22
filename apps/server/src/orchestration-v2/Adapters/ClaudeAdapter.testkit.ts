@@ -434,6 +434,15 @@ async function waitForReplayDelay(afterMs: number, signal: AbortSignal): Promise
   }
 }
 
+/** Recordings predate the Artifact setting, so a match ignores its `false` default and nothing else. */
+function settingsWithoutArtifactDefault(
+  settings: NonNullable<ClaudeAdapter.ClaudeAgentSdkQueryOptions["settings"]>,
+) {
+  if (typeof settings === "string" || settings.enableArtifact !== false) return settings;
+  const { enableArtifact: _default, ...recorded } = settings;
+  return recorded;
+}
+
 function stableClaudeQueryOptions(
   options: ClaudeAdapter.ClaudeAgentSdkQueryOptions,
 ): ClaudeAdapter.ClaudeAgentSdkQueryOptions {
@@ -443,7 +452,9 @@ function stableClaudeQueryOptions(
     permissionMode: options.permissionMode,
     ...(options.allowedTools === undefined ? {} : { allowedTools: options.allowedTools }),
     ...(options.disallowedTools === undefined ? {} : { disallowedTools: options.disallowedTools }),
-    ...(options.settings === undefined ? {} : { settings: options.settings }),
+    ...(options.settings === undefined
+      ? {}
+      : { settings: settingsWithoutArtifactDefault(options.settings) }),
     ...(options.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
       : {}),

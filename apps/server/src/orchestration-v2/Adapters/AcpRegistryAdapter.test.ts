@@ -1084,7 +1084,12 @@ describe("AcpRegistryAdapter", () => {
       Effect.gen(function* () {
         const runtimeBlock = {
           type: "text",
-          text: buildRuntimeInstructions({ harness: "acpRegistry", model: "default" }),
+          // The test folder has no Git remote.
+          text: buildRuntimeInstructions({
+            harness: "acpRegistry",
+            model: "default",
+            pullRequestLinking: false,
+          }),
         };
         const blocks = (n: number) => [
           {
