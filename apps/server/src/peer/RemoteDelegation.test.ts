@@ -261,6 +261,7 @@ const boxProjects: ReadonlyArray<Project> = [
 ];
 
 interface BoxOptions {
+  readonly capacity?: Effect.Effect<boolean>;
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly workspaceRoot?: string;
   /** The dispatch policy file the box reads; without one, it checks nothing. */
@@ -903,7 +904,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         : DispatchPolicy.layerFromPath(options.policyPath).pipe(Layer.provide(NodeServices.layer)),
     ),
     Layer.provide(layerCleanGit()),
-    Layer.provide(Layer.succeed(CheckCapacity, Effect.succeed(true))),
+    Layer.provide(Layer.succeed(CheckCapacity, options?.capacity ?? Effect.succeed(true))),
     Layer.provide(layerBoxSupport),
     Layer.provide(layerBoxCore),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -1321,6 +1322,21 @@ const setupDelegation = (options?: {
     return { thread, b, offers, database, a };
   });
 
+it.effect("a repository check with a different checkout refuses before launching a worker", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      const result = yield* a.call("delegate_task", {
+        repositoryCheck: { kind: "references", symbol: "readTask", commit: "b".repeat(40) },
+        clientRequestId: "stale-revision",
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("requires a clean checkout");
+      expect(yield* Ref.get(thread.launches)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a task delegated to the box wakes the laptop's parent when it ends there", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1685,6 +1701,7 @@ const recordingForwarded = <A, E>(
  * a box that lists `providers`, with its parent on `parentSelection`.
  */
 const linkedLaptop = Effect.fnUntraced(function* (options: {
+  readonly capacity?: Effect.Effect<boolean>;
   readonly policy: boolean;
   readonly localProviders?: ReadonlyArray<ServerProvider>;
   readonly boxPolicy?: boolean;
@@ -1704,7 +1721,10 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
   const thread = yield* makeBoxThread;
   yield* Ref.set(thread.providers, options.providers ?? [boxCodex, boxPolicyClaude]);
   yield* Ref.set(thread.hiddenModels, options.hiddenModels ?? {});
-  const b = yield* serveBox(thread, options.boxPolicy ? { policyPath: boxPolicyPath } : {});
+  const b = yield* serveBox(thread, {
+    ...(options.boxPolicy && { policyPath: boxPolicyPath }),
+    ...(options.capacity && { capacity: options.capacity }),
+  });
   const offers = yield* SubscriptionRef.make<
     ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
   >([]);
@@ -1772,6 +1792,56 @@ const boxCodexLegacySol: ServerProvider = {
   ],
 };
 
+it.effect("a local check stays local when routing is enabled before a retry", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { a, enableRouting } = yield* linkedLaptop({
+        policy: true,
+        localProviders: [boxCodex],
+      });
+      const input = {
+        repositoryCheck: { kind: "references", symbol: "readTask", commit: checkedCommit },
+        clientRequestId: "local-then-remote",
+        target: { providerInstanceId: instanceId, model: solModel },
+      };
+      for (const extra of [
+        { task: "Unrelated instructions" },
+        { title: "Private" },
+        { isolation: "worktree" },
+        { target: { environmentId: box.environmentId } },
+      ]) {
+        expect((yield* a.call("delegate_task", { ...input, ...extra })).isError).toBe(true);
+      }
+      expect(
+        (yield* a.call("delegate_task", { repositoryCheck: input.repositoryCheck })).isError,
+      ).toBe(true);
+      const badPath = yield* a
+        .call("delegate_task", {
+          ...input,
+          repositoryCheck: {
+            kind: "test",
+            file: "apps/server/src/../bad.test.ts",
+            commit: checkedCommit,
+          },
+        })
+        .pipe(Effect.flip);
+      expect(badPath).toMatchObject({ _tag: "InvalidParams" });
+      const first = yield* a.call("delegate_task", input);
+      expect(first.isError, JSON.stringify(first.content)).toBe(false);
+      expect(first.structuredContent).not.toHaveProperty("remoteChild");
+      yield* enableRouting;
+      const second = yield* a.call("delegate_task", input, {
+        ...parentScope,
+        requestNamespace: "resumed",
+      });
+      expect(second.structuredContent).toMatchObject({
+        taskId: (first.structuredContent as { readonly taskId: NodeId }).taskId,
+      });
+      expect(forwarded).toEqual([]);
+    }),
+  ),
+);
+
 it.effect("an untargeted check reaches the pinned peer once across a parent session change", () =>
   recordingForwarded((forwarded) =>
     Effect.gen(function* () {
@@ -1808,6 +1878,15 @@ it.effect("an untargeted check reaches the pinned peer once across a parent sess
       expect(second.structuredContent).toMatchObject({ taskId });
       const fresh = yield* a.call("delegate_task", { ...input, clientRequestId: "dirty" });
       expect(JSON.stringify(fresh.content)).toContain("requires a clean checkout");
+      a.checkout.dirty = false;
+      const changed = yield* a.call("delegate_task", {
+        ...input,
+        repositoryCheck: { kind: "references", symbol: "readTask", commit: checkedCommit },
+      });
+      expect(changed.isError).toBe(true);
+      const busy = yield* a.call("delegate_task", { ...input, clientRequestId: "while-busy" });
+      expect(busy.isError, JSON.stringify(busy.content)).toBe(false);
+      expect(busy.structuredContent).not.toHaveProperty("remoteChild");
       expect(count(forwarded, "t3_thread_launch")).toBe(1);
       yield* Ref.set(thread.reply, "Checks passed.");
       yield* Ref.set(thread.status, "completed");
@@ -1816,8 +1895,51 @@ it.effect("an untargeted check reaches the pinned peer once across a parent sess
         status: "completed",
         result: "Checks passed.",
       });
+      const free = yield* a.call("delegate_task", { ...input, clientRequestId: "after-finish" });
+      expect(free.structuredContent).toMatchObject({
+        remoteChild: { environmentId: box.environmentId },
+      });
+      expect(count(forwarded, "t3_thread_launch")).toBe(2);
     }),
   ),
+);
+
+it.effect(
+  "a busy peer stays local, a late refusal releases its slot, and only one concurrent check goes remote",
+  () =>
+    recordingForwarded((forwarded) =>
+      Effect.gen(function* () {
+        const room = yield* Ref.make(0);
+        const { a, enableRouting } = yield* linkedLaptop({
+          policy: true,
+          localProviders: [boxCodex],
+          capacity: Ref.getAndUpdate(room, (n) => n - 1).pipe(Effect.map((n) => n > 0)),
+        });
+        yield* enableRouting;
+        const run = (clientRequestId: string) =>
+          a.call("delegate_task", {
+            clientRequestId,
+            repositoryCheck: { kind: "references", symbol: "readTask", commit: checkedCommit },
+            target: { providerInstanceId: instanceId, model: solModel },
+          });
+        const local = yield* run("busy");
+        expect(local.isError).toBe(false);
+        expect(local.structuredContent).not.toHaveProperty("remoteChild");
+        expect(count(forwarded, "t3_thread_launch")).toBe(0);
+        yield* Ref.set(room, 1);
+        const refused = yield* run("late");
+        expect(refused.isError).toBe(true);
+        expect(JSON.stringify(refused.content)).toContain("can no longer run");
+        yield* Ref.set(room, 5);
+        const race = yield* Effect.all([run("one"), run("two")], { concurrency: 2 });
+        for (const result of race)
+          expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        expect(
+          race.filter((r) => Object.hasOwn(r.structuredContent as object, "remoteChild")),
+        ).toHaveLength(1);
+        expect(count(forwarded, "t3_thread_launch")).toBe(2);
+      }),
+    ),
 );
 
 it.effect("a linked Sol runs only at ultra: medium is refused here, and none is filled", () =>
