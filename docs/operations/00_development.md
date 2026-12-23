@@ -81,6 +81,18 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 - `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests (no jsdom) and Node for `*.test.ts`.
 - `vp run check` is the one static check: format, lint, type errors and the Effect rules in Oxlint's type-aware pass, plus `astro check` for `apps/marketing`. Pass paths to check part of the workspace. It runs `effect-tsgo vp check`, the Effect build of Oxlint; stock `vp lint` and `vp check` reject the config's `effecttsgo` plugin. On Windows, open the workspace through WSL for VS Code's `.vscode/tsdk/tsgo`.
 
+### Windows worktree memory checks
+
+On Windows, concurrent root test runs, changed checks, checks and builds share one slot per user across checkouts. A busy command names the active job and gives up after a minute. Press Ctrl+C to cancel. CI, custom test configs, manual installs, package-directory commands and raw test binaries are outside this scheduling path.
+
+Linked worktrees also need local measurements. The primary checkout uses only the shared slot and sequential builds unless given its own measurements. In a separately authorized baseline run, use a Windows Job Object to measure peak job commit and sample the sum of private working sets across its processes. Match the machine, arguments and inputs. Use `workloadKey` from `scripts/lib/workload-memory.ts` with the stage name, its argument list and checkout root. Append `/1` or `/2` for the worker count. Keep the results in the checkout's ignored `.t3/workload-budgets.json` with these fields.
+
+- `machine` is the local Node hostname. Never copy measurements to another PC.
+- `hold` stops work when true. Set `pressure` to true to restrict tests to one worker. Keep external workload holds in force.
+- `samples` maps each key to its array of successful measurements. Each entry has numeric `privateMiB` for peak aggregate process-tree private working set and `commitMiB` for peak job commit. Keep every matched peak. Refresh the readings if dependencies or workload scope change.
+
+Missing measurements defer that stage. A refusal prints the key when the profile exists. The runner never calibrates automatically. The dependency patch check requires a separate installation clearance.
+
 ## Desktop artifacts
 
 Unsigned local builds write to `release/`:

@@ -2,6 +2,10 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
+import * as NodeFS from "node:fs";
+import * as NodeTimers from "node:timers";
+import * as NodePath from "node:path";
+import { configureMemory } from "./workload-memory.ts";
 import * as NodeTimersPromises from "node:timers/promises";
 
 const kinds = ["test", "check", "setup", "build"] as const;
@@ -24,6 +28,7 @@ function kernel() {
   const u32 = "uint32";
   const buf = "buffer";
   return dll.dlopen("kernel32.dll", {
+    K32GetPerformanceInfo: { return: u32, arguments: [buf, u32] },
     CreateMutexW: { return: handle, arguments: [handle, u32, buf] },
     WaitForSingleObject: { return: u32, arguments: [handle, u32] },
     ReleaseMutex: { return: u32, arguments: [handle] },
@@ -86,6 +91,41 @@ function attempt(api: ReturnType<typeof kernel>, prefix: string, kind: Kind) {
   }
 }
 
+function sample(api: ReturnType<typeof kernel>) {
+  const start = performance.now();
+  const data = Buffer.alloc(104);
+  if (!api.K32GetPerformanceInfo(data, data.length))
+    throw new Error("Unable to read Windows memory.");
+  const pages = (offset: number) => Number(data.readBigUInt64LE(offset));
+  const scale = pages(80) / 1024 ** 2;
+  return {
+    physical: pages(40) * scale,
+    commit: (pages(16) - pages(8)) * scale,
+    elapsed: performance.now() - start,
+  };
+}
+
+function startMonitor(api: ReturnType<typeof kernel>, root: string) {
+  const policy = configureMemory(root, () => sample(api));
+  policy.current();
+  let last = performance.now();
+  // oxlint-disable-next-line effecttsgo/global-timers -- This unref'ed bootstrap watchdog must run before Effect is available.
+  const watch = NodeTimers.setInterval(() => {
+    try {
+      if (performance.now() - last > 3000) throw new Error("Windows memory reading expired.");
+      policy.current();
+      last = performance.now();
+    } catch (cause) {
+      process.stderr.write(
+        (cause instanceof Error ? cause.message : "Unavailable Windows memory reading.") + "\n",
+      );
+      process.exit(1);
+    }
+  }, 500);
+  watch.unref();
+  return policy;
+}
+
 export async function enterWorkload(kind: Kind, signal?: AbortSignal) {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Bootstrap runs before Effect and HostProcess are available.
   const { platform, arch } = process;
@@ -103,7 +143,15 @@ export async function enterWorkload(kind: Kind, signal?: AbortSignal) {
     if (performance.now() - start >= 60_000)
       throw new Error("JeonGu workload still busy after 60 seconds.");
     const busy = attempt(api, "Global\\JeonGu-work-" + id + "-", kind);
-    if (!busy) return;
+    if (!busy) {
+      const root = NodePath.resolve(import.meta.dirname, "../..");
+      const linked = NodeFS.lstatSync(NodePath.join(root, ".git"), {
+        throwIfNoEntry: false,
+      })?.isFile();
+      if (!linked && !NodeFS.existsSync(NodePath.join(root, ".t3", "workload-budgets.json")))
+        return;
+      return startMonitor(api, root);
+    }
     if (!waiting && busy !== "admission") {
       process.stderr.write("Waiting for JeonGu " + busy + " on this PC (up to 60 seconds).\n");
       waiting = true;

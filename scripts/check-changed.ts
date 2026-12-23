@@ -391,13 +391,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     () => 900,
   );
 
-  if (managed) {
-    yield* Effect.tryPromise({
-      try: (signal) => enterWorkload("check", signal),
-      catch: (cause) =>
-        cause instanceof Error ? cause.message : "Could not start Windows checks.",
-    });
-  }
+  const budget = managed
+    ? yield* Effect.tryPromise({
+        try: (signal) => enterWorkload("check", signal),
+        catch: (cause) =>
+          cause instanceof Error ? cause.message : "Could not start Windows checks.",
+      })
+    : undefined;
   const concurrency = managed ? 1 : requestedConcurrency;
   const { ref, base } = yield* comparisonBase(root, input.ref);
   // --no-renames lists a rename as its old and new path, as CI does.
@@ -502,7 +502,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const vp = (args: ReadonlyArray<string>, cwd = root) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const [command, commandArgs] = vitePlusCommand(args, platform);
+        const runArgs = yield* Effect.try({
+          try: () => budget?.stage(args) ?? args,
+          catch: (cause) => ({
+            message:
+              cause instanceof Error ? cause.message : "Unavailable Windows workload budget.",
+          }),
+        });
+        const [command, commandArgs] = vitePlusCommand(runArgs, platform);
         const handle = yield* spawner.spawn(
           ChildProcess.make(command, commandArgs, {
             cwd,
