@@ -12,7 +12,11 @@ import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
+import {
+  HANDOFF_COMMAND_OUTPUT_CHARS,
+  isFailedCommand,
+  limitFailedOutput,
+} from "@t3tools/provider-core/server/handoffBudget";
 import { makeThreadFind } from "./ThreadFind.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
@@ -473,18 +477,26 @@ const HANDOFF_TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
 // them all loads gigabytes in a long thread.
 const HANDOFF_TOOL_ITEMS_READ = 256;
 
-/** The tool rows of `rows` (oldest first) that are too old to fit in a handoff. */
-function toolRowsPastHandoff<Row extends { readonly type: string }>(
+/**
+ * The tool rows of `rows` (oldest first) that are too old to fit in a handoff. The newest failed
+ * commands stay however many successes follow, since a handoff picks failures ahead of them.
+ * A nonzero exit on a row marked completed is only in its payload, so it does not count here.
+ */
+function toolRowsPastHandoff<Row extends { readonly type: string; readonly status: string }>(
   rows: ReadonlyArray<Row>,
 ): ReadonlySet<Row> {
   const past = new Set<Row>();
-  const read = new Map<string, number>();
+  const newer = new Map<string, number>();
+  let newerFailures = 0;
   for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index]!;
     if (!HANDOFF_TOOL_ITEM_TYPES.has(row.type)) continue;
-    const count = read.get(row.type) ?? 0;
-    if (count >= HANDOFF_TOOL_ITEMS_READ) past.add(row);
-    else read.set(row.type, count + 1);
+    const count = newer.get(row.type) ?? 0;
+    newer.set(row.type, count + 1);
+    const failed = row.type === "command_execution" && row.status === "failed";
+    const keptFailure = failed && newerFailures < HANDOFF_TOOL_ITEMS_READ;
+    if (count >= HANDOFF_TOOL_ITEMS_READ && !keptFailure) past.add(row);
+    if (failed) newerFailures++;
   }
   return past;
 }
@@ -503,20 +515,25 @@ const limitCommandInput = (text: string) =>
       );
 
 // Fork visibility and coverage still need item identities, including items with no historical message.
-function compactHandoffItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+// Only bounded reads excerpt failed output; a full read can hold every command of a long thread.
+function compactHandoffItem(
+  item: OrchestrationV2TurnItem,
+  read: "bounded" | "full",
+): OrchestrationV2TurnItem {
   switch (item.type) {
     case "command_execution": {
-      // Keep one extra unit so limitCommandOutput still detects truncation.
-      const keep = HANDOFF_COMMAND_OUTPUT_CHARS + 1;
       const { input, output, title } = item;
+      const kept =
+        output !== undefined && read === "bounded" && isFailedCommand(item)
+          ? limitFailedOutput(output)
+          : // Keep one extra unit so limitCommandOutput still detects truncation.
+            output?.slice(-(HANDOFF_COMMAND_OUTPUT_CHARS + 1));
       return {
         ...item,
         input: limitCommandInput(input),
         // Some agents title a command with its whole text.
         title: title === null ? null : limitCommandInput(title),
-        ...(output !== undefined && output.length > keep
-          ? { output: copyText(output.slice(-keep)) }
-          : {}),
+        ...(kept === undefined || kept === output ? {} : { output: copyText(kept) }),
       };
     }
     case "file_change": {
@@ -1120,7 +1137,7 @@ export interface ProjectionStoreV2Shape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2TurnItem>, ProjectionStoreV2Error>;
   /**
    * A thread's visible items as the full projection shows them, with payloads only for handoff
-   * history rows (compacted as for a turn start). Builds a pull request's thread digest.
+   * history rows (compacted as for a bounded handoff). Builds a pull request's thread digest.
    * `unreadItems` counts the tool rows left out of `history` because they are too old to fit.
    */
   readonly getPullRequestThreadContext: (threadId: ThreadId) => Effect.Effect<
@@ -1138,7 +1155,10 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId | null>,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2TurnItem>, ProjectionStoreV2Error>;
-  /** `getHandoffItems` with tool rows too old to fit in a handoff left unread. */
+  /**
+   * `getHandoffItems` with tool rows too old to fit in a handoff left unread, and the error lines
+   * of long failed output kept beside its tail.
+   */
   readonly getBoundedHandoffItems: (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId | null>,
@@ -8242,10 +8262,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly turn_item_id: string;
           readonly run_id: string | null;
           readonly type: string;
+          readonly status: string;
           readonly ordinal: number;
           readonly bytes: number | null;
         }>`
-          SELECT rowid, turn_item_id, run_id, type, ordinal,
+          SELECT rowid, turn_item_id, run_id, type, status, ordinal,
             ${mode === "switch" ? sql`CASE WHEN ${eligible} THEN octet_length(payload_json) END` : sql`octet_length(payload_json)`} AS bytes
           FROM orchestration_v2_projection_turn_items
             ${mode === "turn-start" && runIds !== undefined ? sql`INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx` : sql``}
@@ -8289,7 +8310,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     )(function* (threadId, runIds) {
       const items: OrchestrationV2TurnItem[] = [];
       yield* visitHistory(threadId, runIds, { mode: "turn-start" }, (item) =>
-        items.push(compactHandoffItem(item)),
+        items.push(compactHandoffItem(item, "full")),
       );
       return items;
     });
@@ -8299,7 +8320,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     )(function* (threadId, runIds) {
       const items: OrchestrationV2TurnItem[] = [];
       yield* visitHistory(threadId, runIds, { mode: "all" }, (item) =>
-        items.push(compactHandoffItem(item)),
+        items.push(compactHandoffItem(item, "full")),
       );
       return items;
     });
@@ -8317,7 +8338,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             if ("unread" in item) items.push(item);
           },
         },
-        (item) => items.push(compactHandoffItem(item)),
+        (item) => items.push(compactHandoffItem(item, "bounded")),
       );
       return items;
     });
@@ -8358,7 +8379,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         threadId,
         runIds,
         { mode: "switch", leaveOut: (item) => items.push(item) },
-        (item) => items.push(compactHandoffItem(item)),
+        (item) => items.push(compactHandoffItem(item, "bounded")),
       );
       return items;
     });
@@ -10584,7 +10605,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           const eligible = new Set<string>(HANDOFF_HISTORY_ITEM_TYPES);
           const rows = index.visible.flatMap(({ item, synthetic }) =>
             synthetic === undefined && item.rowid !== undefined && eligible.has(item.type)
-              ? [{ rowid: item.rowid, type: item.type }]
+              ? [{ rowid: item.rowid, type: item.type, status: item.status }]
               : [],
           );
           const past = toolRowsPastHandoff(rows);
@@ -10604,7 +10625,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             rowids.map((rowid) => ({ rowid, bytes: bytes.get(rowid) ?? 0 })),
             (_key, payload) =>
               decodeTurnItemPayload(payload).pipe(
-                Effect.map((item) => history.push(compactHandoffItem(item))),
+                Effect.map((item) => history.push(compactHandoffItem(item, "bounded"))),
               ),
           );
           return {

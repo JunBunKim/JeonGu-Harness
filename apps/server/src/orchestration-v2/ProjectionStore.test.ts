@@ -79,6 +79,7 @@ import {
   providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
+  turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 
 declare module "node:sqlite" {
@@ -13661,6 +13662,104 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.deepEqual(
           (yield* store.getTurnStartHistory(threadId, manyRunIds)).map((item) => item.id),
           [msgId],
+        );
+      }),
+  );
+
+  it.effect(
+    "bounded history reads keep failed commands and their error lines behind newer successes",
+    () =>
+      Effect.gen(function* () {
+        type Command = Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const at = DateTime.makeUnsafe("2026-12-23T12:00:00.000Z");
+        const output = `RUN suite\n${"info ".repeat(140)}\nTypeError: mismatch 🧪\n${"noise 🧪\n".repeat(450)}Summary: done`;
+        const passed = { status: "completed", exitCode: 0, output } as const;
+        const failed = { status: "failed", exitCode: 1, output } as const;
+        const nonzeroExit = { status: "completed", exitCode: 7, output } as const;
+
+        const readHistory = Effect.fnUntraced(function* (
+          name: string,
+          outcomes: ReadonlyArray<Pick<Command, "status" | "exitCode" | "output">>,
+        ) {
+          const threadId = ThreadId.make(`thread:bounded-failures:${name}`);
+          const runId = RunId.make(`run:bounded-failures:${name}`);
+          const commands = outcomes.map((outcome, index): Command => ({
+            id: TurnItemId.make(`item:bounded-failures:${name}:${index + 1}`),
+            threadId,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: index + 1,
+            title: null,
+            startedAt: at,
+            completedAt: at,
+            updatedAt: at,
+            type: "command_execution",
+            input: `step ${index + 1}`,
+            ...outcome,
+          }));
+          yield* store.apply(threadCreatedEvent(`event:${threadId}`, makeThread(threadId, at)));
+          yield* store.apply(
+            runEvent(`event:${runId}`, "run.created", makeRun(threadId, runId, at)),
+          );
+          for (const command of commands) {
+            yield* store.apply(turnItemUpdatedEvent(`event:${command.id}`, command));
+          }
+
+          const rows = yield* store.getProviderSwitchHistory(threadId);
+          assert.deepEqual(
+            rows.map((row) => row.id),
+            commands.map((command) => command.id),
+          );
+          assert.deepEqual(yield* store.getBoundedHandoffItems(threadId), rows);
+          const history = rows.flatMap((row) => ("type" in row ? [row] : []));
+          const pullRequest = yield* store.getPullRequestThreadContext(threadId);
+          assert.deepEqual(pullRequest.history, history);
+          assert.equal(pullRequest.unreadItems, commands.length - history.length);
+          // What a handoff sends must match the rule applied to the complete stored command.
+          assert.deepEqual(
+            history.map((item) => limitCommandOutput(item)),
+            history.map((item) => limitCommandOutput(commands[item.ordinal - 1]!)),
+          );
+          const full = yield* store.getThreadProjection(threadId);
+          assert.deepEqual(
+            full.turnItems.map((item) => (item.type === "command_execution" ? item.output : null)),
+            commands.map((command) => command.output),
+          );
+          return history;
+        });
+
+        const behindSuccesses = yield* readHistory("behind-successes", [
+          failed,
+          // Only its payload shows this exit, so it stays unread once 256 newer commands follow.
+          nonzeroExit,
+          ...Array.from({ length: 255 }, () => passed),
+          nonzeroExit,
+        ]);
+        assert.deepEqual(
+          behindSuccesses.map((item) => item.ordinal),
+          [1, ...Array.from({ length: 256 }, (_, index) => index + 3)],
+        );
+        for (const item of [behindSuccesses.at(0), behindSuccesses.at(-1)]) {
+          assert.ok(item?.type === "command_execution" && item.output !== undefined);
+          assert.isTrue(item.output.startsWith("[truncated]\n"));
+          assert.include(item.output, "TypeError: mismatch 🧪");
+          assert.isTrue(item.output.endsWith("Summary: done"));
+          assert.isAtMost(item.output.length, 3_000);
+        }
+
+        const manyFailures = yield* readHistory("many-failures", [
+          passed,
+          ...Array.from({ length: 257 }, () => failed),
+          passed,
+        ]);
+        assert.deepEqual(
+          manyFailures.map((item) => item.ordinal),
+          Array.from({ length: 257 }, (_, index) => index + 3),
         );
       }),
   );

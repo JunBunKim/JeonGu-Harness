@@ -169,13 +169,22 @@ const sliceSafe = (text: string, max: number, fromEnd = false): string =>
       ? text.slice(-max).replace(/^[\uDC00-\uDFFF]/u, "")
       : text.slice(0, max).replace(/[\uD800-\uDBFF]$/u, "");
 
+// One line can hold megabytes (minified code, JSON), and the pattern can backtrack over all of it.
+const FAILURE_LINE_TEST_CHARS = 1_000;
+
 const extractFailureLines = (middle: string, budget: number): string => {
   const kept: Array<string> = [];
   let used = 0;
-  for (const rawLine of middle.split(/\r?\n/)) {
-    if (!FAILURE_LINE_PATTERN.test(rawLine) || ZERO_FAILURE_SUMMARY.test(rawLine)) continue;
+  // Output can run to megabytes, so walk its lines instead of splitting it into an array.
+  for (let start = 0; start < middle.length;) {
+    const newline = middle.indexOf("\n", start);
+    const end = newline === -1 ? middle.length : newline;
+    const testEnd = Math.min(end, start + FAILURE_LINE_TEST_CHARS);
+    const line = middle.slice(start, testEnd).replace(/\r$/, "");
+    start = end + 1;
+    if (!FAILURE_LINE_PATTERN.test(line) || ZERO_FAILURE_SUMMARY.test(line)) continue;
     const sep = kept.length === 0 ? 0 : 1;
-    const clipped = sliceSafe(rawLine, Math.min(240, budget - used - sep));
+    const clipped = sliceSafe(line, Math.min(240, budget - used - sep));
     if (!clipped) break;
     kept.push(clipped);
     used += sep + clipped.length;
@@ -183,40 +192,48 @@ const extractFailureLines = (middle: string, budget: number): string => {
   return kept.join("\n");
 };
 
+const TRUNCATED_PREFIX = "[truncated]\n";
+
+export const isFailedCommand = (
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>,
+): boolean =>
+  (item.exitCode !== undefined && item.exitCode !== 0) ||
+  item.status === "failed" ||
+  item.outputIndicatesFailure === true;
+
+/**
+ * A failed command's start, error lines and tail. Pass the whole output: errors before an earlier
+ * cut are already lost. A result passed in again comes back unchanged.
+ */
+export function limitFailedOutput(output: string): string {
+  if (output.length <= HANDOFF_FAILED_COMMAND_OUTPUT_CHARS) return output;
+  const midMarker = "\n[truncated: failure lines preserved]\n";
+  const tailMarker = "\n[truncated]\n";
+  const bodyBudget = HANDOFF_FAILED_COMMAND_OUTPUT_CHARS - TRUNCATED_PREFIX.length;
+  const contentBudget = bodyBudget - midMarker.length - tailMarker.length;
+  const headRaw = sliceSafe(output, Math.min(300, Math.floor(contentBudget * 0.15)));
+  const headCut = headRaw.lastIndexOf("\n");
+  const head = headCut > 0 ? headRaw.slice(0, headCut) : headRaw;
+  const baseTailStart = Math.max(head.length, output.length - HANDOFF_COMMAND_OUTPUT_CHARS);
+  const middle = output.slice(head.length, baseTailStart);
+  const failureBudget = Math.max(0, contentBudget - head.length - HANDOFF_COMMAND_OUTPUT_CHARS);
+  const failures = extractFailureLines(middle, failureBudget);
+  if (!failures) return `${TRUNCATED_PREFIX}${sliceSafe(output, bodyBudget, true)}`;
+  // Hand all unused head/failure budget back to the tail so tail evidence never regresses below base.
+  const tailBudget = contentBudget - head.length - failures.length;
+  const tailRaw = sliceSafe(output, tailBudget, true);
+  const tailCut = tailRaw.indexOf("\n");
+  const tail = tailCut >= 0 && tailCut < tailRaw.length - 1 ? tailRaw.slice(tailCut + 1) : tailRaw;
+  return `${TRUNCATED_PREFIX}${head}${midMarker}${failures}${tailMarker}${tail}`;
+}
+
 // Keep handed-off command evidence bounded while preserving middle failure lines alongside a full tail.
 export function limitCommandOutput(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   if (item.type !== "command_execution" || item.output === undefined) return item;
-  const isFailed =
-    (item.exitCode !== undefined && item.exitCode !== 0) ||
-    item.status === "failed" ||
-    item.outputIndicatesFailure === true;
-  const maxChars = isFailed ? HANDOFF_FAILED_COMMAND_OUTPUT_CHARS : HANDOFF_COMMAND_OUTPUT_CHARS;
-  if (item.output.length <= maxChars) return item;
-
-  const prefix = "[truncated]\n";
-  if (!isFailed) {
-    return { ...item, output: `${prefix}${sliceSafe(item.output, maxChars, true)}` };
-  }
-  const midMarker = "\n[truncated: failure lines preserved]\n";
-  const tailMarker = "\n[truncated]\n";
-  const bodyBudget = maxChars - prefix.length;
-  const contentBudget = bodyBudget - midMarker.length - tailMarker.length;
-  const headRaw = sliceSafe(item.output, Math.min(300, Math.floor(contentBudget * 0.15)));
-  const headCut = headRaw.lastIndexOf("\n");
-  const head = headCut > 0 ? headRaw.slice(0, headCut) : headRaw;
-  const baseTailStart = Math.max(head.length, item.output.length - HANDOFF_COMMAND_OUTPUT_CHARS);
-  const middle = item.output.slice(head.length, baseTailStart);
-  const failureBudget = Math.max(0, contentBudget - head.length - HANDOFF_COMMAND_OUTPUT_CHARS);
-  const failures = extractFailureLines(middle, failureBudget);
-  if (!failures) {
-    return { ...item, output: `${prefix}${sliceSafe(item.output, bodyBudget, true)}` };
-  }
-  // Hand all unused head/failure budget back to the tail so tail evidence never regresses below base.
-  const tailBudget = contentBudget - head.length - failures.length;
-  const tailRaw = sliceSafe(item.output, tailBudget, true);
-  const tailCut = tailRaw.indexOf("\n");
-  const tail = tailCut >= 0 && tailCut < tailRaw.length - 1 ? tailRaw.slice(tailCut + 1) : tailRaw;
-  return { ...item, output: `${prefix}${head}${midMarker}${failures}${tailMarker}${tail}` };
+  if (isFailedCommand(item)) return { ...item, output: limitFailedOutput(item.output) };
+  if (item.output.length <= HANDOFF_COMMAND_OUTPUT_CHARS) return item;
+  const tail = sliceSafe(item.output, HANDOFF_COMMAND_OUTPUT_CHARS, true);
+  return { ...item, output: `${TRUNCATED_PREFIX}${tail}` };
 }
 
 /** A bare /compact only asks the old provider to compact; it carries no user instruction. */

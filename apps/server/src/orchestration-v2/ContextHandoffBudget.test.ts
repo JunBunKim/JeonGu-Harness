@@ -453,6 +453,13 @@ describe("handoff budget", () => {
         out,
         /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
       );
+      const afterLongLine = runCmd(
+        "c-long-line",
+        `RUN build\r\n${"x".repeat(200_000)}\r\nError: disk full\r\n${"noise\r\n".repeat(600)}Summary: 1 failed`,
+        1,
+      );
+      assert.include(afterLongLine, "preserved]\nError: disk full\n[truncated]\n");
+      assert.isAtMost(afterLongLine.length, 3_000);
       const okOut = runCmd("c-ok", `0 errors, 0 failed\n${"ok ".repeat(1_500)}`, 0);
       assert.isTrue(okOut.startsWith("[truncated]\n"));
       assert.isAtLeast(okOut.length, 2_000);
