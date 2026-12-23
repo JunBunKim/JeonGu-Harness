@@ -245,6 +245,7 @@ export const RepositoryCheck = Schema.Union([
 ]);
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  repositoryCheck: Schema.optional(RepositoryCheck),
   task: Schema.optional(OrchestratorMcpPrompt),
   gitReview: Schema.optional(OrchestratorMcpGitReviewInput),
   // Some providers send the whole target object as JSON text.
@@ -1042,6 +1043,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   providers: Schema.Array(OrchestratorMcpProviderCapability),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
+    automaticRepositoryChecks: Schema.optionalKey(Schema.Literal(true)),
     asyncPolling: Schema.Boolean,
     cancellation: Schema.Boolean,
     batchThreadCreation: Schema.Boolean,

@@ -201,6 +201,7 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import { prepareCheck, cleanRevision } from "../peer/automaticDelegation.ts";
 
 const HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE =
   /^[ \t]*(?:PROPOSAL_SHA256|PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
@@ -3435,6 +3436,20 @@ const make = Effect.gen(function* () {
       const searchTerms = foldSearchText(input.search ?? "")
         .split(/\s+/)
         .filter(Boolean);
+      const automatic =
+        parent &&
+        !scope.client &&
+        !parent.thread.delegatedFrom &&
+        parent.thread.worktreePath === null &&
+        parent.thread.lineage.relationshipToParent !== "subagent" &&
+        scope.linkedEnvironments !== false
+          ? yield* resolveDispatchPolicy(dispatchPolicyReader, true).pipe(
+              Effect.map(
+                (policy) => policy?.automaticDelegation?.projectId === parent.thread.projectId,
+              ),
+              Effect.orElseSucceed(() => false),
+            )
+          : false;
       const sources = yield* quotaSources();
       const nowMs = yield* Clock.currentTimeMillis;
       return {
@@ -3509,6 +3524,7 @@ const make = Effect.gen(function* () {
         }),
         features: {
           appOwnedSubagents: true,
+          ...(automatic ? { automaticRepositoryChecks: true as const } : {}),
           asyncPolling: true,
           cancellation: true,
           batchThreadCreation: true,
@@ -3519,7 +3535,8 @@ const make = Effect.gen(function* () {
         },
       };
     }),
-    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, raw) {
+      const input = yield* prepareCheck(raw);
       const hasTask = input.task !== undefined;
       const hasGitReview = input.gitReview !== undefined;
       if (hasTask === hasGitReview) {
@@ -3582,8 +3599,19 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
-      yield* assertRolePolicyAllowsMcp(scope.thread.threadId, "start", rolePolicies);
+      const { scope: caller, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      const scope = input.repositoryCheck
+        ? {
+            ...caller,
+            automaticCheck: true,
+            requestNamespace: `repository-check:${caller.thread.threadId}`,
+          }
+        : caller;
+      const rolePolicy = yield* assertRolePolicyAllowsMcp(
+        scope.thread.threadId,
+        "start",
+        rolePolicies,
+      );
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -3614,6 +3642,30 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      if (input.repositoryCheck) {
+        const cwd = yield* parentWorkspaceCwd(parent);
+        const file = input.repositoryCheck.kind === "test" ? input.repositoryCheck.file : undefined;
+        const sourceVerified =
+          isRetryOfAcceptedDelegation ||
+          (!!cwd && (yield* cleanRevision(gitDriver, cwd, file)) === input.repositoryCheck.commit);
+        const eligible =
+          !rolePolicy &&
+          !scope.client &&
+          !parent.thread.delegatedFrom &&
+          parent.thread.lineage.relationshipToParent !== "subagent" &&
+          parent.thread.worktreePath === null;
+        const remote = yield* remoteDelegation.routeCheck(
+          scope,
+          input,
+          parent.thread.projectId,
+          eligible && !isRetryOfAcceptedDelegation,
+          sourceVerified,
+        );
+        if (remote)
+          return yield* input.mode === "wait"
+            ? awaitTask(scope, remote.taskId, remote.taskId, input.timeoutMs)
+            : readTask(scope, remote.taskId, false, true);
+      }
       const target = yield* resolveTargetRechecking({
         parent,
         target: input.target,

@@ -4,7 +4,12 @@ import type {
   OrchestrationV2DispatchDecision,
   ProviderOptionSelection,
 } from "@t3tools/contracts";
-import { ANTIGRAVITY_DEFAULT_MODEL, TrimmedNonEmptyString } from "@t3tools/contracts";
+import {
+  ANTIGRAVITY_DEFAULT_MODEL,
+  EnvironmentId,
+  ProjectId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
 import { type CatalogModel, findCatalogModel } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -93,7 +98,15 @@ const PolicyTiers = Schema.Record(Schema.String, PolicyTierEntry).check(
   }),
 );
 
+const AutomaticDelegation = Schema.Struct({
+  projectId: ProjectId,
+  environmentId: EnvironmentId,
+  peerProjectId: ProjectId,
+  linkedAt: TrimmedNonEmptyString,
+});
+const isAutomaticDelegation = Schema.is(AutomaticDelegation);
 const PolicyFile = Schema.Struct({
+  automaticDelegation: Schema.optionalKey(Schema.Unknown),
   crossProviderOmittedModel: Schema.Literals(["refuse", "upstream"]),
   models: Schema.Record(Schema.String, PolicyRow),
   prohibitedModels: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
@@ -126,6 +139,7 @@ export interface DispatchPolicyModel {
 }
 
 export interface DispatchPolicy {
+  readonly automaticDelegation?: typeof AutomaticDelegation.Type;
   readonly crossProviderOmittedModel: "refuse" | "upstream";
   readonly models: ReadonlyMap<string, DispatchPolicyModel>;
   readonly prohibitedModels?: ReadonlySet<string>;
@@ -174,6 +188,9 @@ const toTiers = (
   );
 
 const toPolicy = (file: typeof PolicyFile.Type): DispatchPolicy => ({
+  ...(isAutomaticDelegation(file.automaticDelegation) && {
+    automaticDelegation: file.automaticDelegation,
+  }),
   crossProviderOmittedModel: file.crossProviderOmittedModel,
   models: new Map(
     Object.entries(file.models).map(([slug, row]) => [

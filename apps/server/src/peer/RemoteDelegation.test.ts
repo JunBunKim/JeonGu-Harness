@@ -40,6 +40,8 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { CheckCapacity } from "./checkCapacity.ts";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -267,6 +269,33 @@ interface BoxOptions {
 
 const serveBox = (thread: BoxThread, options?: BoxOptions) =>
   servePeer(box, boxToolkitLayer(thread, options));
+
+const checkedCommit = "a".repeat(40);
+const layerCleanGit = (checkout = { dirty: false }) =>
+  Layer.effect(
+    GitVcsDriver.GitVcsDriver,
+    Effect.map(GitVcsDriver.GitVcsDriver, (real) =>
+      GitVcsDriver.GitVcsDriver.of({
+        ...real,
+        execute: (input) =>
+          input.operation !== "automaticDelegation.cleanRevision"
+            ? real.execute(input)
+            : Effect.succeed({
+                exitCode: ChildProcessSpawner.ExitCode(0),
+                stdout: input.args.includes("--show-prefix")
+                  ? "\n"
+                  : input.args.includes("ls-files")
+                    ? "H apps/server/src/peer/RemoteDelegation.test.ts\0"
+                    : input.args.includes("ls-tree")
+                      ? "100644 blob " + checkedCommit
+                      : `# branch.oid ${checkedCommit}\0# branch.head main\0${checkout.dirty ? "? new.ts\0" : ""}`,
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              }),
+      }),
+    ),
+  );
 
 const boxRunId = RunId.make("run:box");
 const boxLaterRunId = RunId.make("run:box-later");
@@ -873,6 +902,8 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         ? DispatchPolicy.layerUncheckedForTest
         : DispatchPolicy.layerFromPath(options.policyPath).pipe(Layer.provide(NodeServices.layer)),
     ),
+    Layer.provide(layerCleanGit()),
+    Layer.provide(Layer.succeed(CheckCapacity, Effect.succeed(true))),
     Layer.provide(layerBoxSupport),
     Layer.provide(layerBoxCore),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -982,6 +1013,7 @@ const makeLaptop = (
         remoteUrl: "git@github.com:acme/app.git",
       },
     };
+    const checkout = { dirty: false };
     const layerHere = Layer.mergeAll(
       McpHttpServer.layerOrchestratorToolkit,
       McpHttpServer.layerProjectRegistration,
@@ -990,7 +1022,6 @@ const makeLaptop = (
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
-          Layer.provide(ProviderRegistryMock.layer(localProviders)),
           Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
@@ -1007,17 +1038,6 @@ const makeLaptop = (
           Layer.provideMerge(PeerForwarding.layer),
           Layer.provide(
             Layer.effect(
-              ProjectService.ProjectService,
-              Effect.map(ProjectService.ProjectService, (real) =>
-                ProjectService.ProjectService.of({
-                  ...real,
-                  getById: () => Effect.succeedSome(laptopProject),
-                }),
-              ),
-            ),
-          ),
-          Layer.provide(
-            Layer.effect(
               RepositoryIdentityResolver.RepositoryIdentityResolver,
               Effect.map(RepositoryIdentityResolver.RepositoryIdentityResolver, (real) =>
                 RepositoryIdentityResolver.RepositoryIdentityResolver.of({
@@ -1027,6 +1047,20 @@ const makeLaptop = (
                 }),
               ),
             ),
+          ),
+        ),
+      ),
+      Layer.provide(layerCleanGit(checkout)),
+      Layer.provide(ProviderRegistryMock.layer(localProviders)),
+      Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
+      Layer.provide(
+        Layer.effect(
+          ProjectService.ProjectService,
+          Effect.map(ProjectService.ProjectService, (real) =>
+            ProjectService.ProjectService.of({
+              ...real,
+              getById: () => Effect.succeedSome(laptopProject),
+            }),
           ),
         ),
       ),
@@ -1051,6 +1085,7 @@ const makeLaptop = (
     const here = yield* Layer.build(layerHere);
     const server = Context.get(here, McpServer.McpServer);
     return {
+      checkout,
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
@@ -1708,7 +1743,20 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
             | undefined,
         })),
       );
-  return { thread, a, delegate, writePolicy, writeBoxPolicy };
+  const enableRouting = Effect.gen(function* () {
+    const link = Option.getOrThrow(yield* a.links.get(box.environmentId));
+    yield* writePolicy((raw) =>
+      Object.assign(raw, {
+        automaticDelegation: {
+          environmentId: box.environmentId,
+          projectId: "project:laptop",
+          peerProjectId: boxProject,
+          linkedAt: DateTime.formatIso(link.linkedAt),
+        },
+      }),
+    );
+  });
+  return { thread, a, delegate, writePolicy, writeBoxPolicy, enableRouting };
 });
 
 const count = (names: ReadonlyArray<string>, name: string) =>
@@ -1723,6 +1771,54 @@ const boxCodexLegacySol: ServerProvider = {
     describedModel(astraModel, codexEfforts),
   ],
 };
+
+it.effect("an untargeted check reaches the pinned peer once across a parent session change", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { a, thread, enableRouting } = yield* linkedLaptop({
+        policy: true,
+        localProviders: [boxCodex],
+      });
+      yield* enableRouting;
+      expect((yield* a.call("orchestrator_capabilities", {})).structuredContent).toMatchObject({
+        features: { automaticRepositoryChecks: true },
+      });
+      const input = {
+        repositoryCheck: {
+          kind: "test",
+          file: "apps/server/src/peer/RemoteDelegation.test.ts",
+          commit: checkedCommit,
+        },
+        clientRequestId: "automatic",
+        target: { providerInstanceId: instanceId, model: solModel },
+      };
+      const first = yield* a.call("delegate_task", input);
+      expect(first.isError, JSON.stringify(first.content)).toBe(false);
+      expect(first.structuredContent).toMatchObject({
+        remoteChild: { environmentId: box.environmentId },
+      });
+      expect(yield* Ref.get(thread.message)).toContain("RemoteDelegation.test.ts --maxWorkers=1");
+      expect((yield* Ref.get(thread.delegatedFrom))?.title).toBe("Repository check");
+      a.checkout.dirty = true;
+      const second = yield* a.call("delegate_task", input, {
+        ...parentScope,
+        requestNamespace: "reconnected",
+      });
+      const taskId = (first.structuredContent as { readonly taskId: NodeId }).taskId;
+      expect(second.structuredContent).toMatchObject({ taskId });
+      const fresh = yield* a.call("delegate_task", { ...input, clientRequestId: "dirty" });
+      expect(JSON.stringify(fresh.content)).toContain("requires a clean checkout");
+      expect(count(forwarded, "t3_thread_launch")).toBe(1);
+      yield* Ref.set(thread.reply, "Checks passed.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, taskId)).toMatchObject({
+        status: "completed",
+        result: "Checks passed.",
+      });
+    }),
+  ),
+);
 
 it.effect("a linked Sol runs only at ultra: medium is refused here, and none is filled", () =>
   recordingForwarded((forwarded) =>
