@@ -225,6 +225,25 @@ export const OrchestratorMcpGitReviewInput = Schema.Record(Schema.String, Schema
   );
 export type OrchestratorMcpGitReviewInput = typeof OrchestratorMcpGitReviewInput.Type;
 
+const CheckCommit = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/));
+export const RepositoryCheck = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("test"),
+    file: Schema.String.check(
+      Schema.isMaxLength(240),
+      Schema.isPattern(
+        /^(?:apps|packages)\/[\w-]+\/src\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*\.test\.ts$/,
+      ),
+    ),
+    commit: CheckCommit,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("references"),
+    symbol: Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)),
+    commit: CheckCommit,
+  }),
+]);
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: Schema.optional(OrchestratorMcpPrompt),
   gitReview: Schema.optional(OrchestratorMcpGitReviewInput),
