@@ -1,5 +1,7 @@
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite loads this config before Effect services are available.
+import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
 import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.ts";
@@ -31,6 +33,15 @@ const TEST_CONFIG_PACKAGES = [
 // config. Packages that borrow this config (`--config ../../vite.config.ts`) run
 // from their own directory, as CI does, so they keep one plain project.
 const isRepoRootTestRun = process.cwd() === import.meta.dirname;
+if (
+  NodePath.relative(process.cwd(), import.meta.dirname) === "" &&
+  process.argv.some(
+    (arg, i) => /[\\/]vitest(?:\.mjs)?$/i.test(arg) && process.argv[i + 1] === "run",
+  )
+) {
+  const { enterWorkload } = await import("./scripts/lib/windows-workload.ts");
+  await enterWorkload("test");
+}
 
 // Setting up every package's project costs 5-20 s; a run that names test files
 // only needs the projects that own them.

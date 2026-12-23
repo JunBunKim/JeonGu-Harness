@@ -52,6 +52,7 @@ import {
   LEGACY_WEB_TIMER_ALLOWLIST_CEILING,
 } from "../oxlint-plugin-t3code/allowlistMonotonic.ts";
 import { vitePlusCommand } from "./check-changed-command.ts";
+import { enterWorkload } from "./lib/windows-workload.ts";
 
 const ALLOWLIST_PATH = "oxlint-plugin-t3code/legacy-mock-soup-allowlist.json";
 const WEB_TIMER_ALLOWLIST_PATH = "oxlint-plugin-t3code/legacy-web-timer-allowlist.json";
@@ -375,7 +376,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // macOS counts its file cache as used, so available memory there would
   // starve a large Mac. Elsewhere availableMemory() honors a cgroup limit.
   const platform = yield* HostProcess.Platform;
-  const concurrency = Option.getOrElse(
+  const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
+  const managed = platform === "win32" && !ci;
+  const requestedConcurrency = Option.getOrElse(
     yield* override("concurrency", input.concurrency, "CHECK_CHANGED_CONCURRENCY"),
     () =>
       defaultConcurrency(
@@ -388,6 +391,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     () => 900,
   );
 
+  if (managed) {
+    yield* Effect.tryPromise({
+      try: (signal) => enterWorkload("check", signal),
+      catch: (cause) =>
+        cause instanceof Error ? cause.message : "Could not start Windows checks.",
+    });
+  }
+  const concurrency = managed ? 1 : requestedConcurrency;
   const { ref, base } = yield* comparisonBase(root, input.ref);
   // --no-renames lists a rename as its old and new path, as CI does.
   const changedFiles = gitPaths(root, "diff", ["--name-only", "--no-renames", base, "--"]);
@@ -405,7 +416,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   // Ignored generated sources, declarations, env files, and install state affect check results.
   // Hash each category separately so a post-run mismatch names which kind of input changed.
-  const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
   // Set T3_ALLOW_UPSTREAM_ALLOWLIST_REFRESH=1 for upstream Nightly imports that refresh the web-timer allowlist.
   const allowUpstreamAllowlistRefresh =
     Option.getOrElse(
@@ -881,7 +891,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (results.some((result) => result.outcome === "TIMEOUT")) {
     summary.push(
       `  TIMEOUT: ran past ${timeoutSeconds}s and was killed; this is not a check failure. ` +
-        "Raise --timeout or lower --concurrency.",
+        (concurrency === 1 ? "Raise --timeout." : "Raise --timeout or lower --concurrency."),
     );
   }
   const ciOnly = Object.entries({
@@ -933,7 +943,7 @@ export const checkChangedCommand = Command.make(
     ),
     concurrency: Flag.Int("concurrency").pipe(
       Flag.withDescription(
-        "Budget of parallel steps and typecheck workers; also CHECK_CHANGED_CONCURRENCY. Defaults to one per two cores and per 6 GiB of available memory.",
+        "Budget of parallel steps and typecheck workers (also CHECK_CHANGED_CONCURRENCY). Local Windows runs use one step. Elsewhere the default is one per two cores and per 6 GiB of available memory.",
       ),
       Flag.optional,
     ),

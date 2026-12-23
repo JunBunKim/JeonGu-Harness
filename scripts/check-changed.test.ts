@@ -148,6 +148,7 @@ function launcherFixture() {
   for (const file of [
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
+    "scripts/lib/windows-workload.ts",
     ".github/scripts/ci-changes.cjs",
     "oxlint-plugin-t3code/allowlistMonotonic.ts",
   ]) {
