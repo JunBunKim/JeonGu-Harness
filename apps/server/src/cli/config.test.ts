@@ -14,10 +14,12 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as HttpClient from "effect/http/HttpClient";
 
 import {
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
+  EnvironmentId,
 } from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
@@ -31,14 +33,16 @@ import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
 } from "../cloud/serviceProtocol.ts";
-import { deriveServerPaths } from "../config.ts";
+import * as ServerConfig from "../config.ts";
+import * as DirectEndpoints from "../environment/DirectEndpoints.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
 import { resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
-  deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
+  ServerConfig.deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
 
 const encodeDesktopBootstrap = Schema.encodeEffect(Schema.fromJsonString(DesktopBackendBootstrap));
 const encodeUnknownJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -499,6 +503,71 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     }),
   );
 
+  it.effect("binds, selects a port for and announces an unwrapped bracketed IPv6 host", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-ipv6-host-" })),
+      );
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        ["[::1]", "::1"],
+        ["[::]", "::"],
+      ];
+      for (const [input, expected] of cases) {
+        const selected: Array<string | undefined> = [];
+        const config = yield* resolveServerConfig(
+          { ...minimalWebFlags(baseDir), port: Option.none(), host: Option.some(input) },
+          Option.none(),
+          {
+            selectAutomaticPort: (_preferred, host) =>
+              Effect.sync(() => {
+                selected.push(host);
+                return 50_123;
+              }),
+          },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              NetService.layer,
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            ),
+          ),
+        );
+        expect(config.host).toBe(expected);
+        expect(selected).toEqual([expected]);
+      }
+      expect(resolveLocalOrigin("::1", 50_123)).toBe("http://[::1]:50123");
+    }),
+  );
+  it.effect("reads env log levels in the spellings --log-level accepts", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-log-level-" })),
+      );
+      const resolveLevels = (env: Record<string, string>) =>
+        resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
+          Effect.map((config) => [config.logLevel, config.traceMinLevel] as const),
+          Effect.provide(
+            Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+          ),
+        );
+
+      for (const [value, level] of [
+        ["debug", "Debug"],
+        ["Debug", "Debug"],
+        ["WARN", "Warn"],
+        ["warning", "Warn"],
+        [" trace ", "Trace"],
+      ] as const) {
+        expect(
+          yield* resolveLevels({ T3CODE_LOG_LEVEL: value, T3CODE_TRACE_MIN_LEVEL: value }),
+        ).toEqual([level, level]);
+      }
+
+      const error = yield* resolveLevels({ T3CODE_LOG_LEVEL: "bogus" }).pipe(Effect.flip);
+      expect(String(error)).toContain("Invalid log level. Use one of:");
+    }),
+  );
+
   it.effect("uses the automatic port selector only when no port is configured", () =>
     Effect.gen(function* () {
       const baseDir = yield* FileSystem.FileSystem.pipe(
@@ -665,6 +734,79 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         host: undefined,
         privateNetworkOnly: undefined,
       });
+    }),
+  );
+
+  const externalIpv4 = (address: string): NodeOS.NetworkInterfaceInfoIPv4 => ({
+    address,
+    netmask: "255.255.255.0",
+    family: "IPv4",
+    mac: "aa:bb:cc:dd:ee:ff",
+    internal: false,
+    cidr: `${address}/24`,
+  });
+
+  // Provides no T3 Connect service on purpose: linking must have no way to add a direct route.
+  it.effect.each<{
+    readonly start: string;
+    readonly desktopHost?: string;
+    readonly env?: Record<string, string>;
+    readonly routes: ReadonlyArray<string>;
+  }>([
+    { start: "desktop local-only", desktopHost: "127.0.0.1", routes: [] },
+    { start: "a service with T3CODE_LAN=false", env: { T3CODE_LAN: "false" }, routes: [] },
+    {
+      start: "desktop network access",
+      desktopHost: "0.0.0.0",
+      routes: ["http://192.168.1.10:3773/", "http://100.101.102.103:3773/"],
+    },
+  ])("advertises only the direct routes $start asked for", ({ desktopHost, env, routes }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-direct-routes-" });
+      const flags = minimalWebFlags(baseDir);
+      const config = yield* resolveServerConfig(
+        desktopHost === undefined
+          ? flags
+          : {
+              ...flags,
+              mode: Option.none(),
+              bootstrapFd: Option.some(
+                yield* openBootstrapFd(makeDesktopBootstrap({ host: desktopHost })),
+              ),
+            },
+        Option.none(),
+      ).pipe(
+        Effect.provide(
+          Layer.merge(
+            NetService.layer,
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: env ?? {} })),
+          ),
+        ),
+      );
+      const directEndpoints = yield* DirectEndpoints.make.pipe(
+        Effect.provideService(ServerConfig.ServerConfig, config),
+        Effect.provideService(
+          ServerEnvironment.ServerEnvironment,
+          ServerEnvironment.ServerEnvironment.of({
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("direct-routes")),
+            getDescriptor: Effect.die("unused"),
+          }),
+        ),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("unused")),
+        ),
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(HostProcess.NetworkInterfaces, () => ({
+          Ethernet: [externalIpv4("192.168.1.10")],
+          Tailscale: [externalIpv4("100.101.102.103")],
+        })),
+      );
+
+      expect((yield* directEndpoints.resolve()).map(({ httpBaseUrl }) => httpBaseUrl)).toEqual(
+        routes,
+      );
     }),
   );
 });

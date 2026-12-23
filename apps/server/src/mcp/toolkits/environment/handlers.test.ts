@@ -166,6 +166,31 @@ const layerEnvironment = (
   );
 };
 
+it.effect("t3_environment_preferences_update saves a preference but never renames", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const settings = yield* Settings.ServerSettingsService;
+    const result = yield* toolkit
+      .handle("t3_environment_preferences_update", {
+        environmentName: "Renamed by an agent",
+        enableProviderUpdateChecks: false,
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+
+    expect(result.at(-1)?.result).toMatchObject({ enableProviderUpdateChecks: false });
+    expect(yield* settings.getSettings).toMatchObject({
+      environmentName: "Big Box",
+      enableProviderUpdateChecks: false,
+    });
+  }).pipe(
+    Effect.provide(
+      layerEnvironment({
+        settings: { environmentName: "Big Box", enableProviderUpdateChecks: true },
+      }),
+    ),
+  ),
+);
+
 it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it back", () => {
   const ref = SecretRef.make("secret-ref:linear");
   const clientRef = SecretRef.make("secret-ref:linear-client");

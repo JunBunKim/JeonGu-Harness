@@ -22,7 +22,9 @@ Install the `t3` CLI first ([Command line](./install.md#command-line)), then run
 
 ## Local network access
 
-New services bind to localhost only. Run `t3 up --lan` (sets `T3CODE_LAN=true` in `service.env`) to listen on LAN and Tailscale addresses for direct desktop/mobile connections, or `t3 up --no-lan` to disable it. Anyone on that network can reach the port (gated by pairing). `T3CODE_HOST` overrides `T3CODE_LAN`. Hosted `app.t3.codes` always uses T3 Connect.
+New services accept connections from this machine only. Turning on T3 Connect does not change that: your signed-in devices connect through its encrypted tunnel, even on the same network.
+
+To also allow direct connections, run `t3 up --lan` (sets `T3CODE_LAN=true` in `service.env`) to listen on LAN and Tailscale addresses, or `t3 up --no-lan` to stop. Anyone on that network can reach the port (gated by pairing). Direct connections use plain HTTP, so turn this on only for a network you trust. `T3CODE_HOST` overrides `T3CODE_LAN`. Hosted `app.t3.codes` always uses T3 Connect.
 
 ## Configure the service environment
 

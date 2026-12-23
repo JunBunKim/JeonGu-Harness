@@ -111,6 +111,8 @@ export class ProviderRegistry extends Context.Service<
       readonly scanCwd?: string;
       readonly fresh?: boolean;
       readonly preservePeerSnapshots?: boolean;
+      /** Skip providers whose scan finds only skills and commands. */
+      readonly modelsOnly?: boolean;
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /**
@@ -1375,6 +1377,7 @@ export const layer = Layer.effect(
       readonly scanCwd?: string;
       readonly fresh?: boolean;
       readonly preservePeerSnapshots?: boolean;
+      readonly modelsOnly?: boolean;
       // Set by an instance's own report that its workspace skills changed.
       readonly rescan?: ProviderInstance;
     }
@@ -1434,6 +1437,7 @@ export const layer = Layer.effect(
       const instance = yield* instanceRegistry.getInstance(input.instanceId);
       const snapshotForCwd = instance?.snapshotForCwd;
       if (!instance || !snapshotForCwd) return providers;
+      if (input.modelsOnly && !instance.listsWorkspaceModels) return providers;
       // A report never enrolls a cwd nobody requested, nor outlives the instance that made it.
       if (input.rescan && (input.rescan !== instance || (!runningScan && !scannedFrom))) {
         return providers;

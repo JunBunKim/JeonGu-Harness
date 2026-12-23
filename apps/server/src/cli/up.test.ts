@@ -17,6 +17,7 @@ import { Command } from "effect/cli";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
+import { hostShellWord } from "./invocation.ts";
 import { upsertServiceEnv } from "./service.ts";
 import { connectEnabled, planRoutes, statusCommand, upCommand } from "./up.ts";
 
@@ -150,7 +151,7 @@ it.layer(
     readonly reportStatus?: boolean;
     /** Runs as if in a terminal, answering each question with this text. */
     readonly answer?: string;
-    /** Lines the run prints, with `<baseDir>` standing for the test's home. */
+    /** Lines the run prints, with `--base-dir <baseDir>` quoted for the host's shell. */
     readonly prints?: ReadonlyArray<string>;
     readonly omits?: string;
     readonly json?: object;
@@ -178,6 +179,15 @@ it.layer(
       installs: 0,
       restarts: 1,
       envAfter: "T3CODE_LAN=true\n",
+    },
+    {
+      label: "the local network closes",
+      installed: true,
+      env: "T3CODE_LAN=true\n",
+      args: ["--no-lan"],
+      installs: 0,
+      restarts: 1,
+      envAfter: "T3CODE_LAN=false\n",
     },
     {
       label: "a new service starts with its settings",
@@ -320,8 +330,13 @@ it.layer(
           ),
         ),
       );
+      const platform = yield* HostProcess.Platform;
+      const flag = platform === "win32" ? '"--base-dir"' : "--base-dir";
+      const baseDirArgs = `${flag} ${hostShellWord(platform, baseDir)}`;
       for (const line of input.prints ?? []) {
-        expect(lines.join("\n")).toContain(line.replace("<baseDir>", baseDir));
+        // A function, so a `$` in the path is not read as a replacement pattern.
+        const expected = line.replace("--base-dir <baseDir>", () => baseDirArgs);
+        expect(lines.join("\n")).toContain(expected);
       }
       if (input.omits !== undefined) {
         expect(lines.join("\n")).not.toContain(input.omits);

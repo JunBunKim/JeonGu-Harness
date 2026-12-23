@@ -21,6 +21,7 @@ import {
   type WindowsJobStopDetails,
   type WindowsJobWarning,
   windowsJobNative,
+  windowsKillJob,
 } from "./windowsJob.ts";
 
 const MiB = 1024n * 1024n;
@@ -314,8 +315,15 @@ describe("Windows job limits (modelled Win32)", () => {
       jobBytes: 0n,
     });
     expect(fake.jobs[0]!.members.has(child)).toBe(true);
+    const added = fake.spawn(1);
+    const addedChild = fake.spawn(added.pid);
+    expect(session.add(added.pid)).toBe(true);
+    expect(session.pids()).toEqual([root.pid, child.pid, added.pid, addedChild.pid]);
     session.end();
-    expect(fake.alive(child.pid)).toBe(false);
+    for (const { pid } of [child, added, addedChild]) expect(fake.alive(pid)).toBe(false);
+    const late = fake.spawn(1);
+    expect(session.add(late.pid)).toBe(false);
+    expect(fake.alive(late.pid)).toBe(true);
 
     const term = manager.hold(fake.spawn(1).pid, { killOnClose: false })!;
     expect(fake.jobOf(term.inspect().mainJob).flags).toBe(0);
@@ -459,6 +467,75 @@ describe("Windows job limits (modelled Win32)", () => {
     session.end();
     expect(fake.alive(alias.pid)).toBe(false);
     expect(fake.alive(interpreter.pid)).toBe(false);
+    expect(fake.openHandleCount()).toBe(0);
+  });
+
+  // T3 starts Claude's MCP servers itself, so they are the server's children, not the agent's.
+  it("caps processes added later, with their descendants and escapees, and ends them together", () => {
+    const fake = new FakeWindows();
+    const manager = fakeManager(fake);
+    const agent = fake.spawn(1);
+    const session = manager.hold(agent.pid, { limits: LIMITS })!;
+    const sibling = manager.hold(fake.spawn(1).pid, { limits: LIMITS })!;
+    const launcher = fake.spawn(1);
+    const started = fake.spawn(launcher.pid);
+    const recycled = fake.spawn(launcher.pid);
+    recycled.identity = { pid: recycled.pid, parentPid: 4242 };
+    const packaged = fake.spawn(1, { foreign: true });
+
+    expect(session.add(launcher.pid)).toBe(true);
+    expect(session.add(launcher.pid)).toBe(true);
+    expect(session.add(packaged.pid)).toBe(true);
+    // Another session's process stays where it is.
+    expect(sibling.add(launcher.pid)).toBe(false);
+    expect(trackedPids(session)).toEqual([agent.pid, launcher.pid, started.pid, packaged.pid]);
+    const view = session.inspect();
+    expect(fake.jobOf(view.mainJob).members).toEqual(new Set([agent, launcher, started]));
+    expect(view.escapeJobs.map((job) => fake.jobOf(job))).toMatchObject([
+      { flags: 0x2300, processBytes: 8192n * MiB, jobBytes: 16384n * MiB },
+    ]);
+    const escapee = fake.spawn(started.pid, { foreign: true });
+    manager.pollNow();
+    expect(trackedPids(session)).toContain(escapee.pid);
+
+    session.end();
+    for (const { pid } of [agent, launcher, started, packaged, escapee]) {
+      expect(fake.alive(pid)).toBe(false);
+    }
+    expect(fake.alive(recycled.pid)).toBe(true);
+    const late = fake.spawn(1);
+    expect(session.add(late.pid)).toBe(false);
+    expect(fake.alive(late.pid)).toBe(true);
+    sibling.end();
+    expect(fake.openHandleCount()).toBe(0);
+  });
+
+  it("reads an added process's unknown start time later, and leaks no handle when it cannot join", () => {
+    const fake = new FakeWindows();
+    const warnings: Array<WindowsJobWarning> = [];
+    const manager = fakeManager(fake, warnings);
+    const session = manager.hold(fake.spawn(1).pid, { limits: LIMITS })!;
+    const handles = fake.openHandleCount();
+    const refused = fake.spawn(1);
+    for (const call of ["OpenProcess", "IsProcessInJob", "AssignProcessToJobObject"]) {
+      fake.throwOn.add(call);
+      expect(session.add(refused.pid), call).toBe(false);
+      fake.throwOn.clear();
+      expect(warnings.at(-1)?.details, call).toMatchObject({ pid: refused.pid });
+      expect(fake.openHandleCount(), call).toBe(handles);
+    }
+
+    const added = fake.spawn(1);
+    const older = fake.spawn(added.pid, { created: added.created - 1n, foreign: true });
+    const child = fake.spawn(added.pid, { foreign: true });
+    fake.timesFailOnce.add(added.pid);
+    expect(session.add(added.pid)).toBe(true);
+    expect(trackedPids(session)).not.toContain(child.pid);
+    manager.pollNow();
+    expect(trackedPids(session)).toContain(child.pid);
+    session.end();
+    expect(fake.alive(child.pid)).toBe(false);
+    expect(fake.alive(older.pid)).toBe(true);
     expect(fake.openHandleCount()).toBe(0);
   });
 
@@ -1313,6 +1390,27 @@ describe.runIf(onWindows)("Windows job limits (real Windows)", () => {
     expect(stops[0]?.started).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(stops[0]?.parentImage?.toLowerCase()).toContain("node");
     expect(stops[0]?.peakJobMiB).toBeGreaterThan(0);
+  });
+
+  it("nests an added process's own job in the capped job, and ending it spares the agent", async () => {
+    const sleep = ["-e", "setInterval(() => {}, 1 << 30)"];
+    const agent = launch(process.execPath, sleep).pid!;
+    const session = capped(realManager(), agent);
+    const server = launch(process.execPath, sleep).pid!;
+    expect(session.add(server)).toBe(true);
+    const own = windowsKillJob(server);
+    if (own === undefined) throw new Error("the added process could not join a job of its own");
+    onTestFinished(() => own.stop());
+    expect(session.pids()).toEqual(expect.arrayContaining([agent, server]));
+    expect(own.pids()).toContain(server);
+    expect(own.pids()).not.toContain(agent);
+    expect(adoptedJob(session, server)).toBe("main");
+
+    own.stop();
+    await expect.poll(() => gone(spawned.get(server)!), WITHIN_5S).toBe(true);
+    expect(gone(spawned.get(agent)!)).toBe(false);
+    session.end();
+    await expect.poll(() => gone(spawned.get(agent)!), WITHIN_5S).toBe(true);
   });
 
   it.runIf(aliasesPresent)(

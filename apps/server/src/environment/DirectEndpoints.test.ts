@@ -1,25 +1,42 @@
 import * as FileSystem from "effect/FileSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@t3tools/shared/Net";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId } from "@t3tools/contracts";
+import {
+  type DesktopBackendBootstrap,
+  EnvironmentId,
+  type ServerDirectEndpoint,
+} from "@t3tools/contracts";
 import { it as effectIt } from "@effect/vitest";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the desktop passes its bootstrap as a raw file descriptor
+import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import type * as NodeOS from "node:os";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import * as EnvironmentAuthPolicy from "../auth/EnvironmentAuthPolicy.ts";
+import { resolveServerConfig } from "../cli/config.ts";
+import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import * as ServerConfig from "../config.ts";
+import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as DirectEndpoints from "./DirectEndpoints.ts";
+import * as PrivateNetworkListener from "./PrivateNetworkListener.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 import { resolveBoundEndpoints } from "./DirectEndpoints.ts";
 
@@ -392,5 +409,262 @@ describe("DirectEndpoints Tailscale Serve", () => {
         yield* Deferred.succeed(finishOlderResolveBridge, undefined);
         expect(yield* Fiber.join(olderResolve)).toEqual(expectedThird);
       }),
+  );
+});
+
+interface Launch {
+  readonly launch: string;
+  readonly desktopHost?: string;
+  readonly env?: Record<string, string>;
+}
+
+const openDesktopBootstrap = Effect.fn(function* (baseDir: string, host: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const filePath = `${baseDir}/bootstrap.ndjson`;
+  const bootstrap: DesktopBackendBootstrap = {
+    mode: "desktop",
+    noBrowser: true,
+    port: 3773,
+    host,
+    desktopBootstrapToken: "desktop-bootstrap-token",
+    tailscaleServeEnabled: false,
+    tailscaleServePort: 443,
+  };
+  yield* fs.writeFileString(filePath, `${JSON.stringify(bootstrap)}\n`);
+  return yield* Effect.acquireRelease(
+    Effect.sync(() => NodeFS.openSync(filePath, "r")),
+    // Windows cannot reopen the fd through /proc or /dev/fd, so the reader closes it.
+    (fd) =>
+      Effect.sync(() => {
+        try {
+          NodeFS.closeSync(fd);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EBADF") throw error;
+        }
+      }),
+  );
+});
+
+const resolveLaunch = Effect.fn(function* ({ desktopHost, env = {} }: Launch) {
+  const fs = yield* FileSystem.FileSystem;
+  const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-connect-" });
+  return yield* resolveServerConfig(
+    {
+      mode: Option.none(),
+      port: Option.some(3773),
+      host: Option.none(),
+      baseDir: Option.some(baseDir),
+      cwd: Option.none(),
+      devUrl: Option.none(),
+      noBrowser: Option.none(),
+      bootstrapFd:
+        desktopHost === undefined
+          ? Option.none()
+          : Option.some(yield* openDesktopBootstrap(baseDir, desktopHost)),
+      autoBootstrapProjectFromCwd: Option.none(),
+      logWebSocketEvents: Option.none(),
+      tailscaleServeEnabled: Option.none(),
+      tailscaleServePort: Option.none(),
+      lan: Option.none(),
+    },
+    Option.none(),
+  ).pipe(
+    Effect.provide(
+      Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+    ),
+  );
+});
+
+const layerConnect = (tunnelWanted: Stream.Stream<boolean>) =>
+  Layer.succeed(ManagedEndpointRuntime.CloudManagedEndpointRuntime, {
+    applyConfig: () => Effect.die("unused"),
+    inspectConnector: Effect.succeed(null),
+    readinessChanged: Stream.empty,
+    recoveryRequests: Stream.empty,
+    requestRecovery: () => Effect.void,
+    restartConnector: () => Effect.succeed(false),
+    tunnelConnected: Stream.empty,
+    tunnelWanted,
+    withLinkStateLock: (effect) => effect,
+  });
+
+/** `binds` holds the server's own address, then every address its endpoints ask to listen on. */
+const startServer = Effect.fn(function* (
+  launch: Launch,
+  tunnelWanted: SubscriptionRef.SubscriptionRef<boolean>,
+) {
+  const config = yield* resolveLaunch(launch);
+  const binds = [
+    yield* ManagedLimits.checkServerReachability(
+      { document: undefined },
+      {
+        authPolicy: EnvironmentAuthPolicy.resolveServerAuthPolicy(config),
+        host: config.host,
+        tailscaleServeEnabled: config.tailscaleServeEnabled,
+        privateNetworkOnly: config.privateNetworkOnly,
+      },
+    ),
+  ];
+  // DirectEndpoints needs neither Connect nor the listener. Both are here so that a sync which
+  // brings upstream's use of them back fails on the addresses it opens.
+  const service = yield* DirectEndpoints.make.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.succeed(ServerConfig.ServerConfig, config),
+        Layer.succeed(
+          ServerEnvironment.ServerEnvironment,
+          ServerEnvironment.ServerEnvironment.of({
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("connect-test")),
+            getDescriptor: Effect.die("unused"),
+          }),
+        ),
+        layerConnect(SubscriptionRef.changes(tunnelWanted)),
+        Layer.succeed(PrivateNetworkListener.PrivateNetworkListener, {
+          listen: (addresses) =>
+            Effect.sync(() => {
+              binds.push(...addresses);
+              return new Set(addresses);
+            }),
+        }),
+        Layer.succeed(HostProcess.Platform, "darwin"),
+        Layer.succeed(HostProcess.NetworkInterfaces, () => INTERFACES),
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("unused")),
+        ),
+      ),
+    ),
+  );
+  // Subscribes after anything DirectEndpoints forked, so a state seen here has reached that too.
+  const seen = yield* Queue.unbounded<boolean>();
+  yield* SubscriptionRef.changes(tunnelWanted).pipe(
+    Stream.runForEach((wanted) => Queue.offer(seen, wanted)),
+    Effect.forkScoped,
+  );
+  yield* Queue.take(seen);
+  return {
+    binds,
+    resolve: service.resolve,
+    setTunnelWanted: (wanted: boolean) =>
+      SubscriptionRef.set(tunnelWanted, wanted).pipe(Effect.andThen(Queue.take(seen))),
+  };
+});
+
+// `T3CODE_LAN=true` looks for a cloud's metadata service, which must not leave this machine.
+const leaveCloudProbeUnanswered = Effect.acquireRelease(
+  Effect.sync(() =>
+    vi.spyOn(NodeNet.Socket.prototype, "connect").mockImplementation(function (
+      this: NodeNet.Socket,
+    ) {
+      process.nextTick(() => this.destroy());
+      return this;
+    }),
+  ),
+  (connect) => Effect.sync(() => connect.mockRestore()),
+);
+
+describe("DirectEndpoints over T3 Connect", () => {
+  const networkRoutes: ReadonlyArray<ServerDirectEndpoint> = [
+    { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
+    { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+  ];
+
+  effectIt.effect.each<
+    Launch & {
+      readonly binds: ReadonlyArray<string>;
+      readonly routes: ReadonlyArray<ServerDirectEndpoint>;
+    }
+  >([
+    { launch: "desktop local-only", desktopHost: "127.0.0.1", binds: ["127.0.0.1"], routes: [] },
+    {
+      launch: "a service with T3CODE_LAN=false",
+      env: { T3CODE_LAN: "false" },
+      binds: ["127.0.0.1"],
+      routes: [],
+    },
+    {
+      launch: "desktop network access",
+      desktopHost: "0.0.0.0",
+      binds: ["0.0.0.0"],
+      routes: networkRoutes,
+    },
+    {
+      launch: "a service with T3CODE_LAN=true",
+      env: { T3CODE_LAN: "true" },
+      binds: ["0.0.0.0"],
+      routes: networkRoutes,
+    },
+  ])(
+    "$launch keeps its own address and routes whatever T3 Connect does",
+    ({ binds, routes, ...launch }) =>
+      Effect.gen(function* () {
+        yield* leaveCloudProbeUnanswered;
+        const tunnelWanted = yield* SubscriptionRef.make(false);
+        const runServer = Effect.fn(function* (
+          started: string,
+          changes: ReadonlyArray<readonly [event: string, wanted: boolean]>,
+        ) {
+          const server = yield* startServer(launch, tunnelWanted);
+          const check = Effect.fn(function* (event: string) {
+            const resolved = yield* server.resolve();
+            expect({ event, binds: server.binds, routes: resolved }).toEqual({
+              event,
+              binds,
+              routes,
+            });
+          });
+          yield* check(started);
+          for (const [event, wanted] of changes) {
+            yield* server.setTunnelWanted(wanted);
+            yield* check(event);
+          }
+        }, Effect.scoped);
+
+        yield* runServer("started unlinked", [
+          ["linked", true],
+          // Recovery applies the same link again, which repeats `true`.
+          ["reconnected", true],
+          ["unlinked", false],
+          ["linked again", true],
+        ]);
+        yield* runServer("restarted while linked", [["reconnected after the restart", true]]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("probeCloudMetadata", () => {
+  const probeAgainst = (onConnection: (socket: NodeNet.Socket) => void) =>
+    Effect.acquireRelease(
+      Effect.promise(
+        () =>
+          new Promise<NodeNet.Server>((resolve) => {
+            const server = NodeNet.createServer(onConnection);
+            server.listen(0, "127.0.0.1", () => resolve(server));
+          }),
+      ),
+      (server) => Effect.sync(() => server.close()),
+    ).pipe(
+      Effect.flatMap((server) =>
+        DirectEndpoints.probeCloudMetadata(
+          "127.0.0.1",
+          (server.address() as NodeNet.AddressInfo).port,
+        ),
+      ),
+    );
+
+  effectIt.effect("does not treat a bare TCP accept as a metadata service", () =>
+    Effect.gen(function* () {
+      expect(yield* probeAgainst((socket) => socket.destroy())).toBe(false);
+    }),
+  );
+
+  effectIt.effect("detects a metadata service that answers over HTTP", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* probeAgainst((socket) =>
+          socket.once("data", () => socket.end("HTTP/1.0 401 Unauthorized\r\n\r\n")),
+        ),
+      ).toBe(true);
+    }),
   );
 });

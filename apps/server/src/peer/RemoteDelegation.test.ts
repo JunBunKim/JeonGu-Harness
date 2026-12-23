@@ -39,6 +39,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -102,7 +103,7 @@ const modelSelection = { instanceId, model: "gpt-5.4" };
 
 type LaunchedWith = Pick<
   ThreadLaunch.ThreadLaunchInput,
-  "modelSelection" | "runtimeMode" | "interactionMode"
+  "modelSelection" | "runtimeMode" | "interactionMode" | "workspaceStrategy"
 >;
 
 /** The thread the box launches for the task, which the test finishes. */
@@ -162,8 +163,7 @@ interface BoxThread {
   readonly releaseRead: Deferred.Deferred<void>;
   /** Messages sent to the thread there after its launch, each starting a later run. */
   readonly sent: Ref.Ref<ReadonlyArray<string>>;
-  /** The queued run started there; one wait on it then ends without it, as a timed-out wait does. */
-  readonly queuedStarted: Deferred.Deferred<void>;
+  readonly queuedStarted: Deferred.Deferred<"started" | "promoted">;
   /** Runs as the launch there is answered, before the laptop hears back. */
   readonly afterLaunch: Ref.Ref<Effect.Effect<void>>;
   /** Once set, the box's thread calls go to this real orchestration. */
@@ -214,7 +214,7 @@ const makeBoxThread = Effect.gen(function* () {
     readStarted: yield* Deferred.make<void>(),
     releaseRead: yield* Deferred.make<void>(),
     sent: yield* Ref.make<ReadonlyArray<string>>([]),
-    queuedStarted: yield* Deferred.make<void>(),
+    queuedStarted: yield* Deferred.make<"started" | "promoted">(),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
     providers: yield* Ref.make<ReadonlyArray<ServerProvider> | "unreadable">([boxClaude]),
@@ -258,9 +258,15 @@ const boxProjects: ReadonlyArray<Project> = [
   },
 ];
 
-const serveBox = (thread: BoxThread, boxPolicyPath?: string) => {
-  return servePeer(box, boxToolkitLayer(thread, boxPolicyPath));
-};
+interface BoxOptions {
+  readonly defaultThreadEnvMode?: "local" | "worktree";
+  readonly workspaceRoot?: string;
+  /** The dispatch policy file the box reads; without one, it checks nothing. */
+  readonly policyPath?: string;
+}
+
+const serveBox = (thread: BoxThread, options?: BoxOptions) =>
+  servePeer(box, boxToolkitLayer(thread, options));
 
 const boxRunId = RunId.make("run:box");
 const boxLaterRunId = RunId.make("run:box-later");
@@ -268,7 +274,14 @@ const boxQueuedRunId = RunId.make("run:box-queued");
 const boxWakeRunId = RunId.make("run:box-wake");
 const continuationOf = (runId: RunId) => RunId.make(`${runId}:restarted`);
 
-const boxToolkitLayer = (thread: BoxThread, boxPolicyPath?: string) => {
+const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
+  const workspaceRoot = options?.workspaceRoot;
+  const projects =
+    workspaceRoot === undefined
+      ? boxProjects
+      : boxProjects.map((project) =>
+          project.id === boxProject ? { ...project, workspaceRoot } : project,
+        );
   const runId = boxRunId;
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
@@ -404,7 +417,14 @@ const boxToolkitLayer = (thread: BoxThread, boxPolicyPath?: string) => {
         }
         // The queued run's own task stays open while the follow-up ahead of it settles.
         if (input.runId === boxQueuedRunId) {
-          yield* Deferred.await(thread.queuedStarted);
+          if ((yield* Deferred.await(thread.queuedStarted)) === "promoted") {
+            yield* Deferred.await(thread.laterFinished);
+            return {
+              threadId: input.threadId,
+              run: runOf("completed", boxLaterRunId),
+              timedOut: false,
+            };
+          }
           if (queuedStartSeen) return yield* Effect.never;
           queuedStartSeen = true;
           return {
@@ -735,6 +755,7 @@ const boxToolkitLayer = (thread: BoxThread, boxPolicyPath?: string) => {
               modelSelection: input.modelSelection,
               runtimeMode: input.runtimeMode,
               interactionMode: input.interactionMode,
+              workspaceStrategy: input.workspaceStrategy,
             });
             yield* Effect.flatten(Ref.get(thread.afterLaunch));
             const overrideSelection = yield* Ref.get(thread.overrideLaunchedModelSelection);
@@ -817,14 +838,12 @@ const boxToolkitLayer = (thread: BoxThread, boxPolicyPath?: string) => {
           ProjectService.ProjectService.of({
             ...real,
             getById: (id) =>
-              Effect.succeed(
-                Option.fromNullishOr(boxProjects.find((project) => project.id === id)),
-              ),
+              Effect.succeed(Option.fromNullishOr(projects.find((project) => project.id === id))),
             // More than a page, so finding the project with this repository pages.
             listPage: ({ cursor, limit }) =>
               Effect.succeed({
-                projects: boxProjects.slice(cursor, cursor + limit),
-                nextCursor: cursor + limit < boxProjects.length ? cursor + limit : null,
+                projects: projects.slice(cursor, cursor + limit),
+                nextCursor: cursor + limit < projects.length ? cursor + limit : null,
               }),
           }),
         ),
@@ -835,6 +854,9 @@ const boxToolkitLayer = (thread: BoxThread, boxPolicyPath?: string) => {
         Ref.get(thread.hiddenModels).pipe(
           Effect.map((hidden) =>
             ServerSettings.layerTest({
+              ...(options?.defaultThreadEnvMode === undefined
+                ? {}
+                : { defaultThreadEnvMode: options.defaultThreadEnvMode }),
               providerModelPreferences: Object.fromEntries(
                 Object.entries(hidden).map(([instance, hiddenModels]) => [
                   instance,
@@ -847,9 +869,9 @@ const boxToolkitLayer = (thread: BoxThread, boxPolicyPath?: string) => {
       ),
     ),
     Layer.provide(
-      boxPolicyPath === undefined
+      options?.policyPath === undefined
         ? DispatchPolicy.layerUncheckedForTest
-        : DispatchPolicy.layerFromPath(boxPolicyPath).pipe(Layer.provide(NodeServices.layer)),
+        : DispatchPolicy.layerFromPath(options.policyPath).pipe(Layer.provide(NodeServices.layer)),
     ),
     Layer.provide(layerBoxSupport),
     Layer.provide(layerBoxCore),
@@ -1248,10 +1270,11 @@ const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
   readonly startRemote?: boolean;
+  readonly box?: BoxOptions;
 }) =>
   Effect.gen(function* () {
     const thread = yield* makeBoxThread;
-    const b = yield* serveBox(thread);
+    const b = yield* serveBox(thread, options?.box);
     const offers = yield* SubscriptionRef.make<
       ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
     >([]);
@@ -1484,6 +1507,7 @@ it.effect("a task named only by environment inherits the parent's model, within 
         modelSelection: parentModelSelection,
         runtimeMode: "auto-accept-edits",
         interactionMode: "default",
+        workspaceStrategy: { type: "root" },
       });
 
       // Asking for more than the link allows is still refused there.
@@ -1645,7 +1669,7 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
   const thread = yield* makeBoxThread;
   yield* Ref.set(thread.providers, options.providers ?? [boxCodex, boxPolicyClaude]);
   yield* Ref.set(thread.hiddenModels, options.hiddenModels ?? {});
-  const b = yield* serveBox(thread, options.boxPolicy ? boxPolicyPath : undefined);
+  const b = yield* serveBox(thread, options.boxPolicy ? { policyPath: boxPolicyPath } : {});
   const offers = yield* SubscriptionRef.make<
     ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
   >([]);
@@ -3362,7 +3386,7 @@ it.effect("a follow-up queued there is pending here until its run starts there",
           .pipe(Effect.map(({ subagents }) => subagents.find((task) => task.id === taskId)));
       expect((yield* taskOf(queued))?.status).toBe("pending");
 
-      yield* Deferred.succeed(thread.queuedStarted, undefined);
+      yield* Deferred.succeed(thread.queuedStarted, "started");
       yield* a.orchestrator
         .streamStoredEventsFrom({
           threadId: parentThreadId,
@@ -3393,7 +3417,7 @@ it.effect("a follow-up queued there runs here once its run starts there", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { thread, a, queued } = yield* followUpsBehindEachOther();
-      yield* Deferred.succeed(thread.queuedStarted, undefined);
+      yield* Deferred.succeed(thread.queuedStarted, "started");
       const started = yield* a.orchestrator
         .streamStoredEventsFrom({
           threadId: parentThreadId,
@@ -3418,6 +3442,33 @@ it.effect("a follow-up queued there runs here once its run starts there", () =>
       ).toBe("running");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("remote follow-ups promoted into one turn read and deliver its answer once", () =>
+  Effect.gen(function* () {
+    const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a, started, queued } = yield* followUpsBehindEachOther();
+        reads.length = 0;
+        yield* Ref.set(thread.pageSize, 100);
+        // A different turn gave the same answer. It still gets its own delivery.
+        yield* Ref.set(thread.laterReply, "All green.");
+        yield* Deferred.succeed(thread.queuedStarted, "promoted");
+        yield* Deferred.succeed(thread.laterFinished, undefined);
+        const tasks = yield* Effect.all([taskResult(a, started), taskResult(a, queued!)]);
+        for (const task of tasks) {
+          expect(task).toMatchObject({ status: "completed", result: "All green." });
+        }
+        const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const deliveries = parent.runs.flatMap(
+          (run) => run.delegatedCompletion?.delivery?.taskIds ?? [],
+        );
+        expect(deliveries.filter((id) => id === started || id === queued)).toHaveLength(1);
+        expect(reads).toHaveLength(1);
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a follow-up ends here when its own run ends there, with another queued behind it", () =>
@@ -3835,4 +3886,69 @@ it.effect(
         expect(yield* Ref.get(thread.workflowRun)).toBeNull();
       }),
     ),
+);
+
+it.effect("delegations stay in the peer project root unless worktree isolation is asked for", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const repo = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-remote-delegation-repo-",
+      });
+      const runGit = (args: ReadonlyArray<string>) =>
+        spawner
+          .exitCode(ChildProcess.make("git", [...args], { cwd: repo }))
+          .pipe(Effect.tap((code) => Effect.sync(() => expect(code).toBe(0))));
+      yield* runGit(["init", "-b", "main"]);
+      yield* runGit([
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "user.name=Test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "init",
+      ]);
+      // The peer defaults new threads to worktrees, which a task without worktree isolation must not inherit.
+      const { thread, a } = yield* setupDelegation({
+        box: { defaultThreadEnvMode: "worktree", workspaceRoot: repo },
+      });
+      const target = {
+        environmentId: box.environmentId,
+        providerInstanceId: instanceId,
+        model: "gpt-5.4",
+      };
+
+      const shared = yield* a.call("delegate_task", {
+        task: "Inspect the repo in place.",
+        target,
+        isolation: "shared",
+        clientRequestId: "shared",
+      });
+      expect(shared.isError, JSON.stringify(shared.content)).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy).toEqual({ type: "root" });
+
+      const omitted = yield* a.call("delegate_task", {
+        task: "Inspect the repo with default isolation.",
+        target,
+        clientRequestId: "omitted",
+      });
+      expect(omitted.isError, JSON.stringify(omitted.content)).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy).toEqual({ type: "root" });
+
+      const worktree = yield* a.call("delegate_task", {
+        task: "Edit in a separate worktree.",
+        target,
+        isolation: "worktree",
+        clientRequestId: "worktree",
+      });
+      expect(worktree.isError, JSON.stringify(worktree.content)).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy).toMatchObject({
+        type: "worktree",
+        startFromOrigin: true,
+      });
+    }),
+  ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );

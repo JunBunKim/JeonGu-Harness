@@ -34,6 +34,7 @@ export interface StoryProviderConfig {
   readonly scriptEnsureThread?: boolean;
   readonly scriptResumeThread?: boolean;
   readonly supportsResumeTurn?: boolean;
+  readonly reportsSteerAcceptance?: boolean;
   readonly prefersMessageReferences?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
@@ -42,7 +43,7 @@ export interface StoryProviderConfig {
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];
   /** Sessions offer background compaction; the stub never expects it to be called. */
   readonly prepareCompaction?: true;
-  /** `ensureThread({ forceNewNativeThread: true })` mints a distinct native thread id. */
+  /** Number forced native threads `:epoch-N` across sessions, not `:fresh-N` within one. */
   readonly supportsFreshNativeThread?: true;
 }
 
@@ -126,11 +127,12 @@ export const make = (input: {
         threadId: providerThread.appThreadId ?? session.threadId,
         providerThreadId: providerThread.id,
       });
+      let freshThreads = 0;
       const newProviderThread = (
         threadId: ThreadId,
         at: DateTime.Utc,
         forkedFrom: OrchestrationV2ProviderThread["forkedFrom"],
-        epoch = 0,
+        nativeSuffix = "",
       ): OrchestrationV2ProviderThread => ({
         id: providerThreadIdOf(threadId),
         driver,
@@ -140,7 +142,7 @@ export const make = (input: {
         ownerNodeId: null,
         nativeThreadRef: {
           driver,
-          nativeId: `native:${forkedFrom === null ? "" : "fork:"}${instanceId}:${threadId}${epoch > 0 ? `:epoch-${epoch}` : ""}`,
+          nativeId: `native:${forkedFrom === null ? "" : "fork:"}${instanceId}:${threadId}${nativeSuffix}`,
           strength: "strong",
         },
         nativeConversationHeadRef: null,
@@ -198,6 +200,7 @@ export const make = (input: {
         },
         prefersMessageReferences: input.config.prefersMessageReferences === true,
         supportsRestartSteerReceipts: () => driver === "codex",
+        reportsSteerAcceptance: input.config.reportsSteerAcceptance === true,
         ...(input.config.backgroundTasksEndWithProcess === true
           ? { backgroundTasksEndWithProcess: true as const }
           : {}),
@@ -215,12 +218,13 @@ export const make = (input: {
           if (input.config.scriptEnsureThread) {
             yield* calls.suspend("ensureThread", { ...base, threadId });
           }
-          const epoch =
-            input.config.supportsFreshNativeThread === true && forceNewNativeThread === true
-              ? (threadEpochs.get(threadId) ?? 0) + 1
-              : 0;
-          if (epoch > 0) threadEpochs.set(threadId, epoch);
-          return newProviderThread(threadId, now, null, epoch);
+          if (forceNewNativeThread !== true) return newProviderThread(threadId, now, null);
+          if (input.config.supportsFreshNativeThread !== true) {
+            return newProviderThread(threadId, now, null, `:fresh-${++freshThreads}`);
+          }
+          const epoch = (threadEpochs.get(threadId) ?? 0) + 1;
+          threadEpochs.set(threadId, epoch);
+          return newProviderThread(threadId, now, null, `:epoch-${epoch}`);
         }),
         resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({ providerThread }) {
           if (input.config.scriptResumeThread) {
@@ -278,6 +282,7 @@ export const make = (input: {
               providerTurnId: steer.providerTurnId,
               messageId: steer.message.messageId,
               text: steer.message.text,
+              requeuedIfUnread: steer.requeuedIfUnread === true,
               raw: steer,
             })
             .pipe(Effect.asVoid),

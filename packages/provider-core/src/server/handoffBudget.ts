@@ -242,6 +242,21 @@ export function historicalMessage(
         item.output ?? "",
       ].join("\n");
       break;
+    case "dynamic_tool":
+      // Handoff reads strip tool arguments and results; the item ID lets the next provider read them.
+      text = `Tool call: ${item.toolName ?? "unknown"} (arguments and result not included)`;
+      break;
+    case "web_search": {
+      const refs = new Set([
+        ...(item.patterns ?? []),
+        ...(item.results ?? []).flatMap((result) => result.url ?? []),
+      ]);
+      const listed = [...refs]
+        .slice(0, 5)
+        .map((ref) => ref.slice(0, 300).replace(/[\uD800-\uDBFF]$/u, ""));
+      text = `Web search: ${listed.join(", ") || item.title} (results not included)`;
+      break;
+    }
     case "error":
       text = item.failure.message;
       break;
@@ -343,6 +358,8 @@ const isFailureItem = (message: OrchestrationV2HistoricalMessage): boolean =>
   message.kind === "error" ||
   (message.kind === "command_execution" &&
     (message.status === "failed" || hasNonZeroExitCode(message.text)));
+// These carry only a name and an item ID, so they never stand in for the newest outcome.
+const REFERENCE_KINDS = new Set(["dynamic_tool", "web_search"]);
 
 export function selectHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
@@ -410,7 +427,9 @@ export function selectHistory(input: {
   for (let index = messages.length - 1; index >= 0; index--) {
     if (isFailureItem(messages[index]!)) tryAdd(index);
   }
-  tryAdd(messages.findLastIndex((message) => !isTurn(message)));
+  tryAdd(
+    messages.findLastIndex((message) => !isTurn(message) && !REFERENCE_KINDS.has(message.kind)),
+  );
   tryAdd(messages.findLastIndex((message) => message.kind === "file_change"));
   for (let index = messages.length - 1; index >= 0; index--) {
     if (isTurn(messages[index]!)) tryAdd(index);

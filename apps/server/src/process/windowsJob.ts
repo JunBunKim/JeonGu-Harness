@@ -363,6 +363,12 @@ export interface WindowsJobTracked {
 export interface WindowsJobSession {
   /** Whether memory limits hold this session (false for a stock or fallback job). */
   readonly capped: boolean;
+  /**
+   * Puts another process, and what it has started so far, under the session's limits and `end`.
+   * For one the server starts on the agent's behalf, such as an MCP server: it is not the agent's
+   * descendant, so adoption never finds it. False when it could not join or the session has ended.
+   */
+  readonly add: (pid: number) => boolean;
   /** Ends every process in the session's jobs. Safe to call more than once. */
   readonly end: () => void;
   /** Clears kill-on-close and closes the job handle without terminating surviving children. */
@@ -584,48 +590,28 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
         );
       }
     }
-    let target = 0n;
-    let assignFailure: Failure = -1;
-    try {
-      target = native.openProcess(pid);
-      if (target !== 0n) assignFailure = native.assign(job, target);
-    } catch (error) {
-      assignFailure = describeError(error);
-    }
-    if (assignFailure !== 0) {
-      if (target !== 0n) closeQuietly(target);
+    const root = joinStock(job, pid, verify, adoptExisting);
+    if (root.failure !== 0) {
       closeQuietly(job);
-      return { failure: failureDetails(assignFailure, "assignError") };
+      return { failure: failureDetails(root.failure, "assignError") };
     }
-    let rootCreated: bigint | undefined;
-    let parentMeta: {
-      readonly parent?: number | undefined;
-      readonly parentImage?: string | undefined;
-    } = {};
-    try {
-      if (adoptExisting) {
-        parentMeta = readParentMeta(target);
-        const created = native.processTimes(target)?.created;
-        if (created !== undefined && created !== 0n) {
-          rootCreated = created;
-          holdStockDescendants(job, { handle: target, created, job: "main" }, pid, verify);
-        } else if (verify) {
-          missedStarted(pid, "could not read the agent's start time");
-        }
-      } else {
-        parentMeta = { parent: process.pid, parentImage: process.execPath };
-        const created = native.processTimes(target)?.created;
-        if (created !== undefined && created !== 0n) rootCreated = created;
-      }
-    } catch (error) {
-      if (verify) missedStarted(pid, describeError(error));
-    } finally {
-      closeQuietly(target);
-    }
+    const { rootCreated, parentMeta } = root;
     let ended = false;
     return {
       session: {
         capped: false,
+        add: (added) => {
+          if (ended) return false;
+          const { failure } = joinStock(job, added, verify, adoptExisting);
+          if (failure !== 0 && verify) {
+            warn("Could not add a process to its agent's fallback job; it runs outside it", {
+              pid: added,
+              rootPid: pid,
+              ...failureDetails(failure, "assignError"),
+            });
+          }
+          return failure === 0;
+        },
         end: () => {
           if (ended) return;
           ended = true;
@@ -653,6 +639,48 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
         inspect: () => ({ mainJob: job, escapeJobs: [], tracked: [] }),
       },
     };
+  };
+
+  /** Assigns a process, then what it had already started; `failure` is 0 once it joined. */
+  const joinStock = (job: bigint, pid: number, verify: boolean, adoptExisting: boolean) => {
+    let target = 0n;
+    let failure: Failure = -1;
+    try {
+      target = native.openProcess(pid);
+      if (target !== 0n) failure = native.assign(job, target);
+    } catch (error) {
+      failure = describeError(error);
+    }
+    let rootCreated: bigint | undefined;
+    let parentMeta: {
+      readonly parent?: number | undefined;
+      readonly parentImage?: string | undefined;
+    } = {};
+    if (failure !== 0) {
+      if (target !== 0n) closeQuietly(target);
+      return { failure, rootCreated, parentMeta };
+    }
+    try {
+      if (adoptExisting) {
+        parentMeta = readParentMeta(target);
+        const created = native.processTimes(target)?.created;
+        if (created !== undefined && created !== 0n) {
+          rootCreated = created;
+          holdStockDescendants(job, { handle: target, created, job: "main" }, pid, verify);
+        } else if (verify) {
+          missedStarted(pid, "could not read the agent's start time");
+        }
+      } else {
+        parentMeta = { parent: process.pid, parentImage: process.execPath };
+        const created = native.processTimes(target)?.created;
+        if (created !== undefined && created !== 0n) rootCreated = created;
+      }
+    } catch (error) {
+      if (verify) missedStarted(pid, describeError(error));
+    } finally {
+      closeQuietly(target);
+    }
+    return { failure, rootCreated, parentMeta };
   };
 
   /** The verified fallback could not look for what the agent had already started. */
@@ -818,14 +846,14 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     }
   };
 
-  /** The agent's handle stays open from hold, so a start time read later is still its own. */
-  const readRootStart = (session: CappedSession) => {
-    const root = session.known.get(session.rootPid);
-    if (root === undefined || root.created !== 0n) return;
-    const created = native.processTimes(root.handle)?.created;
-    if (created !== undefined) {
-      root.created = created;
-      if (created !== 0n) session.rootCreated = created;
+  /** A tracked process's handle stays open, so a start time read later is still its own. */
+  const readMissingStarts = (session: CappedSession) => {
+    for (const [pid, tracked] of session.known) {
+      if (tracked.created !== 0n) continue;
+      const created = native.processTimes(tracked.handle)?.created;
+      if (created === undefined || created === 0n) continue;
+      tracked.created = created;
+      if (pid === session.rootPid) session.rootCreated = created;
     }
   };
 
@@ -856,7 +884,7 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     } else {
       for (const session of sessions) {
         try {
-          readRootStart(session);
+          readMissingStarts(session);
           discover(session, parents);
         } catch (error) {
           warn(
@@ -925,6 +953,69 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     }
   };
 
+  /** Tracks a process now in one of the session's jobs, then adopts what it had already started. */
+  const track = (session: CappedSession, pid: number, handle: bigint, job: Tracked["job"]) => {
+    let created: bigint | undefined;
+    try {
+      created = native.processTimes(handle)?.created;
+    } catch {}
+    if (pid === session.rootPid && created !== undefined && created !== 0n) {
+      session.rootCreated = created;
+    }
+    session.known.set(pid, { handle, created: created ?? 0n, job });
+    owner.set(pid, session);
+    if (created === undefined || created === 0n) {
+      // Without the agent's creation time no descendant can be told from a reused pid.
+      warn(
+        "Could not read an agent's start time; its descendants are not adopted until it can be read",
+        { pid },
+      );
+      return;
+    }
+    try {
+      const parents = native.processParents();
+      if (parents === undefined)
+        warn("Could not read the process list to find escaped processes", { pid }, "process-list");
+      else discover(session, parents);
+    } catch (error) {
+      warn("Escaped-process adoption failed; retrying next poll", {
+        pid,
+        error: describeError(error),
+      });
+    }
+  };
+
+  const addCapped = (session: CappedSession, pid: number): boolean => {
+    if (session.ended) return false;
+    // A tracked process's open handle keeps Windows from reusing its pid, so this is the same one.
+    const holder = owner.get(pid);
+    if (holder !== undefined) return holder === session;
+    let handle = 0n;
+    let job: Tracked["job"] | undefined;
+    let failure: Failure | undefined;
+    try {
+      handle = native.openProcess(pid);
+      // `placeInJob` warns about its own failures.
+      if (handle === 0n) failure = -1;
+      else job = placeInJob(session, handle, pid);
+    } catch (error) {
+      failure = describeError(error);
+    }
+    if (failure !== undefined) {
+      warn("Could not add a process to its agent's capped job; it runs outside it", {
+        pid,
+        rootPid: session.rootPid,
+        ...failureDetails(failure),
+      });
+    }
+    if (job === undefined) {
+      if (handle !== 0n) closeQuietly(handle);
+      return false;
+    }
+    track(session, pid, handle, job);
+    return true;
+  };
+
   const holdCapped = (pid: number, limits: WindowsJobLimits): WindowsJobSession | undefined => {
     const job = native.createJob();
     if (job === 0n) {
@@ -984,41 +1075,13 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
       parentImage: parentMeta.parentImage,
       ended: false,
     };
-    let created: bigint | undefined;
-    try {
-      created = native.processTimes(root)?.created;
-    } catch {}
-    if (created !== undefined && created !== 0n) session.rootCreated = created;
-    session.known.set(pid, { handle: root, created: created ?? 0n, job: "main" });
-    owner.set(pid, session);
     sessions.add(session);
     // The poll also reads a start time that was unknown here.
     startPolling();
-    if (created === undefined || created === 0n) {
-      // Without the agent's creation time no descendant can be told from a reused pid.
-      warn(
-        "Could not read an agent's start time; its descendants are not adopted until it can be read",
-        { pid },
-      );
-    } else {
-      try {
-        const parents = native.processParents();
-        if (parents === undefined)
-          warn(
-            "Could not read the process list to find escaped processes",
-            { pid },
-            "process-list",
-          );
-        else discover(session, parents);
-      } catch (error) {
-        warn("Escaped-process adoption failed; retrying next poll", {
-          pid,
-          error: describeError(error),
-        });
-      }
-    }
+    track(session, pid, root, "main");
     return {
       capped: true,
+      add: (added) => addCapped(session, added),
       end: () => endCapped(session),
       pids: () =>
         session.ended
@@ -1065,4 +1128,25 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     polling: () => timer !== undefined,
     pollNow: poll,
   };
+}
+
+export interface WindowsKillJob {
+  readonly add: (pid: number) => boolean;
+  readonly stop: () => void;
+  /** Processes in the job now, or none once it has been stopped. */
+  readonly pids: () => ReadonlyArray<number>;
+}
+
+let killJobs: WindowsJobManager | undefined;
+
+/**
+ * An uncapped job that ends one process and what it starts, on its own. A process already in an
+ * agent's capped job keeps those limits: this job nests inside that one, so hold it there first.
+ */
+export function windowsKillJob(pid: number): WindowsKillJob | undefined {
+  killJobs ??= makeWindowsJobManager();
+  const session = killJobs.hold(pid);
+  return session === undefined
+    ? undefined
+    : { add: session.add, stop: session.end, pids: session.pids };
 }

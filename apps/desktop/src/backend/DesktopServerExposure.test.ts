@@ -152,9 +152,11 @@ const withHarness = <A, E, R>(
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped);
 
 describe("DesktopServerExposure", () => {
-  it.effect("falls back to local-only without losing the requested network preference", () =>
-    withHarness(
-      emptyNetworkInterfaces,
+  it.effect("falls back to local-only without losing the requested network preference", () => {
+    const networkInterfaces: Record<string, DesktopNetworkInterfaces.NetworkInterfaces[string]> =
+      {};
+    return withHarness(
+      networkInterfaces,
       Effect.gen(function* () {
         const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
         const settings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -169,9 +171,60 @@ describe("DesktopServerExposure", () => {
         const backendConfig = yield* serverExposure.backendConfig;
         assert.equal(backendConfig.bindHost, "127.0.0.1");
         assert.equal(backendConfig.httpBaseUrl.href, "http://127.0.0.1:4173/");
+
+        // The next launch reads the saved choice from disk and the network as it is then.
+        Object.assign(networkInterfaces, lanNetworkInterfaces);
+        yield* settings.load;
+        const restarted = yield* serverExposure.configureFromSettings({ port: 4173 });
+        assert.equal(restarted.mode, "network-accessible");
+        assert.equal(restarted.endpointUrl, "http://192.168.1.20:4173");
+        assert.equal((yield* serverExposure.backendConfig).bindHost, "0.0.0.0");
       }),
-    ),
-  );
+    );
+  });
+
+  it.effect("stays local-only when a network joins, until network access is chosen again", () => {
+    const networkInterfaces: Record<string, DesktopNetworkInterfaces.NetworkInterfaces[string]> =
+      {};
+    const advertisedUrls = Effect.gen(function* () {
+      const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+      const endpoints = yield* serverExposure.getAdvertisedEndpoints;
+      return endpoints.map((endpoint) => endpoint.httpBaseUrl);
+    });
+    return withHarness(
+      networkInterfaces,
+      Effect.gen(function* () {
+        const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* settings.setServerExposureMode("network-accessible");
+        // Serve looks up Tailscale routes even while the backend is local-only.
+        yield* settings.setTailscaleServe({ enabled: true, port: Option.none() });
+        yield* serverExposure.configureFromSettings({ port: 4173 });
+
+        const refused = yield* Effect.flip(serverExposure.setMode("network-accessible"));
+        assert.equal(refused._tag, "DesktopServerExposureNoNetworkAddressError");
+
+        Object.assign(networkInterfaces, lanNetworkInterfaces, tailnetNetworkInterfaces);
+
+        const joined = yield* serverExposure.getState;
+        assert.equal(joined.mode, "local-only");
+        assert.equal(joined.endpointUrl, null);
+        assert.equal((yield* serverExposure.backendConfig).bindHost, "127.0.0.1");
+        assert.deepEqual(yield* advertisedUrls, ["http://127.0.0.1:4173/"]);
+
+        // The saved choice is unchanged, so only the new binding can ask for the relaunch.
+        const change = yield* serverExposure.setMode("network-accessible");
+        assert.equal(change.requiresRelaunch, true);
+        assert.equal(change.state.mode, "network-accessible");
+        assert.equal((yield* serverExposure.backendConfig).bindHost, "0.0.0.0");
+        assert.deepEqual(yield* advertisedUrls, [
+          "http://127.0.0.1:4173/",
+          "http://192.168.1.20:4173/",
+          "http://100.90.1.2:4173/",
+        ]);
+      }),
+    );
+  });
 
   it.effect("starts local-only, Serve off, when a managed policy keeps clients local", () =>
     withHarness(
@@ -317,6 +370,11 @@ describe("DesktopServerExposure", () => {
         const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
         yield* serverExposure.configureFromSettings({ port: 4173 });
         yield* serverExposure.setMode("network-accessible");
+
+        networkInterfaces.en0 = undefined;
+        const disconnected = yield* serverExposure.getState;
+        assert.equal(disconnected.mode, "network-accessible");
+        assert.equal(disconnected.endpointUrl, null);
 
         networkInterfaces.en0 = [{ address: "10.0.0.5", family: "IPv4", internal: false }];
 

@@ -414,6 +414,22 @@ describe("server model preferences", () => {
   });
 });
 
+it("starts with agent feedback off and never reads an unknown telemetry level as consent", () => {
+  expect(decodeServerSettings({}).agentFeedback.mode).toBe("off");
+  expect(decodeServerSettings({ agentFeedback: {} }).agentFeedback.mode).toBe("off");
+  expect(decodeServerSettings({ agentFeedback: { mode: "on-request" } }).agentFeedback.mode).toBe(
+    "on-request",
+  );
+  // A host keeps "nobody chose" apart from a chosen Minimal. A device has no environment to tell.
+  expect(decodeServerSettings({}).telemetryTier).toBeUndefined();
+  expect(decodeClientSettings({}).telemetryTier).toBe("minimal");
+  for (const decode of [decodeServerSettings, decodeClientSettings]) {
+    expect(decode({ telemetryTier: "full" }).telemetryTier).toBe("full");
+    expect(decode({ telemetryTier: "everything" }).telemetryTier).toBe("off");
+    expect(decode({ telemetryTier: null }).telemetryTier).toBe("off");
+  }
+});
+
 describe("nativeContextRollover", () => {
   it("defaults to false and preserves explicit boolean values", () => {
     expect(decodeServerSettings({}).nativeContextRollover).toBe(false);

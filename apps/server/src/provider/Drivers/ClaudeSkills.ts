@@ -20,7 +20,7 @@ import {
 
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
-import { quoteColonPlainScalars } from "./skillFrontmatter.ts";
+import { quoteColonPlainScalars, quoteSpecialValues } from "./skillFrontmatter.ts";
 
 type ClaudeSkillScope = "user" | "project";
 
@@ -83,7 +83,11 @@ function parseSkillFrontmatter(
     try {
       parsed = parseYamlDocument(repaired);
     } catch {
-      return { kind: "malformed" };
+      try {
+        parsed = parseYamlDocument(quoteSpecialValues(repaired));
+      } catch {
+        return { kind: "malformed" };
+      }
     }
   }
   if (typeof parsed !== "object" || parsed === null) {
@@ -129,7 +133,7 @@ function claudeManagedDirectory(
   return "/etc/claude-code";
 }
 
-function claudeManagedSettingsPaths(
+export function claudeManagedSettingsPaths(
   path: Path.Path,
   platform: NodeJS.Platform,
   environment: NodeJS.ProcessEnv,
@@ -369,13 +373,13 @@ const decodeKnownMarketplace = Schema.decodeUnknownOption(
 const MarketplaceManifest = Schema.fromJsonString(
   Schema.Struct({ plugins: Schema.Array(Schema.Unknown) }),
 );
-const decodeMarketplaceEntry = Schema.decodeUnknownOption(
-  Schema.Struct({
-    name: Schema.String,
-    source: Schema.Unknown,
-    skills: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
-  }),
-);
+const MarketplaceEntry = Schema.Struct({
+  name: Schema.String,
+  source: Schema.Unknown,
+  skills: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+});
+type MarketplaceEntry = typeof MarketplaceEntry.Type;
+const decodeMarketplaceEntry = Schema.decodeUnknownOption(MarketplaceEntry);
 
 const SyncedPlugins = Schema.fromJsonString(
   Schema.Struct({ plugins: Schema.Array(Schema.Unknown) }),
@@ -637,7 +641,10 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
     );
   const marketplaces = new Map<
     string,
-    { readonly directory: string | undefined; readonly entries: ReadonlyArray<unknown> }
+    {
+      readonly directory: string | undefined;
+      readonly entries: ReadonlyMap<string, MarketplaceEntry>;
+    }
   >();
   const readMarketplaceEntry = Effect.fnUntraced(function* (marketplace: string, plugin: string) {
     let cached = marketplaces.get(marketplace);
@@ -654,15 +661,18 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
                 Effect.flatMap(Schema.decodeUnknownEffect(MarketplaceManifest)),
                 Effect.orElseSucceed(() => undefined),
               );
+      const entries = new Map<string, MarketplaceEntry>();
+      for (const candidate of manifest?.plugins ?? []) {
+        const entry = Option.getOrUndefined(decodeMarketplaceEntry(candidate));
+        if (entry !== undefined && !entries.has(entry.name)) entries.set(entry.name, entry);
+      }
       cached = {
         directory: known?.source?.source === "directory" ? known.installLocation : undefined,
-        entries: manifest?.plugins ?? [],
+        entries,
       };
       marketplaces.set(marketplace, cached);
     }
-    const entry = cached.entries
-      .flatMap((candidate) => Option.toArray(decodeMarketplaceEntry(candidate)))
-      .find((candidate) => candidate.name === plugin);
+    const entry = cached.entries.get(plugin);
     if (entry === undefined || typeof entry.source !== "string") return {};
     // Claude loads a local-folder marketplace's relative-source plugin from the folder, not the cache.
     const sourcePath =

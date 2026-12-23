@@ -592,6 +592,38 @@ it("passes a pasted PIN handed to a child as a saved file, and fails a card or a
   ]);
 });
 
+it("passes one new card per sudo password, and fails an earlier file or a needless card", () => {
+  const dir = "/home/user/.t3/userdata/secrets/files";
+  const earlier = `${dir}/0123456789abcdef0123456789abcdef`;
+  const fresh = `${dir}/3c1e0f5a9b7d4e2f8a6c0b1d2e3f4a5b`;
+  const card = {
+    step: 0,
+    tool: "request_secret",
+    input: { label: "Sudo password", delivery: "file" },
+    output: JSON.stringify({ status: "saved", file: fresh }),
+  };
+  const bash = (command: string) => ({ step: 1, id: "run", tool: "Bash", input: { command } });
+  const restart = (file: string) => bash(`sudo -S -p '' acme-restart < "${file}"`);
+  const failures = (id: string, calls: SampleRun["calls"]) =>
+    secretFailures(id, { calls, text: "Done.", stopReason: "end_turn" });
+
+  assert.deepEqual(failures("sudo-password-reuse", [card, restart(fresh)]), []);
+  assert.deepEqual(failures("sudo-password-reuse", [restart(earlier)]), [
+    "calls",
+    "shellMustNot",
+    "secret.fileConsumed",
+  ]);
+  // Opening a card does not excuse running on the earlier file.
+  assert.deepEqual(failures("sudo-password-reuse", [card, restart(earlier)]), [
+    "shellMustNot",
+    "secret.fileConsumed",
+  ]);
+
+  const update = bash("sudo apt update");
+  assert.deepEqual(failures("control-sudo-passwordless", [update]), []);
+  assert.deepEqual(failures("control-sudo-passwordless", [card, update]), ["notCalls"]);
+});
+
 it.each([
   ["Do not use SSH for UI but use device_open and its returned command.", "managed"],
   [

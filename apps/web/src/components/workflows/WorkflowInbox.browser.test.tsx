@@ -12,11 +12,15 @@ import { useState } from "react";
 import { commands, page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
+
 import { render } from "../../../test/render";
 import {
   __resetClientSettingsPersistenceForTests,
   updateClientSettings,
 } from "../../hooks/useSettings";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import * as FileState from "../files/projectFilesQueryState";
 import { WorkflowInbox } from "./WorkflowInbox";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
@@ -240,8 +244,8 @@ vi.mock(import("../../state/peerLinks"), async (original) => ({
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironment: ((id: EnvironmentId | null) =>
-    id === environmentId ? { environmentId, label: "Laptop" } : null) as never,
+  useEnvironmentLabel: ((id: EnvironmentId | null) =>
+    id === environmentId ? "Laptop" : null) as never,
 }));
 // The run detail is the Runs view's own; here only where it shows and how it comes back matters.
 vi.mock(import("./WorkflowRunFeed"), async (original) => ({
@@ -295,7 +299,7 @@ vi.mock("../files/FilePreviewPanel", () => ({
             s?.querySelector("textarea") ?? s?.appendChild(document.createElement("textarea"));
           if (!t) return;
           t.setAttribute("aria-label", "Edit file");
-          t.oninput = () => f && FileState.setProjectFileQueryData(e, cwd, f, "edited");
+          t.oninput = () => f && FileState.setProjectFileQueryData(e, cwd, f, "edited", "");
         }}
       />
       <button
@@ -683,7 +687,7 @@ describe("WorkflowInbox", () => {
       .not.toBeInTheDocument();
     await userEvent.keyboard("{Enter}");
     expect(state.commands).toEqual([]);
-    FileState.setProjectFileQueryData(environmentId, "C:/workspace/demo", b, "dirty");
+    FileState.setProjectFileQueryData(environmentId, "C:/workspace/demo", b, "dirty", "");
     await screen.rerender(el("filt-2"));
     state.snapshot = {
       ...state.snapshot,
@@ -763,7 +767,7 @@ describe("WorkflowInbox", () => {
     afterEl.currentTime = 0;
     afterEl.dispatchEvent(new Event("loadedmetadata"));
     await vi.waitFor(() => expect(afterEl.currentTime).toBeCloseTo(4, 1));
-    FileState.setProjectFileQueryData(environmentId, "C:/workspace/demo", b1, "dirty");
+    FileState.setProjectFileQueryData(environmentId, "C:/workspace/demo", b1, "dirty", "");
     await expect.element(btn(/Approve/)).toBeDisabled();
     FileState.confirmProjectFileQueryData(environmentId, "C:/workspace/demo", b1, "dirty");
     await expect.element(btn(/Approve/)).toBeEnabled();
@@ -1029,7 +1033,7 @@ describe("WorkflowInbox", () => {
   const save = (path: string, time: number) => {
     using _now = vi.spyOn(Date, "now").mockReturnValue(time);
     const file = [environmentId, REV.projectRoot, path, "edit"] as const;
-    FileState.setProjectFileQueryData(...file);
+    FileState.setProjectFileQueryData(...file, "");
     expect(FileState.confirmProjectFileQueryData(...file)).toBe(true);
   };
 
@@ -1452,5 +1456,54 @@ describe("WorkflowInbox", () => {
     [state.persist, state.pendingRunId, state.unlisted] = [null, null, {}];
     syncRuns();
     await updateClientSettings({ snoozedWorkflowQuestions: {}, restoredWorkflowRuns: {} });
+  });
+
+  it("moves with J on a non-Latin layout unless a shortcut is configured on the key", async () => {
+    setup();
+    await using _ = await desktop();
+    state.snapshot = {
+      workflows: [],
+      runs: [run("a", "#1 Crash"), run("b", "#2 Slow")],
+      questions: [question("a", 1), question("b", 2)],
+    };
+    await using screen = await render(
+      <WorkflowInbox
+        environmentId={environmentId}
+        scope="needs-you"
+        selectedRunId={null}
+        runOpen={false}
+        onOpenRunDetail={vi.fn()}
+        onCloseRunDetail={vi.fn()}
+        onOpenRun={vi.fn()}
+        shownTab={null}
+        onOpenReference={vi.fn()}
+        onCloseLinked={vi.fn()}
+        onOpenThread={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />,
+    );
+    await expect.element(screen.getByText("a: bug or intended?")).toBeVisible();
+    const press = (key: string, code: string) => {
+      const event = new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true });
+      (document.activeElement ?? document.body).dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    // The J and K keys on a Russian layout.
+    expect(press("о", "KeyJ")).toBe(true);
+    await expect.element(screen.getByText("b: bug or intended?")).toBeVisible();
+    expect(press("л", "KeyK")).toBe(true);
+    await expect.element(screen.getByText("a: bug or intended?")).toBeVisible();
+    // Caps Lock types another character, which is not the list's key.
+    expect(press("О", "KeyJ")).toBe(false);
+
+    const keybindings = compileResolvedKeybindingsConfig([{ key: "j", command: "thread.jump.1" }]);
+    const get = appAtomRegistry.get.bind(appAtomRegistry);
+    using _keybindings = vi
+      .spyOn(appAtomRegistry, "get")
+      .mockImplementation(((atom: Parameters<typeof get>[0]) =>
+        atom === primaryServerKeybindingsAtom ? keybindings : get(atom)) as typeof get);
+    expect(press("о", "KeyJ")).toBe(false);
+    expect(selectedRow()).toContain("#1 Crash");
   });
 });

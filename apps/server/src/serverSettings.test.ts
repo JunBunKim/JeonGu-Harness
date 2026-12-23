@@ -8,6 +8,7 @@ import {
   ProjectScript,
   ProviderDriverKind,
   ProviderInstanceId,
+  savedTelemetryTier,
   SecretProviderId,
   ServerSettings,
   ServerSettingsPatch,
@@ -36,6 +37,7 @@ import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
+import { resolveTelemetryStatus } from "@t3tools/shared/otelEnvironment";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
@@ -193,6 +195,120 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }),
     ).pipe(Effect.provide(layerServerSettings())),
   );
+  it.effect("removing a custom provider instance drops the preferences that name it", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const removed = ProviderInstanceId.make("pi_work");
+      const kept = ProviderInstanceId.make("codex");
+      const projectId = ProjectId.make("project-a");
+      yield* service.updateProviderInstance({
+        operation: "create",
+        instanceId: removed,
+        instance: { driver: ProviderDriverKind.make("pi"), enabled: true },
+      });
+      yield* service.updateSettings({
+        favorites: [
+          { provider: removed, model: "anthropic/claude-fable-5-2" },
+          { provider: kept, model: "sol" },
+        ],
+        providerModelPreferences: {
+          [removed]: { hiddenModels: ["openai/o3"], modelOrder: ["anthropic/claude-fable-5-2"] },
+          [kept]: { hiddenModels: ["astra"], modelOrder: [] },
+        },
+        projectSettingsOverrides: {
+          [projectId]: {
+            defaultModelSelection: createModelSelection(removed, "anthropic/claude-fable-5-2"),
+          },
+        },
+      });
+
+      const settings = yield* service.updateProviderInstance({
+        operation: "remove",
+        instanceId: removed,
+      });
+
+      assert.isUndefined(settings.providerInstances[removed]);
+      assert.deepEqual(settings.favorites, [{ provider: kept, model: "sol" }]);
+      assert.deepEqual(settings.providerModelPreferences, {
+        [kept]: { hiddenModels: ["astra"], modelOrder: [] },
+      });
+      assert.isUndefined(settings.projectSettingsOverrides[projectId]?.defaultModelSelection);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("reads privacy choices as off when the settings file exists but cannot be read", () =>
+    Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const saved = Effect.map(
+        ServerSettingsModule.readServerSettingsFromDisk,
+        ({ telemetryTier, agentFeedback }) => [telemetryTier, agentFeedback.mode],
+      );
+      // No file is a first run: no telemetry choice, and the policy's unlocked feedback default.
+      assert.deepEqual(yield* saved, [undefined, "auto"]);
+      yield* fs.writeFileString(
+        settingsPath,
+        `{ "telemetryTier": "full", "agentFeedback": { "mode": "on-request" } }`,
+      );
+      assert.deepEqual(yield* saved, ["full", "on-request"]);
+      yield* fs.writeFileString(
+        settingsPath,
+        `{ "telemetryTier": "off", "agentFeedback": { "mode": "off" }`,
+      );
+      assert.deepEqual(yield* saved, ["off", "off"]);
+      // A read error is not a missing file: a directory stands in for a file that cannot be read.
+      yield* fs.remove(settingsPath);
+      yield* fs.makeDirectory(settingsPath);
+      assert.deepEqual(yield* saved, ["off", "off"]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-settings-disk-" }),
+          ManagedPolicy.layerTest({
+            schemaVersion: 1,
+            organization: "Example Corp",
+            settings: { agentFeedback: { value: { mode: "auto" }, locked: false } },
+          }),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("keeps a chosen Minimal apart from no choice through saves and a restart", () =>
+    Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      // The tier a restarted host runs at when its environment asks for Full.
+      const restartedTier = Effect.map(
+        ServerSettingsModule.readServerSettingsFromDisk,
+        (settings) =>
+          resolveTelemetryStatus({
+            env: { T3CODE_TELEMETRY_TIER: "full" },
+            configuredTier: savedTelemetryTier(settings),
+          }).effectiveTier,
+      );
+      const telemetryTierUpdatedAt = "2026-05-01T00:00:00.000Z";
+
+      // Saving another setting does not turn a new profile's default into a choice.
+      yield* service.updateSettings({ defaultAutoPull: true });
+      assert.equal(yield* restartedTier, "full");
+
+      yield* service.updateSettings({ telemetryTier: "minimal", telemetryTierUpdatedAt });
+      yield* service.updateSettings({ defaultAutoPull: false });
+      assert.equal(yield* restartedTier, "minimal");
+
+      // A build that omits defaults on save kept only the time, and a person can write only the
+      // level. Both are choices, also after the next save.
+      for (const choice of [{ telemetryTierUpdatedAt }, { telemetryTier: "minimal" }]) {
+        yield* fs.writeFileString(settingsPath, JSON.stringify(choice));
+        assert.equal(yield* restartedTier, "minimal");
+        yield* service.updateSettings({ defaultAutoPull: true });
+        assert.equal(yield* restartedTier, "minimal");
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(layerServerSettings(), ManagedPolicy.layerTest()))),
+  );
+
   it.effect("migrates saved token delivery to paragraph buffering without resetting settings", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
@@ -394,6 +510,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const fs = yield* FileSystem.FileSystem;
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
       yield* serverSettings.getSettings;
+      const readable = yield* serverSettings.subscribeReadable!;
       const raw = `{ "responseStreamingMode": "turn", `;
       yield* fs.writeFileString(config.settingsPath, raw);
 
@@ -407,6 +524,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(error.settingsPath, config.settingsPath);
       assert.instanceOf(error.cause, Error);
       assert.equal(yield* fs.readFileString(config.settingsPath), raw);
+      // No watcher runs here, so only the failed save can tell followers of the telemetry choice.
+      assert.deepEqual(yield* Stream.runHead(readable), Option.some(false));
+      assert.equal((yield* serverSettings.getSettings).telemetryTier, "off");
     }).pipe(Effect.provide(layerServerSettings())),
   );
 

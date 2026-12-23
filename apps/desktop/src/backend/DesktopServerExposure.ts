@@ -395,6 +395,7 @@ function resolveRuntimeState(input: {
           !address.internal && address.family === "IPv4" && isTailscaleIpv4Address(address.address),
       ),
     );
+  // Binding every interface while offline would open the port on whichever network joins next.
   const exposure = unavailable
     ? resolveDesktopServerExposure({
         mode: "local-only",
@@ -625,7 +626,8 @@ export const make = Effect.gen(function* () {
       port: state.port,
       serveEnabled: state.tailscaleServeEnabled,
       servePort: state.tailscaleServePort,
-      networkInterfaces: currentNetworkInterfaces,
+      // Only Serve reaches a loopback backend; this machine's tailnet address does not.
+      networkInterfaces: state.mode === "network-accessible" ? currentNetworkInterfaces : {},
       readStatus: Cache.get(
         tailscaleStatusCache,
         tailscaleIpv4AddressKey(currentNetworkInterfaces),

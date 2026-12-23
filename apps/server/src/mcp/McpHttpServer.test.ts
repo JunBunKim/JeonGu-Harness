@@ -1161,7 +1161,7 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
     Layer.provideMerge(layerEnvironment),
     Layer.provideMerge(Sqlite.layerMemory),
     Layer.provide(ServerSecretStore.layer),
-    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provideMerge(ManagedPolicy.layerTest()),
     Layer.provideMerge(ServerEnvironment.layerIdentity),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-auth-header-test-" })),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -1468,15 +1468,20 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
             ),
           );
 
-      expect(yield* found).toEqual([]);
-      for (const token of [agentToken, "cliToken"]) {
-        expect(yield* listed(token)).toEqual([]);
-        // `t3 feedback` turns exactly this answer into the Labs message.
-        expect(yield* report(token)).toMatchObject({
-          error: { code: -32602, message: "Tool 't3_feedback' not found" },
-        });
-      }
-      expect(yield* observedAgentTools()).toEqual([]);
+      const expectHidden = Effect.gen(function* () {
+        expect(yield* found).toEqual([]);
+        for (const token of [agentToken, "cliToken"]) {
+          expect(yield* listed(token)).toEqual([]);
+          // `t3 feedback` turns exactly this answer into the feedback-off message.
+          expect(yield* report(token)).toMatchObject({
+            error: { code: -32602, message: "Tool 't3_feedback' not found" },
+          });
+        }
+        expect(yield* observedAgentTools()).toEqual([]);
+      });
+
+      expect((yield* settings.getSettings).agentFeedback.mode).toBe("off");
+      yield* expectHidden;
 
       yield* settings.updateSettings({ agentFeedback: { mode: "on-request" } });
       expect(yield* found).toEqual(expect.arrayContaining(["t3_feedback"]));
@@ -1484,6 +1489,9 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
         expect(yield* listed(token)).toEqual(["t3_feedback"]);
       }
       expect(yield* observedAgentTools()).toEqual(["t3_feedback"]);
+
+      yield* settings.updateSettings({ agentFeedback: { mode: "off" } });
+      yield* expectHidden;
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -170,21 +170,21 @@ describe("reviewCard.logic", () => {
       Panel.reviewFilesSaveToken(FileState.getSavedProjectFileRevisions(), e, parsed);
     const start = saved();
     const px = parseReviewCardData({ data: { review: { ...baseReview, projectRoot: p } } })!;
-    FileState.setProjectFileQueryData(e, w, "BRIEF.md", "a");
-    FileState.setProjectFileQueryData(e, w, "brief.md", "b");
+    FileState.setProjectFileQueryData(e, w, "BRIEF.md", "a", "");
+    FileState.setProjectFileQueryData(e, w, "brief.md", "b", "");
     FileState.confirmProjectFileQueryData(e, w, "BRIEF.md", "a");
     expect(has()).toBe(true);
     FileState.confirmProjectFileQueryData(e, w, "brief.md", "b");
     expect(has()).toBe(false);
     expect(saved()).toBe(start + 2);
     for (const path of ["original/slide-1.png", "unrelated.md"]) {
-      FileState.setProjectFileQueryData(e, w, path, "new");
+      FileState.setProjectFileQueryData(e, w, path, "new", "");
       FileState.confirmProjectFileQueryData(e, w, path, "new");
     }
     expect(saved()).toBe(start + 3);
-    FileState.setProjectFileQueryData(e, p, "BRIEF.md", "x");
+    FileState.setProjectFileQueryData(e, p, "BRIEF.md", "x", "");
     expect(has(px)).toBe(false);
-    FileState.setProjectFileQueryData(e, p, "brief.md", "y");
+    FileState.setProjectFileQueryData(e, p, "brief.md", "y", "");
     expect(has(px)).toBe(true);
     FileState.clearProjectFileQueryData(e, p, "BRIEF.md");
     FileState.clearProjectFileQueryData(e, p, "brief.md");

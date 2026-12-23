@@ -6,7 +6,14 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
-import type { OtlpEndpointSource } from "@t3tools/contracts";
+import {
+  DEFAULT_TELEMETRY_TIER,
+  isTelemetryTier,
+  lowerTelemetryTier,
+  type OtlpEndpointSource,
+  type ServerTelemetryStatus,
+  type TelemetryTier,
+} from "@t3tools/contracts";
 
 import { OtlpHeadersFromString, OtlpProtocol, type SignalExport } from "./observability.ts";
 
@@ -91,6 +98,7 @@ const resourceAttributes = Config.Record(
   Schema.StringFromUriComponent,
   Schema.StringFromUriComponent,
   RESOURCE_ATTRIBUTES,
+  { trim: true },
 ).pipe(
   Config.map((value): ResourceAttributes => ({ value })),
   Config.orElse(() =>
@@ -335,27 +343,79 @@ const CI_VARIABLES = [
   "APPVEYOR",
 ] as const;
 
-/** CI runs are not installs, so telemetry is off there unless `T3CODE_TELEMETRY_ENABLED` says otherwise. */
-export const isCiEnvironment = (env: Readonly<Record<string, string | undefined>>) =>
+/** CI runs are not installs, so telemetry is off there unless a T3 Code variable says otherwise. */
+const isCiEnvironment = (env: Readonly<Record<string, string | undefined>>) =>
   CI_VARIABLES.some((name) => {
     const value = env[name]?.trim().toLowerCase();
     return value !== undefined && value !== "" && value !== "false" && value !== "0";
   });
 
-/** The cross-tool `DO_NOT_TRACK=1` convention turns off product analytics and relay tracing. */
-export const isDoNotTrackSet = (env: Readonly<Record<string, string | undefined>>) =>
-  T3CODE_TRUE.includes(env.DO_NOT_TRACK?.trim().toLowerCase() ?? "");
+/**
+ * An environment tier sets the default and caps any saved choice.
+ * Unrecognized values may signal an opt-out, so they disable telemetry.
+ */
+export function resolveTelemetryStatus(input: {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** The saved choice, or undefined while nobody made one. Pass `off` when it cannot be read. */
+  readonly configuredTier?: TelemetryTier | undefined;
+  /** Set when a managed policy denies telemetry; the organization's name, which can be empty. */
+  readonly deniedByPolicy?: string | undefined;
+}): ServerTelemetryStatus {
+  const configuredTier = input.configuredTier ?? DEFAULT_TELEMETRY_TIER;
+  const read = (name: string) => input.env[name]?.trim().toLowerCase() ?? "";
+  const lockedOff = (
+    lockDetail: string,
+    lockedBy: ServerTelemetryStatus["lockedBy"] = "environment",
+  ): ServerTelemetryStatus => ({
+    effectiveTier: "off",
+    configuredTier,
+    lockedBy,
+    ...(lockDetail === "" ? {} : { lockDetail }),
+  });
 
-export const isRelayTracingEnabled = (env: Readonly<Record<string, string | undefined>>) =>
-  Config.all({
-    ...sdkFlags,
-    telemetry: flag("T3CODE_TELEMETRY_ENABLED", T3CODE_TRUE, T3CODE_FALSE, String),
-  }).pipe(
+  if (input.deniedByPolicy !== undefined) {
+    return lockedOff(input.deniedByPolicy.trim(), "managed_policy");
+  }
+  const doNotTrack = read("DO_NOT_TRACK");
+  if (doNotTrack !== "" && !T3CODE_FALSE.includes(doNotTrack)) return lockedOff("DO_NOT_TRACK");
+  const enabled = read("T3CODE_TELEMETRY_ENABLED");
+  if (enabled !== "" && !T3CODE_TRUE.includes(enabled)) {
+    return lockedOff("T3CODE_TELEMETRY_ENABLED");
+  }
+  const tier = read("T3CODE_TELEMETRY_TIER");
+  if (tier !== "") {
+    if (!isTelemetryTier(tier) || tier === "off") return lockedOff("T3CODE_TELEMETRY_TIER");
+    const chosenTier = input.configuredTier ?? tier;
+    const status = {
+      effectiveTier: lowerTelemetryTier(chosenTier, tier),
+      configuredTier: chosenTier,
+    };
+    // Full is the highest tier, so it holds nothing down.
+    if (tier === "full") return status;
+    return {
+      ...status,
+      lockedBy: "environment",
+      lockDetail: "T3CODE_TELEMETRY_TIER",
+      maxTier: tier,
+    };
+  }
+  if (enabled === "" && isCiEnvironment(input.env)) return lockedOff("CI");
+  return { effectiveTier: configuredTier, configuredTier };
+}
+
+/** A kill switch we cannot read may be an opt-out from T3's own traces, so it counts as one. */
+const stopsRelayTracing = ({ value, warning }: Flag) => (warning === undefined ? value : true);
+
+/** Relay traces follow the telemetry tier, and the OTel SDK kill switches also stop them. */
+export const isRelayTracingEnabled = (
+  env: Readonly<Record<string, string | undefined>>,
+  telemetry?: Omit<Parameters<typeof resolveTelemetryStatus>[0], "env">,
+) =>
+  Config.all(sdkFlags).pipe(
     Effect.map(
-      ({ telemetry, t3, spec }) =>
-        (telemetry.value ?? !isCiEnvironment(env)) &&
-        !isDoNotTrackSet(env) &&
-        !(t3.value ?? spec.value ?? false),
+      ({ t3, spec }) =>
+        resolveTelemetryStatus({ env, ...telemetry }).effectiveTier !== "off" &&
+        !(stopsRelayTracing(t3) ?? stopsRelayTracing(spec) ?? false),
     ),
     Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
     Effect.orDie,
