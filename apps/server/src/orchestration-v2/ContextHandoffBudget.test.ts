@@ -460,6 +460,13 @@ describe("handoff budget", () => {
       );
       assert.include(afterLongLine, "preserved]\nError: disk full\n[truncated]\n");
       assert.isAtMost(afterLongLine.length, 3_000);
+      const updates = "progress\r".repeat(500);
+      const progress = `${"info\n".repeat(80)}FAIL build\n${updates}Error: disk full\nDone`;
+      const withProgress = runCmd("c-progress", progress, 1);
+      assert.include(withProgress, "FAIL build");
+      assert.include(withProgress, "Error: disk full");
+      assert.isTrue(withProgress.endsWith(progress.slice(-2_000)));
+      assert.isAtMost(withProgress.length, 3_000);
       const okOut = runCmd("c-ok", `0 errors, 0 failed\n${"ok ".repeat(1_500)}`, 0);
       assert.isTrue(okOut.startsWith("[truncated]\n"));
       assert.isAtLeast(okOut.length, 2_000);

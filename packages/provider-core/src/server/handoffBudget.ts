@@ -223,7 +223,10 @@ export function limitFailedOutput(output: string): string {
   const tailBudget = contentBudget - head.length - failures.length;
   const tailRaw = sliceSafe(output, tailBudget, true);
   const tailCut = tailRaw.indexOf("\n");
-  const tail = tailCut >= 0 && tailCut < tailRaw.length - 1 ? tailRaw.slice(tailCut + 1) : tailRaw;
+  const tail =
+    tailCut >= 0 && tailRaw.length - (tailCut + 1) >= HANDOFF_COMMAND_OUTPUT_CHARS
+      ? tailRaw.slice(tailCut + 1)
+      : tailRaw;
   return `${TRUNCATED_PREFIX}${head}${midMarker}${failures}${tailMarker}${tail}`;
 }
 
