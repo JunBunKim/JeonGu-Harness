@@ -3,17 +3,33 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import {
+  checkWorktree,
+  done as doneMarker,
+  failed as failedMarker,
+  managedWindowsWorktree,
+  root as worktree,
+  running as runningMarker,
+  setupDirectory as markerDir,
+  setupStatus,
+} from "./worktree-checks.ts";
+
 const ENV_FILES = [".env", NodePath.join("infra", "relay", ".env")];
 
-const worktree = NodePath.dirname(import.meta.dirname);
+const projectRoot = process.env.T3CODE_PROJECT_ROOT;
+if (managedWindowsWorktree()) {
+  checkWorktree();
+  if (!projectRoot)
+    throw new Error("Use the authorized project setup action to link environment files.");
+  const status = setupStatus();
+  linkEnvironment(projectRoot, true);
+  process.stdout.write(
+    `Source ready. Dependency setup: ${status}. Use node scripts/run-with-dependencies.ts for package commands.\n`,
+  );
+  process.exit(0);
+}
 
-// T3 runs setup in the background, so agents can start before it ends.
-// `setup-running` holds this PID until setup ends with `setup-done` or
-// `setup-failed`, so agents wait instead of racing it with their own `vp i`.
-const markerDir = NodePath.join(worktree, ".t3");
-const runningMarker = NodePath.join(markerDir, "setup-running");
-const doneMarker = NodePath.join(markerDir, "setup-done");
-const failedMarker = NodePath.join(markerDir, "setup-failed");
+// CI and other checkouts still install on creation and publish the install outcome.
 NodeFS.rmSync(doneMarker, { force: true });
 NodeFS.rmSync(failedMarker, { force: true });
 NodeFS.mkdirSync(markerDir, { recursive: true });
@@ -41,7 +57,6 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
-const projectRoot = process.env.T3CODE_PROJECT_ROOT;
 if (!projectRoot) {
   throw new Error("T3CODE_PROJECT_ROOT is not set. Run this through the t3.json setup action.");
 }
@@ -99,18 +114,33 @@ if (
   );
 }
 
-// Worktrees link main-checkout env files; replace only symlinks so real files always survive.
-for (const file of ENV_FILES) {
-  const source = NodePath.join(projectRoot, file);
-  const sourceStat = NodeFS.lstatSync(source, { throwIfNoEntry: false });
-  if (!sourceStat) continue;
-  if (!sourceStat.isFile()) {
-    process.stderr.write(`Skipping ${file}: ${source} is not a regular file.\n`);
-    continue;
+linkEnvironment(projectRoot, false);
+
+function linkEnvironment(sourceRoot: string, preserveLinks: boolean) {
+  for (const file of ENV_FILES) {
+    const source = NodePath.join(sourceRoot, file);
+    const sourceStat = NodeFS.lstatSync(source, { throwIfNoEntry: false });
+    if (!sourceStat) continue;
+    if (!sourceStat.isFile()) {
+      process.stderr.write(`Skipping ${file}: ${source} is not a regular file.\n`);
+      continue;
+    }
+    const target = NodePath.join(worktree, file);
+    const existing = NodeFS.lstatSync(target, { throwIfNoEntry: false });
+    if (existing && !existing.isSymbolicLink()) continue;
+    if (preserveLinks) {
+      const parent = NodePath.dirname(target);
+      if (NodePath.relative(NodeFS.realpathSync.native(parent), parent)) {
+        throw new Error(`Check the redirected parent of ${file} before linking it.`);
+      }
+      if (existing) {
+        const previous = NodePath.resolve(parent, NodeFS.readlinkSync(target));
+        if (NodePath.relative(previous, source)) {
+          throw new Error(`Check the existing link for ${file}. It points to another checkout.`);
+        }
+        continue;
+      }
+    } else if (existing) NodeFS.rmSync(target);
+    NodeFS.symlinkSync(source, target);
   }
-  const target = NodePath.join(worktree, file);
-  const existing = NodeFS.lstatSync(target, { throwIfNoEntry: false });
-  if (existing && !existing.isSymbolicLink()) continue;
-  if (existing) NodeFS.rmSync(target);
-  NodeFS.symlinkSync(source, target);
 }

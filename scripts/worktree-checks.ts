@@ -15,12 +15,15 @@ export function managedWindowsWorktree() {
 }
 
 function gitPath(...args: string[]) {
-  return NodeFS.realpathSync.native(
-    NodeChildProcess.execFileSync("git", ["rev-parse", "--path-format=absolute", ...args], {
+  const path = NodeChildProcess.execFileSync(
+    "git",
+    ["rev-parse", "--path-format=absolute", ...args],
+    {
       cwd: root,
       encoding: "utf8",
-    }).trimEnd(),
-  );
+    },
+  ).trimEnd();
+  return NodeFS.existsSync(path) ? NodeFS.realpathSync.native(path) : undefined;
 }
 
 export function checkWorktree() {
@@ -33,19 +36,62 @@ export function checkWorktree() {
   ) {
     throw new Error("Run from a linked Windows checkout with its own Git directory.");
   }
+  const checkHooks = "Check the worktree's Git hooks before continuing. No hooks were changed.";
+  const stagedHook = NodePath.join(local, ".vite-hooks", "pre-commit");
+  if (!NodeFS.lstatSync(stagedHook, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(checkHooks);
+  }
   for (const file of ["pre-commit", "h"]) {
     const path = NodePath.join(hooks, file);
     if (
       !NodeFS.lstatSync(path, { throwIfNoEntry: false })?.isFile() ||
       gitPath("--git-path", "hooks/" + file) !== path
     ) {
-      throw new Error("Check the worktree's Git hooks before continuing. No hooks were changed.");
+      throw new Error(checkHooks);
     }
   }
 }
 
+export const setupDirectory = NodePath.join(root, ".t3");
+export const running = NodePath.join(setupDirectory, "setup-running");
+export const failed = NodePath.join(setupDirectory, "setup-failed");
+export const done = NodePath.join(setupDirectory, "setup-done");
+export const recovery = "Check the setup log and request an authorized repair. No automatic retry.";
+
+export function marker(path: string) {
+  const stat = NodeFS.lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (!stat.isFile() || stat.nlink !== 1) throw new Error(recovery);
+  return true;
+}
+
+// An owner publishes the marker exclusively and renames it to done or failed on exit.
+// A legacy setup may also remove its running marker while we read it.
+export function setupStatus() {
+  const dir = NodeFS.lstatSync(setupDirectory, { throwIfNoEntry: false });
+  if (dir && !dir.isDirectory()) throw new Error("Redirected setup directory. " + recovery);
+  if (marker(running)) {
+    try {
+      const pid = NodeFS.readFileSync(running, "utf8").trim();
+      if (!pid) return "starting";
+      if (!/^[1-9]\d*$/.test(pid)) return "interrupted";
+      process.kill(Number(pid), 0);
+      return "running";
+    } catch {
+      if (marker(running)) return "interrupted";
+    }
+  }
+  if (marker(failed)) return "failed";
+  return marker(done) ? "pending verification" : "deferred";
+}
+
 function staged() {
   checkWorktree();
+  const status = setupStatus();
+  if (status === "running" || status === "starting") {
+    throw new Error("Wait for setup to finish before committing.");
+  }
+  if (status === "interrupted" || status === "failed") throw new Error(recovery);
   const modules = NodePath.join(root, "node_modules");
   const vp = NodePath.join(modules, "vite-plus", "bin", "vp");
   for (const path of [vp, NodePath.join(modules, "@effect/tsgo/dist/effect-tsgo.cjs")]) {
@@ -54,7 +100,7 @@ function staged() {
       !NodeFS.realpathSync.native(path).startsWith(NodePath.join(modules, ".pnpm") + NodePath.sep)
     ) {
       throw new Error(
-        "Staged checks need local tools. Prepare dependencies in this worktree first.",
+        "Staged checks need local tools. Use node scripts/run-with-dependencies.ts with your test command first.",
       );
     }
   }
@@ -62,12 +108,14 @@ function staged() {
   const result = NodeChildProcess.spawnSync(process.execPath, [vp, "staged"], {
     cwd: root,
     stdio: "inherit",
-    env: { ...process.env, npm_config_verify_deps_before_run: "false" },
+    env: { ...process.env, pnpm_config_verify_deps_before_run: "error" },
   });
   if (result.error) throw result.error;
   return result.status ?? 1;
 }
 
+if (import.meta.main === undefined)
+  throw new Error("Use the Node version specified in package.json.");
 if (import.meta.main) {
   try {
     process.exitCode = staged();
