@@ -1,6 +1,14 @@
 if [ -f .git ] && [ -z "${CI:-}" ]; then
   case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*) exec node scripts/worktree-checks.ts ;;
+    MINGW*|MSYS*|CYGWIN*)
+      # Vite+'s fallback node can download a runtime before our checks start.
+      runtime=$(command -v node || :)
+      if [ -z "$runtime" ] || [ -f "$(dirname "$runtime")/node.shim" ]; then
+        echo "Commit stopped. Put an installed Node runtime from package.json on PATH before the Vite+ fallback." >&2
+        exit 1
+      fi
+      exec "$runtime" scripts/worktree-checks.ts
+      ;;
   esac
 fi
 vp staged

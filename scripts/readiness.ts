@@ -208,7 +208,13 @@ function verifyInstall(root: string): JsonMap | undefined {
   const identity = gitIdentity(root);
   const { packageManager, engines } = readJson(at("package.json"));
   requireSame("the pinned package manager", packageManager, VERIFIED_PNPM);
-  requireSame("the running Node", process.versions.node, asMap(engines, "engines").node);
+  const pinnedNode = asMap(engines, "engines").node;
+  if (typeof pinnedNode !== "string") reject("Missing Node version in package.json");
+  if (process.versions.node !== pinnedNode) {
+    reject(
+      `Running Node ${process.versions.node}. Run the command with the full path to Node ${pinnedNode} from package.json`,
+    );
+  }
   const workspace = parseYaml(read(at("pnpm-workspace.yaml")).toString(), "pnpm-workspace.yaml");
   const patterns = asList(workspace.packages).map((pattern) => `${pattern}/package.json`);
   const found = NodeFS.globSync(["package.json", ...patterns], { cwd: root });
@@ -366,7 +372,7 @@ function examine(root: string, receiptPath?: string): JsonMap | undefined {
     return evidence;
   } catch (cause) {
     const advice =
-      "Restore matching inputs or request an authorized repair. Never copy node_modules here.";
+      "Check the branch and local edits with git status --short --branch. Use the original checkout and inputs or request an authorized repair. Never copy node_modules here.";
     throw new Error(`Cannot reuse dependencies in ${root}. ${String(cause)}. ${advice}`, { cause });
   }
 }

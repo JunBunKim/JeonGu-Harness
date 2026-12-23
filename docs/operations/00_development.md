@@ -24,6 +24,29 @@ vp run dev
 
 Open the pairing URL printed by the dev runner (the bare origin does not authenticate a new browser). Prefer a container? See [Dev container](./01_devcontainer.md).
 
+## Linked Windows worktrees
+
+You can read and edit files without installing packages. Put the Node version in `package.json` first
+on your PATH. Check the path with `Get-Command node.exe` in PowerShell. The Vite+ fallback launcher
+can download Node even for a version check. If needed, use the full path to an installed runtime.
+For tests, builds and development in this guide or the mobile guide, replace `vp` with
+`node scripts/run-with-dependencies.ts`. Run these commands from the worktree root.
+
+```powershell
+node scripts/run-with-dependencies.ts test run scripts/check-changed.test.ts
+node scripts/run-with-dependencies.ts run dev
+```
+
+The runner checks this checkout and waits for a running setup. If packages are missing and you already have
+permission to install, put `--allow-install` immediately before the task, as in
+`node scripts/run-with-dependencies.ts --allow-install run dev`. An initial install can still use substantial memory.
+For failed, interrupted or stale setups, check the setup output and request an authorized repair
+or use a fresh worktree. Keep the markers and dependency directories intact. A receipt is bound to
+one checkout and branch. Switching branches can require a fresh checkout even when the lockfile matches.
+If a commit stops because its checks are missing,
+run an authorized test or build through the runner and retry the commit after it passes.
+The first-checkout instructions still apply to main, other platforms and CI.
+
 ## Forge mirror (optional)
 
 GitHub is the source of truth; [source.tanstack.com/@pingdotgg/t3code](https://source.tanstack.com/@pingdotgg/t3code) is a two-way mirror for parallel agent work:

@@ -56,7 +56,8 @@ export const setupDirectory = NodePath.join(root, ".t3");
 export const running = NodePath.join(setupDirectory, "setup-running");
 export const failed = NodePath.join(setupDirectory, "setup-failed");
 export const done = NodePath.join(setupDirectory, "setup-done");
-export const recovery = "Check the setup log and request an authorized repair. No automatic retry.";
+export const recovery =
+  "Inspect .t3/setup-running and .t3/setup-failed. Preserve the files and request an authorized repair or use a fresh worktree. No automatic retry.";
 
 export function marker(path: string) {
   const stat = NodeFS.lstatSync(path, { throwIfNoEntry: false });
@@ -73,11 +74,16 @@ export function setupStatus() {
   if (marker(running)) {
     try {
       const pid = NodeFS.readFileSync(running, "utf8").trim();
-      if (!pid) return "starting";
+      if (!pid) {
+        const stat = NodeFS.lstatSync(running);
+        // oxlint-disable-next-line effecttsgo/global-date -- Git needs to detect an abandoned marker before Effect is installed.
+        return Date.now() - stat.mtimeMs < 30_000 ? "starting" : "interrupted";
+      }
       if (!/^[1-9]\d*$/.test(pid)) return "interrupted";
       process.kill(Number(pid), 0);
       return "running";
-    } catch {
+    } catch (cause) {
+      if (cause instanceof Error && "code" in cause && cause.code === "EPERM") return "running";
       if (marker(running)) return "interrupted";
     }
   }

@@ -22,7 +22,15 @@ if (managedWindowsWorktree()) {
   if (!projectRoot)
     throw new Error("Use the authorized project setup action to link environment files.");
   const status = setupStatus();
-  linkEnvironment(projectRoot, true);
+  try {
+    linkEnvironment(projectRoot, true);
+  } catch (cause) {
+    if (!(cause instanceof Error && "code" in cause && cause.code === "EPERM")) throw cause;
+    throw new Error(
+      "Windows denied the environment link. Check symlink permission before retrying source setup.",
+      { cause },
+    );
+  }
   process.stdout.write(
     `Source ready. Dependency setup: ${status}. Use node scripts/run-with-dependencies.ts for package commands.\n`,
   );
