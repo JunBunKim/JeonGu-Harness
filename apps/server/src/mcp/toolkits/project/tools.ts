@@ -60,14 +60,17 @@ const shared = {
 };
 const ProjectListTool = Tool.make("t3_project_list", {
   ...shared,
+  dependencies: [...shared.dependencies, GitVcsDriver.GitVcsDriver],
   description: "List projects. Pages can shift.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    checkProjectId: Schema.optional(ProjectId),
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),
   }),
   success: Schema.Struct({
     projects: Schema.Array(Project),
+    checkRevision: Schema.optionalKey(Schema.NullOr(Schema.String)),
     nextCursor: Schema.NullOr(NonNegativeInt),
   }),
 })
@@ -209,6 +212,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+    checkRevision: Schema.optional(Schema.String),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   }),

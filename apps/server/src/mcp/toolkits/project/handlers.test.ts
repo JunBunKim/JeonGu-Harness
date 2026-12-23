@@ -34,6 +34,7 @@ import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import { CheckCapacity } from "../../../peer/checkCapacity.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
@@ -52,6 +53,7 @@ const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
   readonly pullRequests?: boolean;
   readonly linked?: boolean;
+  readonly capacity?: boolean;
   readonly senderThread?: OrchestrationV2LinkedSender;
   readonly policyPath?: string;
   readonly logger?: Logger.Logger<unknown, void>;
@@ -256,6 +258,7 @@ const clientLaunchHarness = (input: {
 
   const layerDependencies = Layer.mergeAll(
     layerSupport,
+    Layer.succeed(CheckCapacity, Effect.succeed(input.capacity ?? false)),
     ProviderRegistryMock.layer(input.providers ?? []),
     input.sources === undefined
       ? Layer.empty
@@ -731,6 +734,81 @@ it.effect("only a full-access client may pick the agent's own mode at launch", (
       ]);
     }),
   ),
+);
+
+it.effect(
+  "a linked check launches only at a clean matching root with full access and capacity",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-linked-check-" });
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const open = (
+        linked = true,
+        runtimeModeCeiling: RuntimeMode = "full-access",
+        capacity = true,
+      ) => clientLaunchHarness({ runtimeModeCeiling, linked, launched, workspaceRoot, capacity });
+      const peer = yield* open();
+      const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(peer.built));
+      const run = (args: string[]) =>
+        git.execute({ operation: "test.setupRepo", cwd: workspaceRoot, args });
+      const tracked = path.join(workspaceRoot, "example.test.ts");
+      yield* fs.writeFileString(tracked, "export {};");
+      yield* run(["init", "-b", "main"]);
+      yield* run(["add", "--", "example.test.ts"]);
+      yield* run([
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-m",
+        "init",
+      ]);
+      const revision = (yield* run(["rev-parse", "HEAD"])).stdout.trim();
+      const inspect = () =>
+        peer
+          .call("t3_project_list", { checkProjectId: peer.projectId })
+          .pipe(Effect.map((events) => events.at(-1)?.result));
+      expect(yield* inspect()).toMatchObject({ checkRevision: revision });
+      const check = (
+        client: typeof peer,
+        checkRevision = revision,
+        strategy: { type: "root"; branch?: string } | { type: "worktree"; baseRef: string } = {
+          type: "root",
+        },
+      ) =>
+        client
+          .call("t3_thread_launch", {
+            projectId: peer.projectId,
+            title: "Check",
+            checkRevision,
+            delegatedFrom: { environmentId, threadId: ThreadId.make("parent"), title: "Parent" },
+            workspaceStrategy: strategy,
+          })
+          .pipe(Effect.map((events) => events.at(-1)?.result));
+      const refused = { code: "invalid_request" };
+      expect(yield* check(yield* open(false))).toMatchObject(refused);
+      expect(yield* check(yield* open(true, "auto-accept-edits"))).toMatchObject(refused);
+      expect(yield* check(yield* open(true, "full-access", false))).toMatchObject(refused);
+      expect(yield* check(peer, revision, { type: "worktree", baseRef: "main" })).toMatchObject(
+        refused,
+      );
+      expect(yield* check(peer, revision, { type: "root", branch: "another" })).toMatchObject(
+        refused,
+      );
+      expect(yield* check(peer, "0".repeat(40))).toMatchObject(refused);
+      yield* fs.writeFileString(tracked, "// dirty");
+      expect(yield* inspect()).toMatchObject({ checkRevision: null });
+      expect(yield* check(peer)).toMatchObject(refused);
+      expect(launched).toHaveLength(0);
+      yield* fs.writeFileString(tracked, "export {};");
+      yield* check(peer);
+      expect(launched).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("a fresh linked delegation checks live model quotas but an accepted launch replays", () =>

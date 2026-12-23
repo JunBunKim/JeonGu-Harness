@@ -254,6 +254,7 @@ import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HistoryReads from "./diagnostics/HistoryReads.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import * as CheckCapacity from "./peer/checkCapacity.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
@@ -1030,6 +1031,7 @@ const layerCommandReadiness = HttpRouter.middleware(
 
 /** The /mcp server, whose OrchestratorMcpService holds a local delegate_task to the policy. */
 export const layerMcpHttpServer = McpHttpServer.layer.pipe(
+  Layer.provide(CheckCapacity.layer),
   Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
   Layer.provide(McpOAuth.layerMcpClientAuthenticator),
   Layer.provide(ProjectionStoreV2.layer),

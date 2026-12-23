@@ -70,6 +70,8 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import { cleanRevision, CHECK_DECLINED } from "../../../peer/automaticDelegation.ts";
+import { hasCapacity } from "../../../peer/checkCapacity.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
   launchCommandId,
@@ -619,6 +621,24 @@ const launchesThread = McpToolAccess.startsThreads(
           (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree"
           ? yield* defaultWorktreeStrategy(project.workspaceRoot)
           : workspaceStrategy;
+      if (!replaying && input.checkRevision !== undefined) {
+        if (
+          !scope.client?.linked ||
+          scope.client.access !== "full-access" ||
+          !input.delegatedFrom ||
+          !project ||
+          requestedStrategy?.type !== "root" ||
+          requestedStrategy.branch !== undefined ||
+          !(yield* hasCapacity) ||
+          (yield* cleanRevision(yield* GitVcsDriver.GitVcsDriver, project.workspaceRoot)) !==
+            input.checkRevision
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: CHECK_DECLINED,
+          });
+        }
+      }
       // An omitted startFromOrigin follows the new-worktree setting, as the composer and
       // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
       const strategy =
@@ -1037,6 +1057,23 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const projects = yield* access;
+      if (input.checkProjectId !== undefined) {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (!scope.client?.linked || scope.client.access !== "full-access") {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Project checks require a peer link.",
+          });
+        }
+        const project = Option.getOrUndefined(
+          yield* projects.getById(input.checkProjectId).pipe(Effect.mapError(unavailable)),
+        );
+        const checkRevision =
+          project && !project.deletedAt && (yield* hasCapacity)
+            ? yield* cleanRevision(yield* GitVcsDriver.GitVcsDriver, project.workspaceRoot)
+            : null;
+        return { projects: [], nextCursor: null, checkRevision };
+      }
       // Identities are resolved: linked environments find this side's project by repository.
       const page = yield* projects
         .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
