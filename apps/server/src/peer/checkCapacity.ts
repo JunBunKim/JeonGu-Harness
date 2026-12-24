@@ -125,6 +125,28 @@ export class InspectTest extends Context.Reference<TestInspector | undefined>(
   { defaultValue: () => undefined },
 ) {}
 
+const requireCleanRevision = Effect.fn("CheckCapacity.requireCleanRevision")(function* (
+  git: GitVcsDriver.GitVcsDriver["Service"],
+  root: string,
+  check: Check,
+) {
+  const file = check.kind === "test" ? check.file : undefined;
+  if ((yield* cleanRevision(git, root, file)) !== check.commit)
+    return yield* invalidCheck(
+      "A repository check requires a clean checkout of the requested commit.",
+    );
+});
+
+export const verifyRevision = Effect.fn("CheckCapacity.verifyRevision")(
+  function* (git: GitVcsDriver.GitVcsDriver["Service"], root: string, check: Check) {
+    yield* requireCleanRevision(git, root, check);
+  },
+  Effect.timeoutOrElse({
+    duration: "3 seconds",
+    orElse: () => Effect.fail(invalidCheck("Repository check readiness timed out.")),
+  }),
+);
+
 export const verifyCheckout = Effect.fn("CheckCapacity.verifyCheckout")(
   function* (
     git: GitVcsDriver.GitVcsDriver["Service"],
@@ -132,11 +154,7 @@ export const verifyCheckout = Effect.fn("CheckCapacity.verifyCheckout")(
     root: string,
     check: Check,
   ) {
-    const file = check.kind === "test" ? check.file : undefined;
-    if ((yield* cleanRevision(git, root, file)) !== check.commit)
-      return yield* invalidCheck(
-        "A repository check requires a clean checkout of the requested commit.",
-      );
+    yield* requireCleanRevision(git, root, check);
     if (check.kind !== "test") return;
     const started = DateTime.toEpochMillis(yield* DateTime.now);
     const evidence = inspect

@@ -202,7 +202,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import { prepareCheck } from "../peer/automaticDelegation.ts";
-import { InspectTest, verifyCheckout } from "../peer/checkCapacity.ts";
+import { InspectTest, verifyCheckout, verifyRevision } from "../peer/checkCapacity.ts";
 
 const HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE =
   /^[ \t]*(?:PROPOSAL_SHA256|PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
@@ -3644,7 +3644,13 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const verifySource = Effect.gen(function* () {
+      const verifySourceRevision = Effect.gen(function* () {
+        if (!input.repositoryCheck || isRetryOfAcceptedDelegation) return;
+        const cwd = yield* parentWorkspaceCwd(parent);
+        if (!cwd) return yield* failure("invalid_request", "The check needs a local checkout.");
+        yield* verifyRevision(gitDriver, cwd, input.repositoryCheck);
+      });
+      const verifyLocalCheckout = Effect.gen(function* () {
         if (!input.repositoryCheck || isRetryOfAcceptedDelegation) return;
         const cwd = yield* parentWorkspaceCwd(parent);
         if (!cwd) return yield* failure("invalid_request", "The check needs a local checkout.");
@@ -3662,7 +3668,7 @@ const make = Effect.gen(function* () {
           input,
           parent.thread.projectId,
           eligible && !isRetryOfAcceptedDelegation,
-          verifySource,
+          verifySourceRevision,
         );
         if (remote)
           return yield* input.mode === "wait"
@@ -3838,7 +3844,7 @@ const make = Effect.gen(function* () {
       }
       const effectiveRole = input.gitReview !== undefined ? "review" : input.role;
       const parentNodeId = parentRun.rootNodeId;
-      if (input.repositoryCheck) yield* verifySource;
+      if (input.repositoryCheck) yield* verifyLocalCheckout;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>

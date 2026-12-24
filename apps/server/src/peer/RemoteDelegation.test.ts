@@ -1860,16 +1860,21 @@ const testEvidence: TestInspector = (root, check) =>
     budget: { checkout: root, file: check.file, workers: 1 },
   }));
 
-it.effect("a check cannot fall back locally after its test evidence changes", () =>
+it.effect("a check offloads without local test evidence and fails closed on local fallback", () =>
   recordingForwarded((forwarded) =>
     Effect.gen(function* () {
       const inputs = yield* Ref.make(0);
+      const peerReady = yield* Ref.make(false);
       const { a, enableRouting } = yield* linkedLaptop({
         policy: true,
         localProviders: [boxCodex],
         localTest: (root, check) =>
           Ref.getAndUpdate(inputs, (n) => n - 1).pipe(
             Effect.flatMap((n) => (n > 0 ? testEvidence(root, check) : Effect.succeed(null))),
+          ),
+        peerTest: (root, check) =>
+          Ref.get(peerReady).pipe(
+            Effect.flatMap((ready) => (ready ? testEvidence(root, check) : Effect.succeed(null))),
           ),
       });
       yield* enableRouting;
@@ -1883,19 +1888,24 @@ it.effect("a check cannot fall back locally after its test evidence changes", ()
           },
           target: { providerInstanceId: instanceId, model: solModel },
         });
-      expect((yield* run("no-receipt")).isError).toBe(true);
-      expect(forwarded).toEqual([]);
-      yield* Ref.set(inputs, 1);
-      const stale = yield* run("stale");
-      expect(stale.isError).toBe(true);
-      expect(JSON.stringify(stale.content)).toContain("one-worker");
+      const unready = yield* run("no-receipt");
+      expect(unready.isError).toBe(true);
+      expect(JSON.stringify(unready.content)).toContain("one-worker");
       expect(count(forwarded, "t3_project_list")).toBe(1);
       expect(count(forwarded, "t3_thread_launch")).toBe(0);
-      yield* Ref.set(inputs, 2);
+      yield* Ref.set(inputs, 1);
       const local = yield* run("verified");
       expect(local.isError, JSON.stringify(local.content)).toBe(false);
       expect(local.structuredContent).not.toHaveProperty("remoteChild");
       expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      yield* Ref.set(inputs, 0);
+      yield* Ref.set(peerReady, true);
+      const remote = yield* run("peer-only-budget");
+      expect(remote.isError, JSON.stringify(remote.content)).toBe(false);
+      expect(remote.structuredContent).toMatchObject({
+        remoteChild: { environmentId: box.environmentId },
+      });
+      expect(count(forwarded, "t3_thread_launch")).toBe(1);
     }),
   ),
 );
