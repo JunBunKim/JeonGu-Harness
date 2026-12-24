@@ -1,6 +1,6 @@
+import { describe, expect, it } from "@effect/vitest";
 import {
   AuthDiagnosticsReadScope,
-  type AuthEnvironmentScope,
   AuthOrchestrationReadScope,
   type AuthSessionState,
   EnvironmentId,
@@ -16,12 +16,14 @@ import {
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { RpcClientError } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { vi } from "vite-plus/test";
 
+import { AVAILABLE_CONNECTION_STATE } from "../connection/model.ts";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { scopeRequiredError } from "../rpc/client.ts";
@@ -35,6 +37,7 @@ import {
   type RunDiagnosticsLookupClient,
   type RunDiagnosticsPage,
   type RunDiagnosticsReply,
+  type RunDiagnosticsSessionAccess,
   type RunDiagnosticsTarget,
 } from "./runDiagnostics.ts";
 import { deriveWorkGraph, threadWorkKey } from "./sources.ts";
@@ -206,16 +209,18 @@ describe("createRunDiagnosticsLookup", () => {
   });
 });
 
+const BOTH_SCOPES = [AuthOrchestrationReadScope, AuthDiagnosticsReadScope] as const;
+
 const configServing = (runDiagnostics?: boolean) =>
   ({ environment: { capabilities: { runDiagnostics } } }) as unknown as ServerConfig;
 
 /** The atoms over one connection: `query` stands in for the server, `null` for no connection. */
 function connected(options: {
-  readonly permissions?: ReadonlyArray<AuthEnvironmentScope>;
+  readonly grants?: Partial<AuthSessionState>;
   readonly query?: Effect.Effect<unknown, unknown> | null;
+  readonly sessions?: SubscriptionRef.SubscriptionRef<Option.Option<RpcSession>>;
 }) {
-  const { permissions = [AuthOrchestrationReadScope, AuthDiagnosticsReadScope], query = null } =
-    options;
+  const { grants = { permissions: BOTH_SCOPES }, query = null } = options;
   const inputs: RunDiagnosticsInput[] = [];
   const session = {
     client: {
@@ -225,54 +230,77 @@ function connected(options: {
       },
     },
   } as unknown as RpcSession;
-  const supervisor = SubscriptionRef.make(
-    query === null ? Option.none() : Option.some(session),
-  ).pipe(
-    Effect.map(
-      (current) =>
-        ({
-          target: { environmentId, label: "Laptop" },
-          session: current,
-        }) as unknown as EnvironmentSupervisor["Service"],
-    ),
-  );
+  const supervisor = Effect.gen(function* () {
+    const current = query === null ? Option.none() : Option.some(session);
+    return {
+      target: { environmentId, label: "Laptop" },
+      state: yield* SubscriptionRef.make({ ...AVAILABLE_CONNECTION_STATE, phase: "connected" }),
+      session: options.sessions ?? (yield* SubscriptionRef.make(current)),
+    } as unknown as EnvironmentSupervisor["Service"];
+  });
   const runtime = Atom.runtime(
     Layer.succeed(EnvironmentRegistry, {
       run: (_id, effect) => Effect.provideServiceEffect(effect, EnvironmentSupervisor, supervisor),
+      followStream: (_id, stream) =>
+        Stream.provideServiceEffect(stream, EnvironmentSupervisor, supervisor),
     } as Partial<EnvironmentRegistry["Service"]> as EnvironmentRegistry["Service"]),
   );
   const registry = AtomRegistry.make({
     initialValues: [
       [
         createEnvironmentSessionAtoms(runtime).sessionStateAtom(environmentId),
-        AsyncResult.success({ authenticated: true, permissions } as unknown as AuthSessionState),
+        AsyncResult.success({ authenticated: true, ...grants } as AuthSessionState),
       ],
     ],
   });
   const config = Atom.make<ServerConfig | null>(configServing(true));
-  const { availabilityAtom, lookupClient } = createRunDiagnosticsAtoms(runtime, () => config);
-  return { registry, config, availabilityAtom, client: lookupClient(registry), inputs };
+  const { accessAtom, lookupClient } = createRunDiagnosticsAtoms(runtime, () => config);
+  return { registry, config, accessAtom, client: lookupClient(registry), inputs };
 }
 
 describe("createRunDiagnosticsAtoms", () => {
   it("offers the query as soon as the server's config says it serves it", () => {
-    const { registry, config, availabilityAtom, client } = connected({});
+    const { registry, config, accessAtom, client } = connected({});
     registry.set(config, null);
     const seen: RunDiagnosticsAvailability[] = [];
-    registry.subscribe(availabilityAtom(environmentId), (value) => seen.push(value), {
+    registry.subscribe(accessAtom(environmentId), (access) => seen.push(access.availability), {
       immediate: true,
     });
     registry.set(config, configServing());
     registry.set(config, configServing(true));
     expect(seen).toEqual(["upgrade_required", "ready"]);
     expect(client.availability(environmentId)).toBe("ready");
-    expect(registry.get(availabilityAtom(null))).toBe("hidden");
+    expect(registry.get(accessAtom(null)).availability).toBe("hidden");
   });
 
-  it("hides it and sends nothing for a viewer missing either permission", async () => {
-    for (const permissions of [[AuthOrchestrationReadScope], [AuthDiagnosticsReadScope], []]) {
+  it.effect("tells a session apart from the one it replaces without a disconnect", () =>
+    Effect.gen(function* () {
+      const newSession = () => Option.some({} as RpcSession);
+      const sessions = yield* SubscriptionRef.make(newSession());
+      const { registry, accessAtom } = connected({ sessions });
+      const seen: RunDiagnosticsSessionAccess[] = [];
+      registry.subscribe(accessAtom(environmentId), (access) => seen.push(access), {
+        immediate: true,
+      });
+      yield* Effect.yieldNow;
+      const [first] = seen.splice(0).slice(-1);
+      expect(first).toMatchObject({ availability: "ready" });
+      yield* SubscriptionRef.set(sessions, newSession());
+      yield* Effect.yieldNow;
+      expect(seen).toEqual([{ availability: "ready", session: first!.session + 1 }]);
+    }),
+  );
+
+  it("hides it and sends nothing unless the server names both permissions", async () => {
+    for (const grants of [
+      { permissions: [AuthOrchestrationReadScope] },
+      { permissions: [AuthDiagnosticsReadScope] },
+      { permissions: [], scopes: BOTH_SCOPES },
+      // An old server's session, from which other reads infer `diagnostics:read`.
+      { scopes: [AuthOrchestrationReadScope] },
+    ]) {
       const { client, inputs } = connected({
-        permissions,
+        grants,
         query: Effect.succeed(page(1, "secret")),
       });
       expect(client.availability(environmentId)).toBe("hidden");
@@ -283,6 +311,11 @@ describe("createRunDiagnosticsAtoms", () => {
       expect(reply).toEqual({ kind: "unavailable" });
       expect(inputs).toEqual([]);
     }
+  });
+
+  it("accepts both permissions from a server that names them only as scopes", () => {
+    const { client } = connected({ grants: { scopes: BOTH_SCOPES } });
+    expect(client.availability(environmentId)).toBe("ready");
   });
 
   it("sends exactly the target and cursor, and passes the answer through", async () => {

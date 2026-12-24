@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   createRunDiagnosticsAtoms,
-  type RunDiagnosticsAvailability,
+  type RunDiagnosticsSessionAccess,
 } from "@t3tools/client-runtime/work/run-diagnostics";
 import { AuthDiagnosticsReadScope, type EnvironmentId } from "@t3tools/contracts";
 
@@ -11,26 +11,25 @@ import { useEnvironmentConnected, useEnvironmentConnectedWithConfig } from "./en
 import { serverEnvironment } from "./server";
 import { useEnvironmentScope } from "./session";
 
-const { availabilityAtom, lookupClient } = createRunDiagnosticsAtoms(
+const { accessAtom, lookupClient } = createRunDiagnosticsAtoms(
   connectionAtomRuntime,
   serverEnvironment.configValueAtom,
 );
 
 export const runDiagnosticsClient = lookupClient(appAtomRegistry);
 
-export interface RunDiagnosticsAccess {
-  readonly availability: RunDiagnosticsAvailability;
+export interface RunDiagnosticsAccess extends RunDiagnosticsSessionAccess {
   readonly connected: boolean;
 }
 
 /**
- * Follows one environment's grants, server and connection, so losing any drops what it showed.
+ * Follows one environment's grants, server and session, so a change of any drops what it showed.
  * Another environment's say nothing about it, and one this client never joined is hidden.
  */
 export function useRunDiagnosticsAccess(environmentId: EnvironmentId | null): RunDiagnosticsAccess {
-  const availability = useAtomValue(availabilityAtom(environmentId));
+  const access = useAtomValue(accessAtom(environmentId));
   const connected = useEnvironmentConnected(environmentId);
-  return { availability, connected };
+  return { ...access, connected };
 }
 
 /** Whether Settings can open this very environment's diagnostics for this viewer. */

@@ -18,6 +18,7 @@ import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/cli
 import {
   type AtomCommandResult,
   createEnvironmentRpcCommand,
+  environmentSessionGenerationAtom,
   runAtomCommand,
   squashAtomCommandFailure,
 } from "../state/runtime.ts";
@@ -216,6 +217,13 @@ export type RunDiagnosticsReply =
  */
 export type RunDiagnosticsAvailability = "ready" | "upgrade_required" | "hidden";
 
+/** Who answers for an environment now. A change of either field makes earlier answers stale. */
+export interface RunDiagnosticsSessionAccess {
+  readonly availability: RunDiagnosticsAvailability;
+  /** Counts sessions, as one can replace another without ever reporting a disconnect. */
+  readonly session: number;
+}
+
 /** The one seam to the server's scoped, read-only query. */
 export interface RunDiagnosticsLookupClient {
   readonly availability: (environmentId: EnvironmentId) => RunDiagnosticsAvailability;
@@ -256,14 +264,23 @@ export function createRunDiagnosticsAtoms<R, E>(
     label: "environment-data:jeongu:run-diagnostics",
     tag: WS_METHODS.diagnosticsGetRunDiagnostics,
   });
-  const availabilityAtom = Atom.family((environmentId: EnvironmentId | null) =>
+  const availabilityAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): RunDiagnosticsAvailability => {
-      if (environmentId === null || !get(read.permissionAtom(environmentId))) return "hidden";
+      if (!get(read.permissionAtom(environmentId))) return "hidden";
       const config = get(serverConfigValueAtom(environmentId));
       return config?.environment.capabilities.runDiagnostics === true
         ? "ready"
         : "upgrade_required";
     }).pipe(Atom.withLabel(`run-diagnostics:availability:${environmentId}`)),
+  );
+  const accessAtom = Atom.family((environmentId: EnvironmentId | null) =>
+    Atom.make((get): RunDiagnosticsSessionAccess => {
+      if (environmentId === null) return { availability: "hidden", session: 0 };
+      return {
+        availability: get(availabilityAtom(environmentId)),
+        session: get(environmentSessionGenerationAtom(runtime, environmentId)),
+      };
+    }).pipe(Atom.withLabel(`run-diagnostics:access:${environmentId}`)),
   );
   const lookupClient = (registry: AtomRegistry.AtomRegistry): RunDiagnosticsLookupClient => ({
     availability: (environmentId) => registry.get(availabilityAtom(environmentId)),
@@ -277,7 +294,7 @@ export function createRunDiagnosticsAtoms<R, E>(
         ),
       ),
   });
-  return { availabilityAtom, lookupClient };
+  return { accessAtom, lookupClient };
 }
 
 const targetKey = (target: RunDiagnosticsTarget): string =>
