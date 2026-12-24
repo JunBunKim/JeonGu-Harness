@@ -40,6 +40,8 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { CheckCapacity, InspectTest, type TestInspector } from "./checkCapacity.ts";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -259,6 +261,8 @@ const boxProjects: ReadonlyArray<Project> = [
 ];
 
 interface BoxOptions {
+  readonly capacity?: Effect.Effect<boolean>;
+  readonly inspectTest?: TestInspector;
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly workspaceRoot?: string;
   /** The dispatch policy file the box reads; without one, it checks nothing. */
@@ -267,6 +271,33 @@ interface BoxOptions {
 
 const serveBox = (thread: BoxThread, options?: BoxOptions) =>
   servePeer(box, boxToolkitLayer(thread, options));
+
+const checkedCommit = "a".repeat(40);
+const layerCleanGit = (checkout = { dirty: false }) =>
+  Layer.effect(
+    GitVcsDriver.GitVcsDriver,
+    Effect.map(GitVcsDriver.GitVcsDriver, (real) =>
+      GitVcsDriver.GitVcsDriver.of({
+        ...real,
+        execute: (input) =>
+          input.operation !== "automaticDelegation.cleanRevision"
+            ? real.execute(input)
+            : Effect.succeed({
+                exitCode: ChildProcessSpawner.ExitCode(0),
+                stdout: input.args.includes("--show-prefix")
+                  ? "\n"
+                  : input.args.includes("ls-files")
+                    ? "H apps/server/src/peer/RemoteDelegation.test.ts\0"
+                    : input.args.includes("ls-tree")
+                      ? "100644 blob " + checkedCommit
+                      : `# branch.oid ${checkedCommit}\0# branch.head main\0${checkout.dirty ? "? new.ts\0" : ""}`,
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              }),
+      }),
+    ),
+  );
 
 const boxRunId = RunId.make("run:box");
 const boxLaterRunId = RunId.make("run:box-later");
@@ -873,6 +904,11 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         ? DispatchPolicy.layerUncheckedForTest
         : DispatchPolicy.layerFromPath(options.policyPath).pipe(Layer.provide(NodeServices.layer)),
     ),
+    Layer.provide(layerCleanGit()),
+    Layer.provide(
+      options?.inspectTest ? Layer.succeed(InspectTest, options.inspectTest) : Layer.empty,
+    ),
+    Layer.provide(Layer.succeed(CheckCapacity, options?.capacity ?? Effect.succeed(true))),
     Layer.provide(layerBoxSupport),
     Layer.provide(layerBoxCore),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -935,6 +971,7 @@ const makeLaptop = (
   /** The dispatch policy file the laptop reads; without one, it has no policy reader. */
   policyPath?: string,
   localProviders: ReadonlyArray<ServerProvider> = [],
+  inspectTest?: TestInspector,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -982,6 +1019,7 @@ const makeLaptop = (
         remoteUrl: "git@github.com:acme/app.git",
       },
     };
+    const checkout = { dirty: false };
     const layerHere = Layer.mergeAll(
       McpHttpServer.layerOrchestratorToolkit,
       McpHttpServer.layerProjectRegistration,
@@ -990,7 +1028,6 @@ const makeLaptop = (
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
-          Layer.provide(ProviderRegistryMock.layer(localProviders)),
           Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
@@ -1007,17 +1044,6 @@ const makeLaptop = (
           Layer.provideMerge(PeerForwarding.layer),
           Layer.provide(
             Layer.effect(
-              ProjectService.ProjectService,
-              Effect.map(ProjectService.ProjectService, (real) =>
-                ProjectService.ProjectService.of({
-                  ...real,
-                  getById: () => Effect.succeedSome(laptopProject),
-                }),
-              ),
-            ),
-          ),
-          Layer.provide(
-            Layer.effect(
               RepositoryIdentityResolver.RepositoryIdentityResolver,
               Effect.map(RepositoryIdentityResolver.RepositoryIdentityResolver, (real) =>
                 RepositoryIdentityResolver.RepositoryIdentityResolver.of({
@@ -1027,6 +1053,21 @@ const makeLaptop = (
                 }),
               ),
             ),
+          ),
+        ),
+      ),
+      Layer.provide(layerCleanGit(checkout)),
+      Layer.provide(inspectTest ? Layer.succeed(InspectTest, inspectTest) : Layer.empty),
+      Layer.provide(ProviderRegistryMock.layer(localProviders)),
+      Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
+      Layer.provide(
+        Layer.effect(
+          ProjectService.ProjectService,
+          Effect.map(ProjectService.ProjectService, (real) =>
+            ProjectService.ProjectService.of({
+              ...real,
+              getById: () => Effect.succeedSome(laptopProject),
+            }),
           ),
         ),
       ),
@@ -1051,6 +1092,7 @@ const makeLaptop = (
     const here = yield* Layer.build(layerHere);
     const server = Context.get(here, McpServer.McpServer);
     return {
+      checkout,
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
@@ -1285,6 +1327,21 @@ const setupDelegation = (options?: {
     yield* seedParent(a, options?.parentModelSelection);
     return { thread, b, offers, database, a };
   });
+
+it.effect("a repository check with a different checkout refuses before launching a worker", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      const result = yield* a.call("delegate_task", {
+        repositoryCheck: { kind: "references", symbol: "readTask", commit: "b".repeat(40) },
+        clientRequestId: "stale-revision",
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("requires a clean checkout");
+      expect(yield* Ref.get(thread.launches)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("a task delegated to the box wakes the laptop's parent when it ends there", () =>
   Effect.scoped(
@@ -1615,7 +1672,10 @@ const recordingForwarded = <A, E>(
     E,
     Scope.Scope | FileSystem.FileSystem | Path.Path | Layer.Success<typeof NodeHttpServer.layerTest>
   >,
-  options: { readonly failSearches?: boolean } = {},
+  options: {
+    readonly failSearches?: boolean;
+    readonly intercept?: (name: string, id: unknown) => Response | Promise<Response> | undefined;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const nativeFetch = yield* FetchHttpClient.Fetch;
@@ -1624,6 +1684,7 @@ const recordingForwarded = <A, E>(
       const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
       if (body?.startsWith("{")) {
         const rpc: {
+          id?: unknown;
           method?: string;
           params?: { name?: string; arguments?: { search?: string } };
         } = JSON.parse(body);
@@ -1635,6 +1696,8 @@ const recordingForwarded = <A, E>(
           if (search !== undefined && options.failSearches === true) {
             return Promise.reject(new TypeError("The route to the box dropped."));
           }
+          const intercepted = options.intercept?.(rpc.params.name, rpc.id);
+          if (intercepted !== undefined) return Promise.resolve(intercepted);
         }
       }
       return nativeFetch(input, init);
@@ -1650,6 +1713,9 @@ const recordingForwarded = <A, E>(
  * a box that lists `providers`, with its parent on `parentSelection`.
  */
 const linkedLaptop = Effect.fnUntraced(function* (options: {
+  readonly capacity?: Effect.Effect<boolean>;
+  readonly localTest?: TestInspector;
+  readonly peerTest?: TestInspector;
   readonly policy: boolean;
   readonly localProviders?: ReadonlyArray<ServerProvider>;
   readonly boxPolicy?: boolean;
@@ -1669,7 +1735,11 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
   const thread = yield* makeBoxThread;
   yield* Ref.set(thread.providers, options.providers ?? [boxCodex, boxPolicyClaude]);
   yield* Ref.set(thread.hiddenModels, options.hiddenModels ?? {});
-  const b = yield* serveBox(thread, options.boxPolicy ? { policyPath: boxPolicyPath } : {});
+  const b = yield* serveBox(thread, {
+    ...(options.boxPolicy && { policyPath: boxPolicyPath }),
+    ...(options.capacity && { capacity: options.capacity }),
+    ...(options.peerTest && { inspectTest: options.peerTest }),
+  });
   const offers = yield* SubscriptionRef.make<
     ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
   >([]);
@@ -1681,6 +1751,7 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
     undefined,
     options.policy ? policyPath : undefined,
     options.localProviders,
+    options.localTest,
   );
   yield* linkTo(a.links, b, "full-access");
   yield* seedParent(a, options.parentSelection);
@@ -1708,7 +1779,20 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
             | undefined,
         })),
       );
-  return { thread, a, delegate, writePolicy, writeBoxPolicy };
+  const enableRouting = Effect.gen(function* () {
+    const link = Option.getOrThrow(yield* a.links.get(box.environmentId));
+    yield* writePolicy((raw) =>
+      Object.assign(raw, {
+        automaticDelegation: {
+          environmentId: box.environmentId,
+          projectId: "project:laptop",
+          peerProjectId: boxProject,
+          linkedAt: DateTime.formatIso(link.linkedAt),
+        },
+      }),
+    );
+  });
+  return { thread, a, delegate, writePolicy, writeBoxPolicy, enableRouting };
 });
 
 const count = (names: ReadonlyArray<string>, name: string) =>
@@ -1723,6 +1807,357 @@ const boxCodexLegacySol: ServerProvider = {
     describedModel(astraModel, codexEfforts),
   ],
 };
+
+it.effect("a local check stays local when routing is enabled before a retry", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { a, enableRouting } = yield* linkedLaptop({
+        policy: true,
+        localProviders: [boxCodex],
+      });
+      const input = {
+        repositoryCheck: { kind: "references", symbol: "readTask", commit: checkedCommit },
+        clientRequestId: "local-then-remote",
+        target: { providerInstanceId: instanceId, model: solModel },
+      };
+      for (const extra of [
+        { task: "Unrelated instructions" },
+        { title: "Private" },
+        { isolation: "worktree" },
+        { target: { environmentId: box.environmentId } },
+      ]) {
+        expect((yield* a.call("delegate_task", { ...input, ...extra })).isError).toBe(true);
+      }
+      expect(
+        (yield* a.call("delegate_task", { repositoryCheck: input.repositoryCheck })).isError,
+      ).toBe(true);
+      const badPath = yield* a
+        .call("delegate_task", {
+          ...input,
+          repositoryCheck: {
+            kind: "test",
+            file: "apps/server/src/../bad.test.ts",
+            commit: checkedCommit,
+          },
+        })
+        .pipe(Effect.flip);
+      expect(badPath).toMatchObject({ _tag: "InvalidParams" });
+      const first = yield* a.call("delegate_task", input);
+      expect(first.isError, JSON.stringify(first.content)).toBe(false);
+      expect(first.structuredContent).not.toHaveProperty("remoteChild");
+      yield* enableRouting;
+      const second = yield* a.call("delegate_task", input, {
+        ...parentScope,
+        requestNamespace: "resumed",
+      });
+      expect(second.structuredContent).toMatchObject({
+        taskId: (first.structuredContent as { readonly taskId: NodeId }).taskId,
+      });
+      expect(forwarded).toEqual([]);
+    }),
+  ),
+);
+
+const testEvidence: TestInspector = (root, check) =>
+  Effect.map(DateTime.now, (now) => ({
+    receipt: { checkout: root },
+    sampledAt: DateTime.toEpochMillis(now),
+    commit: check.commit,
+    budget: { checkout: root, file: check.file, workers: 1 },
+  }));
+
+it.effect("a check offloads without local test evidence and fails closed on local fallback", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const inputs = yield* Ref.make(0);
+      const peerReady = yield* Ref.make(false);
+      const { a, enableRouting } = yield* linkedLaptop({
+        policy: true,
+        localProviders: [boxCodex],
+        localTest: (root, check) =>
+          Ref.getAndUpdate(inputs, (n) => n - 1).pipe(
+            Effect.flatMap((n) => (n > 0 ? testEvidence(root, check) : Effect.succeed(null))),
+          ),
+        peerTest: (root, check) =>
+          Ref.get(peerReady).pipe(
+            Effect.flatMap((ready) => (ready ? testEvidence(root, check) : Effect.succeed(null))),
+          ),
+      });
+      yield* enableRouting;
+      const run = (clientRequestId: string) =>
+        a.call("delegate_task", {
+          clientRequestId,
+          repositoryCheck: {
+            kind: "test",
+            file: "apps/server/src/peer/RemoteDelegation.test.ts",
+            commit: checkedCommit,
+          },
+          target: { providerInstanceId: instanceId, model: solModel },
+        });
+      const unready = yield* run("no-receipt");
+      expect(unready.isError).toBe(true);
+      expect(JSON.stringify(unready.content)).toContain("one-worker");
+      expect(count(forwarded, "t3_project_list")).toBe(1);
+      expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      yield* Ref.set(inputs, 1);
+      const local = yield* run("verified");
+      expect(local.isError, JSON.stringify(local.content)).toBe(false);
+      expect(local.structuredContent).not.toHaveProperty("remoteChild");
+      expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      yield* Ref.set(inputs, 0);
+      yield* Ref.set(peerReady, true);
+      const remote = yield* run("peer-only-budget");
+      expect(remote.isError, JSON.stringify(remote.content)).toBe(false);
+      expect(remote.structuredContent).toMatchObject({
+        remoteChild: { environmentId: box.environmentId },
+      });
+      expect(count(forwarded, "t3_thread_launch")).toBe(1);
+    }),
+  ),
+);
+
+it.effect("an untargeted check reaches the pinned peer once across a parent session change", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const { a, thread, enableRouting } = yield* linkedLaptop({
+        policy: true,
+        localProviders: [boxCodex],
+        localTest: testEvidence,
+        peerTest: testEvidence,
+      });
+      yield* enableRouting;
+      expect((yield* a.call("orchestrator_capabilities", {})).structuredContent).toMatchObject({
+        features: { automaticRepositoryChecks: true },
+      });
+      const input = {
+        repositoryCheck: {
+          kind: "test",
+          file: "apps/server/src/peer/RemoteDelegation.test.ts",
+          commit: checkedCommit,
+        },
+        clientRequestId: "automatic",
+        target: { providerInstanceId: instanceId, model: solModel },
+      };
+      const first = yield* a.call("delegate_task", input);
+      expect(first.isError, JSON.stringify(first.content)).toBe(false);
+      expect(first.structuredContent).toMatchObject({
+        remoteChild: { environmentId: box.environmentId },
+      });
+      expect(yield* Ref.get(thread.message)).toContain("RemoteDelegation.test.ts --maxWorkers=1");
+      expect((yield* Ref.get(thread.delegatedFrom))?.title).toBe("Repository check");
+      a.checkout.dirty = true;
+      const second = yield* a.call("delegate_task", input, {
+        ...parentScope,
+        requestNamespace: "reconnected",
+      });
+      const taskId = (first.structuredContent as { readonly taskId: NodeId }).taskId;
+      expect(second.structuredContent).toMatchObject({ taskId });
+      const fresh = yield* a.call("delegate_task", { ...input, clientRequestId: "dirty" });
+      expect(JSON.stringify(fresh.content)).toContain("requires a clean checkout");
+      a.checkout.dirty = false;
+      const changed = yield* a.call("delegate_task", {
+        ...input,
+        repositoryCheck: { kind: "references", symbol: "readTask", commit: checkedCommit },
+      });
+      expect(changed.isError).toBe(true);
+      const busy = yield* a.call("delegate_task", { ...input, clientRequestId: "while-busy" });
+      expect(busy.isError, JSON.stringify(busy.content)).toBe(false);
+      expect(busy.structuredContent).not.toHaveProperty("remoteChild");
+      expect(count(forwarded, "t3_thread_launch")).toBe(1);
+      yield* Ref.set(thread.reply, "Checks passed.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, taskId)).toMatchObject({
+        status: "completed",
+        result: "Checks passed.",
+      });
+      const free = yield* a.call("delegate_task", { ...input, clientRequestId: "after-finish" });
+      expect(free.structuredContent).toMatchObject({
+        remoteChild: { environmentId: box.environmentId },
+      });
+      expect(count(forwarded, "t3_thread_launch")).toBe(2);
+    }),
+  ),
+);
+
+it.effect(
+  "a busy peer stays local, a late refusal releases its slot, and only one concurrent check goes remote",
+  () =>
+    recordingForwarded((forwarded) =>
+      Effect.gen(function* () {
+        const room = yield* Ref.make(0);
+        const { a, enableRouting } = yield* linkedLaptop({
+          policy: true,
+          localProviders: [boxCodex],
+          capacity: Ref.getAndUpdate(room, (n) => n - 1).pipe(Effect.map((n) => n > 0)),
+        });
+        yield* enableRouting;
+        const run = (clientRequestId: string) =>
+          a.call("delegate_task", {
+            clientRequestId,
+            repositoryCheck: { kind: "references", symbol: "readTask", commit: checkedCommit },
+            target: { providerInstanceId: instanceId, model: solModel },
+          });
+        const local = yield* run("busy");
+        expect(local.isError).toBe(false);
+        expect(local.structuredContent).not.toHaveProperty("remoteChild");
+        expect(count(forwarded, "t3_thread_launch")).toBe(0);
+        yield* Ref.set(room, 1);
+        const refused = yield* run("late");
+        expect(refused.isError).toBe(true);
+        expect(JSON.stringify(refused.content)).toContain("can no longer run");
+        yield* Ref.set(room, 5);
+        const race = yield* Effect.all([run("one"), run("two")], { concurrency: 2 });
+        for (const result of race)
+          expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        expect(
+          race.filter((r) => Object.hasOwn(r.structuredContent as object, "remoteChild")),
+        ).toHaveLength(1);
+        expect(count(forwarded, "t3_thread_launch")).toBe(2);
+      }),
+    ),
+);
+
+it.effect(
+  "definite pre-launch refusals release active_peer while JSON-RPC -32603 and retry stay locked",
+  () => {
+    const nextLaunchReply: Array<(id: unknown) => Response> = [];
+    const mcpRefusal = (code: string, message: string) => (id: unknown) =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            isError: true,
+            content: [{ type: "text", text: JSON.stringify({ code, message }) }],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    const jsonRpcError = (code: number, message: string) => (id: unknown) =>
+      new Response(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    return recordingForwarded(
+      (forwarded) =>
+        Effect.gen(function* () {
+          const { a, thread, enableRouting } = yield* linkedLaptop({
+            policy: true,
+            localProviders: [boxCodex],
+          });
+          yield* enableRouting;
+          const run = (clientRequestId: string) =>
+            a.call("delegate_task", {
+              clientRequestId,
+              repositoryCheck: { kind: "references", symbol: "readTask", commit: checkedCommit },
+              target: { providerInstanceId: instanceId, model: solModel },
+            });
+
+          for (const [code, message] of [
+            ["model_unavailable", "Model not advertised on peer."],
+            ["invalid_request", "Policy refused dispatch on peer."],
+            ["provider_unavailable", "Provider offline on peer."],
+          ] as const) {
+            nextLaunchReply.push(mcpRefusal(code, message));
+            const refused = yield* run(`refuse-${code}`);
+            expect(refused.isError).toBe(true);
+            expect(JSON.stringify(refused.content)).toContain(code);
+          }
+
+          // After definite pre-launch refusals, active_peer is free and the next check routes normally.
+          const routed = yield* run("after-refusals");
+          expect(routed.isError, JSON.stringify(routed.content)).toBe(false);
+          expect(routed.structuredContent).toMatchObject({
+            remoteChild: { environmentId: box.environmentId },
+          });
+          const taskId = (routed.structuredContent as { readonly taskId: NodeId }).taskId;
+          yield* Ref.set(thread.reply, "Done.");
+          yield* Ref.set(thread.status, "completed");
+          yield* Deferred.succeed(thread.finished, undefined);
+          expect(yield* taskResult(a, taskId)).toMatchObject({ status: "completed" });
+
+          // JSON-RPC -32603 (e.g. peer shutdown/interruption) maps to orchestration_error and keeps
+          // active_peer locked so a new check stays local instead of launching a duplicate remote run.
+          nextLaunchReply.push(jsonRpcError(-32603, "Internal error"));
+          const internal = yield* run("interrupted-launch");
+          expect(internal.isError).toBe(true);
+          expect(JSON.stringify(internal.content)).toContain("orchestration_error");
+
+          const whileLocked = yield* run("while-locked");
+          expect(whileLocked.isError, JSON.stringify(whileLocked.content)).toBe(false);
+          expect(whileLocked.structuredContent).not.toHaveProperty("remoteChild");
+
+          // Retrying the unconfirmed launch enters phase='retry': even a definite refusal stays locked.
+          nextLaunchReply.push(mcpRefusal("invalid_request", "Peer busy on retry."));
+          const retried = yield* run("interrupted-launch");
+          expect(retried.isError).toBe(true);
+
+          const stillLocked = yield* run("after-retry-refusal");
+          expect(stillLocked.isError, JSON.stringify(stillLocked.content)).toBe(false);
+          expect(stillLocked.structuredContent).not.toHaveProperty("remoteChild");
+          expect(count(forwarded, "t3_thread_launch")).toBe(6);
+        }),
+      {
+        intercept: (name, id) =>
+          name === "t3_thread_launch" ? nextLaunchReply.shift()?.(id) : undefined,
+      },
+    );
+  },
+);
+
+it.effect(
+  "mismatch stop releases active_peer only when stopThere confirms the remote thread stopped",
+  () => {
+    let failStop = false;
+    return recordingForwarded(
+      (forwarded) =>
+        Effect.gen(function* () {
+          const { a, thread, enableRouting } = yield* linkedLaptop({
+            policy: true,
+            localProviders: [boxCodex],
+          });
+          yield* enableRouting;
+          const run = (clientRequestId: string) =>
+            a.call("delegate_task", {
+              clientRequestId,
+              repositoryCheck: { kind: "references", symbol: "readTask", commit: checkedCommit },
+              target: { providerInstanceId: instanceId, model: solModel },
+            });
+
+          // Confirmed stopThere on reconcileRemoteDispatch mismatch releases active_peer.
+          yield* Ref.set(thread.overrideLaunchedModelSelection, {
+            instanceId,
+            model: astraModel,
+            options: [reasoningEffort("low")],
+          });
+          const confirmed = yield* run("mismatch-confirmed");
+          expect(confirmed.isError).toBe(true);
+
+          // Unconfirmed stopThere on mismatch keeps active_peer locked so the next check stays local.
+          failStop = true;
+          const unconfirmed = yield* run("mismatch-unconfirmed");
+          expect(unconfirmed.isError).toBe(true);
+          expect(count(forwarded, "t3_thread_launch")).toBe(2);
+
+          yield* Ref.set(thread.overrideLaunchedModelSelection, null);
+          failStop = false;
+          const localAfterUnconfirmed = yield* run("after-unconfirmed-stop");
+          expect(localAfterUnconfirmed.isError, JSON.stringify(localAfterUnconfirmed.content)).toBe(
+            false,
+          );
+          expect(localAfterUnconfirmed.structuredContent).not.toHaveProperty("remoteChild");
+          expect(count(forwarded, "t3_thread_launch")).toBe(2);
+        }),
+      {
+        intercept: (name) =>
+          name === "t3_thread_interrupt" && failStop
+            ? Promise.reject(new TypeError("Peer unreachable during stop"))
+            : undefined,
+      },
+    );
+  },
+);
 
 it.effect("a linked Sol runs only at ultra: medium is refused here, and none is filled", () =>
   recordingForwarded((forwarded) =>

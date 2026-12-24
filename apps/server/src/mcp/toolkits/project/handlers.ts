@@ -63,6 +63,7 @@ import {
   providerOptionDescriptors,
   refuseAgentModePick,
   resolveRuntimeMode,
+  taskPrompt,
 } from "../../delegatedTaskModes.ts";
 import { inheritRolePolicyForChild } from "../../../jeongu/workflowRolePolicy.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -70,6 +71,8 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import { checkPrompt, CHECK_DECLINED, invalidCheck } from "../../../peer/automaticDelegation.ts";
+import { canRunCheck } from "../../../peer/checkCapacity.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
   launchCommandId,
@@ -619,6 +622,24 @@ const launchesThread = McpToolAccess.startsThreads(
           (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree"
           ? yield* defaultWorktreeStrategy(project.workspaceRoot)
           : workspaceStrategy;
+      const check = replaying ? undefined : input.checkRevision;
+      if (
+        check !== undefined &&
+        (typeof check === "string" ||
+          !input.clientRequestId ||
+          !scope.client?.linked ||
+          scope.client.access !== "full-access" ||
+          !input.delegatedFrom ||
+          !project ||
+          project.deletedAt !== null ||
+          requestedStrategy?.type !== "root" ||
+          requestedStrategy.branch !== undefined ||
+          attachments.length !== 0 ||
+          input.outputSchema !== undefined ||
+          input.workflowRun !== undefined ||
+          input.message !== taskPrompt(checkPrompt(check)))
+      )
+        return yield* invalidCheck(CHECK_DECLINED);
       // An omitted startFromOrigin follows the new-worktree setting, as the composer and
       // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
       const strategy =
@@ -781,6 +802,8 @@ const launchesThread = McpToolAccess.startsThreads(
           )?.supportedRuntimeModes,
         });
       }
+      if (check && project && !(yield* canRunCheck(project.workspaceRoot, check)))
+        return yield* invalidCheck(CHECK_DECLINED);
       if (caller !== undefined) {
         yield* inheritRolePolicyForChild(caller.id, threadId);
       }
@@ -1037,6 +1060,27 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const projects = yield* access;
+      if (input.checkProjectId !== undefined) {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (!scope.client?.linked || scope.client.access !== "full-access") {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Project checks require a peer link.",
+          });
+        }
+        const project = Option.getOrUndefined(
+          yield* projects.getById(input.checkProjectId).pipe(Effect.mapError(unavailable)),
+        );
+        const check = input.repositoryCheck;
+        const readyCheck =
+          check &&
+          project &&
+          !project.deletedAt &&
+          (yield* canRunCheck(project.workspaceRoot, check))
+            ? check
+            : null;
+        return { projects: [], nextCursor: null, readyCheck };
+      }
       // Identities are resolved: linked environments find this side's project by repository.
       const page = yield* projects
         .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })

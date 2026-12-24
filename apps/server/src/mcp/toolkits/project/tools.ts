@@ -17,6 +17,7 @@ import {
   ProjectCreatePayload,
   ProjectUpdatePayload,
   ProjectId,
+  RepositoryCheck,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -60,14 +61,18 @@ const shared = {
 };
 const ProjectListTool = Tool.make("t3_project_list", {
   ...shared,
+  dependencies: [...shared.dependencies, GitVcsDriver.GitVcsDriver],
   description: "List projects. Pages can shift.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    checkProjectId: Schema.optional(ProjectId),
+    repositoryCheck: Schema.optional(RepositoryCheck),
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),
   }),
   success: Schema.Struct({
     projects: Schema.Array(Project),
+    readyCheck: Schema.optionalKey(Schema.NullOr(RepositoryCheck)),
     nextCursor: Schema.NullOr(NonNegativeInt),
   }),
 })
@@ -209,6 +214,8 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+    // Old peers require a string in this slot. An added optional field would be silently dropped.
+    checkRevision: Schema.optional(Schema.Union([RepositoryCheck, Schema.String])),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   }),

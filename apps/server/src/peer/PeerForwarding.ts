@@ -202,7 +202,7 @@ const make = Effect.gen(function* () {
         : {
             environmentId: scope.environmentId,
             threadId: caller.id,
-            title: caller.title,
+            title: scope.automaticCheck ? "Repository check" : caller.title,
           };
     return yield* peers.call({
       environmentId,

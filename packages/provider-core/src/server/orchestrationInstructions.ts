@@ -12,7 +12,8 @@ const THEME_ROUTING = `- A user who asks by name to restyle T3 Code itself means
 const WIDGET_ROUTING = `- A widget for the user's own phone Home Screen: \`t3_widget_set\`, never widget code. Code only for a widget their project's app ships.
 `;
 
-const PEER_LINKS_ROUTING = `- Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
+const PEER_LINKS_ROUTING = `- Honor explicit targets. Before delegating one tracked .test.ts under apps/*/src or packages/*/src, or one symbol lookup at clean project HEAD, consult orchestrator_capabilities once per thread. With automaticRepositoryChecks and no explicit destination, use delegate_task even for native helpers. Pass repositoryCheck with full commit and a stable clientRequestId. Omit task, title and destination.
+- Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 `;
 

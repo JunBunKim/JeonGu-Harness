@@ -383,3 +383,44 @@ it.effect.each([
     expect(outcomes).toEqual([]);
   }),
 );
+
+it.effect.each([
+  { jsonRpcCode: -32700, expectedCode: "invalid_request" },
+  { jsonRpcCode: -32600, expectedCode: "invalid_request" },
+  { jsonRpcCode: -32601, expectedCode: "invalid_request" },
+  { jsonRpcCode: -32602, expectedCode: "invalid_request" },
+  { jsonRpcCode: -32603, expectedCode: "orchestration_error" },
+  { jsonRpcCode: -32000, expectedCode: "orchestration_error" },
+] as const)("maps JSON-RPC error $jsonRpcCode to $expectedCode", ({ jsonRpcCode, expectedCode }) =>
+  Effect.gen(function* () {
+    let requests = 0;
+    const http = HttpClient.make((request) => {
+      const index = requests++;
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            index === 2
+              ? JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 1,
+                  error: { code: jsonRpcCode, message: `rpc ${jsonRpcCode}` },
+                })
+              : "",
+            {
+              status: index === 1 ? 202 : 200,
+              headers:
+                index === 0
+                  ? { "mcp-session-id": "session" }
+                  : { "content-type": "application/json" },
+            },
+          ),
+        ),
+      );
+    });
+    const probe = yield* probeThrough(http);
+    const failed = yield* Effect.flip(probe);
+    expect(failed.code).toBe(expectedCode);
+    expect(failed.message).toBe(`rpc ${jsonRpcCode}`);
+  }),
+);

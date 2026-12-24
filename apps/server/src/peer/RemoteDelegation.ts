@@ -73,6 +73,8 @@ import {
   remoteQuestionNotice,
   remoteQuestionPrefix,
 } from "./remoteQuestion.ts";
+import { invalidCheck, sameCheck } from "./automaticDelegation.ts";
+import { makeCheckRoutes } from "./checkRoutes.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
@@ -114,6 +116,13 @@ const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 export class RemoteDelegation extends Context.Service<
   RemoteDelegation,
   {
+    readonly routeCheck: (
+      scope: ThreadScope,
+      input: OrchestratorMcpDelegateTaskInput,
+      projectId: ProjectId,
+      eligible: boolean,
+      verifySource: Effect.Effect<void, OrchestratorMcpFailure>,
+    ) => Effect.Effect<{ readonly taskId: NodeId } | null, OrchestratorMcpFailure>;
     readonly delegate: (
       scope: ThreadScope,
       input: OrchestratorMcpDelegateTaskInput & {
@@ -190,6 +199,7 @@ const make = Effect.gen(function* () {
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
   const dispatchPolicyReader = yield* DispatchPolicyReader;
+  const routes = yield* makeCheckRoutes;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -533,6 +543,9 @@ const make = Effect.gen(function* () {
       );
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
+      if (input.repositoryCheck && input.clientRequestId) {
+        yield* routes.sending(scope.thread.threadId, input.clientRequestId);
+      }
       const launched = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
           projectId,
@@ -550,16 +563,27 @@ const make = Effect.gen(function* () {
             input.isolation === "worktree"
               ? { type: "worktree" as const, startFromOrigin: true }
               : { type: "root" as const },
+          ...(input.repositoryCheck && { checkRevision: input.repositoryCheck }),
           message: task,
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
           // The thread there shows it is this thread's subagent, with a way back.
           delegatedFrom: {
             environmentId: hereId,
             threadId: parent.thread.id,
-            title: parent.thread.title,
+            title: input.repositoryCheck ? "Repository check" : parent.thread.title,
           },
         })
         .pipe(
+          Effect.tapError((error) =>
+            input.repositoryCheck && input.clientRequestId && error.code !== "orchestration_error"
+              ? routes.refuse(scope.thread.threadId, input.clientRequestId, true)
+              : input.repositoryCheck
+                ? Effect.logWarning(
+                    "Peer launch unconfirmed. Retry the check with the same clientRequestId.",
+                    { code: error.code },
+                  )
+                : Effect.void,
+          ),
           Effect.catchIf(
             (error) =>
               input.isolation === "worktree" &&
@@ -578,6 +602,7 @@ const make = Effect.gen(function* () {
         threadId: launched.threadId,
         label: there,
         title,
+        ...(input.repositoryCheck && { repositoryCheck: true as const }),
         ...(launched.runId === null ? {} : { runId: launched.runId }),
       };
       let recordedDispatch = decision.dispatch;
@@ -598,9 +623,22 @@ const make = Effect.gen(function* () {
           launchedOptions: launched.modelSelection.options,
         });
         if (reconciled.kind === "mismatch") {
-          yield* stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
-            Effect.ignoreCause({ log: true }),
+          const stopped = yield* stopThere(
+            followScope(scope.thread, remoteChild),
+            remoteChild,
+            "stop",
+          ).pipe(
+            Effect.as(true),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("remote-delegation.mismatch-stop-failed", {
+                parentThreadId: scope.thread.threadId,
+                cause,
+              }).pipe(Effect.as(false)),
+            ),
           );
+          if (stopped && input.repositoryCheck && input.clientRequestId) {
+            yield* routes.refuse(scope.thread.threadId, input.clientRequestId, true);
+          }
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: reconciled.message,
@@ -672,6 +710,101 @@ const make = Effect.gen(function* () {
       return { taskId };
     },
   );
+
+  const routeCheck: RemoteDelegation["Service"]["routeCheck"] = Effect.fn(
+    "RemoteDelegation.routeCheck",
+  )(function* (scope, input, projectId, eligible, verifySource) {
+    const { repositoryCheck, clientRequestId, task } = input;
+    if (!repositoryCheck || !clientRequestId || !task)
+      return yield* invalidCheck("Missing repository check input.");
+    const parent = scope.thread.threadId;
+    const policy = yield* resolveDispatchPolicy(dispatchPolicyReader, true).pipe(
+      Effect.mapError(invalidCheck),
+    );
+    const config = policy?.automaticDelegation;
+    const canRoute =
+      eligible &&
+      scope.linkedEnvironments !== false &&
+      !links.disabled &&
+      config &&
+      projectId === config.projectId &&
+      config.environmentId !== hereId;
+    const currentLink = Effect.gen(function* () {
+      if (!canRoute || !config) return null;
+      const link = Option.getOrUndefined(yield* links.get(config.environmentId));
+      if (
+        !link ||
+        link.access !== "full-access" ||
+        !DateTime.isGreaterThan(link.expiresAt, yield* DateTime.now) ||
+        DateTime.formatIso(link.linkedAt) !== config.linkedAt ||
+        link.urls.length === 0 ||
+        !link.urls.every((url) => url.startsWith("https://") || url.startsWith("http://127.0.0.1:"))
+      )
+        return null;
+      return {
+        environmentId: link.environmentId,
+        projectId: config.peerProjectId,
+        linkedAt: config.linkedAt,
+      };
+    }).pipe(Effect.orElseSucceed(() => null));
+    // An existing peer route owns its retry even after edits in the parent.
+    const candidate = Effect.gen(function* () {
+      yield* verifySource;
+      const target = yield* currentLink;
+      if (!target) return null;
+      const ready = yield* forwarding
+        .call(scope, ProjectToolkit.tools.t3_project_list, target.environmentId, {
+          checkProjectId: target.projectId,
+          repositoryCheck,
+        })
+        .pipe(
+          Effect.timeoutOption("3 seconds"),
+          Effect.catchIf(
+            (error) => error.code !== "capability_denied",
+            () => Effect.succeedNone,
+          ),
+        );
+      return Option.isSome(ready) && sameCheck(repositoryCheck, ready.value.readyCheck)
+        ? target
+        : null;
+    });
+    const route = yield* routes.choose(
+      parent,
+      clientRequestId,
+      { ...input, repositoryCheck },
+      candidate,
+      (owner, id) =>
+        readTask(owner, id).pipe(
+          Effect.map(({ task }) => task?.remoteChild?.stoppedThere === true),
+          Effect.orElseSucceed(() => false),
+        ),
+    );
+    if (!route) return null;
+    if (route.taskId) return { taskId: route.taskId };
+    const link = yield* currentLink;
+    if (
+      !link ||
+      link.environmentId !== route.environmentId ||
+      link.projectId !== route.projectId ||
+      link.linkedAt !== route.linkedAt
+    ) {
+      yield* routes.refuse(parent, clientRequestId);
+      return yield* invalidCheck(
+        "Original check destination unavailable. No second worker was launched.",
+      );
+    }
+    const result = yield* delegate(scope, {
+      ...input,
+      task,
+      target: { ...input.target, environmentId: route.environmentId, projectId: route.projectId },
+    }).pipe(
+      Effect.onError(() =>
+        routes.refuse(parent, clientRequestId).pipe(Effect.ignoreCause({ log: true })),
+      ),
+    );
+    yield* routes.attach(parent, clientRequestId, result.taskId);
+    return result;
+  });
 
   const followUp: RemoteDelegation["Service"]["followUp"] = Effect.fn("RemoteDelegation.followUp")(
     function* (scope, environmentId, request, sent) {
@@ -810,6 +943,7 @@ const make = Effect.gen(function* () {
   ): ThreadScope => ({
     environmentId: hereId,
     requestNamespace: `remote-task:${parent.threadId}`,
+    ...(remote.repositoryCheck && { automaticCheck: true }),
     thread: {
       threadId: parent.threadId,
       providerSessionId: `remote-task:${remote.threadId}`,
@@ -1501,7 +1635,7 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start });
+  return RemoteDelegation.of({ delegate, routeCheck, followUp, cancel, runStatus, start });
 });
 
 /** A defect, logged, as a failure, so a retry covers it. */

@@ -1,8 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId, NodeId, ProjectId, RepositoryCheck, ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+
+import { makeCheckRoutes } from "../peer/checkRoutes.ts";
 
 import {
   BUILD_MIGRATION_HEAD,
@@ -17,6 +21,8 @@ import {
   runJeonGuMigrations,
 } from "./JeonGuMigrations.ts";
 import { resolveReviewCheckProvenance, WorkflowStepAuditStore } from "./workflowStepAudit.ts";
+
+const decodeCheck = Schema.decodeEffect(RepositoryCheck);
 
 const expectedJeonGuManifest = JEONGU_MIGRATIONS.map(
   (migration) => [migration.id, migration.name] as const,
@@ -33,6 +39,58 @@ const jeonGuSchemaNames = (type: "table" | "index") =>
   });
 
 describe("JeonGuMigrations", () => {
+  it.effect(
+    "remembers a check destination after a lost reply and never assigns its task twice",
+    () =>
+      Effect.gen(function* () {
+        yield* runJeonGuMigrations();
+        const parent = ThreadId.make("parent");
+        const task = NodeId.make("node:check");
+        const target = {
+          environmentId: EnvironmentId.make("peer"),
+          projectId: ProjectId.make("project"),
+          linkedAt: "2026-12-23T10:00:00.000Z",
+        };
+        const check = yield* decodeCheck({
+          kind: "references",
+          symbol: "resolve",
+          commit: "a".repeat(40),
+        });
+        const choose = (request: string, ready = true, done = false, repositoryCheck = check) =>
+          makeCheckRoutes.pipe(
+            Effect.flatMap((routes) =>
+              routes.choose(
+                parent,
+                request,
+                { repositoryCheck },
+                Effect.succeed(ready ? target : null),
+                (owner, id) => Effect.succeed(done && owner === parent && id === task),
+              ),
+            ),
+          );
+        const routes = yield* makeCheckRoutes;
+        assert.deepStrictEqual(yield* choose("lost"), { ...target, taskId: null });
+        yield* routes.sending(parent, "lost");
+        yield* routes.refuse(parent, "lost");
+        assert.deepStrictEqual(yield* choose("lost", false), { ...target, taskId: null });
+        yield* routes.sending(parent, "lost");
+        yield* routes.refuse(parent, "lost", true);
+        assert.isNull(yield* choose("busy"));
+        yield* routes.attach(parent, "lost", task);
+        yield* routes.attach(parent, "lost", task);
+        yield* Effect.flip(routes.attach(parent, "lost", NodeId.make("node:another")));
+        assert.deepStrictEqual(yield* choose("lost"), { ...target, taskId: task });
+        yield* Effect.flip(choose("lost", true, false, { ...check, commit: "b".repeat(40) }));
+        assert.isNull(yield* choose("waiting"));
+        assert.deepStrictEqual(yield* choose("next", true, true), { ...target, taskId: null });
+        yield* routes.sending(parent, "next");
+        yield* routes.refuse(parent, "next", true);
+        yield* Effect.flip(choose("next"));
+        assert.isNull(yield* choose("busy"));
+        assert.deepStrictEqual(yield* choose("free"), { ...target, taskId: null });
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("keeps pre-v7 critic evidence unknown after migrating a live audit table", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -97,6 +155,7 @@ describe("JeonGuMigrations", () => {
       assert.isTrue(jeonGuRows.every((row) => row.applied_at.length > 0));
 
       assert.deepStrictEqual(yield* jeonGuSchemaNames("table"), [
+        "jeongu_check_routes",
         "jeongu_migrations",
         "jeongu_owner_title_locks",
         "jeongu_review_transfers",

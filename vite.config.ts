@@ -1,5 +1,7 @@
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite loads this config before Effect services are available.
+import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
 import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.ts";
@@ -31,11 +33,36 @@ const TEST_CONFIG_PACKAGES = [
 // config. Packages that borrow this config (`--config ../../vite.config.ts`) run
 // from their own directory, as CI does, so they keep one plain project.
 const isRepoRootTestRun = process.cwd() === import.meta.dirname;
+const files = isRepoRootTestRun ? await cliTestFiles() : undefined;
+if (
+  NodePath.relative(process.cwd(), import.meta.dirname) === "" &&
+  process.argv.some(
+    (arg, i) => /[\\/]vitest(?:\.mjs)?$/i.test(arg) && process.argv[i + 1] === "run",
+  )
+) {
+  const { enterWorkload } = await import("./scripts/lib/windows-workload.ts");
+  const budget = await enterWorkload("test");
+  if (budget) {
+    const { parseCLI } = await import("vite-plus/test/node");
+    const start = process.argv.findIndex(
+      (arg, i) => /[\\/]vitest(?:\.mjs)?$/i.test(arg) && process.argv[i + 1] === "run",
+    );
+    const args = process.argv.slice(start + 2);
+    const { options } = parseCLI(["vitest", "run", ...args]);
+    const capped = (limit: unknown) => limit !== undefined && !(Number(limit) >= 2);
+    const serial =
+      options.fileParallelism === false ||
+      capped(options.maxWorkers) ||
+      capped(process.env.VITEST_MAX_WORKERS) ||
+      !files?.length ||
+      files.some((file) => /^(?:apps\/server\/|\.\.\/)/i.test(file) || NodePath.isAbsolute(file));
+    process.env.VITEST_MAX_WORKERS = String(budget.begin("vitest", args, !serial));
+  }
+}
 
 // Setting up every package's project costs 5-20 s; a run that names test files
 // only needs the projects that own them.
 const ownedTestProjects = await (async () => {
-  const files = isRepoRootTestRun ? await cliTestFiles() : undefined;
   if (!files) return undefined;
   const owner = (file: string) => {
     if (file.startsWith("native/kde-snap-shot/")) return "apps/desktop";

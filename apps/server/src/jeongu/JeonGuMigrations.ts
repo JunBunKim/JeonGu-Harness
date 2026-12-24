@@ -228,6 +228,26 @@ export const JEONGU_MIGRATIONS: ReadonlyArray<JeonGuMigration> = [
       yield* sql`CREATE INDEX idx_jeongu_review_transfers_to ON jeongu_review_transfers (to_thread_id)`;
     }),
   },
+  {
+    id: 10,
+    name: "RepositoryCheckRoutes",
+    apply: Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+      yield* sql`
+        CREATE TABLE jeongu_check_routes (
+          parent TEXT NOT NULL,
+          request TEXT NOT NULL,
+          fingerprint TEXT NOT NULL,
+          peer TEXT,
+          project TEXT,
+          linked_at TEXT,
+          task_id TEXT,
+          active_peer TEXT UNIQUE,
+          phase TEXT NOT NULL DEFAULT 'reserved',
+          PRIMARY KEY (parent, request)
+        )
+      `;
+    }),
+  },
 ];
 
 const JEONGU_MIGRATION_HEAD = Math.max(...JEONGU_MIGRATIONS.map((migration) => migration.id));

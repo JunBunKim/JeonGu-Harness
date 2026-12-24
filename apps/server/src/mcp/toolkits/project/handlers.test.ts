@@ -1,5 +1,6 @@
-// oxlint-disable effecttsgo/node-builtin-import -- a directory junction needs no privilege on Windows.
+// oxlint-disable effecttsgo/node-builtin-import -- Junction and machine-bound budget fixtures.
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -26,6 +27,10 @@ import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
+import { workloadKey } from "../../../../../../scripts/lib/workload-memory.ts";
+import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as DispatchPolicy from "../../../orchestration-v2/DispatchPolicy.ts";
 import { editRow, makePolicyWriter } from "../../../../testkit/DispatchPolicyFixture.ts";
@@ -34,12 +39,22 @@ import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import { checkPrompt } from "../../../peer/automaticDelegation.ts";
+import {
+  CheckCapacity,
+  checkCapacityLayer,
+  InspectTest,
+  inspectTestLayer,
+  type TestInspector,
+  WindowsCommitAvailableBytes,
+} from "../../../peer/checkCapacity.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegistryMock.ts";
 import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { taskPrompt } from "../../delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
@@ -52,6 +67,9 @@ const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
   readonly pullRequests?: boolean;
   readonly linked?: boolean;
+  readonly capacity?: boolean;
+  readonly inspectTest?: TestInspector;
+  readonly inspectLayer?: Layer.Layer<never>;
   readonly senderThread?: OrchestrationV2LinkedSender;
   readonly policyPath?: string;
   readonly logger?: Logger.Logger<unknown, void>;
@@ -256,6 +274,12 @@ const clientLaunchHarness = (input: {
 
   const layerDependencies = Layer.mergeAll(
     layerSupport,
+    Layer.succeed(CheckCapacity, Effect.succeed(input.capacity ?? false)),
+    input.inspectLayer
+      ? input.inspectLayer
+      : input.inspectTest
+        ? Layer.succeed(InspectTest, input.inspectTest)
+        : Layer.empty,
     ProviderRegistryMock.layer(input.providers ?? []),
     input.sources === undefined
       ? Layer.empty
@@ -731,6 +755,298 @@ it.effect("only a full-access client may pick the agent's own mode at launch", (
       ]);
     }),
   ),
+);
+
+it.live("a linked check revalidates the exact test, dependencies and budget before launch", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const workspaceRoot = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "t3-linked-check-" }),
+    );
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const open = (
+      linked = true,
+      runtimeModeCeiling: RuntimeMode = "full-access",
+      capacity = true,
+    ) => clientLaunchHarness({ runtimeModeCeiling, linked, launched, workspaceRoot, capacity });
+    const peer = yield* open();
+    const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(peer.built));
+    const run = (args: string[]) =>
+      git.execute({ operation: "test.setupRepo", cwd: workspaceRoot, args });
+    const testFile = "apps/server/src/example.test.ts";
+    const tracked = path.join(workspaceRoot, testFile);
+    const lockBody = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies: {}\n";
+    const checkoutLock = `lockfileVersion: '9.0'\n---\n${lockBody}`;
+    yield* fs.makeDirectory(path.dirname(tracked), { recursive: true });
+    yield* fs.writeFileString(path.join(workspaceRoot, ".gitignore"), "/.t3/\n/node_modules/\n");
+    yield* fs.writeFileString(path.join(workspaceRoot, "pnpm-lock.yaml"), checkoutLock);
+    yield* fs.writeFileString(tracked, "export {};");
+    yield* run(["init", "-b", "main"]);
+    yield* run(["add", "--", testFile, ".gitignore", "pnpm-lock.yaml"]);
+    yield* run([
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@t",
+      "-c",
+      "commit.gpgSign=false",
+      "commit",
+      "-m",
+      "init",
+    ]);
+    const revision = (yield* run(["rev-parse", "HEAD"])).stdout.trim();
+    const lookup = { kind: "references" as const, symbol: "readTask", commit: revision };
+    const missing = {
+      kind: "test" as const,
+      file: "apps/server/src/absent.test.ts",
+      commit: revision,
+    };
+    const test = { ...missing, file: testFile };
+    const inspect = (repositoryCheck?: typeof lookup | typeof missing, client = peer) =>
+      client
+        .call("t3_project_list", {
+          checkProjectId: peer.projectId,
+          ...(repositoryCheck ? { repositoryCheck } : {}),
+        })
+        .pipe(Effect.map((events) => events.at(-1)?.result));
+    expect(yield* inspect()).toMatchObject({ readyCheck: null });
+    expect(yield* inspect(missing)).toMatchObject({ readyCheck: null });
+    expect(yield* inspect(test)).toMatchObject({ readyCheck: null });
+    expect(yield* inspect(lookup)).toMatchObject({ readyCheck: lookup });
+    let sequence = 0;
+    const check = (
+      client: typeof peer,
+      checkRevision: typeof lookup | typeof missing | string = lookup,
+      strategy: { type: "root"; branch?: string } | { type: "worktree"; baseRef: string } = {
+        type: "root",
+      },
+      message?: string,
+      requestId: string | null = `check-${++sequence}`,
+    ) => {
+      const prompt = checkPrompt(typeof checkRevision === "string" ? lookup : checkRevision);
+      return client
+        .call("t3_thread_launch", {
+          ...(requestId !== null && { clientRequestId: requestId }),
+          projectId: peer.projectId,
+          title: prompt.title,
+          message: message ?? taskPrompt(prompt),
+          checkRevision,
+          delegatedFrom: { environmentId, threadId: ThreadId.make("parent"), title: "Parent" },
+          workspaceStrategy: strategy,
+        })
+        .pipe(Effect.map((events) => events.at(-1)?.result));
+    };
+    const refused = { code: "invalid_request" };
+    expect(yield* check(peer, lookup, { type: "root" }, undefined, null)).toMatchObject(refused);
+    expect(yield* check(yield* open(false))).toMatchObject(refused);
+    expect(yield* check(yield* open(true, "auto-accept-edits"))).toMatchObject(refused);
+    expect(yield* check(yield* open(true, "full-access", false))).toMatchObject(refused);
+    expect(yield* check(peer, lookup, { type: "worktree", baseRef: "main" })).toMatchObject(
+      refused,
+    );
+    expect(yield* check(peer, lookup, { type: "root", branch: "another" })).toMatchObject(refused);
+    expect(yield* check(peer, revision)).toMatchObject(refused);
+    expect(yield* check(peer, { ...lookup, commit: "0".repeat(40) })).toMatchObject(refused);
+    expect(yield* check(peer, lookup, { type: "root" }, "different task")).toMatchObject(refused);
+    expect(yield* check(peer, missing)).toMatchObject(refused);
+    expect(yield* check(peer, test)).toMatchObject(refused);
+    yield* fs.writeFileString(tracked, "// dirty");
+    expect(yield* inspect(lookup)).toMatchObject({ readyCheck: null });
+    expect(yield* check(peer)).toMatchObject(refused);
+    expect(launched).toHaveLength(0);
+    yield* fs.writeFileString(tracked, "export {};");
+    yield* check(peer);
+    expect(launched).toHaveLength(1);
+
+    const liveResources = Layer.succeed(HostResources.HostResources, {
+      read: Effect.map(DateTime.now, (now) => ({
+        sampledAt: DateTime.toEpochMillis(now),
+        cpuCount: 4,
+        totalMemoryBytes: 16 * 1024 ** 3,
+        availableMemoryBytes: 8 * 1024 ** 3,
+        cpuUtilization: 0.2,
+      })),
+      pressure: Stream.empty,
+      readPressure: Effect.succeed({
+        memory: "none" as const,
+        cpu: "none" as const,
+        disk: "none" as const,
+        io: "none" as const,
+        diskFreeBytes: null,
+        heaviestAgents: [],
+      }),
+    });
+    const platform = yield* HostProcess.Platform;
+    const worker = yield* clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      linked: true,
+      launched,
+      workspaceRoot,
+      capacity: true,
+      inspectLayer: inspectTestLayer.pipe(
+        Layer.provide(NodeServices.layer),
+        Layer.provide(liveResources),
+        Layer.provide(Layer.succeed(HostProcess.Platform, platform)),
+      ),
+    });
+    expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+    yield* fs.makeDirectory(path.join(workspaceRoot, "node_modules", "vite-plus", "bin"), {
+      recursive: true,
+    });
+    yield* fs.makeDirectory(path.join(workspaceRoot, "node_modules", ".pnpm"), {
+      recursive: true,
+    });
+    yield* fs.writeFileString(
+      path.join(workspaceRoot, "node_modules", "vite-plus", "bin", "vp"),
+      "export {};",
+    );
+    yield* fs.writeFileString(
+      path.join(workspaceRoot, "node_modules", ".pnpm", "lock.yaml"),
+      "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      stale: '1.0.0'\n",
+    );
+    const lockDigest = yield* Effect.promise(async () =>
+      Buffer.from(await crypto.subtle.digest("SHA-256", Buffer.from(checkoutLock))).toString("hex"),
+    );
+    const writeModules = (overrides: Record<string, unknown> = {}) =>
+      fs.writeFileString(
+        path.join(workspaceRoot, "node_modules", ".modules.yaml"),
+        JSON.stringify({
+          virtualStoreDir: path.join(workspaceRoot, "node_modules", ".pnpm"),
+          nodeLinker: "isolated",
+          pendingBuilds: [],
+          included: { dependencies: true, devDependencies: true, optionalDependencies: true },
+          ...overrides,
+        }),
+      );
+    const writeState = (lockfile = lockDigest.slice(0, 32)) =>
+      fs.writeFileString(
+        path.join(workspaceRoot, "node_modules", ".pnpm-workspace-state-v1.json"),
+        JSON.stringify({ filteredInstall: false, validation: { lockfile } }),
+      );
+    yield* writeState();
+    yield* writeModules();
+    const key = workloadKey("vitest", [testFile, "--maxWorkers=1"], workspaceRoot);
+    yield* fs.makeDirectory(path.join(workspaceRoot, ".t3"), { recursive: true });
+    const writeBudget = (
+      hold: boolean,
+      samples: Record<string, Array<{ privateMiB: number; commitMiB: number }>>,
+    ) =>
+      fs.writeFileString(
+        path.join(workspaceRoot, ".t3/workload-budgets.json"),
+        JSON.stringify({ machine: NodeOS.hostname(), hold, pressure: false, samples }),
+      );
+    const okSamples = { [key + "/1"]: [{ privateMiB: 100, commitMiB: 100 }] };
+    yield* writeBudget(false, okSamples);
+    // Stale installed lockfile must refuse readiness.
+    expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+    yield* fs.writeFileString(
+      path.join(workspaceRoot, "node_modules", ".pnpm", "lock.yaml"),
+      lockBody,
+    );
+    if (platform !== "win32") {
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+    } else {
+      // Incomplete install (pending builds) and mismatched state/receipt must refuse readiness.
+      yield* writeModules({ pendingBuilds: ["esbuild@0.28.2"] });
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+      yield* writeModules();
+      yield* writeState("0".repeat(32));
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+      yield* writeState();
+      yield* fs.writeFileString(
+        path.join(workspaceRoot, "node_modules", ".jeongu-dependencies.json"),
+        JSON.stringify({ checkout: workspaceRoot, lock: "0".repeat(64), tree: "0".repeat(64) }),
+      );
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+      yield* fs.remove(path.join(workspaceRoot, "node_modules", ".jeongu-dependencies.json"));
+      // Missing or unmeasured workload profile must refuse readiness.
+      yield* writeBudget(false, {});
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+      yield* fs.remove(path.join(workspaceRoot, ".t3/workload-budgets.json"));
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+      yield* writeBudget(false, okSamples);
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: test });
+      yield* writeBudget(true, okSamples);
+      expect(yield* check(worker, test)).toMatchObject(refused);
+      yield* writeBudget(false, { [key + "/1"]: [{ privateMiB: 99999, commitMiB: 100 }] });
+      expect(yield* check(worker, test)).toMatchObject(refused);
+      expect(launched).toHaveLength(1);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("CheckCapacity enforces 4 GiB physical RAM and 5 GiB Windows commit floors", () =>
+  Effect.gen(function* () {
+    const GiB = 1024 ** 3;
+    const probe = (input: {
+      readonly availableMemoryBytes: number;
+      readonly commitBytes?: number | null;
+      readonly platform?: NodeJS.Platform;
+      readonly ageMs?: number;
+      readonly cpuUtilization?: number | null;
+      readonly pressure?: Partial<{
+        readonly memory: "none" | "elevated" | "severe";
+        readonly cpu: "none" | "elevated" | "severe";
+        readonly disk: "none" | "elevated" | "severe";
+        readonly io: "none" | "elevated" | "severe";
+      }>;
+    }) => {
+      const resources = Layer.succeed(HostResources.HostResources, {
+        read: Effect.map(DateTime.now, (now) => ({
+          sampledAt: DateTime.toEpochMillis(now) - (input.ageMs ?? 0),
+          cpuCount: 4,
+          totalMemoryBytes: 16 * GiB,
+          availableMemoryBytes: input.availableMemoryBytes,
+          cpuUtilization: input.cpuUtilization === undefined ? 0.2 : input.cpuUtilization,
+        })),
+        pressure: Stream.empty,
+        readPressure: Effect.succeed({
+          memory: input.pressure?.memory ?? "none",
+          cpu: input.pressure?.cpu ?? "none",
+          disk: input.pressure?.disk ?? "none",
+          io: input.pressure?.io ?? "none",
+          diskFreeBytes: null,
+          heaviestAgents: [],
+        }),
+      });
+      const layer = checkCapacityLayer.pipe(
+        Layer.provide(resources),
+        Layer.provide(Layer.succeed(HostProcess.Platform, input.platform ?? "win32")),
+        Layer.provide(
+          Layer.succeed(
+            WindowsCommitAvailableBytes,
+            Effect.succeed(input.commitBytes === undefined ? 5 * GiB : input.commitBytes),
+          ),
+        ),
+      );
+      return Effect.flatten(CheckCapacity).pipe(Effect.provide(layer));
+    };
+
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, commitBytes: 5 * GiB })).toBe(true);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB - 1, commitBytes: 5 * GiB })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, commitBytes: 5 * GiB - 1 })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, commitBytes: null })).toBe(false);
+    expect(
+      yield* probe({ availableMemoryBytes: 4 * GiB, commitBytes: null, platform: "linux" }),
+    ).toBe(true);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, ageMs: 15_001 })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, ageMs: -1 })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, cpuUtilization: 0.9 })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, cpuUtilization: null })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, pressure: { memory: "elevated" } })).toBe(
+      false,
+    );
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, pressure: { cpu: "elevated" } })).toBe(
+      false,
+    );
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, pressure: { disk: "elevated" } })).toBe(
+      false,
+    );
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, pressure: { io: "elevated" } })).toBe(
+      false,
+    );
+  }),
 );
 
 it.effect("a fresh linked delegation checks live model quotas but an accepted launch replays", () =>
