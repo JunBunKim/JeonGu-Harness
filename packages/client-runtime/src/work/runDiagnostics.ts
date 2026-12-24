@@ -1,13 +1,27 @@
-import type {
-  EnvironmentId,
-  EventId,
-  OrchestrationV2RunStatus,
-  RunAttemptId,
-  RunId,
-  ThreadId,
+import {
+  type EnvironmentId,
+  type EventId,
+  type OrchestrationV2RunStatus,
+  type RunAttemptId,
+  RunDiagnosticsError,
+  type RunId,
+  type ServerConfig,
+  type ThreadId,
+  WS_METHODS,
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
+import { Atom, type AtomRegistry } from "effect/reactivity";
 
+import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/client.ts";
+import {
+  type AtomCommandResult,
+  createEnvironmentRpcCommand,
+  environmentSessionGenerationAtom,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "../state/runtime.ts";
 import { currentWorkRun, type WorkAttempt, type WorkNode } from "./graph.ts";
 
 /**
@@ -192,7 +206,6 @@ export type RunDiagnosticsResult = RunDiagnosticsPage | RunDiagnosticsWorkflowSt
 
 export type RunDiagnosticsReply =
   | { readonly kind: "result"; readonly result: RunDiagnosticsResult }
-  | { readonly kind: "upgrade_required" }
   | { readonly kind: "disconnected" }
   | { readonly kind: "timed_out" }
   /** Missing, mismatched and not permitted look the same. */
@@ -204,10 +217,20 @@ export type RunDiagnosticsReply =
  */
 export type RunDiagnosticsAvailability = "ready" | "upgrade_required" | "hidden";
 
+/** Who answers for an environment now. A change of either field makes earlier answers stale. */
+export interface RunDiagnosticsSessionAccess {
+  readonly availability: RunDiagnosticsAvailability;
+  /** Counts sessions, as one can replace another without ever reporting a disconnect. */
+  readonly session: number;
+}
+
 /** The one seam to the server's scoped, read-only query. */
 export interface RunDiagnosticsLookupClient {
   readonly availability: (environmentId: EnvironmentId) => RunDiagnosticsAvailability;
-  /** One request. It must not retry, cache to disk, log its arguments or read through a peer. */
+  /**
+   * One request; ask only when `ready`. It must not retry, cache to disk, log its arguments or
+   * read through a peer.
+   */
   readonly lookup: (
     request: {
       readonly environmentId: EnvironmentId;
@@ -218,11 +241,61 @@ export interface RunDiagnosticsLookupClient {
   ) => Promise<RunDiagnosticsReply>;
 }
 
-/** For a build with no query yet: an authorized viewer is told, and nothing is sent. */
-export const NO_RUN_DIAGNOSTICS: RunDiagnosticsLookupClient = {
-  availability: () => "upgrade_required",
-  lookup: () => Promise.resolve({ kind: "upgrade_required" }),
+const isRunDiagnosticsError = Schema.is(RunDiagnosticsError);
+const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
+
+const replyOf = (result: AtomCommandResult<RunDiagnosticsResult, unknown>): RunDiagnosticsReply => {
+  if (result._tag === "Success") return { kind: "result", result: result.value };
+  const error = squashAtomCommandFailure(result);
+  if (isLostTransportCause(result.cause) || isEnvironmentRpcUnavailable(error)) {
+    return { kind: "disconnected" };
+  }
+  return {
+    kind: isRunDiagnosticsError(error) && error.reason === "timeout" ? "timed_out" : "unavailable",
+  };
 };
+
+/** The server's query over a client's own connections, and whether each one offers it. */
+export function createRunDiagnosticsAtoms<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  serverConfigValueAtom: (environmentId: EnvironmentId) => Atom.Atom<ServerConfig | null>,
+) {
+  const read = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:jeongu:run-diagnostics",
+    tag: WS_METHODS.diagnosticsGetRunDiagnostics,
+  });
+  const availabilityAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): RunDiagnosticsAvailability => {
+      if (!get(read.permissionAtom(environmentId))) return "hidden";
+      const config = get(serverConfigValueAtom(environmentId));
+      return config?.environment.capabilities.runDiagnostics === true
+        ? "ready"
+        : "upgrade_required";
+    }).pipe(Atom.withLabel(`run-diagnostics:availability:${environmentId}`)),
+  );
+  const accessAtom = Atom.family((environmentId: EnvironmentId | null) =>
+    Atom.make((get): RunDiagnosticsSessionAccess => {
+      if (environmentId === null) return { availability: "hidden", session: 0 };
+      return {
+        availability: get(availabilityAtom(environmentId)),
+        session: get(environmentSessionGenerationAtom(runtime, environmentId)),
+      };
+    }).pipe(Atom.withLabel(`run-diagnostics:access:${environmentId}`)),
+  );
+  const lookupClient = (registry: AtomRegistry.AtomRegistry): RunDiagnosticsLookupClient => ({
+    availability: (environmentId) => registry.get(availabilityAtom(environmentId)),
+    lookup: async ({ environmentId, ...input }, signal) =>
+      replyOf(
+        await runAtomCommand(
+          registry,
+          read,
+          { environmentId, input },
+          { signal, reportFailure: false },
+        ),
+      ),
+  });
+  return { accessAtom, lookupClient };
+}
 
 const targetKey = (target: RunDiagnosticsTarget): string =>
   JSON.stringify(

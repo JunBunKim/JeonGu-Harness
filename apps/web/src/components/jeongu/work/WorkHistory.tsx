@@ -225,7 +225,7 @@ export function WorkHistory(props: WorkHistoryProps) {
         ) : (
           <ToggleGroup
             aria-label={gt`Which records to show`}
-            value={[scope]}
+            value={[scope === "agent" && branch.length <= 1 ? "branch" : scope]}
             onValueChange={([next]) => {
               if (next === undefined) return;
               setScope(next as WorkHistoryScope);

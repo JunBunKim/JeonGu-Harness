@@ -26,8 +26,8 @@ import {
 /**
  * What the server wrote for one exact run, attempt or step, looked up only when asked. Each server
  * answers for itself: the one the agent runs on, and the one that hosts its workflow. The selection
- * and either server's connection or permission changing drops the result and cancels a lookup still
- * on its way.
+ * and either server's session or permission changing drops the result and cancels a lookup still on
+ * its way.
  */
 export function RunDiagnosticsSection({ node }: { node: WorkNode }) {
   const own = useRunDiagnosticsAccess(node.environmentId);

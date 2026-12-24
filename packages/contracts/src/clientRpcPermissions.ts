@@ -13,6 +13,8 @@ import {
   AuthTerminalOperateScope,
   type AuthEnvironmentScope,
   mcpClientScopes,
+  type SessionGrantInput,
+  sessionGrantsScope,
 } from "./auth.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
@@ -173,4 +175,20 @@ export function clientRpcRequiredScopes(
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]
     : [];
+}
+
+/** Whether `session` holds `scope`, one of those `method` requires. */
+export function sessionGrantsRpcScope(
+  session: SessionGrantInput,
+  method: string,
+  scope: AuthEnvironmentScope,
+): boolean {
+  // Every server that answers this names its scopes, so none is inferred for an older one.
+  if (
+    method === WS_METHODS.diagnosticsGetRunDiagnostics &&
+    !(session.permissions ?? session.scopes)?.includes(scope)
+  ) {
+    return false;
+  }
+  return sessionGrantsScope(session, scope);
 }

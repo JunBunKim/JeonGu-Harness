@@ -1,6 +1,6 @@
 import {
   clientRpcRequiredScopes,
-  sessionGrantsScope,
+  sessionGrantsRpcScope,
   type EnvironmentId,
   type AuthSessionState,
   type AuthEnvironmentScope,
@@ -29,7 +29,7 @@ function makeCommandPermissions<R, E>(
         return (
           result._tag !== "Failure" &&
           session !== null &&
-          scopes.every((scope) => sessionGrantsScope(session, scope))
+          scopes.every((scope) => sessionGrantsRpcScope(session, method, scope))
         );
       }),
     ),
@@ -55,7 +55,8 @@ function makeCommandPermissions<R, E>(
             Effect.orElseSucceed(() => Option.none<AuthSessionState>()),
           );
           const missing = scopes.find(
-            (scope) => Option.isNone(session) || !sessionGrantsScope(session.value, scope),
+            (scope) =>
+              Option.isNone(session) || !sessionGrantsRpcScope(session.value, method, scope),
           );
           if (missing !== undefined) return yield* scopeRequiredError(missing);
         }),

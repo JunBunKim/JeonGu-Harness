@@ -4,7 +4,7 @@ import {
   type EnvironmentAuthorizationError,
   type EnvironmentId,
   type ServerConfig,
-  sessionGrantsScope,
+  sessionGrantsRpcScope,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -426,7 +426,7 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => Option.none<AuthSessionState>()),
     );
     const missing = scopes.find(
-      (scope) => Option.isNone(state) || !sessionGrantsScope(state.value, scope),
+      (scope) => Option.isNone(state) || !sessionGrantsRpcScope(state.value, method, scope),
     );
     if (missing !== undefined) return yield* scopeRequiredError(missing);
   });
