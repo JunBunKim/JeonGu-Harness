@@ -188,7 +188,9 @@ function delegatedTaskReport(
         ? "cancelled"
         : task?.status === "completed"
           ? "completed"
-          : "unknown";
+          : task?.outstandingWork?.state === "pending"
+            ? "updated"
+            : "unknown";
   return {
     kind: "subagent",
     label: task?.title?.trim() || task?.prompt,
@@ -196,6 +198,8 @@ function delegatedTaskReport(
     ...(task?.childThreadId == null ? {} : { childThreadId: task.childThreadId }),
   };
 }
+
+const ANSWERED_WITH_WORK_RUNNING = "answered with work still running";
 
 function delegatedCompletionNotification(
   completion: NonNullable<OrchestrationV2ConversationMessage["delegatedCompletion"]>,
@@ -209,7 +213,14 @@ function delegatedCompletionNotification(
     (task) => task.origin === "app_owned" && task.runId === completion.parentRunId,
   ).length;
   const outcome = combinedOutcome(reports.map((report) => report.outcome));
-  const verb = outcome === "failed" ? "failed" : outcome === "cancelled" ? "stopped" : "finished";
+  const verb =
+    outcome === "failed"
+      ? "failed"
+      : outcome === "cancelled"
+        ? "stopped"
+        : outcome === "updated"
+          ? ANSWERED_WITH_WORK_RUNNING
+          : "finished";
   const groupOf = ({ outcome }: BackgroundWorkReport) =>
     outcome === "unknown" ? "completed" : outcome;
   // In the order the summary names them, so tasks that share a title keep their own.
@@ -252,7 +263,7 @@ function delegatedCompletionNotification(
           groups.map(({ group, count: n, labels }, index) => {
             const subject =
               index === 0 && !partial ? ` delegated ${n === 1 ? "task" : "tasks"}` : "";
-            return `${n}${subject} ${groupVerb(group, n)}${labels.length === 0 ? "" : ` (${labels.join(", ")})`}`;
+            return `${n}${subject} ${group === "updated" ? ANSWERED_WITH_WORK_RUNNING : groupVerb(group, n)}${labels.length === 0 ? "" : ` (${labels.join(", ")})`}`;
           }),
         )}`
       : `${count} delegated tasks ${verb}${groups[0]?.labels.length ? `: ${groups[0].labels.join(", ")}` : ""}`;

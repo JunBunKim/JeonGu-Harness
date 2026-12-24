@@ -126,6 +126,28 @@ describe("notificationTurnItem", () => {
     });
   });
 
+  it("does not call a task finished while work it left open still runs", () => {
+    const answered: OrchestrationV2Subagent = {
+      ...task("a", "Review src/math.ts", "waiting"),
+      result: "VERDICT: ACCEPT",
+      outstandingWork: {
+        state: "pending",
+        items: [{ id: "search", kind: "command", label: "rg --files", status: "running" }],
+      },
+    };
+    assert.deepInclude(notificationTurnItem(userMessage, delivery(["a"]), [answered]), {
+      outcome: "updated",
+      summary: 'Delegated task "Review src/math.ts" answered with work still running',
+    });
+    assert.deepInclude(
+      notificationTurnItem(userMessage, delivery(["a", "b"]), [answered, tasks[1]!]),
+      {
+        summary:
+          "1 delegated task answered with work still running (Review src/math.ts) and 1 finished (Write tests)",
+      },
+    );
+  });
+
   it("counts each outcome separately when delegated tasks end differently", () => {
     const mixed = [
       task("a", "Review src/math.ts", "failed"),
