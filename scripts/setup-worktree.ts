@@ -32,7 +32,7 @@ if (managedWindowsWorktree()) {
     );
   }
   process.stdout.write(
-    `Source ready. Dependency setup: ${status}. Use node scripts/run-with-dependencies.ts for package commands.\n`,
+    `Source ready. Dependency setup: ${status}. In PowerShell use & (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts for package commands.\n`,
   );
   process.exit(0);
 }

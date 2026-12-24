@@ -17,6 +17,13 @@ and stop verification. Do not install or switch to another automation system.
 
 ## Use an isolated backend
 
+In linked Windows worktrees outside CI, replace `vp` in this guide with
+`& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts` from the root in PowerShell.
+Use verified packages even without markers. Missing packages need separate install permission;
+only then add `--allow-install` before the task. Stop on stale or failed setup.
+For Metro, stay at the root and pass `--dir apps/mobile run dev:client` or
+`--dir apps/mobile-nitro run start` after the runner instead of changing directories.
+
 Reuse this task's healthy backend. Otherwise run `vp run dev` from the
 repository root, retain its terminal session, and read the actual backend port
 from the dev-runner output. Use the worktree's ignored `.t3` state. Never run

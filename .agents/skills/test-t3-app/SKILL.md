@@ -12,6 +12,11 @@ automation system. For native mobile testing, use
 
 ## Start the app
 
+In linked Windows worktrees outside CI, replace `vp` in this guide with
+`& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts` from the root in PowerShell.
+Use verified packages even without markers. Missing packages need separate install permission;
+only then add `--allow-install` before the task. Stop on stale or failed setup.
+
 Reuse this task's healthy dev server. Otherwise run `vp run dev` from the
 repository root and retain its terminal session. Use the worktree's ignored
 `.t3` state and read the actual ports and pairing URL from the dev-runner output.

@@ -106,7 +106,7 @@ function staged() {
       !NodeFS.realpathSync.native(path).startsWith(NodePath.join(modules, ".pnpm") + NodePath.sep)
     ) {
       throw new Error(
-        "Staged checks need local tools. Use node scripts/run-with-dependencies.ts with your test command first.",
+        "Staged checks need local tools. In PowerShell use & (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts with your test command first.",
       );
     }
   }

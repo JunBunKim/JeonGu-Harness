@@ -60,7 +60,12 @@ function waitForOwner(cancel: AbortSignal) {
   });
 }
 
-async function execute(file: string, args: string[], signal: AbortSignal, install = false) {
+async function execute(
+  file: string,
+  args: string[],
+  signal: AbortSignal,
+  { install = false, cwd = root } = {},
+) {
   signal.throwIfAborted();
   const env = { ...process.env };
   if (managedWindowsWorktree()) {
@@ -76,7 +81,7 @@ async function execute(file: string, args: string[], signal: AbortSignal, instal
     Object.assign(env, { JEONGU_INSTALL_OWNER: String(process.pid), VP_GIT_HOOKS: "0" });
   }
   const child = NodeChildProcess.spawn(file, args, {
-    cwd: root,
+    cwd,
     env,
     shell: false,
     stdio: install ? ["ignore", "inherit", "inherit"] : "inherit",
@@ -151,12 +156,9 @@ async function prepare(authorized: boolean, signal: AbortSignal) {
     if (marker(failed)) throw new Error(recovery);
     if (inspectDependencies(root) === "missing") {
       if (marker(done)) throw new Error(recovery);
-      const status = await execute(
-        "vp.exe",
-        ["i", "--frozen-lockfile", "--", "--yes"],
-        signal,
-        true,
-      );
+      const status = await execute("vp.exe", ["i", "--frozen-lockfile", "--", "--yes"], signal, {
+        install: true,
+      });
       signal.throwIfAborted();
       if (status !== 0) throw new Error(`Setup exited with code ${status}. ${recovery}`);
       checkWorktree();
@@ -171,7 +173,17 @@ async function prepare(authorized: boolean, signal: AbortSignal) {
 
 export async function run(args: string[], signal: AbortSignal) {
   const authorized = args[0] === "--allow-install";
-  const command = authorized ? args.slice(1) : args;
+  const task = authorized ? args.slice(1) : args;
+  let cwd = root;
+  if (task[0] === "--dir") {
+    const app = task[1];
+    if ((app !== "apps/mobile" && app !== "apps/mobile-nitro") || task[2] !== "run") {
+      throw new Error("Use --dir apps/mobile or --dir apps/mobile-nitro before run.");
+    }
+    cwd = NodePath.join(root, app);
+    if (NodeFS.realpathSync.native(cwd) !== cwd) throw new Error("Redirected mobile directory.");
+  }
+  const command = task[0] === "--dir" ? task.slice(2) : task;
   if (
     !["test", "run", "dev", "build", "exec", "check", "lint", "fmt"].includes(command[0] ?? "") ||
     (command[0] === "run" && (!command[1] || ["i", "install"].includes(command[1]))) ||
@@ -181,20 +193,21 @@ export async function run(args: string[], signal: AbortSignal) {
         /^(?:vp|pnpm)(?:[.]exe|[.]cmd)?$/i.test(NodePath.basename(command[1]))))
   ) {
     throw new Error(
-      "Expected a test, build or development command. Example: node scripts/run-with-dependencies.ts test run",
+      "Expected a test, build or development command. PowerShell: & (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts test run",
     );
   }
   if (!managedWindowsWorktree()) {
-    return execute(process.platform === "win32" ? "vp.exe" : "vp", command, signal);
+    return execute(process.platform === "win32" ? "vp.exe" : "vp", command, signal, { cwd });
   }
   await prepare(authorized, signal);
-  return execute(process.execPath, [localVp, ...command], signal);
+  return execute(process.execPath, [localVp, ...command], signal, { cwd });
 }
 
 if (import.meta.main) {
   const stop = new AbortController();
   for (const name of ["SIGHUP", "SIGTERM", "SIGINT"] as const) {
-    process.once(name, () => stop.abort(name));
+    // A second Ctrl+C must not restore the default exit while the child is cleaning up.
+    process.on(name, () => stop.abort(name));
   }
   try {
     process.exitCode = await run(process.argv.slice(2), stop.signal);

@@ -4,13 +4,13 @@
   "scripts": [
     {
       "name": "Dev",
-      "command": "node scripts/run-with-dependencies.ts run dev",
+      "command": "scripts\"/\"worktree dev",
       "icon": "play",
       "stopOnSettle": true
     },
     {
       "name": "Setup Worktree",
-      "command": "node scripts/setup-worktree.ts",
+      "command": "scripts\"/\"worktree setup",
       "icon": "configure",
       "runOnWorktreeCreate": true
     }

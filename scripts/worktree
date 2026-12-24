@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+case "$1" in
+  setup) set -- scripts/setup-worktree.ts ;;
+  dev) set -- scripts/run-with-dependencies.ts run dev ;;
+  staged) set -- scripts/worktree-checks.ts ;;
+  *) exit 2 ;;
+esac
+
+if [ -f .git ] && [ -z "${CI:-}" ]; then
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      runtime=$(./scripts/worktree.cmd node)
+      runtime=$(cygpath -u "$(printf %s "$runtime" | tr -d '\r')")
+      [ -f "$runtime" ] || exit 1
+      export PATH="$(dirname "$runtime"):$PATH"
+      exec "$runtime" "$@"
+      ;;
+  esac
+fi
+exec node "$@"

@@ -26,26 +26,35 @@ Open the pairing URL printed by the dev runner (the bare origin does not authent
 
 ## Linked Windows worktrees
 
-You can read and edit files without installing packages. Put the Node version in `package.json` first
-on your PATH. Check the path with `Get-Command node.exe` in PowerShell. The Vite+ fallback launcher
-can download Node even for a version check. If needed, use the full path to an installed runtime.
-For tests, builds and development in this guide or the mobile guide, replace `vp` with
-`node scripts/run-with-dependencies.ts`. Run these commands from the worktree root.
+Outside CI, read and edit files without running package commands. For tests, builds and development,
+use PowerShell at the worktree root. The launcher looks for the Node version in `package.json`
+in the Vite+ runtime directory and on PATH without launching the downloader. If it cannot find
+the pinned runtime, stop. Even asking the Vite+ fallback for a version can trigger a download.
+
+Keep the slash quoted in the Dev and Setup Worktree commands in `t3.json`. Otherwise cmd.exe
+reads the slash as a switch. In PowerShell, read `$LASTEXITCODE` at the next prompt after Ctrl+C.
+An `exit $LASTEXITCODE` on the interrupted command line won't run.
 
 ```powershell
-node scripts/run-with-dependencies.ts test run scripts/check-changed.test.ts
-node scripts/run-with-dependencies.ts run dev
+& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts test run scripts/check-changed.test.ts
+& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts run dev
+& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts --dir apps/mobile run dev:client
+& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts --dir apps/mobile-nitro run start
 ```
 
 The runner checks this checkout and waits for a running setup. If packages are missing and you already have
-permission to install, put `--allow-install` immediately before the task, as in
-`node scripts/run-with-dependencies.ts --allow-install run dev`. An initial install can still use substantial memory.
+permission to install, put `--allow-install` before the task (before `--dir` if present), as in
+`& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts --allow-install run dev`.
+An initial install can still use substantial memory.
 For failed, interrupted or stale setups, check the setup output and request an authorized repair
 or use a fresh worktree. Keep the markers and dependency directories intact. A receipt is bound to
 one checkout and branch. Switching branches can require a fresh checkout even when the lockfile matches.
 If a commit stops because its checks are missing,
 run an authorized test or build through the runner and retry the commit after it passes.
-The first-checkout instructions still apply to main, other platforms and CI.
+Use a separately authorized ordinary clone to update dependencies and regenerate the lockfile.
+Do not use the runner's install flag to authorize installs inside other tasks. Scenario proof,
+changed-file checks and release smoke can create their own installs. Check their scope separately
+before running them. The first-checkout instructions still apply to main, other platforms and CI.
 
 ## Forge mirror (optional)
 
