@@ -1,7 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- reads sibling ESM source in dev/test; apps/server/vite.config.ts inlines it at pack time.
-import * as NodeFS from "node:fs";
+import { bundleSafetyFloor } from "./safetyFloorBundle.ts";
 
-export const CLAUDE_SAFETY_FLOOR_SOURCE: string = NodeFS.readFileSync(
-  new URL("./claudeSafetyFloor.mjs", import.meta.url),
-  "utf8",
-);
+// apps/server/vite.config.ts replaces this module with the bundled text at pack time.
+export const CLAUDE_SAFETY_FLOOR_SOURCE: string = bundleSafetyFloor(import.meta.dirname);

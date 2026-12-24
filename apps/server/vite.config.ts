@@ -10,6 +10,7 @@ import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
 import rootPackageJson from "../../package.json" with { type: "json" };
 import packageJson from "./package.json" with { type: "json" };
+import { bundleSafetyFloor } from "./src/jeongu/safetyFloorBundle.ts";
 import { WeightedShardSequencer } from "./src/testUtils/weightedShardSequencer.ts";
 
 // NSIS install time tracks file count, not bytes.
@@ -120,12 +121,9 @@ export default mergeConfig(
           load(id) {
             if (NodePath.resolve(id) !== NodePath.join(jeonguDir, "claudeSafetyFloorSource.ts"))
               return;
-            const src = NodeFS.readFileSync(
-              NodePath.join(jeonguDir, "claudeSafetyFloor.mjs"),
-              "utf8",
-            );
+            const source = JSON.stringify(bundleSafetyFloor(jeonguDir));
             return {
-              code: `export const CLAUDE_SAFETY_FLOOR_SOURCE = ${JSON.stringify(src)};`,
+              code: `export const CLAUDE_SAFETY_FLOOR_SOURCE = ${source};`,
               moduleType: "js",
             };
           },

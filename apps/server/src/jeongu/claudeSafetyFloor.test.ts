@@ -27,6 +27,10 @@ describe("evaluateClaudeSafetyFloor", () => {
     ["Grep", { path: `${HOME}\\.jeongu\\userdata\\secrets`, pattern: "token" }],
     ["Glob", { path: CWD, pattern: "**/.env.*" }],
     ["Grep", { path: CWD, glob: "*.dpapi", pattern: "foo" }],
+    ["Grep", { path: CWD, glob: ".env*", pattern: "foo" }],
+    ["Read", { file_path: "/c/Users/junny/.codex/auth.json" }],
+    ["Read", { file_path: "\\\\?\\C:\\Users\\junny\\.claude\\.credentials.json" }],
+    ["Read", { file_path: `${HOME}\\.codex.\\auth.json` }],
     ["Bash", { command: "cat .env.production" }],
     ["Bash", { command: 'Get-Content "$env:USERPROFILE\\.jeongu\\userdata\\secrets\\a.dpapi"' }],
     ["Bash", { command: "cat private.key" }],
@@ -66,6 +70,7 @@ describe("evaluateClaudeSafetyFloor", () => {
     ["MultiEdit", { file_path: "loose.md" }, DOCS],
     ["NotebookEdit", { notebook_path: "../loose.ipynb" }, `${DOCS}\\UNIFIED AI DOCUMENTS`],
     ["Write", { file_path: "~/Documents/root-file.txt" }, CWD],
+    ["Write", { file_path: "/c/Users/junny/Documents/no-such-project/a.md" }, CWD],
   ] as const)("denies Documents root write: %s %j", (toolName, toolInput, cwd) => {
     expect(run(toolName, toolInput, cwd)?.reason).toMatch(/Documents root/i);
   });
@@ -109,6 +114,7 @@ describe("evaluateClaudeSafetyFloor", () => {
     ["Read", { file_path: "apps/server/src/index.ts" }],
     ["Read", { file_path: `${DOCS}\\existing.md` }],
     ["Write", { file_path: `${DOCS}\\UNIFIED AI DOCUMENTS\\plan.md` }],
+    ["Glob", { path: `${HOME}\\.codex`, pattern: "**/*" }],
     ["Bash", { command: "git status" }],
     ["Bash", { command: "vp test run apps/server/src/jeongu/claudeSafetyFloor.test.ts" }],
     ["Bash", { command: "cat .env.example" }],

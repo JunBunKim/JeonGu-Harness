@@ -1,10 +1,21 @@
-import * as NodeFS from "node:fs";
+import {
+  base,
+  isDocumentsPlacementViolation,
+  isPathWithinRoot,
+  isSecretGlob,
+  isSecretPath,
+  resolvePath,
+  slash,
+  stripQ,
+  winLike,
+  words,
+} from "./safetyFloorPaths.mjs";
 
-const words = (s) => new Set(s.split(" "));
+export { isPathWithinRoot, resolvePath } from "./safetyFloorPaths.mjs";
+
 const FILE_TOOLS = words("Read Write Edit MultiEdit NotebookEdit Glob Grep");
 const WRITE_TOOLS = words("Write Edit MultiEdit NotebookEdit");
 const SHELL_TOOLS = words("Bash PowerShell");
-const ALLOWED_ENV = words(".env.example .env.sample .env.template");
 const DELETE_CMDS = words("rm rmdir rd remove-item ri del erase unlink");
 const SHELL_PREFIX = words("do then else elif ! time command builtin exec nohup sudo env xargs");
 const PS_VALUE_FLAGS = words("-erroraction -ea -include -exclude -filter");
@@ -15,15 +26,10 @@ const ECHO_CMDS = words("echo printf");
 const JQ_ONE_ARG_FLAGS = new Set(["-f", "--from-file", "-L", "--indent"]);
 const JQ_TWO_ARG_FLAGS = new Set(["--arg", "--argjson", "--slurpfile", "--rawfile", "--argfile"]);
 const SUBSHELL_RE = /^(?:ba|z)?sh$|^cmd(?:\.exe)?$|^(?:powershell|pwsh)(?:\.exe)?$/;
-const SECRET_NAME_RE = /^(?:\.env(?:\..+)?|id_(?:rsa|ed25519)|\.dpapi|[^/]+\.(?:dpapi|pem|key))$/;
-const PROVIDER_CRED_RE =
-  /^(?:\.claude[^/]*\/\.credentials\.json|\.codex\/auth\.json|\.gemini\/oauth_creds\.json)$/;
 const KEY_PEM_EXT_RE = /\.(?:key|pem)$/i;
 const PROP_IDENT_RE =
   /^(?:\.?[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)(?:\??\.[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)*\??\.(?:key|pem)$/i;
 const CODE_PIECE_RE = /'(?:\\'|[^'])*'|"(?:\\"|[^"])*"|[^\s;|&<>(),]+/g;
-const HOME_RE =
-  /^(?:~|%userprofile%|\$(?:env:userprofile|\{env:userprofile\}|home|\{home\}))(?=\/|$)/i;
 const INLINE_DEL_RE =
   /\b(?:shutil\s*\.\s*rmtree|(?:fs|fspromises)\s*\.\s*(?:rm|rmdir|unlink)(?:Sync)?|os\s*\.\s*(?:remove|unlink|rmdir))\s*\(\s*(?:[rR]?(["'])([^"']*)\1\s*(?:,|\)))?/gi;
 const STMT_RE = /(?:[^"';|\r\n&]|"(?:\\"|[^"])*"|'[^']*'|(?<=[<>])&)+/g;
@@ -40,77 +46,11 @@ const DELETE_DENY = {
   reason: "Safety floor blocked destructive deletion; archive files or target only a temp folder.",
 };
 
-const stripQ = (s) => s.trim().replace(/^(['"])(.*)\1$/, "$2");
-const slash = (s) => s.replaceAll("\\", "/");
-const winLike = (s) => /^[a-zA-Z]:/.test(s) || s.includes("\\");
 const str = (r, k) => (typeof r[k] === "string" && r[k].trim().length > 0 ? r[k] : undefined);
-const base = (p) => {
-  const t = p.replace(/\/+$/, "");
-  return t.slice(t.lastIndexOf("/") + 1);
-};
 const unquote = (tok) =>
   tok.replace(/"((?:\\"|[^"])*)"|'([^']*)'/g, (_, d, s) =>
     d !== undefined ? d.replaceAll('\\"', '"') : (s ?? ""),
   );
-
-export function resolvePath(raw, normHome, cwd) {
-  const exp = normHome ? slash(stripQ(raw)).replace(HOME_RE, normHome) : slash(stripQ(raw));
-  const abs = /^[a-zA-Z]:(?:\/|$)/.test(exp) || exp.startsWith("/");
-  const s = !abs && cwd ? `${slash(cwd).replace(HOME_RE, normHome)}/${exp}` : exp;
-  const m = /^([a-zA-Z]:|\/\/[^/]+\/[^/]+)?(?:\/(.*))?$/.exec(s);
-  const prefix = m?.[1] ? `${m[1]}/` : s.startsWith("/") ? "/" : "";
-  const rest = m?.[1] ? (m[2] ?? "") : s.startsWith("/") ? s.slice(1) : s;
-  const parts = [];
-  for (const seg of rest.split("/")) {
-    if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      if (parts.length > 0 && parts.at(-1) !== "..") parts.pop();
-      else if (!prefix) parts.push("..");
-    } else parts.push(seg);
-  }
-  return prefix ? `${prefix}${parts.join("/")}` : parts.join("/");
-}
-
-function parentDir(p) {
-  const t = p.replace(/\/+$/, "");
-  const i = t.lastIndexOf("/");
-  if (i <= 0) return i === 0 ? "/" : "";
-  const d = t.slice(0, i);
-  return /^[a-zA-Z]:$/.test(d) ? `${d}/` : d;
-}
-
-const isSecretName = (name) => {
-  const l = name.toLowerCase();
-  return !!l && !ALLOWED_ENV.has(l) && SECRET_NAME_RE.test(l);
-};
-
-function isSecretPath(raw, normHome, cwd, ci) {
-  if (!stripQ(raw)) return false;
-  const res = resolvePath(raw, normHome, cwd);
-  if (isSecretName(base(res)) || /(?:^|\/)\.(?:t3|jeongu)\/userdata\/secrets(?:\/|$)/i.test(res)) {
-    return true;
-  }
-  if (!normHome) return false;
-  const cmp = ci ? res.toLowerCase() : res;
-  const home = ci ? normHome.toLowerCase() : normHome;
-  if (cmp.startsWith(`${home}/`) && PROVIDER_CRED_RE.test(cmp.slice(home.length + 1))) {
-    return true;
-  }
-  return [".t3/userdata/secrets", ".jeongu/userdata/secrets"].some((sub) => {
-    const dir = `${home}/${sub}`;
-    return cmp === dir || cmp.startsWith(`${dir}/`);
-  });
-}
-
-const isSecretGlob = (pattern) =>
-  slash(pattern)
-    .split("/")
-    .some((seg) => {
-      const m = /^([^{]*)\{([^}]+)\}(.*)$/.exec(seg);
-      return m
-        ? (m[2] ?? "").split(",").some((a) => isSecretName(`${m[1] ?? ""}${a}${m[3] ?? ""}`))
-        : isSecretName(seg);
-    });
 
 function isSafeTemp(raw) {
   const t = stripQ(raw);
@@ -269,48 +209,6 @@ function checkBashDelete(command) {
     if (targets.length === 0 || !targets.every(isSafeTemp)) return DELETE_DENY;
   }
   return null;
-}
-
-export function isPathWithinRoot(a, b, home = "", cwd, ci = false) {
-  const n = (s) => resolvePath(s, home, cwd) || (stripQ(s) ? "." : "");
-  const fold = ci || winLike(a) || winLike(b);
-  const [t, r] = fold ? [n(a).toLowerCase(), n(b).toLowerCase()] : [n(a), n(b)];
-  if (!t || !r) return false;
-  if (r === ".") return t === "." || !/^(?:\/|[a-zA-Z]:|\.\.(?:\/|$))/.test(t);
-  return r === "/" || /^[a-zA-Z]:\/$/.test(r) ? t.startsWith(r) : t === r || t.startsWith(`${r}/`);
-}
-
-function isDocumentsPlacementViolation(raw, normHome, cwd, ci) {
-  const trimmed = stripQ(raw);
-  if (!trimmed || /^(?:\\\\[?.]\\|\/\/[?.]\/|\\\?\?\\)/.test(trimmed)) return false;
-  const resolved = resolvePath(trimmed, normHome, cwd);
-  const docs = `${normHome}/Documents`;
-  const eq = (a, b) => (ci ? a.toLowerCase() === b.toLowerCase() : a === b);
-  if (eq(parentDir(resolved), docs)) return true;
-  const realNorm = (p) => {
-    try {
-      return slash(NodeFS.realpathSync(p)).replace(/\/+$/, "");
-    } catch {
-      return p;
-    }
-  };
-  let probe = resolved.replace(/\/+$/, "");
-  let missing = null;
-  while (probe) {
-    try {
-      NodeFS.lstatSync(probe);
-      break;
-    } catch (err) {
-      if (err?.code !== "ENOENT") return false;
-    }
-    const parent = parentDir(probe);
-    if (!parent || parent === probe) return false;
-    missing = base(probe);
-    probe = parent;
-  }
-  return (
-    missing !== null && eq(realNorm(probe), realNorm(docs)) && !eq(missing, "UNIFIED AI DOCUMENTS")
-  );
 }
 
 export function evaluateClaudeSafetyFloor(input) {
