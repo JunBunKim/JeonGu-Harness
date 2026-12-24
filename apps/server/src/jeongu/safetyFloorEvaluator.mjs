@@ -21,8 +21,9 @@ import {
 } from "./safetyFloorPaths.mjs";
 import { PARSERS } from "./safetyFloorSyntax.mjs";
 
-// Evaluation. Nothing runs: each command is matched to what it would do to files. Values are lists
-// because a variable may hold any value assigned to it, and every one has to be acceptable.
+// Evaluation. Nothing runs: each command is matched to what it would do to files. A variable may
+// hold any value assigned to it, so a command is read once for each combination of the values it
+// uses, and every reading has to be acceptable.
 
 export const SECRET_REASON = "Safety floor blocked secret or credential access.";
 export const DOCS_REASON =
@@ -38,6 +39,8 @@ export const refuse = (reason) => {
 };
 
 const MAX_TEXT = 4_000_000;
+const READING_COST = 30;
+export const newBudget = () => ({ left: 3_000_000 });
 export const UNKNOWN = ["$(unknown)"];
 export const asArg = (vals) => ({ vals, text: vals[0] ?? "" });
 export const tempRoot = (st) =>
@@ -70,21 +73,63 @@ export function builtinValue(name, st) {
   }
 }
 
+function spend(st, amount) {
+  st.budget.left -= amount;
+  if (st.budget.left < 0) throw new RangeError("The command has too many readings");
+}
+
+// Calls `read` once for each combination of values that `choose` meets on the way.
+function eachReading(st, read) {
+  const picks = new Map();
+  const results = [];
+  for (let more = true; more;) {
+    spend(st, READING_COST);
+    results.push(read({ ...st, picks }));
+    more = false;
+    for (const [key, pick] of [...picks].reverse()) {
+      pick.at += 1;
+      more = pick.at < pick.vals.length;
+      if (more) break;
+      picks.delete(key);
+    }
+  }
+  return results;
+}
+
+// Within a reading, narrows the values behind `key` to the one this reading is about.
+function choose(key, vals, st) {
+  if (!st.picks || vals.length < 2) return vals;
+  if (!st.picks.has(key)) st.picks.set(key, { vals, at: 0 });
+  const { vals: all, at } = st.picks.get(key);
+  return [all[at]];
+}
+
+// Past the limit the values count as unknown too, instead of being dropped unnoticed.
+const limit = (vals, unknown = UNKNOWN[0]) =>
+  vals.length > MAX_VALUES ? [...vals.slice(-MAX_VALUES), unknown] : vals;
+
 function lookup(name, st) {
   const key = name.toLowerCase();
   const builtin = builtinValue(key, st);
-  return st.vars.get(key) ?? (builtin === undefined ? undefined : [builtin]);
+  const vals = st.vars.get(key) ?? (builtin === undefined ? undefined : [builtin]);
+  return vals && choose(key, vals, st);
 }
 
 export function bind(st, name, vals) {
   const key = name.toLowerCase();
   // An assignment may not run, so the variable may keep what it held.
   const held = st.vars.get(key) ?? (TEMP_NAME_RE.test(key) ? undefined : lookup(key, st)) ?? [];
-  st.vars.set(key, [...new Set([...held, ...vals])].slice(-MAX_VALUES));
+  st.vars.set(key, limit([...new Set([...held, ...vals])]));
+}
+
+// Whole lists, for `"${name[@]}"` and `"$@"`.
+export function bindList(st, name, lists) {
+  const key = name.toLowerCase();
+  st.lists.set(key, limit([...(st.lists.get(key) ?? []), ...lists], UNKNOWN));
 }
 
 export function combine(heads, tails) {
-  const joined = heads.flatMap((h) => tails.map((t) => h + t)).slice(0, MAX_VALUES);
+  const joined = limit(heads.flatMap((h) => tails.map((t) => h + t)));
   if (joined.some((v) => v.length > MAX_TEXT)) throw new RangeError("Expanded text is too long");
   return joined;
 }
@@ -100,25 +145,32 @@ function partValues(part, st) {
     case "lit":
       return [part.v];
     case "var": {
+      const inner = part.inner ? expand(part.inner, { ...st, picks: undefined }) : [];
+      if (part.op === "+") return choose(part, ["", ...inner], st);
       const known = lookup(part.name, st);
-      if (known) return known;
-      return part.def ? [part.raw, ...expand(part.def, st)] : [part.raw];
+      if (known || !/[-=]/.test(part.op ?? "")) return known ?? [part.raw];
+      return choose(part, [part.raw, ...inner], st);
     }
+    case "math":
+      expand(part.parts, { ...st, picks: undefined });
+      return [part.unused ? "" : "0"];
     case "sub":
-      return runScript(part.cmds, { ...st }) ?? [part.raw];
+      return choose(part, runScript(part.cmds, { ...st, picks: undefined }) ?? [part.raw], st);
     case "block":
       runScript(part.cmds, st);
       return ["{}"];
     case "word":
       return expand(part.parts, st);
     case "member": {
-      if (part.index) runScript(part.index, st);
+      if (part.index) runScript(part.index, { ...st, picks: undefined });
+      const assigned = lookup(part.raw.slice(1), st);
+      if (assigned) return assigned;
       const vals = partValues(part.of, st);
-      const isItem = part.index || /^(?:fullname|path|pspath|name|value)$/i.test(part.name);
-      return isItem ? vals : [part.raw];
+      if (/^name$/i.test(part.name)) return vals.map((v) => base(slash(v)));
+      return part.index || /^(?:fullname|path|pspath|value)$/i.test(part.name) ? vals : [part.raw];
     }
     case "call":
-      return runMethod(part, st) ?? [part.raw];
+      return choose(part, runMethod(part, st) ?? [part.raw], st);
     default:
       return [part.raw];
   }
@@ -131,9 +183,12 @@ function expand(parts, st) {
     out = combine(out, partValues(part, st));
     braces ||= part.k === "lit" && !part.q && part.v.includes("{");
   }
-  out = out.map((v) => v.replace(/%(\w+)%/g, (all, name) => lookup(name, st)?.[0] ?? all));
-  return braces ? out.flatMap(expandBraces).slice(0, MAX_VALUES) : out;
+  out = out.map((v) => fillPercent(v, st));
+  return braces ? limit(out.flatMap(expandBraces)) : out;
 }
+
+const fillPercent = (text, st) =>
+  text.replace(/%(\w+)%/g, (all, name) => lookup(name, st)?.[0] ?? all);
 
 // Returns what the script prints when that is known, as for `mktemp -d` or `echo x`.
 function runScript(cmds, st, input) {
@@ -141,11 +196,11 @@ function runScript(cmds, st, input) {
   cmds.forEach((cmd, i) => {
     const isPiped = cmd.link === "|" || (i === 0 && input !== undefined);
     // Past anything but `&&`, an earlier `cd` may have failed.
-    if (i > 0 && cmd.link !== "&&" && cmd.link !== "|") st.moved = false;
+    if (cmd.afterBlock || (i > 0 && cmd.link !== "&&" && cmd.link !== "|")) st.moved = false;
     // Each stage of a pipeline changes folder only for itself.
     const scope = cmd.link === "|" || cmds[i + 1]?.link === "|" ? { ...st } : st;
     out = runCommand(cmd, scope, isPiped ? (out ?? UNKNOWN) : undefined);
-    if (cmd.link === "||") st.moved = false;
+    if (cmd.link === "||" || cmd.negated) st.moved = false;
   });
   return cmds.slice(1).every((cmd) => cmd.link === "|") ? out : undefined;
 }
@@ -154,18 +209,24 @@ function runCommand(cmd, st, piped) {
   const input = cmd.stdin ? expand(cmd.stdin, st) : piped;
   const outerItem = st.vars.get("_");
   if (piped) st.vars.set("_", piped === UNKNOWN ? ["$_"] : piped);
-  for (const { name, words: list, from } of cmd.assigns) {
+  for (const { name, words: list, from, isArray, appends } of cmd.assigns) {
+    if (isArray) {
+      const held = (appends && st.lists.get(name.toLowerCase())) || [[]];
+      const added = eachReading(st, (reading) => valuesOf(list.flatMap((w) => toArgs(w, reading))));
+      bindList(
+        st,
+        name,
+        held.flatMap((items) => added.map((more) => [...items, ...more])),
+      );
+    }
     const vals = from ? (runScript(from, st) ?? UNKNOWN) : list.flatMap((w) => expand(w.parts, st));
     if (cmd.words.length) checkFiles([asArg(vals)], st);
-    bind(st, name, vals);
+    if (name) bind(st, name, vals);
   }
   let out;
   if (cmd.group) out = runScript(cmd.group, { ...st }, input);
   else if (cmd.expr) out = runExpression(cmd.expr, st);
-  else if (cmd.words.length) {
-    const args = cmd.words.flatMap((w) => toArgs(w, st));
-    out = runArgv(args, st, input);
-  }
+  else if (cmd.words.length) out = runWords(cmd.words, st, input);
   for (const { write, parts } of cmd.redirs) {
     const files = expand(parts, st).filter((v) => !/^(?:\/dev\/.*|nul:?|\$null)$/i.test(v));
     checkFiles([asArg(files)], st);
@@ -175,19 +236,54 @@ function runCommand(cmd, st, piped) {
   return out;
 }
 
+function runWords(list, st, input) {
+  const ends = [];
+  const outs = eachReading(st, (reading) => {
+    const args = list.flatMap((w) => toArgs(w, reading));
+    const end = { ...reading, picks: undefined };
+    ends.push(end);
+    return runArgv(args, end, input);
+  });
+  // Readings may leave the shell in different folders. The most restricted one stands for all.
+  st.cwd = ends.toSorted((a, b) => freedomIn(a) - freedomIn(b))[0].cwd;
+  st.moved = ends.every((end) => end.moved);
+  if (outs.length === 1 || outs.every((out) => out === undefined)) return outs[0];
+  return limit([...new Set(outs.flatMap((out) => out ?? UNKNOWN))]);
+}
+
+function freedomIn(st) {
+  if (st.cwd === undefined) return 1;
+  if (isRemovable("x", { ...st, moved: true })) return 2;
+  const isGuarded = /^(?:documents|\.codex|\.gemini|\.claude[^/]*)$/i.test(base(slash(st.cwd)));
+  return isGuarded ? 0 : 1;
+}
+
+// The arguments one word becomes in a reading: a list gives one for each item, unquoted text is
+// split at spaces, and braces multiply what they touch.
 function toArgs({ parts, joined }, st) {
-  const vals = expand(parts, st);
-  const isSplit = (p) => p.k === "var" && !p.q && lookup(p.name, st)?.some((v) => /\s/.test(v));
-  if (!st.ps && vals.length === 1 && parts.some(isSplit)) {
-    return vals[0]
-      .trim()
-      .split(/\s+/)
-      .map((v) => asArg([v]));
+  if (parts[0]?.k === "block") {
+    const made = runScript(parts[0].cmds, { ...st, picks: undefined });
+    return [{ ...asArg(["{}"]), joined, made }];
+  }
+  let fields = [""];
+  let splits = false;
+  for (const part of parts) {
+    const lists = part.all && st.lists.get(part.name.toLowerCase().replace("*", "@"));
+    const [value = ""] = lists ? [] : partValues(part, st);
+    const isSplit = !st.ps && !part.q && value !== part.raw && /^(?:var|sub)$/.test(part.k);
+    const pieces = lists ? choose(part, lists, st)[0] : isSplit ? value.split(/\s+/) : [value];
+    splits ||= pieces.length !== 1;
+    fields[fields.length - 1] += pieces[0] ?? "";
+    for (const piece of pieces.slice(1)) fields.push(piece);
+  }
+  const isBare = !st.ps && parts.every((p) => !p.q && /^(?:var|sub)$/.test(p.k));
+  if (splits || isBare) fields = fields.filter(Boolean);
+  if (parts.some((p) => p.k === "lit" && !p.q && p.v.includes("{"))) {
+    fields = limit(fields.flatMap(expandBraces));
   }
   // `$_.Key` reads a property; it never names a file called `Key`.
-  const property =
-    st.ps && parts.some((p) => p.k === "member") && vals.every((v) => v.includes("$"));
-  return [{ ...asArg(vals), joined, property }];
+  const property = st.ps && parts.some((p) => p.k === "member") && fields[0].includes("$");
+  return fields.map((field) => ({ ...asArg([fillPercent(field, st)]), joined, property }));
 }
 
 function runExpression(expr, st) {
@@ -286,7 +382,7 @@ export function checkPlacement(values, st, mode = "entry") {
 }
 
 export const isSecretFile = (value, st) =>
-  isSecretPath(value, st.home, st.cwd, st.ci || winLike(value)) ||
+  isSecretPath(value, st.home, st.cwd, st.ci || winLike(value), st.dialect === "sh") ||
   (GLOB_RE.test(value) && isSecretGlob(base(slash(value))));
 
 // The file names an argument may carry: `.env`, `--env-file=.env`, `@.env`, `HEAD:.env`, `-f.env`.
@@ -322,7 +418,7 @@ export function checkSecretStore(values, st) {
 }
 
 const PS_VALUED =
-  "path literalpath destination destinationpath filter filepath outfile include exclude name newname value itemtype type target encoding stream pattern delimiter argumentlist workingdirectory childpath additionalchildpath uri inputobject property first last skip depth credential erroraction errorvariable warningaction warningvariable informationaction outvariable outbuffer pipelinevariable ea ev wa ov".split(
+  "path literalpath source destination destinationpath filter filepath outfile include exclude name newname value itemtype type target encoding stream pattern delimiter argumentlist workingdirectory childpath additionalchildpath uri inputobject property first last skip depth credential erroraction errorvariable warningaction warningvariable informationaction outvariable outbuffer pipelinevariable ea ev wa ov".split(
     " ",
   );
 
@@ -344,8 +440,10 @@ export function parseArgs(args, valued = NONE, ps = false) {
       continue;
     }
     list = undefined;
-    if (raw || !/^-./.test(arg.text)) pos.push(arg);
-    else if (arg.text === "--") raw = true;
+    if (raw || !/^-./.test(arg.text)) {
+      list = { ...arg, vals: [...arg.vals] };
+      pos.push(list);
+    } else if (arg.text === "--") raw = true;
     else {
       const inline = /^(--?[a-zA-Z][\w-]*)[=:]/.exec(arg.text);
       const flag = inline ? inline[1] : arg.text;
@@ -396,16 +494,34 @@ export const on = (names, run) => {
   for (const name of names.split(" ")) COMMANDS.set(name, run);
 };
 
-export function runOther({ args, st, input }) {
+// A PowerShell cmdlet opens the files piped to it, while a program only gets their names as text.
+export function checkPiped({ name, st, input }) {
+  const isCmdlet = /^(?:[a-z]+-[a-z]+|cat|type|gc|sls|cp|copy|cpi|mv|move|mi)$/.test(name);
+  if (st.ps && input && isCmdlet) checkFiles([asArg(input)], st);
+}
+
+export function runOther({ name, args, st, input }) {
   checkFiles(args, st);
-  if (st.ps && input) checkFiles([asArg(input)], st);
+  checkPiped({ name, st, input });
   checkPlacement(valuesOf(args), st, "mention");
   return undefined;
 }
 
+// Names that mean something else in PowerShell than in sh.
+const PS_ALIASES = new Map([
+  ["group", "group-object"],
+  ["measure", "measure-object"],
+  ["select", "select-object"],
+  ["sort", "sort-object"],
+  ["where", "where-object"],
+]);
+
 export function runArgv(args, st, input) {
   if (!args[0]?.text) return undefined;
-  const name = commandName(args[0].text);
+  const called = commandName(args[0].text);
+  // A variable set nowhere is most likely empty in sh, which leaves the next word to run.
+  if (st.dialect === "sh" && /^\$\{?\w+\}?$/.test(called)) runArgv(args.slice(1), st, input);
+  const name = (st.ps && PS_ALIASES.get(called)) || called;
   // `python3.12` is `python`.
   const run = COMMANDS.get(name) ?? COMMANDS.get(name.replace(/[\d.]+$/, "")) ?? runOther;
   return run({ name, args: args.slice(1), st, input });
@@ -414,6 +530,7 @@ export function runArgv(args, st, input) {
 export function runText(dialect, texts, st) {
   let out;
   for (const text of texts) {
+    spend(st, text.length);
     out = runScript(PARSERS[dialect](text), { ...st, dialect, ps: dialect === "ps" });
   }
   return out;

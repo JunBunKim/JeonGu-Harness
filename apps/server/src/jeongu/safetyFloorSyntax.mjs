@@ -2,10 +2,11 @@ import { words } from "./safetyFloorPaths.mjs";
 
 // Each parser returns { words, redirs, assigns, stdin?, group?, expr?, link } in running order.
 // `link` is the operator before the command: "|", "&&", "||" or "" for any other separator.
-// A word holds parts: literal text, a variable, nested commands (sub, block), or a PowerShell
-// type, member or method call.
+// A word holds parts: literal text, a variable, arithmetic, nested commands (sub, block), or a
+// PowerShell type, member or method call.
 
 const lit = (v, q = true) => ({ k: "lit", v, q });
+// sh commands also have `negated` after `!`, and `afterBlock` after a block that may not have run.
 const newCommand = (link = "") => ({ words: [], redirs: [], assigns: [], link });
 
 function cursor(src) {
@@ -27,6 +28,7 @@ function cursor(src) {
 const SH_KEYWORDS = words("if then elif else fi while until do done { } ! coproc");
 const SH_WINDOWS_WORD_RE = /(?:[a-zA-Z]:|%\w+%|\$\{?(?:env:)?\w+\}?|~|\.{1,2})\\[\w.%-]/iy;
 const SH_BREAK_RE = /[\s;|&<>()]/;
+const SH_PARAMETER_RE = /^\$\{(?:env:)?(\w+|[@*])(\[[^\]]*\])?(?:(:?[-=+?])|%%?\/)?([\s\S]*)\}$/i;
 
 function lexShell(src) {
   const c = cursor(src);
@@ -47,9 +49,14 @@ function lexShell(src) {
     const next = src[c.i + 1];
     if (src.startsWith("$((", c.i)) {
       c.i += 1;
-      skipBalanced("(", ")");
-      parts.push(lit("0", q));
-    } else if (next === "(") {
+      const math = arithmetic(q);
+      if (math) {
+        parts.push(math);
+        return;
+      }
+      c.i = start;
+    }
+    if (next === "(") {
       c.i += 2;
       const cmds = script(")");
       parts.push({ k: "sub", cmds, raw: src.slice(start, c.i), q });
@@ -61,17 +68,33 @@ function lexShell(src) {
       c.i += 1;
       skipBalanced("{", "}");
       const raw = src.slice(start, c.i);
-      const m = /^\$\{(?:env:)?(\w+|[@*])(?:%%?\/|(:?[-=])([\s\S]*))?\}$/i.exec(raw);
-      const def = m?.[2] ? lexShell(m[3]).text() : undefined;
-      parts.push({ k: "var", name: m?.[1] ?? "", raw, def, q });
+      const [, name, index = name, op, rest] = SH_PARAMETER_RE.exec(raw) ?? [];
+      // `${x#a}`, `${x/a/b}` and the like change the value, so it is no longer known.
+      const isKnown = name && (op || !rest);
+      const inner = lexShell(rest ?? raw.slice(2, -1)).text();
+      const all = /^\[?[@*]\]?$/.test(index ?? "");
+      if (/[$`]/.test(index ?? ""))
+        parts.push({ k: "math", parts: lexShell(index).text(), unused: true });
+      parts.push({ k: "var", name: isKnown ? name : "", raw, op: op?.at(-1), inner, all, q });
     } else {
       const m = c.take(/\$(?:env:(\w+)|([a-z_]\w*|\d|[@*#?$!-]))/iy);
-      if (m) parts.push({ k: "var", name: m[1] ?? m[2], raw: m[0], q });
+      const name = m?.[1] ?? m?.[2];
+      if (m) parts.push({ k: "var", name, raw: m[0], all: /[@*]/.test(name), q });
       else {
         parts.push(lit("$", q));
         c.i += 1;
       }
     }
+  }
+
+  // Reads `((…))`, or nothing when it turns out to be a subshell inside another.
+  function arithmetic(q) {
+    const start = c.i;
+    skipBalanced("(", ")");
+    const body = src.slice(start + 1, c.i - 1);
+    if (body.endsWith(")")) return { k: "math", parts: lexShell(body).text(), q };
+    c.i = start;
+    return null;
   }
 
   function backtick(parts, q) {
@@ -219,20 +242,24 @@ function lexShell(src) {
     };
     const casePattern = () => {
       c.take(/(?:\s|#[^\n]*)+/y);
-      if (c.take(/esac(?!\w)/y)) cases -= 1;
-      else wordsUntil(/\)/y, /[\s(|]+/y);
+      if (c.take(/esac(?!\w)/y)) {
+        cases -= 1;
+        cur.afterBlock = true;
+      } else wordsUntil(/\)/y, /[\s(|]+/y);
     };
     // Consumes a leading word that only shapes the script: a keyword or an assignment.
     const structural = (raw, parts) => {
-      const assign = /^([a-zA-Z_]\w*)(?:\[[^\]]*\])?\+?=/.exec(raw);
+      const assign = /^([a-zA-Z_]\w*)(?:\[[^\]]*\])?(\+)?=/.exec(raw);
       if (assign) {
         const value = [lit(parts[0].v.slice(assign[0].length), false), ...parts.slice(1)];
-        const isArray = raw.length === assign[0].length && c.take(/\(/y);
+        const isArray = raw.length === assign[0].length && c.take(/\(/y) !== null;
         const list = isArray ? wordsUntil(/\)/y, /(?:\s|#[^\n]*)+/y) : [{ parts: value }];
-        cur.assigns.push({ name: assign[1], words: list });
+        cur.assigns.push({ name: assign[1], words: list, isArray, appends: !!assign[2] });
         return true;
       }
       if (cur.assigns.length) return false;
+      if (/^(?:fi|done|esac|\})$/.test(raw)) cur.afterBlock = true;
+      if (raw === "!") cur.negated = true;
       if (raw === "esac") cases -= 1;
       else if (raw === "function") c.take(/\s*[\w:.-]+\s*(?:\(\s*\))?/y);
       else if (raw === "[[") {
@@ -260,8 +287,12 @@ function lexShell(src) {
         if (close === ")") return cmds;
       } else if (ch === "(") {
         const head = cur.words[0]?.parts[0]?.v;
-        if (src[c.i + 1] === "(" && (!cur.words.length || head === "for")) skipBalanced("(", ")");
-        else if (cur.words.length === 1 && c.take(/\(\s*\)/y)) cur = newCommand();
+        const opensMath = src[c.i + 1] === "(" && (!cur.words.length || head === "for");
+        const math = opensMath && arithmetic(false);
+        if (math) {
+          if (!head) cur.words.push({ parts: [lit(":")] });
+          cur.words.push({ parts: [math] });
+        } else if (cur.words.length === 1 && c.take(/\(\s*\)/y)) cur = newCommand();
         else {
           c.i += 1;
           const cmdsInside = script(")");
@@ -447,9 +478,16 @@ function lexPowerShell(src) {
   function expression(link) {
     const expr = [];
     const cmd = { ...newCommand(link), expr };
+    const start = c.i;
     for (;;) {
       c.take(PS_BLANK_RE);
       const ch = src[c.i];
+      // `$a.b = …`, `$a['b'] = …` and `$a, $b = …`.
+      const end = c.i;
+      if (expr.length && c.take(/(?:[-+*/%]|\?\?)?=(?!=)\s*/y)) {
+        cmd.assigns = assigned(src.slice(start + 1, end).trim());
+        return cmd;
+      }
       if (ch === undefined || /[;|)}\]]/.test(ch) || (ch === "&" && expr.length)) return cmd;
       if (redirect(cmd)) continue;
       if (/[\r\n]/.test(ch)) {
@@ -475,7 +513,33 @@ function lexPowerShell(src) {
     }
   }
 
+  // Reads what an assignment stores: a pipeline, or any block of an `if`, `switch` or `try`.
+  function assigned(target) {
+    const name = target.replace(PS_SCOPE_RE, "");
+    const stored = [];
+    while (c.take(PS_KEYWORD_RE)) {
+      for (let part = {}; part;) {
+        c.take(/\s+/y);
+        part = group();
+        if (part?.k === "block") stored.push({ name, from: part.cmds });
+        else if (part) stored.push({ from: [{ ...newCommand(), expr: [{ parts: [part] }] }] });
+      }
+    }
+    if (stored.length) return stored;
+    const from = [];
+    statement(from);
+    return [{ name, from }];
+  }
+
   function statement(cmds, link) {
+    const lines = c.take(/switch\s(?:\s*-(?!f)\w+)*\s*-f(?:i(?:le?)?)?\s+/iy);
+    if (lines) {
+      cmds.push({
+        ...newCommand(),
+        words: [{ parts: [lit("get-content")] }, { parts: argument() }],
+      });
+      return;
+    }
     const loop = c.take(/foreach\s*\(\s*\$(\w+)\s+in\s/iy);
     if (loop) {
       cmds.push({ ...newCommand(), assigns: [{ name: loop[1], from: script(")") }] });
@@ -486,10 +550,7 @@ function lexPowerShell(src) {
       /(?:\[[\w.[\]]+\]\s*)*\$(?:\{([^}]+)\}|((?:\w+:)?\w+))\s*(?:\+|\?\?)?=(?!=)\s*/iy,
     );
     if (assign) {
-      const from = [];
-      statement(from);
-      const name = (assign[1] ?? assign[2]).replace(PS_SCOPE_RE, "");
-      cmds.push({ ...newCommand(), assigns: [{ name, from }] });
+      cmds.push({ ...newCommand(), assigns: assigned(assign[1] ?? assign[2]) });
       return;
     }
     if (c.take(/(?:\w+|'[^'\n]*'|"[^"\n]*")[ \t]*=(?!=)[ \t]*/y)) return;

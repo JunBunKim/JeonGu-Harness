@@ -50,7 +50,11 @@ describe.each([
 
 describe("evaluateClaudeSafetyFloor", () => {
   it("refuses a command it cannot read instead of allowing it", () => {
-    expect(run("Bash", { command: "$(".repeat(100_000) })?.reason).toMatch(/could not read/);
+    const many = Array.from({ length: 30 }, (_, i) => i).join(" ");
+    const loops = ["a", "b", "c", "d"].map((name) => `for ${name} in ${many}; do`).join(" ");
+    for (const command of ["$(".repeat(100_000), `${loops} echo $a $b $c $d; done`]) {
+      expect(run("Bash", { command })?.reason).toMatch(/could not read/);
+    }
   });
 
   it.each([
@@ -166,6 +170,8 @@ describe("evaluateClaudeSafetyFloor", () => {
     ["Bash", { command: 'node -e "console.log(e.key)"' }],
     ["Bash", { command: 'python -c "print(item.pem)"' }],
     ["Bash", { command: "echo .env >> .gitignore" }],
+    // Only sh leaves dotfiles out of `*`.
+    ["Bash", { command: "cat ~/.claude/*" }],
     ["Bash", { command: "printf '.env\\n' >> .gitignore" }],
     ["Bash", { command: "rm -rf $TMPDIR/build-cache" }],
     ["Bash", { command: 'rm -rf "$TEMP/jeongu-scratch"' }],

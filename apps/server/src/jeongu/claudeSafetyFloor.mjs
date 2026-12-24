@@ -17,6 +17,7 @@ import {
   checkPlacement,
   checkSecretStore,
   isSecretFile,
+  newBudget,
   refuse,
   requireRemovable,
   runArgv,
@@ -40,11 +41,13 @@ const POWERSHELL_RE = new RegExp(
   "i",
 );
 const HERE_STRING_RE = /@['"][ \t]*\r?\n/;
+// Every backtick escapes a quote. In sh the first of a pair would open a command instead.
+const ESCAPED_QUOTES_RE = /^[^`]*(?:`"[^`]*)+$/;
 // Heredocs and compound keywords are errors in PowerShell. Assignments, `${x:-y}`, `{a,b}` and
 // Unix filters mean nothing there either, but decide only when nothing says PowerShell.
 const POSIX_SYNTAX_RE = /<<-?\s*['"]?\w|(?:^|[;\n])\s*(?:then|do(?!\s*\{)|done|fi|esac)\b/;
 const POSIX_HINT_RE =
-  /(?:^|[;&|\n(])\s*\w+(?:=|\(\)\s*\{)|\$\{\w+[:%#-]|[\w/]\{[^{}\s]*,[^{}\s]*\}|\\ |\/dev\/null|\|\s*(?:grep|head|tail|wc|xargs|sed|awk)\b/;
+  /(?:^|[;&|\n(])\s*\w+(?:=|\(\)\s*\{)|\$\{\w+[:%#-]|[\w/]\{[^{}\s]*,[^{}\s]*\}|\\[ ;]|\/dev\/null|\|\s*(?:grep|head|tail|wc|xargs|sed|awk)\b/;
 
 // A tool that does not name its shell runs PowerShell or cmd on Windows and sh elsewhere, so a
 // command that could be either is read as both.
@@ -52,11 +55,11 @@ function shellDialects(command, st) {
   if (!/^[a-zA-Z]:/.test(st.home)) return ["sh"];
   if (HERE_STRING_RE.test(command)) return ["ps"];
   if (POSIX_SYNTAX_RE.test(command)) return ["sh"];
-  if (POWERSHELL_RE.test(command)) return ["ps"];
+  if (POWERSHELL_RE.test(command) || ESCAPED_QUOTES_RE.test(command)) return ["ps"];
   return POSIX_HINT_RE.test(command) ? ["sh"] : ["sh", "ps"];
 }
 
-const newShell = (st) => ({ ...st, vars: new Map() });
+const newShell = (st) => ({ ...st, vars: new Map(), lists: new Map() });
 
 function checkShell(command, dialects, st) {
   for (const dialect of dialects) runText(dialect, [command], newShell(st));
@@ -144,7 +147,14 @@ export function evaluateClaudeSafetyFloor(input) {
       glob !== undefined &&
       !glob.startsWith("!") &&
       (isSecretGlob(glob) ||
-        (!listsNames && isSecretPath(glob, normHome, paths[0] ?? input.cwd, ci || winLike(glob))))
+        (!listsNames &&
+          isSecretPath(
+            glob,
+            normHome,
+            paths[0] ?? input.cwd,
+            ci || winLike(glob),
+            input.toolName === "Glob",
+          )))
     ) {
       return { reason: SECRET_REASON };
     }
@@ -162,7 +172,7 @@ export function evaluateClaudeSafetyFloor(input) {
     return null;
   }
 
-  const st = { home: normHome, ci, cwd: input.cwd, moved: false, ps: false, vars: new Map() };
+  const st = { home: normHome, ci, cwd: input.cwd, moved: false, ps: false, budget: newBudget() };
   try {
     if (SHELL_TOOLS.has(input.toolName)) {
       const command = str(input.toolInput, "command");

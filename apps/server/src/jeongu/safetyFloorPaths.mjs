@@ -7,10 +7,13 @@ const SECRET_NAME_RE = /^(?:\.env(?:\..+)?|id_(?:rsa|ed25519)|\.dpapi|[^/]+\.(?:
 export const SECRET_STORE_RE = /(?:^|\/)\.(?:t3|jeongu)\/userdata\/secrets(?:\/|$)/i;
 const PROVIDER_CRED_RE =
   /^(?:\.claude[^/]*\/\.credentials\.json|\.codex\/auth\.json|\.gemini\/oauth_creds\.json)$/;
-const PROVIDER_CREDS = [
+// What a glob or a folder listing under the home folder may turn up.
+const HOME_SECRETS = [
   ".claude/.credentials.json",
   ".codex/auth.json",
   ".gemini/oauth_creds.json",
+  ".jeongu/userdata/secrets/x",
+  ".t3/userdata/secrets/x",
 ];
 // A glob asks for secrets when it matches one of the first names and none of the second.
 const SECRET_NAMES = ".env .env.local .env.production id_rsa id_ed25519 x.pem x.key x.dpapi".split(
@@ -23,7 +26,7 @@ const HOME_RE =
 export const GLOB_RE = /[*?[]/;
 export const URL_RE = /^(?!file:)[a-z][\w+.-]+:\/\//i;
 export const ABSOLUTE_RE = /^(?:[a-zA-Z]:|[/\\~])/;
-export const MAX_VALUES = 64;
+export const MAX_VALUES = 100;
 
 const stripQ = (s) => s.trim().replace(/^(['"])(.*)\1$/, "$2");
 export const slash = (s) => s.replaceAll("\\", "/");
@@ -94,7 +97,8 @@ export function expandBraces(text) {
 }
 
 function globToRegExp(glob, star = "[^/]*") {
-  const body = glob.replace(/\*+|\?|\[[^\]]+\]|[^*?[]+|\[/g, (t) => {
+  const body = glob.replace(/\*\*+\/|\*+|\?|\[[^\]]+\]|[^*?[]+|\[/g, (t) => {
+    if (t.endsWith("*/")) return "(?:.*/)?";
     if (t[0] === "*") return t.length > 1 ? ".*" : star;
     if (t === "?" || (t[0] === "[" && t.length > 1)) return "[^/]";
     return t.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
@@ -112,7 +116,8 @@ export const isSecretGlob = (pattern) =>
       return SECRET_NAMES.some((n) => re.test(n)) && !ORDINARY_NAMES.some((n) => re.test(n));
     });
 
-export function isSecretPath(raw, normHome, cwd, ci) {
+// `skipsDotfiles` is for shells whose `*` leaves out names that start with a dot.
+export function isSecretPath(raw, normHome, cwd, ci, skipsDotfiles = false) {
   if (!stripQ(raw)) return false;
   // Windows opens `.env.`, `.env ` and `.env::$DATA` as `.env`.
   const res = resolvePath(raw, normHome, cwd)
@@ -124,8 +129,11 @@ export function isSecretPath(raw, normHome, cwd, ci) {
   if (!path.startsWith(`${home}/`)) return false;
   const rel = path.slice(home.length + 1);
   if (!GLOB_RE.test(rel)) return PROVIDER_CRED_RE.test(rel);
-  const re = globToRegExp(rel, "(?!(?<=/)\\.)[^/]*");
-  return PROVIDER_CREDS.some((cred) => re.test(cred));
+  const re = globToRegExp(
+    rel.replace(/^\.claude[^/*?[]*(?=\/)/, ".claude"),
+    skipsDotfiles ? "(?!(?<=/)\\.)[^/]*" : undefined,
+  );
+  return HOME_SECRETS.some((name) => re.test(name));
 }
 
 export function isPathWithinRoot(a, b, home = "", cwd, ci = false) {

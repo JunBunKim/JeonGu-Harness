@@ -1,5 +1,6 @@
 import {
   ABSOLUTE_RE,
+  GLOB_RE,
   NONE,
   base,
   isSecretName,
@@ -15,7 +16,9 @@ import {
   asArg,
   asksForHelp,
   bind,
+  bindList,
   checkFiles,
+  checkPiped,
   checkPlacement,
   checkSecretStore,
   commandName,
@@ -55,12 +58,16 @@ on(
   },
 );
 
-on("echo write-output write", ({ args }) => [textOf(args)]);
+on("echo write-output write", ({ args }) => {
+  const at = args.findIndex((a) => !/^-[neE]+$/.test(a.text));
+  return [at < 0 ? "" : textOf(args.slice(at))];
+});
 on("printf", ({ args }) => [textOf(args).replaceAll("\\n", "\n")]);
 on(
-  "write-host write-verbose write-error write-warning write-information write-debug : true false exit return break continue shift wait sleep start-sleep kill stop-process jobs man help get-help get-command gcm which where whereis hash umask ulimit let expr read-host case test [ [[ seq",
+  "write-host write-verbose write-error write-warning write-information write-debug : true false exit return break continue shift wait sleep start-sleep kill stop-process jobs man help get-help hash umask ulimit let expr read-host case test [ [[ seq",
   () => undefined,
 );
+on("which where whereis get-command gcm", ({ args }) => valuesOf(args));
 on("date get-date uuidgen new-guid get-random hostname id whoami", () => ["x"]);
 on("pwd get-location", ({ st }) => (st.cwd ? [st.cwd] : undefined));
 on("cygpath realpath", ({ args }) => args.at(-1)?.vals);
@@ -107,6 +114,8 @@ on("export declare local readonly typeset set", ({ args, st }) => {
     const assign = /^(\w+)=/.exec(text);
     if (assign) bind(st, assign[1], without(vals, assign[0]));
   }
+  const at = args.findIndex((a) => a.text === "--");
+  if (at >= 0) bindList(st, "@", [valuesOf(args.slice(at + 1))]);
 });
 on("for select", ({ args, st }) => {
   // cmd's own `for %f in (…) do …`, met when the shell is not known.
@@ -119,29 +128,63 @@ on("read", ({ args, st, input }) => {
   for (const { text } of pos) bind(st, text, input && input !== UNKNOWN ? input : [`$${text}`]);
 });
 
+// The positional argument that would be number `index` if the cmdlet's source were not named.
+const positional = ({ opts, pos }, index) =>
+  pos[opts.some((o) => /^(?:path|literalpath|source)$/.test(o.name)) ? index - 1 : index];
+
 // These report names or sizes and never show contents, so only the secret store itself is closed.
-on(
-  "ls dir gci get-childitem get-item gi stat test-path resolve-path rvpa split-path readlink tree du exa eza lsd file",
-  ({ args, st }) => {
-    const { opts, pos } = parseArgs(args, NONE, st.ps);
-    const roots = [...valuesOf(pos), ...optionValues(opts, "path", "literalpath")];
-    const names = optionValues(opts, "filter", "include");
+on("get-item gi stat test-path resolve-path rvpa split-path readlink du file", ({ args, st }) => {
+  const { opts, pos } = parseArgs(args, NONE, st.ps);
+  const files = [...valuesOf(pos), ...optionValues(opts, "path", "literalpath")];
+  checkSecretStore(files, st);
+  return files.length ? files : undefined;
+});
+// A search finds names at any depth, and unlike sh its `*` matches dotfiles. `**` says both.
+const listed = (folders, names) =>
+  joinPaths(
+    folders,
+    names.length ? names.map((v) => `**/${slash(v).replaceAll(/\*+/g, "**")}`) : ["**"],
+  );
+on("ls dir gci get-childitem tree exa eza lsd", ({ name, args, st }) => {
+  const isCmdlet = st.ps || /^g/.test(name);
+  const parsed = parseArgs(args, NONE, isCmdlet);
+  const { opts, pos } = parsed;
+  if (isCmdlet) {
+    const roots = [
+      ...optionValues(opts, "path", "literalpath"),
+      ...(positional(parsed, 0)?.vals ?? []),
+    ];
+    const names = [
+      ...optionValues(opts, "filter", "include"),
+      ...(positional(parsed, 1)?.vals ?? []),
+    ];
     checkSecretStore(roots, st);
-    if (names.length) return joinPaths(roots.length ? roots : ["."], names);
-    return roots.length ? roots : undefined;
-  },
+    const found = listed(roots.length ? roots : ["."], names);
+    return names.length ? found : [...roots, ...found];
+  }
+  const roots = valuesOf(pos);
+  checkSecretStore(roots, st);
+  // sh prints a file as it was named, but what is in a folder by its bare name.
+  const isFile = (v) => GLOB_RE.test(v) || /[^/\\]\.\w+$/.test(v);
+  if (opts.some((o) => /^-\w*d/.test(o.name))) return roots;
+  return roots.length ? roots.map((v) => (isFile(v) ? v : "**")) : ["**"];
+});
+on(
+  "where-object ? sort-object select-object measure-object group-object format-table ft format-list fl format-wide fw out-string out-host out-null convertto-json convertto-csv",
+  ({ input }) => input,
 );
-on("where-object ? sort-object select-object", ({ input }) => input);
 on(
   "cat type gc get-content head tail tac sort uniq less more wc nl diff cmp md5sum sha1sum sha256sum get-filehash",
-  ({ args, st, input }) => {
+  ({ name, args, st, input }) => {
     checkFiles(args, st);
-    if (st.ps && input) checkFiles([asArg(input)], st);
-    return args.some((a) => !/^(?:-.*|\d+)$/s.test(a.text)) ? undefined : input;
+    checkPiped({ name, st, input });
+    return args.some((a) => !/^(?:-.*|\+?\d+)$/s.test(a.text)) ? undefined : input;
   },
 );
 on("foreach-object % foreach", ({ args, st, input }) => {
-  if (/^delete$/i.test(args[0]?.text ?? "")) requireRemovable(input ?? [], st);
+  const [first] = args;
+  if (/^delete$/i.test(first?.text ?? "")) requireRemovable(input ?? [], st);
+  return first?.made ?? (/^(?:full)?name$/i.test(first?.text ?? "") ? input : undefined);
 });
 
 // Tools whose first arguments are a pattern or program rather than a file.
@@ -156,11 +199,13 @@ function search({ program = NONE, prose = NONE, paths = NONE, skip = 1, ps = fal
     checkFiles([...files, ...optionArgs(opts, unchecked)], st);
     if (ps && input) checkFiles([asArg(input)], st);
     if (files.length || !input) return undefined;
-    if (input !== UNKNOWN) return input;
-    // Filtering a list of names for secret ones leaves those names.
-    const pattern = pos[0]?.text.replace(/[\\^$]/g, "") ?? "";
+    // Filtering a listing for secret names leaves those names.
+    const isInverted = opts.some((o) => /^(?:-\w*v\w*|--invert-match|-notmatch)$/i.test(o.name));
+    const pattern = isInverted ? "" : (pos[0]?.text.replace(/[\\^$]/g, "") ?? "");
     const name = [pattern, `x${pattern}`].find((p) => isSecretName(base(p)));
-    return name === undefined ? undefined : [name];
+    if (name === undefined) return input === UNKNOWN ? undefined : input;
+    const isOpen = (v) => v === UNKNOWN[0] || GLOB_RE.test(v);
+    return input.map((v) => (isOpen(v) ? v.replace(/[^/]*$/, () => name) : v));
   };
 }
 const searchText = search({
@@ -250,7 +295,7 @@ on(
   "cp mv copy move copy-item move-item cpi mi install ln rsync scp xcopy robocopy",
   ({ name, args, st, input }) => {
     checkFiles(args, st);
-    if (st.ps && input) checkFiles([asArg(input)], st);
+    checkPiped({ name, st, input });
     const ps = st.ps || /-item$|^(?:cpi|mi)$/.test(name);
     const valued = /^(?:cp|mv|ln|install)$/.test(name) ? words("-t --target-directory") : NONE;
     const { opts, pos } = parseArgs(args, valued, ps);
@@ -258,7 +303,13 @@ on(
       ? pos.filter((a) => !/^\/{1,2}[a-z]+(?::\S*)?$/i.test(a.text))
       : pos;
     const named = optionValues(opts, "-t", "--target-directory", "destination");
-    const last = name === "robocopy" ? files[1] : files.length > 1 ? files.at(-1) : undefined;
+    const hasSource = (ps && input) || opts.some((o) => /^(?:literal)?path$/.test(o.name));
+    const last =
+      name === "robocopy"
+        ? files[1]
+        : files.length > (hasSource ? 0 : 1)
+          ? files.at(-1)
+          : undefined;
     const destination = named.length ? named : (last?.vals ?? []);
     const mirrors =
       name === "robocopy"
@@ -273,13 +324,13 @@ on("tar bsdtar unzip 7z 7za expand-archive", ({ name, args, st }) => {
   const isTar = name.endsWith("tar");
   const extracts = args.some(
     ({ text }, i) =>
-      /^(?:--(?:extract|get)|-[a-zA-Z]*x[a-zA-Z]*)$/.test(text) ||
+      /^(?:--(?:extract|get)|-[a-eg-zJSZ]*x.*)$/.test(text) ||
       (i === 0 && /^[a-zA-Z]*x[a-zA-Z]*$/.test(text)),
   );
   if ((isTar || name.startsWith("7z")) && !extracts) return;
-  const { opts, pos } = parseArgs(args, words("-C --directory -d"), name === "expand-archive");
-  const folders = optionValues(opts, "-C", "--directory", "-d", "destinationpath");
-  if (name === "expand-archive") folders.push(...(pos[1]?.vals ?? []));
+  const parsed = parseArgs(args, words("-C --directory -d"), name === "expand-archive");
+  const folders = optionValues(parsed.opts, "-C", "--directory", "-d", "destinationpath");
+  if (name === "expand-archive") folders.push(...(positional(parsed, 1)?.vals ?? []));
   if (name.startsWith("7z")) {
     folders.push(...args.filter((a) => a.text.startsWith("-o")).map((a) => a.text.slice(2)));
   }
@@ -292,8 +343,10 @@ on(
     const output = name === "wget" ? ["-O", "--output-document"] : ["-o", "--output"];
     const folder = ["-P", "--directory-prefix", "--output-dir"];
     const isCmdlet = st.ps || /^(?:i|start-)/.test(name);
-    const { opts, pos } = parseArgs(args, new Set([...output, ...folder]), isCmdlet);
+    const parsed = parseArgs(args, new Set([...output, ...folder]), isCmdlet);
+    const { opts, pos } = parsed;
     const files = optionValues(opts, ...output, "outfile", "destination");
+    if (name === "start-bitstransfer") files.push(...(positional(parsed, 1)?.vals ?? []));
     checkPlacement(files, st);
     checkPlacement(optionValues(opts, ...folder), st, "into");
     const usesRemoteName =
@@ -413,13 +466,17 @@ on("find", ({ args, st }) => {
   if (!roots.length) roots.push(".");
   checkSecretStore(roots, st);
   const names = [];
+  const paths = [];
   const actions = [];
   for (; i < args.length; i += 1) {
     const flag = args[i].text;
     if (/^-(?:i?name|i?path|i?wholename)$/.test(flag)) {
       const isNegated = /^(?:!|-not)$/.test(args[i - 1]?.text ?? "");
       i += 1;
-      if (!isNegated && args[i]) names.push(...args[i].vals.map((v) => base(slash(v))));
+      if (!isNegated && args[i]) (flag.endsWith("name") ? names : paths).push(...args[i].vals);
+    } else if (/^-i?regex$/.test(flag)) {
+      i += 1;
+      paths.push((args[i]?.text ?? "").replaceAll(".*", "*").replace(/\\(.)/g, "$1"));
     } else if (/^-(?:exec|ok)(?:dir)?$/.test(flag)) {
       const start = i + 1;
       while (i + 1 < args.length && !/^[;+]$/.test(args[i + 1].text)) i += 1;
@@ -427,24 +484,27 @@ on("find", ({ args, st }) => {
     } else if (/^-f(?:print0?|printf|ls)$/.test(flag)) checkPlacement(args[++i]?.vals ?? [], st);
     else if (flag === "-delete") requireRemovable(roots, st);
   }
-  const found = joinPaths(roots, names.length ? names : ["*"]);
-  for (const action of actions) {
-    const filled = action.map((a) => substitute(a, "{}", found));
-    runArgv(filled, st, found);
-  }
+  const found = listed(roots, names.length ? names : paths);
+  for (const action of actions) runOn(found, action, "{}", st);
   return found;
 });
-const substitute = (arg, slot, names) =>
-  asArg(
-    arg.vals.flatMap((v) => (v.includes(slot) ? names.map((n) => v.replaceAll(slot, n)) : [v])),
-  );
+// Runs a command on the names a search gives, in place of `slot` or, without one, after the rest.
+function runOn(names, args, slot, st) {
+  if (slot === undefined) return runArgv([...args, ...names.map((v) => asArg([v]))], st);
+  return names.flatMap((name) => {
+    const filled = args.map((a) => asArg([a.text.replaceAll(slot, () => name)]));
+    return runArgv(filled, st, [name]) ?? UNKNOWN;
+  });
+}
 on("fd fdfind", ({ args, st }) => {
   const at = args.findIndex((a) => /^(?:-x|-X|--exec|--exec-batch)$/.test(a.text));
   const own = at < 0 ? args : args.slice(0, at);
   const { pos } = parseArgs(own, words("-e --extension -E --exclude -t --type -d"));
-  const found = pos[0]?.vals ?? UNKNOWN;
-  if (at >= 0) runArgv([...args.slice(at + 1), asArg(found)], st);
-  return found;
+  const [pattern = UNKNOWN, ...roots] = pos.map((a) => a.vals);
+  const found = roots.length ? listed(roots.flat(), []) : pattern;
+  const action = args.slice(at + 1);
+  const slot = action.some((a) => a.text.includes("{}")) ? "{}" : undefined;
+  return at < 0 ? found : runOn(found, action, slot, st);
 });
 on("xargs parallel", ({ args, st, input }) => {
   const valued = words("-I -n -P -L -s -d -a -E -j --max-args --max-procs --delimiter --arg-file");
@@ -456,13 +516,10 @@ on("xargs parallel", ({ args, st, input }) => {
     if (valued.has(flag)) i += 1;
   }
   checkFiles(args.slice(0, i), st);
-  const listed = (input ?? UNKNOWN).flatMap((v) => v.split(/\s+/)).filter(Boolean);
-  const names = listed.length ? listed : UNKNOWN;
-  const inner = args.slice(i);
-  return runArgv(
-    slot ? inner.map((a) => substitute(a, slot, names)) : [...inner, asArg(names)],
-    st,
-  );
+  const given = (input ?? UNKNOWN).flatMap((v) => v.split(/\s+/)).filter(Boolean);
+  const names = given.length ? given : UNKNOWN;
+  // On its own, xargs prints the names.
+  return i < args.length ? runOn(names, args.slice(i), slot, st) : names;
 });
 
 on("bash sh zsh dash ksh ash", ({ args, st, input }) => {
@@ -475,8 +532,10 @@ on("bash sh zsh dash ksh ash", ({ args, st, input }) => {
   }
   if (isInline) {
     const vars = new Map(st.vars);
-    args.slice(i + 1).forEach((a, n) => vars.set(String(n), a.vals));
-    return runText("sh", args[i]?.vals ?? [], { ...st, vars });
+    const given = args.slice(i + 1);
+    given.forEach((a, n) => vars.set(String(n), a.vals));
+    const lists = new Map([["@", [valuesOf(given.slice(1))]]]);
+    return runText("sh", args[i]?.vals ?? [], { ...st, vars, lists });
   }
   checkFiles(args, st);
   return args[i] === undefined ? runText("sh", input ?? [], st) : undefined;
@@ -508,8 +567,9 @@ on("powershell pwsh", ({ args, st, input }) => {
 on("cmd", ({ args, st, input }) => {
   const at = args.findIndex((a) => /^\/{1,2}[ck]/i.test(a.text));
   if (at < 0) return runText("cmd", input ?? [], st);
-  const line = textOf(args.slice(at)).replace(/^\/{1,2}[ck]/i, "");
-  return runText("cmd", [line], st);
+  const [first, ...rest] = args.slice(at).map((a) => a.text);
+  const quoted = rest.map((text) => (rest.length > 1 && /\s/.test(text) ? `"${text}"` : text));
+  return runText("cmd", [[first.replace(/^\/{1,2}[ck]/i, ""), ...quoted].join(" ")], st);
 });
 // cmd's `if exist x del x`. In the other shells `if` is a keyword and `exist` leads the command.
 on("if not", ({ args, st }) => {
@@ -524,8 +584,9 @@ on("su script", ({ args, st }) => {
   return runText("sh", optionValues(opts, "-c", "--command"), st);
 });
 on("watch", ({ args, st }) => {
-  const { pos } = parseArgs(args, words("-n --interval"));
-  if (pos.length) runText("sh", [textOf(args.slice(args.indexOf(pos[0])))], st);
+  let i = 0;
+  while (/^-./.test(args[i]?.text ?? "")) i += /^(?:-n|--interval)$/.test(args[i].text) ? 2 : 1;
+  runText("sh", [textOf(args.slice(i))], st);
 });
 on("eval", ({ args, st }) => runText(st.ps ? "ps" : "sh", [textOf(args)], st));
 on("iex invoke-expression", ({ args, st, input }) =>
@@ -575,7 +636,7 @@ for (const name of words(
 for (const [name, options] of Object.entries(WRAPPERS)) {
   const valued = words(options);
   on(name, ({ args, st, input }) => {
-    if (name === "command" && /^-[vV]$/.test(args[0]?.text ?? "")) return undefined;
+    if (name === "command" && /^-[vV]$/.test(args[0]?.text ?? "")) return valuesOf(args.slice(1));
     let i = 0;
     for (; i < args.length; i += 1) {
       const { text, vals } = args[i];
