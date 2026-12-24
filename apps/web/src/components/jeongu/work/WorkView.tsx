@@ -1,6 +1,7 @@
 import {
   pageShowing,
   summarizeWork,
+  workChildren,
   workPath,
   workReturnKey,
   workShortcuts,
@@ -35,8 +36,8 @@ import { WorkInspector, type WorkInspectorProps } from "./WorkInspector";
 import { useWorkTime, WorkNowContext, WorkToneIcon, workToneText } from "./workPresentation";
 import { WorkTimeline } from "./WorkTimeline";
 
-/** Room for the graph and the inspector side by side. */
-const WIDE_PX = 860;
+/** The graph's own wide layout (`@xl/canvas` and its frame) beside the narrowest inspector. */
+const WIDE_PX = 904;
 const ATTENTION_ROWS = 4;
 
 type WorkLens = "graph" | "timeline" | "history";
@@ -402,14 +403,12 @@ export function WorkView(props: WorkViewProps) {
   };
   const focus = graph.nodes.get(focusKey);
   const levelKey = workLevelKey(graph, focusKey);
-  const { assignments } = workLevel(graph, levelKey);
+  // The graph draws a review under its inputs; the timeline gives it a lane among them.
+  const paged =
+    lens === "timeline" ? workChildren(graph, levelKey) : workLevel(graph, levelKey).assignments;
   // The page follows the selection until the viewer turns it.
   const shownPage =
-    page?.focusKey === focusKey
-      ? page.page
-      : assignments.includes(focusKey)
-        ? pageShowing(assignments, focusKey, WORK_PAGE_SIZE)
-        : 0;
+    page?.focusKey === focusKey ? page.page : pageShowing(paged, focusKey, WORK_PAGE_SIZE);
   const solo = graph.nodes.size === 1;
 
   const focusCard = (key: string) =>
@@ -508,7 +507,7 @@ export function WorkView(props: WorkViewProps) {
         <div
           className={cn(
             "grid min-w-0 items-start gap-3",
-            beside && "grid-cols-[minmax(0,1fr)_minmax(18rem,22rem)]",
+            beside && "grid-cols-[minmax(0,1fr)_clamp(18rem,calc(100%_-_38.5rem),22rem)]",
           )}
         >
           <div className="flex min-w-0 flex-col gap-3">
