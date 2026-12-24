@@ -1,4 +1,3 @@
-import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -47,7 +46,8 @@ const newestSkipped = {
 
 const setup = Effect.gen(function* () {
   yield* TestClock.setTime(START);
-  const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+  const fs = yield* FileSystem.FileSystem;
+  const directory = yield* fs.makeTempDirectoryScoped({
     prefix: "run-diagnostics-store-",
   });
   const path = yield* Path.Path;
@@ -64,12 +64,14 @@ const setup = Effect.gen(function* () {
         ),
       ),
     );
-  const bytes = () =>
-    ["", "-wal", "-shm"].reduce(
-      (total, suffix) =>
-        total + (NodeFS.statSync(file + suffix, { throwIfNoEntry: false })?.size ?? 0),
-      0,
-    );
+  const bytes = Effect.gen(function* () {
+    let total = 0;
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const info = yield* fs.stat(file + suffix).pipe(Effect.catch(() => Effect.undefined));
+      if (info !== undefined) total += Number(info.size);
+    }
+    return total;
+  });
   const records = () => {
     const database = new NodeSqlite.DatabaseSync(file, { readOnly: true });
     const row = database.prepare("SELECT COUNT(*) AS count FROM trace_records").get();
@@ -139,7 +141,7 @@ it.layer(NodeServices.layer)("RunDiagnosticsStore", (it) => {
           store.offer(entry(index));
           if (index % 1_024 !== 1_023 && index !== total - 1) continue;
           yield* store.flush;
-          peak = Math.max(peak, bytes());
+          peak = Math.max(peak, yield* bytes);
         }
         return peak;
       });
@@ -171,10 +173,11 @@ it.layer(NodeServices.layer)("RunDiagnosticsStore", (it) => {
 
   it.effect("leaves an unreadable file alone and lets callers carry on without it", () =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
       const { file, server } = yield* setup;
       yield* server((store) => store.flush);
       const damaged = Buffer.alloc(8_192, "not a database");
-      NodeFS.writeFileSync(file, damaged);
+      yield* fs.writeFile(file, damaged);
       yield* server((store) =>
         Effect.gen(function* () {
           store.offer(link("event:1", START));
@@ -184,7 +187,7 @@ it.layer(NodeServices.layer)("RunDiagnosticsStore", (it) => {
           assert.deepStrictEqual(yield* store.uncommitted(newestSkipped), []);
         }),
       );
-      assert.deepStrictEqual(NodeFS.readFileSync(file), damaged);
+      assert.deepStrictEqual(Buffer.from(yield* fs.readFile(file)), damaged);
     }),
   );
 

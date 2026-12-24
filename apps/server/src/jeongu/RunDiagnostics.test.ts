@@ -1,5 +1,3 @@
-import * as NodeFS from "node:fs";
-
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -545,6 +543,7 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
         const names = (page: RunDiagnosticsPage) =>
           page.records.map((record) => summary(record)[0]);
 
+        const fs = yield* FileSystem.FileSystem;
         const before = yield* Effect.gen(function* () {
           const sink = yield* EventSink.EventSinkV2;
           yield* createThread;
@@ -552,7 +551,7 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
           yield* skip;
           return yield* readPage(runTarget);
         }).pipe(Effect.provide(layerServer(directory)));
-        NodeFS.copyFileSync(databaseFile, backup);
+        yield* fs.copyFile(databaseFile, backup);
 
         const discarded = yield* Effect.gen(function* () {
           const restarted = yield* readPage(runTarget);
@@ -564,9 +563,9 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
         }).pipe(Effect.provide(layerServer(directory)));
 
         for (const suffix of ["-wal", "-shm"]) {
-          assert.isFalse(NodeFS.existsSync(databaseFile + suffix));
+          assert.isFalse(yield* fs.exists(databaseFile + suffix));
         }
-        NodeFS.copyFileSync(backup, databaseFile);
+        yield* fs.copyFile(backup, databaseFile);
         yield* Effect.gen(function* () {
           assert.strictEqual(yield* update("current"), discarded);
           const page = yield* readPage(runTarget);
@@ -649,10 +648,11 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
   it.effect("answers from the event log alone when the store is damaged", () =>
     Effect.gen(function* () {
       const directory = yield* makeProfile;
+      const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const caches = path.join(directory, "userdata", "caches");
-      NodeFS.mkdirSync(caches, { recursive: true });
-      NodeFS.writeFileSync(
+      yield* fs.makeDirectory(caches, { recursive: true });
+      yield* fs.writeFile(
         path.join(caches, RunDiagnosticsStore.RUN_DIAGNOSTICS_FILENAME),
         Buffer.alloc(8_192, "damaged"),
       );

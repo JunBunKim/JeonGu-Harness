@@ -499,20 +499,21 @@ const make = Effect.gen(function* () {
     recordedSince: read((sql, now) =>
       Effect.as(sql`SELECT 1 FROM recording`, Math.max(recordedSince, now - RETENTION_MS)),
     ),
-    links: (eventIds) =>
-      eventIds.length === 0
-        ? Effect.succeed(new Map())
-        : read((sql, now) =>
-            Effect.map(
-              sql<TraceRow & { readonly event_id: string }>`
-                SELECT event_id, trace_id, span_id, local_only, duration_us FROM trace_records
-                WHERE ${sql.in("event_id", eventIds)} AND ${readable(sql, now)}
-              `,
-              (rows) => new Map(rows.map((row) => [row.event_id, traceOf(row)])),
-            ),
-          ).pipe(Effect.map((links) => links ?? new Map())),
-    uncommitted: ({ threadId, runId, attemptId, before, limit }) =>
-      read((sql, now) =>
+    links: Effect.fnUntraced(function* (eventIds) {
+      if (eventIds.length === 0) return new Map();
+      const links = yield* read((sql, now) =>
+        Effect.map(
+          sql<TraceRow & { readonly event_id: string }>`
+            SELECT event_id, trace_id, span_id, local_only, duration_us FROM trace_records
+            WHERE ${sql.in("event_id", eventIds)} AND ${readable(sql, now)}
+          `,
+          (rows) => new Map(rows.map((row) => [row.event_id, traceOf(row)])),
+        ),
+      );
+      return links ?? new Map();
+    }),
+    uncommitted: Effect.fnUntraced(function* ({ threadId, runId, attemptId, before, limit }) {
+      const rows = yield* read((sql, now) =>
         Effect.map(
           sql<
             TraceRow & {
@@ -551,7 +552,9 @@ const make = Effect.gen(function* () {
               },
             })),
         ),
-      ).pipe(Effect.map((rows) => rows ?? [])),
+      );
+      return rows ?? [];
+    }),
   });
 });
 
