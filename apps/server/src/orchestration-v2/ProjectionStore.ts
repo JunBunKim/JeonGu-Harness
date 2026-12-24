@@ -14472,6 +14472,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }
           return { status: "over_depth" };
         }),
+        // A successor's reviewer stays as blind to the thread that handed the review over as that
+        // thread's own reviewer would be.
+        Effect.filterOrElse(
+          (result) => result.status !== "ok",
+          (result) =>
+            sql<{ id: ThreadId }>`
+              SELECT origin_thread_id AS id FROM jeongu_review_transfers
+              WHERE ${sql.in("to_thread_id", [...result.blockedIds])}
+              UNION
+              SELECT from_thread_id FROM jeongu_review_transfers
+              WHERE ${sql.in("to_thread_id", [...result.blockedIds])}
+            `.pipe(
+              Effect.map((holders): LineageAncestorsResult => ({
+                status: "ok",
+                blockedIds: new Set([...result.blockedIds, ...holders.map(({ id }) => id)]),
+              })),
+            ),
+        ),
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 

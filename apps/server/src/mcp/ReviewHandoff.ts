@@ -1,0 +1,371 @@
+// Who may ask for which Git review. A thread reviews its own checkouts and its workers'; after a
+// handover its successor may request that one review, and nothing else its predecessor could reach.
+import {
+  type EnvironmentId,
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2AppThread,
+  OrchestratorMcpFailure,
+  type OrchestratorMcpGitReviewInput,
+  type Project,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import {
+  countRoundsUsed,
+  describePriorVerdicts,
+  isSameCheckout,
+  isSameSlice,
+  listReviewTransfers,
+  MAX_REVIEW_ROUNDS,
+  recordReviewTransfer,
+  type ReviewAttempt,
+  type ReviewTransfer,
+  revokeReviewTransfers,
+  reviewRoundRefusal,
+  transferMismatch,
+} from "../jeongu/reviewTransfer.ts";
+import { parseVerdict } from "../orchestration-v2/ProposalGate.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import {
+  assembleGitReviewBrief,
+  isAncestorCommit,
+  isWithinRoots,
+  type PreReviewScript,
+  readServerReviewBrief,
+  resolveGitReview,
+  type ResolvedGitReview,
+} from "./gitReviewBrief.ts";
+import { type McpInvocationScope, requireThreadScope } from "./McpInvocationContext.ts";
+
+const refuse = (message: string) =>
+  Effect.fail(new OrchestratorMcpFailure({ code: "invalid_request", message }));
+const unavailable = () =>
+  new OrchestratorMcpFailure({
+    code: "orchestration_error",
+    message: "Unable to read the records of this review.",
+  });
+
+export interface PreparedReview {
+  readonly brief: string;
+  /**
+   * Runs the dispatch only if the thread still holds the review and no other round of it runs.
+   * One at a time, so two requests can never both start.
+   */
+  readonly admit: <A, E, R>(
+    dispatch: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | OrchestratorMcpFailure, R>;
+}
+
+export class ReviewHandoff extends Context.Service<
+  ReviewHandoff,
+  {
+    readonly prepare: (input: {
+      readonly environmentId: EnvironmentId;
+      readonly thread: OrchestrationV2AppThread;
+      readonly project: Project | undefined;
+      readonly gitReview: OrchestratorMcpGitReviewInput;
+      readonly preReviewScripts: ReadonlyArray<PreReviewScript>;
+      /** The thread the review will run in, so a retry of the same call is not its own duplicate. */
+      readonly reviewThreadId: ThreadId;
+    }) => Effect.Effect<PreparedReview, OrchestratorMcpFailure>;
+    readonly handOver: (
+      scope: McpInvocationScope,
+      input: {
+        readonly targetThreadId: ThreadId;
+        readonly gitReview: OrchestratorMcpGitReviewInput;
+      },
+    ) => Effect.Effect<ReviewTransfer, OrchestratorMcpFailure>;
+    readonly takeBack: (
+      scope: McpInvocationScope,
+      targetThreadId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<ReviewTransfer>, OrchestratorMcpFailure>;
+    readonly list: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<ReviewTransfer>, OrchestratorMcpFailure>;
+  }
+>()("t3/mcp/ReviewHandoff") {}
+
+/** Launching or forking a thread is stamped by the server, so no caller can claim it afterwards. */
+const continues = (
+  target: OrchestrationV2AppThread,
+  source: OrchestrationV2AppThread,
+  environmentId: EnvironmentId,
+): boolean =>
+  (target.launchedFrom?.threadId === source.id &&
+    (target.launchedFrom.environmentId ?? environmentId) === environmentId) ||
+  (target.lineage.relationshipToParent === "fork" &&
+    target.lineage.parentThreadId === source.id &&
+    target.lineage.sideChat !== true);
+
+const make = Effect.gen(function* () {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const projects = yield* ProjectService.ProjectService;
+  const sql = yield* SqlClient.SqlClient;
+  const oneAtATime = yield* Semaphore.make(1);
+
+  const stored = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+    effect.pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.tapError((cause) => Effect.logWarning("review-handoff.store-failed", { cause })),
+      Effect.mapError(unavailable),
+    );
+  const transfersOf = (threadId: ThreadId) => stored(listReviewTransfers(threadId));
+  const activeTransfersOf = (threadId: ThreadId) =>
+    Effect.map(transfersOf(threadId), (all) => all.filter(({ state }) => state === "active"));
+  const readThread = (threadId: ThreadId) =>
+    threads.getThreadRecords(threadId, []).pipe(
+      Effect.map(({ thread }) => thread),
+      Effect.option,
+      Effect.map(Option.filter((thread) => thread.deletedAt === null)),
+      Effect.map(Option.getOrUndefined),
+    );
+  const readTasks = (threadId: ThreadId) =>
+    threads.getThreadRecords(threadId, ["subagents"]).pipe(
+      Effect.map(({ subagents }) => subagents.filter((task) => task.threadId === threadId)),
+      Effect.mapError(unavailable),
+    );
+
+  const reachOf = Effect.fn("ReviewHandoff.reachOf")(function* (
+    thread: OrchestrationV2AppThread,
+    project: Project | undefined,
+  ) {
+    const own = [project?.workspaceRoot, thread.worktreePath ?? undefined].filter(
+      (root): root is string => typeof root === "string" && root.length > 0,
+    );
+    const childThreadIds = new Set(
+      (yield* readTasks(thread.id)).flatMap((task) => task.childThreadId ?? []),
+    );
+    const children: Array<string> = [];
+    for (const childThreadId of childThreadIds) {
+      const child = yield* readThread(childThreadId);
+      if (
+        child !== undefined &&
+        child.projectId === thread.projectId &&
+        child.lineage.parentThreadId === thread.id &&
+        child.lineage.relationshipToParent === "subagent" &&
+        child.worktreePath !== null &&
+        child.worktreePath.length > 0
+      ) {
+        children.push(child.worktreePath);
+      }
+    }
+    return { own, children };
+  });
+
+  /**
+   * The rounds spent on this range by any thread that has held it. The finish line does not matter
+   * here: another copy of it must not buy the same commits more rounds.
+   */
+  const historyOf = Effect.fn("ReviewHandoff.historyOf")(function* (
+    originThreadId: ThreadId,
+    review: ResolvedGitReview,
+  ) {
+    // One checkout can carry several slices: a range that ended below this one was an earlier slice.
+    const overlaps = (range: Pick<ReviewTransfer, "checkout" | "baseSha" | "headSha">) =>
+      !isSameCheckout(range, review)
+        ? Effect.succeed(false)
+        : range.baseSha === review.baseSha
+          ? Effect.succeed(true)
+          : Effect.map(
+              isAncestorCommit(review.checkout, range.headSha, review.baseSha),
+              (isEarlier) => !isEarlier,
+            );
+    const holders = new Set([originThreadId]);
+    let recorded = 0;
+    for (const past of yield* transfersOf(originThreadId)) {
+      if (past.originThreadId !== originThreadId || !(yield* overlaps(past))) continue;
+      holders.add(past.fromThreadId).add(past.toThreadId);
+      recorded = Math.max(recorded, past.roundsUsed);
+    }
+    const attempts: Array<ReviewAttempt> = [];
+    for (const holder of holders) {
+      for (const task of yield* readTasks(holder)) {
+        if (task.origin !== "app_owned" || task.childThreadId === null) continue;
+        const brief = readServerReviewBrief(task.prompt);
+        if (brief === undefined || !(yield* overlaps(brief))) continue;
+        const active = isOrchestrationV2WorkActive(task.status);
+        const verdict = parseVerdict(task.result);
+        // An interrupted reviewer that gave no verdict spends no round.
+        if (!active && task.status !== "completed" && verdict === null) continue;
+        attempts.push({
+          reviewThreadId: task.childThreadId,
+          round: brief.round,
+          headSha: brief.headSha,
+          active,
+          verdict,
+        });
+      }
+    }
+    return { attempts, recorded };
+  });
+
+  const readProject = (projectId: ProjectId) =>
+    projects
+      .getById(projectId)
+      .pipe(Effect.map(Option.getOrUndefined), Effect.mapError(unavailable));
+
+  /** The handover that lets this thread request the review, checked against what it recorded. */
+  const heldTransfer = Effect.fn("ReviewHandoff.heldTransfer")(function* (
+    thread: OrchestrationV2AppThread,
+    environmentId: EnvironmentId,
+    review: ResolvedGitReview,
+  ) {
+    const held = (yield* activeTransfersOf(thread.id)).filter(
+      ({ toThreadId }) => toThreadId === thread.id,
+    );
+    const transfer =
+      held.find((candidate) => isSameSlice(candidate, review)) ??
+      (review.direct
+        ? undefined
+        : (held.find((candidate) => candidate.checkout === review.checkout) ?? held[0]));
+    if (transfer === undefined) {
+      return review.direct
+        ? undefined
+        : yield* refuse("gitReview.repo resolves outside this thread's workspace roots.");
+    }
+    if (transfer.environmentId !== environmentId || transfer.projectId !== thread.projectId)
+      return yield* refuse("This review was handed over in another project or environment.");
+    // A thread's own checkout needs no handover to open; it still carries the slice's rounds.
+    if (review.direct) return transfer;
+    const mismatch = transferMismatch(transfer, review);
+    if (mismatch !== undefined)
+      return yield* refuse(
+        `This is not the review handed to this thread: ${mismatch}. Request it exactly as handed over, or review a repair in a worktree of your own worker.`,
+      );
+    const origin = yield* readThread(transfer.originThreadId);
+    const reach =
+      origin === undefined || origin.projectId !== transfer.projectId
+        ? undefined
+        : yield* reachOf(origin, yield* readProject(origin.projectId));
+    if (
+      reach === undefined ||
+      !(yield* isWithinRoots(review.checkout, [...reach.own, ...reach.children]))
+    )
+      return yield* refuse(
+        "This handover is stale: the thread it came from can no longer review that checkout.",
+      );
+    return transfer;
+  });
+
+  return ReviewHandoff.of({
+    prepare: Effect.fn("ReviewHandoff.prepare")(function* (input) {
+      const { thread, environmentId } = input;
+      const reach = yield* reachOf(thread, input.project);
+      const review = yield* resolveGitReview(input.gitReview, reach.own, {
+        extraWorktreeRoots: reach.children,
+        inherited: (yield* activeTransfersOf(thread.id)).filter(
+          ({ toThreadId }) => toThreadId === thread.id,
+        ),
+        projectWorkspaceRoot: input.project?.workspaceRoot,
+      });
+      const check = Effect.gen(function* () {
+        const transfer = yield* heldTransfer(thread, environmentId, review);
+        if (transfer === undefined) {
+          const givenAway = (yield* activeTransfersOf(thread.id)).find((candidate) =>
+            isSameSlice(candidate, review),
+          );
+          return givenAway === undefined
+            ? undefined
+            : yield* refuse(
+                `Thread ${givenAway.toThreadId} holds this review now. Take it back with t3_thread_transfer before you request it.`,
+              );
+        }
+        const { attempts, recorded } = yield* historyOf(transfer.originThreadId, review);
+        const history = {
+          recorded,
+          attempts: attempts.filter(
+            ({ reviewThreadId }) => reviewThreadId !== input.reviewThreadId,
+          ),
+        };
+        const refusal = reviewRoundRefusal({ transfer, target: review, history });
+        return refusal === undefined
+          ? describePriorVerdicts(history.attempts)
+          : yield* refuse(refusal);
+      });
+      const priorVerdicts = yield* check;
+      const brief = yield* assembleGitReviewBrief(review, {
+        preReviewScripts: input.preReviewScripts,
+        priorVerdicts,
+      });
+      return {
+        brief,
+        admit: (dispatch) => oneAtATime.withPermits(1)(Effect.andThen(check, dispatch)),
+      };
+    }),
+    handOver: Effect.fn("ReviewHandoff.handOver")(function* (callerScope, input) {
+      const scope = yield* requireThreadScope(callerScope, "t3_thread_transfer");
+      const [caller, target] = yield* Effect.all([
+        readThread(scope.thread.threadId),
+        readThread(input.targetThreadId),
+      ]);
+      if (caller === undefined || target === undefined)
+        return yield* refuse(`Thread ${input.targetThreadId} was not found in this environment.`);
+      if (target.projectId !== caller.projectId)
+        return yield* refuse("A review can only be handed to a thread in the same project.");
+      if (!continues(target, caller, scope.environmentId))
+        return yield* refuse(
+          `Thread ${target.id} does not continue this one: hand a review only to a thread you launched or forked here.`,
+        );
+      const project = yield* readProject(caller.projectId);
+      const reach = yield* reachOf(caller, project);
+      const review = yield* resolveGitReview(input.gitReview, reach.own, {
+        extraWorktreeRoots: reach.children,
+        inherited: (yield* activeTransfersOf(caller.id)).filter(
+          ({ toThreadId }) => toThreadId === caller.id,
+        ),
+        projectWorkspaceRoot: project?.workspaceRoot,
+      });
+      return yield* oneAtATime.withPermits(1)(
+        Effect.gen(function* () {
+          const held = yield* heldTransfer(caller, scope.environmentId, review);
+          const originThreadId = held?.originThreadId ?? caller.id;
+          const roundsUsed = Math.max(
+            countRoundsUsed(yield* historyOf(originThreadId, review)),
+            review.round - 1,
+          );
+          if (roundsUsed >= MAX_REVIEW_ROUNDS)
+            return yield* refuse(
+              "Both review rounds of this slice are used; none is left to hand over.",
+            );
+          return yield* stored(
+            recordReviewTransfer({
+              environmentId: scope.environmentId,
+              projectId: caller.projectId,
+              originThreadId,
+              fromThreadId: caller.id,
+              toThreadId: target.id,
+              checkout: review.checkout,
+              baseSha: review.baseSha,
+              headSha: review.headSha,
+              anchorKind: review.anchorKind,
+              anchorPath: review.anchorPath,
+              anchorSha: review.anchorSha,
+              roundsUsed,
+              priorReview: review.priorReview ?? held?.priorReview ?? null,
+            }),
+          );
+        }),
+      );
+    }),
+    takeBack: Effect.fn("ReviewHandoff.takeBack")(function* (callerScope, targetThreadId) {
+      const scope = yield* requireThreadScope(callerScope, "t3_thread_transfer");
+      const revoked = yield* oneAtATime.withPermits(1)(
+        stored(revokeReviewTransfers(scope.thread.threadId, targetThreadId)),
+      );
+      return revoked.length === 0
+        ? yield* refuse(`Thread ${targetThreadId} holds no review from this thread.`)
+        : revoked;
+    }),
+    list: transfersOf,
+  });
+});
+
+export const layer = Layer.effect(ReviewHandoff, make);

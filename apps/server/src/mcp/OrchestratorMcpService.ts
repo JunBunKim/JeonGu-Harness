@@ -110,6 +110,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -171,10 +172,10 @@ import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import {
-  assembleGitReviewBrief,
   containsReservedBriefSourceHeader,
   containsReservedPreReviewHeader,
 } from "./gitReviewBrief.ts";
+import * as ReviewHandoff from "./ReviewHandoff.ts";
 import {
   interactionModeRank,
   refuseAgentModePick,
@@ -1653,6 +1654,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const reviewHandoff = yield* ReviewHandoff.ReviewHandoff;
   const dispatchPolicyReader = yield* DispatchPolicyReader;
   const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
   const rolePolicies = Option.getOrUndefined(yield* Effect.serviceOption(WorkflowRolePolicyStore));
@@ -3657,6 +3659,7 @@ const make = Effect.gen(function* () {
         };
       }
       let dispatchedTask: string;
+      let admitReview: ReviewHandoff.PreparedReview["admit"] = (dispatch) => dispatch;
       if (input.gitReview !== undefined) {
         if (isRetryOfAcceptedDelegation) {
           dispatchedTask = "";
@@ -3673,36 +3676,6 @@ const make = Effect.gen(function* () {
                 ),
               ),
           );
-          const allowedRoots = [
-            project?.workspaceRoot,
-            parent.thread.worktreePath ?? undefined,
-          ].filter((root): root is string => typeof root === "string" && root.length > 0);
-          const { subagents: parentSubagents } = yield* loadThreadRecords(parent.thread.id, [
-            "subagents",
-          ]);
-          const childThreadIds = new Set(
-            parentSubagents.flatMap((s) =>
-              s.threadId === parent.thread.id && s.childThreadId !== null ? [s.childThreadId] : [],
-            ),
-          );
-          const extraWorktreeRoots: Array<string> = [];
-          for (const childThreadId of childThreadIds) {
-            const child = yield* threadManagement
-              .getThreadRecords(childThreadId, [])
-              .pipe(Effect.option);
-            const childThread = Option.getOrUndefined(child)?.thread;
-            if (
-              childThread !== undefined &&
-              childThread.deletedAt === null &&
-              childThread.projectId === parent.thread.projectId &&
-              childThread.lineage.parentThreadId === parent.thread.id &&
-              childThread.lineage.relationshipToParent === "subagent" &&
-              childThread.worktreePath !== null &&
-              childThread.worktreePath.length > 0
-            ) {
-              extraWorktreeRoots.push(childThread.worktreePath);
-            }
-          }
           const preReviewScripts =
             project === undefined
               ? []
@@ -3717,12 +3690,16 @@ const make = Effect.gen(function* () {
                   ),
                   project,
                 ).filter((script) => script.runBeforeReview === true);
-          const assembledBrief = yield* assembleGitReviewBrief(input.gitReview, allowedRoots, {
+          const review = yield* reviewHandoff.prepare({
+            environmentId: scope.environmentId,
+            thread: parent.thread,
+            project,
+            gitReview: input.gitReview,
             preReviewScripts,
-            extraWorktreeRoots,
-            projectWorkspaceRoot: project?.workspaceRoot,
+            reviewThreadId: IdAllocator.derive.delegatedTaskThread({ commandId }),
           });
-          dispatchedTask = taskPrompt({ task: assembledBrief, role: "review" });
+          admitReview = review.admit;
+          dispatchedTask = taskPrompt({ task: review.brief, role: "review" });
         }
       } else {
         if (
@@ -3762,8 +3739,8 @@ const make = Effect.gen(function* () {
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
           // receipt-replay exemption, so no separate assert runs here.
-          const result = yield* threadManagement
-            .dispatch({
+          const result = yield* admitReview(
+            threadManagement.dispatch({
               type: "delegated_task.request",
               createdBy: "agent",
               creationSource: "mcp",
@@ -3783,17 +3760,19 @@ const make = Effect.gen(function* () {
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
               completionWake: input.mode === "wait" ? "settled_only" : "always",
-            })
-            .pipe(
-              Effect.mapError((error) =>
-                error._tag === "ThreadManagementProviderInstanceDisabledError"
+            }),
+          ).pipe(
+            Effect.mapError((error) =>
+              error._tag === "OrchestratorMcpFailure"
+                ? error
+                : error._tag === "ThreadManagementProviderInstanceDisabledError"
                   ? threadManagementFailure(error)
                   : failure(
                       "orchestration_error",
                       `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                     ),
-              ),
-            );
+            ),
+          );
           const taskEvent = result.storedEvents.find(
             (stored) =>
               stored.event.type === "subagent.updated" &&
@@ -4853,4 +4832,5 @@ export const layer: Layer.Layer<
   | SecretRequests.SecretRequests
   | ServerSettings.ServerSettingsService
   | RemoteDelegation.RemoteDelegation
-> = Layer.effect(OrchestratorMcpService, make);
+  | SqlClient.SqlClient
+> = Layer.effect(OrchestratorMcpService, make).pipe(Layer.provide(ReviewHandoff.layer));
