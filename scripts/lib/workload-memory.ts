@@ -32,7 +32,6 @@ function margin(peak: number) {
   if (!Number.isFinite(peak) || peak <= 0) throw new Error("Invalid Windows memory measurement.");
   return Math.max(1024, Math.ceil((peak * 1.25) / 256) * 256);
 }
-const unmeasuredMargin = 1024;
 export function chooseWorkers(
   reading: Reading,
   one: Peak[] | undefined,
@@ -47,16 +46,10 @@ export function chooseWorkers(
         reading.commit >= reserve.commit + margin(sample.commitMiB),
     );
   if (parallel && Array.isArray(two) && two.length > 0 && fits(two)) return 2;
-  if (Array.isArray(one) && one.length > 0) {
-    if (!fits(one))
-      throw new Error("JeonGu deferred this job. Its measured memory budget does not fit.");
-    return 1;
-  }
-  if (
-    reading.physical < reserve.physical + unmeasuredMargin ||
-    reading.commit < reserve.commit + unmeasuredMargin
-  )
-    throw new Error("JeonGu deferred this job. Unmeasured work needs extra headroom.");
+  if (!Array.isArray(one) || one.length === 0)
+    throw new Error("JeonGu deferred this job. No matching local measurement.");
+  if (!fits(one))
+    throw new Error("JeonGu deferred this job. Its measured memory budget does not fit.");
   return 1;
 }
 export function workloadKey(work: Work, args: readonly string[], root: string) {
@@ -94,16 +87,11 @@ export function configureMemory(root: string, read: () => Reading) {
   const file = NodePath.join(root, ".t3", "workload-budgets.json");
   function current() {
     const stat = NodeFS.lstatSync(file, { throwIfNoEntry: false });
-    let profile: Profile;
-    if (!stat) {
-      profile = { machine: NodeOS.hostname(), hold: false, pressure: false, samples: {} };
-    } else {
-      if (!stat.isFile() || stat.size > 1024 * 1024)
-        throw new Error("JeonGu deferred this job. Invalid local Windows workload measurements.");
-      profile = JSON.parse(NodeFS.readFileSync(file, "utf8")) as Profile;
-      if (profile.machine !== NodeOS.hostname() || profile.hold !== false)
-        throw new Error("JeonGu stopped. A local workload hold is active or the machine changed.");
-    }
+    if (!stat?.isFile() || stat.size > 1024 * 1024)
+      throw new Error("JeonGu deferred this job. No local Windows workload measurements.");
+    const profile = JSON.parse(NodeFS.readFileSync(file, "utf8")) as Profile;
+    if (profile.machine !== NodeOS.hostname() || profile.hold !== false)
+      throw new Error("JeonGu stopped. A local workload hold is active or the machine changed.");
     const reading = read();
     requireHeadroom(reading);
     return { profile, reading };

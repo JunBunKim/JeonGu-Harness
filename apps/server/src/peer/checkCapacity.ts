@@ -1,4 +1,5 @@
 import * as NodeModule from "node:module";
+import * as NodeUtil from "node:util";
 import type { RepositoryCheck } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -14,6 +15,8 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { cleanRevision, invalidCheck } from "./automaticDelegation.ts";
 
 const minimum = 6 * 1024 ** 3;
+const maxMetadataBytes = 16 * 1024 * 1024;
+const yamlLine = /^( *)(?:- (.+)|("[^"]*"|'[^']*'|[^\s"'#-].*?):(?: (.+))?)$/u;
 
 const windowsCommitAvailableBytes = Effect.try({
   try: () => {
@@ -33,22 +36,73 @@ const windowsCommitAvailable = Effect.map(
   (bytes) => bytes !== null && bytes >= minimum,
 );
 
-function parseVirtualStoreDir(raw: string): string | null {
+const sha256Hex = (data: Uint8Array) =>
+  Effect.promise(async () =>
+    Buffer.from(await crypto.subtle.digest("SHA-256", Buffer.from(data))).toString("hex"),
+  );
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parseJsonRecord(raw: string): Record<string, unknown> | null {
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "virtualStoreDir" in parsed &&
-      typeof parsed.virtualStoreDir === "string"
-    ) {
-      return parsed.virtualStoreDir;
-    }
+    return asRecord(JSON.parse(raw));
   } catch {
-    const match = /^\s*["']?virtualStoreDir["']?\s*:\s*["']?(.+?)["']?\s*,?\s*$/m.exec(raw);
-    if (match?.[1]) return match[1];
+    return null;
   }
-  return null;
+}
+
+function yamlScalar(text: string): unknown {
+  if (text.startsWith("'")) return text.slice(1, -1).replaceAll("''", "'");
+  if (/^(?:\{\}|\[\]|true|false|0|[1-9]\d*|".*")$/u.test(text)) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
+  return text;
+}
+
+// Strict block-YAML subset pnpm writes; matches scripts/readiness.ts and rejects unknown syntax.
+function parseLockYaml(text: string): Record<string, unknown> | null {
+  const top: Record<string, unknown> = { document: {} };
+  const open: Array<{ indent: number; parent: Record<string, unknown>; slot: string }> = [
+    { indent: -1, parent: top, slot: "document" },
+  ];
+  for (const line of text.split("\n")) {
+    if (/^\s*(?:#|$)/u.test(line)) continue;
+    const match = yamlLine.exec(line);
+    if (!match) return null;
+    const [, spaces = "", item, key = "", value] = match;
+    while ((open.at(-1)?.indent ?? -1) >= spaces.length) open.pop();
+    const frame = open.at(-1);
+    if (!frame) return null;
+    const owner = frame.parent[frame.slot];
+    if (item !== undefined) {
+      frame.parent[frame.slot] = [...(Array.isArray(owner) ? owner : []), yamlScalar(item)];
+      continue;
+    }
+    const map = asRecord(owner);
+    if (!map) return null;
+    const name = String(yamlScalar(key));
+    map[name] = value === undefined ? {} : yamlScalar(value);
+    if (value === undefined) open.push({ indent: spaces.length, parent: map, slot: name });
+  }
+  return asRecord(top.document);
+}
+
+function locksMatch(checkoutLockBytes: Uint8Array, installedLockText: string): boolean {
+  const checkoutNorm = Buffer.from(checkoutLockBytes).toString("utf8").replaceAll("\r\n", "\n");
+  // pnpm 12 writes a leading packageManager document omitted from node_modules/.pnpm/lock.yaml.
+  const checkoutDoc = checkoutNorm.split("\n---\n").at(-1) ?? "";
+  const installedNorm = installedLockText.replaceAll("\r\n", "\n");
+  const expected = parseLockYaml(checkoutDoc);
+  const actual = parseLockYaml(installedNorm);
+  return expected !== null && actual !== null && NodeUtil.isDeepStrictEqual(actual, expected);
 }
 
 export class CheckCapacity extends Context.Reference<Effect.Effect<boolean>>(
@@ -160,8 +214,16 @@ export const inspectTestLayer = Layer.effect(
 
     const inspect: TestInspector = Effect.fn("CheckCapacity.inspectLocalTest")(
       function* (root, check) {
+        if (platform !== "win32") return null;
         const realRoot = yield* fs.realPath(root);
         if (normalize(realRoot) !== normalize(root)) return null;
+        const lockPath = path.join(realRoot, "pnpm-lock.yaml");
+        const checkoutLockStat = yield* fs.lstat(lockPath);
+        if (checkoutLockStat.type !== "File" || Number(checkoutLockStat.size) > maxMetadataBytes)
+          return null;
+        const checkoutLockBytes = yield* fs.readFile(lockPath);
+        const lockDigest = yield* sha256Hex(checkoutLockBytes);
+
         const modulesDir = path.join(realRoot, "node_modules");
         const modulesStat = yield* fs.lstat(modulesDir);
         if (modulesStat.type !== "Directory") return null;
@@ -171,48 +233,81 @@ export const inspectTestLayer = Layer.effect(
         const vpReal = yield* fs.realPath(vpBin);
         const vpRel = path.relative(realRoot, vpReal);
         if (vpRel.startsWith("..") || path.isAbsolute(vpRel)) return null;
-        const lockStat = yield* fs.lstat(path.join(modulesDir, ".pnpm", "lock.yaml"));
-        if (lockStat.type !== "File") return null;
+
+        const installedLockPath = path.join(modulesDir, ".pnpm", "lock.yaml");
+        const installedLockStat = yield* fs.lstat(installedLockPath);
+        if (installedLockStat.type !== "File" || Number(installedLockStat.size) > maxMetadataBytes)
+          return null;
+        const installedLockText = yield* fs.readFileString(installedLockPath);
+        if (!locksMatch(checkoutLockBytes, installedLockText)) return null;
+
+        const statePath = path.join(modulesDir, ".pnpm-workspace-state-v1.json");
+        const stateStat = yield* fs.lstat(statePath);
+        if (stateStat.type !== "File" || Number(stateStat.size) > maxMetadataBytes) return null;
+        const state = parseJsonRecord(yield* fs.readFileString(statePath));
+        const validation = asRecord(state?.validation);
+        if (state?.filteredInstall !== false || validation?.lockfile !== lockDigest.slice(0, 32))
+          return null;
+
         const modulesYamlPath = path.join(modulesDir, ".modules.yaml");
         const yamlStat = yield* fs.lstat(modulesYamlPath);
-        if (yamlStat.type !== "File" || Number(yamlStat.size) > 16 * 1024 * 1024) return null;
-        const virtualStoreDir = parseVirtualStoreDir(yield* fs.readFileString(modulesYamlPath));
+        if (yamlStat.type !== "File" || Number(yamlStat.size) > maxMetadataBytes) return null;
+        const modulesBytes = yield* fs.readFile(modulesYamlPath);
+        const modules = parseJsonRecord(Buffer.from(modulesBytes).toString("utf8"));
+        const virtualStoreDir = modules?.virtualStoreDir;
+        const included = asRecord(modules?.included);
         if (
-          !virtualStoreDir ||
-          normalize(virtualStoreDir) !== normalize(path.join(modulesDir, ".pnpm"))
+          typeof virtualStoreDir !== "string" ||
+          normalize(virtualStoreDir) !== normalize(path.join(modulesDir, ".pnpm")) ||
+          modules?.nodeLinker !== "isolated" ||
+          !Array.isArray(modules.pendingBuilds) ||
+          modules.pendingBuilds.length !== 0 ||
+          included?.dependencies !== true ||
+          included.devDependencies !== true ||
+          included.optionalDependencies !== true
         )
           return null;
-        let workers = 1;
-        if (platform === "win32") {
-          const [sample, commitBytes] = yield* Effect.all(
-            [host.read, windowsCommitAvailableBytes],
-            {
-              concurrency: "unbounded",
-            },
-          );
-          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-          const age = nowMs - sample.sampledAt;
-          if (commitBytes === null || !(age >= 0 && age <= 15000)) return null;
-          const measured = yield* Effect.sync(() => {
-            try {
-              return configureMemory(realRoot, () => ({
-                physical: sample.availableMemoryBytes / 1024 ** 2,
-                commit: commitBytes / 1024 ** 2,
-                elapsed: 0,
-              })).measuredTest(check.file);
-            } catch {
-              return null;
-            }
-          });
-          if (!measured) return null;
-          workers = measured.workers;
+
+        const receiptPath = path.join(modulesDir, ".jeongu-dependencies.json");
+        const receiptStat = yield* fs.lstat(receiptPath).pipe(Effect.orElseSucceed(() => null));
+        if (receiptStat !== null) {
+          if (receiptStat.type !== "File" || Number(receiptStat.size) > maxMetadataBytes)
+            return null;
+          const receipt = parseJsonRecord(yield* fs.readFileString(receiptPath));
+          const treeDigest = yield* sha256Hex(modulesBytes);
+          if (
+            typeof receipt?.checkout !== "string" ||
+            normalize(receipt.checkout) !== normalize(realRoot) ||
+            receipt.lock !== lockDigest ||
+            receipt.tree !== treeDigest
+          )
+            return null;
         }
+
+        const [sample, commitBytes] = yield* Effect.all([host.read, windowsCommitAvailableBytes], {
+          concurrency: "unbounded",
+        });
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const age = nowMs - sample.sampledAt;
+        if (commitBytes === null || !(age >= 0 && age <= 15000)) return null;
+        const measured = yield* Effect.sync(() => {
+          try {
+            return configureMemory(realRoot, () => ({
+              physical: sample.availableMemoryBytes / 1024 ** 2,
+              commit: commitBytes / 1024 ** 2,
+              elapsed: 0,
+            })).measuredTest(check.file);
+          } catch {
+            return null;
+          }
+        });
+        if (!measured) return null;
         const sampledAt = DateTime.toEpochMillis(yield* DateTime.now);
         return {
           commit: check.commit,
           receipt: { checkout: root },
           sampledAt,
-          budget: { checkout: root, file: check.file, workers },
+          budget: { checkout: root, file: check.file, workers: measured.workers },
         };
       },
       Effect.orElseSucceed(() => null),

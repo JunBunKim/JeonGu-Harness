@@ -774,11 +774,14 @@ it.live("a linked check revalidates the exact test, dependencies and budget befo
       git.execute({ operation: "test.setupRepo", cwd: workspaceRoot, args });
     const testFile = "apps/server/src/example.test.ts";
     const tracked = path.join(workspaceRoot, testFile);
+    const lockBody = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies: {}\n";
+    const checkoutLock = `lockfileVersion: '9.0'\n---\n${lockBody}`;
     yield* fs.makeDirectory(path.dirname(tracked), { recursive: true });
     yield* fs.writeFileString(path.join(workspaceRoot, ".gitignore"), "/.t3/\n/node_modules/\n");
+    yield* fs.writeFileString(path.join(workspaceRoot, "pnpm-lock.yaml"), checkoutLock);
     yield* fs.writeFileString(tracked, "export {};");
     yield* run(["init", "-b", "main"]);
-    yield* run(["add", "--", testFile, ".gitignore"]);
+    yield* run(["add", "--", testFile, ".gitignore", "pnpm-lock.yaml"]);
     yield* run([
       "-c",
       "user.name=t",
@@ -898,37 +901,73 @@ it.live("a linked check revalidates the exact test, dependencies and budget befo
     );
     yield* fs.writeFileString(
       path.join(workspaceRoot, "node_modules", ".pnpm", "lock.yaml"),
-      "lockfileVersion: '9.0'\n",
+      "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      stale: '1.0.0'\n",
     );
-    yield* fs.writeFileString(
-      path.join(workspaceRoot, "node_modules", ".modules.yaml"),
-      JSON.stringify({ virtualStoreDir: path.join(workspaceRoot, "other", ".pnpm") }),
+    const lockDigest = yield* Effect.promise(async () =>
+      Buffer.from(await crypto.subtle.digest("SHA-256", Buffer.from(checkoutLock))).toString("hex"),
     );
-    expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
-    yield* fs.writeFileString(
-      path.join(workspaceRoot, "node_modules", ".modules.yaml"),
-      JSON.stringify({
-        virtualStoreDir: path.join(workspaceRoot, "node_modules", ".pnpm"),
-      }),
-    );
-    const key = workloadKey("vitest", [testFile, "--maxWorkers=1"], workspaceRoot);
-    yield* fs.makeDirectory(path.join(workspaceRoot, ".t3"), { recursive: true });
-    const writeBudget = (hold: boolean, privateMiB: number) =>
+    const writeModules = (overrides: Record<string, unknown> = {}) =>
       fs.writeFileString(
-        path.join(workspaceRoot, ".t3/workload-budgets.json"),
+        path.join(workspaceRoot, "node_modules", ".modules.yaml"),
         JSON.stringify({
-          machine: NodeOS.hostname(),
-          hold,
-          pressure: false,
-          samples: { [key + "/1"]: [{ privateMiB, commitMiB: 100 }] },
+          virtualStoreDir: path.join(workspaceRoot, "node_modules", ".pnpm"),
+          nodeLinker: "isolated",
+          pendingBuilds: [],
+          included: { dependencies: true, devDependencies: true, optionalDependencies: true },
+          ...overrides,
         }),
       );
-    yield* writeBudget(false, 100);
-    expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: test });
-    if (platform === "win32") {
-      yield* writeBudget(true, 100);
+    const writeState = (lockfile = lockDigest.slice(0, 32)) =>
+      fs.writeFileString(
+        path.join(workspaceRoot, "node_modules", ".pnpm-workspace-state-v1.json"),
+        JSON.stringify({ filteredInstall: false, validation: { lockfile } }),
+      );
+    yield* writeState();
+    yield* writeModules();
+    const key = workloadKey("vitest", [testFile, "--maxWorkers=1"], workspaceRoot);
+    yield* fs.makeDirectory(path.join(workspaceRoot, ".t3"), { recursive: true });
+    const writeBudget = (
+      hold: boolean,
+      samples: Record<string, Array<{ privateMiB: number; commitMiB: number }>>,
+    ) =>
+      fs.writeFileString(
+        path.join(workspaceRoot, ".t3/workload-budgets.json"),
+        JSON.stringify({ machine: NodeOS.hostname(), hold, pressure: false, samples }),
+      );
+    const okSamples = { [key + "/1"]: [{ privateMiB: 100, commitMiB: 100 }] };
+    yield* writeBudget(false, okSamples);
+    // Stale installed lockfile must refuse readiness.
+    expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+    yield* fs.writeFileString(
+      path.join(workspaceRoot, "node_modules", ".pnpm", "lock.yaml"),
+      lockBody,
+    );
+    if (platform !== "win32") {
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+    } else {
+      // Incomplete install (pending builds) and mismatched state/receipt must refuse readiness.
+      yield* writeModules({ pendingBuilds: ["esbuild@0.28.2"] });
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+      yield* writeModules();
+      yield* writeState("0".repeat(32));
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+      yield* writeState();
+      yield* fs.writeFileString(
+        path.join(workspaceRoot, "node_modules", ".jeongu-dependencies.json"),
+        JSON.stringify({ checkout: workspaceRoot, lock: "0".repeat(64), tree: "0".repeat(64) }),
+      );
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+      yield* fs.remove(path.join(workspaceRoot, "node_modules", ".jeongu-dependencies.json"));
+      // Missing or unmeasured workload profile must refuse readiness.
+      yield* writeBudget(false, {});
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+      yield* fs.remove(path.join(workspaceRoot, ".t3/workload-budgets.json"));
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: null });
+      yield* writeBudget(false, okSamples);
+      expect(yield* inspect(test, worker)).toMatchObject({ readyCheck: test });
+      yield* writeBudget(true, okSamples);
       expect(yield* check(worker, test)).toMatchObject(refused);
-      yield* writeBudget(false, 99999);
+      yield* writeBudget(false, { [key + "/1"]: [{ privateMiB: 99999, commitMiB: 100 }] });
       expect(yield* check(worker, test)).toMatchObject(refused);
       expect(launched).toHaveLength(1);
     }
