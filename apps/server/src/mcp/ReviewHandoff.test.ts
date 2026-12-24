@@ -443,3 +443,115 @@ it.effect("lets a successor finish its predecessor's review, with only the round
     }),
   ),
 );
+
+it.effect("refuses every review the server did not record as handed to this thread", () =>
+  inWorld((world) =>
+    Effect.gen(function* () {
+      const slice = yield* world.startWorker("slice");
+      const sibling = yield* world.startWorker("sibling");
+      const review = world.reviewOf(slice);
+      const successor = yield* world.launch(coordinator, "Successor");
+      const outside = "outside this thread's workspace roots";
+      const refused = Effect.fn("refused")(function* <E, R>(
+        reason: string,
+        attempt: Effect.Effect<McpSchema.CallToolResult, E, R>,
+      ) {
+        assert.include(world.refusalOf(yield* attempt), reason);
+      });
+
+      const unrelated = yield* world.createThread(ThreadId.make("thread:unrelated"));
+      const launchedFrom = { threadId: coordinator };
+      const elsewhere = yield* world.createThread(ThreadId.make("thread:elsewhere"), {
+        projectId: otherProjectId,
+        launchedFrom,
+      });
+      const remote = yield* world.createThread(ThreadId.make("thread:remote"), {
+        launchedFrom: { ...launchedFrom, environmentId: EnvironmentId.make("environment:other") },
+      });
+      for (const [target, reason] of [
+        [unrelated, "does not continue this one"],
+        [remote, "does not continue this one"],
+        [elsewhere, "same project"],
+      ] as const) {
+        yield* refused(reason, world.handOver(coordinator, target, review));
+        yield* refused(outside, world.request(target, review));
+      }
+      const ownSuccessor = yield* world.launch(successor, "Not holding it");
+      yield* refused(outside, world.handOver(successor, ownSuccessor, review));
+      yield* refused(
+        "acts for the calling thread",
+        world.call(successor, "t3_thread_transfer", {
+          action: "hand_over_review",
+          threadId: coordinator,
+          targetThreadId: successor,
+          gitReview: review,
+        }),
+      );
+
+      world.succeed(yield* world.handOver(coordinator, successor, review));
+      yield* refused(
+        `Thread ${successor} holds this review now`,
+        world.request(coordinator, review),
+      );
+      yield* refused(outside, world.request(successor, world.reviewOf(sibling)));
+      yield* refused(
+        "another project or environment",
+        world.request(successor, review, EnvironmentId.make("environment:other")),
+      );
+      yield* refused(
+        "range starts at",
+        world.request(successor, { ...review, baseSha: slice.first }),
+      );
+      const otherLine = NodePath.join(world.project, "OTHER.md");
+      NodeFS.writeFileSync(otherLine, "# Finish line\n");
+      yield* refused(
+        "another finish line",
+        world.request(successor, { ...review, finishLinePath: otherLine }),
+      );
+      NodeFS.writeFileSync(world.finishLine, "# Easier finish line\n");
+      yield* refused("changed after the handover", world.request(successor, review));
+      NodeFS.writeFileSync(world.finishLine, "# Finish line\n");
+      const moved = world.commit(slice.dir, "third");
+      yield* refused("the checkout moved", world.request(successor, { ...review, headSha: moved }));
+      git(slice.dir, "reset", "--hard", slice.head);
+
+      const replacement = yield* world.launch(coordinator, "Replacement");
+      world.succeed(yield* world.handOver(coordinator, replacement, review));
+      yield* refused(outside, world.request(successor, review));
+      world.succeed(yield* world.takeBack(coordinator, replacement));
+      yield* refused(outside, world.request(replacement, review));
+
+      // Taken back, it is an ordinary direct review again; cancelled without a verdict, it spends no round.
+      const cancelled = world.succeed<{ taskId: string }>(
+        yield* world.request(coordinator, review),
+      );
+      world.succeed(yield* world.call(coordinator, "task_cancel", { taskId: cancelled.taskId }));
+      yield* world.drain;
+      const roundsUsedIn = (result: McpSchema.CallToolResult) =>
+        world.succeed<{ reviews: ReadonlyArray<{ roundsUsed: number }> }>(result).reviews[0]!
+          .roundsUsed;
+      assert.equal(roundsUsedIn(yield* world.handOver(coordinator, successor, review)), 0);
+
+      // A round this server never saw still counts once declared, however often the review moves.
+      const second = { ...review, round: 2, priorReview: "thread:earlier-review" };
+      assert.equal(roundsUsedIn(yield* world.handOver(coordinator, successor, second)), 1);
+      yield* refused("request round 2", world.request(successor, review));
+      yield* refused(
+        "must be the one handed over: thread:earlier-review",
+        world.request(successor, { ...second, priorReview: "thread:kinder-review" }),
+      );
+      world.succeed(yield* world.takeBack(coordinator, successor));
+      assert.equal(roundsUsedIn(yield* world.handOver(coordinator, successor, review)), 1);
+
+      yield* world.dispatch({
+        type: "thread.delete",
+        commandId: world.commandId(),
+        threadId: slice.threadId,
+      });
+      yield* refused("stale", world.request(successor, review));
+
+      for (const threadId of [successor, ownSuccessor, replacement, unrelated, elsewhere, remote])
+        assert.deepEqual((yield* world.orchestrator.getThreadProjection(threadId)).subagents, []);
+    }),
+  ),
+);
