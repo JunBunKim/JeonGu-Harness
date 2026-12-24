@@ -254,6 +254,33 @@ export function threadWorkRecords(input: {
       superseded: false,
     });
   }
+  const sent = new Set(
+    projection.visibleTurnItems.flatMap(({ item }) =>
+      item.type === "user_message" ? [item.messageId] : [],
+    ),
+  );
+  // A queued message usually has no row of its own until its run starts.
+  for (const { id: runId, status, userMessageId, requestedAt } of projection.runs) {
+    const message = messages.get(userMessageId);
+    const atMs = epochMs(requestedAt);
+    if (status !== "queued" || !runIds.has(runId) || sent.has(userMessageId)) continue;
+    if (message === undefined || atMs === null || message.text.trim() === "") continue;
+    records.push({
+      ...describe(message.text),
+      key: `${projection.thread.id}:${userMessageId}`,
+      nodeKey,
+      kind: message.createdBy === "user" ? "request" : "instruction",
+      atMs,
+      endMs: null,
+      state: "live",
+      source: null,
+      runId,
+      attemptId: null,
+      requestId: null,
+      opensThreadId: null,
+      superseded: false,
+    });
+  }
   return records;
 }
 

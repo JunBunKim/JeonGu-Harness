@@ -161,6 +161,7 @@ const EMPTY_NODE = {
   gaps: [],
   checks: [],
   runs: [],
+  currentRunId: null,
 } satisfies Partial<WorkNode>;
 
 const failureText = (message: string | null | undefined, resolve: M) =>
@@ -217,6 +218,7 @@ function detailNode(
     gaps: attemptGaps(runs),
     checks: pullRequestChecks(shell ?? thread, epochMs(work.run?.startedAt), resolve),
     runs,
+    currentRunId: work.run?.id ?? null,
     startedAtMs,
     endedAtMs: pending ? null : (runs.at(-1)?.endedAtMs ?? null),
     changedAtMs: newestFirst(records)[0]?.atMs ?? epochMs(work.run?.requestedAt),
@@ -328,6 +330,7 @@ function recordNode(key: string, parentKey: string, subagent: Subagent, resolve:
               attempts: null,
             },
           ],
+    currentRunId: remote?.runId ?? null,
     startedAtMs,
     endedAtMs,
     changedAtMs: epochMs(subagent.updatedAt),
@@ -392,6 +395,7 @@ function shellNode(
               attempts: null,
             },
           ],
+    currentRunId: runId,
     startedAtMs,
     endedAtMs,
     changedAtMs: epochMs(shell.updatedAt),
@@ -647,11 +651,15 @@ const currentState = (node: WorkNode) => ({
   endedAtMs: node.endedAtMs,
 });
 
-/** Whether the message that started the request is loaded, and so every row after it. */
+/**
+ * Whether the message that started the request is loaded, and so every row after it. One still in
+ * the queue has no rows yet.
+ */
 function requestLoaded(projection: ThreadStructure): boolean {
   const [first] = requestRuns(projection);
   return (
     first === undefined ||
+    first.status === "queued" ||
     projection.turnItems.some(
       (item) => item.type === "user_message" && item.messageId === first.userMessageId,
     )

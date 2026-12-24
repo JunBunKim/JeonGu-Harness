@@ -1,4 +1,5 @@
 import {
+  currentWorkRun,
   workBranch,
   type WorkGraph,
   type WorkNode,
@@ -338,7 +339,7 @@ export function WorkInspector(props: WorkInspectorProps) {
   const headingId = useId();
   const nowMs = use(WorkNowContext);
   const formatTime = useWorkTime();
-  const run = node.runs.at(-1);
+  const run = currentWorkRun(node);
   // Running time counts only to the last moment the agent's own updates were trusted.
   const asOfMs = reading?.kind === "uncertain" ? (reading.lastTrustedMs ?? nowMs) : nowMs;
   const delay = run === undefined ? null : measureRunDelay(run, asOfMs);

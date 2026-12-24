@@ -11,6 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   pageOf,
   pageShowing,
+  currentWorkRun,
   summarizeWorkBranch,
   workBranch,
   workChildren,
@@ -19,6 +20,7 @@ import {
   workShortcuts,
   workStatuses,
 } from "./graph.ts";
+import { threadWorkRecords } from "./records.ts";
 import { agentForks, deriveWorkGraph, threadWorkKey } from "./sources.ts";
 import { workflowWorkNodes } from "./workflowSource.ts";
 import {
@@ -269,6 +271,73 @@ describe("deriveWorkGraph", () => {
     const unloaded = { ...lead, turnItems: lead.turnItems.slice(1) };
     expect(deriveWorkGraph(sources({ details: new Map([[leadId, unloaded]]) })).partial).toBe(true);
     expect(deriveWorkGraph(sources({ familyComplete: false })).partial).toBe(true);
+  });
+
+  it("keeps the phase, runs and records on one request when the next one is queued or held", () => {
+    const user = (id: string) => ({
+      id: run(id).userMessageId,
+      threadId: leadId,
+      runId: RunId.make(id),
+      nodeId: null,
+      role: "user" as const,
+      text: `${id} text`,
+      attachments: [],
+      streaming: false,
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      createdAt: at(0),
+      updatedAt: at(0),
+    });
+    const next = run("next", {
+      ordinal: 2,
+      status: "queued",
+      requestedAt: at(6),
+      startedAt: null,
+      queuePosition: 1,
+    });
+    const wake = run("wake", {
+      ordinal: 3,
+      status: "queued",
+      requestedAt: at(7),
+      startedAt: null,
+      queuePosition: 2,
+    });
+    const node = (runs: ReturnType<typeof run>[]) => {
+      const lead = projection({
+        runs,
+        messages: [user("first"), user("next"), { ...user("wake"), createdBy: "agent" as const }],
+        items: [requestItem("first")],
+      });
+      const graph = deriveWorkGraph(sources({ details: new Map([[leadId, lead]]) }));
+      const found = graph.nodes.get(leadKey)!;
+      const runIds = new Set<string>(found.runs.map((entry) => entry.runId));
+      const records = threadWorkRecords({ nodeKey: leadKey, projection: lead, runIds });
+      return {
+        phase: found.phase,
+        runs: [...runIds],
+        current: currentWorkRun(found)?.runId,
+        task: found.currentTask,
+        records: records.map((record) => record.title),
+        partial: graph.partial,
+      };
+    };
+    const ended = run("first", { status: "completed", completedAt: at(5) });
+    const queued = {
+      runs: ["next"],
+      current: "next",
+      task: "next text",
+      records: ["next text"],
+      // Nothing of a request still in the queue can be missing.
+      partial: false,
+    };
+    expect(node([ended, next])).toEqual({ ...queued, phase: "queued" });
+    expect(node([ended, { ...next, queueHeld: true }])).toEqual({ ...queued, phase: "held" });
+    // While the first still runs, the queued message is another request; its own wake is not.
+    expect(node([run("first"), next, wake])).toMatchObject({
+      phase: "running",
+      runs: ["first", "wake"],
+      current: "first",
+    });
   });
 });
 

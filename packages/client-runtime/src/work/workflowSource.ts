@@ -87,6 +87,7 @@ export function workflowWorkNodes(
     gaps: [],
     checks: [],
     runs: [],
+    currentRunId: null,
     reportedDone: false,
   } satisfies Partial<WorkNode>;
   const nodes: WorkNode[] = [

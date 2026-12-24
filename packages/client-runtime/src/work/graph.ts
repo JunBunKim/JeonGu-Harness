@@ -139,6 +139,8 @@ export interface WorkNode {
    * no run metric or lookup covers.
    */
   readonly runs: ReadonlyArray<WorkRun>;
+  /** The one of `runs` that `phase` describes. A later wake can already be queued behind it. */
+  readonly currentRunId: RunId | null;
   /** The workflow agent step this is, whose run only that workflow's host can resolve. */
   readonly workflowStep?: {
     readonly workflowRunId: string;
@@ -238,6 +240,9 @@ export function workPath(graph: Pick<WorkGraph, "nodes">, key: string): Readonly
   }
   return path;
 }
+
+export const currentWorkRun = (node: WorkNode): WorkRun | undefined =>
+  node.runs.find((run) => run.runId === node.currentRunId);
 
 const currentWorkChecks = (node: WorkNode): ReadonlyArray<WorkCheck> =>
   node.checks.filter((check) => check.independent && !check.superseded);

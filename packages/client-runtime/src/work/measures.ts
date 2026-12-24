@@ -5,7 +5,7 @@ import type {
   HostPressureLevel,
 } from "@t3tools/contracts";
 
-import type { WorkGraph, WorkNode, WorkRun } from "./graph.ts";
+import { currentWorkRun, type WorkGraph, type WorkNode, type WorkRun } from "./graph.ts";
 
 /** Long enough for a comparison, short enough that a request rarely needs history loaded for it. */
 const WORK_WINDOW_MS = 5 * 60_000;
@@ -165,7 +165,7 @@ export function rankWorkSpans(
     const node = graph.nodes.get(nodeKey);
     if (node === undefined) continue;
     const queued = node.phase === "queued" || node.phase === "held";
-    const sinceMs = queued ? (node.runs.at(-1)?.requestedAtMs ?? null) : node.startedAtMs;
+    const sinceMs = queued ? (currentWorkRun(node)?.requestedAtMs ?? null) : node.startedAtMs;
     const ms = spanMs(sinceMs, nowMs);
     if (ms === null) continue;
     if (queued || node.phase === "waiting" || node.phase === "paused") waits.push({ nodeKey, ms });

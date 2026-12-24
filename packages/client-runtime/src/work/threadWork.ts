@@ -62,18 +62,20 @@ const STARTED_STATUSES: ReadonlySet<ThreadRun["status"]> = new Set([
 
 /** The run the thread is on: the live one, else the next queued one, else the last one. */
 function currentThreadRun(runs: ReadonlyArray<ThreadRun>): ThreadRun | null {
-  const live = runs.findLast((run) => STARTED_STATUSES.has(run.status));
-  if (live !== undefined) return live;
+  let live: ThreadRun | null = null;
   let next: ThreadRun | null = null;
   let last: ThreadRun | null = null;
   for (const run of runs) {
     if (last === null || run.ordinal > last.ordinal) last = run;
+    if (STARTED_STATUSES.has(run.status) && (live === null || run.ordinal > live.ordinal)) {
+      live = run;
+    }
     if (run.status !== "queued") continue;
     if (next === null || (run.queuePosition ?? Infinity) < (next.queuePosition ?? Infinity)) {
       next = run;
     }
   }
-  return next ?? last;
+  return live ?? next ?? last;
 }
 
 function currentRunAttempt(
@@ -91,14 +93,15 @@ function currentRunAttempt(
 }
 
 /**
- * The runs of the request the thread is on: from the message a person sent, through the wakes,
- * continuations and restarts that followed it. A later message still waiting in the queue is
- * another request.
+ * The runs of the request the thread's current run belongs to: from the message a person sent,
+ * through the wakes, continuations and restarts that followed it. Any other message still waiting
+ * in the queue is another request.
  */
 export function requestRuns(
   projection: Pick<ThreadStructure, "runs" | "messages">,
 ): ReadonlyArray<ThreadRun> {
-  const runs = [...projection.runs].sort((left, right) => left.ordinal - right.ordinal);
+  const current = currentThreadRun(projection.runs);
+  if (current === null) return [];
   const authors = new Map(
     projection.messages.map((message) => [
       message.id,
@@ -112,11 +115,12 @@ export function requestRuns(
     run.manualContinuationOfRunId === undefined &&
     run.usageLimitContinuationOfRunId === undefined &&
     (authors.get(run.userMessageId) ?? "user") === "user";
-  const started = runs.findLastIndex((run) => run.status !== "queued");
-  const current = started < 0 ? 0 : started;
-  let first = current;
+  const runs = projection.runs
+    .filter((run) => run === current || run.status !== "queued" || !startsRequest(run))
+    .sort((left, right) => left.ordinal - right.ordinal);
+  let first = runs.indexOf(current);
+  let end = first + 1;
   while (first > 0 && !startsRequest(runs[first]!)) first -= 1;
-  let end = current + 1;
   while (end < runs.length && !startsRequest(runs[end]!)) end += 1;
   return runs.slice(first, end);
 }
