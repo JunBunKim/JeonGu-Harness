@@ -100,6 +100,7 @@ import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import { PreviewManager } from "../preview/Manager.ts";
 import { PreviewBrowser } from "../preview/PreviewBrowser.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { ProjectCloneTracker } from "../project/ProjectCloneTracker.ts";
 import { ProjectSetupScriptRunner } from "../project/ProjectSetupScriptRunner.ts";
 import { RepositoryIdentityResolver } from "../project/RepositoryIdentityResolver.ts";
@@ -799,6 +800,7 @@ const layerProductionMcp = (fixture: PolicyFixture, forwarded: Array<string>) =>
         Layer.mock(HostResources)({}),
         Layer.mock(IssueService)({}),
         Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
+        ManagedPolicy.layerTest(),
         Layer.mock(McpSignIn)({}),
         Layer.mock(PreviewAutomationBroker)({}),
         Layer.mock(PreviewBrowser)({}),
