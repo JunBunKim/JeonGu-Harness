@@ -195,6 +195,39 @@ export const JEONGU_MIGRATIONS: ReadonlyArray<JeonGuMigration> = [
       `;
     }),
   },
+  {
+    id: 9,
+    name: "ReviewTransfers",
+    apply: Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+      yield* sql`
+        CREATE TABLE jeongu_review_transfers (
+          transfer_id INTEGER PRIMARY KEY AUTOINCREMENT,
+          environment_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          origin_thread_id TEXT NOT NULL,
+          from_thread_id TEXT NOT NULL,
+          to_thread_id TEXT NOT NULL,
+          checkout TEXT NOT NULL,
+          base_sha TEXT NOT NULL,
+          head_sha TEXT NOT NULL,
+          anchor_kind TEXT NOT NULL,
+          anchor_path TEXT NOT NULL,
+          anchor_sha256 TEXT NOT NULL,
+          rounds_used INTEGER NOT NULL,
+          prior_review TEXT,
+          state TEXT NOT NULL CHECK (state IN ('active', 'superseded', 'revoked')),
+          created_at TEXT NOT NULL,
+          ended_at TEXT
+        )
+      `;
+      yield* sql`
+        CREATE UNIQUE INDEX idx_jeongu_review_transfers_active
+        ON jeongu_review_transfers (origin_thread_id, checkout, anchor_path) WHERE state = 'active'
+      `;
+      yield* sql`CREATE INDEX idx_jeongu_review_transfers_from ON jeongu_review_transfers (from_thread_id)`;
+      yield* sql`CREATE INDEX idx_jeongu_review_transfers_to ON jeongu_review_transfers (to_thread_id)`;
+    }),
+  },
 ];
 
 const JEONGU_MIGRATION_HEAD = Math.max(...JEONGU_MIGRATIONS.map((migration) => migration.id));

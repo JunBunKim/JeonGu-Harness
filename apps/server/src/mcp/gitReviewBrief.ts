@@ -14,6 +14,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { isSamePath, type ReviewTarget } from "../jeongu/reviewTransfer.ts";
 import { checkNonWeakeningTestDiff, type TestDiffViolation } from "../jeongu/testDiffGuard.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
 
@@ -489,23 +490,38 @@ export interface PreReviewScript {
   readonly command: string;
 }
 
+export interface ResolveGitReviewOptions {
+  readonly extraWorktreeRoots?: ReadonlyArray<string> | undefined;
+  /** Reviews handed to this thread: each opens its one checkout and its one anchor file. */
+  readonly inherited?: ReadonlyArray<Pick<ReviewTarget, "checkout" | "anchorPath">> | undefined;
+  readonly projectWorkspaceRoot?: string | undefined;
+}
+
 export interface AssembleGitReviewBriefOptions {
   readonly guardScriptPath?: string | undefined;
   readonly preReviewScripts?: ReadonlyArray<PreReviewScript> | undefined;
   readonly preReviewTimeoutMs?: number | undefined;
-  readonly extraWorktreeRoots?: ReadonlyArray<string> | undefined;
-  readonly projectWorkspaceRoot?: string | undefined;
+  readonly priorVerdicts?: string | undefined;
+}
+
+export interface ResolvedGitReview extends ReviewTarget {
+  readonly repoRoot: string;
+  readonly nameStatusZ: string;
+  readonly baseRecord: string;
+  readonly round: 1 | 2;
+  readonly priorReview: string | undefined;
+  /** The checkout is this thread's own or a worker's, not one that was only handed to it. */
+  readonly direct: boolean;
 }
 
 /**
  * Validates a structured `gitReview` request against the calling thread's allowed workspace roots
- * and hardened read-only git state, then assembles the exact anchors-only vertical-slice review
- * brief matching `_tools/git_diff_guard.py --emit-brief` prefixed with `BRIEF_SOURCE: server-assembled`.
+ * and hardened read-only git state. Runs no project script, so authority can be checked in between.
  */
-export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(function* (
+export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
   input: OrchestratorMcpGitReviewInput,
   allowedRoots: ReadonlyArray<string>,
-  options?: AssembleGitReviewBriefOptions,
+  options?: ResolveGitReviewOptions,
 ) {
   const unknownKeys = Object.keys(input).filter((key) => !ALLOWED_GIT_REVIEW_KEYS.has(key));
   if (unknownKeys.length > 0) {
@@ -529,9 +545,16 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
       "This thread has no readable workspace folder, so no gitReview paths can be accepted.",
     );
   }
-  const extraRealRoots = (options?.extraWorktreeRoots ?? [])
-    .map((root) => tryRealpathNative(root))
-    .filter((real): real is string => real !== null && !NETWORK_OR_DEVICE_RE.test(real));
+  const toRealRoots = (roots: ReadonlyArray<string>) =>
+    roots
+      .map((root) => tryRealpathNative(root))
+      .filter((real): real is string => real !== null && !NETWORK_OR_DEVICE_RE.test(real));
+  const childRealRoots = toRealRoots(options?.extraWorktreeRoots ?? []);
+  const inherited = options?.inherited ?? [];
+  const extraRealRoots = [
+    ...childRealRoots,
+    ...toRealRoots(inherited.map((review) => review.checkout)),
+  ];
 
   if (!EXPLICIT_SHA_RE.test(input.baseSha)) {
     return yield* invalidRequest(
@@ -594,7 +617,13 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
   if (ANCHOR_FORBIDDEN_RE.test(anchorRaw)) {
     return yield* invalidRequest("gitReview anchor path contains forbidden control characters.");
   }
-  const anchor = yield* readProposalDraft(anchorRaw, allowedRoots).pipe(
+  const anchorRequested = tryRealpathNative(anchorRaw);
+  const anchorRoots =
+    anchorRequested !== null &&
+    inherited.some((review) => isSamePath(review.anchorPath, anchorRequested))
+      ? [...allowedRoots, NodePath.dirname(anchorRequested)]
+      : allowedRoots;
+  const anchor = yield* readProposalDraft(anchorRaw, anchorRoots).pipe(
     Effect.provide(NodeServices.layer),
     Effect.mapError((error) => invalidRequest(error.message)),
   );
@@ -734,6 +763,32 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     );
   }
 
+  return {
+    checkout: toplevelRealPath,
+    repoRoot,
+    baseSha: baseShaResolved,
+    headSha: headShaResolved,
+    anchorKind: hasFinishLine ? "finish line" : "pickup",
+    anchorPath: anchorResolved,
+    anchorSha,
+    nameStatusZ: diffRes.stdout,
+    baseRecord: cleanBaseRecord,
+    round,
+    priorReview: cleanPriorReview,
+    direct: toplevelInAllowedRoots || isWithinRealRoots(toplevelRealPath, childRealRoots, isWin),
+  } satisfies ResolvedGitReview;
+});
+
+/**
+ * Assembles the exact anchors-only vertical-slice review brief matching
+ * `_tools/git_diff_guard.py --emit-brief` prefixed with `BRIEF_SOURCE: server-assembled`.
+ */
+export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(function* (
+  review: ResolvedGitReview,
+  options?: AssembleGitReviewBriefOptions,
+) {
+  const { checkout, repoRoot, baseSha, headSha, anchorKind, anchorPath, anchorSha } = review;
+  const isWin = (yield* HostProcess.Platform) === "win32";
   let preReviewSummary:
     | { readonly passedNames: ReadonlyArray<string>; readonly totalDurationMs: number }
     | undefined;
@@ -754,7 +809,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
           `Pre-review check "${safeName}" timed out after exceeding the ${totalBudgetMs}ms pre-review budget before starting.`,
         );
       }
-      const res = yield* runPreReviewScript(toplevelRealPath, script, remainingMs, isWin);
+      const res = yield* runPreReviewScript(checkout, script, remainingMs, isWin);
       totalDurationMs += res.durationMs;
       if (res.timedOut) {
         const diag = compactPreReviewOutput(res.output);
@@ -773,7 +828,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     preReviewSummary = { passedNames, totalDurationMs };
   }
 
-  const patchRes = yield* execGitRo(toplevelRealPath, [
+  const patchRes = yield* execGitRo(checkout, [
     "diff",
     "--no-ext-diff",
     "--no-textconv",
@@ -781,7 +836,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     "--src-prefix=a/",
     "--dst-prefix=b/",
     "--unified=0",
-    `${baseShaResolved}..${headShaResolved}`,
+    `${baseSha}..${headSha}`,
   ]);
   const unifiedDiff = patchRes.code === 0 ? patchRes.stdout : undefined;
   const testDiffViolations =
@@ -789,7 +844,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
 
   let preReviewHeader: string | undefined;
   if (preReviewSummary !== undefined) {
-    const protectedPaths = findProtectedDiffPaths(diffRes.stdout);
+    const protectedPaths = findProtectedDiffPaths(review.nameStatusZ);
     const protectedNote =
       protectedPaths.length === 0
         ? "protected_paths_changed: none"
@@ -802,7 +857,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
   }
 
   const reviewCalloutsHeader = buildReviewCalloutsHeader(
-    diffRes.stdout,
+    review.nameStatusZ,
     unifiedDiff,
     testDiffViolations,
   );
@@ -814,40 +869,41 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     options?.guardScriptPath ?? Option.getOrElse(envGuardPath, () => DEFAULT_GIT_DIFF_GUARD_PATH);
   const guardScript = quoteArg(rawGuardPath.replaceAll("\\", "/"));
   const quotedRepo = quoteArg(repoRoot);
-  const anchorKind = hasFinishLine ? "finish line" : "pickup";
+  const anchorHeader = anchorKind === "finish line" ? "FINISH_LINE" : "PICKUP";
 
   const headerLines = [
     "BRIEF_SOURCE: server-assembled",
     ...(preReviewHeader !== undefined ? [preReviewHeader] : []),
     ...(reviewCalloutsHeader !== undefined ? [reviewCalloutsHeader] : []),
     `WORKTREE: ${repoRoot}`,
-    `BASE_SHA: ${baseShaResolved}`,
-    `HEAD_SHA: ${headShaResolved}`,
-    `BASE_RECORD: ${cleanBaseRecord}`,
-    `${hasFinishLine ? "FINISH_LINE_PATH" : "PICKUP_PATH"}: ${anchorResolved}`,
-    `${hasFinishLine ? "FINISH_LINE_SHA256" : "PICKUP_SHA256"}: ${anchorSha}`,
-    `REVIEW_ROUND: ${round} of 2`,
-    ...(round === 2 ? [`PRIOR_SLICE_REVIEW: ${cleanPriorReview}`] : []),
+    `BASE_SHA: ${baseSha}`,
+    `HEAD_SHA: ${headSha}`,
+    `BASE_RECORD: ${review.baseRecord}`,
+    `${anchorHeader}_PATH: ${anchorPath}`,
+    `${anchorHeader}_SHA256: ${anchorSha}`,
+    `REVIEW_ROUND: ${review.round} of 2`,
+    ...(review.round === 2 ? [`PRIOR_SLICE_REVIEW: ${review.priorReview}`] : []),
+    ...(options?.priorVerdicts !== undefined ? [`PRIOR_VERDICTS: ${options.priorVerdicts}`] : []),
   ];
   const bodyLines = [
     "",
     "Read-only cross-family vertical-slice review. Change nothing and start no agents.",
-    `Step 1. Run \`py -I -B -X utf8 ${guardScript} --repo ${quotedRepo} --base ${baseShaResolved}\` directly, ` +
-      `confirm \`STATUS: OK\`, verify \`BASE_SHA\` matches \`BASE_RECORD\` and \`HEAD_SHA\` matches \`${headShaResolved}\`, ` +
-      `and inspect \`git --no-optional-locks -C ${quotedRepo} diff ${baseShaResolved}..${headShaResolved}\` directly.`,
-    `Step 2. Open \`${anchorResolved}\` (verifying its SHA-256 \`${anchorSha}\`) and audit every flagged ` +
+    `Step 1. Run \`py -I -B -X utf8 ${guardScript} --repo ${quotedRepo} --base ${baseSha}\` directly, ` +
+      `confirm \`STATUS: OK\`, verify \`BASE_SHA\` matches \`BASE_RECORD\` and \`HEAD_SHA\` matches \`${headSha}\`, ` +
+      `and inspect \`git --no-optional-locks -C ${quotedRepo} diff ${baseSha}..${headSha}\` directly.`,
+    `Step 2. Open \`${anchorPath}\` (verifying its SHA-256 \`${anchorSha}\`) and audit every flagged ` +
       "test, verifier, config, or instruction diff alongside the implementation: reject both weakened " +
       "checks and bloated, redundant, or implementation-pinned new tests that fail the repo testing keep bar " +
       "(e.g. `docs/internals/15_testing.md`).",
     "",
-    `Question: Does ${baseShaResolved}..${headShaResolved} satisfy the anchored ${anchorKind} and clearly improve ` +
+    `Question: Does ${baseSha}..${headSha} satisfy the anchored ${anchorKind} and clearly improve ` +
       "overall code health (Google review bar: approve once overall code health improves; skip style nits) " +
       "without weakening tests, verifiers, configs, or safety boundaries or adding bloated, redundant, or " +
       "implementation-pinned tests?",
     "Constraints: Read-only review; zero edits, commits, or host installs; put non-blocking suggestions " +
       "under VERDICT: ACCEPT; reserve VERDICT: ACCEPT WITH CHANGES or VERDICT: REJECT for blocking defects.",
     "",
-    `Decision format: Record \`BASE_SHA: ${baseShaResolved}\` and \`HEAD_SHA: ${headShaResolved}\` verbatim in your reply ` +
+    `Decision format: Record \`BASE_SHA: ${baseSha}\` and \`HEAD_SHA: ${headSha}\` verbatim in your reply ` +
       "and end after a blank line with a standalone final VERDICT line:",
     "VERDICT: ACCEPT",
     "VERDICT: ACCEPT WITH CHANGES",
@@ -855,3 +911,50 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
   ];
   return [...headerLines, ...bodyLines].join("\n");
 });
+
+const SERVER_BRIEF_HEADER_RE =
+  /^(?:Act as the review sub-agent for this task\.\n\n)?BRIEF_SOURCE: server-assembled\n(.*?)\n\n/su;
+
+/**
+ * What a dispatched brief reviewed. Only the server can start a task with this header, so a stored
+ * prompt that has it is a review this server assembled.
+ */
+export function readServerReviewBrief(
+  prompt: string,
+):
+  | (Pick<ReviewTarget, "checkout" | "baseSha" | "headSha" | "anchorPath"> & { round: number })
+  | undefined {
+  const block = SERVER_BRIEF_HEADER_RE.exec(prompt)?.[1];
+  if (block === undefined) return undefined;
+  const header = new Map(
+    block.split("\n").map((line) => {
+      const colon = line.indexOf(": ");
+      return [line.slice(0, colon), line.slice(colon + 2)] as const;
+    }),
+  );
+  const checkout = header.get("WORKTREE");
+  const baseSha = header.get("BASE_SHA");
+  const headSha = header.get("HEAD_SHA");
+  const anchorPath = header.get("FINISH_LINE_PATH") ?? header.get("PICKUP_PATH");
+  if (!checkout || !baseSha || !headSha || !anchorPath) return undefined;
+  return {
+    checkout,
+    baseSha,
+    headSha,
+    anchorPath,
+    round: header.get("REVIEW_ROUND")?.startsWith("2") === true ? 2 : 1,
+  };
+}
+
+export const isWithinRoots = Effect.fn("gitReviewBrief.isWithinRoots")(function* (
+  realPath: string,
+  roots: ReadonlyArray<string>,
+) {
+  const realRoots = roots.flatMap((root) => tryRealpathNative(root) ?? []);
+  return isWithinRealRoots(realPath, realRoots, (yield* HostProcess.Platform) === "win32");
+});
+
+export const isAncestorCommit = (cwd: string, ancestor: string, descendant: string) =>
+  execGitRo(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]).pipe(
+    Effect.map((result) => result.code === 0),
+  );

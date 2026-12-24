@@ -384,6 +384,11 @@ export const either = <P, A, E, R, A2, E2, R2>(
   );
 };
 
+/** `declaration`, for an action on what the calling thread holds here, so never in a linked environment. */
+export const onlyHere = <P, A, E, R>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+) => declare<P, A, E, R>(checkedHandler(declaration), undefined);
+
 /**
  * `declaration`, whose result from a linked environment then goes through
  * `forwarded` here, for what this environment records about the call.

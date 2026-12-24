@@ -16,6 +16,7 @@ import { resolveBlindReviewPolicy } from "./blindReviewIsolation.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as ReviewHandoff from "./ReviewHandoff.ts";
 import { readThread as readThreadAccess, threadNotFound } from "./threadAccess.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
@@ -53,7 +54,10 @@ const adapterRegistry = ProviderAdapterRegistry.layerFromAdapters([ad(instanceId
 const cfg = { name: "br", adapterRegistry, runEffectWorker: true };
 const base = McpToolkitSupport.makeMcpTestBaseLayer(cfg);
 const handlers = McpToolAccess.HandlersLayer.layer(ThreadHandlers.layer);
-const layer = Layer.mergeAll(OrchestratorMcpService.layer, handlers).pipe(Layer.provideMerge(base));
+const layer = Layer.mergeAll(
+  OrchestratorMcpService.layer,
+  handlers.pipe(Layer.provideMerge(ReviewHandoff.layer)),
+).pipe(Layer.provideMerge(base));
 
 it.effect("persists delegatedRole, isolates blind review subagents, and fails closed", () =>
   Effect.gen(function* () {
@@ -221,6 +225,9 @@ it.effect("persists delegatedRole, isolates blind review subagents, and fails cl
     const mt = (yield* turn(rev, "rev2", "After", false), turns.at(-1)!.turn.message.text);
     expect([mt.includes("MERGE_DELTA"), ...okNote(mt)]).toEqual([true, true, false]);
     expect((yield* store.getLineageAncestors(rev, 1)).status).toBe("over_depth");
+    yield* sql`INSERT INTO jeongu_review_transfers (environment_id, project_id, origin_thread_id, from_thread_id, to_thread_id, checkout, base_sha, head_sha, anchor_kind, anchor_path, anchor_sha256, rounds_used, state, created_at) VALUES ('e', ${projectId}, 'gone', 'gone', ${p}, 'c', 'b', 'h', 'pickup', 'a', 's', 0, 'revoked', ${ISO})`;
+    expect((yield* store.getLineageAncestors(rev)).status).toBe("incomplete");
+    yield* sql`DELETE FROM jeongu_review_transfers`;
     yield* setParent(p, null);
     expect((yield* store.getLineageAncestors(rev)).status).toBe("incomplete");
     yield* denyAll(unrel);
