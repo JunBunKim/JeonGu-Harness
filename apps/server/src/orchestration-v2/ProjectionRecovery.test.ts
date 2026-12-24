@@ -628,6 +628,23 @@ it.effect("recovers only recorded follow-up results with SQLite projections", ()
       payload: task,
     });
     assert.deepEqual(yield* projections.getRecoveryThreadIds("subagent-results"), [child]);
+    // Its answer is recorded, but a restart can still lose the work it left open.
+    yield* projections.apply({
+      id: EventId.make("event:followup-answered"),
+      type: "subagent.updated",
+      threadId: parent,
+      occurredAt: now,
+      payload: {
+        ...task,
+        status: "waiting",
+        result: "Follow-up result.",
+        outstandingWork: {
+          state: "pending",
+          items: [{ id: "search", kind: "command", label: "rg --files", status: "running" }],
+        },
+      },
+    });
+    assert.deepEqual(yield* projections.getRecoveryThreadIds("subagent-results"), [child]);
     yield* projections.apply({
       id: EventId.make("event:followup-settled"),
       type: "subagent.updated",

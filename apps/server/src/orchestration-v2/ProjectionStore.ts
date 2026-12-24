@@ -7550,6 +7550,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND task.child_thread_id = child.thread_id
                       AND json_extract(task.payload_json, '$.origin') = 'app_owned'
                       AND json_extract(task.payload_json, '$.result') IS NULL
+                  ) OR EXISTS (
+                    -- An answered task still owes the outcome of the work it left open.
+                    SELECT 1 FROM orchestration_v2_projection_subagents AS answered
+                      INDEXED BY orchestration_v2_projection_subagents_settled_idx
+                    WHERE answered.thread_id = json_extract(child.payload_json, '$.lineage.parentThreadId')
+                      AND answered.status = 'waiting'
+                      AND answered.child_thread_id = child.thread_id
+                      AND json_extract(answered.payload_json, '$.outstandingWork.state') = 'pending'
                   ) OR (
                     -- Check the transfer first so delivered tasks need no latest-run lookup.
                     NOT EXISTS (
