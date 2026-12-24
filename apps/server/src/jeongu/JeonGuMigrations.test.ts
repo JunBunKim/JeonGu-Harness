@@ -99,6 +99,7 @@ describe("JeonGuMigrations", () => {
       assert.deepStrictEqual(yield* jeonGuSchemaNames("table"), [
         "jeongu_migrations",
         "jeongu_owner_title_locks",
+        "jeongu_review_transfers",
         "jeongu_rollover_epochs",
         "jeongu_settlement_holds",
         "jeongu_workflow_role_policies",
@@ -117,7 +118,15 @@ describe("JeonGuMigrations", () => {
       const key = (table: string, suffix: string, col: string, order = "ASC") => {
         return [`idx_jeongu_${table}_${suffix}`, `jeongu_${table}`, 0, 0, 1, col, order, "BINARY"];
       };
+      // One active handover per slice is what keeps a review with a single holder.
+      const activeTransfer = (col: string) =>
+        key("review_transfers", "active", col).with(2, 1).with(3, 1);
       assert.deepStrictEqual(keys, [
+        activeTransfer("origin_thread_id"),
+        activeTransfer("checkout"),
+        activeTransfer("anchor_path"),
+        key("review_transfers", "from", "from_thread_id"),
+        key("review_transfers", "to", "to_thread_id"),
         key("rollover_epochs", "thread_created", "thread_id"),
         key("rollover_epochs", "thread_created", "created_at", "DESC"),
         key("settlement_holds", "thread", "thread_id"),
