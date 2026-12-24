@@ -491,6 +491,16 @@ it.effect("refuses every review the server did not record as handed to this thre
         }),
       );
 
+      yield* refused(
+        "acts as the calling thread, which is here",
+        world.call(coordinator, "t3_thread_transfer", {
+          action: "hand_over_review",
+          environmentId: "environment:other",
+          targetThreadId: successor,
+          gitReview: review,
+        }),
+      );
+
       world.succeed(yield* world.handOver(coordinator, successor, review));
       yield* refused(outside, world.request(successor, world.reviewOf(sibling)));
       yield* refused(

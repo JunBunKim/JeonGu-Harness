@@ -189,9 +189,12 @@ const handedReview = (transfer: ReviewTransfer) => ({
   roundsUsed: transfer.roundsUsed,
 });
 
+const movesReview = ({ action }: { readonly action: string }) =>
+  action === "hand_over_review" || action === "take_back_review";
+
 /** Only the calling thread's own reviews move: `threadId` cannot name another holder. */
 const moveReview = Effect.fn("mcp.moveReview")(function* (input: {
-  readonly action: "hand_over_review" | "take_back_review";
+  readonly action: string;
   readonly threadId?: ThreadId | undefined;
   readonly targetThreadId?: ThreadId | undefined;
   readonly gitReview?: unknown;
@@ -322,50 +325,57 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         };
       }),
     ),
-    McpToolAccess.writesThreads(
-      (input) => [input.threadId, input.targetThreadId],
-      (input) =>
-        Effect.gen(function* () {
-          if (input.action === "hand_over_review" || input.action === "take_back_review")
-            return yield* moveReview({ ...input, action: input.action });
-          const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
-          const { threads, projection, caller } = yield* readThread(input.threadId);
-          const commandId = yield* newCommandId();
-          if (input.action === "merge_back") {
-            const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
-            yield* readThread(targetThreadId);
+    McpToolAccess.either(
+      (input) => movesReview(input),
+      McpToolAccess.onlyHere(
+        McpToolAccess.writesThreads(
+          (input) => [input.threadId, input.targetThreadId],
+          (input) => moveReview(input),
+        ),
+      ),
+      McpToolAccess.writesThreads(
+        (input) => [input.threadId, input.targetThreadId],
+        (input) =>
+          Effect.gen(function* () {
+            const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
+            const { threads, projection, caller } = yield* readThread(input.threadId);
+            const commandId = yield* newCommandId();
+            if (input.action === "merge_back") {
+              const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
+              yield* readThread(targetThreadId);
+              const result = yield* threads
+                .dispatch({
+                  type: "thread.merge_back",
+                  commandId,
+                  sourceThreadId: projection.thread.id,
+                  targetThreadId,
+                  sourcePoint,
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                })
+                .pipe(Effect.mapError(dispatchFailure));
+              return { sequence: result.sequence, targetThreadId };
+            }
+            const targetThreadId = ThreadId.make(`${commandId}:fork`);
+            if (caller !== undefined) {
+              yield* inheritRolePolicyForChild(caller.id, targetThreadId);
+            }
+            const title = firstLineTitle(input.title);
             const result = yield* threads
               .dispatch({
-                type: "thread.merge_back",
+                type: "thread.fork",
                 commandId,
                 sourceThreadId: projection.thread.id,
                 targetThreadId,
                 sourcePoint,
+                ...(title === undefined ? {} : { title }),
                 createdBy: "agent",
                 creationSource: "mcp",
               })
               .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence, targetThreadId };
-          }
-          const targetThreadId = ThreadId.make(`${commandId}:fork`);
-          if (caller !== undefined) {
-            yield* inheritRolePolicyForChild(caller.id, targetThreadId);
-          }
-          const title = firstLineTitle(input.title);
-          const result = yield* threads
-            .dispatch({
-              type: "thread.fork",
-              commandId,
-              sourceThreadId: projection.thread.id,
-              targetThreadId,
-              sourcePoint,
-              ...(title === undefined ? {} : { title }),
-              createdBy: "agent",
-              creationSource: "mcp",
-            })
-            .pipe(Effect.mapError(dispatchFailure));
-          return { sequence: result.sequence, targetThreadId };
-        }),
+          }),
+      ),
     ),
   ),
   t3_thread_configure: McpToolAccess.either(
