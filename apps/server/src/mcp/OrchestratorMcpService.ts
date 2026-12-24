@@ -140,6 +140,7 @@ import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
+import { answeredWithWorkOpen } from "../orchestration-v2/OutstandingWork.ts";
 import {
   delegatedTaskAwaitsWork,
   delegatedTaskResultRun,
@@ -763,9 +764,12 @@ function isTerminalTaskStatus(
 
 /** The parent has the child's answer: the task ended, or only work it left behind still runs. */
 function hasTaskAnswer(
-  result: Pick<OrchestratorMcpDelegateTaskResult, "status" | "outstandingWork">,
+  result: Pick<OrchestratorMcpDelegateTaskResult, "status" | "summary" | "outstandingWork">,
 ): boolean {
-  return isTerminalTaskStatus(result.status) || result.outstandingWork?.state === "pending";
+  return (
+    isTerminalTaskStatus(result.status) ||
+    (result.summary !== null && result.outstandingWork?.state === "pending")
+  );
 }
 
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
@@ -2322,6 +2326,7 @@ const make = Effect.gen(function* () {
     const blocks: Array<NonNullable<OrchestratorMcpDelegateTaskResult["blockedBy"]>[number]> = [];
     if (task.outstandingWork?.state === "pending") blocks.push("child_work_pending");
     if (task.outstandingWork?.state === "failed") blocks.push("child_work_failed");
+    if (task.outstandingWork?.state === "cancelled") blocks.push("child_work_cancelled");
     const reviewed = reviewedCommit(task.prompt);
     if (reviewed !== undefined) {
       const head = yield* gitDriver
@@ -2397,7 +2402,7 @@ const make = Effect.gen(function* () {
       childRun,
       heldForRestart ? taskResultRun : undefined,
     );
-    const answered = task.outstandingWork?.state === "pending";
+    const answered = answeredWithWorkOpen(task);
     const workState = answered
       ? "waiting_for_children"
       : task.result !== null
@@ -4699,7 +4704,7 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(threadManagementFailure));
       const status = result.run === null ? "idle" : runOutcome(result.run);
       // A task's first run carries no task id; the child's untagged runs continue that task
-      // until it has a result.
+      // until it has a result. A task with a result owes no completion wake.
       const taskId =
         result.run?.delegatedTaskId ??
         (target.thread.forkedFrom?.type === "node" ? target.thread.forkedFrom.nodeId : undefined);
@@ -4715,7 +4720,7 @@ const make = Effect.gen(function* () {
             task.threadId === parent.thread.id &&
             task.childThreadId === input.threadId &&
             task.completionDelivery?.state !== "disposed" &&
-            (result.run?.delegatedTaskId !== undefined || task.result === null),
+            task.result === null,
         );
       // A child waiting on a question or approval needs an answer, not a wake.
       const childRequests = ownedTask

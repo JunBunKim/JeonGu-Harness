@@ -107,8 +107,13 @@ interface ChildSpec {
   readonly status?: string;
   readonly reply?: string;
   readonly parentId?: string;
-  /** The parent's record of the delegated task: its status and the state of work it left open. */
-  readonly task?: { readonly status: string; readonly work: string };
+  /** The parent's records of the tasks it gave this child, oldest first; times are minutes. */
+  readonly tasks?: ReadonlyArray<{
+    readonly status: string;
+    readonly work?: string;
+    readonly started?: number;
+    readonly ended?: number;
+  }>;
 }
 
 const child = (spec: ChildSpec) =>
@@ -138,14 +143,17 @@ const child = (spec: ChildSpec) =>
         text: spec.reply,
       });
     }
-    if (spec.task !== undefined) {
+    for (const [index, task] of (spec.tasks ?? []).entries()) {
       yield* insert("orchestration_v2_projection_subagents", {
-        subagent_id: `${spec.id}-task`,
+        subagent_id: `${spec.id}-task-${index}`,
         thread_id: spec.parentId ?? PARENT,
         child_thread_id: tid,
         origin: "app_owned",
-        status: spec.task.status,
-        payload_json: { outstandingWork: { state: spec.task.work, items: [] } },
+        status: task.status,
+        started_at: at(task.started ?? spec.created),
+        completed_at: task.ended === undefined ? null : at(task.ended),
+        payload_json:
+          task.work === undefined ? {} : { outstandingWork: { state: task.work, items: [] } },
       });
     }
     return tid;
@@ -204,22 +212,57 @@ describe("turnReviewStatus", () => {
     ["no verdict line", { reply: "I accept this." }, "missing_verdict"],
     [
       "accepted with its child work still open",
-      { reply: "VERDICT: ACCEPT", task: { status: "waiting", work: "pending" } },
+      { reply: "VERDICT: ACCEPT", tasks: [{ status: "waiting", work: "pending" }] },
       "running",
     ],
     [
       "accepted before its child work failed",
-      { reply: "VERDICT: ACCEPT", task: { status: "failed", work: "failed" } },
+      { reply: "VERDICT: ACCEPT", tasks: [{ status: "failed", work: "failed", ended: 20 }] },
+      "missing_verdict",
+    ],
+    [
+      "accepted, then cancelled with its child work open",
+      {
+        reply: "VERDICT: ACCEPT",
+        tasks: [{ status: "interrupted", work: "cancelled", ended: 20 }],
+      },
+      "missing_verdict",
+    ],
+    [
+      "accepted, then cancelled before that answer was recorded",
+      { reply: "VERDICT: ACCEPT", tasks: [{ status: "interrupted", ended: 20 }] },
+      "missing_verdict",
+    ],
+    [
+      "accepted again after its child work failed",
+      {
+        reply: "VERDICT: ACCEPT",
+        tasks: [
+          { status: "failed", work: "failed", ended: 20 },
+          { status: "completed", started: 21, ended: 22 },
+        ],
+      },
+      "accepted",
+    ],
+    [
+      "accepted by a follow-up that began before the child work failed",
+      {
+        reply: "VERDICT: ACCEPT",
+        tasks: [
+          { status: "failed", work: "failed", ended: 20 },
+          { status: "completed", started: 15, ended: 16 },
+        ],
+      },
       "missing_verdict",
     ],
     [
       "accepted and its child work ended",
-      { reply: "VERDICT: ACCEPT", task: { status: "completed", work: "completed" } },
+      { reply: "VERDICT: ACCEPT", tasks: [{ status: "completed", work: "completed", ended: 20 }] },
       "accepted",
     ],
     [
       "rejected with its child work still open",
-      { reply: "VERDICT: REJECT", task: { status: "waiting", work: "pending" } },
+      { reply: "VERDICT: REJECT", tasks: [{ status: "waiting", work: "pending" }] },
       "rejected",
     ],
     [
@@ -355,7 +398,7 @@ describe("turnReviewStatus", () => {
             created: 10,
             brief: brief(HASH_A),
             reply: "VERDICT: ACCEPT",
-            task: { status: "failed", work: "failed" },
+            tasks: [{ status: "failed", work: "failed", ended: 11 }],
           }),
           child({ id: "fresh", created: 12, brief: brief(HASH_A), reply: "VERDICT: ACCEPT" }),
         ]),

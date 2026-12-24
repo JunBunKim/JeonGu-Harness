@@ -16,7 +16,10 @@ import {
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -444,14 +447,31 @@ const cancelBackgroundOnlyTask = (
         if (answer !== undefined) {
           assert.deepEqual(before.blockedBy, ["child_work_pending"]);
           // An explicit wait on the child still waits for everything it started.
-          const barrier = yield* TestClock.withLive(
-            service.waitForThread(scope, {
+          const clock = yield* Clock.Clock;
+          const timeoutMs = 1_000;
+          const waitsOnClock = yield* Deferred.make<void>();
+          const barrier = yield* service
+            .waitForThread(scope, {
               threadId: task.childThreadId!,
-              timeoutMs: 1_000,
+              timeoutMs,
               untilDelegatedWorkSettled: true,
-            }),
-          );
-          assert.isTrue(barrier.timedOut);
+            })
+            .pipe(
+              Effect.provideService(Clock.Clock, {
+                ...clock,
+                // Database reads before the wait sleep too, for their own query timeouts.
+                sleep: (duration) =>
+                  (Duration.toMillis(duration) === timeoutMs
+                    ? Deferred.succeed(waitsOnClock, undefined)
+                    : Effect.void
+                  ).pipe(Effect.andThen(clock.sleep(duration))),
+              }),
+              Effect.forkChild,
+            );
+          // A wait that lets go early never reaches its timeout.
+          yield* Effect.raceFirst(Deferred.await(waitsOnClock), Fiber.await(barrier));
+          yield* TestClock.adjust(timeoutMs);
+          assert.isTrue((yield* Fiber.join(barrier)).timedOut);
         }
         if (cancelAt === "never") return { scope, taskId: task.id, settled: undefined };
 
@@ -556,7 +576,7 @@ const cancelBackgroundOnlyTask = (
         if (answer !== undefined) {
           assert.equal(settledTask?.result, answer);
           assert.equal(settledTask?.outstandingWork?.state, "cancelled");
-          assert.isUndefined(after.blockedBy);
+          assert.deepEqual(after.blockedBy, ["child_work_cancelled"]);
         }
 
         return { scope, taskId: task.id, settled: settledTask };

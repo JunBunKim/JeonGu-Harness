@@ -720,8 +720,9 @@ export interface ReviewRecord extends ReviewRun {
   readonly userText?: string | undefined;
   readonly assistantText: string;
   /**
-   * Work the review left running when it answered: still `open`, or `failed` with no answer since.
-   * `t3_registry` does not read this, so the Python gate can pass a review this one holds.
+   * Whether the review's task still has work `open`, or `failed` or was cancelled after the reviewer
+   * answered, with no answer since. `t3_registry` does not read this, so the Python gate can pass a
+   * review this one holds.
    */
   readonly childWork?: "open" | "failed";
 }
@@ -865,17 +866,28 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
     truthy(parentThreadId) && tables.has("orchestration_v2_projection_subagents")
       ? yield* query(
           sql,
-          `SELECT status, json_extract(payload_json, '$.outstandingWork.state') AS work
+          `SELECT status, started_at, completed_at
            FROM orchestration_v2_projection_subagents
            WHERE thread_id = ? AND child_thread_id = ? AND origin = 'app_owned'
            ORDER BY rowid DESC`,
           [parentThreadId, childId],
         )
       : [];
-  // Any task of this child may still change what it reported; a failure counts for its latest one.
+  // Any task of this child may still change what it reported. Only a task that began after another
+  // one failed or was cancelled, and completed, can make up for it.
   const childWork = tasks.some((task) => RUNNING_STATUSES.has(String(task.status)))
     ? ("open" as const)
-    : tasks[0]?.work === "failed"
+    : tasks.some(
+          (task, index) =>
+            ABORTED_STATUSES.has(String(task.status)) &&
+            !tasks
+              .slice(0, index)
+              .some(
+                (later) =>
+                  later.status === "completed" &&
+                  (asText(later.started_at) ?? "") > (asText(task.completed_at) ?? "9999"),
+              ),
+        )
       ? ("failed" as const)
       : undefined;
   let executedModel: string | null = asText(rpayload.executedModel);
@@ -1489,7 +1501,7 @@ function missingVerdictLine(cls: Classified): string {
   const lostWork = cls.missingVerdict.filter((record) => record.childWork === "failed");
   if (lostWork.length > 0) {
     return (
-      `BLOCKED: MISSING_VERDICT_LINE ${DASH} Review(s) ${ids(lostWork).join(",")} answered, but work they left running failed or was lost. ` +
+      `BLOCKED: MISSING_VERDICT_LINE ${DASH} Review(s) ${ids(lostWork).join(",")} answered, but their task was cancelled or work they left running failed or was lost. ` +
       "Way out: retry the cross-family review on the same hash."
     );
   }

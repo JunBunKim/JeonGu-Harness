@@ -858,6 +858,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
 
             task = {
               ...answered,
+              status: "interrupted",
+              completedAt: EPOCH,
+              outstandingWork: { state: "cancelled", items: [{ ...item, status: "cancelled" }] },
+            };
+            const cancelled = yield* service.taskStatus(scope, taskId);
+            assert.deepInclude(cancelled, {
+              status: "interrupted",
+              blockedBy: ["child_work_cancelled"],
+            });
+
+            task = {
+              ...answered,
               status: "completed",
               completedAt: EPOCH,
               outstandingWork: { state: "completed", items: [{ ...item, status: "completed" }] },
@@ -1149,6 +1161,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       const taskId = NodeId.make("node:mcp-next-task");
       let finished = false;
       let firstRun = false;
+      let answered = false;
       let pendingRequest: "live" | "message" | null = null;
       const parentProjection = () =>
         makeThreadProjection(parentThreadId, {
@@ -1158,8 +1171,16 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
               threadId: parentThreadId,
               childThreadId,
               model: "gpt-5.6-terra",
-              status: finished ? "completed" : "running",
-              result: finished ? "done" : null,
+              status: finished ? "completed" : answered ? "waiting" : "running",
+              result: finished || answered ? "done" : null,
+              ...(answered
+                ? {
+                    outstandingWork: {
+                      state: "pending",
+                      items: [{ id: "s", kind: "command", label: "rg", status: "running" }],
+                    },
+                  }
+                : {}),
               completionDelivery: { state: "pending", observedByRunId: null },
             }),
           ],
@@ -1232,6 +1253,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const working = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.equal(working.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
         pendingRequest = null;
+
+        // The parent already has this follow-up's answer, so no completion wake is coming.
+        answered = true;
+        const answeredWait = yield* service.waitForThread(scope, { threadId: childThreadId });
+        assert.isTrue(answeredWait.timedOut);
+        assert.notProperty(answeredWait, "next");
+        answered = false;
 
         firstRun = true;
         const first = yield* service.waitForThread(scope, { threadId: childThreadId });

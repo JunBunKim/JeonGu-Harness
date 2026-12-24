@@ -364,6 +364,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
       Schema.Literals([
         "child_work_pending",
         "child_work_failed",
+        "child_work_cancelled",
         "reviewed_commit_changed",
         "reviewed_commit_unverified",
       ]),
