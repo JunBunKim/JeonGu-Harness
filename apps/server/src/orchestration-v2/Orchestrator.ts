@@ -210,10 +210,12 @@ import {
 } from "./RestartBackgroundNote.ts";
 import {
   advanceOutstandingItems,
+  answeredWithWorkOpen,
   failedWorkNotice,
   heldChildWork,
   pendingWorkNotice,
   unhandledItems,
+  wokenWorkRunIds,
 } from "./OutstandingWork.ts";
 import {
   isBufferedProviderNotification,
@@ -1250,9 +1252,9 @@ const parentTaskSyncRetry = Schedule.exponential("1 second").pipe(
 
 /** The task has something to deliver: it ended, or it answered while its child work still runs. */
 function isAnsweredDelegatedTask(
-  task: Pick<OrchestrationV2Subagent, "status" | "outstandingWork">,
+  task: Pick<OrchestrationV2Subagent, "status" | "result" | "outstandingWork">,
 ): boolean {
-  return isTerminalDelegatedTaskStatus(task.status) || task.outstandingWork?.state === "pending";
+  return isTerminalDelegatedTaskStatus(task.status) || answeredWithWorkOpen(task);
 }
 
 function isTerminalDelegatedTaskStatus(status: OrchestrationV2Subagent["status"]): boolean {
@@ -12148,6 +12150,51 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /**
+   * The child's tasks a provider wake or a limit continuation may carry on, best first: the ones
+   * whose runs left that work, then for a wake no follow-up's run left, the latest one.
+   */
+  const readContinuableTaskIds = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    runId: RunId,
+    originalId: NodeId,
+  ) {
+    const continuedRunId = command.usageLimitContinuationOfRunId;
+    if (command.notification === undefined && continuedRunId === undefined) return [];
+    const records = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs", "messages", "providerThreads", "turnItems"], {
+        delegatedTaskMessagesOnly: true,
+        turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+        turnItemStatuses: ["pending", "running", "waiting"],
+      })
+      .pipe(mapDispatchError(command));
+    const workRunIds = [
+      ...(continuedRunId === undefined
+        ? wokenWorkRunIds(records.providerThreads, records.turnItems)
+        : [continuedRunId]),
+    ];
+    const followupIds = [
+      ...new Set(
+        records.runs
+          .filter((row) => row.id !== runId)
+          .toSorted((a, b) => b.ordinal - a.ordinal)
+          .flatMap((row) => row.delegatedTaskId ?? []),
+      ),
+    ];
+    const followupOf = new Map(
+      followupIds.flatMap((id) => delegatedTaskRuns(records, id).map((row) => [row.id, id])),
+    );
+    const owners = new Set(workRunIds.map((id) => followupOf.get(id) ?? originalId));
+    const owningFollowupIds = followupIds.filter((id) => owners.has(id));
+    return [
+      ...owningFollowupIds,
+      ...(owners.has(originalId) ? [originalId] : []),
+      ...(continuedRunId === undefined && owningFollowupIds.length === 0
+        ? [...followupIds.slice(0, 1), originalId]
+        : []),
+    ];
+  });
+
   const recordSubagentFollowup = Effect.fnUntraced(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -12195,53 +12242,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (row) => row.id === message.runId,
       );
     if (run === undefined || run.delegatedTaskId !== undefined) return;
-    // A wake continues the follow-up whose run started the held work, else the latest, while it
-    // is open, as it continues the original task.
-    let latestFollowupId: NodeId | undefined;
-    if (command.notification !== undefined) {
-      const records = yield* projectionStore
-        .getThreadRecords(command.threadId, ["runs", "providerThreads"])
-        .pipe(mapDispatchError(command));
-      const workRunIds = new Set(
-        records.providerThreads.flatMap((thread) =>
-          (thread.pendingBackgroundTasks ?? []).flatMap((task) =>
-            task.runId !== undefined && backgroundWorkHoldsCompletion([task]) ? [task.runId] : [],
-          ),
-        ),
-      );
-      const followups = records.runs
-        .filter((row) => row.id !== run.id && row.delegatedTaskId !== undefined)
-        .toSorted((a, b) => b.ordinal - a.ordinal);
-      latestFollowupId = (followups.find((row) => workRunIds.has(row.id)) ?? followups[0])
-        ?.delegatedTaskId;
-    }
+    const originalId = child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined;
+    if (originalId === undefined) return;
+    const continuable = yield* readContinuableTaskIds(command, run.id, originalId);
     const parent = yield* projectionStore
       .getThreadRecords(parentThreadId, ["runs", "subagents"], {
         // Every run followUpOwnerRun can pick, so a long parent's history stays unread.
         runStatuses: ["preparing", "starting", "running", "waiting"],
         includeLatestExecutedRun: true,
-        subagentIds: [
-          ...(child.forkedFrom?.type === "node" ? [child.forkedFrom.nodeId] : []),
-          ...(latestFollowupId === undefined ? [] : [latestFollowupId]),
-        ],
+        subagentIds: [originalId, ...continuable],
       })
       .pipe(mapDispatchError(command));
-    const original = parent.subagents.find(
-      (task) =>
-        task.origin === "app_owned" &&
-        task.childThreadId === child.id &&
-        task.id === (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined),
-    );
+    const childTask = (id: NodeId) =>
+      parent.subagents.find(
+        (task) => task.id === id && task.origin === "app_owned" && task.childThreadId === child.id,
+      );
+    const original = childTask(originalId);
     if (original === undefined || original.result === null) return;
-    const openFollowup = parent.subagents.find(
-      (task) =>
-        task.id === latestFollowupId &&
-        task.origin === "app_owned" &&
-        task.childThreadId === child.id &&
-        task.cancelledRunId === undefined &&
-        task.result === null,
-    );
-    if (openFollowup !== undefined) {
+    const continued = continuable
+      .flatMap((id) => childTask(id) ?? [])
+      .find(
+        (task) =>
+          task.cancelledRunId === undefined && (task.result === null || answeredWithWorkOpen(task)),
+      );
+    // A run without a task id already belongs to the original.
+    if (continued?.id === originalId) return;
+    if (continued !== undefined) {
       yield* emit(
         events,
         command,
@@ -12250,7 +12276,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: child.id,
         runId: run.id,
         occurredAt: message.createdAt,
-        payload: { ...run, delegatedTaskId: openFollowup.id },
+        payload: { ...run, delegatedTaskId: continued.id },
       });
       return;
     }
@@ -12280,6 +12306,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       status: run.status === "queued" ? (run.queueHeld === true ? "idle" : "pending") : "running",
       progress: undefined,
       cancelledRunId: undefined,
+      outstandingWork: undefined,
       result: null,
       startedAt: now,
       completedAt: null,
@@ -18522,7 +18549,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : unhandledItems(
               items,
               sameAnswer ? undefined : childControls.runs.find((run) => run.id === result.runId),
-              outcome === "completed" && childRun.id !== sentAnswer?.runId ? childRun : undefined,
             );
         outstandingWork = {
           state: cancelled ? "cancelled" : unhandled.length === 0 ? "completed" : "failed",

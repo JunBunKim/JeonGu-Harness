@@ -1,10 +1,12 @@
 /** Child work still running when a delegated task's answer was recorded, and how it ended. */
 import type {
   OrchestrationV2OutstandingWork,
+  OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
+  RunId,
 } from "@t3tools/contracts";
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -19,6 +21,11 @@ interface ChildWork {
   >;
 }
 
+/** The child answered this task, and work it left open still runs. */
+export const answeredWithWorkOpen = (
+  task: Pick<OrchestrationV2Subagent, "result" | "outstandingWork">,
+): boolean => task.result !== null && task.outstandingWork?.state === "pending";
+
 const MAX_LABEL_CHARS = 120;
 const MAX_LISTED_ITEMS = 5;
 
@@ -26,6 +33,37 @@ const label = (text: string) => {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length <= MAX_LABEL_CHARS ? line : `${line.slice(0, MAX_LABEL_CHARS - 1)}…`;
 };
+
+const itemRecording = (
+  task: OrchestrationV2PendingBackgroundTask,
+  items: ReadonlyArray<OrchestrationV2TurnItem>,
+) => {
+  const key = task.nativeItemId ?? task.taskId;
+  return items.find((row) =>
+    task.itemId === undefined
+      ? row.id === key || row.nativeItemRef?.nativeId === key
+      : row.id === task.itemId,
+  );
+};
+
+/**
+ * The runs that started the work a provider wake reports. Adapters list ended work until its wake
+ * is handled, so when any listed work has ended, the wake is not for work that still runs.
+ */
+export function wokenWorkRunIds(
+  providerThreads: ReadonlyArray<Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks">>,
+  activeItems: ReadonlyArray<OrchestrationV2TurnItem>,
+): ReadonlySet<RunId> {
+  const held = providerThreads
+    .flatMap((thread) => thread.pendingBackgroundTasks ?? [])
+    .filter((task) => backgroundWorkHoldsCompletion([task]));
+  const ended = held.filter((task) => itemRecording(task, activeItems) === undefined);
+  return new Set(
+    (ended.length > 0 ? ended : held).flatMap((task) =>
+      task.runId === undefined ? [] : [task.runId],
+    ),
+  );
+}
 
 /** The work `delegatedTaskProgress` waits on, for the runs `ownsRun` accepts. */
 export function heldChildWork(
@@ -54,12 +92,7 @@ export function heldChildWork(
       status: "running" as const,
     })),
     ...background.map((task) => {
-      const key = task.nativeItemId ?? task.taskId;
-      const item = activeItems.find((row) =>
-        task.itemId === undefined
-          ? row.id === key || row.nativeItemRef?.nativeId === key
-          : row.id === task.itemId,
-      );
+      const item = itemRecording(task, activeItems);
       const itemId = item?.id ?? task.itemId;
       return {
         id: task.taskId,
@@ -133,24 +166,22 @@ export function advanceOutstandingItems(
 }
 
 /**
- * Ended work that keeps the answer from being used. A failure counts as handled only when the
- * answer comes from a run that started after it; other endings, once the child completed a run
- * after them.
+ * Work that ended without completing and keeps the answer from being used. Only an answer from a
+ * run that started after the work ended can account for it; a run that says nothing new does not.
  */
 export function unhandledItems(
   items: ReadonlyArray<OutstandingItem>,
   answeredBy: Pick<OrchestrationV2Run, "startedAt"> | undefined,
-  lastCompleted: Pick<OrchestrationV2Run, "completedAt"> | undefined,
 ): ReadonlyArray<OutstandingItem> {
-  return items.filter((item) => {
-    if (item.status === "completed" || item.status === "running") return false;
-    const at = item.status === "failed" ? answeredBy?.startedAt : lastCompleted?.completedAt;
-    return (
-      at == null ||
-      item.endedAt === undefined ||
-      DateTime.toEpochMillis(at) < Date.parse(item.endedAt)
-    );
-  });
+  const startedAt = answeredBy?.startedAt;
+  return items.filter(
+    (item) =>
+      item.status !== "completed" &&
+      item.status !== "running" &&
+      (startedAt == null ||
+        item.endedAt === undefined ||
+        DateTime.toEpochMillis(startedAt) < Date.parse(item.endedAt)),
+  );
 }
 
 const listed = (items: ReadonlyArray<string>) =>

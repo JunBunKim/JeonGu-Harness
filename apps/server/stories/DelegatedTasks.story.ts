@@ -253,20 +253,26 @@ describe("Spec: Answers Recorded Before Their Child Work Ends", () => {
   const wakes = (projection: OrchestrationV2ThreadProjection) =>
     projection.messages.filter((message) => message.delegatedCompletion !== undefined).length;
 
-  const answersWithCommandOpen = (parent: ThreadId, child: ThreadId) => [
+  const command = (
+    child: ThreadId,
+    id: string,
+    status: "running" | "completed" | "failed" | "interrupted",
+  ) => Provider.commandItem(child, { id, command: "rg --files", status });
+
+  const lint = { taskId: "leftover-lint", kind: "command", awaited: true } as const;
+
+  const answersWithCommandOpen = (
+    parent: ThreadId,
+    child: ThreadId,
+    open: ReadonlyArray<typeof leftover | typeof lint> = [leftover],
+  ) => [
     Story.runningTurn(parent, "delegate a review"),
     Story.when(Thread.delegate(parent, "review diff", { as: child })),
     Story.turnStarts(child, /review diff/),
     Story.emit(Provider.turnCompleted(parent)),
-    Story.emit(
-      Provider.commandItem(child, {
-        id: leftover.taskId,
-        command: "rg --files",
-        status: "running",
-      }),
-    ),
+    ...open.map(({ taskId }) => Story.emit(command(child, taskId, "running"))),
     Story.emit(Provider.assistantMessage(child, answer)),
-    Story.emit(Provider.backgroundTasks(child, [leftover])),
+    Story.emit(Provider.backgroundTasks(child, open)),
     Story.emit(Provider.turnCompleted(child)),
   ];
 
@@ -294,13 +300,7 @@ describe("Spec: Answers Recorded Before Their Child Work Ends", () => {
           );
         }),
 
-        Story.emit(
-          Provider.commandItem(child, {
-            id: leftover.taskId,
-            command: "rg --files",
-            status: outcome,
-          }),
-        ),
+        Story.emit(command(child, leftover.taskId, outcome)),
         Story.emit(Provider.backgroundTasks(child, [])),
         Story.projection(parent, (p) => {
           const task = p.subagents[0];
@@ -317,13 +317,21 @@ describe("Spec: Answers Recorded Before Their Child Work Ends", () => {
   );
 
   it.effect.each([
-    { id: "quiet", helper: "completed", reply: undefined, status: "completed" },
-    { id: "unanswered", helper: "failed", reply: undefined, status: "failed" },
+    { id: "quiet", helper: "completed", reply: undefined, status: "completed", work: "completed" },
+    { id: "unanswered", helper: "failed", reply: undefined, status: "failed", work: "failed" },
+    {
+      id: "unconfirmed",
+      helper: "interrupted",
+      reply: undefined,
+      status: "interrupted",
+      work: "failed",
+    },
     {
       id: "revised",
       helper: "failed",
       reply: "The search crashed.\n\nVERDICT: REJECT",
       status: "completed",
+      work: "completed",
     },
   ] as const)(
     "a $helper helper leaves a $id answer $status and wakes for new answers only",
@@ -348,7 +356,9 @@ describe("Spec: Answers Recorded Before Their Child Work Ends", () => {
         Story.emit(
           row.helper === "failed"
             ? Provider.turnFailed(helper, { message: "search crashed" })
-            : Provider.turnCompleted(helper),
+            : row.helper === "interrupted"
+              ? Provider.turnInterrupted(helper)
+              : Provider.turnCompleted(helper),
         ),
         Story.turnStarts(child),
         // The helper has ended, but the child may still change its answer.
@@ -369,7 +379,7 @@ describe("Spec: Answers Recorded Before Their Child Work Ends", () => {
           assert.equal(task?.status, row.status);
           assert.isTrue(task?.result?.startsWith(row.reply ?? answer));
           assert.equal(task?.completionDelivery?.state, "delivered");
-          assert.equal(task?.outstandingWork?.state, row.status);
+          assert.equal(task?.outstandingWork?.state, row.work);
           assert.equal(task?.outstandingWork?.items[0]?.status, row.helper);
           assert.equal(wakes(p), wakeCount);
         }),
@@ -431,20 +441,18 @@ describe("Spec: Answers Recorded Before Their Child Work Ends", () => {
   it.effect("a wake still queued when the open work ends tells the final state once", () => {
     const parent = Thread.ref("busy-parent");
     const child = Thread.ref("busy-child");
-    const command = (status: "running" | "completed") =>
-      Provider.commandItem(child, { id: leftover.taskId, command: "rg --files", status });
     return story(
       Story.runningTurn(parent, "delegate a review"),
       Story.when(Thread.delegate(parent, "review diff", { as: child })),
       Story.turnStarts(child, /review diff/),
-      Story.emit(command("running")),
+      Story.emit(command(child, leftover.taskId, "running")),
       Story.emit(Provider.assistantMessage(child, answer)),
       Story.emit(Provider.backgroundTasks(child, [leftover])),
       Story.emit(Provider.turnCompleted(child)),
       Story.call(Provider.steerTurn, { threadId: parent, text: /rg --files/ }),
       Story.fail(Provider.steerTurn, Provider.steerDeclined()),
 
-      Story.emit(command("completed")),
+      Story.emit(command(child, leftover.taskId, "completed")),
       Story.emit(Provider.backgroundTasks(child, [])),
       Story.emit(Provider.turnCompleted(parent)),
       Story.turnStarts(parent, /\[completed\][\s\S]*VERDICT: ACCEPT$/),
@@ -497,6 +505,7 @@ describe("Spec: Answers Recorded Before Their Child Work Ends", () => {
       Story.when(Thread.send(child, "check the tests too")),
       Story.turnStarts(child, "check the tests too"),
       Story.emit(Provider.assistantMessage(child, "TESTS_CHECKED")),
+      Story.emit(Provider.backgroundTasks(child, [leftover])),
       Story.emit(Provider.turnCompleted(child)),
       Story.turnStarts(parent, /TESTS_CHECKED/),
       Story.emit(Provider.turnCompleted(parent)),
@@ -509,6 +518,181 @@ describe("Spec: Answers Recorded Before Their Child Work Ends", () => {
           ],
         );
         assert.equal(wakes(p), 2);
+      }),
+
+      Story.emit(command(child, leftover.taskId, "failed")),
+      Story.emit(Provider.backgroundTasks(child, [])),
+      Story.projection(parent, (p) => {
+        assert.sameDeepMembers(
+          p.subagents.map((task) => [task.status, task.outstandingWork?.state]),
+          [
+            ["failed", "failed"],
+            ["completed", undefined],
+          ],
+        );
+      }),
+    );
+  });
+
+  it.effect("a confirmation sent after the open work failed is not blocked by that failure", () => {
+    const parent = Thread.ref("confirm-parent");
+    const child = Thread.ref("confirm-child");
+    return story(
+      ...answersWithCommandOpen(parent, child),
+      Story.turnStarts(parent, /VERDICT: ACCEPT/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(command(child, leftover.taskId, "failed")),
+      Story.emit(Provider.backgroundTasks(child, [])),
+
+      Story.when(
+        Thread.send(child, "The search failed. Does your review stand?", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: parent,
+        }),
+      ),
+      Story.turnStarts(child, /Does your review stand/),
+      Story.emit(Provider.assistantMessage(child, "It stands.\n\nVERDICT: ACCEPT")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /\[completed\][\s\S]*It stands/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        assert.sameDeepMembers(
+          p.subagents.map((task) => [task.status, task.outstandingWork?.state]),
+          [
+            ["failed", "failed"],
+            ["completed", undefined],
+          ],
+        );
+      }),
+    );
+  });
+
+  const providerWake = (child: ThreadId, text: string) =>
+    Thread.queue(child, text, {
+      createdBy: "agent",
+      creationSource: "provider",
+      notification: {
+        source: { kind: "command", commandCount: 1 },
+        outcome: "completed",
+        summary: text,
+      },
+    });
+
+  it.effect.each([
+    { id: "silent", reply: undefined, wakeCount: 1 },
+    { id: "revising", reply: "The search found a leak.\n\nVERDICT: REJECT", wakeCount: 2 },
+  ] as const)("a provider's $id wake continues the answered task", (row) => {
+    const parent = Thread.ref(`provider-wake-parent-${row.id}`);
+    const child = Thread.ref(`provider-wake-child-${row.id}`);
+    return story(
+      ...answersWithCommandOpen(parent, child),
+      Story.turnStarts(parent, /VERDICT: ACCEPT/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.emit(command(child, leftover.taskId, "completed")),
+      Story.when(providerWake(child, "Search finished")),
+      Story.turnStarts(child, /Search finished/),
+      Story.projection(parent, (p) => {
+        assert.deepEqual(
+          p.subagents.map((task) => [task.status, task.result]),
+          [["waiting", answer]],
+        );
+      }),
+      ...(row.reply === undefined ? [] : [Story.emit(Provider.assistantMessage(child, row.reply))]),
+      Story.emit(Provider.backgroundTasks(child, [])),
+      Story.emit(Provider.turnCompleted(child)),
+      ...(row.reply === undefined
+        ? []
+        : [
+            Story.turnStarts(parent, /VERDICT: REJECT/),
+            Story.emit(Provider.turnCompleted(parent)),
+          ]),
+      Story.projection(parent, (p) => {
+        assert.deepEqual(
+          p.subagents.map((task) => [task.status, task.result, task.outstandingWork?.state]),
+          [["completed", row.reply ?? answer, "completed"]],
+        );
+        assert.equal(wakes(p), row.wakeCount);
+      }),
+    );
+  });
+
+  it.effect("each provider wake continues the task whose run left the work that ended", () => {
+    const parent = Thread.ref("two-owners-parent");
+    const child = Thread.ref("two-owners-child");
+    const results = (p: OrchestrationV2ThreadProjection) =>
+      p.subagents.map((task) => [task.status, task.result]);
+    return story(
+      ...answersWithCommandOpen(parent, child),
+      Story.turnStarts(parent, /VERDICT: ACCEPT/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.send(child, "lint it too")),
+      Story.turnStarts(child, "lint it too"),
+      Story.emit(command(child, lint.taskId, "running")),
+      Story.emit(Provider.assistantMessage(child, "LINT_STARTED")),
+      Story.emit(Provider.backgroundTasks(child, [leftover, lint])),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /LINT_STARTED/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      // The first answer's command ends while the follow-up's still runs.
+      Story.emit(command(child, leftover.taskId, "completed")),
+      Story.when(providerWake(child, "Search finished")),
+      Story.turnStarts(child, /Search finished/),
+      Story.emit(Provider.assistantMessage(child, "SEARCH_REVIEWED")),
+      Story.emit(Provider.backgroundTasks(child, [lint])),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /SEARCH_REVIEWED/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        assert.sameDeepMembers(results(p), [
+          ["completed", "SEARCH_REVIEWED"],
+          ["waiting", "LINT_STARTED"],
+        ]);
+      }),
+
+      Story.emit(command(child, lint.taskId, "completed")),
+      Story.when(providerWake(child, "Lint finished")),
+      Story.turnStarts(child, /Lint finished/),
+      Story.emit(Provider.assistantMessage(child, "LINT_CLEAN")),
+      Story.emit(Provider.backgroundTasks(child, [])),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /LINT_CLEAN/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        assert.sameDeepMembers(results(p), [
+          ["completed", "SEARCH_REVIEWED"],
+          ["completed", "LINT_CLEAN"],
+        ]);
+        assert.equal(wakes(p), 4);
+      }),
+    );
+  });
+
+  it.effect("a new answer does not cover work that stopped after its turn began", () => {
+    const parent = Thread.ref("overlap-parent");
+    const child = Thread.ref("overlap-child");
+    return story(
+      ...answersWithCommandOpen(parent, child, [leftover, lint]),
+      Story.turnStarts(parent, /VERDICT: ACCEPT/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.emit(command(child, leftover.taskId, "completed")),
+      Story.when(providerWake(child, "Search finished")),
+      Story.turnStarts(child, /Search finished/),
+      Story.advance("1 second"),
+      Story.emit(command(child, lint.taskId, "interrupted")),
+      Story.emit(Provider.assistantMessage(child, "Still fine.\n\nVERDICT: ACCEPT")),
+      Story.emit(Provider.backgroundTasks(child, [])),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /Still fine[\s\S]*cannot authorize a merge/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        assert.deepEqual(
+          p.subagents.map((task) => [task.status, task.outstandingWork?.state]),
+          [["interrupted", "failed"]],
+        );
       }),
     );
   });

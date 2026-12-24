@@ -62,8 +62,8 @@ A delegated task's answer and its end are separate milestones too. The answer go
 the child's turn ends, but the task stays `waiting` while work the child started still runs. Every
 reader already refuses to treat an active task as done, so an early answer cannot pass for a
 finished one. The parent is woken again only for a changed answer, sent once the child is quiet.
-Work that fails after the answer blocks it until the child answers knowing that, or a new review
-replaces it. Waiting on a child with `untilDelegatedWorkSettled` still waits for all of it.
+Work that fails, stops or is cancelled after the answer blocks it until the child answers in a turn
+that began after that, or a new review replaces it. Waiting on a child with `untilDelegatedWorkSettled` still waits for all of it.
 
 Checkpoints use hidden Git refs so workspace snapshots never add commits to the user's branch.
 Reverting a checkpoint must coordinate workspace state with the provider conversation: if the
