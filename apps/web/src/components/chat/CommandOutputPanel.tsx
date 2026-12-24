@@ -1,7 +1,8 @@
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { TERMINAL_PALETTES, terminalOutputSpans } from "@t3tools/shared/terminalOutput";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { Atom } from "effect/reactivity";
 import { T, Var, useGT } from "gt-react";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
@@ -13,10 +14,12 @@ import { useTheme } from "../../hooks/useTheme";
 import { serverEnvironment } from "../../state/server";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
+import { openCommandOutputAtom } from "../../state/work";
 import type { TurnItemSource } from "./timelineRowContext";
 import { isPressMove } from "~/lib/pressPointer";
 
 const FOLLOW_SLACK_PX = 8;
+const NO_OPEN_OUTPUT_ATOM = Atom.make(null);
 
 const commandOutputStreamingAtomFamily = Atom.family((environmentId: EnvironmentId) =>
   Atom.make(
@@ -44,6 +47,11 @@ export function CommandOutputPanel(props: {
   readonly source?: TurnItemSource["commandOutput"] | undefined;
 }) {
   const input = { threadId: props.threadId, itemId: props.itemId };
+  useAtomMount(
+    props.source
+      ? NO_OPEN_OUTPUT_ATOM
+      : openCommandOutputAtom(scopeThreadRef(props.environmentId, props.threadId), props.itemId),
+  );
   const { data, error } = useEnvironmentQuery<CommandOutputView, unknown>(
     props.source
       ? props.source(input)
