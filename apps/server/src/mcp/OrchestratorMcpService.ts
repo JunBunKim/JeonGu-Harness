@@ -201,7 +201,8 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
-import { prepareCheck, cleanRevision } from "../peer/automaticDelegation.ts";
+import { prepareCheck } from "../peer/automaticDelegation.ts";
+import { InspectTest, verifyCheckout } from "../peer/checkCapacity.ts";
 
 const HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE =
   /^[ \t]*(?:PROPOSAL_SHA256|PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
@@ -1670,6 +1671,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+  const inspectTest = yield* InspectTest;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const reviewHandoff = yield* ReviewHandoff.ReviewHandoff;
@@ -3642,12 +3644,13 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      if (input.repositoryCheck) {
+      const verifySource = Effect.gen(function* () {
+        if (!input.repositoryCheck || isRetryOfAcceptedDelegation) return;
         const cwd = yield* parentWorkspaceCwd(parent);
-        const file = input.repositoryCheck.kind === "test" ? input.repositoryCheck.file : undefined;
-        const sourceVerified =
-          isRetryOfAcceptedDelegation ||
-          (!!cwd && (yield* cleanRevision(gitDriver, cwd, file)) === input.repositoryCheck.commit);
+        if (!cwd) return yield* failure("invalid_request", "The check needs a local checkout.");
+        yield* verifyCheckout(gitDriver, inspectTest, cwd, input.repositoryCheck);
+      });
+      if (input.repositoryCheck) {
         const eligible =
           !rolePolicy &&
           !scope.client &&
@@ -3659,7 +3662,7 @@ const make = Effect.gen(function* () {
           input,
           parent.thread.projectId,
           eligible && !isRetryOfAcceptedDelegation,
-          sourceVerified,
+          verifySource,
         );
         if (remote)
           return yield* input.mode === "wait"
@@ -3835,6 +3838,7 @@ const make = Effect.gen(function* () {
       }
       const effectiveRole = input.gitReview !== undefined ? "review" : input.role;
       const parentNodeId = parentRun.rootNodeId;
+      if (input.repositoryCheck) yield* verifySource;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>

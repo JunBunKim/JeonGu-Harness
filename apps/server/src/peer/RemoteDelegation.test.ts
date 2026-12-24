@@ -41,7 +41,7 @@ import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { CheckCapacity } from "./checkCapacity.ts";
+import { CheckCapacity, InspectTest, type TestInspector } from "./checkCapacity.ts";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -262,6 +262,7 @@ const boxProjects: ReadonlyArray<Project> = [
 
 interface BoxOptions {
   readonly capacity?: Effect.Effect<boolean>;
+  readonly inspectTest?: TestInspector;
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly workspaceRoot?: string;
   /** The dispatch policy file the box reads; without one, it checks nothing. */
@@ -904,6 +905,9 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         : DispatchPolicy.layerFromPath(options.policyPath).pipe(Layer.provide(NodeServices.layer)),
     ),
     Layer.provide(layerCleanGit()),
+    Layer.provide(
+      options?.inspectTest ? Layer.succeed(InspectTest, options.inspectTest) : Layer.empty,
+    ),
     Layer.provide(Layer.succeed(CheckCapacity, options?.capacity ?? Effect.succeed(true))),
     Layer.provide(layerBoxSupport),
     Layer.provide(layerBoxCore),
@@ -967,6 +971,7 @@ const makeLaptop = (
   /** The dispatch policy file the laptop reads; without one, it has no policy reader. */
   policyPath?: string,
   localProviders: ReadonlyArray<ServerProvider> = [],
+  inspectTest?: TestInspector,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -1052,6 +1057,7 @@ const makeLaptop = (
         ),
       ),
       Layer.provide(layerCleanGit(checkout)),
+      Layer.provide(inspectTest ? Layer.succeed(InspectTest, inspectTest) : Layer.empty),
       Layer.provide(ProviderRegistryMock.layer(localProviders)),
       Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
       Layer.provide(
@@ -1702,6 +1708,8 @@ const recordingForwarded = <A, E>(
  */
 const linkedLaptop = Effect.fnUntraced(function* (options: {
   readonly capacity?: Effect.Effect<boolean>;
+  readonly localTest?: TestInspector;
+  readonly peerTest?: TestInspector;
   readonly policy: boolean;
   readonly localProviders?: ReadonlyArray<ServerProvider>;
   readonly boxPolicy?: boolean;
@@ -1724,6 +1732,7 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
   const b = yield* serveBox(thread, {
     ...(options.boxPolicy && { policyPath: boxPolicyPath }),
     ...(options.capacity && { capacity: options.capacity }),
+    ...(options.peerTest && { inspectTest: options.peerTest }),
   });
   const offers = yield* SubscriptionRef.make<
     ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
@@ -1736,6 +1745,7 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
     undefined,
     options.policy ? policyPath : undefined,
     options.localProviders,
+    options.localTest,
   );
   yield* linkTo(a.links, b, "full-access");
   yield* seedParent(a, options.parentSelection);
@@ -1842,12 +1852,62 @@ it.effect("a local check stays local when routing is enabled before a retry", ()
   ),
 );
 
+const testEvidence: TestInspector = (root, check) =>
+  Effect.map(DateTime.now, (now) => ({
+    receipt: { checkout: root },
+    sampledAt: DateTime.toEpochMillis(now),
+    commit: check.commit,
+    budget: { checkout: root, file: check.file, workers: 1 },
+  }));
+
+it.effect("a check cannot fall back locally after its test evidence changes", () =>
+  recordingForwarded((forwarded) =>
+    Effect.gen(function* () {
+      const inputs = yield* Ref.make(0);
+      const { a, enableRouting } = yield* linkedLaptop({
+        policy: true,
+        localProviders: [boxCodex],
+        localTest: (root, check) =>
+          Ref.getAndUpdate(inputs, (n) => n - 1).pipe(
+            Effect.flatMap((n) => (n > 0 ? testEvidence(root, check) : Effect.succeed(null))),
+          ),
+      });
+      yield* enableRouting;
+      const run = (clientRequestId: string) =>
+        a.call("delegate_task", {
+          clientRequestId,
+          repositoryCheck: {
+            kind: "test",
+            file: "apps/server/src/peer/RemoteDelegation.test.ts",
+            commit: checkedCommit,
+          },
+          target: { providerInstanceId: instanceId, model: solModel },
+        });
+      expect((yield* run("no-receipt")).isError).toBe(true);
+      expect(forwarded).toEqual([]);
+      yield* Ref.set(inputs, 1);
+      const stale = yield* run("stale");
+      expect(stale.isError).toBe(true);
+      expect(JSON.stringify(stale.content)).toContain("one-worker");
+      expect(count(forwarded, "t3_project_list")).toBe(1);
+      expect(count(forwarded, "t3_thread_launch")).toBe(0);
+      yield* Ref.set(inputs, 2);
+      const local = yield* run("verified");
+      expect(local.isError, JSON.stringify(local.content)).toBe(false);
+      expect(local.structuredContent).not.toHaveProperty("remoteChild");
+      expect(count(forwarded, "t3_thread_launch")).toBe(0);
+    }),
+  ),
+);
+
 it.effect("an untargeted check reaches the pinned peer once across a parent session change", () =>
   recordingForwarded((forwarded) =>
     Effect.gen(function* () {
       const { a, thread, enableRouting } = yield* linkedLaptop({
         policy: true,
         localProviders: [boxCodex],
+        localTest: testEvidence,
+        peerTest: testEvidence,
       });
       yield* enableRouting;
       expect((yield* a.call("orchestrator_capabilities", {})).structuredContent).toMatchObject({

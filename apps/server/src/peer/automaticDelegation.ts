@@ -6,7 +6,13 @@ import { WORKSPACE_GIT_HARDENED_CONFIG_ARGS } from "../vcs/VcsProcess.ts";
 type Check = NonNullable<OrchestratorMcpDelegateTaskInput["repositoryCheck"]>;
 export const CHECK_DECLINED = "The destination can no longer run this repository check.";
 
-const checkPrompt = (check: Check) => {
+export const sameCheck = (expected: Check, actual: Check | null | undefined) =>
+  actual?.commit === expected.commit &&
+  (expected.kind === "test"
+    ? actual.kind === "test" && actual.file === expected.file
+    : actual.kind === "references" && actual.symbol === expected.symbol);
+
+export const checkPrompt = (check: Check) => {
   const command =
     check.kind === "references"
       ? `git grep -n -w -F -e "${check.symbol}" ${check.commit} -- apps packages`

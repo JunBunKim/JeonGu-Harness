@@ -73,7 +73,7 @@ import {
   remoteQuestionNotice,
   remoteQuestionPrefix,
 } from "./remoteQuestion.ts";
-import { invalidCheck, CHECK_DECLINED } from "./automaticDelegation.ts";
+import { invalidCheck, CHECK_DECLINED, sameCheck } from "./automaticDelegation.ts";
 import { makeCheckRoutes } from "./checkRoutes.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -121,7 +121,7 @@ export class RemoteDelegation extends Context.Service<
       input: OrchestratorMcpDelegateTaskInput,
       projectId: ProjectId,
       eligible: boolean,
-      sourceVerified: boolean,
+      verifySource: Effect.Effect<void, OrchestratorMcpFailure>,
     ) => Effect.Effect<{ readonly taskId: NodeId } | null, OrchestratorMcpFailure>;
     readonly delegate: (
       scope: ThreadScope,
@@ -563,7 +563,7 @@ const make = Effect.gen(function* () {
             input.isolation === "worktree"
               ? { type: "worktree" as const, startFromOrigin: true }
               : { type: "root" as const },
-          ...(input.repositoryCheck && { checkRevision: input.repositoryCheck.commit }),
+          ...(input.repositoryCheck && { checkRevision: input.repositoryCheck }),
           message: task,
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
           // The thread there shows it is this thread's subagent, with a way back.
@@ -703,7 +703,7 @@ const make = Effect.gen(function* () {
 
   const routeCheck: RemoteDelegation["Service"]["routeCheck"] = Effect.fn(
     "RemoteDelegation.routeCheck",
-  )(function* (scope, input, projectId, eligible, sourceVerified) {
+  )(function* (scope, input, projectId, eligible, verifySource) {
     const { repositoryCheck, clientRequestId, task } = input;
     if (!repositoryCheck || !clientRequestId || !task)
       return yield* invalidCheck("Missing repository check input.");
@@ -738,15 +738,14 @@ const make = Effect.gen(function* () {
       };
     }).pipe(Effect.orElseSucceed(() => null));
     // An existing peer route owns its retry even after edits in the parent.
-    const mismatch = () =>
-      invalidCheck("A repository check requires a clean checkout of the requested commit.");
     const candidate = Effect.gen(function* () {
-      if (!sourceVerified) return yield* mismatch();
+      yield* verifySource;
       const target = yield* currentLink;
       if (!target) return null;
       const ready = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_project_list, target.environmentId, {
           checkProjectId: target.projectId,
+          repositoryCheck,
         })
         .pipe(
           Effect.timeoutOption("3 seconds"),
@@ -755,7 +754,7 @@ const make = Effect.gen(function* () {
             () => Effect.succeedNone,
           ),
         );
-      return Option.isSome(ready) && ready.value.checkRevision === repositoryCheck.commit
+      return Option.isSome(ready) && sameCheck(repositoryCheck, ready.value.readyCheck)
         ? target
         : null;
     });
@@ -770,7 +769,6 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => false),
         ),
     );
-    if (!route && !sourceVerified) return yield* mismatch();
     if (!route) return null;
     if (route.taskId) return { taskId: route.taskId };
     const link = yield* currentLink;
