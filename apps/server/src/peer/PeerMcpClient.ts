@@ -25,6 +25,9 @@ import * as PeerLinks from "./PeerLinks.ts";
 /** The only MCP protocol version a T3 Code `/mcp` registers. */
 const PROTOCOL_VERSION = "2025-06-18";
 
+/** JSON-RPC client errors that prove the peer rejected the request before executing the tool. */
+const PRE_EXECUTION_JSON_RPC_ERRORS = new Set([-32700, -32600, -32601, -32602]);
+
 /** A title can be any length; the header carrying it stays well under HTTP header limits. */
 const SENDER_TITLE_MAX_LENGTH = 200;
 
@@ -341,7 +344,12 @@ const make = Effect.gen(function* () {
       );
       if (body.error !== undefined) {
         return Result.fail(
-          new OrchestratorMcpFailure({ code: "invalid_request", message: body.error.message }),
+          new OrchestratorMcpFailure({
+            code: PRE_EXECUTION_JSON_RPC_ERRORS.has(body.error.code)
+              ? "invalid_request"
+              : "orchestration_error",
+            message: body.error.message,
+          }),
         );
       }
       if (body.result === undefined) {

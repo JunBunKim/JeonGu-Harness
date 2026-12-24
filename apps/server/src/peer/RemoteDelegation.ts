@@ -73,7 +73,7 @@ import {
   remoteQuestionNotice,
   remoteQuestionPrefix,
 } from "./remoteQuestion.ts";
-import { invalidCheck, CHECK_DECLINED, sameCheck } from "./automaticDelegation.ts";
+import { invalidCheck, sameCheck } from "./automaticDelegation.ts";
 import { makeCheckRoutes } from "./checkRoutes.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -575,10 +575,7 @@ const make = Effect.gen(function* () {
         })
         .pipe(
           Effect.tapError((error) =>
-            input.repositoryCheck &&
-            input.clientRequestId &&
-            error.code === "invalid_request" &&
-            error.message === CHECK_DECLINED
+            input.repositoryCheck && input.clientRequestId && error.code !== "orchestration_error"
               ? routes.refuse(scope.thread.threadId, input.clientRequestId, true)
               : input.repositoryCheck
                 ? Effect.logWarning(
@@ -626,9 +623,22 @@ const make = Effect.gen(function* () {
           launchedOptions: launched.modelSelection.options,
         });
         if (reconciled.kind === "mismatch") {
-          yield* stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
-            Effect.ignoreCause({ log: true }),
+          const stopped = yield* stopThere(
+            followScope(scope.thread, remoteChild),
+            remoteChild,
+            "stop",
+          ).pipe(
+            Effect.as(true),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("remote-delegation.mismatch-stop-failed", {
+                parentThreadId: scope.thread.threadId,
+                cause,
+              }).pipe(Effect.as(false)),
+            ),
           );
+          if (stopped && input.repositoryCheck && input.clientRequestId) {
+            yield* routes.refuse(scope.thread.threadId, input.clientRequestId, true);
+          }
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: reconciled.message,

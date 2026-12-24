@@ -1672,7 +1672,10 @@ const recordingForwarded = <A, E>(
     E,
     Scope.Scope | FileSystem.FileSystem | Path.Path | Layer.Success<typeof NodeHttpServer.layerTest>
   >,
-  options: { readonly failSearches?: boolean } = {},
+  options: {
+    readonly failSearches?: boolean;
+    readonly intercept?: (name: string, id: unknown) => Response | Promise<Response> | undefined;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const nativeFetch = yield* FetchHttpClient.Fetch;
@@ -1681,6 +1684,7 @@ const recordingForwarded = <A, E>(
       const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
       if (body?.startsWith("{")) {
         const rpc: {
+          id?: unknown;
           method?: string;
           params?: { name?: string; arguments?: { search?: string } };
         } = JSON.parse(body);
@@ -1692,6 +1696,8 @@ const recordingForwarded = <A, E>(
           if (search !== undefined && options.failSearches === true) {
             return Promise.reject(new TypeError("The route to the box dropped."));
           }
+          const intercepted = options.intercept?.(rpc.params.name, rpc.id);
+          if (intercepted !== undefined) return Promise.resolve(intercepted);
         }
       }
       return nativeFetch(input, init);
@@ -2010,6 +2016,147 @@ it.effect(
         expect(count(forwarded, "t3_thread_launch")).toBe(2);
       }),
     ),
+);
+
+it.effect(
+  "definite pre-launch refusals release active_peer while JSON-RPC -32603 and retry stay locked",
+  () => {
+    const nextLaunchReply: Array<(id: unknown) => Response> = [];
+    const mcpRefusal = (code: string, message: string) => (id: unknown) =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            isError: true,
+            content: [{ type: "text", text: JSON.stringify({ code, message }) }],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    const jsonRpcError = (code: number, message: string) => (id: unknown) =>
+      new Response(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    return recordingForwarded(
+      (forwarded) =>
+        Effect.gen(function* () {
+          const { a, thread, enableRouting } = yield* linkedLaptop({
+            policy: true,
+            localProviders: [boxCodex],
+          });
+          yield* enableRouting;
+          const run = (clientRequestId: string) =>
+            a.call("delegate_task", {
+              clientRequestId,
+              repositoryCheck: { kind: "references", symbol: "readTask", commit: checkedCommit },
+              target: { providerInstanceId: instanceId, model: solModel },
+            });
+
+          for (const [code, message] of [
+            ["model_unavailable", "Model not advertised on peer."],
+            ["invalid_request", "Policy refused dispatch on peer."],
+            ["provider_unavailable", "Provider offline on peer."],
+          ] as const) {
+            nextLaunchReply.push(mcpRefusal(code, message));
+            const refused = yield* run(`refuse-${code}`);
+            expect(refused.isError).toBe(true);
+            expect(JSON.stringify(refused.content)).toContain(code);
+          }
+
+          // After definite pre-launch refusals, active_peer is free and the next check routes normally.
+          const routed = yield* run("after-refusals");
+          expect(routed.isError, JSON.stringify(routed.content)).toBe(false);
+          expect(routed.structuredContent).toMatchObject({
+            remoteChild: { environmentId: box.environmentId },
+          });
+          const taskId = (routed.structuredContent as { readonly taskId: NodeId }).taskId;
+          yield* Ref.set(thread.reply, "Done.");
+          yield* Ref.set(thread.status, "completed");
+          yield* Deferred.succeed(thread.finished, undefined);
+          expect(yield* taskResult(a, taskId)).toMatchObject({ status: "completed" });
+
+          // JSON-RPC -32603 (e.g. peer shutdown/interruption) maps to orchestration_error and keeps
+          // active_peer locked so a new check stays local instead of launching a duplicate remote run.
+          nextLaunchReply.push(jsonRpcError(-32603, "Internal error"));
+          const internal = yield* run("interrupted-launch");
+          expect(internal.isError).toBe(true);
+          expect(JSON.stringify(internal.content)).toContain("orchestration_error");
+
+          const whileLocked = yield* run("while-locked");
+          expect(whileLocked.isError, JSON.stringify(whileLocked.content)).toBe(false);
+          expect(whileLocked.structuredContent).not.toHaveProperty("remoteChild");
+
+          // Retrying the unconfirmed launch enters phase='retry': even a definite refusal stays locked.
+          nextLaunchReply.push(mcpRefusal("invalid_request", "Peer busy on retry."));
+          const retried = yield* run("interrupted-launch");
+          expect(retried.isError).toBe(true);
+
+          const stillLocked = yield* run("after-retry-refusal");
+          expect(stillLocked.isError, JSON.stringify(stillLocked.content)).toBe(false);
+          expect(stillLocked.structuredContent).not.toHaveProperty("remoteChild");
+          expect(count(forwarded, "t3_thread_launch")).toBe(6);
+        }),
+      {
+        intercept: (name, id) =>
+          name === "t3_thread_launch" ? nextLaunchReply.shift()?.(id) : undefined,
+      },
+    );
+  },
+);
+
+it.effect(
+  "mismatch stop releases active_peer only when stopThere confirms the remote thread stopped",
+  () => {
+    let failStop = false;
+    return recordingForwarded(
+      (forwarded) =>
+        Effect.gen(function* () {
+          const { a, thread, enableRouting } = yield* linkedLaptop({
+            policy: true,
+            localProviders: [boxCodex],
+          });
+          yield* enableRouting;
+          const run = (clientRequestId: string) =>
+            a.call("delegate_task", {
+              clientRequestId,
+              repositoryCheck: { kind: "references", symbol: "readTask", commit: checkedCommit },
+              target: { providerInstanceId: instanceId, model: solModel },
+            });
+
+          // Confirmed stopThere on reconcileRemoteDispatch mismatch releases active_peer.
+          yield* Ref.set(thread.overrideLaunchedModelSelection, {
+            instanceId,
+            model: astraModel,
+            options: [reasoningEffort("low")],
+          });
+          const confirmed = yield* run("mismatch-confirmed");
+          expect(confirmed.isError).toBe(true);
+
+          // Unconfirmed stopThere on mismatch keeps active_peer locked so the next check stays local.
+          failStop = true;
+          const unconfirmed = yield* run("mismatch-unconfirmed");
+          expect(unconfirmed.isError).toBe(true);
+          expect(count(forwarded, "t3_thread_launch")).toBe(2);
+
+          yield* Ref.set(thread.overrideLaunchedModelSelection, null);
+          failStop = false;
+          const localAfterUnconfirmed = yield* run("after-unconfirmed-stop");
+          expect(localAfterUnconfirmed.isError, JSON.stringify(localAfterUnconfirmed.content)).toBe(
+            false,
+          );
+          expect(localAfterUnconfirmed.structuredContent).not.toHaveProperty("remoteChild");
+          expect(count(forwarded, "t3_thread_launch")).toBe(2);
+        }),
+      {
+        intercept: (name) =>
+          name === "t3_thread_interrupt" && failStop
+            ? Promise.reject(new TypeError("Peer unreachable during stop"))
+            : undefined,
+      },
+    );
+  },
 );
 
 it.effect("a linked Sol runs only at ultra: medium is refused here, and none is filled", () =>
