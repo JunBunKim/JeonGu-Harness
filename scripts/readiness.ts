@@ -166,6 +166,14 @@ function checkSharedPackage(id: string, children: Map<string, string>, packages:
   const target = packages.directoryOf(id);
   if (!samePath(NodeFS.realpathSync.native(target), target)) reject(`${target} is redirected`);
   checkManifest(target, id, packages.versionOf(id));
+  const nested = NodePath.join(target, "node_modules");
+  if (lstat(nested)) {
+    const unexpected = entries(nested).find(
+      (entry) => entry.name !== ".bin" || !entry.isDirectory(),
+    );
+    if (unexpected)
+      reject(`${NodePath.join(nested, unexpected.name)} is an unexpected nested entry in ${id}`);
+  }
   const name = packageName(id);
   const modules = NodePath.join(target, name.startsWith("@") ? "../.." : "..");
   const found = new Map<string, Entry>();
@@ -184,6 +192,25 @@ function checkSharedPackage(id: string, children: Map<string, string>, packages:
   }
   const extra = found.keys().find((alias) => alias !== name && !children.has(alias));
   if (extra) reject(`${NodePath.join(modules, extra)} is not a locked dependency of ${id}`);
+}
+
+function binEntries(manifest: JsonMap, name: string, required: boolean): [string, string][] {
+  const raw = manifest.bin;
+  if (raw === undefined) {
+    if (required) reject(`${name} is missing its locked bin field`);
+    return [];
+  }
+  const map = typeof raw === "string" ? { [name]: raw } : asMap(raw, `${name} bin`);
+  const list = Object.entries(map).map(([command, file]): [string, string] => {
+    if (!command || command !== command.trim() || typeof file !== "string" || !file.trim())
+      reject(`${name} has an invalid bin entry ${JSON.stringify(command)}`);
+    const shim = command.replace(/^@[^/]+\//u, "");
+    if (!shim || shim.includes("/") || shim.includes("\\") || shim === "." || shim === "..")
+      reject(`${name} has an invalid bin command ${JSON.stringify(command)}`);
+    return [shim, file];
+  });
+  if (required && list.length === 0) reject(`${name} has an empty locked bin field`);
+  return list;
 }
 
 function checkImporter(
@@ -211,14 +238,11 @@ function checkImporter(
     checkLink(link, target);
     const manifest = checkManifest(target, id, packages.versionOf(id));
     const name = packageName(id);
-    if (metadata(id).hasBin === true && !manifest.bin)
-      reject(`${name} is missing its locked bin field`);
-    const bin = typeof manifest.bin === "string" ? { [name]: manifest.bin } : manifest.bin;
-    for (const [command, file] of Object.entries(asMap(bin ?? {}, `${name} bin`))) {
-      const shim = NodePath.join(modules, ".bin", command.replace(/^@[^/]+\//u, ""));
-      const canonical = NodePath.join(target, String(file));
+    for (const [command, file] of binEntries(manifest, name, metadata(id).hasBin === true)) {
+      const shim = NodePath.join(modules, ".bin", command);
+      const canonical = NodePath.join(target, file);
       if (!isInside(target, canonical)) reject(`${name} bin ${command} escapes ${target}`);
-      const targets = [canonical, NodePath.join(link, String(file))];
+      const targets = [canonical, NodePath.join(link, file)];
       commands.set(shim, [...(commands.get(shim) ?? []), { canonical, targets }]);
     }
   }

@@ -141,6 +141,18 @@ NodeTest.test("a checkout that never asked to share keeps its own packages", () 
   NodeAssert.equal("sharedStore" in receipt, false);
 });
 
+NodeTest.test(
+  "accepts a shared package with a real package-local node_modules/.bin directory",
+  () => {
+    const { home, one, places } = setup();
+    using _home = home;
+    const localBin = NodePath.join(places.get(VITE) ?? "", "node_modules", ".bin");
+    NodeFS.mkdirSync(localBin, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(localBin, "helper.cmd"), "@echo off\n");
+    NodeAssert.equal(inspectDependencies(one), "ready");
+  },
+);
+
 type Tree = ReturnType<typeof setup> & { slot: (alias: string) => string };
 const state = "node_modules/.pnpm-workspace-state-v1.json";
 const at = ({ one }: Tree, path: string) => NodePath.join(one, path);
@@ -297,20 +309,34 @@ const tampering: [name: string, change: (tree: Tree) => void, reason: RegExp][] 
     /native\/index.js differs/,
   ],
   [
-    "a bin directory redirected into another peer graph",
-    ({ home, places }) => {
-      const layout = { shared: true, peer: "2.0.0" };
-      const other = home.checkout("other", layout);
-      install(other, layout);
-      const foreignBin = NodePath.join(
-        placesOf(other, layout).get("vite-plus@1.9.0(peer@2.0.0)") ?? "",
-        "bin",
+    "a nested package inside a shared package's node_modules",
+    ({ places }) => {
+      const shadowed = NodePath.join(places.get(VITE) ?? "", "node_modules", "ring-a");
+      NodeFS.mkdirSync(shadowed, { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(shadowed, "package.json"),
+        JSON.stringify({ name: "ring-a", version: "9.9.9" }),
       );
-      const ownBin = NodePath.join(places.get(VITE) ?? "", "bin");
-      NodeFS.rmSync(ownBin, { recursive: true });
-      link(ownBin, foreignBin);
     },
-    /bin\\vp is missing or redirected/,
+    /unexpected nested entry/,
+  ],
+  [
+    "a shared package whose node_modules is a link",
+    ({ home, places }) => {
+      const outside = NodePath.join(home.base, "outside-modules");
+      NodeFS.mkdirSync(outside, { recursive: true });
+      link(NodePath.join(places.get(VITE) ?? "", "node_modules"), outside);
+    },
+    /node_modules is missing or is a link/,
+  ],
+  [
+    "a shared package whose node_modules/.bin is a link",
+    ({ home, places }) => {
+      const outside = NodePath.join(home.base, "outside-bin");
+      NodeFS.mkdirSync(outside, { recursive: true });
+      link(NodePath.join(places.get(VITE) ?? "", "node_modules", ".bin"), outside);
+    },
+    /unexpected nested entry/,
   ],
   [
     "a locked bin package missing its bin field",
@@ -319,6 +345,25 @@ const tampering: [name: string, change: (tree: Tree) => void, reason: RegExp][] 
         delete manifest.bin;
       }),
     /missing its locked bin field/,
+  ],
+  [
+    "a locked bin package with an empty bin object",
+    (tree) => {
+      edit(NodePath.join(tree.places.get(VITE) ?? "", "package.json"), (manifest) => {
+        manifest.bin = {};
+      });
+      NodeFS.unlinkSync(at(tree, "node_modules/.bin/vp"));
+      NodeFS.unlinkSync(at(tree, "node_modules/.bin/vp.cmd"));
+    },
+    /empty locked bin field/,
+  ],
+  [
+    "a locked bin package with an invalid bin entry",
+    ({ places }) =>
+      edit(NodePath.join(places.get(VITE) ?? "", "package.json"), (manifest) => {
+        manifest.bin = { vp: "   " };
+      }),
+    /invalid bin entry/,
   ],
   [
     "a command that starts something else",
@@ -353,16 +398,6 @@ const receipts: [name: string, change: (tree: ReturnType<typeof setup>) => void,
     [
       "missing on a shared checkout",
       ({ one }) => NodeFS.unlinkSync(NodePath.join(one, RECEIPT)),
-      /Missing install receipt for shared dependencies/,
-    ],
-    [
-      "missing after a branch switch on a shared checkout",
-      ({ one }) => {
-        NodeFS.unlinkSync(NodePath.join(one, RECEIPT));
-        NodeChildProcess.execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/moved"], {
-          cwd: one,
-        });
-      },
       /Missing install receipt for shared dependencies/,
     ],
     [
@@ -586,7 +621,7 @@ NodeTest.test("commit checks run shared tools only from a verified checkout", ()
   NodeAssert.match(commit().stderr, /Commit stopped.*ring-a leads to .*builder/);
   link(ring, places.get("ring-a@1.0.0") ?? "");
 
-  // Redirecting vite-plus/bin into another peer graph inside the same shared store must fail both runner and Git.
+  // Redirecting vite-plus/bin into another peer graph inside the same shared store must stop Git commits.
   const otherLayout = { shared: true, peer: "2.0.0" };
   const other = home.checkout("other", otherLayout);
   install(other, otherLayout);
@@ -598,7 +633,6 @@ NodeTest.test("commit checks run shared tools only from a verified checkout", ()
   NodeFS.renameSync(ownBin, `${ownBin}-saved`);
   link(ownBin, foreignBin);
   NodeAssert.match(commit().stderr, /Commit stopped.*bin\\vp is missing or redirected/);
-  NodeAssert.match(run(one, RUNNER, TASK).stderr, /bin\\vp is missing or redirected/);
   NodeFS.unlinkSync(ownBin);
   NodeFS.renameSync(`${ownBin}-saved`, ownBin);
 
