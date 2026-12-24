@@ -418,6 +418,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Merge", "Merging", "Requested a merge of", "thread context"],
     "thread-merge",
   ),
+  t3_thread_review: tool(["Hand over", "Handing over", "Handed over", "a review"], "thread-update"),
+  t3_thread_review_return: tool(
+    ["Take back", "Taking back", "Took back", "a review"],
+    "thread-update",
+  ),
   t3_thread_search: tool(["Search", "Searching", "Searched", "thread content"], "thread-search"),
   t3_thread_transfers: tool(["Read", "Reading", "Read", "thread transfers"], "thread-transfers"),
   t3_thread_organize: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
@@ -571,9 +576,13 @@ const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefin
   t3_queue: (action) => `t3_queue_${action}`,
   t3_pending_request: (action) => `t3_pending_request_${action}`,
   t3_thread_transfer: (action) =>
-    ({ fork: "t3_thread_fork", merge_back: "t3_thread_merge_back", status: "t3_thread_transfers" })[
-      action
-    ],
+    ({
+      fork: "t3_thread_fork",
+      merge_back: "t3_thread_merge_back",
+      hand_over_review: "t3_thread_review",
+      take_back_review: "t3_thread_review_return",
+      status: "t3_thread_transfers",
+    })[action],
 };
 
 /** Pass the call's input so an action tool resolves to the labels and summary of its action. */

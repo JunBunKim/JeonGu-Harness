@@ -8,6 +8,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type RunId,
   OrchestratorMcpFailure,
+  OrchestratorMcpGitReviewInput,
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
@@ -17,6 +18,7 @@ import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
+import type { ReviewTransfer } from "../../../jeongu/reviewTransfer.ts";
 import { inheritRolePolicyForChild } from "../../../jeongu/workflowRolePolicy.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -30,6 +32,7 @@ import {
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import * as ReviewHandoff from "../../ReviewHandoff.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -168,6 +171,57 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
 
+const decodeGitReview = Schema.decodeUnknownEffect(OrchestratorMcpGitReviewInput);
+
+const handedReview = (transfer: ReviewTransfer) => ({
+  fromThreadId: transfer.fromThreadId,
+  toThreadId: transfer.toThreadId,
+  state: transfer.state,
+  gitReview: {
+    repo: transfer.checkout,
+    baseSha: transfer.baseSha,
+    headSha: transfer.headSha,
+    ...(transfer.anchorKind === "finish line"
+      ? { finishLinePath: transfer.anchorPath }
+      : { pickupPath: transfer.anchorPath }),
+    ...(transfer.priorReview === null ? {} : { priorReview: transfer.priorReview }),
+  },
+  roundsUsed: transfer.roundsUsed,
+});
+
+/** Only the calling thread's own reviews move: `threadId` cannot name another holder. */
+const moveReview = Effect.fn("mcp.moveReview")(function* (input: {
+  readonly action: "hand_over_review" | "take_back_review";
+  readonly threadId?: ThreadId | undefined;
+  readonly targetThreadId?: ThreadId | undefined;
+  readonly gitReview?: unknown;
+}) {
+  const { scope } = yield* readCaller();
+  if (input.threadId !== undefined && input.threadId !== scope.thread?.threadId)
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: `${input.action} acts for the calling thread. Omit \`threadId\`.`,
+    });
+  const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
+  const reviews = yield* ReviewHandoff.ReviewHandoff;
+  if (input.action === "take_back_review")
+    return {
+      targetThreadId,
+      reviews: (yield* reviews.takeBack(scope, targetThreadId)).map(handedReview),
+    };
+  const gitReview = yield* decodeGitReview(yield* required(input.gitReview, "gitReview")).pipe(
+    Effect.mapError(
+      (error) =>
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `gitReview: ${error.message}`,
+        }),
+    ),
+  );
+  const transfer = yield* reviews.handOver(scope, { targetThreadId, gitReview });
+  return { targetThreadId, reviews: [handedReview(transfer)] };
+});
+
 // The tool is hidden while the setting is off. A call that still arrives is refused here too.
 const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) =>
@@ -247,7 +301,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const { projection, blindReview } = yield* readThread(input.threadId, ["contextTransfers"]);
         const ok = (t: (typeof projection.contextTransfers)[number]) =>
           !blindReview.isBlocked(t.sourceThreadId) && !blindReview.isBlocked(t.targetThreadId);
+        const reviews = (yield* (yield* ReviewHandoff.ReviewHandoff).list(projection.thread.id))
+          .filter(
+            (t) => !blindReview.isBlocked(t.fromThreadId) && !blindReview.isBlocked(t.toThreadId),
+          )
+          .map(handedReview);
         return {
+          ...(reviews.length === 0 ? {} : { reviews }),
           transfers: projection.contextTransfers
             .filter(ok)
             .map(({ id, sourceThreadId, targetThreadId, status }) => ({
@@ -263,6 +323,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       (input) => [input.threadId, input.targetThreadId],
       (input) =>
         Effect.gen(function* () {
+          if (input.action === "hand_over_review" || input.action === "take_back_review")
+            return yield* moveReview({ ...input, action: input.action });
           const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
           const { threads, projection, caller } = yield* readThread(input.threadId);
           const commandId = yield* newCommandId();

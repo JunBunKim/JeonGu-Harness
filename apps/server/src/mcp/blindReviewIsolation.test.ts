@@ -16,6 +16,7 @@ import { resolveBlindReviewPolicy } from "./blindReviewIsolation.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as ReviewHandoff from "./ReviewHandoff.ts";
 import { readThread as readThreadAccess, threadNotFound } from "./threadAccess.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
@@ -53,7 +54,10 @@ const adapterRegistry = ProviderAdapterRegistry.layerFromAdapters([ad(instanceId
 const cfg = { name: "br", adapterRegistry, runEffectWorker: true };
 const base = McpToolkitSupport.makeMcpTestBaseLayer(cfg);
 const handlers = McpToolAccess.HandlersLayer.layer(ThreadHandlers.layer);
-const layer = Layer.mergeAll(OrchestratorMcpService.layer, handlers).pipe(Layer.provideMerge(base));
+const layer = Layer.mergeAll(
+  OrchestratorMcpService.layer,
+  handlers.pipe(Layer.provideMerge(ReviewHandoff.layer)),
+).pipe(Layer.provideMerge(base));
 
 it.effect("persists delegatedRole, isolates blind review subagents, and fails closed", () =>
   Effect.gen(function* () {

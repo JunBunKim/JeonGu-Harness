@@ -1,0 +1,445 @@
+// oxlint-disable effecttsgo/node-builtin-import -- reviews real worktrees of a real temporary git repository.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderTurnId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import { McpSchema, McpServer } from "effect/ai";
+
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import * as McpHttpServer from "./McpHttpServer.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
+
+const driver = ProviderDriverKind.make("codex");
+const instanceId = ProviderInstanceId.make("codex");
+const modelSelection = { instanceId, model: "gpt-5.4" };
+const environmentId = EnvironmentId.make("environment:review-handoff");
+const projectId = ProjectId.make("project:review-handoff");
+const otherProjectId = ProjectId.make("project:elsewhere");
+const coordinator = ThreadId.make("thread:coordinator");
+const byUser = { createdBy: "user", creationSource: "web" } as const;
+
+const mcpClient = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "review-handoff", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "review-handoff", version: "1" },
+  },
+  getClient: Effect.die("unused"),
+});
+
+const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  NodeChildProcess.execFileSync(
+    "git",
+    ["-C", cwd, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
+    { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+  ).trim();
+
+/** A project repository whose worktrees sit outside it, as T3 creates them. */
+const repository = Effect.acquireRelease(
+  Effect.sync(() => {
+    const root = NodeFS.realpathSync.native(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-handoff-")),
+    );
+    const project = NodePath.join(root, "project");
+    NodeFS.mkdirSync(project);
+    git(project, "init", "-b", "main");
+    git(project, "commit", "--allow-empty", "-m", "base");
+    const finishLine = NodePath.join(project, "FINISH.md");
+    NodeFS.writeFileSync(finishLine, "# Finish line\n");
+    const commit = (cwd: string, name: string) => {
+      NodeFS.writeFileSync(NodePath.join(cwd, `${name}.ts`), `export const ${name} = 1;\n`);
+      git(cwd, "add", ".");
+      git(cwd, "commit", "-m", name);
+      return git(cwd, "rev-parse", "HEAD");
+    };
+    const worktree = (name: string) => {
+      const dir = NodePath.join(root, name);
+      git(project, "worktree", "add", "-b", name, dir, "HEAD");
+      return { dir, first: commit(dir, "first"), head: commit(dir, "second") };
+    };
+    return {
+      root,
+      project,
+      finishLine,
+      commit,
+      worktree,
+      baseSha: git(project, "rev-parse", "HEAD"),
+    };
+  }),
+  ({ root }) => Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
+);
+
+const makeWorld = Effect.fn("makeWorld")(function* (
+  turns: ReadonlyArray<McpToolkitSupport.ScriptedStartedTurn>,
+) {
+  const repo = yield* repository;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const server = yield* McpServer.McpServer;
+  const sql = yield* SqlClient.SqlClient;
+  for (const id of [projectId, otherProjectId]) {
+    yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at) VALUES (${id}, ${id}, ${repo.project}, '[]', '2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z')`;
+  }
+  let commands = 0;
+  const dispatch = (command: OrchestrationV2Command) => orchestrator.dispatch(command);
+  const commandId = () => CommandId.make(`command:${(commands += 1)}`);
+
+  const call = (
+    threadId: ThreadId,
+    name: string,
+    args: Record<string, unknown>,
+    inEnvironment = environmentId,
+  ) =>
+    server.callTool({ name, arguments: args }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: inEnvironment,
+        requestNamespace: `session:${threadId}`,
+        thread: {
+          threadId,
+          providerSessionId: `session:${threadId}`,
+          providerInstanceId: instanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+      }),
+      Effect.provideService(McpSchema.McpServerClient, mcpClient),
+    );
+  const succeed = <A>(result: McpSchema.CallToolResult) => {
+    assert.isFalse(result.isError === true, JSON.stringify(result.content));
+    return result.structuredContent as A;
+  };
+  const refusalOf = (result: McpSchema.CallToolResult) => {
+    assert.isTrue(result.isError === true, JSON.stringify(result.structuredContent));
+    return JSON.stringify(result.content);
+  };
+
+  const createThread = Effect.fn("createThread")(function* (
+    threadId: ThreadId,
+    extra: Partial<Extract<OrchestrationV2Command, { type: "thread.create" }>> = {},
+  ) {
+    yield* dispatch({
+      type: "thread.create",
+      commandId: commandId(),
+      threadId,
+      projectId,
+      title: threadId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      ...byUser,
+      ...extra,
+    });
+    yield* dispatch({
+      type: "message.dispatch",
+      commandId: commandId(),
+      threadId,
+      messageId: MessageId.make(`message:${threadId}`),
+      text: "Coordinate the slices.",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      ...byUser,
+    });
+    yield* worker.drain();
+    return threadId;
+  });
+  yield* createThread(coordinator);
+
+  /** A worker of the coordinator, in a worktree of its own. */
+  const startWorker = Effect.fn("startWorker")(function* (name: string) {
+    const worktree = repo.worktree(name);
+    const { childThreadId } = succeed<{ childThreadId: ThreadId }>(
+      yield* call(coordinator, "delegate_task", { task: `Build ${name}.`, title: name }),
+    );
+    yield* worker.drain();
+    yield* dispatch({
+      type: "thread.metadata.update",
+      commandId: commandId(),
+      threadId: childThreadId,
+      worktreePath: worktree.dir,
+    });
+    return { ...worktree, threadId: childThreadId };
+  });
+  const launch = Effect.fn("launch")(function* (from: ThreadId, title: string) {
+    const { threadId } = succeed<{ threadId: ThreadId }>(
+      yield* call(from, "t3_thread_launch", { title, message: "Continue the slices." }),
+    );
+    yield* worker.drain();
+    return threadId;
+  });
+  const reviewOf = (slice: { readonly dir: string; readonly head: string }) => ({
+    repo: slice.dir,
+    baseSha: repo.baseSha,
+    headSha: slice.head,
+    finishLinePath: repo.finishLine,
+    baseRecord: "decisions.md",
+  });
+  const request = (
+    from: ThreadId,
+    gitReview: Record<string, unknown>,
+    inEnvironment?: EnvironmentId,
+  ) => call(from, "delegate_task", { gitReview }, inEnvironment);
+  const handOver = (from: ThreadId, targetThreadId: ThreadId, gitReview: Record<string, unknown>) =>
+    call(from, "t3_thread_transfer", { action: "hand_over_review", targetThreadId, gitReview });
+  const takeBack = (from: ThreadId, targetThreadId: ThreadId) =>
+    call(from, "t3_thread_transfer", { action: "take_back_review", targetThreadId });
+  const reviewerOf = (result: McpSchema.CallToolResult) =>
+    worker.drain().pipe(Effect.as(succeed<{ childThreadId: ThreadId }>(result).childThreadId));
+
+  /** Ends the reviewer's turn with this answer and waits until its task records it. */
+  const answer = Effect.fn("answer")(function* (reviewThreadId: ThreadId, text: string) {
+    yield* orchestrator.streamStoredEventsFrom({ threadId: reviewThreadId }).pipe(
+      Stream.filter(
+        ({ event }) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+    );
+    const { turn, events } = turns.find((started) => started.turn.threadId === reviewThreadId)!;
+    const afterSequence = yield* eventSink.latestSequence();
+    const recorded = yield* eventSink.stream({ afterSequence }).pipe(
+      Stream.map((stored): OrchestrationV2DomainEvent => stored.event),
+      Stream.filter(
+        (event) =>
+          event.type === "subagent.updated" &&
+          event.payload.childThreadId === reviewThreadId &&
+          event.payload.status === "completed",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped,
+    );
+    const now = yield* DateTime.now;
+    const providerTurnId = ProviderTurnId.make(`provider-turn:${turn.attemptId}`);
+    yield* Queue.offerAll(events, [
+      {
+        type: "turn_item.updated",
+        driver,
+        turnItem: {
+          id: TurnItemId.make(`answer:${reviewThreadId}`),
+          threadId: reviewThreadId,
+          runId: turn.runId,
+          nodeId: turn.rootNodeId,
+          providerThreadId: turn.providerThread.id,
+          providerTurnId,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 101,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "assistant_message",
+          messageId: MessageId.make(`answer:${reviewThreadId}`),
+          text,
+          streaming: false,
+        },
+      },
+      {
+        type: "turn.terminal",
+        driver,
+        providerThreadId: turn.providerThread.id,
+        providerTurnId,
+        runOrdinal: turn.runOrdinal,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      },
+    ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>);
+    yield* Fiber.join(recorded);
+  });
+
+  return {
+    ...repo,
+    orchestrator,
+    drain: worker.drain(),
+    dispatch,
+    commandId,
+    call,
+    succeed,
+    refusalOf,
+    createThread,
+    startWorker,
+    launch,
+    reviewOf,
+    request,
+    handOver,
+    takeBack,
+    reviewerOf,
+    answer,
+  };
+});
+
+const makeLayer = (turns: Array<McpToolkitSupport.ScriptedStartedTurn>) =>
+  Layer.mergeAll(
+    McpHttpServer.layerOrchestratorToolkit,
+    McpHttpServer.layerThreadToolkit,
+    McpHttpServer.layerProjectRegistration,
+  ).pipe(
+    Layer.provide(DocumentText.layer),
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provideMerge(
+      McpToolkitSupport.makeMcpTestBaseLayer({
+        name: "review-handoff",
+        environmentDescriptor: descriptorOf(environmentId, "Review Handoff"),
+        runEffectWorker: true,
+        adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
+          McpToolkitSupport.makeScriptedProviderAdapter({
+            instanceId,
+            driver,
+            model: modelSelection.model,
+            cwd: process.cwd(),
+            capabilities: CodexProviderCapabilities,
+            turns,
+          }),
+        ]),
+        providerRegistry: ProviderRegistryMock.layer([
+          {
+            instanceId,
+            driver,
+            enabled: true,
+            installed: true,
+            version: "test",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-12-23T00:00:00.000Z",
+            models: [
+              { slug: modelSelection.model, name: "Test", isCustom: false, capabilities: null },
+            ],
+            slashCommands: [],
+            skills: [],
+          },
+        ]),
+      }),
+    ),
+  );
+
+const inWorld = <A, E, R>(
+  body: (world: Effect.Success<ReturnType<typeof makeWorld>>) => Effect.Effect<A, E, R>,
+) =>
+  Effect.suspend(() => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return makeWorld(turns).pipe(
+      Effect.flatMap(body),
+      Effect.scoped,
+      Effect.provide(makeLayer(turns)),
+    );
+  });
+
+it.effect("lets a successor finish its predecessor's review, with only the rounds left", () =>
+  inWorld((world) =>
+    Effect.gen(function* () {
+      const slice = yield* world.startWorker("slice");
+      const review = world.reviewOf(slice);
+      const first = yield* world.reviewerOf(yield* world.request(coordinator, review));
+      const successor = yield* world.launch(coordinator, "Successor");
+
+      const link = `t3-thread://v2/${environmentId}/${coordinator}`;
+      const claimed = { ...review, baseRecord: `handed over by ${link}` };
+      assert.include(
+        world.refusalOf(yield* world.request(successor, claimed)),
+        "outside this thread's workspace roots",
+      );
+
+      world.succeed(yield* world.handOver(coordinator, successor, review));
+      const status = world.succeed<{ reviews: ReadonlyArray<{ gitReview: object }> }>(
+        yield* world.call(successor, "t3_thread_transfer", { action: "status" }),
+      );
+      const inherited = { ...status.reviews[0]!.gitReview, baseRecord: "decisions.md" };
+      assert.include(world.refusalOf(yield* world.request(successor, inherited)), first);
+
+      yield* world.answer(first, "The guard is missing.\n\nVERDICT: REJECT");
+      assert.include(
+        world.refusalOf(yield* world.request(successor, inherited)),
+        "request round 2 with `priorReview`",
+      );
+
+      const second = { ...inherited, round: 2, priorReview: first };
+      const both = yield* Effect.all(
+        [world.request(successor, second), world.request(successor, second)],
+        { concurrency: "unbounded" },
+      );
+      const [started, duplicate] = both.toSorted((a, b) => Number(a.isError) - Number(b.isError));
+      assert.include(world.refusalOf(duplicate!), "still running");
+      const reviewer = yield* world.reviewerOf(started!);
+
+      const { thread, messages } = yield* world.orchestrator.getThreadProjection(reviewer);
+      const brief = messages[0]!.text;
+      for (const line of [
+        "BRIEF_SOURCE: server-assembled",
+        `BASE_SHA: ${world.baseSha}`,
+        `HEAD_SHA: ${slice.head}`,
+        "REVIEW_ROUND: 2 of 2",
+        `PRIOR_VERDICTS: round 1 REJECT at ${slice.head} (thread ${first})`,
+      ])
+        assert.include(brief, `${line}\n`);
+      const holder = yield* world.orchestrator.getThreadProjection(successor);
+      assert.deepEqual(
+        [thread.lineage.parentThreadId, thread.worktreePath, thread.runtimeMode],
+        [successor, holder.thread.worktreePath, holder.thread.runtimeMode],
+      );
+      // The reviewer is as blind to the predecessor as the predecessor's own reviewer was.
+      assert.include(
+        world.refusalOf(yield* world.call(reviewer, "t3_thread_read", { threadId: coordinator })),
+        "Blind review",
+      );
+
+      yield* world.answer(reviewer, "Close.\n\nVERDICT: ACCEPT WITH CHANGES");
+      assert.include(
+        world.refusalOf(yield* world.request(successor, second)),
+        "Both review rounds",
+      );
+      const next = yield* world.launch(successor, "Second successor");
+      assert.include(
+        world.refusalOf(yield* world.handOver(successor, next, second)),
+        "none is left",
+      );
+      world.succeed(yield* world.takeBack(coordinator, successor));
+      const copiedLine = NodePath.join(world.project, "COPY.md");
+      NodeFS.copyFileSync(world.finishLine, copiedLine);
+      for (const again of [review, { ...review, finishLinePath: copiedLine }])
+        assert.include(
+          world.refusalOf(yield* world.handOver(coordinator, successor, again)),
+          "none is left",
+        );
+    }),
+  ),
+);

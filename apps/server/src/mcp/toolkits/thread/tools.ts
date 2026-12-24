@@ -33,6 +33,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as ReviewHandoff from "../../ReviewHandoff.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
@@ -187,21 +188,49 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],
 }).annotate(Tool.Destructive, true);
 
+const handedReview = Schema.Struct({
+  fromThreadId: ThreadId,
+  toThreadId: ThreadId,
+  state: Schema.Literals(["active", "superseded", "revoked"]),
+  /** Pass to `delegate_task` as it is, with `baseRecord` and the next `round`. */
+  gitReview: Schema.Struct({
+    repo: Schema.String,
+    baseSha: Schema.String,
+    headSha: Schema.String,
+    finishLinePath: Schema.optional(Schema.String),
+    pickupPath: Schema.optional(Schema.String),
+    priorReview: Schema.optional(Schema.String),
+  }),
+  /** At the handover; rounds started since then count too. */
+  roundsUsed: NonNegativeInt,
+});
+
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
   description:
-    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new thread with the same setup; no turn runs yet. merge_back: merge it from `sourcePoint` into a related `targetThreadId` in the same project. status: its context transfers.",
+    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new thread with the same setup; no turn runs yet. merge_back: merge it from `sourcePoint` into a related `targetThreadId` in the same project. hand_over_review: let `targetThreadId`, a successor you launched or forked, request your pending `gitReview`. take_back_review: end that. status: its context transfers and handed-over reviews.",
   parameters: Schema.Struct({
-    action: Schema.Literals(["fork", "merge_back", "status"]),
+    action: Schema.Literals([
+      "fork",
+      "merge_back",
+      "hand_over_review",
+      "take_back_review",
+      "status",
+    ]),
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     sourcePoint: Schema.optional(OrchestrationV2ThreadForkSourcePoint),
     targetThreadId: Schema.optional(ThreadId),
     title: Schema.optional(TrimmedNonEmptyString),
+    gitReview: Schema.optional(
+      Schema.Record(Schema.String, Schema.Json).annotate({ description: "As in `delegate_task`." }),
+    ),
   }),
   success: Schema.Union([
     Schema.Struct({ sequence: NonNegativeInt, targetThreadId: ThreadId }),
+    Schema.Struct({ targetThreadId: ThreadId, reviews: Schema.Array(handedReview) }),
     Schema.Struct({
+      reviews: Schema.optional(Schema.Array(handedReview)),
       transfers: Schema.Array(
         Schema.Struct({
           id: OrchestrationV2ContextTransfer.fields.id,
@@ -212,6 +241,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
       ),
     }),
   ]),
+  dependencies: [...commandTool.dependencies, ReviewHandoff.ReviewHandoff],
 }).annotate(Tool.Destructive, true);
 
 const ThreadSearchTool = Tool.make("t3_thread_search", {
