@@ -189,6 +189,7 @@ export function buildWorkGraph(input: {
   for (const node of input.nodes) if (!nodes.has(node.key)) nodes.set(node.key, node);
   const childKeys = new Map<string, string[]>();
   const unlinkedKeys: string[] = [];
+  const rootKey = workPath({ nodes }, input.leadKey)[0]?.key ?? input.leadKey;
   const parentOf = (node: WorkNode) =>
     node.parentKey === null ? undefined : nodes.get(node.parentKey);
   for (const node of nodes.values()) {
@@ -197,13 +198,13 @@ export function buildWorkGraph(input: {
       const siblings = childKeys.get(parent.key);
       if (siblings) siblings.push(node.key);
       else childKeys.set(parent.key, [node.key]);
-    } else if (node.key !== input.leadKey && node.kind !== "workflow") {
+    } else if (node.key !== rootKey) {
       unlinkedKeys.push(node.key);
     }
   }
   return {
     leadKey: input.leadKey,
-    rootKey: workPath({ nodes }, input.leadKey)[0]?.key ?? input.leadKey,
+    rootKey,
     nodes,
     childKeys,
     links: input.links.filter(
@@ -243,6 +244,13 @@ export function workPath(graph: Pick<WorkGraph, "nodes">, key: string): Readonly
     node = node.parentKey === null ? undefined : graph.nodes.get(node.parentKey);
   }
   return path;
+}
+
+/** Where going up from `key` leads: its parent, or the request when no record links the two. */
+export function workReturnKey(graph: WorkGraph, key: string): string | null {
+  if (key === graph.rootKey) return null;
+  const parentKey = graph.nodes.get(key)?.parentKey ?? null;
+  return parentKey !== null && graph.nodes.has(parentKey) ? parentKey : graph.rootKey;
 }
 
 export const currentWorkRun = (node: WorkNode): WorkRun | undefined =>
@@ -336,6 +344,10 @@ function summarize(graph: WorkGraph, nodes: ReadonlyArray<WorkNode>): WorkBranch
  */
 export const summarizeWorkBranch = (graph: WorkGraph, key: string): WorkBranchSummary =>
   summarize(graph, workBranch(graph, key));
+
+/** Counts over everything known of the request, including work no record links to it. */
+export const summarizeWork = (graph: WorkGraph): WorkBranchSummary =>
+  summarize(graph, [...graph.nodes.values()]);
 
 /** What the node's own state calls for, apart from anything under it. */
 export function workNodeTone(node: WorkNode): WorkTone {

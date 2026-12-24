@@ -12,11 +12,13 @@ import {
   pageOf,
   pageShowing,
   currentWorkRun,
+  summarizeWork,
   summarizeWorkBranch,
   workBranch,
   workChildren,
   workEvidence,
   workPath,
+  workReturnKey,
   workShortcuts,
   workStatuses,
 } from "./graph.ts";
@@ -355,6 +357,27 @@ describe("deriveWorkGraph", () => {
       "open",
     ]);
   });
+
+  it("counts work with no recorded parent, and leads back from it to the request", () => {
+    const orphan = childShell("orphan", "never-loaded", {
+      status: "running",
+      latestRunCompletedAt: null,
+      pendingRuntimeRequest: question("which-phone"),
+    });
+    const graph = deriveWorkGraph(
+      sources({ shells: [childShell("child", leadId), orphan, childShell("under", "orphan")] }),
+    );
+    expect(graph.unlinkedKeys).toEqual([key("orphan")]);
+    expect(summarizeWorkBranch(graph, graph.rootKey).counts.question).toBe(0);
+    expect(summarizeWork(graph)).toMatchObject({ agentCount: 4, counts: { question: 1 } });
+    const back = (id: string) => workReturnKey(graph, id);
+    expect([key("under"), key("orphan"), key("child"), leadKey].map(back)).toEqual([
+      key("orphan"),
+      leadKey,
+      leadKey,
+      null,
+    ]);
+  });
 });
 
 describe("workflowWorkNodes", () => {
@@ -534,5 +557,12 @@ describe("workflowWorkNodes", () => {
     expect(pending(sleeping, "workflow:wf")).toBe(1);
     // Between steps, the workflow itself is what has not finished.
     expect(pending(graphOf([], { details }, idle), "workflow:wf")).toBe(1);
+  });
+
+  it("keeps a workflow that no longer names the lead reachable instead of losing it", () => {
+    const graph = graphOf([], {}, { build: { threadId: "another-try" } });
+    expect(graph.rootKey).toBe(leadKey);
+    expect(graph.unlinkedKeys).toEqual(["workflow:wf"]);
+    expect(workReturnKey(graph, "workflow:wf")).toBe(leadKey);
   });
 });

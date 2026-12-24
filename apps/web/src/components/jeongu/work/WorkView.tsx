@@ -1,12 +1,14 @@
 import {
   pageShowing,
-  summarizeWorkBranch,
+  summarizeWork,
   workPath,
+  workReturnKey,
   workShortcuts,
   type WorkNode,
   type WorkTone,
 } from "@t3tools/client-runtime/work/graph";
 import {
+  WORK_RELATION_LABELS,
   workReadingLabel,
   workStateLabel,
   workStatusCount,
@@ -107,7 +109,7 @@ function SummaryStrip({
   const { graph, coverage, readings } = snapshot;
   const gt = useGT();
   const m = useMessages();
-  const { counts } = summarizeWorkBranch(graph, graph.rootKey);
+  const { counts } = summarizeWork(graph);
   const nodes = [...graph.nodes.values()];
   const byReading = (...kinds: ReadonlyArray<string>) =>
     nodes.find((node) => kinds.includes(readings.get(node.key)?.kind ?? ""))?.key;
@@ -312,6 +314,22 @@ function RequestHeader({
   );
 }
 
+function PathStep(props: { node: WorkNode; current: boolean; onFocus: (key: string) => void }) {
+  const { node } = props;
+  return (
+    <Button
+      size="micro"
+      variant="ghost"
+      aria-current={props.current ? "location" : undefined}
+      onClick={() => props.onFocus(node.key)}
+    >
+      <span dir="auto" className="max-w-40 truncate">
+        {node.title}
+      </span>
+    </Button>
+  );
+}
+
 function PathNav({
   snapshot,
   onFocus,
@@ -320,26 +338,29 @@ function PathNav({
   onFocus: (key: string) => void;
 }) {
   const gt = useGT();
-  const path = workPath(snapshot.graph, snapshot.focusKey);
-  if (path.length < 2) return null;
+  const m = useMessages();
+  const { graph } = snapshot;
+  const path = workPath(graph, snapshot.focusKey);
+  // Work no record links to the request still leads back to it, without a line claiming a link.
+  const request = path[0]?.key === graph.rootKey ? undefined : graph.nodes.get(graph.rootKey);
+  if (request === undefined && path.length < 2) return null;
   return (
     <nav aria-label={gt`Path from the request`} className="min-w-0">
       <ol className="flex flex-wrap items-center gap-x-0.5 text-xs">
+        {request === undefined ? null : (
+          <li className="flex min-w-0 items-center gap-1 pr-1">
+            <PathStep node={request} current={false} onFocus={onFocus} />
+            <span className="text-2xs text-muted-foreground">
+              · {m(WORK_RELATION_LABELS.unlinked)} ·
+            </span>
+          </li>
+        )}
         {path.map((node, index) => (
           <li key={node.key} className="flex min-w-0 items-center gap-0.5">
             {index > 0 ? (
               <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
             ) : null}
-            <Button
-              size="micro"
-              variant="ghost"
-              aria-current={index === path.length - 1 ? "location" : undefined}
-              onClick={() => onFocus(node.key)}
-            >
-              <span dir="auto" className="max-w-40 truncate">
-                {node.title}
-              </span>
-            </Button>
+            <PathStep node={node} current={index === path.length - 1} onFocus={onFocus} />
           </li>
         ))}
       </ol>
@@ -409,9 +430,9 @@ export function WorkView(props: WorkViewProps) {
     focusCard(key);
   };
   const goUp = () => {
-    const parentKey = focus?.parentKey;
-    if (!parentKey || !graph.nodes.has(parentKey)) return false;
-    selectAndShow(parentKey);
+    const returnKey = workReturnKey(graph, focusKey);
+    if (returnKey === null) return false;
+    selectAndShow(returnKey);
     return true;
   };
 
