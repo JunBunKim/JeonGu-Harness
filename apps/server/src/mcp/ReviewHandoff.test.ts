@@ -182,11 +182,14 @@ const makeWorld = Effect.fn("makeWorld")(function* (
   });
   yield* createThread(coordinator);
 
-  /** A worker of the coordinator, in a worktree of its own. */
-  const startWorker = Effect.fn("startWorker")(function* (name: string) {
+  /** A worker in a worktree of its own. */
+  const startWorker = Effect.fn("startWorker")(function* (
+    name: string,
+    parent: ThreadId = coordinator,
+  ) {
     const worktree = repo.worktree(name);
     const { childThreadId } = succeed<{ childThreadId: ThreadId }>(
-      yield* call(coordinator, "delegate_task", { task: `Build ${name}.`, title: name }),
+      yield* call(parent, "delegate_task", { task: `Build ${name}.`, title: name }),
     );
     yield* worker.drain();
     yield* dispatch({
@@ -489,10 +492,6 @@ it.effect("refuses every review the server did not record as handed to this thre
       );
 
       world.succeed(yield* world.handOver(coordinator, successor, review));
-      yield* refused(
-        `Thread ${successor} holds this review now`,
-        world.request(coordinator, review),
-      );
       yield* refused(outside, world.request(successor, world.reviewOf(sibling)));
       yield* refused(
         "another project or environment",
@@ -516,10 +515,11 @@ it.effect("refuses every review the server did not record as handed to this thre
       git(slice.dir, "reset", "--hard", slice.head);
 
       const replacement = yield* world.launch(coordinator, "Replacement");
-      world.succeed(yield* world.handOver(coordinator, replacement, review));
+      const copied = { ...review, finishLinePath: otherLine };
+      world.succeed(yield* world.handOver(coordinator, replacement, copied));
       yield* refused(outside, world.request(successor, review));
       world.succeed(yield* world.takeBack(coordinator, replacement));
-      yield* refused(outside, world.request(replacement, review));
+      yield* refused(outside, world.request(replacement, copied));
 
       // Taken back, it is an ordinary direct review again; cancelled without a verdict, it spends no round.
       const cancelled = world.succeed<{ taskId: string }>(
@@ -536,12 +536,12 @@ it.effect("refuses every review the server did not record as handed to this thre
       const second = { ...review, round: 2, priorReview: "thread:earlier-review" };
       assert.equal(roundsUsedIn(yield* world.handOver(coordinator, successor, second)), 1);
       yield* refused("request round 2", world.request(successor, review));
+      world.succeed(yield* world.takeBack(coordinator, successor));
+      assert.equal(roundsUsedIn(yield* world.handOver(coordinator, successor, review)), 1);
       yield* refused(
         "must be the one handed over: thread:earlier-review",
         world.request(successor, { ...second, priorReview: "thread:kinder-review" }),
       );
-      world.succeed(yield* world.takeBack(coordinator, successor));
-      assert.equal(roundsUsedIn(yield* world.handOver(coordinator, successor, review)), 1);
 
       yield* world.dispatch({
         type: "thread.delete",
@@ -552,6 +552,143 @@ it.effect("refuses every review the server did not record as handed to this thre
 
       for (const threadId of [successor, ownSuccessor, replacement, unrelated, elsewhere, remote])
         assert.deepEqual((yield* world.orchestrator.getThreadProjection(threadId)).subagents, []);
+    }),
+  ),
+);
+
+it.effect("binds the thread that handed a review over to its holder, running round and cap", () =>
+  inWorld((world) =>
+    Effect.gen(function* () {
+      const slice = yield* world.startWorker("slice");
+      const review = world.reviewOf(slice);
+      const successor = yield* world.launch(coordinator, "Successor");
+      const copy = NodePath.join(world.project, "COPY.md");
+      NodeFS.copyFileSync(world.finishLine, copy);
+      const { finishLinePath: _, ...range } = review;
+      const sameCommits = [
+        review,
+        { ...review, finishLinePath: copy },
+        { ...range, pickupPath: copy },
+        { ...review, baseSha: slice.first },
+      ];
+      const refusedHowever = Effect.fn("refusedHowever")(function* (reason: string, round = {}) {
+        for (const asked of sameCommits)
+          assert.include(
+            world.refusalOf(yield* world.request(coordinator, { ...asked, ...round })),
+            reason,
+          );
+      });
+
+      // The checkout is this thread's own, which does not keep the review with it once it moved on.
+      const resident = yield* world.createThread(ThreadId.make("thread:resident"), {
+        launchedFrom: { threadId: coordinator },
+        worktreePath: slice.dir,
+      });
+      const heir = yield* world.launch(resident, "Heir");
+      world.succeed(yield* world.handOver(coordinator, resident, review));
+      world.succeed(yield* world.handOver(coordinator, successor, review));
+      const held = `Thread ${successor} holds this review now`;
+      yield* refusedHowever(held);
+      assert.include(world.refusalOf(yield* world.request(resident, review)), held);
+      assert.include(world.refusalOf(yield* world.handOver(resident, heir, review)), held);
+
+      const first = yield* world.reviewerOf(yield* world.request(successor, review));
+      world.succeed(yield* world.takeBack(coordinator, successor));
+      yield* refusedHowever(`still running in thread ${first}`);
+
+      yield* world.answer(first, "The guard is missing.\n\nVERDICT: REJECT");
+      yield* refusedHowever("request round 2 with `priorReview`");
+      const kinder = { round: 2, priorReview: "thread:kinder-review" };
+      const second = yield* world.reviewerOf(
+        yield* world.request(coordinator, { ...review, ...kinder }),
+      );
+      assert.include(
+        (yield* world.orchestrator.getThreadProjection(second)).messages[0]!.text,
+        `PRIOR_VERDICTS: round 1 REJECT at ${slice.head} (thread ${first})\n`,
+      );
+      yield* world.answer(second, "Still missing.\n\nVERDICT: REJECT");
+      yield* refusedHowever("Both review rounds", kinder);
+    }),
+  ),
+);
+
+it.effect("runs a direct review one at a time, and caps only its own slice", () =>
+  inWorld((world) =>
+    Effect.gen(function* () {
+      const slice = yield* world.startWorker("slice");
+      const review = world.reviewOf(slice);
+      const copy = NodePath.join(world.project, "COPY.md");
+      NodeFS.copyFileSync(world.finishLine, copy);
+      const both = yield* Effect.all(
+        [
+          world.request(coordinator, review),
+          world.request(coordinator, { ...review, finishLinePath: copy }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const [started, duplicate] = both.toSorted((a, b) => Number(a.isError) - Number(b.isError));
+      assert.include(world.refusalOf(duplicate!), "still running");
+      const first = yield* world.reviewerOf(started!);
+      const { finishLinePath } = both[0] === started ? review : { finishLinePath: copy };
+      const own = { ...review, finishLinePath };
+      yield* world.answer(first, "The guard is missing.\n\nVERDICT: REJECT");
+      assert.include(world.refusalOf(yield* world.request(coordinator, own)), "request round 2");
+      const second = { ...own, round: 2, priorReview: first };
+      yield* world.answer(
+        yield* world.reviewerOf(yield* world.request(coordinator, second)),
+        "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES",
+      );
+      assert.include(
+        world.refusalOf(yield* world.request(coordinator, second)),
+        "Both review rounds",
+      );
+
+      // A merge of main starts from another base: that review is a new one, not a third round.
+      git(world.project, "commit", "--allow-empty", "-m", "main moved");
+      git(slice.dir, "merge", "--no-edit", "main");
+      const merged = {
+        ...own,
+        baseSha: git(world.project, "rev-parse", "HEAD"),
+        headSha: git(slice.dir, "rev-parse", "HEAD"),
+      };
+      yield* world.reviewerOf(yield* world.request(coordinator, merged));
+
+      // Its first round may have been a task written by hand, and an acceptance uses no round.
+      const other = world.reviewOf(yield* world.startWorker("other"));
+      const byHand = { ...other, round: 2, priorReview: "thread:by-hand" };
+      yield* world.answer(
+        yield* world.reviewerOf(yield* world.request(coordinator, byHand)),
+        "Good.\n\nVERDICT: ACCEPT",
+      );
+      yield* world.reviewerOf(yield* world.request(coordinator, other));
+    }),
+  ),
+);
+
+it.effect("keeps the cited review through every holder", () =>
+  inWorld((world) =>
+    Effect.gen(function* () {
+      const { threadId: lead } = yield* world.startWorker("lead");
+      const slice = world.reviewOf(yield* world.startWorker("slice", lead));
+      const second = { ...slice, round: 2, priorReview: "thread:earlier-review" };
+      const b = yield* world.launch(lead, "B");
+      const c = yield* world.launch(b, "C");
+      const d = yield* world.launch(c, "D");
+      world.succeed(yield* world.handOver(lead, b, second));
+      assert.include(
+        world.refusalOf(
+          yield* world.handOver(b, c, { ...second, priorReview: "thread:kinder-review" }),
+        ),
+        "must be the one handed over: thread:earlier-review",
+      );
+      world.succeed(yield* world.handOver(b, c, slice));
+      const { reviews } = world.succeed<{
+        reviews: ReadonlyArray<{ roundsUsed: number; gitReview: { priorReview?: string } }>;
+      }>(yield* world.handOver(c, d, slice));
+      assert.deepEqual(
+        [reviews[0]!.roundsUsed, reviews[0]!.gitReview.priorReview],
+        [1, "thread:earlier-review"],
+      );
     }),
   ),
 );

@@ -34,16 +34,18 @@ export interface ReviewTransfer extends ReviewTarget {
   readonly state: "active" | "superseded" | "revoked";
 }
 
-/** A review the server dispatched for a slice, by any thread that has held it. */
+/** A review the server dispatched for a range, by any thread that has held it. */
 export interface ReviewAttempt {
   readonly reviewThreadId: ThreadId;
+  /** It had the same base and finish line, so it is an earlier round of the same direct review. */
+  readonly sameSlice: boolean;
   readonly round: number;
   readonly headSha: string;
   readonly active: boolean;
   readonly verdict: Verdict | null;
 }
 
-const samePath = (left: string, right: string): boolean => {
+export const isSamePath = (left: string, right: string): boolean => {
   const normalized = normalizeWorkspacePath(left);
   return normalized !== null && normalized === normalizeWorkspacePath(right);
 };
@@ -51,23 +53,43 @@ const samePath = (left: string, right: string): boolean => {
 export const isSameCheckout = (
   left: Pick<ReviewTarget, "checkout">,
   right: Pick<ReviewTarget, "checkout">,
-): boolean => samePath(left.checkout, right.checkout);
+): boolean => isSamePath(left.checkout, right.checkout);
 
 type Slice = Pick<ReviewTarget, "checkout" | "anchorPath">;
 
 export const isSameSlice = (left: Slice, right: Slice): boolean =>
-  isSameCheckout(left, right) && samePath(left.anchorPath, right.anchorPath);
+  isSameCheckout(left, right) && isSamePath(left.anchorPath, right.anchorPath);
 
 export interface ReviewHistory {
   readonly attempts: ReadonlyArray<ReviewAttempt>;
-  /** The most rounds any handover recorded as used. */
-  readonly recorded: number;
+  /** Every handover of the range, whoever made it and whether or not it still stands. */
+  readonly transfers: ReadonlyArray<ReviewTransfer>;
 }
 
-export const countRoundsUsed = ({ attempts, recorded }: ReviewHistory): number => {
+export const countRoundsUsed = ({ attempts, transfers }: ReviewHistory): number => {
   const spent = attempts.filter((attempt) => !attempt.active);
-  return Math.max(recorded, spent.length, ...spent.map((attempt) => attempt.round));
+  return Math.max(
+    spent.length,
+    ...spent.map((attempt) => attempt.round),
+    ...transfers.map((transfer) => transfer.roundsUsed),
+  );
 };
+
+/**
+ * What limits the next round. Once a range was handed over, every round on it counts, or a
+ * handover would reset them. Before that a merge, a later slice or another finish line is a review
+ * of its own, and only a verdict that asked for changes used a round.
+ */
+export const limitingHistory = (history: ReviewHistory): ReviewHistory =>
+  history.transfers.length > 0
+    ? history
+    : {
+        ...history,
+        attempts: history.attempts.filter(
+          ({ active, sameSlice, verdict }) =>
+            active || (sameSlice && verdict !== null && verdict !== "ACCEPT"),
+        ),
+      };
 
 export const describePriorVerdicts = (
   attempts: ReadonlyArray<ReviewAttempt>,
@@ -100,9 +122,22 @@ export function transferMismatch(
   return undefined;
 }
 
+/** Until another round is spent, the review handed over is the one every later holder cites. */
+export const priorReviewRefusal = (
+  transfer: ReviewTransfer,
+  priorReview: string | null | undefined,
+  roundsUsed: number,
+): string | undefined =>
+  transfer.priorReview !== null &&
+  roundsUsed === transfer.roundsUsed &&
+  priorReview !== transfer.priorReview
+    ? `\`priorReview\` must be the one handed over: ${transfer.priorReview}`
+    : undefined;
+
 /** Why another round may not start now, or undefined when the requested one is next. */
 export function reviewRoundRefusal(input: {
-  readonly transfer: ReviewTransfer;
+  /** The handover the thread requests it under, unless the review is its own. */
+  readonly transfer: ReviewTransfer | undefined;
   readonly target: ReviewTarget & {
     readonly round: number;
     readonly priorReview: string | undefined;
@@ -112,19 +147,14 @@ export function reviewRoundRefusal(input: {
   const { transfer, target, history } = input;
   const running = history.attempts.find((attempt) => attempt.active);
   if (running !== undefined)
-    return `Round ${running.round} of this review is still running in thread ${running.reviewThreadId}. Read its result instead of starting another.`;
+    return `Round ${running.round} of this review is still running in thread ${running.reviewThreadId}. Read its result, or cancel it, before you start another.`;
   const used = countRoundsUsed(history);
   if (used >= MAX_REVIEW_ROUNDS)
-    return `Both review rounds of this slice are used, and a handover does not add any. Take the open findings to the user.`;
-  if (target.round !== used + 1)
+    return "Both review rounds of this slice are used. Take the open findings to the user.";
+  // A thread's own review may follow a round the server never saw, such as a task written by hand.
+  if (transfer === undefined ? target.round <= used : target.round !== used + 1)
     return `${used} of ${MAX_REVIEW_ROUNDS} rounds of this review are used, so request round ${used + 1}${used === 0 ? "" : " with `priorReview`"}.`;
-  if (
-    transfer.priorReview !== null &&
-    used === transfer.roundsUsed &&
-    target.priorReview !== transfer.priorReview
-  )
-    return `\`priorReview\` must be the one handed over: ${transfer.priorReview}`;
-  return undefined;
+  return transfer && priorReviewRefusal(transfer, target.priorReview, used);
 }
 
 const columns = (sql: SqlClient.SqlClient) => sql`
@@ -145,17 +175,19 @@ export const listReviewTransfers = Effect.fn("ReviewTransfer.list")(function* (t
   `;
 });
 
-/** Records the handover and ends the one it replaces, so a slice has one holder at a time. */
+/** Records the handover and ends the ones it replaces, so a range has one holder at a time. */
 export const recordReviewTransfer = Effect.fn("ReviewTransfer.record")(function* (
   input: Omit<ReviewTransfer, "id" | "state">,
+  replaced: ReadonlyArray<number>,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const now = DateTime.formatIso(yield* DateTime.now);
   const [recorded] = yield* sql.withTransaction(
     sql`
       UPDATE jeongu_review_transfers SET state = 'superseded', ended_at = ${now}
-      WHERE state = 'active' AND origin_thread_id = ${input.originThreadId}
-        AND checkout = ${input.checkout} AND anchor_path = ${input.anchorPath}
+      WHERE state = 'active' AND (${sql.in("transfer_id", replaced)} OR (
+        origin_thread_id = ${input.originThreadId}
+        AND checkout = ${input.checkout} AND anchor_path = ${input.anchorPath}))
     `.pipe(
       Effect.andThen(sql<ReviewTransfer>`
         INSERT INTO jeongu_review_transfers (

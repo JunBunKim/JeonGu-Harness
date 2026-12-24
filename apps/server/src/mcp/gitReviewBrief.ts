@@ -14,7 +14,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import type { ReviewTarget } from "../jeongu/reviewTransfer.ts";
+import { isSamePath, type ReviewTarget } from "../jeongu/reviewTransfer.ts";
 import { checkNonWeakeningTestDiff, type TestDiffViolation } from "../jeongu/testDiffGuard.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
 
@@ -619,7 +619,8 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
   }
   const anchorRequested = tryRealpathNative(anchorRaw);
   const anchorRoots =
-    anchorRequested !== null && inherited.some((review) => review.anchorPath === anchorRequested)
+    anchorRequested !== null &&
+    inherited.some((review) => isSamePath(review.anchorPath, anchorRequested))
       ? [...allowedRoots, NodePath.dirname(anchorRequested)]
       : allowedRoots;
   const anchor = yield* readProposalDraft(anchorRaw, anchorRoots).pipe(
@@ -920,7 +921,9 @@ const SERVER_BRIEF_HEADER_RE =
  */
 export function readServerReviewBrief(
   prompt: string,
-): (Pick<ReviewTarget, "checkout" | "baseSha" | "headSha"> & { round: number }) | undefined {
+):
+  | (Pick<ReviewTarget, "checkout" | "baseSha" | "headSha" | "anchorPath"> & { round: number })
+  | undefined {
   const block = SERVER_BRIEF_HEADER_RE.exec(prompt)?.[1];
   if (block === undefined) return undefined;
   const header = new Map(
@@ -932,11 +935,13 @@ export function readServerReviewBrief(
   const checkout = header.get("WORKTREE");
   const baseSha = header.get("BASE_SHA");
   const headSha = header.get("HEAD_SHA");
-  if (!checkout || !baseSha || !headSha) return undefined;
+  const anchorPath = header.get("FINISH_LINE_PATH") ?? header.get("PICKUP_PATH");
+  if (!checkout || !baseSha || !headSha || !anchorPath) return undefined;
   return {
     checkout,
     baseSha,
     headSha,
+    anchorPath,
     round: header.get("REVIEW_ROUND")?.startsWith("2") === true ? 2 : 1,
   };
 }

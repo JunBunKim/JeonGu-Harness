@@ -22,10 +22,13 @@ import {
   describePriorVerdicts,
   isSameCheckout,
   isSameSlice,
+  limitingHistory,
   listReviewTransfers,
   MAX_REVIEW_ROUNDS,
+  priorReviewRefusal,
   recordReviewTransfer,
   type ReviewAttempt,
+  type ReviewHistory,
   type ReviewTransfer,
   revokeReviewTransfers,
   reviewRoundRefusal,
@@ -52,6 +55,14 @@ const unavailable = () =>
     code: "orchestration_error",
     message: "Unable to read the records of this review.",
   });
+
+const refuseHeldElsewhere = ({ toThreadId }: ReviewTransfer) =>
+  refuse(
+    `Thread ${toThreadId} holds this review now. Take it back with t3_thread_transfer before you request it.`,
+  );
+const isActive = ({ state }: ReviewTransfer) => state === "active";
+const isHeldBy = (threadId: ThreadId) => (transfer: ReviewTransfer) =>
+  isActive(transfer) && transfer.toThreadId === threadId;
 
 export interface PreparedReview {
   readonly brief: string;
@@ -118,8 +129,8 @@ const make = Effect.gen(function* () {
       Effect.mapError(unavailable),
     );
   const transfersOf = (threadId: ThreadId) => stored(listReviewTransfers(threadId));
-  const activeTransfersOf = (threadId: ThreadId) =>
-    Effect.map(transfersOf(threadId), (all) => all.filter(({ state }) => state === "active"));
+  const heldBy = (threadId: ThreadId) =>
+    Effect.map(transfersOf(threadId), (all) => all.filter(isHeldBy(threadId)));
   const readThread = (threadId: ThreadId) =>
     threads.getThreadRecords(threadId, []).pipe(
       Effect.map(({ thread }) => thread),
@@ -161,11 +172,11 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * The rounds spent on this range by any thread that has held it. The finish line does not matter
-   * here: another copy of it must not buy the same commits more rounds.
+   * Every handover and round of this range, by any thread that has held it. The finish line does
+   * not matter here: another copy of it must not buy the same commits another holder or round.
    */
   const historyOf = Effect.fn("ReviewHandoff.historyOf")(function* (
-    originThreadId: ThreadId,
+    threadId: ThreadId,
     review: ResolvedGitReview,
   ) {
     // One checkout can carry several slices: a range that ended below this one was an earlier slice.
@@ -178,15 +189,16 @@ const make = Effect.gen(function* () {
               isAncestorCommit(review.checkout, range.headSha, review.baseSha),
               (isEarlier) => !isEarlier,
             );
-    const holders = new Set([originThreadId]);
-    let recorded = 0;
-    for (const past of yield* transfersOf(originThreadId)) {
-      if (past.originThreadId !== originThreadId || !(yield* overlaps(past))) continue;
-      holders.add(past.fromThreadId).add(past.toThreadId);
-      recorded = Math.max(recorded, past.roundsUsed);
-    }
+    const transfers = new Map<number, ReviewTransfer>();
     const attempts: Array<ReviewAttempt> = [];
+    const holders = new Set([threadId]);
+    // A holder added while this runs is visited too, which follows the review through every hand.
     for (const holder of holders) {
+      for (const past of yield* transfersOf(holder)) {
+        if (transfers.has(past.id) || !(yield* overlaps(past))) continue;
+        transfers.set(past.id, past);
+        holders.add(past.originThreadId).add(past.fromThreadId).add(past.toThreadId);
+      }
       for (const task of yield* readTasks(holder)) {
         if (task.origin !== "app_owned" || task.childThreadId === null) continue;
         const brief = readServerReviewBrief(task.prompt);
@@ -197,6 +209,7 @@ const make = Effect.gen(function* () {
         if (!active && task.status !== "completed" && verdict === null) continue;
         attempts.push({
           reviewThreadId: task.childThreadId,
+          sameSlice: brief.baseSha === review.baseSha && isSameSlice(brief, review),
           round: brief.round,
           headSha: brief.headSha,
           active,
@@ -204,7 +217,10 @@ const make = Effect.gen(function* () {
         });
       }
     }
-    return { attempts, recorded };
+    return {
+      attempts,
+      transfers: [...transfers.values()].toSorted((left, right) => left.id - right.id),
+    } satisfies ReviewHistory;
   });
 
   const readProject = (projectId: ProjectId) =>
@@ -217,15 +233,13 @@ const make = Effect.gen(function* () {
     thread: OrchestrationV2AppThread,
     environmentId: EnvironmentId,
     review: ResolvedGitReview,
+    { transfers }: ReviewHistory,
   ) {
-    const held = (yield* activeTransfersOf(thread.id)).filter(
-      ({ toThreadId }) => toThreadId === thread.id,
-    );
+    const held = review.direct ? transfers.filter(isHeldBy(thread.id)) : yield* heldBy(thread.id);
     const transfer =
       held.find((candidate) => isSameSlice(candidate, review)) ??
-      (review.direct
-        ? undefined
-        : (held.find((candidate) => candidate.checkout === review.checkout) ?? held[0]));
+      held.find((candidate) => isSameCheckout(candidate, review)) ??
+      held[0];
     if (transfer === undefined) {
       return review.direct
         ? undefined
@@ -261,30 +275,20 @@ const make = Effect.gen(function* () {
       const reach = yield* reachOf(thread, input.project);
       const review = yield* resolveGitReview(input.gitReview, reach.own, {
         extraWorktreeRoots: reach.children,
-        inherited: (yield* activeTransfersOf(thread.id)).filter(
-          ({ toThreadId }) => toThreadId === thread.id,
-        ),
+        inherited: yield* heldBy(thread.id),
         projectWorkspaceRoot: input.project?.workspaceRoot,
       });
       const check = Effect.gen(function* () {
-        const transfer = yield* heldTransfer(thread, environmentId, review);
-        if (transfer === undefined) {
-          const givenAway = (yield* activeTransfersOf(thread.id)).find((candidate) =>
-            isSameSlice(candidate, review),
-          );
-          return givenAway === undefined
-            ? undefined
-            : yield* refuse(
-                `Thread ${givenAway.toThreadId} holds this review now. Take it back with t3_thread_transfer before you request it.`,
-              );
-        }
-        const { attempts, recorded } = yield* historyOf(transfer.originThreadId, review);
-        const history = {
-          recorded,
-          attempts: attempts.filter(
+        const all = yield* historyOf(thread.id, review);
+        const transfer = yield* heldTransfer(thread, environmentId, review, all);
+        const elsewhere = transfer === undefined ? all.transfers.find(isActive) : undefined;
+        if (elsewhere !== undefined) return yield* refuseHeldElsewhere(elsewhere);
+        const history = limitingHistory({
+          ...all,
+          attempts: all.attempts.filter(
             ({ reviewThreadId }) => reviewThreadId !== input.reviewThreadId,
           ),
-        };
+        });
         const refusal = reviewRoundRefusal({ transfer, target: review, history });
         return refusal === undefined
           ? describePriorVerdicts(history.attempts)
@@ -318,39 +322,52 @@ const make = Effect.gen(function* () {
       const reach = yield* reachOf(caller, project);
       const review = yield* resolveGitReview(input.gitReview, reach.own, {
         extraWorktreeRoots: reach.children,
-        inherited: (yield* activeTransfersOf(caller.id)).filter(
-          ({ toThreadId }) => toThreadId === caller.id,
-        ),
+        inherited: yield* heldBy(caller.id),
         projectWorkspaceRoot: project?.workspaceRoot,
       });
       return yield* oneAtATime.withPermits(1)(
         Effect.gen(function* () {
-          const held = yield* heldTransfer(caller, scope.environmentId, review);
-          const originThreadId = held?.originThreadId ?? caller.id;
-          const roundsUsed = Math.max(
-            countRoundsUsed(yield* historyOf(originThreadId, review)),
-            review.round - 1,
+          const history = yield* historyOf(caller.id, review);
+          const held = yield* heldTransfer(caller, scope.environmentId, review, history);
+          const replaced = history.transfers.filter(isActive);
+          const elsewhere =
+            held === undefined
+              ? replaced.find(
+                  ({ originThreadId, fromThreadId }) =>
+                    originThreadId !== caller.id && fromThreadId !== caller.id,
+                )
+              : undefined;
+          if (elsewhere !== undefined) return yield* refuseHeldElsewhere(elsewhere);
+          const roundsUsed = Math.max(countRoundsUsed(history), review.round - 1);
+          const cited = history.transfers.findLast(
+            (past) => past.priorReview !== null && past.roundsUsed === roundsUsed,
           );
+          const priorReview = review.priorReview ?? cited?.priorReview ?? null;
+          const forged = held && priorReviewRefusal(held, priorReview, roundsUsed);
+          if (forged !== undefined) return yield* refuse(forged);
           if (roundsUsed >= MAX_REVIEW_ROUNDS)
             return yield* refuse(
               "Both review rounds of this slice are used; none is left to hand over.",
             );
           return yield* stored(
-            recordReviewTransfer({
-              environmentId: scope.environmentId,
-              projectId: caller.projectId,
-              originThreadId,
-              fromThreadId: caller.id,
-              toThreadId: target.id,
-              checkout: review.checkout,
-              baseSha: review.baseSha,
-              headSha: review.headSha,
-              anchorKind: review.anchorKind,
-              anchorPath: review.anchorPath,
-              anchorSha: review.anchorSha,
-              roundsUsed,
-              priorReview: review.priorReview ?? held?.priorReview ?? null,
-            }),
+            recordReviewTransfer(
+              {
+                environmentId: scope.environmentId,
+                projectId: caller.projectId,
+                originThreadId: (held ?? replaced[0])?.originThreadId ?? caller.id,
+                fromThreadId: caller.id,
+                toThreadId: target.id,
+                checkout: review.checkout,
+                baseSha: review.baseSha,
+                headSha: review.headSha,
+                anchorKind: review.anchorKind,
+                anchorPath: review.anchorPath,
+                anchorSha: review.anchorSha,
+                roundsUsed,
+                priorReview,
+              },
+              replaced.map(({ id }) => id),
+            ),
           );
         }),
       );
