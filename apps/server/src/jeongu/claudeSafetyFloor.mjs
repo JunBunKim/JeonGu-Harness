@@ -1,219 +1,106 @@
 import {
-  base,
+  URL_RE,
   isDocumentsPlacementViolation,
   isPathWithinRoot,
   isSecretGlob,
   isSecretPath,
   resolvePath,
-  slash,
-  stripQ,
   winLike,
   words,
 } from "./safetyFloorPaths.mjs";
+import {
+  DOCS_REASON,
+  SECRET_REASON,
+  UNREADABLE_REASON,
+  Violation,
+  checkPlacement,
+  checkSecretStore,
+  isSecretFile,
+  refuse,
+  requireRemovable,
+  runText,
+} from "./safetyFloorEvaluator.mjs";
+import "./safetyFloorCommands.mjs";
 
 export { isPathWithinRoot, resolvePath } from "./safetyFloorPaths.mjs";
 
 const FILE_TOOLS = words("Read Write Edit MultiEdit NotebookEdit Glob Grep");
 const WRITE_TOOLS = words("Write Edit MultiEdit NotebookEdit");
-const SHELL_TOOLS = words("Bash PowerShell");
-const DELETE_CMDS = words("rm rmdir rd remove-item ri del erase unlink");
-const SHELL_PREFIX = words("do then else elif ! time command builtin exec nohup sudo env xargs");
-const PS_VALUE_FLAGS = words("-erroraction -ea -include -exclude -filter");
-const GIT_VALUE_FLAGS = words("-c --git-dir --work-tree --namespace --config-env");
-const NODE_EVAL_CMDS = words("node bun deno");
-const PY_EVAL_CMDS = words("python python3 py");
-const ECHO_CMDS = words("echo printf");
-const JQ_ONE_ARG_FLAGS = new Set(["-f", "--from-file", "-L", "--indent"]);
-const JQ_TWO_ARG_FLAGS = new Set(["--arg", "--argjson", "--slurpfile", "--rawfile", "--argfile"]);
-const SUBSHELL_RE = /^(?:ba|z)?sh$|^cmd(?:\.exe)?$|^(?:powershell|pwsh)(?:\.exe)?$/;
-const KEY_PEM_EXT_RE = /\.(?:key|pem)$/i;
-const PROP_IDENT_RE =
-  /^(?:\.?[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)(?:\??\.[a-zA-Z_$][\w$]*(?:\[[^\]]*\])?)*\??\.(?:key|pem)$/i;
-const CODE_PIECE_RE = /'(?:\\'|[^'])*'|"(?:\\"|[^"])*"|[^\s;|&<>(),]+/g;
-const INLINE_DEL_RE =
-  /\b(?:shutil\s*\.\s*rmtree|(?:fs|fspromises)\s*\.\s*(?:rm|rmdir|unlink)(?:Sync)?|os\s*\.\s*(?:remove|unlink|rmdir))\s*\(\s*(?:[rR]?(["'])([^"']*)\1\s*(?:,|\)))?/gi;
-const STMT_RE = /(?:[^"';|\r\n&]|"(?:\\"|[^"])*"|'[^']*'|(?<=[<>])&)+/g;
-const TOKEN_RE = /(?:"(?:\\"|[^"])*"|'[^']*'|[^\s"'])+/g;
-const TEMP_CI_RE =
-  /^(?:%temp%|\$(?:env:temp|\{env:temp\}|temp|\{temp\}|tmp|\{tmp\}|tmpdir|\{tmpdir\})|(?:.*\/)?appdata\/local\/temp)\/.+$/i;
-
-const SECRET_DENY = { reason: "Safety floor blocked secret or credential access." };
-const DOCS_DENY = {
-  reason:
-    "Safety floor blocked creating a new entry directly in Documents root; place new folders under Documents/UNIFIED AI DOCUMENTS.",
-};
-const DELETE_DENY = {
-  reason: "Safety floor blocked destructive deletion; archive files or target only a temp folder.",
-};
-
+// "Shell" is a command whose shell the caller does not know, as with Antigravity's run_command.
+const SHELL_TOOLS = words("Bash PowerShell Monitor Shell");
 const str = (r, k) => (typeof r[k] === "string" && r[k].trim().length > 0 ? r[k] : undefined);
-const unquote = (tok) =>
-  tok.replace(/"((?:\\"|[^"])*)"|'([^']*)'/g, (_, d, s) =>
-    d !== undefined ? d.replaceAll('\\"', '"') : (s ?? ""),
-  );
 
-function isSafeTemp(raw) {
-  const t = stripQ(raw);
-  if (!t || t.includes("$(") || t.includes("`")) return false;
-  const n = slash(t).replace(/\/+/g, "/").replace(/\/+$/, "");
-  return !/(?:^|\/)\.\.(?:\/|$)/.test(n) && (/^\/tmp\/.+$/.test(n) || TEMP_CI_RE.test(n));
+const DIALECTS = { Bash: ["sh"], Monitor: ["sh"], PowerShell: ["ps"] };
+const CMDLET_VERBS =
+  "Get|Set|New|Remove|Add|Clear|Copy|Move|Rename|Test|Select|Where|ForEach|Sort|Write|Read|Out|Start|Stop|Invoke|Join|Split|Resolve|Import|Export|ConvertTo|ConvertFrom|Push|Pop|Measure|Format|Tee|Expand|Compress|Wait";
+const POWERSHELL_RE = new RegExp(
+  `\\$env:|\\$_\\b|\` |\\]::|<#|@[({]|\\b(?:if|foreach)\\s*\\(|\\$\\w+\\s+-(?:eq|ne|like|match|replace|split|in|notin|contains)\\b|(?:^|[\\n;|{(=])\\s*(?:\\$\\w+\\s*=|(?:${CMDLET_VERBS})-[a-z]+\\b)`,
+  "i",
+);
+const HERE_STRING_RE = /@['"][ \t]*\r?\n/;
+// Heredocs and compound keywords are errors in PowerShell. Assignments, `${x:-y}`, `{a,b}` and
+// Unix filters mean nothing there either, but decide only when nothing says PowerShell.
+const POSIX_SYNTAX_RE = /<<-?\s*['"]?\w|(?:^|[;\n])\s*(?:then|do(?!\s*\{)|done|fi|esac)\b/;
+const POSIX_HINT_RE =
+  /(?:^|[;&|\n(])\s*\w+(?:=|\(\)\s*\{)|\$\{\w+[:%#-]|[\w/]\{[^{}\s]*,[^{}\s]*\}|\\ |\/dev\/null|\|\s*(?:grep|head|tail|wc|xargs|sed|awk)\b/;
+
+// A tool that does not name its shell runs PowerShell or cmd on Windows and sh elsewhere, so a
+// command that could be either is read as both.
+function shellDialects(command, st) {
+  if (!/^[a-zA-Z]:/.test(st.home)) return ["sh"];
+  if (HERE_STRING_RE.test(command)) return ["ps"];
+  if (POSIX_SYNTAX_RE.test(command)) return ["sh"];
+  if (POWERSHELL_RE.test(command)) return ["ps"];
+  return POSIX_HINT_RE.test(command) ? ["sh"] : ["sh", "ps"];
 }
 
-function deleteTargets(cmd, args) {
-  const out = [];
-  for (let i = 0, raw = false; i < args.length; i += 1) {
-    const a = args[i];
-    if (!raw && a === "--") {
-      raw = true;
-      continue;
-    }
-    if (!raw) {
-      const l = a.toLowerCase();
-      const isPsRemove = cmd === "remove-item" || cmd === "ri";
-      if (isPsRemove && (l === "-path" || l === "-literalpath")) {
-        if (i + 1 < args.length) out.push(args[++i]);
-        continue;
+function checkShell(command, dialects, st) {
+  for (const dialect of dialects) runText(dialect, [command], { ...st, vars: new Map() });
+}
+
+const PATH_KEY_RE =
+  /(?:path|file|filename|dir|directory|folder|uri|source|destination|src|dest)s?$/;
+
+// Other tools, MCP servers included, are judged by their name and their path arguments.
+function checkOtherTool(toolName, toolInput, st) {
+  const paths = [];
+  const collect = (value, key, depth) => {
+    if (typeof value === "string") {
+      if (!value.trim() || URL_RE.test(value)) return;
+      if (!PATH_KEY_RE.test(key.replace(/[-_]/g, "").toLowerCase())) return;
+      paths.push({ value, isSource: /^(?:from|source|src|old)/i.test(key) });
+    } else if (value !== null && typeof value === "object" && depth < 4) {
+      for (const [name, inner] of Object.entries(value)) {
+        collect(inner, Array.isArray(value) ? key : name, depth + 1);
       }
-      if (isPsRemove && PS_VALUE_FLAGS.has(l)) {
-        i += 1;
-        continue;
-      }
-      if (
-        a.startsWith("-") ||
-        (/^(?:del|erase|rmdir|rd)$/.test(cmd) && /^\/[a-zA-Z](?::.*)?$/.test(a))
-      ) {
-        continue;
-      }
     }
-    out.push(a);
-  }
-  return out;
-}
-
-function commandHeadIndex(toks) {
-  let i = 0;
-  while (i < toks.length && (SHELL_PREFIX.has(toks[i].toLowerCase()) || /^\w+=/.test(toks[i]))) {
-    i += 1;
-  }
-  return i;
-}
-
-const commandName = (tok) =>
-  base(slash(tok))
-    .toLowerCase()
-    .replace(/\.exe$/, "");
-
-function jqFilterIndex(toks, cmdIdx) {
-  let hasFileFilter = false;
-  for (let i = cmdIdx + 1; i < toks.length; i += 1) {
-    const a = toks[i];
-    if (a === "--") return !hasFileFilter && i + 1 < toks.length ? i + 1 : -1;
-    if (JQ_TWO_ARG_FLAGS.has(a)) i += 2;
-    else if (a === "--from-file" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a)) {
-      hasFileFilter = true;
-      i += 1;
-    } else if (JQ_ONE_ARG_FLAGS.has(a)) {
-      i += 1;
-    } else if (!a.startsWith("-")) return hasFileFilter ? -1 : i;
-  }
-  return -1;
-}
-
-function isEchoToGitignore(stmt, rawToks, cmdIdx, normHome, cwd, ci) {
-  if (stmt.includes("$(") || stmt.includes("`") || stmt.includes("<(") || stmt.includes(">(")) {
-    return false;
-  }
-  let sawGitignore = false;
-  for (let i = cmdIdx + 1; i < rawToks.length; i += 1) {
-    const raw = rawToks[i];
-    if (/^['"]/.test(raw)) continue;
-    if (raw.includes("<")) return false;
-    let target;
-    if (/^\d*>>?$/.test(raw)) {
-      const next = rawToks[++i];
-      if (!next) return false;
-      target = unquote(next);
-    } else {
-      const m = /^(.*?)(\d*>>?)(.+)$/.exec(raw);
-      if (m) target = unquote(m[3]);
-      else if (raw.includes(">")) return false;
-    }
-    if (target !== undefined) {
-      if (
-        base(slash(target)).toLowerCase() !== ".gitignore" ||
-        isSecretPath(target, normHome, cwd, ci || winLike(target))
-      ) {
-        return false;
-      }
-      sawGitignore = true;
+  };
+  collect(toolInput, "", 0);
+  if (paths.some((p) => isSecretFile(p.value, st))) refuse(SECRET_REASON);
+  const action = toolName.split("__").at(-1).toLowerCase();
+  const isRemote = str(toolInput, "repo") !== undefined || str(toolInput, "owner") !== undefined;
+  if (paths.length && !isRemote) {
+    if (/^(?:delete|remove|unlink|rm|rmdir)(?:[_-]|$)/.test(action)) {
+      requireRemovable(
+        paths.map((p) => p.value),
+        st,
+      );
+    } else if (/^(?:write|create|edit|append|move|copy|save|mkdir|make)(?:[_-]|$)/.test(action)) {
+      checkPlacement(
+        paths.filter((p) => !p.isSource).map((p) => p.value),
+        st,
+      );
     }
   }
-  return sawGitignore;
-}
-
-function isGitCleanForce(args) {
-  let i = 0;
-  while (i < args.length && args[i] !== "--" && args[i].startsWith("-")) {
-    i += GIT_VALUE_FLAGS.has(args[i].toLowerCase()) ? 2 : 1;
-  }
-  if (args[i]?.toLowerCase() !== "clean") return false;
-  let hasForce = false;
-  let hasDryRun = false;
-  for (let j = i + 1; j < args.length && args[j] !== "--"; j += 1) {
-    const a = args[j];
-    if (a === "--force" || (/^-[a-zA-Z]+$/.test(a) && a.includes("f"))) hasForce = true;
-    if (a === "--dry-run" || (/^-[a-zA-Z]+$/.test(a) && a.includes("n"))) hasDryRun = true;
-  }
-  return hasForce && !hasDryRun;
-}
-
-function checkBashDelete(command) {
-  for (const stmt of command.match(STMT_RE) ?? []) {
-    INLINE_DEL_RE.lastIndex = 0;
-    for (let m = INLINE_DEL_RE.exec(stmt); m !== null; m = INLINE_DEL_RE.exec(stmt)) {
-      if (m[2] === undefined || !isSafeTemp(m[2])) return DELETE_DENY;
-    }
-    const toks = (stmt.match(TOKEN_RE) ?? []).map(unquote);
-    const i = commandHeadIndex(toks);
-    if (i >= toks.length) continue;
-    const cmd = commandName(toks[i]);
-    const args = toks.slice(i + 1);
-    if (SUBSHELL_RE.test(cmd)) {
-      const fi = args.findIndex((a) => /^[-/](?:c|command)$/i.test(a));
-      const inner =
-        fi !== -1 && fi + 1 < args.length ? checkBashDelete(args.slice(fi + 1).join(" ")) : null;
-      if (inner !== null) return inner;
-      continue;
-    }
-    if (cmd === "find" && args.includes("-delete")) {
-      const roots = [];
-      for (let j = 0; j < args.length; j += 1) {
-        const a = args[j];
-        if (a === "-D") {
-          j += 1;
-          continue;
-        }
-        if (/^-(?:[HLP]|O\d?)$/.test(a)) continue;
-        if (a.startsWith("-") || a === "!" || a === "(" || a === ")") break;
-        roots.push(a);
-      }
-      if (roots.length === 0 || !roots.every(isSafeTemp)) return DELETE_DENY;
-      continue;
-    }
-    if (cmd === "git") {
-      if (isGitCleanForce(args)) return DELETE_DENY;
-      continue;
-    }
-    if (!DELETE_CMDS.has(cmd) || (cmd === "rm" && args.length === 0)) continue;
-    const targets = deleteTargets(cmd, args);
-    if (targets.length === 0 || !targets.every(isSafeTemp)) return DELETE_DENY;
-  }
-  return null;
+  const command = str(toolInput, "command") ?? str(toolInput, "cmd");
+  if (command && toolName.startsWith("mcp__")) checkShell(command, shellDialects(command, st), st);
 }
 
 export function evaluateClaudeSafetyFloor(input) {
   const rp = input.rolePolicy;
-  if (rp?.disallowedTools?.includes(input.toolName))
+  const denied = rp?.disallowedTools ?? [];
+  // Monitor runs Bash commands, so a role without Bash may not use it either.
+  if (denied.includes(input.toolName) || (input.toolName === "Monitor" && denied.includes("Bash")))
     return { reason: `Role policy blocked "${input.toolName}".` };
   if (rp?.readOnly && (WRITE_TOOLS.has(input.toolName) || SHELL_TOOLS.has(input.toolName)))
     return { reason: `Role policy readOnly blocked "${input.toolName}".` };
@@ -226,22 +113,24 @@ export function evaluateClaudeSafetyFloor(input) {
       .map((k) => str(input.toolInput, k))
       .filter((v) => v !== undefined);
     if (paths.some((p) => isSecretPath(p, normHome, input.cwd, ci || winLike(p)))) {
-      return SECRET_DENY;
+      return { reason: SECRET_REASON };
     }
     const globKey = input.toolName === "Glob" ? "pattern" : input.toolName === "Grep" ? "glob" : "";
     const glob = globKey ? str(input.toolInput, globKey) : undefined;
+    const listsNames = input.toolName === "Glob" && /(?:^|[\\/])\*+$/.test(glob ?? "");
     if (
       glob !== undefined &&
+      !glob.startsWith("!") &&
       (isSecretGlob(glob) ||
-        isSecretPath(glob, normHome, paths[0] ?? input.cwd, ci || winLike(glob)))
+        (!listsNames && isSecretPath(glob, normHome, paths[0] ?? input.cwd, ci || winLike(glob))))
     ) {
-      return SECRET_DENY;
+      return { reason: SECRET_REASON };
     }
     if (WRITE_TOOLS.has(input.toolName) && normHome) {
       if (
         paths.some((p) => isDocumentsPlacementViolation(p, normHome, input.cwd, ci || winLike(p)))
       ) {
-        return DOCS_DENY;
+        return { reason: DOCS_REASON };
       }
     }
     const roots = rp?.writeRoots;
@@ -251,74 +140,16 @@ export function evaluateClaudeSafetyFloor(input) {
     return null;
   }
 
-  if (SHELL_TOOLS.has(input.toolName)) {
-    const command = str(input.toolInput, "command");
-    if (command === undefined) return null;
-    if (input.cwd && isSecretPath(input.cwd, normHome, undefined, ci || winLike(input.cwd))) {
-      return SECRET_DENY;
-    }
-    for (const stmt of command.match(STMT_RE) ?? []) {
-      const rawToks = stmt.match(TOKEN_RE) ?? [];
-      const toks = rawToks.map(unquote);
-      const cmdIdx = commandHeadIndex(toks);
-      const cmd = cmdIdx < toks.length ? commandName(toks[cmdIdx]) : "";
-      if (ECHO_CMDS.has(cmd) && isEchoToGitignore(stmt, rawToks, cmdIdx, normHome, input.cwd, ci)) {
-        continue;
-      }
-      const isGit = cmd === "git";
-      const jqIdx = cmd === "jq" ? jqFilterIndex(toks, cmdIdx) : -1;
-      let nextIsCodeExpr = false;
-      let sawEvalPositional = false;
-      for (let i = 0; i < toks.length; i += 1) {
-        const rawTok = toks[i];
-        if (isGit && (rawTok === "-m" || rawTok === "--message")) {
-          i += 1;
-          continue;
-        }
-        if (isGit && rawTok.startsWith("--message=")) continue;
-        let codeKind = i === jqIdx ? "jq" : nextIsCodeExpr ? "eval" : undefined;
-        nextIsCodeExpr = false;
-        let exprTok = rawTok;
-        if (codeKind === undefined && i > cmdIdx && !sawEvalPositional) {
-          if (NODE_EVAL_CMDS.has(cmd)) {
-            if (rawTok === "-e" || rawTok === "--eval" || rawTok === "-p" || rawTok === "--print") {
-              nextIsCodeExpr = true;
-              continue;
-            }
-            if (/^--(?:eval|print)=/.test(rawTok)) {
-              codeKind = "eval";
-              exprTok = rawTok.replace(/^--(?:eval|print)=/, "");
-            } else if (!rawTok.startsWith("-")) {
-              sawEvalPositional = true;
-            }
-          } else if (PY_EVAL_CMDS.has(cmd)) {
-            if (rawTok === "-c") {
-              nextIsCodeExpr = true;
-              continue;
-            }
-            if (!rawTok.startsWith("-")) {
-              sawEvalPositional = true;
-            }
-          }
-        }
-        const pieces =
-          codeKind !== undefined
-            ? (exprTok.match(CODE_PIECE_RE) ?? [])
-            : rawTok.split(/[;|&<>(),]+/);
-        for (const piece of pieces) {
-          const tok = piece.replace(/^\w+=/, "").replace(/[:;]+$/, "");
-          if (!tok) continue;
-          const quoted = /^['"].*['"]$/.test(tok);
-          const hasSep = tok.includes("/") || tok.includes("\\");
-          if (!quoted && !hasSep && KEY_PEM_EXT_RE.test(tok)) {
-            if (codeKind === "jq") continue;
-            if (codeKind === "eval" && PROP_IDENT_RE.test(tok)) continue;
-          }
-          if (isSecretPath(tok, normHome, input.cwd, ci || winLike(tok))) return SECRET_DENY;
-        }
-      }
-    }
-    return checkBashDelete(command);
+  const st = { home: normHome, ci, cwd: input.cwd, moved: false, ps: false, vars: new Map() };
+  try {
+    if (SHELL_TOOLS.has(input.toolName)) {
+      const command = str(input.toolInput, "command");
+      if (command === undefined) return null;
+      if (input.cwd) checkSecretStore([input.cwd], st);
+      checkShell(command, DIALECTS[input.toolName] ?? shellDialects(command, st), st);
+    } else checkOtherTool(input.toolName, input.toolInput, st);
+  } catch (err) {
+    return { reason: err instanceof Violation ? err.message : UNREADABLE_REASON };
   }
   return null;
 }

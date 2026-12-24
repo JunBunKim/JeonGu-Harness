@@ -5,6 +5,13 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import {
+  AUDITED_CASES,
+  CORPUS_CWD,
+  CORPUS_HOME,
+  FURTHER_CASES,
+  type SafetyFloorCase,
+} from "../../testkit/SafetyFloorCorpus.ts";
 import { evaluateClaudeSafetyFloor } from "./claudeSafetyFloor.mjs";
 
 const HOME = "C:\\Users\\junny";
@@ -14,7 +21,38 @@ const TMP_WIN = "C:/Users/junny/AppData/Local/Temp/s";
 const run = (toolName: string, toolInput: Record<string, unknown>, cwd = CWD) =>
   evaluateClaudeSafetyFloor({ toolName, toolInput, userHome: HOME, cwd });
 
+describe.each([
+  ["deletion", /destructive deletion/],
+  ["documents", /Documents root/],
+  ["secret", /secret or credential/],
+  ["ordinary", undefined],
+] as const)("safety floor corpus: %s", (kind, reason) => {
+  const cases: ReadonlyArray<SafetyFloorCase> = [...AUDITED_CASES[kind], ...FURTHER_CASES[kind]];
+  const check = (toolName: string, toolInput: Record<string, unknown>) =>
+    evaluateClaudeSafetyFloor({ toolName, toolInput, userHome: CORPUS_HOME, cwd: CORPUS_CWD });
+
+  it.each(cases)("%s %j", (toolName, toolInput) => {
+    const verdict = check(toolName, toolInput);
+    if (reason === undefined) expect(verdict).toBeNull();
+    else expect(verdict?.reason).toMatch(reason);
+  });
+
+  // Antigravity's run_command does not say which shell it uses.
+  it.each(cases.filter(([toolName]) => toolName === "Bash" || toolName === "PowerShell"))(
+    "from an unknown shell: %s %j",
+    (_, toolInput) => {
+      const verdict = check("Shell", toolInput);
+      if (reason === undefined) expect(verdict).toBeNull();
+      else expect(verdict?.reason).toMatch(reason);
+    },
+  );
+});
+
 describe("evaluateClaudeSafetyFloor", () => {
+  it("refuses a command it cannot read instead of allowing it", () => {
+    expect(run("Bash", { command: "$(".repeat(100_000) })?.reason).toMatch(/could not read/);
+  });
+
   it.each([
     ["Read", { file_path: ".env" }],
     ["Read", { file_path: "apps/server/.env.local" }],

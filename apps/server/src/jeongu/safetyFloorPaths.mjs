@@ -25,7 +25,7 @@ export const URL_RE = /^(?!file:)[a-z][\w+.-]+:\/\//i;
 export const ABSOLUTE_RE = /^(?:[a-zA-Z]:|[/\\~])/;
 export const MAX_VALUES = 64;
 
-export const stripQ = (s) => s.trim().replace(/^(['"])(.*)\1$/, "$2");
+const stripQ = (s) => s.trim().replace(/^(['"])(.*)\1$/, "$2");
 export const slash = (s) => s.replaceAll("\\", "/");
 export const winLike = (s) => /^[a-zA-Z]:/.test(s) || s.includes("\\");
 export const base = (p) => {

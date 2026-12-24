@@ -3,7 +3,14 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 // Each module follows the ones it imports.
-const MODULES = ["safetyFloorPaths", "claudeSafetyFloor"];
+const MODULES = [
+  "safetyFloorPaths",
+  "safetyFloorSyntax",
+  "safetyFloorEvaluator",
+  "safetyFloorPrograms",
+  "safetyFloorCommands",
+  "claudeSafetyFloor",
+];
 const LOCAL_IMPORT_RE = /^(?:import|export) (?:\{[^}]*\} from )?"\.\/[^"]+";$/gm;
 
 /** The safety floor as one module, because the Antigravity hook script runs without its siblings. */
