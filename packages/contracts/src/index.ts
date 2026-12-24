@@ -81,6 +81,7 @@ export * from "./agentFeedback.ts";
 export * from "./proposalCard.ts";
 export * from "./contextRollover.ts";
 export * from "./jeonguMode.ts";
+export * from "./runDiagnostics.ts";
 export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
