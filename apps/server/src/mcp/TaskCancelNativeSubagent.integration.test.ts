@@ -24,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
@@ -67,9 +68,12 @@ const cancelBackgroundOnlyTask = (
   {
     cancelAt = "settled",
     remote = false,
+    answer,
   }: {
     readonly remote?: boolean;
-    readonly cancelAt?: "settled" | "checkpoint" | "recorded" | "delegate";
+    /** "never" restarts the server instead, which loses the background work. */
+    readonly cancelAt?: "settled" | "checkpoint" | "recorded" | "delegate" | "never";
+    readonly answer?: string;
   } = {},
 ) =>
   Effect.scoped(
@@ -331,7 +335,63 @@ const cancelBackgroundOnlyTask = (
             },
           });
         }
+        const answered = yield* watch(
+          (event) =>
+            event.type === "subagent.updated" &&
+            event.payload.id === task.id &&
+            event.payload.outstandingWork !== undefined,
+        );
+        const messageId = MessageId.make("message:child-answer");
+        const answerScope = {
+          threadId: task.childThreadId!,
+          runId: child.turn.runId,
+          nodeId: child.turn.rootNodeId,
+        };
+        const answerEvents =
+          answer === undefined
+            ? []
+            : ([
+                {
+                  type: "message.updated",
+                  driver,
+                  message: {
+                    ...answerScope,
+                    id: messageId,
+                    role: "assistant",
+                    text: answer,
+                    attachments: [],
+                    streaming: false,
+                    createdBy: "agent",
+                    creationSource: "provider",
+                    createdAt: now,
+                    updatedAt: now,
+                  },
+                },
+                {
+                  type: "turn_item.updated",
+                  driver,
+                  turnItem: {
+                    ...answerScope,
+                    id: TurnItemId.make("turn-item:child-answer"),
+                    providerThreadId: childTurn.providerThreadId,
+                    providerTurnId: childTurn.id,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: 2,
+                    type: "assistant_message",
+                    status: "completed",
+                    title: null,
+                    messageId,
+                    text: answer,
+                    streaming: false,
+                    startedAt: now,
+                    completedAt: now,
+                    updatedAt: now,
+                  },
+                },
+              ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>);
         for (const event of [
+          ...answerEvents,
           {
             type: "provider_turn.updated",
             driver,
@@ -351,6 +411,7 @@ const cancelBackgroundOnlyTask = (
           yield* Queue.offer(child.events, event);
         }
         yield* Fiber.join(waiting);
+        if (answer !== undefined) yield* Fiber.join(answered);
         if (cancelAt !== "checkpoint" && cancelAt !== "recorded") yield* worker.drain();
 
         const scope: McpInvocationScope = {
@@ -379,6 +440,20 @@ const cancelBackgroundOnlyTask = (
         assert.equal(before.status, "running");
         // The child's run completes when its turn ends, before its checkpoint capture runs.
         assert.equal(before.workState, "waiting_for_children");
+        assert.equal(before.summary, answer ?? null);
+        if (answer !== undefined) {
+          assert.deepEqual(before.blockedBy, ["child_work_pending"]);
+          // An explicit wait on the child still waits for everything it started.
+          const barrier = yield* TestClock.withLive(
+            service.waitForThread(scope, {
+              threadId: task.childThreadId!,
+              timeoutMs: 1_000,
+              untilDelegatedWorkSettled: true,
+            }),
+          );
+          assert.isTrue(barrier.timedOut);
+        }
+        if (cancelAt === "never") return { scope, taskId: task.id, settled: undefined };
 
         const parentTask = Effect.map(orchestrator.getThreadProjection(parentThreadId), (parent) =>
           parent.subagents.find((entry) => entry.id === task.id),
@@ -478,6 +553,11 @@ const cancelBackgroundOnlyTask = (
         assert.equal(settledTask?.status, "interrupted");
         assert.notEqual(settledTask?.completedAt, null);
         assert.equal(settledTask?.cancelledRunId, child.turn.runId);
+        if (answer !== undefined) {
+          assert.equal(settledTask?.result, answer);
+          assert.equal(settledTask?.outstandingWork?.state, "cancelled");
+          assert.isUndefined(after.blockedBy);
+        }
 
         return { scope, taskId: task.id, settled: settledTask };
       }).pipe(Effect.provide(makeLayerTest(false)));
@@ -498,6 +578,17 @@ const cancelBackgroundOnlyTask = (
         assert.equal(task?.status, "interrupted");
         assert.notEqual(task?.completedAt, null);
         if (stopped.settled !== undefined) assert.deepEqual(task, stopped.settled);
+        if (cancelAt === "never") {
+          assert.include(status.summary ?? "", answer ?? "");
+          assert.deepEqual(status.blockedBy, ["child_work_failed"]);
+          const { messages } = yield* orchestrator.getThreadProjection(
+            stopped.scope.thread!.threadId,
+          );
+          assert.isAtMost(
+            messages.filter((message) => message.delegatedCompletion !== undefined).length,
+            1,
+          );
+        }
       }).pipe(Effect.provide(makeLayerTest(true)));
     }),
   ).pipe(Effect.provide(NodeServices.layer));
@@ -508,6 +599,15 @@ it.effect("task_cancel ends a delegated child's background native subagent", () 
 
 it.effect("task_cancel ends a delegated child's background shell command", () =>
   cancelBackgroundOnlyTask("command"),
+);
+
+it.effect(
+  "task_cancel keeps an answer given before the work it stops, and explicit waits hold",
+  () => cancelBackgroundOnlyTask("command", { answer: "VERDICT: ACCEPT" }),
+);
+
+it.effect("a restart that loses an answered child's work settles and blocks the answer", () =>
+  cancelBackgroundOnlyTask("command", { answer: "VERDICT: ACCEPT", cancelAt: "never" }),
 );
 
 it.effect("task_cancel ends background work while the child's run captures its checkpoint", () =>
