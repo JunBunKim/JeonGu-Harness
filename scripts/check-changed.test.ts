@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { expect } from "vite-plus/test";
 import { afterAll, assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -316,7 +317,7 @@ it.each(["exec"])("reports a failing %s step with its output", (step) => {
     "packages/example/package.json",
     JSON.stringify({ name: "example", version: "1.0.1" }),
   );
-  const result = project.run(step);
+  const result = project.run(step, [], { CI: "1" });
   expect(result.status, result.stdout + result.stderr).toBe(1);
   const install = project.calls().find(({ args }) => args[0] === "install");
   expect(install?.args, result.stdout + result.stderr).toEqual([
@@ -333,6 +334,23 @@ it.each(["exec"])("reports a failing %s step with its output", (step) => {
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
 });
+
+it.effect(
+  "monitors primary checkouts on Windows: unmeasured checks pass while install stays on hold",
+  () =>
+    Effect.gen(function* () {
+      if ((yield* HostProcess.Platform) !== "win32") return;
+      using project = launcherFixture();
+      project.write(
+        "packages/example/package.json",
+        JSON.stringify({ name: "example", version: "1.0.1" }),
+      );
+      const result = project.run("", [], { CI: "" });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stdout).toContain("Installation is on hold");
+      expect(project.calls().some(({ args }) => args[0] === "install")).toBe(false);
+    }),
+);
 
 it("extracts the first diagnostic line in compactStepOutput and handles non-diagnostic walls", () => {
   const short = "line 1\nline 2\n";

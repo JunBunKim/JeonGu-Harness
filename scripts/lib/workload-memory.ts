@@ -33,6 +33,14 @@ export function requireHeadroom(reading: Reading) {
     );
 }
 
+export function requireStartHeadroom(reading: Reading) {
+  requireHeadroom(reading);
+  if (reading.physical < startHeadroomMiB.physical || reading.commit < startHeadroomMiB.commit)
+    throw new Error(
+      "JeonGu deferred this job. Windows needs at least 4 GiB RAM and 5 GiB commit headroom to start.",
+    );
+}
+
 function margin(peak: number) {
   if (!Number.isFinite(peak) || peak <= 0) throw new Error("Invalid Windows memory measurement.");
   return Math.max(minimumMarginMiB, Math.ceil((peak * 1.25) / 256) * 256);
@@ -42,6 +50,7 @@ export function chooseWorkers(
   one: Peak[] | undefined,
   two: Peak[] | undefined,
   parallel: boolean,
+  allowUnmeasured = false,
 ) {
   requireHeadroom(reading);
   const fits = (samples: Peak[]) =>
@@ -51,10 +60,13 @@ export function chooseWorkers(
         reading.commit >= reserve.commit + margin(sample.commitMiB),
     );
   if (parallel && Array.isArray(two) && two.length > 0 && fits(two)) return 2;
-  if (!Array.isArray(one) || one.length === 0)
-    throw new Error("JeonGu deferred this job. No matching local measurement.");
-  if (!fits(one))
-    throw new Error("JeonGu deferred this job. Its measured memory budget does not fit.");
+  if (Array.isArray(one) && one.length > 0) {
+    if (!fits(one))
+      throw new Error("JeonGu deferred this job. Its measured memory budget does not fit.");
+    return 1;
+  }
+  if (!allowUnmeasured) throw new Error("JeonGu deferred this job. No matching local measurement.");
+  requireStartHeadroom(reading);
   return 1;
 }
 export function workloadKey(work: Work, args: readonly string[], root: string) {
@@ -90,15 +102,30 @@ export function workloadKey(work: Work, args: readonly string[], root: string) {
 }
 export function configureMemory(root: string, read: () => Reading) {
   const file = NodePath.join(root, ".t3", "workload-budgets.json");
-  function current() {
+  function readProfile(): Profile | null {
     const stat = NodeFS.lstatSync(file, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.size > 1024 * 1024)
-      throw new Error("JeonGu deferred this job. No local Windows workload measurements.");
-    const profile = JSON.parse(NodeFS.readFileSync(file, "utf8")) as Profile;
+    if (!stat) return null;
+    if (!stat.isFile() || stat.size > 1024 * 1024)
+      throw new Error("JeonGu deferred this job. Invalid local Windows workload measurements.");
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+      throw new Error("JeonGu deferred this job. Invalid local Windows workload measurements.");
+    const profile = parsed as Partial<Profile>;
     if (profile.machine !== NodeOS.hostname() || profile.hold !== false)
       throw new Error("JeonGu stopped. A local workload hold is active or the machine changed.");
+    if (
+      typeof profile.samples !== "object" ||
+      profile.samples === null ||
+      Array.isArray(profile.samples)
+    )
+      throw new Error("JeonGu deferred this job. Invalid local Windows workload measurements.");
+    return profile as Profile;
+  }
+  function current(requireStart = false) {
+    const profile = readProfile();
     const reading = read();
-    requireHeadroom(reading);
+    if (requireStart) requireStartHeadroom(reading);
+    else requireHeadroom(reading);
     return { profile, reading };
   }
   function begin(work: Work, args: readonly string[], parallel = false) {
@@ -107,9 +134,10 @@ export function configureMemory(root: string, read: () => Reading) {
     try {
       return chooseWorkers(
         reading,
-        profile.samples[key + "/1"],
-        profile.samples[key + "/2"],
-        parallel && NodeOS.availableParallelism() >= 4 && profile.pressure === false,
+        profile?.samples[key + "/1"],
+        profile?.samples[key + "/2"],
+        parallel && NodeOS.availableParallelism() >= 4 && profile?.pressure === false,
+        work !== "setup",
       );
     } catch (cause) {
       throw new Error((cause instanceof Error ? cause.message : "Unknown workload.") + " " + key, {
@@ -120,8 +148,10 @@ export function configureMemory(root: string, read: () => Reading) {
   function measuredTest(file: string) {
     const key = workloadKey("vitest", [file, "--maxWorkers=1"], root);
     const { profile, reading } = current();
+    if (!profile)
+      throw new Error("JeonGu deferred this job. No local Windows workload measurements.");
     if (profile.pressure !== false) throw new Error("No pressure-free Windows test profile.");
-    const workers = chooseWorkers(reading, profile.samples[key + "/1"], undefined, false);
+    const workers = chooseWorkers(reading, profile.samples[key + "/1"], undefined, false, false);
     return { checkout: root, file, workers };
   }
   function stage(args: readonly string[]) {
@@ -131,7 +161,7 @@ export function configureMemory(root: string, read: () => Reading) {
       const count = begin("node", args.slice(3), true);
       return [...args.slice(0, 3), "--test-concurrency=" + count, ...args.slice(3)];
     }
-    if (args[0] === "test" && args[1] === "run") current();
+    if (args[0] === "test" && args[1] === "run") current(true);
     else begin("large", args);
     return args;
   }

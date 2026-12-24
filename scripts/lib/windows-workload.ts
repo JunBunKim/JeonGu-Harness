@@ -2,7 +2,6 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
-import * as NodeFS from "node:fs";
 import * as NodeTimers from "node:timers";
 import * as NodePath from "node:path";
 import { configureMemory } from "./workload-memory.ts";
@@ -107,7 +106,7 @@ function sample(api: ReturnType<typeof kernel>) {
 
 function startMonitor(api: ReturnType<typeof kernel>, root: string) {
   const policy = configureMemory(root, () => sample(api));
-  policy.current();
+  policy.current(true);
   let last = performance.now();
   // oxlint-disable-next-line effecttsgo/global-timers -- This unref'ed bootstrap watchdog must run before Effect is available.
   const watch = NodeTimers.setInterval(() => {
@@ -145,11 +144,6 @@ export async function enterWorkload(kind: Kind, signal?: AbortSignal) {
     const busy = attempt(api, "Global\\JeonGu-work-" + id + "-", kind);
     if (!busy) {
       const root = NodePath.resolve(import.meta.dirname, "../..");
-      const linked = NodeFS.lstatSync(NodePath.join(root, ".git"), {
-        throwIfNoEntry: false,
-      })?.isFile();
-      if (!linked && !NodeFS.existsSync(NodePath.join(root, ".t3", "workload-budgets.json")))
-        return;
       return startMonitor(api, root);
     }
     if (!waiting && busy !== "admission") {

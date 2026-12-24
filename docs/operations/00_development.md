@@ -83,15 +83,15 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 
 ### Windows worktree memory checks
 
-On Windows, concurrent root test runs, changed checks, checks and builds share one slot per user across checkouts. A busy command names the active job and gives up after a minute. Press Ctrl+C to cancel. CI, custom test configs, manual installs, package-directory commands and raw test binaries are outside this scheduling path.
+On Windows, concurrent root test runs, changed checks, checks and builds share one slot per user across both the primary checkout and linked worktrees. Every managed start requires at least `4 GiB` available physical RAM and `5 GiB` available Windows commit, and a 500 ms monitor stops the process if live headroom falls to `<= 3 GiB` RAM or `<= 4 GiB` commit. A busy command names the active job and gives up after a minute. Press Ctrl+C to cancel. CI, custom test configs, manual installs, package-directory commands and raw test binaries are outside this scheduling path.
 
-Linked worktrees also need local measurements. The primary checkout uses only the shared slot and sequential builds unless given its own measurements. In a separately authorized baseline run, use a Windows Job Object to measure peak job commit and sample the sum of private working sets across its processes. Match the machine, arguments and inputs. Use `workloadKey` from `scripts/lib/workload-memory.ts` with the stage name, its argument list and checkout root. Append `/1` or `/2` for the worker count. Keep the results in the checkout's ignored `.t3/workload-budgets.json` with these fields.
+Ordinary local commands (`vp test run`, `vp run check`, `vp run check:changed`, `vp run build`) fall back to `1` worker when `.t3/workload-budgets.json` is absent or lacks a matching entry after edits, provided live headroom meets the `4 GiB` / `5 GiB` start floor. Two workers and routed `repositoryCheck` tests (`measuredTest`) still require matched local measurements: in a separately authorized baseline run, use a Windows Job Object to measure peak job commit and sample the sum of private working sets across its processes. Match the machine, arguments and inputs. Use `workloadKey` from `scripts/lib/workload-memory.ts` with the stage name, its argument list and checkout root. Append `/1` or `/2` for the worker count. Keep the results in the checkout's ignored `.t3/workload-budgets.json` with these fields.
 
 - `machine` is the local Node hostname. Never copy measurements to another PC.
-- `hold` stops work when true. Set `pressure` to true to restrict tests to one worker. Keep external workload holds in force.
+- `hold` stops work when true. Set `pressure` to true to restrict tests to one worker and decline routed `repositoryCheck` tests. Keep external workload holds in force.
 - `samples` maps each key to its array of successful measurements. Each entry has numeric `privateMiB` for peak aggregate process-tree private working set and `commitMiB` for peak job commit. Keep every matched peak. Refresh the readings if dependencies or workload scope change.
 
-Missing measurements defer that stage. A refusal prints the key when the profile exists. The runner never calibrates automatically. The dependency patch check requires a separate installation clearance.
+If `.t3/workload-budgets.json` exists, malformed JSON, a machine mismatch, or `hold !== false` fails closed. Routed `repositoryCheck` tests fail closed without a matching `pressure: false` 1-worker entry. The runner never calibrates automatically, and the `check:changed` dependency patch check (`install`) remains on hold pending separate setup clearance in both primary and linked checkouts.
 
 ## Desktop artifacts
 
