@@ -2129,6 +2129,13 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           ["Read", { file_path: ".env" }, "sf-env"],
           ["Write", { file_path: "C:\\Users\\tester\\Documents\\loose.md" }, "sf-docs"],
           ["Bash", { command: "rm -rf build" }, "sf-rm"],
+          ["Monitor", { command: "(rm -rf build)" }, "sf-monitor"],
+          ["PowerShell", { command: "mkdir $HOME\\Documents\\New" }, "sf-shell-docs"],
+          [
+            "mcp__filesystem__read_file",
+            { path: "/c/Users/tester/.codex/auth.json" },
+            "sf-mcp-secret",
+          ],
         ] as const) {
           const res = yield* invokePreTool(toolName, { ...toolInput }, id);
           assert.isTrue("hookSpecificOutput" in res);
@@ -2144,7 +2151,9 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
             "deny",
           );
         }
-        assert.deepEqual(yield* invokePreTool("Bash", { command: "git status" }, "sf-ok"), {});
+        for (const command of ["git status", "grep -rn 'event.key' src"]) {
+          assert.deepEqual(yield* invokePreTool("Bash", { command }, "sf-ok"), {});
+        }
         assert.lengthOf(h.harness.eventsOf("runtime_request.updated"), 0);
       }).pipe(
         Effect.provideService(HostProcess.HomeDirectory, "C:\\Users\\tester"),

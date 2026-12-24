@@ -58,7 +58,8 @@ const checkAntigravitySafetyFloor = (name, args) => {
     : WRITE_MAP.has(name) ? ["Write", { file_path: firstStr(args, ["Path", "TargetFile", "file_path", "path"]) }]
     : name === "grep_search" ? ["Grep", { path: firstStr(args, ["SearchPath", "path"]), glob: firstStr(args, ["glob"]), pattern: firstStr(args, ["Query", "pattern"]) }]
     : name === "find_by_name" ? ["Glob", { path: firstStr(args, ["SearchDirectory", "path"]), pattern: firstStr(args, ["Pattern", "pattern"]) }]
-    : name === "run_command" ? ["Bash", { command: firstStr(args, ["CommandLine", "command"]) }] : [name, args];
+    : name === "run_command" ? ["Shell", { command: firstStr(args, ["CommandLine", "command"]) }]
+    : name === "call_mcp_tool" ? ["mcp__" + args.ServerName + "__" + args.ToolName, args.Arguments && typeof args.Arguments === "object" ? args.Arguments : {}] : [name, args];
   return evaluateClaudeSafetyFloor({ toolName, toolInput, userHome, cwd });
 };
 process.on("uncaughtException", () => emit(DENY)); process.on("unhandledRejection", () => emit(DENY));
