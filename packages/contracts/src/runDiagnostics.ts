@@ -47,7 +47,7 @@ export type RunDiagnosticsTarget = typeof RunDiagnosticsTarget.Type;
 export const RunDiagnosticsInput = Schema.Struct({
   target: RunDiagnosticsTarget,
   /** A page's `nextCursor`, valid only with the same target. */
-  cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4 * MAX_ID_LENGTH))),
+  cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8 * MAX_ID_LENGTH))),
 });
 export type RunDiagnosticsInput = typeof RunDiagnosticsInput.Type;
 
@@ -74,7 +74,6 @@ export const RunDiagnosticsOperation = Schema.Literals([
   "command",
   "guarded_run",
   "guarded_provider_thread",
-  "guarded_record",
 ]);
 export type RunDiagnosticsOperation = typeof RunDiagnosticsOperation.Type;
 
@@ -179,6 +178,8 @@ export const RunDiagnosticsWorkflowStep = Schema.Struct({
       "linked_environment",
       /** It has no recorded run, or one this environment can no longer verify. */
       "missing_link",
+      /** It is not an agent step, so it never has a run of its own. */
+      "no_agent_run",
       "truncated",
     ]),
   ),

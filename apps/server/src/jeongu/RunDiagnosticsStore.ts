@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as ServerConfig from "../config.ts";
 
@@ -34,9 +35,9 @@ export const RUN_DIAGNOSTICS_MAX_QUEUED = 2_048;
 const APPLICATION_ID = 0x4a475244;
 const SCHEMA_VERSION = 1;
 const PAGE_BYTES = 4_096;
-// The database gets 24 of the 32 MiB. Small transactions and early checkpoints keep the WAL and
-// its shared-memory file well inside the rest.
-const MAX_DATABASE_PAGES = (24 * 1024 * 1024) / PAGE_BYTES;
+// The database gets three quarters. Small transactions and early checkpoints keep the WAL and its
+// shared-memory file well inside the rest.
+const MAX_DATABASE_PAGES = (RUN_DIAGNOSTICS_MAX_BYTES * 3) / 4 / PAGE_BYTES;
 const CHECKPOINT_PAGES = 256;
 const WRITE_ROWS = 128;
 const WRITE_RESERVE_PAGES = 4 * WRITE_ROWS;
@@ -99,7 +100,7 @@ export class RunDiagnosticsStore extends Context.Service<
     readonly offer: (entry: RunTraceEntry) => void;
     /** The newest committed event, which places later uncommitted entries in the history. */
     readonly committed: (anchor: EventAnchor) => void;
-    /** Writes everything queued. Reads below see it afterwards. */
+    /** Writes everything queued. Each read below does this first. */
     readonly flush: Effect.Effect<void>;
     /** When recording last had a gap, or undefined while the store cannot be read. */
     readonly recordedSince: Effect.Effect<number | undefined>;
@@ -421,16 +422,22 @@ const make = Effect.gen(function* () {
   );
 
   // Reads fail empty: the event log still answers, and `recordedSince` reports the gap.
-  const read = <A>(use: (sql: SqlClient.SqlClient, now: number) => Effect.Effect<A, unknown>) =>
-    Effect.gen(function* () {
+  const read = Effect.fnUntraced(
+    function* <A>(
+      use: (sql: SqlClient.SqlClient, now: number) => Effect.Effect<A, SqlError.SqlError>,
+    ) {
+      yield* flush;
       const sql = yield* Deferred.await(opened);
       return sql === undefined ? undefined : yield* use(sql, yield* Clock.currentTimeMillis);
-    }).pipe(
-      Effect.withTracerEnabled(false),
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.undefined,
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.withTracerEnabled(false),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.undefined,
+        ),
       ),
-    );
+  );
   // An expiry further out than the retention was written under another clock.
   const readable = (sql: SqlClient.SqlClient, now: number) =>
     sql`expires_at > ${now} AND expires_at <= ${now + RETENTION_MS}`;

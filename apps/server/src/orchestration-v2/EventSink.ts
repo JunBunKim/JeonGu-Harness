@@ -43,6 +43,8 @@ import {
   getOwnerTitleLock,
   lockOwnerThreadTitle,
 } from "../jeongu/ownerTitleLock.ts";
+import * as RunDiagnosticsStore from "../jeongu/RunDiagnosticsStore.ts";
+import { makeRunWrites, type RunWrite, type RunWriteDecision } from "../jeongu/runWrites.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
@@ -88,6 +90,8 @@ export type EventSinkV2Error = typeof EventSinkV2Error.Type;
 
 interface ProviderBatchPublication {
   readonly publish: Array<Effect.Effect<void>>;
+  /** Run writes to settle if the batch, or the savepoint they ran in, rolls back. */
+  readonly runWrites: Array<RunWrite>;
   readonly projection: ProjectionStore.ProviderBatchProjection;
   eventCount: number;
 }
@@ -95,6 +99,14 @@ const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefi
   "t3/orchestration-v2/EventSink/CurrentProviderBatch",
   { defaultValue: () => undefined },
 );
+interface ObservedRunWrite<A> {
+  readonly write: RunWrite | undefined;
+  readonly decide: (committed: A) => RunWriteDecision;
+}
+const decideGuardedWrite = (result: {
+  readonly committed: boolean;
+  readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
+}): RunWriteDecision => ({ storedEvents: result.storedEvents, skipped: !result.committed });
 // Projecting `provider-thread.updated` also rewrites its app thread's row.
 const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
   events.flatMap((event) =>
@@ -427,6 +439,9 @@ const layerBase: Layer.Layer<
         .getThread(threadId)
         .pipe(Effect.map((thread) => thread.lineage.relationshipToParent === "subagent")),
     );
+    const runWrites = makeRunWrites(
+      Option.getOrUndefined(yield* Effect.serviceOption(RunDiagnosticsStore.RunDiagnosticsStore)),
+    );
     // Recorded before publication, so an interrupted publish cannot lose a committed outcome.
     const publishStoredEvents = (
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -435,6 +450,7 @@ const layerBase: Layer.Layer<
       runOutcomes
         .record(outcomes)
         .pipe(
+          Effect.andThen(Effect.sync(() => runWrites.committed(events))),
           Effect.andThen(eventStore.publishCommitted(events)),
           Effect.andThen(publishLiveEvents(events)),
         );
@@ -843,6 +859,7 @@ const layerBase: Layer.Layer<
           );
         }
       }
+      const runWrite = yield* runWrites.begin({ operation: "write", events: input.events });
       const { committed } = yield* commitThenPublish(
         projectedThreadIds(input.events),
         Effect.gen(function* () {
@@ -920,6 +937,14 @@ const layerBase: Layer.Layer<
             }
             yield* publishStoredEvents(committed, outcomes);
           }),
+        "background",
+        {
+          write: runWrite,
+          decide: ({ committed }) => ({
+            storedEvents: committed,
+            skipped: committed.length === 0,
+          }),
+        },
       );
       return committed;
     });
@@ -938,6 +963,15 @@ const layerBase: Layer.Layer<
           "orchestration_v2.thread_id": input.threadId,
         });
 
+        const runWrite = yield* runWrites.begin({
+          operation: "guarded_run",
+          guard: {
+            threadId: input.threadId,
+            runId: input.runId,
+            attemptId: input.activeAttemptId,
+          },
+          events: input.events,
+        });
         return yield* commitThenPublish(
           [input.threadId, ...projectedThreadIds(input.events)],
           Effect.gen(function* () {
@@ -1020,6 +1054,8 @@ const layerBase: Layer.Layer<
               }
               yield* publishStoredEvents(result.storedEvents, result.outcomes);
             }),
+          "background",
+          { write: runWrite, decide: decideGuardedWrite },
         );
       },
     );
@@ -1036,6 +1072,15 @@ const layerBase: Layer.Layer<
         "orchestration_v2.expected_last_run_ordinal": input.expectedLastRunOrdinal,
       });
 
+      const threadId = input.events[0]?.threadId;
+      const runWrite = yield* runWrites.begin({
+        operation: "guarded_provider_thread",
+        guard:
+          threadId === undefined
+            ? undefined
+            : { threadId, runId: input.runId, attemptId: input.activeAttemptId },
+        events: input.events,
+      });
       return yield* commitThenPublish(
         projectedThreadIds(input.events),
         Effect.gen(function* () {
@@ -1081,6 +1126,8 @@ const layerBase: Layer.Layer<
           result.committed
             ? publishStoredEvents(result.storedEvents, result.outcomes)
             : Effect.void,
+        "background",
+        { write: runWrite, decide: decideGuardedWrite },
       );
     });
 
@@ -1197,6 +1244,8 @@ const layerBase: Layer.Layer<
     const commitCommandEffect = Effect.fn("orchestrationV2.EventSink.commitCommand")(function* (
       input: Parameters<EventSinkV2Shape["commitCommand"]>[0],
     ) {
+      const runWrite = yield* runWrites.begin({ operation: "command", events: input.events });
+      let repeated = false;
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
@@ -1210,6 +1259,7 @@ const layerBase: Layer.Layer<
             error: null,
           });
           if (!reserved) {
+            repeated = true;
             const existing = yield* existingCommandResult(input.commandId);
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
@@ -1387,6 +1437,14 @@ const layerBase: Layer.Layer<
             if (result.committed) yield* publishStoredEvents(result.storedEvents, result.outcomes);
           }),
         "command",
+        {
+          write: runWrite,
+          // A repeated command answers with the first one's events and is neither a write nor a skip.
+          decide: ({ committed, storedEvents }) => ({
+            storedEvents: committed ? storedEvents : [],
+            skipped: !committed && !repeated,
+          }),
+        },
       );
       return {
         receipt: result.receipt,
@@ -1613,26 +1671,46 @@ const layerBase: Layer.Layer<
       transaction: Effect.Effect<A, E, R>,
       publish: (committed: A) => Effect.Effect<void>,
       priority: "command" | "background" = "background",
+      observed?: ObservedRunWrite<A>,
     ) =>
-      Effect.flatMap(CurrentProviderBatch, (batch) =>
-        batch === undefined
-          ? Effect.flatMap(Effect.serviceOption(sql.transactionService), (existing) =>
-              Option.isSome(existing)
-                ? commitThenPublishNow(transaction, publish)
-                : coordinator.barrier(
-                    commitThenPublishNow(transaction, publish),
-                    threadIds,
-                    priority,
-                  ),
-            )
-          : transaction.pipe(
-              Effect.tap((committed) =>
-                Effect.sync(() => {
-                  batch.publish.push(publish(committed));
-                }),
-              ),
-            ),
-      );
+      Effect.flatMap(CurrentProviderBatch, (batch) => {
+        const commit = (body: typeof transaction, publishCommitted: typeof publish) =>
+          batch === undefined
+            ? Effect.flatMap(Effect.serviceOption(sql.transactionService), (existing) =>
+                Option.isSome(existing)
+                  ? commitThenPublishNow(body, publishCommitted)
+                  : coordinator.barrier(
+                      commitThenPublishNow(body, publishCommitted),
+                      threadIds,
+                      priority,
+                    ),
+              )
+            : body.pipe(
+                Effect.tap((committed) =>
+                  Effect.sync(() => {
+                    batch.publish.push(publishCommitted(committed));
+                  }),
+                ),
+              );
+        if (observed?.write === undefined) return commit(transaction, publish);
+        const { write, decide } = observed;
+        // In a batch, publishing and settling both wait for the shared commit.
+        batch?.runWrites.push(write);
+        return commit(
+          Effect.tap(transaction, (committed) =>
+            write.decided(decide(committed), batch !== undefined),
+          ),
+          (committed) => Effect.andThen(write.settled("committed"), publish(committed)),
+        ).pipe(
+          Effect.onError((cause) =>
+            write.failed(cause, batch === undefined ? "indeterminate" : "rolled_back"),
+          ),
+        );
+      });
+    const settleRunWrites = (
+      writes: ReadonlyArray<RunWrite>,
+      outcome: Parameters<RunWrite["settled"]>[0],
+    ) => Effect.forEach(writes, (write) => write.settled(outcome), { discard: true });
 
     const withProviderBatch: EventSinkV2Shape["withProviderBatch"] = Effect.fn(
       "orchestrationV2.EventSink.providerBatch",
@@ -1640,6 +1718,7 @@ const layerBase: Layer.Layer<
       if ((yield* CurrentProviderBatch) !== undefined) return yield* effect;
       const batch: ProviderBatchPublication = {
         publish: [],
+        runWrites: [],
         eventCount: 0,
         projection: {
           nodeReads: new Map(),
@@ -1648,6 +1727,7 @@ const layerBase: Layer.Layer<
         },
       };
       let started = false;
+      let finished = false;
       const result = yield* commitThenPublishNow(
         Effect.sync(() => {
           started = true;
@@ -1657,11 +1737,19 @@ const layerBase: Layer.Layer<
               Effect.provideService(CurrentProviderBatch, batch),
               Effect.provideService(ProjectionStore.ProviderBatchProjectionState, batch.projection),
               Effect.tap(() => ProjectionStore.finishProviderBatch(sql, batch.projection)),
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  finished = true;
+                }),
+              ),
             ),
           ),
         ),
         () => Effect.forEach(batch.publish, (publish) => publish, { discard: true }),
       ).pipe(
+        Effect.onError(() =>
+          settleRunWrites(batch.runWrites, finished ? "indeterminate" : "rolled_back"),
+        ),
         // Normalization mutates run-local state, so only retry before its transaction body starts.
         Effect.retry({
           while: (cause) =>
@@ -1697,10 +1785,14 @@ const layerBase: Layer.Layer<
       ) {
         const batch = yield* CurrentProviderBatch;
         const publicationCount = batch?.publish.length ?? 0;
+        const runWriteCount = batch?.runWrites.length ?? 0;
         const eventCount = batch?.eventCount ?? 0;
         const projectedSequence = batch?.projection.projectedSequence;
         const threadTouches = new Map(batch?.projection.threadTouches);
         return yield* sql.withTransaction(work).pipe(
+          Effect.onError(() =>
+            settleRunWrites(batch?.runWrites.splice(runWriteCount) ?? [], "rolled_back"),
+          ),
           Effect.onError(() =>
             Effect.sync(() => {
               if (batch !== undefined) {
