@@ -181,7 +181,9 @@ export async function run(args: string[], signal: AbortSignal) {
       throw new Error("Use --dir apps/mobile or --dir apps/mobile-nitro before run.");
     }
     cwd = NodePath.join(root, app);
-    if (NodeFS.realpathSync.native(cwd) !== cwd) throw new Error("Redirected mobile directory.");
+    if (NodePath.relative(NodeFS.realpathSync.native(cwd), cwd) !== "") {
+      throw new Error("Redirected mobile directory.");
+    }
   }
   const command = task[0] === "--dir" ? task.slice(2) : task;
   if (

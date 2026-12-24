@@ -218,6 +218,22 @@ const withCheckout = Effect.fn("prove.withCheckout")(function* <A, E, R>(
   const { repo } = yield* roots;
   const clean = (yield* git(["status", "--porcelain", "--untracked-files=no"])).length === 0;
   if (clean && (yield* git(["rev-parse", "HEAD"])) === sha) return yield* use(repo);
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
+  const environment = yield* HostProcess.Environment;
+  const dotGit = yield* Effect.option(fs.stat(path.join(repo, ".git")));
+  if (
+    platform === "win32" &&
+    !environment.CI &&
+    Option.isSome(dotGit) &&
+    dotGit.value.type === "File"
+  ) {
+    return yield* new ScenarioError({
+      message:
+        "Scenario proof is disabled in linked Windows worktrees outside CI because creating a separate scenario checkout runs vp i. Run it from an ordinary checkout or CI.",
+    });
+  }
   // Beside this checkout, not in the temp directory, so tooling resolves as it does here.
   const worktree = `${repo}-scenario-${short(sha)}`;
   // A run that was killed left its worktree behind, and git refuses to add over it.
