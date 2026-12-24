@@ -719,6 +719,12 @@ export interface ReviewRecord extends ReviewRun {
   readonly status: string;
   readonly userText?: string | undefined;
   readonly assistantText: string;
+  /**
+   * Whether the review's task still has work `open`, or `failed` or was cancelled after the reviewer
+   * answered, with no answer since. `t3_registry` does not read this, so the Python gate can pass a
+   * review this one holds.
+   */
+  readonly childWork?: "open" | "failed";
 }
 
 /** Python truthiness for the JSON values the registry reads. */
@@ -849,13 +855,43 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
       };
     }
   }
-  const [hasProviderTurnsTable] = yield* query(
-    sql,
-    `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_v2_projection_provider_turns' LIMIT 1`,
-    [],
+  const tables = new Set(
+    (yield* query(
+      sql,
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('orchestration_v2_projection_provider_turns', 'orchestration_v2_projection_subagents')`,
+      [],
+    )).map((row) => String(row.name)),
   );
+  const tasks =
+    truthy(parentThreadId) && tables.has("orchestration_v2_projection_subagents")
+      ? yield* query(
+          sql,
+          `SELECT status, started_at, completed_at
+           FROM orchestration_v2_projection_subagents
+           WHERE thread_id = ? AND child_thread_id = ? AND origin = 'app_owned'
+           ORDER BY rowid DESC`,
+          [parentThreadId, childId],
+        )
+      : [];
+  // Any task of this child may still change what it reported. Only a task that began after another
+  // one failed or was cancelled, and completed, can make up for it.
+  const childWork = tasks.some((task) => RUNNING_STATUSES.has(String(task.status)))
+    ? ("open" as const)
+    : tasks.some(
+          (task, index) =>
+            ABORTED_STATUSES.has(String(task.status)) &&
+            !tasks
+              .slice(0, index)
+              .some(
+                (later) =>
+                  later.status === "completed" &&
+                  (asText(later.started_at) ?? "") > (asText(task.completed_at) ?? "9999"),
+              ),
+        )
+      ? ("failed" as const)
+      : undefined;
   let executedModel: string | null = asText(rpayload.executedModel);
-  if (hasProviderTurnsTable !== undefined) {
+  if (tables.has("orchestration_v2_projection_provider_turns")) {
     const activeAttemptId = asText(rpayload.activeAttemptId);
     const turnRows = yield* query(
       sql,
@@ -890,6 +926,7 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
     completedAt: asText(rpayload.completedAt),
     userText,
     assistantText: assistant === undefined ? "" : (asText(or(assistant.text, "")) ?? ""),
+    ...(childWork === undefined ? {} : { childWork }),
   };
   return record;
 });
@@ -1195,6 +1232,15 @@ export function classifyRecords(
       }
       continue;
     }
+    // An acceptance authorizes nothing until the reviewer's own work ends; a rejection needs no proof.
+    if (record.childWork === "open" && verdict !== "REJECT") {
+      out.running.push(record);
+      continue;
+    }
+    if (record.childWork === "failed" && verdict !== null && verdict !== "REJECT") {
+      abortedNoVerdict.push(record);
+      continue;
+    }
     if (verdict === null) {
       out.completedMissingVerdict.push(record);
       out.missingVerdict.push(record);
@@ -1452,6 +1498,13 @@ function findCitedPriorSplitReviews(
 
 function missingVerdictLine(cls: Classified): string {
   const missingIds = ids(cls.missingVerdict).join(",");
+  const lostWork = cls.missingVerdict.filter((record) => record.childWork === "failed");
+  if (lostWork.length > 0) {
+    return (
+      `BLOCKED: MISSING_VERDICT_LINE ${DASH} Review(s) ${ids(lostWork).join(",")} answered, but their task was cancelled or work they left running failed or was lost. ` +
+      "Way out: retry the cross-family review on the same hash."
+    );
+  }
   if (cls.unretriedAborts.length === cls.missingVerdict.length) {
     return (
       `BLOCKED: MISSING_VERDICT_LINE ${DASH} Aborted/failed review(s) ${missingIds} did not finish with a verdict. ` +

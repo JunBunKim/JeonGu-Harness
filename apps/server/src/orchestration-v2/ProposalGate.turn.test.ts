@@ -107,6 +107,13 @@ interface ChildSpec {
   readonly status?: string;
   readonly reply?: string;
   readonly parentId?: string;
+  /** The parent's records of the tasks it gave this child, oldest first; times are minutes. */
+  readonly tasks?: ReadonlyArray<{
+    readonly status: string;
+    readonly work?: string;
+    readonly started?: number;
+    readonly ended?: number;
+  }>;
 }
 
 const child = (spec: ChildSpec) =>
@@ -134,6 +141,19 @@ const child = (spec: ChildSpec) =>
     if (spec.reply !== undefined) {
       yield* message(`${spec.id}-reply`, tid, `${spec.id}-run`, "assistant", at(spec.created + 1), {
         text: spec.reply,
+      });
+    }
+    for (const [index, task] of (spec.tasks ?? []).entries()) {
+      yield* insert("orchestration_v2_projection_subagents", {
+        subagent_id: `${spec.id}-task-${index}`,
+        thread_id: spec.parentId ?? PARENT,
+        child_thread_id: tid,
+        origin: "app_owned",
+        status: task.status,
+        started_at: at(task.started ?? spec.created),
+        completed_at: task.ended === undefined ? null : at(task.ended),
+        payload_json:
+          task.work === undefined ? {} : { outstandingWork: { state: task.work, items: [] } },
       });
     }
     return tid;
@@ -190,6 +210,61 @@ describe("turnReviewStatus", () => {
     ["crashed", { status: "failed" }, "missing_verdict"],
     ["cancelled", { status: "cancelled" }, "missing_verdict"],
     ["no verdict line", { reply: "I accept this." }, "missing_verdict"],
+    [
+      "accepted with its child work still open",
+      { reply: "VERDICT: ACCEPT", tasks: [{ status: "waiting", work: "pending" }] },
+      "running",
+    ],
+    [
+      "accepted before its child work failed",
+      { reply: "VERDICT: ACCEPT", tasks: [{ status: "failed", work: "failed", ended: 20 }] },
+      "missing_verdict",
+    ],
+    [
+      "accepted, then cancelled with its child work open",
+      {
+        reply: "VERDICT: ACCEPT",
+        tasks: [{ status: "interrupted", work: "cancelled", ended: 20 }],
+      },
+      "missing_verdict",
+    ],
+    [
+      "accepted, then cancelled before that answer was recorded",
+      { reply: "VERDICT: ACCEPT", tasks: [{ status: "interrupted", ended: 20 }] },
+      "missing_verdict",
+    ],
+    [
+      "accepted again after its child work failed",
+      {
+        reply: "VERDICT: ACCEPT",
+        tasks: [
+          { status: "failed", work: "failed", ended: 20 },
+          { status: "completed", started: 21, ended: 22 },
+        ],
+      },
+      "accepted",
+    ],
+    [
+      "accepted by a follow-up that began before the child work failed",
+      {
+        reply: "VERDICT: ACCEPT",
+        tasks: [
+          { status: "failed", work: "failed", ended: 20 },
+          { status: "completed", started: 15, ended: 16 },
+        ],
+      },
+      "missing_verdict",
+    ],
+    [
+      "accepted and its child work ended",
+      { reply: "VERDICT: ACCEPT", tasks: [{ status: "completed", work: "completed", ended: 20 }] },
+      "accepted",
+    ],
+    [
+      "rejected with its child work still open",
+      { reply: "VERDICT: REJECT", tasks: [{ status: "waiting", work: "pending" }] },
+      "rejected",
+    ],
     [
       "same family only",
       { model: "claude-fable-5-2", instance: "claudeAgent_2", reply: "VERDICT: ACCEPT" },
@@ -311,6 +386,25 @@ describe("turnReviewStatus", () => {
         }),
       );
       assert.deepStrictEqual(result, { state: "unavailable", families: [], reviewThreadIds: [] });
+    }),
+  );
+
+  it.effect("a fresh review replaces an accept whose child work failed", () =>
+    Effect.gen(function* () {
+      const result = yield* scenario(
+        Effect.all([
+          child({
+            id: "lost",
+            created: 10,
+            brief: brief(HASH_A),
+            reply: "VERDICT: ACCEPT",
+            tasks: [{ status: "failed", work: "failed", ended: 11 }],
+          }),
+          child({ id: "fresh", created: 12, brief: brief(HASH_A), reply: "VERDICT: ACCEPT" }),
+        ]),
+      );
+      assert.strictEqual(result.state, "accepted");
+      assert.deepStrictEqual(result.reviewThreadIds, ["thread:delegated-task:fresh"]);
     }),
   );
 

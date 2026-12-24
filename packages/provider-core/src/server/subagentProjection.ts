@@ -17,6 +17,7 @@ import type {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -342,6 +343,8 @@ function resultOfRun(
   run: OrchestrationV2Run,
 ): {
   readonly text: string;
+  /** The run whose report this is; an earlier one when the run given said nothing. */
+  readonly runId: RunId;
   readonly executedModel: string | null;
   readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
   readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
@@ -406,6 +409,7 @@ function resultOfRun(
       executedModel === undefined
         ? text
         : withExecutedModelNote(text, run.modelSelection.model, executedModel),
+    runId: run.id,
     executedModel: executedModel ?? null,
     messageId: failure === undefined ? (message?.id ?? turnItem?.messageId ?? null) : null,
     turnItemId: failure?.id ?? turnItem?.id ?? null,

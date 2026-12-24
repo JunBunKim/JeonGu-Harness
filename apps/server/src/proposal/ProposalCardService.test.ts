@@ -135,6 +135,7 @@ const review = (
     readonly proposalPath?: string;
     readonly createdAt?: string;
     readonly completedAt?: string;
+    readonly taskStatus?: string;
   },
 ) =>
   Effect.gen(function* () {
@@ -190,6 +191,16 @@ const review = (
         created_at: spec.completedAt ?? iso(11),
         updated_at: spec.completedAt ?? iso(11),
         payload_json: { text: spec.reply },
+      });
+    }
+    if (spec.taskStatus !== undefined) {
+      yield* insert("orchestration_v2_projection_subagents", {
+        subagent_id: `${id}-task`,
+        thread_id: THREAD,
+        child_thread_id: tid,
+        origin: "app_owned",
+        status: spec.taskStatus,
+        payload_json: {},
       });
     }
     return tid;
@@ -416,6 +427,11 @@ describe("t3_propose cards", () => {
       "SAME_FAMILY",
     ],
     ["running", () => review(shaOf(VALID), { status: "running" }), "REVIEW_RUNNING"],
+    [
+      "accepted with child work open",
+      () => review(shaOf(VALID), { reply: "VERDICT: ACCEPT", taskStatus: "waiting" }),
+      "REVIEW_RUNNING",
+    ],
     [
       "changes",
       () => review(shaOf(VALID), { reply: "VERDICT: ACCEPT WITH CHANGES" }),
