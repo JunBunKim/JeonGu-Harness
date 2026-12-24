@@ -303,7 +303,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           !blindReview.isBlocked(t.sourceThreadId) && !blindReview.isBlocked(t.targetThreadId);
         const reviews = (yield* (yield* ReviewHandoff.ReviewHandoff).list(projection.thread.id))
           .filter(
-            (t) => !blindReview.isBlocked(t.fromThreadId) && !blindReview.isBlocked(t.toThreadId),
+            (t) =>
+              ![t.originThreadId, t.fromThreadId, t.toThreadId].some((id) =>
+                blindReview.isBlocked(id),
+              ),
           )
           .map(handedReview);
         return {

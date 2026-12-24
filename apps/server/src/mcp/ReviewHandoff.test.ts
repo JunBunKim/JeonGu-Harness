@@ -665,10 +665,11 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
   ),
 );
 
-it.effect("keeps the cited review through every holder", () =>
+it.effect("keeps the cited review and the reviewer's blindness through every holder", () =>
   inWorld((world) =>
     Effect.gen(function* () {
-      const { threadId: lead } = yield* world.startWorker("lead");
+      const { threadId: manager } = yield* world.startWorker("manager");
+      const { threadId: lead } = yield* world.startWorker("lead", manager);
       const slice = world.reviewOf(yield* world.startWorker("slice", lead));
       const second = { ...slice, round: 2, priorReview: "thread:earlier-review" };
       const b = yield* world.launch(lead, "B");
@@ -689,6 +690,26 @@ it.effect("keeps the cited review through every holder", () =>
         [reviews[0]!.roundsUsed, reviews[0]!.gitReview.priorReview],
         [1, "thread:earlier-review"],
       );
+
+      const reviewer = yield* world.reviewerOf(yield* world.request(d, second));
+      for (const threadId of [c, b, lead, manager, coordinator])
+        assert.include(
+          world.refusalOf(yield* world.call(reviewer, "t3_thread_read", { threadId })),
+          "Blind review",
+          threadId,
+        );
+
+      const other = world.reviewOf(yield* world.startWorker("other", lead));
+      const x = yield* world.launch(lead, "X");
+      const y = yield* world.launch(x, "Y");
+      world.succeed(yield* world.handOver(lead, x, other));
+      world.succeed(yield* world.handOver(x, y, other));
+      const statusOf = (reader: ThreadId) =>
+        Effect.map(
+          world.call(reader, "t3_thread_transfer", { action: "status", threadId: y }),
+          (result) => world.succeed<{ reviews?: ReadonlyArray<object> }>(result).reviews?.length,
+        );
+      assert.deepEqual([yield* statusOf(d), yield* statusOf(reviewer)], [1, undefined]);
     }),
   ),
 );

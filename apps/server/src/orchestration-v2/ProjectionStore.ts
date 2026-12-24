@@ -14472,22 +14472,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }
           return { status: "over_depth" };
         }),
-        // A successor's reviewer stays as blind to the thread that handed the review over as that
-        // thread's own reviewer would be.
+        // A successor's reviewer stays as blind to every earlier holder, and to what that holder
+        // came from, as the holder's own reviewer would be. UNION visits each thread once.
         Effect.filterOrElse(
           (result) => result.status !== "ok",
           (result) =>
-            sql<{ id: ThreadId }>`
-              SELECT origin_thread_id AS id FROM jeongu_review_transfers
-              WHERE ${sql.in("to_thread_id", [...result.blockedIds])}
-              UNION
-              SELECT from_thread_id FROM jeongu_review_transfers
-              WHERE ${sql.in("to_thread_id", [...result.blockedIds])}
+            sql<{ id: ThreadId; ok: number }>`
+              WITH RECURSIVE blocked(id) AS (
+                SELECT value FROM json_each(${JSON.stringify([...result.blockedIds])})
+                UNION SELECT h.from_thread_id
+                  FROM blocked JOIN jeongu_review_transfers AS h ON h.to_thread_id = blocked.id
+                UNION SELECT h.origin_thread_id
+                  FROM blocked JOIN jeongu_review_transfers AS h ON h.to_thread_id = blocked.id
+                UNION SELECT json_extract(t.payload_json, '$.lineage.parentThreadId')
+                  FROM blocked JOIN orchestration_v2_projection_threads AS t ON t.thread_id = blocked.id
+                UNION SELECT json_extract(t.payload_json, '$.lineage.rootThreadId')
+                  FROM blocked JOIN orchestration_v2_projection_threads AS t ON t.thread_id = blocked.id
+              )
+              SELECT blocked.id, t.thread_id IS NOT NULL AS ok
+              FROM blocked LEFT JOIN orchestration_v2_projection_threads AS t ON t.thread_id = blocked.id
+              WHERE blocked.id IS NOT NULL
             `.pipe(
-              Effect.map((holders): LineageAncestorsResult => ({
-                status: "ok",
-                blockedIds: new Set([...result.blockedIds, ...holders.map(({ id }) => id)]),
-              })),
+              Effect.map((blocked): LineageAncestorsResult =>
+                blocked.every(({ ok }) => ok === 1)
+                  ? { status: "ok", blockedIds: new Set(blocked.map(({ id }) => id)) }
+                  : { status: "incomplete" },
+              ),
             ),
         ),
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
