@@ -257,7 +257,14 @@ export function threadWorkRecords(input: {
   return records;
 }
 
-/** What an unopened agent's summary records: when its run started and ended, and its checks. */
+const CHECK_RESULTS: Readonly<Record<WorkNode["checks"][number]["result"], string>> = {
+  passed: msg("Passed"),
+  failed: msg("Failed"),
+  warned: msg("Warning"),
+  pending: msg("Pending"),
+};
+
+/** What every node's summary records: when its runs started and ended, and its checks. */
 export function summaryWorkRecords(node: WorkNode, resolve: M = mSource): WorkRecord[] {
   const base = {
     nodeKey: node.key,
@@ -278,7 +285,7 @@ export function summaryWorkRecords(node: WorkNode, resolve: M = mSource): WorkRe
             key: `${node.key}:check:${check.key}`,
             kind: "check" as const,
             atMs: check.atMs,
-            title: `${check.label} · ${check.scope}`,
+            title: `${check.label} · ${resolve(CHECK_RESULTS[check.result])} · ${check.scope}`,
             state: check.result === "failed" ? ("failed" as const) : ("done" as const),
             runId: null,
             superseded: check.superseded,
@@ -324,7 +331,9 @@ export function summaryWorkRecords(node: WorkNode, resolve: M = mSource): WorkRe
         ? node.kind === "agent"
           ? msg("Reported done")
           : msg("Completed")
-        : msg("Stopped");
+        : span.status === "unknown"
+          ? msg("Ended")
+          : msg("Stopped");
     mark(`${span.key}:end`, span.endedAtMs, ended, failed, span.runId);
   }
   return records;

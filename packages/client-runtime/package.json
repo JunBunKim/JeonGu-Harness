@@ -80,6 +80,10 @@
       "types": "./src/work/runDiagnostics.ts",
       "default": "./src/work/runDiagnostics.ts"
     },
+    "./work/session": {
+      "types": "./src/work/session.ts",
+      "default": "./src/work/session.ts"
+    },
     "./work/sources": {
       "types": "./src/work/sources.ts",
       "default": "./src/work/sources.ts"
