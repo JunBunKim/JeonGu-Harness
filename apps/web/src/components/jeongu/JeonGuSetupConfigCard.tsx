@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 Setup Architect defers gt-react translations until post-release
-import type { WorkflowScanWorkspaceForSetupResult } from "@t3tools/contracts";
+import type { WorkflowScanWorkspaceForSetupResult } from "@t3tools/contracts/workflow";
 import type { SetupCoordinatorPreset, SetupTeamBlueprint } from "@t3tools/shared/teamBlueprint";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { Button } from "../ui/button";

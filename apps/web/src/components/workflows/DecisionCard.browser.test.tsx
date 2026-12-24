@@ -1,4 +1,5 @@
-import { EnvironmentId, type WorkflowStep } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowStep } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 

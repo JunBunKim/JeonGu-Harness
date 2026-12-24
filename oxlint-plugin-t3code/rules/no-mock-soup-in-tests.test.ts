@@ -353,35 +353,6 @@ productionRule.valid(
   `,
 );
 
-const legacyRule = createOxlintRuleHarness("t3code/no-mock-soup-in-tests", {
-  filename: "legacy.test.ts",
-  ruleOptions: [{ maxOccurrences: 1 }],
-});
-
-describe("t3code/no-mock-soup-in-tests with maxOccurrences", () => {
-  legacyRule.valid(
-    "allows occurrences up to the ceiling",
-    `
-      import * as Layer from "effect/Layer";
-
-      const stub = Layer.mock(SomeService)({});
-    `,
-  );
-
-  legacyRule.invalid(
-    "reports occurrences beyond the ceiling",
-    `
-      import * as Layer from "effect/Layer";
-
-      const first = Layer.mock(ServiceA)({});
-      const second = Layer.mock(ServiceB)({});
-    `,
-    (output) => {
-      assert.equal(output.match(/no-mock-soup-in-tests/g)?.length, 1);
-    },
-  );
-});
-
 describe("legacy-mock-soup-allowlist monotonic lock", () => {
   it("stays at or below the frozen ceiling with unique sorted paths", () => {
     assert.isAtMost(legacyMockSoupAllowlist.length, LEGACY_MOCK_SOUP_ALLOWLIST_CEILING);

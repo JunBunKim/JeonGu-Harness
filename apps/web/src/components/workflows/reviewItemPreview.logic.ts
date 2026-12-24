@@ -1,4 +1,5 @@
-import type { EnvironmentId, WorkflowReviewMark } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowReviewMark } from "@t3tools/contracts/workflow";
 import type { WorkflowInboxRow } from "./workflowInbox.logic";
 
 const SEC_RE = /^(\d+(?:\.\d+)?)s?$/i;

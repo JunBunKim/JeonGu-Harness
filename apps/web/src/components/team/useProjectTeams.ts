@@ -1,13 +1,15 @@
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
-import {
-  EnvironmentId,
-  type ProjectListEntriesInput,
-  type ProjectListEntriesResult,
-  type ProjectReadFileInput,
-  type ProjectReadFileResult,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectListEntriesInput,
+  ProjectListEntriesResult,
+  ProjectReadFileInput,
+  ProjectReadFileResult,
+} from "@t3tools/contracts/project";
 import * as Effect from "effect/Effect";
-import { type AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { appAtomRegistry } from "../../rpc/atomRegistry";

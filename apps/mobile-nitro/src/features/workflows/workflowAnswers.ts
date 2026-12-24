@@ -2,16 +2,25 @@ import * as Connection from "@t3tools/client-runtime/connection";
 import * as Runtime from "@t3tools/client-runtime/state/runtime";
 import { sessionDeniesScope } from "@t3tools/client-runtime/state/session";
 import * as Workflow from "@t3tools/client-runtime/workflows";
-import type * as C from "@t3tools/contracts";
+import type { AuthSessionState } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  WorkflowAnswerInput,
+  WorkflowAnswerResult,
+  WorkflowOpenQuestion,
+  WorkflowRunDetail,
+} from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
-type Question = C.WorkflowOpenQuestion;
+type Question = WorkflowOpenQuestion;
 export type Draft = { readonly for: string; readonly text: string };
 export interface HeldAnswer {
   readonly question: Question;
-  readonly input: C.WorkflowAnswerInput;
+  readonly input: WorkflowAnswerInput;
   readonly draft: Draft | null;
   readonly outcome: Exclude<Workflow.WorkflowAnswerOutcome, "recorded">;
   readonly notice?: "still_open" | "revision_changed";
@@ -69,7 +78,7 @@ interface Access {
 // Re-pairing or signing back in creates a new one, even for identical relay targets.
 const registrations = new WeakMap<object, number>();
 let nextRegistration = 0;
-export const workflowAnswerRegistration = (id: C.EnvironmentId) =>
+export const workflowAnswerRegistration = (id: EnvironmentId) =>
   Runtime.followStreamInEnvironment(
     id,
     Stream.fromEffect(Connection.EnvironmentSupervisor.EnvironmentSupervisor).pipe(
@@ -84,7 +93,7 @@ export const workflowAnswerRegistration = (id: C.EnvironmentId) =>
 
 export interface WorkflowAnswerClient {
   readonly transport: object | null;
-  readonly raw: AsyncResult.AsyncResult<C.AuthSessionState, unknown>;
+  readonly raw: AsyncResult.AsyncResult<AuthSessionState, unknown>;
   readonly entry: Connection.ConnectionCatalogEntry | undefined;
   readonly target: Connection.ConnectionTarget | undefined;
   readonly registration: number | null;
@@ -124,12 +133,12 @@ const blank = { ...idle, draft: null, held: [], closed: false };
 type Registry = AtomRegistry.AtomRegistry;
 type Reply<T> = Promise<Runtime.AtomCommandResult<T, unknown>>;
 export function workflowRunAnswers(
-  environmentId: C.EnvironmentId,
+  environmentId: EnvironmentId,
   runId: string,
   accessAtom: Atom.Atom<Access | null>,
   newId: () => string,
-  send: (registry: Registry, input: C.WorkflowAnswerInput) => Reply<C.WorkflowAnswerResult>,
-  readRun: (registry: Registry) => Reply<C.WorkflowRunDetail>,
+  send: (registry: Registry, input: WorkflowAnswerInput) => Reply<WorkflowAnswerResult>,
+  readRun: (registry: Registry) => Reply<WorkflowRunDetail>,
   refresh?: (registry: Registry) => void,
 ) {
   return Atom.make((get) => {

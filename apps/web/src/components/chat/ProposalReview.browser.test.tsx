@@ -2,14 +2,16 @@
 // and stays answerable; the proposal card locks plain Approve unless the server's gate is green.
 import {
   EnvironmentId,
-  type OrchestrationV2ProposalCard,
-  type OrchestrationV2ReviewStatus,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ProposalCard,
+  OrchestrationV2ReviewStatus,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, fakeTimers, render } from "../../../test/render";

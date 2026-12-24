@@ -4,11 +4,9 @@ import type { WorkNode } from "@t3tools/client-runtime/work/graph";
 import { workReadingLabel } from "@t3tools/client-runtime/work/labels";
 import { readWorkPressure } from "@t3tools/client-runtime/work/measures";
 import { createWorkSession, type WorkSession } from "@t3tools/client-runtime/work/session";
-import type {
-  EnvironmentId,
-  OrchestrationV2WorkflowOrigin,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2WorkflowOrigin } from "@t3tools/contracts/orchestrationV2";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { use, useLayoutEffect, useState, useSyncExternalStore } from "react";

@@ -5,7 +5,10 @@
 // whitespace and word classes, so lines are split by hand and those classes are spelled out here.
 import { reportsRequestedModel } from "@t3tools/provider-core/server/subagentProjection";
 import * as NodeCrypto from "node:crypto";
-import { OrchestrationV2ReviewStatus, type OrchestrationV2TurnItem } from "@t3tools/contracts";
+import {
+  OrchestrationV2ReviewStatus,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

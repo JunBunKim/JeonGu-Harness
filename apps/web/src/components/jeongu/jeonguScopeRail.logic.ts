@@ -1,4 +1,5 @@
-import type { EnvironmentId, WorkflowCounts } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowCounts } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 
 export const JEONGU_SCOPE_RAIL_WIDTH_PX = 48;

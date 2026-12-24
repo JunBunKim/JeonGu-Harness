@@ -4,10 +4,10 @@ import {
   type ParsedWorkflowReviewCheck,
   type ParsedWorkflowReviewItem,
 } from "@t3tools/client-runtime/workflows";
-import { type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { normalizeProjectPathForDispatch } from "@t3tools/shared/path";
 import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-react";
 
 export {

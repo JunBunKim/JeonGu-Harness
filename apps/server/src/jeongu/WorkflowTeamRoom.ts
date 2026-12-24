@@ -5,7 +5,7 @@ import type {
   WorkflowGetThreadEnforcementInput,
   WorkflowStartInput,
   WorkflowStartResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Context from "effect/Context";

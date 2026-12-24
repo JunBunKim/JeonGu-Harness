@@ -2,7 +2,7 @@
 // new type: ProjectionStore decodes stored items against a closed union and fails the whole
 // thread on an unknown type. This pins the two facts that design rests on, so a build without the
 // proposal-gate commits still opens every thread they wrote.
-import { OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema } from "@t3tools/contracts";
+import { OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema } from "@t3tools/contracts/orchestrationV2";
 import { assert, describe, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 

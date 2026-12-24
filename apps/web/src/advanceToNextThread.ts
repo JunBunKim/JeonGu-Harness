@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 /** Snapshots the thread after `threadRef` in the list; null falls back to creating a new thread. */
 type PlanAdvanceToNextThread = (threadRef: ScopedThreadRef) => (() => void) | null;

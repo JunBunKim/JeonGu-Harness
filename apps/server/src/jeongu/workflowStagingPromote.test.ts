@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import type { WorkflowReviewCardData } from "@t3tools/contracts";
+import type { WorkflowReviewCardData } from "@t3tools/contracts/workflow";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

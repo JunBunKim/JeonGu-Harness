@@ -1,7 +1,7 @@
 // The server's record of a pending Git review one thread handed to its successor. Only
 // ReviewHandoff writes it, for the authenticated thread that holds the review, so a link, title or
 // path a thread was given never stands in for a row here.
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";

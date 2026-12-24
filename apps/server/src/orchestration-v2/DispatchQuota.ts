@@ -1,10 +1,15 @@
-import type * as C from "@t3tools/contracts";
+import type { OrchestratorMcpQuotaPoolState } from "@t3tools/contracts/orchestratorMcp";
+import type {
+  ServerProviderUsageWindow,
+  UsageLimitSourceSnapshot,
+} from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as U from "@t3tools/shared/usageLimits";
 
-type SP = C.ServerProvider;
-type Pool = C.OrchestratorMcpQuotaPoolState;
-type Srcs = ReadonlyArray<C.UsageLimitSourceSnapshot>;
-type Window = C.ServerProviderUsageWindow;
+type SP = ServerProvider;
+type Pool = OrchestratorMcpQuotaPoolState;
+type Srcs = ReadonlyArray<UsageLimitSourceSnapshot>;
+type Window = ServerProviderUsageWindow;
 const R = { full: 0, tight: 1, low: 2, unknown: 3, out: 4 } as const;
 
 function pick(xs: ReadonlyArray<Pool>, order: "best" | "worst"): Pool {

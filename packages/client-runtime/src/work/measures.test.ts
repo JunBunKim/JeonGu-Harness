@@ -1,4 +1,5 @@
-import { CALM_HOST_PRESSURE, RunId } from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
+import { CALM_HOST_PRESSURE } from "@t3tools/contracts/resourceTelemetry";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { WorkRun } from "./graph.ts";

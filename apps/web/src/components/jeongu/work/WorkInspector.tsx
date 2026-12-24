@@ -22,7 +22,8 @@ import {
   type WorkPressure,
 } from "@t3tools/client-runtime/work/measures";
 import type { WorkReading } from "@t3tools/client-runtime/work/monitor";
-import type { EnvironmentId, HostPressureKind } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HostPressureKind } from "@t3tools/contracts/resourceTelemetry";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";

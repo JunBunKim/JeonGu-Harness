@@ -136,12 +136,12 @@ describe("Turn-1 token-ceiling regression guard", () => {
         const liveInput = yield* loadLiveTurn1BudgetInput;
         const oversizedWithoutMcp = checkTurn1TokenCeilings({
           ...liveInput,
-          minimalDynamicAppendWithoutMcp: "x".repeat(441),
+          minimalDynamicAppendWithoutMcp: "x".repeat(533),
         });
         expect(oversizedWithoutMcp.ok).toBe(false);
         expect(oversizedWithoutMcp.violations).toMatchObject([
-          { kind: "bytes_exceeded", section: "minimalDynamicAppendWithoutMcp", ceiling: 440 },
-          { kind: "tokens_exceeded", section: "minimalDynamicAppendWithoutMcp", ceiling: 110 },
+          { kind: "bytes_exceeded", section: "minimalDynamicAppendWithoutMcp", ceiling: 532 },
+          { kind: "tokens_exceeded", section: "minimalDynamicAppendWithoutMcp", ceiling: 133 },
         ]);
 
         const ungated = buildMinimalClaudeDynamicAppend(liveInput.systemPrompt, {

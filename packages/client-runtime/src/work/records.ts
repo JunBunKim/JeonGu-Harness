@@ -4,7 +4,7 @@ import type {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import { mSource, msg, type M } from "gt-i18n";
 

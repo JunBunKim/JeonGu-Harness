@@ -1,8 +1,10 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId, type EnvironmentId, type WorkflowRunsSnapshot } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowRunsSnapshot } from "@t3tools/contracts/workflow";
 import { useMatch, useNavigate } from "@tanstack/react-router";
 import * as Hash from "effect/Hash";
-import type { AsyncResult, Atom } from "effect/reactivity";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react";
 import { StarIcon } from "lucide-react";
 

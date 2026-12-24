@@ -5,24 +5,30 @@ import {
   AuthDiagnosticsReadScope,
   type AuthEnvironmentScope,
   AuthOrchestrationReadScope,
+} from "@t3tools/contracts/auth";
+import {
   CommandId,
   EnvironmentId,
   EventId,
   NodeId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2RunAttempt,
   ProviderThreadId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2RunAttempt,
+} from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import {
   RUN_DIAGNOSTICS_MAX_RESPONSE_BYTES,
   RUN_DIAGNOSTICS_PAGE_SIZE,
-  RunAttemptId,
   type RunDiagnosticsPage,
   type RunDiagnosticsRecord,
   type RunDiagnosticsResult,
   type RunDiagnosticsTarget,
-  RunId,
-  ThreadId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/runDiagnostics";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

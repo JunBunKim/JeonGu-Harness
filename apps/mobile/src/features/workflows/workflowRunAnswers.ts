@@ -2,17 +2,19 @@ import * as Connection from "@t3tools/client-runtime/connection";
 import * as Runtime from "@t3tools/client-runtime/state/runtime";
 import { sessionDeniesScope } from "@t3tools/client-runtime/state/session";
 import * as Workflows from "@t3tools/client-runtime/workflows";
+import type { AuthSessionState } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  AuthSessionState,
-  EnvironmentId,
   WorkflowAnswerInput,
   WorkflowAnswerResult,
   WorkflowOpenQuestion,
   WorkflowRunDetail,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 type QuestionReason = { readonly for: string; readonly text: string };
 interface Attempt {

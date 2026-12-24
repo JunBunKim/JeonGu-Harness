@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, NodeId, ProjectId, RepositoryCheck, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, NodeId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { RepositoryCheck } from "@t3tools/contracts/orchestratorMcp";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

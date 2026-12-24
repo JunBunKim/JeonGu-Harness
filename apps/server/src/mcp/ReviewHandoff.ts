@@ -1,15 +1,15 @@
 // Who may ask for which Git review. A thread reviews its own checkouts and its workers'; after a
 // handover its successor may request that one review, and nothing else its predecessor could reach.
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   isOrchestrationV2WorkActive,
   type OrchestrationV2AppThread,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   OrchestratorMcpFailure,
   type OrchestratorMcpGitReviewInput,
-  type Project,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { Project } from "@t3tools/contracts/project";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

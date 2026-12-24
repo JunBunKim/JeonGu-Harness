@@ -1,5 +1,5 @@
 import { workflowResultLines } from "@t3tools/client-runtime/workflows";
-import type { WorkflowStep } from "@t3tools/contracts";
+import type { WorkflowStep } from "@t3tools/contracts/workflow";
 import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
 import { mSource, msg } from "gt-react";
 

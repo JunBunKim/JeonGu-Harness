@@ -3,23 +3,18 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  EventId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  UsageLimitSourceId,
-  type UsageLimitSourceSnapshot,
-  type ModelSelection,
-  type OrchestrationV2LinkedSender,
-  type OrchestrationV2ThreadShell,
-  type ProviderOptionDescriptor,
-  type RuntimeMode,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { EnvironmentId, EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2LinkedSender,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -78,7 +73,9 @@ const clientLaunchHarness = (input: {
   readonly fallbackModel?: ModelSelection;
   readonly providers?: readonly ServerProvider[];
   readonly sources?: readonly UsageLimitSourceSnapshot[];
-  readonly defaultProjectScripts?: ReadonlyArray<import("@t3tools/contracts").ProjectScript>;
+  readonly defaultProjectScripts?: ReadonlyArray<
+    import("@t3tools/contracts/project").ProjectScript
+  >;
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
   readonly defaultAutoPull?: boolean;

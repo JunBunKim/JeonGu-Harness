@@ -1,8 +1,6 @@
-import {
-  OrchestratorMcpFailure,
-  type ThreadId,
-  type WorkflowEnforcementStatus,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { WorkflowEnforcementStatus } from "@t3tools/contracts/workflow";
 import { WorkflowRolePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

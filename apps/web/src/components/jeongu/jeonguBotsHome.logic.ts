@@ -1,16 +1,15 @@
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { BotQuickDmPin } from "@t3tools/contracts/settings";
 import type {
-  BotQuickDmPin,
-  EnvironmentId,
-  ScopedProjectRef,
-  ScopedThreadRef,
   WorkflowCounts,
   WorkflowOpenQuestion,
   WorkflowQuestion,
   WorkflowRun,
   WorkflowRunsSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import type { ScopeRailProjectSource } from "./jeonguScopeRail.logic";
 

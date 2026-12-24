@@ -14,7 +14,7 @@ import {
   type WorkRecord,
 } from "@t3tools/client-runtime/work/records";
 import type { ThreadHistoryMeta } from "@t3tools/client-runtime/state/threads";
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ChevronDownIcon, SearchIcon } from "lucide-react";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";

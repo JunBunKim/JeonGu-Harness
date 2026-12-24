@@ -1,9 +1,8 @@
 import {
   ProviderInstanceId,
-  resolveProviderInstanceEnabled,
   type ProviderInstanceEnvironment,
-  type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import { resolveProviderInstanceEnabled, type ServerSettings } from "@t3tools/contracts/settings";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";

@@ -1,13 +1,11 @@
 import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
-import {
-  type AuthSessionState,
-  AuthSettingsWriteScope,
-  EnvironmentId,
-  type ServerSetTelemetryTierInput,
-  type ServerTelemetryStatus,
-  type TelemetryTier,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { type AuthSessionState, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerSetTelemetryTierInput, ServerTelemetryStatus } from "@t3tools/contracts/server";
+import type { TelemetryTier } from "@t3tools/contracts/settings";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

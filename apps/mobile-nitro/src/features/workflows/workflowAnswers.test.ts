@@ -1,11 +1,20 @@
 import * as Connection from "@t3tools/client-runtime/connection";
-import * as C from "@t3tools/contracts";
+import { AuthSessionState } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  WorkflowAnswerInput,
+  WorkflowAnswerResult,
+  WorkflowOpenQuestion,
+  WorkflowRun,
+} from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it } from "vite-plus/test";
 import * as Answers from "./workflowAnswers.ts";
 
-const environmentId = C.EnvironmentId.make("env");
+const environmentId = EnvironmentId.make("env");
 const host = { environmentId, label: "Host" };
 const direct = new Connection.BearerConnectionTarget({ ...host, connectionId: "address" });
 const relay = new Connection.RelayConnectionTarget(host);
@@ -14,16 +23,16 @@ const revised = { ...q, request: { revisionHash: "new" } };
 const legacy = { ...q, askingId: undefined };
 const policy = "remote-reachable";
 const auth = { policy, bootstrapMethods: [], sessionMethods: [], sessionCookieName: "s" } as const;
-const run = { runId: "run" } as C.WorkflowRun;
+const run = { runId: "run" } as WorkflowRun;
 
 function setup(target: Connection.ConnectionTarget = direct, modern = true) {
   const registry = AtomRegistry.make();
   const entry = { target, profile: Option.none(), enabled: true };
-  const raw = AsyncResult.success<C.AuthSessionState>({
+  const raw = AsyncResult.success<AuthSessionState>({
     auth,
     authenticated: true,
     permissions: ["orchestration:operate"],
-    ...(modern && { sessionId: C.AuthSessionId.make("one") }),
+    ...(modern && { sessionId: AuthSessionId.make("one") }),
   });
   const pairing = { entry, target, raw, transport: {}, registration: 1 };
   const initial = { ...pairing, permitted: true, blocked: false };
@@ -31,14 +40,14 @@ function setup(target: Connection.ConnectionTarget = direct, modern = true) {
   const access = Answers.workflowAnswerAccess((get) => get(client));
   const set = (patch: Partial<Answers.WorkflowAnswerClient>) =>
     registry.set(client, { ...initial, ...patch });
-  const sent: C.WorkflowAnswerInput[] = [];
+  const sent: WorkflowAnswerInput[] = [];
   const io = {
-    questions: [] as C.WorkflowOpenQuestion[],
-    reply: undefined as C.WorkflowAnswerResult,
+    questions: [] as WorkflowOpenQuestion[],
+    reply: undefined as WorkflowAnswerResult,
     reads: 0,
     reconnect: false,
   };
-  const send = async (_: unknown, input: C.WorkflowAnswerInput) => {
+  const send = async (_: unknown, input: WorkflowAnswerInput) => {
     sent.push(input);
     if (io.reconnect) set({ transport: {} });
     return AsyncResult.success(io.reply);
@@ -51,7 +60,7 @@ function setup(target: Connection.ConnectionTarget = direct, modern = true) {
   const screen = Answers.workflowRunAnswers(environmentId, "run", access, next, send, readRun);
   registry.mount(screen);
   const read = () => registry.get(screen);
-  const note = (ask: C.WorkflowOpenQuestion = q) => read().notes.get(Answers.questionKey(ask))!;
+  const note = (ask: WorkflowOpenQuestion = q) => read().notes.get(Answers.questionKey(ask))!;
   const edit = (text: string, ask = q) => read().writeDraft(ask, { for: "Hold", text });
   const submit = () => read().sendAnswer(q, "Hold");
   const retry = () => read().retryConfirmation(note().held[0]!);
@@ -88,7 +97,7 @@ it.each([direct, relay])("keeps notes only for the same pairing on %s", async (t
     for (const patch of [
       { raw: AsyncResult.success({ ...session, permissions: [] }) },
       { raw: AsyncResult.success({ ...session, authenticated: false }) },
-      { raw: AsyncResult.success({ ...session, sessionId: C.AuthSessionId.make("two") }) },
+      { raw: AsyncResult.success({ ...session, sessionId: AuthSessionId.make("two") }) },
       { entry: { ...entry, unsupportedReason: "update" } },
       { registration: null },
       { registration: 2 },

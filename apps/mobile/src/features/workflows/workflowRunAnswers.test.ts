@@ -1,15 +1,16 @@
 import * as Connection from "@t3tools/client-runtime/connection";
-import {
-  AuthSessionId,
-  EnvironmentAuthInvalidError,
-  EnvironmentId,
-  type AuthSessionState,
-  type WorkflowAnswerInput,
-  type WorkflowAnswerResult,
-  type WorkflowRunDetail,
-} from "@t3tools/contracts";
+import type { AuthSessionState } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthInvalidError } from "@t3tools/contracts/environmentHttp";
+import type {
+  WorkflowAnswerInput,
+  WorkflowAnswerResult,
+  WorkflowRunDetail,
+} from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it } from "vite-plus/test";
 import * as Answers from "./workflowRunAnswers";
 

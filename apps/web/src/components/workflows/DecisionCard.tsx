@@ -1,4 +1,4 @@
-import type { WorkflowStep } from "@t3tools/contracts";
+import type { WorkflowStep } from "@t3tools/contracts/workflow";
 import { T, useMessages, Var } from "gt-react";
 
 import { cn } from "../../lib/utils";

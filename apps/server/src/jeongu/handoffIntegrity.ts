@@ -1,4 +1,4 @@
-import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { interactionModeRank, runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 
 export type HandoffIntegrityViolationKind =

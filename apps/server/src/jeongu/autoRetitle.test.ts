@@ -2,7 +2,23 @@ import { assert, describe, it, vi } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as C from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import {
+  OrchestrationV2AppThread,
+  OrchestrationV2Command,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -32,9 +48,9 @@ import * as F from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { getOwnerTitleLock, lockOwnerThreadTitle } from "./ownerTitleLock.ts";
 
-const cid = C.CommandId.make;
-const mid = C.MessageId.make;
-const pid = C.ProjectId.make("project:ar");
+const cid = CommandId.make;
+const mid = MessageId.make;
+const pid = ProjectId.make("project:ar");
 const t0 = DateTime.makeUnsafe(0);
 const pubBase = { commandId: "c1", threadId: "t1", requestId: "r1", action: "rename", title: "X" };
 const bothRaw = {
@@ -51,7 +67,7 @@ const adapter = {
   openSession: () => Effect.die("disabled"),
 } as ProviderAdapter.ProviderAdapter["Service"];
 const scope: McpInvocationScope = {
-  environmentId: C.EnvironmentId.make("env:ar"),
+  environmentId: EnvironmentId.make("env:ar"),
   capabilities: new Set(["orchestration"]),
   issuedAt: 0,
   requestNamespace: "ar",
@@ -63,23 +79,23 @@ const baseLayer = Layer.mergeAll(
   ServerConfig.layerTest(process.cwd(), { prefix: "ar-" }),
   DocumentText.layer,
 ).pipe(Layer.provideMerge(NodeServices.layer));
-const decodePub = Schema.decodeUnknownOption(C.OrchestrationV2Command);
-const effId = (r: C.RunId) => `effect:command:auto-thread-title:${r}:thread-title.generate`;
-const doneCid = (r: C.RunId) => cid(`command:auto-thread-title:${r}:title-complete`);
-const lockOf = (t: C.ThreadId) =>
+const decodePub = Schema.decodeUnknownOption(OrchestrationV2Command);
+const effId = (r: RunId) => `effect:command:auto-thread-title:${r}:thread-title.generate`;
+const doneCid = (r: RunId) => cid(`command:auto-thread-title:${r}:title-complete`);
+const lockOf = (t: ThreadId) =>
   getOwnerTitleLock(t).pipe(Effect.map((l) => l?.lockedTitle ?? null));
 const automationLineage = (
   id: string,
   kind: "workflowStep" | "scheduledTask",
-): C.OrchestrationV2AppThread["lineage"] => ({
+): OrchestrationV2AppThread["lineage"] => ({
   parentThreadId: null,
   relationshipToParent: null,
-  rootThreadId: C.ThreadId.make(id),
+  rootThreadId: ThreadId.make(id),
   [kind]: true,
 });
 type S = { s: string };
 type GenFn = TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
-type ROpt = { a?: string; st?: "running"; at?: C.RunAttemptId; tk?: string; sr?: string; em?: 1 };
+type ROpt = { a?: string; st?: "running"; at?: RunAttemptId; tk?: string; sr?: string; em?: 1 };
 
 function makeHarness(genFn?: GenFn, worker = false, auto = true) {
   const db = SqlitePersistence.layerMemory;
@@ -127,7 +143,7 @@ const makeOps = Effect.gen(function* () {
     sql<S>`SELECT status s FROM orchestration_command_receipts WHERE command_id = ${id}`.pipe(
       Effect.map((r) => r[0]?.s),
     );
-  const auto = (t: C.ThreadId, r: C.OrchestrationV2Run) =>
+  const auto = (t: ThreadId, r: OrchestrationV2Run) =>
     regen.execute({
       threadId: t,
       requestId: cid(`command:auto-thread-title:${r.id}`),
@@ -138,9 +154,9 @@ const makeOps = Effect.gen(function* () {
     sink,
     outbox,
     auto,
-    th: (t: C.ThreadId) => o.getThreadProjection(t).pipe(Effect.map((p) => p.thread)),
+    th: (t: ThreadId) => o.getThreadProjection(t).pipe(Effect.map((p) => p.thread)),
     rc,
-    assertNoop: (id: C.CommandId) =>
+    assertNoop: (id: CommandId) =>
       Effect.gen(function* () {
         const ev = yield* Stream.runCollect(sink.readByCommandId({ commandId: id }));
         assert.deepEqual(
@@ -148,7 +164,7 @@ const makeOps = Effect.gen(function* () {
           ["accepted", 0, 0],
         );
       }),
-    meta: (t: C.ThreadId, id: string, title?: string) => {
+    meta: (t: ThreadId, id: string, title?: string) => {
       const m = title ? { title } : { regenerateTitle: true as const };
       const cmd = {
         type: "thread.metadata.update" as const,
@@ -160,15 +176,15 @@ const makeOps = Effect.gen(function* () {
         Effect.as(cid(id)),
       );
     },
-    mcp: (t: C.ThreadId, title?: string) => {
+    mcp: (t: ThreadId, title?: string) => {
       const a = title
         ? { action: "rename" as const, title }
         : { action: "regenerate_title" as const };
       return mcpSvc.update(scope, { threadId: t, ...a });
     },
-    reg: (t: C.ThreadId, requestId: C.CommandId, initiatedBy: "owner" | "agent") =>
+    reg: (t: ThreadId, requestId: CommandId, initiatedBy: "owner" | "agent") =>
       regen.execute({ threadId: t, requestId, kind: { type: "regenerate", initiatedBy } }),
-    doneOwner: (t: C.ThreadId, id: string, req: C.CommandId, title: string) =>
+    doneOwner: (t: ThreadId, id: string, req: CommandId, title: string) =>
       o.dispatch({
         type: "thread.title.regeneration.complete",
         commandId: cid(id),
@@ -177,13 +193,8 @@ const makeOps = Effect.gen(function* () {
         title,
         initiatedBy: "owner",
       }),
-    seed: (
-      id: string,
-      title: string,
-      tr?: boolean,
-      extra?: Partial<C.OrchestrationV2AppThread>,
-    ) => {
-      const t = C.ThreadId.make(id);
+    seed: (id: string, title: string, tr?: boolean, extra?: Partial<OrchestrationV2AppThread>) => {
+      const t = ThreadId.make(id);
       const ov = {
         projectId: pid,
         title,
@@ -194,10 +205,10 @@ const makeOps = Effect.gen(function* () {
         .write({ events: [F.threadCreatedEvent(`e:t:${id}`, F.makeThread(t, t0, ov))] })
         .pipe(Effect.as(t));
     },
-    addRun: (t: C.ThreadId, id: string, ordinal: number, user: string, opt?: ROpt) =>
+    addRun: (t: ThreadId, id: string, ordinal: number, user: string, opt?: ROpt) =>
       Effect.gen(function* () {
         const now = yield* DateTime.now;
-        const runId = C.RunId.make(id);
+        const runId = RunId.make(id);
         const st = opt?.em ? "running" : (opt?.st ?? "completed");
         const run = F.makeRun(t, runId, now, {
           ordinal,
@@ -205,7 +216,7 @@ const makeOps = Effect.gen(function* () {
           ...(opt?.at ? { activeAttemptId: opt.at } : {}),
         });
         const mk = (m: string, role: "user" | "assistant", text: string, tk?: string) => {
-          const ex = tk ? { scheduledTaskId: C.ScheduledTaskId.make(tk) } : {};
+          const ex = tk ? { scheduledTaskId: ScheduledTaskId.make(tk) } : {};
           return F.messageUpdatedEvent(
             `e:${m}`,
             F.makeMessage(t, mid(m), now, { runId, role, text, ...ex }),
@@ -241,7 +252,7 @@ const makeOps = Effect.gen(function* () {
         yield* Deferred.await(ready);
         return out;
       }),
-    gateAuto: <E, R>(t: C.ThreadId, r: C.OrchestrationV2Run, paused: Effect.Effect<void, E, R>) =>
+    gateAuto: <E, R>(t: ThreadId, r: OrchestrationV2Run, paused: Effect.Effect<void, E, R>) =>
       Effect.gen(function* () {
         const real = sink.commitCommand.bind(sink);
         const id = doneCid(r.id);
@@ -301,7 +312,7 @@ describe("EventSink-transactional background auto-retitler", () => {
         t1,
         r2,
         Effect.gen(function* () {
-          const at = C.RunAttemptId.make("att:3");
+          const at = RunAttemptId.make("att:3");
           const r3 = yield* x.addRun(t1, "r:r3", 3, "T3", { a: "A3", st: "running", at });
           const now = yield* DateTime.now;
           const d = { ...r3, status: "completed" as const, completedAt: now };
@@ -322,7 +333,7 @@ describe("EventSink-transactional background auto-retitler", () => {
       assert.equal((yield* x.th(t1)).title, "Base");
       const t2 = yield* x.seed("t:r2", "Old", false);
       const r2b = yield* x.addRun(t2, "r:r2b", 2, "T2", { a: "A2" });
-      const pt = C.ProviderThreadId.make("pt:newer");
+      const pt = ProviderThreadId.make("pt:newer");
       let at = t0;
       yield* x.gateAuto(
         t2,
@@ -358,7 +369,7 @@ describe("EventSink-transactional background auto-retitler", () => {
   it.effect("2. provenance, Blocker #1/#2, delayed MCP races, protection, unlock", () => {
     let mode: "ok" | "fail" | "unchanged" | "fresh" = "ok";
     const titles = { ok: "Auto", unchanged: "Own", fresh: "Fresh" };
-    const err = new C.TextGenerationError({ operation: "generateThreadTitle", detail: "boom" });
+    const err = new TextGenerationError({ operation: "generateThreadTitle", detail: "boom" });
     const h = makeHarness(() =>
       mode === "fail" ? Effect.fail(err) : Effect.succeed({ title: titles[mode] }),
     );
@@ -371,7 +382,7 @@ describe("EventSink-transactional background auto-retitler", () => {
       assert.equal((yield* x.th(t)).titleRenamed, false);
       yield* x.addRun(t, "r:l1", 1, "T1", { a: "A1" });
       const rl2 = yield* x.awaitEnqueued(
-        effId(C.RunId.make("r:l2")),
+        effId(RunId.make("r:l2")),
         x.addRun(t, "r:l2", 2, "Pivot", { a: "Done", em: 1 }),
       );
       const eff = Option.getOrUndefined(yield* x.outbox.get(effId(rl2.id)));
@@ -415,7 +426,7 @@ describe("EventSink-transactional background auto-retitler", () => {
       const tWf = yield* x.seed("t:wf", "Kept", true, {
         lineage: automationLineage("t:wf", "workflowStep"),
       });
-      const tSch = C.ThreadId.make("t:sch");
+      const tSch = ThreadId.make("t:sch");
       yield* x.o.dispatch({
         type: "thread.create",
         createdBy: "user",
@@ -434,7 +445,7 @@ describe("EventSink-transactional background auto-retitler", () => {
           messageId: mid("m:sch"),
           text: "Nightly",
           attachments: [],
-          scheduledTaskId: C.ScheduledTaskId.make("task:own"),
+          scheduledTaskId: ScheduledTaskId.make("task:own"),
         },
       });
       const calls = h.gen.mock.calls.length;
@@ -526,7 +537,7 @@ describe("EventSink-transactional background auto-retitler", () => {
         st: "running",
       });
       const rCtrl = yield* x.awaitEnqueued(
-        effId(C.RunId.make("r:ctx-ctrl:2")),
+        effId(RunId.make("r:ctx-ctrl:2")),
         x.addRun(tCtrl, "r:ctx-ctrl:2", 2, "Ctrl2", { a: "AC2", em: 1 }),
       );
       yield* h.quiesce;
@@ -639,7 +650,7 @@ describe("EventSink-transactional background auto-retitler", () => {
         tk: "task:other",
       });
       const rOk2 = yield* x.awaitEnqueued(
-        effId(C.RunId.make("r:m:ok2")),
+        effId(RunId.make("r:m:ok2")),
         x.addRun(tOk, "r:m:ok2", 2, "Turn2", { a: "A2", em: 1 }),
       );
       yield* h.quiesce;
@@ -710,12 +721,12 @@ describe("EventSink-transactional background auto-retitler", () => {
           const r2 = yield* x.addRun(tSer, "r:s2", 2, "T2_PIVOT", { a: "A2", em: 1 });
           yield* Deferred.await(t2Started);
           const r3 = yield* x.awaitEnqueued(
-            effId(C.RunId.make("r:s3")),
+            effId(RunId.make("r:s3")),
             x.addRun(tSer, "r:s3", 3, "T3_FINAL", { a: "A3", em: 1 }),
           );
           const tOther = yield* x.seed("t:other", "Other", false);
           const rOther = yield* x.awaitEnqueued(
-            effId(C.RunId.make("r:o2")),
+            effId(RunId.make("r:o2")),
             x.addRun(tOther, "r:o2", 2, "OTHER_TURN", { a: "AO2", em: 1 }),
           );
           yield* x.outbox.awaitSettled(effId(rOther.id));

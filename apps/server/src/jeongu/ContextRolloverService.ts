@@ -1,4 +1,4 @@
-import { resolveRolloverThreshold } from "@t3tools/contracts";
+import { resolveRolloverThreshold } from "@t3tools/contracts/contextRollover";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

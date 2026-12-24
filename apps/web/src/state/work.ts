@@ -4,14 +4,12 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import type { WorkFamily, WorkSessionPort } from "@t3tools/client-runtime/work/session";
-import type {
-  OrchestrationV2ThreadShell,
-  ScopedThreadRef,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import type { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry, subscribeAtomChanges } from "../rpc/atomRegistry";
 import { orchestrationEnvironment } from "./orchestration";

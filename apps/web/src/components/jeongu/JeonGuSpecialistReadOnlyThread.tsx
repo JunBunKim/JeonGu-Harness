@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import type { ReactNode } from "react";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic";

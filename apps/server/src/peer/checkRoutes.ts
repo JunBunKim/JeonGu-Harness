@@ -1,12 +1,9 @@
+import { EnvironmentId, NodeId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  NodeId,
-  ProjectId,
-  ThreadId,
   type OrchestratorMcpDelegateTaskInput,
   type RepositoryCheck,
   OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

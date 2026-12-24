@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId, type WorkflowRunDetail } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowRunDetail } from "@t3tools/contracts/workflow";
 import { mSource, msg, type M } from "gt-i18n";
 
 import { parseWorkflowReviewCardData } from "../workflows.ts";

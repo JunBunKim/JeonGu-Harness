@@ -1,18 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { CommandId, ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  DEFAULT_SERVER_SETTINGS,
   OrchestrationV2AppThreadJson,
   OrchestrationV2TurnItemJson,
-  ProjectId,
-  RunId,
-  ThreadId,
-  TurnItemId,
   type OrchestrationV2AppThread,
   type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { compactDynamicToolOutput, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
@@ -32,12 +28,12 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeDynamicToolItem,
-  makePersistenceLayers,
   makeThread,
   TEST_MODEL_SELECTION,
   TEST_PROVIDER_DRIVER,
   TEST_PROVIDER_INSTANCE_ID,
 } from "../../testkit/PersistenceFixtures.ts";
+import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as Holds from "./settlementHolds.ts";
 import * as R from "./sqliteRetention.ts";

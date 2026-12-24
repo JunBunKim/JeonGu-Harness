@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- WAL-journaled promotion orchestration over staged workflow outputs.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
-import type { WorkflowReviewCardData } from "@t3tools/contracts";
+import type { WorkflowReviewCardData } from "@t3tools/contracts/workflow";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { step } from "../workflows/workflow.ts";

@@ -1,23 +1,22 @@
+import { EventId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EventId,
   OrchestrationV2RunAttempt,
   OrchestrationV2RunStatus,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   RUN_DIAGNOSTICS_MAX_RESPONSE_BYTES,
   RUN_DIAGNOSTICS_PAGE_SIZE,
   RUN_DIAGNOSTICS_TIMEOUT_MS,
-  RunAttemptId,
   RunDiagnosticsAttempt,
   RunDiagnosticsChange,
   RunDiagnosticsError,
   RunDiagnosticsPage,
-  RunId,
-  ThreadId,
   type RunDiagnosticsInput,
   type RunDiagnosticsRecord,
   type RunDiagnosticsResult,
   type RunDiagnosticsTarget,
   type RunDiagnosticsWorkflowStep,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/runDiagnostics";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

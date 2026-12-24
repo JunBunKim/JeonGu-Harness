@@ -1,7 +1,10 @@
-import { WS_METHODS, type EnvironmentId, type WorkflowCounts } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { WorkflowCounts } from "@t3tools/contracts/workflow";
 import { createEnvironmentRpcSubscriptionAtomFamily } from "@t3tools/client-runtime/state/runtime";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { connectionAtomRuntime } from "../connection/runtime";
 
 export const jeonguWorkflowCounts = createEnvironmentRpcSubscriptionAtomFamily(

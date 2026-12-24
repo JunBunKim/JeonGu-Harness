@@ -1,6 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
-import type { WorkflowOpenQuestion, WorkflowRun } from "@t3tools/contracts";
+import type { WorkflowOpenQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 import { useMessages } from "gt-react";
 import type { ReactNode, ReactElement } from "react";
 import type { Bot } from "../team/team.logic";

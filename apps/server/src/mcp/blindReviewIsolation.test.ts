@@ -1,5 +1,19 @@
 import { expect, it } from "@effect/vitest";
-import * as C from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadReadInput,
+  OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,7 +36,7 @@ import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 
 const ISO = "2026-12-20T00:00:00.000Z";
-const [projectId, instanceId] = [C.ProjectId.make("p:br"), C.ProviderInstanceId.make("codex")];
+const [projectId, instanceId] = [ProjectId.make("p:br"), ProviderInstanceId.make("codex")];
 const ms = { instanceId, model: "gpt-5.4" } as const;
 const u = { createdBy: "user", creationSource: "web" } as const;
 const m = { runtimeMode: "full-access", interactionMode: "default", modelSelection: ms } as const;
@@ -30,9 +44,9 @@ const cb = { projectId, ...m, ...u, branch: null, worktreePath: process.cwd() } 
 const dm = { type: "start_immediately" } as const;
 const mb = { ...u, modelSelection: ms, attachments: [], dispatchMode: dm } as const;
 const db = { ...m, createdBy: "agent", creationSource: "mcp" } as const;
-const [cid, mid, tid] = [C.CommandId.make, C.MessageId.make, C.ThreadId.make];
-const scopeOf = (threadId: C.ThreadId): McpInvocationContext.McpInvocationScope => ({
-  environmentId: C.EnvironmentId.make("e"),
+const [cid, mid, tid] = [CommandId.make, MessageId.make, ThreadId.make];
+const scopeOf = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+  environmentId: EnvironmentId.make("e"),
   requestNamespace: threadId,
   thread: { threadId, providerInstanceId: instanceId, providerSessionId: threadId },
   client: undefined,
@@ -40,11 +54,11 @@ const scopeOf = (threadId: C.ThreadId): McpInvocationContext.McpInvocationScope 
   issuedAt: 1,
 });
 const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
-const i2 = C.ProviderInstanceId.make("codex2");
-const ad = (instanceId: C.ProviderInstanceId) =>
+const i2 = ProviderInstanceId.make("codex2");
+const ad = (instanceId: ProviderInstanceId) =>
   McpToolkitSupport.makeScriptedProviderAdapter({
     instanceId,
-    driver: C.ProviderDriverKind.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
     model: ms.model,
     cwd: process.cwd(),
     capabilities: CodexProviderCapabilities,
@@ -68,9 +82,9 @@ it.effect("persists delegatedRole, isolates blind review subagents, and fails cl
     const toolkit = yield* ThreadToolkit;
     const sql = yield* SqlClient.SqlClient;
     yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at) VALUES (${projectId}, 'BR', ${process.cwd()}, '[]', ${ISO}, ${ISO})`;
-    const done = (id: C.ThreadId) =>
+    const done = (id: ThreadId) =>
       sql`UPDATE orchestration_v2_projection_runs SET status = 'completed', completed_at = ${ISO}, payload_json = json_set(payload_json, '$.status', 'completed', '$.completedAt', ${ISO}) WHERE thread_id = ${id}`;
-    const turn = (threadId: C.ThreadId, k: string, text: string, fin = true, extra = {}) => {
+    const turn = (threadId: ThreadId, k: string, text: string, fin = true, extra = {}) => {
       const a = { commandId: cid(`m:${k}`), threadId, messageId: mid(k), text, ...mb, ...extra };
       return d({ type: "message.dispatch", ...a }).pipe(
         Effect.andThen(worker.drain()),
@@ -79,11 +93,11 @@ it.effect("persists delegatedRole, isolates blind review subagents, and fails cl
         Effect.map((x) => x.runs.at(-1)!),
       );
     };
-    const mk = (id: C.ThreadId, title: string, text: string) => {
+    const mk = (id: ThreadId, title: string, text: string) => {
       const c = { commandId: cid(id), threadId: id, title, ...cb };
       return d({ type: "thread.create", ...c }).pipe(Effect.andThen(turn(id, id, text)));
     };
-    const fk = (src: C.ThreadId, dst: C.ThreadId, runId: C.RunId, title: string, text: string) => {
+    const fk = (src: ThreadId, dst: ThreadId, runId: RunId, title: string, text: string) => {
       const f = { commandId: cid(dst), sourceThreadId: src, targetThreadId: dst, title, ...u };
       return d({ type: "thread.fork", sourcePoint: { type: "run", runId }, ...f }).pipe(
         Effect.andThen(turn(dst, dst, text)),
@@ -116,14 +130,14 @@ it.effect("persists delegatedRole, isolates blind review subagents, and fails cl
     yield* Effect.all([done(sib), done(p)]);
     const [rScope, iScope] = [scopeOf(rev), scopeOf(imp)];
     const withRev = Effect.provideService(McpInvocationContext.McpInvocationContext, rScope);
-    const r = (id: C.ThreadId, o: Partial<C.OrchestratorMcpThreadReadInput> = {}, s = rScope) =>
+    const r = (id: ThreadId, o: Partial<OrchestratorMcpThreadReadInput> = {}, s = rScope) =>
       mcp.readThread(s, { threadId: id, ...o });
-    const w = (id: C.ThreadId, s = rScope) => mcp.waitForThread(s, { threadId: id, timeoutMs: 1 });
-    const deny = <A, R>(e: Effect.Effect<A, C.OrchestratorMcpFailure, R>) =>
+    const w = (id: ThreadId, s = rScope) => mcp.waitForThread(s, { threadId: id, timeoutMs: 1 });
+    const deny = <A, R>(e: Effect.Effect<A, OrchestratorMcpFailure, R>) =>
       Effect.flip(e).pipe(Effect.map((x) => expect(x.code).toBe("capability_denied")));
-    const denyAll = (id: C.ThreadId) =>
+    const denyAll = (id: ThreadId) =>
       Effect.all([deny(r(id)), deny(w(id)), deny(readThreadAccess(id).pipe(withRev))]);
-    const allow = (s: McpInvocationContext.McpInvocationScope, id: C.ThreadId) =>
+    const allow = (s: McpInvocationContext.McpInvocationScope, id: ThreadId) =>
       Effect.all([r(id, {}, s), w(id, s)]).pipe(
         Effect.map(([a, b]) => expect([a.items.length > 0, b.threadId]).toEqual([true, id])),
       );
@@ -134,18 +148,18 @@ it.effect("persists delegatedRole, isolates blind review subagents, and fails cl
         withRev,
         Effect.map((xs) => ((x) => ("matches" in x ? x.matches : []))(xs.at(-1)!.result)),
       );
-    const tr = (threadId: C.ThreadId, s = rScope) =>
+    const tr = (threadId: ThreadId, s = rScope) =>
       Stream.unwrap(toolkit.handle("t3_thread_transfer", { action: "status", threadId })).pipe(
         Stream.runCollect,
         Effect.provideService(McpInvocationContext.McpInvocationContext, s),
         Effect.map((xs) => ((x) => ("transfers" in x ? x.transfers : []))(xs.at(-1)!.result)),
       );
-    const er = (i: C.ThreadId, s = rScope) => Effect.flip(r(i, {}, s));
-    const setParent = (id: C.ThreadId, parent: C.ThreadId | null) =>
+    const er = (i: ThreadId, s = rScope) => Effect.flip(r(i, {}, s));
+    const setParent = (id: ThreadId, parent: ThreadId | null) =>
       sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.lineage.parentThreadId', ${parent}) WHERE thread_id = ${id}`;
     expect((yield* store.getThreadShell(rev))?.lineage.delegatedRole).toBe("review");
     expect((yield* store.getThread(rev)).lineage.delegatedRole).toBe("review");
-    const mOf = (id: C.ThreadId) => turns.find((x) => x.turn.threadId === id)!.turn.message;
+    const mOf = (id: ThreadId) => turns.find((x) => x.turn.threadId === id)!.turn.message;
     const [rt, it_, dbRev] = [mOf(rev), mOf(imp), yield* store.getThreadProjection(rev)];
     const okNote = (s: string) => [s.includes("not from the user"), s.includes(p)];
     expect([...okNote(rt.text), rt.senderThreadId]).toEqual([true, false, undefined]);
@@ -155,7 +169,7 @@ it.effect("persists delegatedRole, isolates blind review subagents, and fails cl
     yield* Effect.all([deny(r(pAlias)), deny(readThreadAccess(pAlias).pipe(withRev))]);
     let body = "";
     for (let cur: number | null = -1; cur !== null;) {
-      const pg: C.OrchestratorMcpThreadReadResult = yield* r(fsib, {
+      const pg: OrchestratorMcpThreadReadResult = yield* r(fsib, {
         afterPosition: cur,
         limit: 2,
       });
@@ -198,12 +212,12 @@ it.effect("persists delegatedRole, isolates blind review subagents, and fails cl
     expect([lp, ip, hasP, yield* tr(rev), yield* tr(sib)]).toEqual([false, p, true, [], []]);
     const [tm, policy] = [yield* TM, yield* resolveBlindReviewPolicy(store, dbRev.thread)];
     const nf = (o = tm, s = rScope) => Effect.flip(threadNotFound(o, s, tid("gp"), "x"));
-    const f = (i: C.ThreadId) => (i === rev ? Effect.fail("e" as never) : tm.getThreadShell(i));
+    const f = (i: ThreadId) => (i === rev ? Effect.fail("e" as never) : tm.getThreadShell(i));
     const hint = (o = tm) => Effect.flip(threadNotFound(o, rScope, tid("unrel"), "x", policy));
     expect((yield* hint({ ...tm, getThreadShell: f })).message).not.toContain(unrel);
     expect((yield* hint()).message).toContain(unrel);
     let anc = 0;
-    const gA = (i: C.ThreadId) => (++anc, tm.getLineageAncestors(i));
+    const gA = (i: ThreadId) => (++anc, tm.getLineageAncestors(i));
     const p2 = Effect.provideService(TM, { ...tm, getLineageAncestors: gA });
     const c1 = (yield* Effect.flip(readThreadAccess(tid("gp")).pipe(withRev, p2))).code;
     const { id: providerTurnId, providerThreadId } = dbRev.providerTurns[0]!;
@@ -231,10 +245,10 @@ it.effect("persists delegatedRole, isolates blind review subagents, and fails cl
     yield* setParent(p, null);
     expect((yield* store.getLineageAncestors(rev)).status).toBe("incomplete");
     yield* denyAll(unrel);
-    const linkedSender = { environmentId: C.EnvironmentId.make("e"), threadId: unrel, title: "x" };
+    const linkedSender = { environmentId: EnvironmentId.make("e"), threadId: unrel, title: "x" };
     const q = yield* resolveBlindReviewPolicy(store, yield* store.getThreadShell(rev));
     const lm = { createdBy: "agent", creationSource: "provider", linkedSender } as const;
-    expect(C.withMessageSenderNote(lm, "Rev", { hideSenderThreadId: true })).toBe(rt.text);
+    expect(withMessageSenderNote(lm, "Rev", { hideSenderThreadId: true })).toBe(rt.text);
     expect((yield* er(tid("unrel"))).message.includes(unrel)).toBe(false);
     const rh = h(yield* r(rev, act));
     expect([q.isSenderBlocked(lm), !!rh && !/MERGE_DELTA|rfk/.test(rh)]).toEqual([true, true]);
@@ -248,6 +262,10 @@ it.effect("persists delegatedRole, isolates blind review subagents, and fails cl
     const selfIds = (yield* mcp.listThreads(rScope, { projectId })).threads.map((t) => t.threadId);
     expect([selfIds, (yield* r(rev)).thread.threadId]).toEqual([[rev], rev]);
     const sl0 = (yield* mcp.listThreads(rScope, { projectId })).threads[0];
-    expect([sl0?.parentThreadId, meta(yield* r(rev)), yield* tr(rev)]).toEqual([null, nil, []]);
+    expect([sl0?.parentThreadId ?? null, meta(yield* r(rev)), yield* tr(rev)]).toEqual([
+      null,
+      nil,
+      [],
+    ]);
   }).pipe(Effect.provide(layer)),
 );

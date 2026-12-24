@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { createElement, useLayoutEffect, useRef, useState } from "react";
 import { observeResize } from "../../lib/observeResize";
 import { makeBotsPanelRef, useRightPanelStore } from "../../rightPanelStore";

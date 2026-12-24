@@ -1,11 +1,8 @@
-import {
-  EventId,
-  RunAttemptId,
-  type RunDiagnosticsOperation,
-  type RunDiagnosticsUncommittedOutcome,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EventId, RunAttemptId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  RunDiagnosticsOperation,
+  RunDiagnosticsUncommittedOutcome,
+} from "@t3tools/contracts/runDiagnostics";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";

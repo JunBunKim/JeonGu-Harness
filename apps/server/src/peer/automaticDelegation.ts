@@ -1,4 +1,7 @@
-import { OrchestratorMcpFailure, type OrchestratorMcpDelegateTaskInput } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpDelegateTaskInput,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { WORKSPACE_GIT_HARDENED_CONFIG_ARGS } from "../vcs/VcsProcess.ts";

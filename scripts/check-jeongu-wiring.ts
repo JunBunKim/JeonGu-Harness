@@ -1,7 +1,7 @@
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import ts from "typescript-legacy";
 
 const VERIFICATION_HELPERS = [

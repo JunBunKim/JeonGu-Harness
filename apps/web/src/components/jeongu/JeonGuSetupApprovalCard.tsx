@@ -1,6 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 Setup Architect defers gt-react translations until post-release
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, WorkflowApplyTeamBlueprintResult } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowApplyTeamBlueprintResult } from "@t3tools/contracts/workflow";
 import type {
   RenderedTeamBlueprint,
   SetupTeamBlueprint,

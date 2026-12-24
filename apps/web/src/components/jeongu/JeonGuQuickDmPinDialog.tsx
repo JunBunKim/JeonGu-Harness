@@ -1,9 +1,9 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 defers gt-react translations until post-release
 import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
-import type { BotQuickDmPin } from "@t3tools/contracts";
+import type { BotQuickDmPin } from "@t3tools/contracts/settings";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useState } from "react";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";

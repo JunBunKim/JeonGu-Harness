@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
-import type { ProjectId, ThreadId } from "@t3tools/contracts";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { XIcon } from "lucide-react";
 import { type ReactNode, useLayoutEffect } from "react";
 import { useResizableWidth } from "../../hooks/useResizableWidth";

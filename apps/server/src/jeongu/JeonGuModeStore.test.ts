@@ -3,15 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  CLIENT_GUARDED_RPC_SCOPES,
-  RunId,
-  ScheduledTaskId,
-  ThreadId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CLIENT_GUARDED_RPC_SCOPES } from "@t3tools/contracts/clientRpcPermissions";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

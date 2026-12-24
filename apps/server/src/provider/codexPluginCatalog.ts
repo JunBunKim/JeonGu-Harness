@@ -3,7 +3,7 @@ import type {
   ServerProviderPlugin,
   ServerProviderSkill,
   ServerProviderSkillPlugin,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import { providerPluginList } from "@t3tools/provider-core/server/snapshotProbe";
 import * as Effect from "effect/Effect";
 import type * as CodexClient from "effect-codex-app-server/client";

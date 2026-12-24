@@ -1,7 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 All Home defers gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
 import { workflowReferenceThreadId } from "@t3tools/client-runtime/workflows";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link, Navigate, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { ChevronRightIcon, PanelRightIcon } from "lucide-react";
 import { useState } from "react";

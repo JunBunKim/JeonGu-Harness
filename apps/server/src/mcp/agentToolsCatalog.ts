@@ -1,21 +1,20 @@
-import {
-  type AgentToolsCatalog,
-  type AgentToolsCatalogEntry,
-  type AgentToolsCatalogGap,
-  type ProjectId,
-  type ProviderInstanceId,
-  type ServerProvider,
-  type ServerProviderSkill,
-  type ServerSettings,
-  type ThreadToolOverrides,
-} from "@t3tools/contracts";
+import type {
+  AgentToolsCatalog,
+  AgentToolsCatalogEntry,
+  AgentToolsCatalogGap,
+  ThreadToolOverrides,
+} from "@t3tools/contracts/agentTools";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderSkill } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { applyThreadToolOverrides, isSkillDisabled } from "@t3tools/shared/agentTools";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import type { PlatformError } from "effect/PlatformError";
+import type * as PlatformError from "effect/PlatformError";
 
 /**
  * The environment-wide catalog the workspace prompt picker browses: every registered project's
@@ -469,7 +468,7 @@ export const scanProjectSkillHeaders = Effect.fn("scanProjectSkillHeaders")(func
   const path = yield* Path.Path;
   const skills: LocalProjectSkill[] = [];
   let partial = false;
-  const read = <A>(operation: Effect.Effect<A, PlatformError>) =>
+  const read = <A>(operation: Effect.Effect<A, PlatformError.PlatformError>) =>
     operation.pipe(
       Effect.catch((error) => {
         if (error.reason._tag !== "NotFound") partial = true;

@@ -6,13 +6,13 @@ import {
   type WorkflowListByTagInput,
   type WorkflowListByTagResult,
   type WorkflowOpenQuestion,
-  WorkflowQuestion,
   type WorkflowRunReference,
   type WorkflowRunsAboutInput,
-  applyWorkflowRunsUpdate,
   type WorkflowRunsSnapshot,
   type WorkflowRunsUpdate,
-} from "@t3tools/contracts";
+  WorkflowQuestion,
+  applyWorkflowRunsUpdate,
+} from "@t3tools/contracts/workflow";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

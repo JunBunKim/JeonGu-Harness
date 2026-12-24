@@ -1,8 +1,5 @@
-import {
-  type ManagedPolicySummary,
-  savedTelemetryTier,
-  type TelemetryTier,
-} from "@t3tools/contracts";
+import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import { savedTelemetryTier, type TelemetryTier } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   nodeProcessRuntimeAttributes,

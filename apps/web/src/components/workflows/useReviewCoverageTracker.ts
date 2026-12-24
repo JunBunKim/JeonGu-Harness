@@ -1,8 +1,9 @@
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
-import type { EnvironmentId, WorkflowOpenQuestion } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowOpenQuestion } from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { randomUUID } from "../../lib/utils";

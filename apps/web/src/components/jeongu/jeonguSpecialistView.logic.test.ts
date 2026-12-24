@@ -1,4 +1,5 @@
-import { EnvironmentId, RunId, ThreadId, type WorkflowQuestion } from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 import { parseBotProfile, toggleBotProfilePausedJson } from "../team/team.logic";
 import { detectThreadHumanGates, formatDirectModeRoomNote } from "./jeonguSpecialistView.logic";

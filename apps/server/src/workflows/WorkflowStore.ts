@@ -1,16 +1,15 @@
+import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
 import {
-  type MilestoneEvent,
-  MilestoneId,
   type WorkflowCounts,
   type WorkflowRolloverMarker,
   type WorkflowRunProgress,
+  type WorkflowRunReference,
+  type WorkflowRunSubject,
   WorkflowReferenceKind,
   WorkflowRun,
-  type WorkflowRunReference,
   WorkflowRunStatus,
-  type WorkflowRunSubject,
   WorkflowStep,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -320,12 +319,18 @@ export class WorkflowStore extends Context.Service<
     readonly runTags: (runId: string, tags: ReadonlyArray<string>) => Effect.Effect<void>;
     /** What the run is about from now on, in place of anything it said before. */
     readonly runSubject: (runId: string, subject: ReferenceInput) => Effect.Effect<void>;
-    /** Marks the step running and returns how many times it has now been started. */
+    /**
+     * Marks the step running and returns how many times it has now been started. `messageId` is
+     * the message an agent step is about to send.
+     */
     readonly stepStarted: (
       runId: string,
       name: string,
       kind: WorkflowStep["kind"],
+      messageId?: string,
     ) => Effect.Effect<number>;
+    /** The running agent step is about to send another message. */
+    readonly stepMessage: (runId: string, name: string, messageId: string) => Effect.Effect<void>;
     /** Takes back the start of a step that something outside it cut off: it was no try. */
     readonly stepCutOff: (runId: string, name: string) => Effect.Effect<void>;
     /** Forgets the step's earlier tries, so its next start counts as its first. */
@@ -618,6 +623,61 @@ export interface PlaceRow {
   readonly state: "queued" | "returning";
 }
 
+const stepThreadHistory = (sql: SqlClient.SqlClient) => {
+  const hasTable = (name: string) =>
+    Effect.map(
+      sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${name}`,
+      (r) => r.length > 0,
+    );
+  const onSt = <A, E>(q: Effect.Effect<A, E>) =>
+    Effect.flatMap(hasTable("jeongu_workflow_step_threads"), (ok) => (ok ? q : Effect.void));
+  const closeStepThreads = (r: string, n: string, at: string) =>
+    onSt(
+      sql`UPDATE jeongu_workflow_step_threads SET ended_at = ${at} WHERE run_id = ${r} AND step_name = ${n} AND ended_at IS NULL`,
+    );
+  const recordStepThread = (a: [string, string, string, string | null, string | null, string]) =>
+    onSt(
+      Effect.andThen(
+        closeStepThreads(a[0], a[1], a[5]),
+        sql`INSERT INTO jeongu_workflow_step_threads (run_id, step_name, attempt, thread_id, environment_id, turn_id, started_at) SELECT s.run_id, s.name, s.attempts, ${a[2]}, ${a[3]}, ${a[4]}, CASE WHEN s.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM jeongu_workflow_step_threads st WHERE st.run_id = s.run_id AND st.step_name = s.name AND st.attempt = s.attempts) THEN s.started_at ELSE ${a[5]} END FROM workflow_steps s WHERE s.run_id = ${a[0]} AND s.name = ${a[1]}`,
+      ),
+    );
+  return { hasTable, onSt, closeStepThreads, recordStepThread };
+};
+
+/**
+ * Gives the turn a message started to the step that sent it, and says whether there is one: a
+ * running step of a run that has not ended. A step cut off while it launched never recorded its
+ * turn, and cancelling its run can only stop a turn that is recorded.
+ */
+export const adoptStepTurn = Effect.fn("WorkflowStore.adoptStepTurn")(function* (turn: {
+  readonly messageId: string;
+  readonly threadId: string;
+  readonly turnId: string;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  const { recordStepThread } = stepThreadHistory(sql);
+  const at = yield* now;
+  const adopt = sql<{ run_id: string; name: string }>`
+    UPDATE workflow_steps
+    SET thread_id = ${turn.threadId}, environment_id = NULL, turn_id = ${turn.turnId}
+    WHERE status = 'running' AND message_id = ${turn.messageId} AND EXISTS (
+      SELECT 1 FROM workflow_runs r WHERE r.run_id = workflow_steps.run_id AND r.ended_at IS NULL
+    )
+    RETURNING run_id, name
+  `;
+  const rows = yield* sql.withTransaction(
+    Effect.tap(adopt, (adopted) =>
+      Effect.forEach(
+        adopted,
+        (step) => recordStepThread([step.run_id, step.name, turn.threadId, null, turn.turnId, at]),
+        { discard: true },
+      ),
+    ),
+  );
+  return rows.length > 0;
+});
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const changes = yield* PubSub.unbounded<string>();
@@ -678,34 +738,17 @@ export const make = Effect.gen(function* () {
   const openQuestionRuns = sql`
     SELECT run_id FROM workflow_waits WHERE request_json IS NOT NULL AND signalled_at IS NULL
   `;
-  const hasTable = (name: string) =>
-    Effect.map(
-      sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${name}`,
-      (r) => r.length > 0,
-    );
+  const { hasTable, onSt, closeStepThreads, recordStepThread } = stepThreadHistory(sql);
   const legacySafe = (hasPr: boolean) =>
     hasPr
       ? sql`(s.attempts <= 1 OR s.status = 'completed' OR (s.turn_id IS NOT NULL AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs pr WHERE pr.run_id = s.turn_id AND pr.thread_id = s.thread_id AND strftime('%Y-%m-%dT%H:%M:%fZ', pr.requested_at) >= strftime('%Y-%m-%dT%H:%M:%fZ', s.started_at))))`
       : sql`(s.attempts <= 1 OR s.status = 'completed')`;
-  const onSt = <A, E>(q: Effect.Effect<A, E>) =>
-    Effect.flatMap(hasTable("jeongu_workflow_step_threads"), (ok) => (ok ? q : Effect.void));
   const saveLegacyStepThread = (r: string, n: string, at: string) =>
     onSt(
       Effect.flatMap(
         hasTable("orchestration_v2_projection_runs"),
         (hasPr) =>
           sql`INSERT INTO jeongu_workflow_step_threads (run_id, step_name, attempt, thread_id, environment_id, turn_id, started_at, ended_at) SELECT s.run_id, s.name, s.attempts, s.thread_id, s.environment_id, s.turn_id, s.started_at, COALESCE(s.ended_at, ${at}) FROM workflow_steps s WHERE s.run_id = ${r} AND s.name = ${n} AND s.thread_id IS NOT NULL AND ${legacySafe(hasPr)} AND NOT EXISTS (SELECT 1 FROM jeongu_workflow_step_threads st WHERE st.run_id = s.run_id AND st.step_name = s.name)`,
-      ),
-    );
-  const closeStepThreads = (r: string, n: string, at: string) =>
-    onSt(
-      sql`UPDATE jeongu_workflow_step_threads SET ended_at = ${at} WHERE run_id = ${r} AND step_name = ${n} AND ended_at IS NULL`,
-    );
-  const recordStepThread = (a: [string, string, string, string | null, string | null, string]) =>
-    onSt(
-      Effect.andThen(
-        closeStepThreads(a[0], a[1], a[5]),
-        sql`INSERT INTO jeongu_workflow_step_threads (run_id, step_name, attempt, thread_id, environment_id, turn_id, started_at) SELECT s.run_id, s.name, s.attempts, ${a[2]}, ${a[3]}, ${a[4]}, CASE WHEN s.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM jeongu_workflow_step_threads st WHERE st.run_id = s.run_id AND st.step_name = s.name AND st.attempt = s.attempts) THEN s.started_at ELSE ${a[5]} END FROM workflow_steps s WHERE s.run_id = ${a[0]} AND s.name = ${a[1]}`,
       ),
     );
 
@@ -1207,14 +1250,14 @@ export const make = Effect.gen(function* () {
       );
     }),
     // Progress is cached by watchers. Once a step write commits, its notification must go out.
-    stepStarted: Effect.fn("WorkflowStore.stepStarted")(function* (runId, name, kind) {
+    stepStarted: Effect.fn("WorkflowStore.stepStarted")(function* (runId, name, kind, messageId) {
       const at = yield* now;
       const upsert = sql<{ attempts: number | bigint }>`
-        INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at)
-        VALUES (${runId}, ${name}, ${kind}, 'running', 1, ${at})
+        INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at, message_id)
+        VALUES (${runId}, ${name}, ${kind}, 'running', 1, ${at}, ${messageId ?? null})
         ON CONFLICT (run_id, name) DO UPDATE
         SET status = 'running', attempts = attempts + 1, detail = NULL, ended_at = NULL,
-            started_at = excluded.started_at
+            started_at = excluded.started_at, message_id = excluded.message_id
         RETURNING attempts
       `;
       const rows = yield* sql
@@ -1231,6 +1274,11 @@ export const make = Effect.gen(function* () {
           Effect.uninterruptible,
         );
       return Number(rows[0]?.attempts ?? 1);
+    }),
+    stepMessage: Effect.fn("WorkflowStore.stepMessage")(function* (runId, name, messageId) {
+      yield* sql`
+        UPDATE workflow_steps SET message_id = ${messageId} WHERE run_id = ${runId} AND name = ${name}
+      `.pipe(Effect.orDie);
     }),
     stepCutOff: Effect.fn("WorkflowStore.stepCutOff")(function* (runId, name) {
       yield* write(

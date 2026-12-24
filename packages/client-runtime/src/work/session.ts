@@ -1,11 +1,9 @@
+import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
-  ThreadId,
-  TurnItemId,
-  WorkflowRunDetail,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { WorkflowRunDetail } from "@t3tools/contracts/workflow";
 import * as DateTime from "effect/DateTime";
 import { mSource, type M } from "gt-i18n";
 

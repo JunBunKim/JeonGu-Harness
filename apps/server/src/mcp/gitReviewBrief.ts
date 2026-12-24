@@ -4,7 +4,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { OrchestratorMcpFailure, type OrchestratorMcpGitReviewInput } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpGitReviewInput,
+} from "@t3tools/contracts/orchestratorMcp";
 import { collapseCarriageReturns } from "@t3tools/shared/carriageReturn";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";

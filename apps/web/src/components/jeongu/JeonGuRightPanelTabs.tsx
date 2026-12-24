@@ -2,8 +2,10 @@
 import { RegistryContext } from "@effect/atom-react";
 import { atomCommandFailureMessage, executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
-import type { EnvironmentId, WorkflowStep } from "@t3tools/contracts";
-import { AuthFilesystemWriteScope, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowStep } from "@t3tools/contracts/workflow";
+import { AuthFilesystemWriteScope } from "@t3tools/contracts/auth";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { useMessages } from "gt-react";

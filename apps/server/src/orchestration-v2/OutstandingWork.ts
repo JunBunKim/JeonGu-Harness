@@ -1,4 +1,5 @@
 /** Child work still running when a delegated task's answer was recorded, and how it ended. */
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2OutstandingWork,
   OrchestrationV2PendingBackgroundTask,
@@ -6,8 +7,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";

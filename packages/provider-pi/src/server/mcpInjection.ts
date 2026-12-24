@@ -1,4 +1,4 @@
-import { trimUnescapedCliArgEdges } from "@t3tools/contracts";
+import { trimUnescapedCliArgEdges } from "@t3tools/contracts/baseSchemas";
 import { isWindowsRenameLock } from "@t3tools/shared/atomicWrite";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import * as HostProcess from "@t3tools/shared/HostProcess";

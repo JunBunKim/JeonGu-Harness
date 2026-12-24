@@ -1,4 +1,4 @@
-import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
+import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 
 /**
  * A bot of a project's team, as its `team/<id>/profile.json` describes it. The bot team workflows

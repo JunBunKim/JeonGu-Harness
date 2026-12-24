@@ -4,17 +4,21 @@ import {
   CommandId,
   MessageId,
   type NodeId,
-  type OrchestrationV2ProposalCard,
-  type OrchestrationV2TurnItem,
   type ProjectId,
+  type RunId,
+  type ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ProposalCard,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   type ProposalCardAnswerInput,
   ProposalCardAnswerError,
   type ProposalCardRefreshInput,
   type ProposalCardRefreshResult,
-  type RunId,
-  type ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/proposalCard";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";

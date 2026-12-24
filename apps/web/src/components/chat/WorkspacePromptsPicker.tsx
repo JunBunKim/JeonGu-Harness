@@ -1,14 +1,10 @@
 import type { AtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type {
-  AgentToolsList,
-  AgentToolsListInput,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ServerProviderSkill,
-  ThreadId,
-} from "@t3tools/contracts";
-import type { AsyncResult, Atom } from "effect/reactivity";
+import type { AgentToolsList, AgentToolsListInput } from "@t3tools/contracts/agentTools";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderSkill } from "@t3tools/contracts/server";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 import { msg, useGT, useMessages } from "gt-react";
 import { SearchIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";

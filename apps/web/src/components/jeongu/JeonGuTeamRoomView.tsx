@@ -10,19 +10,19 @@ import {
   workflowReferenceThreadId,
   type WorkflowRunNode,
 } from "@t3tools/client-runtime/workflows";
-import {
-  WS_METHODS,
-  type EnvironmentId,
-  type ProjectId,
-  type WorkflowQuestion,
-  type WorkflowOpenQuestion,
-  type WorkflowRun,
-  type WorkflowRunDetail,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type {
+  WorkflowQuestion,
+  WorkflowOpenQuestion,
+  WorkflowRun,
+  WorkflowRunDetail,
+} from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { equals } from "effect/Equal";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as Equal from "effect/Equal";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { AlertTriangleIcon, ChevronRightIcon, SendIcon } from "lucide-react";
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { connectionAtomRuntime } from "../../connection/runtime";
@@ -338,7 +338,7 @@ function TeamRoomBody({
   const ld =
     snapshot &&
     snapshot !== track.ld &&
-    (!track.ld || !equals(relevant(snapshot), relevant(track.ld)))
+    (!track.ld || !Equal.equals(relevant(snapshot), relevant(track.ld)))
       ? snapshot
       : track.ld;
   if (ld !== track.ld || data !== track.data) {

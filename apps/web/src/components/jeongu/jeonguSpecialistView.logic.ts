@@ -1,14 +1,13 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import type { EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection as Projection } from "@t3tools/contracts/orchestrationV2";
 import type {
-  EnvironmentId,
-  OrchestrationV2ThreadProjection as Projection,
-  ThreadId,
   WorkflowEnforcementStatus,
   WorkflowEnforcementTier,
   WorkflowQuestion,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 
 export interface HumanGateBlocker {

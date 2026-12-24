@@ -3,7 +3,8 @@ import {
   createRunDiagnosticsAtoms,
   type RunDiagnosticsSessionAccess,
 } from "@t3tools/client-runtime/work/run-diagnostics";
-import { AuthDiagnosticsReadScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthDiagnosticsReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";

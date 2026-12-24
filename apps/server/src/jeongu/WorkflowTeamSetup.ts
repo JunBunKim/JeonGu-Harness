@@ -1,4 +1,15 @@
-import type * as Contracts from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  WorkflowApplyTeamBlueprintInput,
+  WorkflowApplyTeamBlueprintResult,
+  WorkflowDefinitionChangeResult,
+  WorkflowRestoreRetiredBotInput,
+  WorkflowRestoreRetiredBotResult,
+  WorkflowRetireBotInput,
+  WorkflowRetireBotResult,
+  WorkflowScanWorkspaceForSetupInput,
+  WorkflowScanWorkspaceForSetupResult,
+} from "@t3tools/contracts/workflow";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as TeamBlueprint from "@t3tools/shared/teamBlueprint";
@@ -31,7 +42,7 @@ import {
 
 export type WorkflowTeamSetupError = RoomDomainError;
 
-const saveProblem = (result: Contracts.WorkflowDefinitionChangeResult) =>
+const saveProblem = (result: WorkflowDefinitionChangeResult) =>
   result.problems.map((p) => p.message).join("; ") || "Could not save workflow definition.";
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
@@ -65,17 +76,17 @@ export class WorkflowTeamSetup extends Context.Service<
   WorkflowTeamSetup,
   {
     readonly scanWorkspaceForSetup: (
-      input: Contracts.WorkflowScanWorkspaceForSetupInput,
-    ) => Effect.Effect<Contracts.WorkflowScanWorkspaceForSetupResult, WorkflowTeamSetupError>;
+      input: WorkflowScanWorkspaceForSetupInput,
+    ) => Effect.Effect<WorkflowScanWorkspaceForSetupResult, WorkflowTeamSetupError>;
     readonly applyTeamBlueprint: (
-      input: Contracts.WorkflowApplyTeamBlueprintInput,
-    ) => Effect.Effect<Contracts.WorkflowApplyTeamBlueprintResult, WorkflowTeamSetupError>;
+      input: WorkflowApplyTeamBlueprintInput,
+    ) => Effect.Effect<WorkflowApplyTeamBlueprintResult, WorkflowTeamSetupError>;
     readonly retireBot: (
-      input: Contracts.WorkflowRetireBotInput,
-    ) => Effect.Effect<Contracts.WorkflowRetireBotResult, WorkflowTeamSetupError>;
+      input: WorkflowRetireBotInput,
+    ) => Effect.Effect<WorkflowRetireBotResult, WorkflowTeamSetupError>;
     readonly restoreRetiredBot: (
-      input: Contracts.WorkflowRestoreRetiredBotInput,
-    ) => Effect.Effect<Contracts.WorkflowRestoreRetiredBotResult, WorkflowTeamSetupError>;
+      input: WorkflowRestoreRetiredBotInput,
+    ) => Effect.Effect<WorkflowRestoreRetiredBotResult, WorkflowTeamSetupError>;
   }
 >()("t3/jeongu/WorkflowTeamSetup") {}
 
@@ -87,7 +98,7 @@ const make = Effect.gen(function* () {
   const workflowLocks = yield* KeyedLock.make<string>();
 
   const requireProject = Effect.fn("WorkflowTeamSetup.requireProject")(function* (
-    projectId: Contracts.ProjectId,
+    projectId: ProjectId,
   ) {
     const project = yield* projects
       .getById(projectId)

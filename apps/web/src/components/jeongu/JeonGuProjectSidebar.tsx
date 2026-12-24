@@ -1,7 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 sidebar defers gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
 import * as E from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Link, useLocation, useNavigate, useParams } from "@tanstack/react-router";
 import { ChevronRightIcon, LayoutGridIcon } from "lucide-react";
 import { useEffect, useState } from "react";

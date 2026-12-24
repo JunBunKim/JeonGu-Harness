@@ -6,7 +6,7 @@ import type {
   WorkflowRunDetail,
   WorkflowRunsSnapshot,
   WorkflowStep,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 import * as Room from "./jeonguTeamRoom.logic";
 

@@ -2,7 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import type { WorkflowReviewCardData } from "@t3tools/contracts";
+import type { WorkflowReviewCardData } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normCmp } from "@t3tools/shared/path";
 import { canonRel, computeDigestAsync, hashFileStreaming as hf } from "./workflowReview.ts";
 import { getFsErrorCode as fsCode } from "./workflowRoomLog.ts";

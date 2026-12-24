@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { ThreadStructureTurnItem } from "@t3tools/client-runtime/state/shell";
-import { OrchestrationV2ProviderTurnTokenUsage } from "@t3tools/contracts";
+import {
+  ContextTransferId,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2ProviderTurnTokenUsage } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Schema from "effect/Schema";
 import {
   formatContextWindowCompactionMessage,
@@ -8,14 +16,6 @@ import {
   resolveContextWindowThreshold,
 } from "../components/chat/compaction.logic";
 import * as DateTime from "effect/DateTime";
-import {
-  ContextTransferId,
-  ProviderDriverKind,
-  ProviderThreadId,
-  RunAttemptId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
 import { makeThreadProjectionFixture } from "../test-fixtures";
 import { formatContextWindowTokens } from "./contextWindow";
 import {

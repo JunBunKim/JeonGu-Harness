@@ -1,4 +1,4 @@
-import type { ProviderInteractionMode } from "@t3tools/contracts";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 
 export const INTERROGATE_DENY_MESSAGE =
   "Interrogate (Plan) mode blocks edits and execution until you switch to Guarded or Direct mode.";

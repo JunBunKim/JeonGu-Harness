@@ -1,14 +1,15 @@
 import type {
   EnvironmentId,
-  OrchestrationV2ProviderFailureClass,
-  OrchestrationV2RunStatus,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ProviderFailureClass,
+  OrchestrationV2RunStatus,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 /** What the recorded state says a piece of work is doing. Evidence and stream health are separate. */
 export type WorkPhase =

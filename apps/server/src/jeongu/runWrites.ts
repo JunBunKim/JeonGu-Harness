@@ -1,12 +1,12 @@
+import type { RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2StoredEvent,
-  RunAttemptId,
+} from "@t3tools/contracts/orchestrationV2";
+import type {
   RunDiagnosticsOperation,
   RunDiagnosticsUncommittedOutcome,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/runDiagnostics";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

@@ -1,8 +1,6 @@
-import type {
-  JeonguModeState,
-  ProviderDriverKind,
-  ProviderInteractionMode,
-} from "@t3tools/contracts";
+import type { JeonguModeState } from "@t3tools/contracts/jeonguMode";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 
 export type JeonGuModeStop = "interrogate" | "guarded" | "direct";
 export type JeonGuGovernanceSelection = Pick<

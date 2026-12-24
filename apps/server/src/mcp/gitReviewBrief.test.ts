@@ -9,18 +9,21 @@ import {
   EventId,
   MessageId,
   NodeId,
-  OrchestratorMcpDelegateTaskInput,
-  OrchestratorMcpGitReviewInput,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   ThreadId,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2Subagent,
-  type Project,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ServerCommand,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpDelegateTaskInput,
+  OrchestratorMcpGitReviewInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

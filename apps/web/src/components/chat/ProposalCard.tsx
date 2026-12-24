@@ -1,15 +1,13 @@
+import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
-  EnvironmentId,
   OrchestrationV2ProposalCard,
   OrchestrationV2ProjectedTurnItem,
-  ScopedThreadRef,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted, type AtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 import { T, msg, useMessages } from "gt-react";
 import { CheckIcon, ChevronDownIcon, FileCheckIcon, MinusIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";

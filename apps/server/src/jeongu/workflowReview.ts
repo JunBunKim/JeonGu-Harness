@@ -2,7 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { WorkflowReviewCardData, type WorkflowReviewItem } from "@t3tools/contracts";
+import { WorkflowReviewCardData, type WorkflowReviewItem } from "@t3tools/contracts/workflow";
 import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

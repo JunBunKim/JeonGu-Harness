@@ -1,9 +1,9 @@
+import type { ExecutionEnvironmentPlatform } from "@t3tools/contracts/environment";
 import type {
-  ExecutionEnvironmentPlatform,
   HostPressure,
   HostPressureKind,
   HostPressureLevel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
 
 import { currentWorkRun, type WorkGraph, type WorkNode, type WorkRun } from "./graph.ts";
 

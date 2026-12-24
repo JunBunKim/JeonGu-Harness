@@ -1,10 +1,13 @@
-import { DATABASE_COMPACTION_RECOMMENDED_BYTES } from "@t3tools/contracts";
+import { DATABASE_COMPACTION_RECOMMENDED_BYTES } from "@t3tools/contracts/settings";
 import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
+import * as Prompt from "effect/cli/Prompt";
 
 import * as BootService from "../cloud/bootService.ts";
 import * as ServerConfig from "../config.ts";
@@ -13,7 +16,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { findDuplicateClaudeHomeWarnings } from "../jeongu/claudeHomeSanity.ts";
-import { readServerSettingsFileFailure, readServerSettingsFromDisk } from "../serverSettings.ts";
+import { readServerSettingsFileReport, readServerSettingsFromDisk } from "../serverSettings.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as CliService from "./service.ts";
 
@@ -72,12 +75,17 @@ const interruptOnHangup = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 // The server only logs this and runs on defaults, which hides every custom provider.
 const reportSettingsFile = Effect.fn("runDoctor.reportSettingsFile")(function* () {
-  const failure = yield* readServerSettingsFileFailure;
-  if (Option.isSome(failure)) {
+  const report = yield* readServerSettingsFileReport;
+  if (Option.isSome(report)) {
+    if (report.value._tag === "Rejected") {
+      yield* Console.log(
+        `Settings file rejected: ${report.value.settingsPath}\n  T3 Code is using default settings and cannot save changes until this file is fixed:\n  ${report.value.reason.replaceAll("\n", "\n  ")}`,
+      );
+      return;
+    }
     yield* Console.log(
-      `Settings file rejected: ${failure.value.settingsPath}\n  T3 Code is using default settings and cannot save changes until this file is fixed:\n  ${failure.value.reason.replaceAll("\n", "\n  ")}`,
+      `Settings file skipped invalid provider instance keys: ${report.value.settingsPath}\n  T3 Code loaded the other settings and skipped:\n  ${report.value.skippedProviderInstanceIds.join("\n  ")}`,
     );
-    return;
   }
   const settings = yield* readServerSettingsFromDisk;
   const warnings = yield* findDuplicateClaudeHomeWarnings(settings);

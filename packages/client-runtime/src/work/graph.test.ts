@@ -1,11 +1,5 @@
-import {
-  NodeId,
-  RunAttemptId,
-  RunId,
-  ThreadId,
-  type WorkflowRunDetail,
-  type WorkflowStep,
-} from "@t3tools/contracts";
+import { NodeId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowRunDetail, WorkflowStep } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

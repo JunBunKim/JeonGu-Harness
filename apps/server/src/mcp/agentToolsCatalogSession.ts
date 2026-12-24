@@ -2,13 +2,12 @@ import type {
   AgentToolsList,
   AgentToolsListInput,
   ObservedT3ToolList,
-  ProjectId,
-  ProviderInstanceId,
-  ServerProvider,
-  ServerSettings,
-  ThreadId,
   ThreadToolOverrides,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentTools";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

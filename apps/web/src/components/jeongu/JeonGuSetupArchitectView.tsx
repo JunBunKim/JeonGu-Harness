@@ -3,7 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   WorkflowSetupTeamBlueprint,
   type WorkflowApplyTeamBlueprintResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import {
   computeUnifiedLineDiff,

@@ -1,9 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
-import type {
-  ProjectReadFileResult,
-  ThreadId,
-  WorkflowEnforcementStatus,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectReadFileResult } from "@t3tools/contracts/project";
+import type { WorkflowEnforcementStatus } from "@t3tools/contracts/workflow";
 import type { Bot } from "../team/team.logic";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";

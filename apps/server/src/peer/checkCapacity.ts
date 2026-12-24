@@ -1,6 +1,6 @@
 import * as NodeModule from "node:module";
 import * as NodeUtil from "node:util";
-import type { RepositoryCheck } from "@t3tools/contracts";
+import type { RepositoryCheck } from "@t3tools/contracts/orchestratorMcp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

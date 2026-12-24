@@ -1,15 +1,11 @@
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
-  ModelSelection,
   OrchestrationV2AppThread,
   OrchestrationV2DispatchDecision,
-  ProviderOptionSelection,
-} from "@t3tools/contracts";
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  EnvironmentId,
-  ProjectId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { EnvironmentId, ProjectId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import { type CatalogModel, findCatalogModel } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

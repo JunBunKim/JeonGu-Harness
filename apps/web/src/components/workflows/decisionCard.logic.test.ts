@@ -1,4 +1,4 @@
-import type { WorkflowStep } from "@t3tools/contracts";
+import type { WorkflowStep } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 
 import f2e1Fixture from "./__fixtures__/f2e1DecisionFixture.json";

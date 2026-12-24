@@ -1,7 +1,8 @@
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
@@ -23,17 +24,16 @@ import {
   withWorkflowRun,
 } from "@t3tools/client-runtime/workflows";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { sessionGrantsScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  sessionGrantsScope,
-  ThreadId,
   type WorkflowOpenQuestion,
   type WorkflowRun,
   type WorkflowRunReference,
   type WorkflowRunSubject,
-  WorkflowRequestError,
   type WorkflowStep,
-} from "@t3tools/contracts";
+  WorkflowRequestError,
+} from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normalize } from "@t3tools/shared/path";
 import { Link } from "@tanstack/react-router";
 import { useMessages, part, plural, T, useGT, Var } from "gt-react";

@@ -5,7 +5,7 @@ import type {
   WorkflowRun,
   WorkflowRunDetail,
   WorkflowRunsSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 
 export const roomTagForWorkspace = (workspaceRoot: string) => `room:${normPath(workspaceRoot)}`;
