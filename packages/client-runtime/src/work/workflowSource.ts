@@ -76,6 +76,7 @@ export function workflowWorkNodes(
       ),
     );
   const base = {
+    environmentId,
     providerInstanceId: null,
     driver: null,
     model: null,
@@ -163,6 +164,7 @@ export function workflowWorkNodes(
       ...times,
       ...evidence,
       key: agentKey,
+      environmentId: linkedId ?? environmentId,
       parentKey: stepKey(step.name),
       kind: "agent",
       relation: "workflow_step",

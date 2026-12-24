@@ -119,6 +119,8 @@ export interface WorkRun {
 export interface WorkNode {
   readonly key: string;
   readonly parentKey: string | null;
+  /** The environment the work runs in, whose permissions and connection decide what can be read. */
+  readonly environmentId: EnvironmentId;
   /** Only agents count toward a branch's size. */
   readonly kind: "agent" | "step" | "workflow";
   readonly relation: WorkRelation;

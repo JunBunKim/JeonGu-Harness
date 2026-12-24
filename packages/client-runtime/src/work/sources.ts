@@ -200,6 +200,7 @@ function detailNode(
     ...EMPTY_NODE,
     ...parent,
     key,
+    environmentId,
     title: formatSubagentDisplayTitle(thread.title),
     providerInstanceId: thread.providerInstanceId,
     driver:
@@ -290,7 +291,13 @@ const recordTitle = (subagent: Subagent, resolve: M) =>
   );
 
 /** An agent known only from the task its parent recorded. */
-function recordNode(key: string, parentKey: string, subagent: Subagent, resolve: M): WorkNode {
+function recordNode(
+  environmentId: EnvironmentId,
+  key: string,
+  parentKey: string,
+  subagent: Subagent,
+  resolve: M,
+): WorkNode {
   const phase = recordPhase(subagent);
   const remote = subagent.remoteChild;
   const startedAtMs = epochMs(subagent.startedAt);
@@ -299,6 +306,7 @@ function recordNode(key: string, parentKey: string, subagent: Subagent, resolve:
     ...EMPTY_NODE,
     key,
     parentKey,
+    environmentId: remote?.environmentId ?? environmentId,
     relation: subagent.origin === "provider_native" ? "invoked" : "delegated",
     title: recordTitle(subagent, resolve),
     providerInstanceId: subagent.providerInstanceId,
@@ -362,6 +370,7 @@ function shellNode(
     ...EMPTY_NODE,
     key: threadWorkKey(shell.id),
     parentKey,
+    environmentId,
     relation: relationOf(shell),
     title: formatSubagentDisplayTitle(shell.title),
     providerInstanceId: shell.providerInstanceId,
@@ -421,6 +430,7 @@ function memberNodes(
       agent.state === "failed" && agent.stopped === true ? "cancelled" : agent.state;
     const member: WorkNode = {
       ...EMPTY_NODE,
+      environmentId: input.environmentId,
       key:
         agent.childThreadId === undefined
           ? `member:${subagent.id}:${agent.index}`
@@ -541,7 +551,7 @@ function recordedNodes(
     const shell = subagent.childThreadId === null ? undefined : shells.get(subagent.childThreadId);
     const node =
       shell === undefined
-        ? recordNode(key, parentKeyOf(subagent), subagent, resolve)
+        ? recordNode(input.environmentId, key, parentKeyOf(subagent), subagent, resolve)
         : shellNode(input.environmentId, shell, parentKeyOf(subagent), subagent, resolve);
     return [node, ...memberNodes(input, subagent, key, shells, resolve)];
   });
@@ -556,6 +566,7 @@ function handoffNode(thread: Pick<Shell, "id" | "title" | "handoff">): WorkNode[
       ...EMPTY_NODE,
       key: `remote:${handoff.environmentId}:${handoff.threadId}`,
       parentKey: threadWorkKey(thread.id),
+      environmentId: handoff.environmentId,
       relation: "handed_off",
       title: formatSubagentDisplayTitle(thread.title),
       providerInstanceId: null,

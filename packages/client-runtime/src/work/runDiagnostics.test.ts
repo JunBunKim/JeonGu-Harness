@@ -1,15 +1,29 @@
-import { EventId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, EventId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   createRunDiagnosticsLookup,
+  runDiagnosticsChoices,
   type RunDiagnosticsAvailability,
   type RunDiagnosticsLookupClient,
   type RunDiagnosticsPage,
   type RunDiagnosticsReply,
   type RunDiagnosticsTarget,
 } from "./runDiagnostics.ts";
-import { at, environmentId } from "./workTestFixtures.ts";
+import { deriveWorkGraph, threadWorkKey } from "./sources.ts";
+import { workflowWorkNodes } from "./workflowSource.ts";
+import {
+  at,
+  attempt,
+  childDetail,
+  environmentId,
+  nativeTask,
+  leadId,
+  projection,
+  requestItem,
+  run as threadRun,
+  sources,
+} from "./workTestFixtures.ts";
 
 const run = { threadId: ThreadId.make("child"), runId: RunId.make("run") };
 const attemptId = (attempt: number) => RunAttemptId.make(`attempt-${attempt}`);
@@ -162,5 +176,108 @@ describe("createRunDiagnosticsLookup", () => {
     requests[2]!.reply({ kind: "disconnected" });
     await refreshing;
     expect(lookup.getSnapshot()).toEqual({ kind: "disconnected" });
+  });
+});
+
+describe("runDiagnosticsChoices", () => {
+  const linkedId = EnvironmentId.make("linked");
+  const workflow = (linked: boolean) =>
+    workflowWorkNodes(environmentId, {
+      run: {
+        runId: "wf",
+        workflow: "drafts",
+        version: 1,
+        title: "Drafts",
+        status: "running",
+        detail: null,
+        result: null,
+        pauses: 0,
+        retired: false,
+        resumesAt: null,
+        parentRunId: null,
+        parentStep: null,
+        startedAt: "2026-06-20T00:00:00.000Z",
+        updatedAt: "2026-06-20T00:02:00.000Z",
+        endedAt: null,
+      },
+      steps: [
+        {
+          name: "test",
+          kind: "agent",
+          status: "running",
+          attempts: 2,
+          detail: null,
+          threadId: "child",
+          environmentId: linked ? linkedId : null,
+          result: null,
+          said: null,
+          startedAt: "2026-06-20T00:01:00.000Z",
+          endedAt: null,
+        },
+      ],
+      references: [],
+      questions: [],
+    });
+  const step = { type: "workflow_step", workflowRunId: "wf", step: "test", attempt: 2 };
+
+  it("asks the workflow's own server about a step whose thread is on a linked computer", () => {
+    const { nodes } = deriveWorkGraph(sources({ workflow: workflow(true) }));
+    const node = nodes.get("remote:linked:child")!;
+    expect(node).toMatchObject({ target: null, environmentId: linkedId });
+    const choices = runDiagnosticsChoices(node);
+    expect(choices).toMatchObject([{ kind: "step", environmentId }]);
+    // The target goes to the server as it is, so it holds nothing the server did not ask for.
+    expect(choices[0]!.target).toEqual(step);
+  });
+
+  it("offers an opened step's attempts, its whole run and the step, newest attempt first asked", () => {
+    const child = ThreadId.make("child");
+    const { nodes } = deriveWorkGraph(
+      sources({
+        workflow: workflow(false),
+        details: new Map([
+          ...sources().details,
+          [
+            child,
+            childDetail("child", {
+              runs: [threadRun("child-run", { threadId: child })],
+              attempts: [
+                attempt("child-run", 1, { status: "failed" }),
+                attempt("child-run", 2, { status: "pending", startedAt: null }),
+              ],
+            }),
+          ],
+        ]),
+      }),
+    );
+    const choices = runDiagnosticsChoices(nodes.get(threadWorkKey(child))!);
+    expect(choices.map(({ kind, preferred }) => [kind, preferred])).toEqual([
+      ["attempt", false],
+      ["attempt", true],
+      ["run", false],
+      ["step", false],
+    ]);
+    expect(choices[1]).toMatchObject({ notStarted: true });
+    expect(choices[3]!.target).toEqual(step);
+  });
+
+  it("asks a linked agent's own server, and nothing about work with no run", () => {
+    const remoteChild = {
+      environmentId: linkedId,
+      threadId: ThreadId.make("far"),
+      label: "Laptop",
+      runId: RunId.make("far-run"),
+    };
+    const lead = projection({
+      items: [requestItem("lead-run")],
+      subagents: [nativeTask("native"), nativeTask("far", { origin: "app_owned", remoteChild })],
+    });
+    const { nodes } = deriveWorkGraph(sources({ details: new Map([[leadId, lead]]) }));
+    expect(nodes.get("remote:linked:far")).toMatchObject({ environmentId: linkedId });
+    expect(runDiagnosticsChoices(nodes.get("remote:linked:far")!)).toMatchObject([
+      { kind: "run", environmentId: linkedId, preferred: true, target: { runId: "far-run" } },
+    ]);
+    expect(nodes.get("task:native")).toMatchObject({ environmentId });
+    expect(runDiagnosticsChoices(nodes.get("task:native")!)).toEqual([]);
   });
 });

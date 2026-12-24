@@ -8,7 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
 
-import type { WorkAttempt } from "./graph.ts";
+import { currentWorkRun, type WorkAttempt, type WorkNode } from "./graph.ts";
 
 /**
  * One exact run, attempt or workflow step attempt on its own server. There is no way to name a
@@ -31,6 +31,85 @@ export type RunDiagnosticsTarget =
       readonly step: string;
       readonly attempt: number;
     };
+
+interface ChoiceBase {
+  readonly key: string;
+  /** The server that holds the evidence: a step's is its workflow's, wherever its agent ran. */
+  readonly environmentId: EnvironmentId;
+  readonly target: RunDiagnosticsTarget;
+  /** Recorded as not started, which is not the same as having no evidence. */
+  readonly notStarted: boolean;
+  /** The one to offer first: the latest attempt known, else the run, else the step. */
+  readonly preferred: boolean;
+}
+
+export type RunDiagnosticsChoice = ChoiceBase &
+  (
+    | {
+        readonly kind: "attempt";
+        readonly ordinal: number;
+        readonly status: WorkAttempt["status"];
+      }
+    | { readonly kind: "run" }
+    | { readonly kind: "step"; readonly attempt: number }
+  );
+
+export type ListedRunAttempt = Pick<WorkAttempt, "id" | "ordinal" | "status"> & {
+  readonly started: boolean;
+};
+
+/**
+ * Everything `node` names exactly enough to look up. `listed` stands in for the attempts of an
+ * unopened agent, which only a page about its whole run has told.
+ */
+export function runDiagnosticsChoices(
+  node: WorkNode,
+  listed: ReadonlyArray<ListedRunAttempt> = [],
+): ReadonlyArray<RunDiagnosticsChoice> {
+  const choices: RunDiagnosticsChoice[] = [];
+  const run = currentWorkRun(node);
+  if (run !== undefined && node.target !== null) {
+    const { environmentId, runId } = run;
+    const { threadId } = node.target;
+    const attempts =
+      run.attempts?.map((attempt) => ({ ...attempt, started: attempt.startedAtMs !== null })) ??
+      listed;
+    const latest = run.attempts?.at(-1)?.id;
+    for (const { id, ordinal, status, started } of attempts) {
+      choices.push({
+        kind: "attempt",
+        key: id,
+        environmentId,
+        target: { type: "attempt", threadId, runId, attemptId: id },
+        ordinal,
+        status,
+        notStarted: status === "pending" && !started,
+        preferred: id === latest,
+      });
+    }
+    choices.push({
+      kind: "run",
+      key: "run",
+      environmentId,
+      target: { type: "run", threadId, runId },
+      notStarted: false,
+      preferred: latest === undefined,
+    });
+  }
+  if (node.workflowStep !== null) {
+    const { environmentId, workflowRunId, step, attempt } = node.workflowStep;
+    choices.push({
+      kind: "step",
+      key: "step",
+      environmentId,
+      target: { type: "workflow_step", workflowRunId, step, attempt },
+      attempt,
+      notStarted: false,
+      preferred: choices.length === 0,
+    });
+  }
+  return choices;
+}
 
 export interface RunDiagnosticsTrace {
   readonly traceId: string;
