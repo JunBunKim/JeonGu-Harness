@@ -47,6 +47,7 @@
         "scenarios/*.ts",
         "run-with-dependencies.ts",
         "setup-worktree.ts",
+        "shared-store.node-test.ts",
         "worktree-checks.ts",
         "sign-macos.ts",
         "prepare-server-compile-cache.cjs",

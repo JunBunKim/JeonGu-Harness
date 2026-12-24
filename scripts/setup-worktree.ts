@@ -13,6 +13,7 @@ import {
   setupDirectory as markerDir,
   setupStatus,
 } from "./worktree-checks.ts";
+import { sharedStoreRequest, usesSharedStore } from "./shared-store.ts";
 
 const ENV_FILES = [".env", NodePath.join("infra", "relay", ".env")];
 
@@ -22,6 +23,17 @@ if (managedWindowsWorktree()) {
   if (!projectRoot)
     throw new Error("Use the authorized project setup action to link environment files.");
   const status = setupStatus();
+  // Off by default. A checkout that already has packages keeps the layout it was installed with.
+  if (
+    process.env.JEONGU_SHARED_DEPENDENCIES === "1" &&
+    status === "deferred" &&
+    !NodeFS.lstatSync(NodePath.join(worktree, "node_modules"), { throwIfNoEntry: false }) &&
+    !usesSharedStore(worktree)
+  ) {
+    NodeFS.mkdirSync(markerDir, { recursive: true });
+    NodeFS.writeFileSync(sharedStoreRequest(worktree), "", { flag: "wx" });
+  }
+  const layout = usesSharedStore(worktree) ? "shared" : "own";
   try {
     linkEnvironment(projectRoot, true);
   } catch (cause) {
@@ -32,7 +44,7 @@ if (managedWindowsWorktree()) {
     );
   }
   process.stdout.write(
-    `Source ready. Dependency setup: ${status}. In PowerShell use & (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts for package commands.\n`,
+    `Source ready. Dependency setup: ${status}, ${layout} packages. In PowerShell use & (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts for package commands.\n`,
   );
   process.exit(0);
 }

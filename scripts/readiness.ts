@@ -3,9 +3,24 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import {
+  isInside,
+  lockedId,
+  packageName,
+  sharedPackagePaths,
+  sharedStore,
+  usesSharedStore,
+  withoutPeers,
+  type Json,
+  type JsonMap,
+} from "./shared-store.ts";
 
-type Json = string | number | boolean | null | Json[] | JsonMap;
-type JsonMap = { [key: string]: Json };
+type Entry = Pick<NodeFS.Stats, "isSymbolicLink">;
+type Packages = {
+  directoryOf: (id: string) => string;
+  versionOf: (id: string) => string | undefined;
+  skipped: Set<string>;
+};
 
 // The pnpm metadata read below is undocumented and was checked against this version only.
 const VERIFIED_PNPM = "pnpm@12.26.0";
@@ -26,12 +41,11 @@ const LOCAL_FOLDER = /^ {2}(\S.*):\n {4}resolution: \{directory: ([^,}]+), type:
 const same = NodeUtil.isDeepStrictEqual;
 const read = (...path: string[]) => NodeFS.readFileSync(NodePath.join(...path));
 const lstat = (path: string) => NodeFS.lstatSync(path, { throwIfNoEntry: false });
-const samePath = (left: string, right: string) => NodePath.relative(left, right) === "";
+const samePath = (left: string, right: string) =>
+  left === right || NodePath.relative(left, right) === "";
 const digest = (data: string | Buffer, algorithm = "sha256", encoding: "hex" | "base64" = "hex") =>
   NodeCrypto.hash(algorithm, data, encoding);
 const asList = (value: Json | undefined) => (Array.isArray(value) ? value.map(String) : []);
-const packageName = (id: string) => id.slice(0, id.indexOf("@", 1));
-const withoutPeers = (id: string) => id.split("(", 1).join("");
 
 function reject(problem: string): never {
   throw new Error(problem);
@@ -97,9 +111,6 @@ function storeName(id: string): string {
   return `${name.slice(0, STORE_NAME_LIMIT - 33)}_${digest(name).slice(0, 32)}`;
 }
 
-const packageDirectory = (root: string, id: string) =>
-  NodePath.join(root, "node_modules/.pnpm", storeName(id), "node_modules", packageName(id));
-
 function gitIdentity(root: string): { gitDir: string; branch: string } {
   const dotGit = NodePath.join(root, ".git");
   let gitDir = dotGit;
@@ -113,9 +124,14 @@ function gitIdentity(root: string): { gitDir: string; branch: string } {
   return { gitDir, branch: head.startsWith("ref: ") ? head.slice(5) : head };
 }
 
-function checkLink(link: string, target: string): void {
-  if (!lstat(link)?.isSymbolicLink()) reject(`${link} is missing or is not a link`);
-  const actual = NodeFS.existsSync(link) ? NodeFS.realpathSync.native(link) : "nothing";
+function checkLink(link: string, target: string, entry: Entry | undefined = lstat(link)): void {
+  if (!entry?.isSymbolicLink()) return reject(`${link} is missing or is not a link`);
+  let actual = "nothing";
+  try {
+    actual = NodeFS.realpathSync.native(link);
+  } catch (cause) {
+    if (!(cause instanceof Error && "code" in cause && cause.code === "ENOENT")) throw cause;
+  }
   if (!samePath(actual, target)) reject(`${link} leads to ${actual}, not ${target}`);
 }
 
@@ -131,7 +147,39 @@ function checkCommand(shim: string, targets: string[]): void {
   if (!read(`${shim}.cmd`).includes(launch)) reject(`${shim}.cmd does not run ${launch}`);
 }
 
-function checkImporter(root: string, importer: string, groups: JsonMap, skipped: Set<string>) {
+function checkManifest(directory: string, id: string, version: string | undefined): JsonMap {
+  const manifest = readJson(NodePath.join(directory, "package.json"));
+  requireSame(`the package name in ${directory}`, manifest.name, packageName(id));
+  if (version !== undefined) requireSame(`${directory} version`, manifest.version, version);
+  return manifest;
+}
+
+/** Any checkout can write to the shared store, so a correct path does not prove what is in it. */
+function checkSharedPackage(id: string, children: Map<string, string>, packages: Packages): void {
+  const target = packages.directoryOf(id);
+  if (!samePath(NodeFS.realpathSync.native(target), target)) reject(`${target} is redirected`);
+  checkManifest(target, id, packages.versionOf(id));
+  const name = packageName(id);
+  const modules = NodePath.join(target, name.startsWith("@") ? "../.." : "..");
+  const found = new Map<string, Entry>();
+  for (const entry of entries(modules)) {
+    if (!entry.name.startsWith("@")) found.set(entry.name, entry);
+    else
+      for (const child of entries(NodePath.join(modules, entry.name)))
+        found.set(`${entry.name}/${child.name}`, child);
+  }
+  for (const [alias, child] of children) {
+    const entry = found.get(alias);
+    // pnpm leaves out a package's link to itself and links to packages for other platforms.
+    if (alias === name || (!entry && packages.skipped.has(child))) continue;
+    if (!entry) reject(`${NodePath.join(modules, alias)} is missing`);
+    checkLink(NodePath.join(modules, alias), packages.directoryOf(child), entry);
+  }
+  const extra = found.keys().find((alias) => alias !== name && !children.has(alias));
+  if (extra) reject(`${NodePath.join(modules, extra)} is not a locked dependency of ${id}`);
+}
+
+function checkImporter(root: string, importer: string, groups: JsonMap, packages: Packages) {
   const modules = NodePath.join(root, importer, "node_modules");
   const commands = new Map<string, string[]>();
   const locked = GROUPS.flatMap((group) => Object.entries(asMap(groups[group] ?? {}, group)));
@@ -139,19 +187,17 @@ function checkImporter(root: string, importer: string, groups: JsonMap, skipped:
     const version = String(asMap(entry, `${importer} ${alias}`).version);
     const link = NodePath.join(modules, alias);
     if (version.startsWith("link:")) {
-      checkLink(link, NodePath.join(root, importer, version.slice(5)));
+      const project = NodePath.join(root, importer, version.slice(5));
+      if (!isInside(root, project)) reject(`${link} is locked to ${project} outside this checkout`);
+      checkLink(link, project);
       continue;
     }
-    const renamed = !version.startsWith("file:") && withoutPeers(version).indexOf("@", 1) > 0;
-    const id = renamed ? version : `${alias}@${version}`;
-    if (skipped.has(id)) continue;
-    const target = packageDirectory(root, id);
+    const id = lockedId(alias, version);
+    if (packages.skipped.has(id)) continue;
+    const target = packages.directoryOf(id);
     checkLink(link, target);
-    const manifest = readJson(NodePath.join(target, "package.json"));
+    const manifest = checkManifest(target, id, packages.versionOf(id));
     const name = packageName(id);
-    const wanted = withoutPeers(id).slice(name.length + 1);
-    requireSame(`the package name in ${target}`, manifest.name, name);
-    if (!wanted.startsWith("file:")) requireSame(`${target} version`, manifest.version, wanted);
     const bin = typeof manifest.bin === "string" ? { [name]: manifest.bin } : manifest.bin;
     for (const [command, file] of Object.entries(asMap(bin ?? {}, `${name} bin`))) {
       const shim = NodePath.join(modules, ".bin", command.replace(/^@[^/]+\//u, ""));
@@ -203,7 +249,10 @@ function checkSettings(workspace: JsonMap, settings: JsonMap): void {
 
 /** Returns what a receipt must match, or undefined when nothing is installed. */
 function verifyInstall(root: string): JsonMap | undefined {
-  const at = (path: string) => NodePath.join(root, path);
+  const at = (path: string) => {
+    const full = NodePath.join(root, path);
+    return isInside(root, full) ? full : reject(`${path} is outside this checkout`);
+  };
   const fromRoot = (path: string) => NodePath.relative(root, path).replaceAll("\\", "/") || ".";
   const identity = gitIdentity(root);
   const { packageManager, engines } = readJson(at("package.json"));
@@ -235,7 +284,6 @@ function verifyInstall(root: string): JsonMap | undefined {
   requireSame("the installing pnpm", modules.packageManager, VERIFIED_PNPM);
   requireSame("the layout version", modules.layoutVersion, 5);
   requireSame("the linker", modules.nodeLinker, "isolated");
-  requireSame("the store", fromRoot(String(modules.virtualStoreDir)), "node_modules/.pnpm");
   requireSame("the set of installed groups", modules.included, everyGroup);
   requireSame("the list of unfinished build scripts", modules.pendingBuilds, []);
   requireSame("the filtered install flag", state.filteredInstall, false);
@@ -243,6 +291,15 @@ function verifyInstall(root: string): JsonMap | undefined {
   requireSame("the installed project list", recordedProjects.toSorted(), projects);
   requireSame("the installed lockfile", validation.lockfile, digest(lockBytes).slice(0, 32));
   const settings = asMap(state.settings, "pnpm's recorded settings");
+  const shared = usesSharedStore(root);
+  if ((settings.enableGlobalVirtualStore ?? false) !== shared) {
+    reject(
+      shared
+        ? "this checkout asked for shared packages but has its own copies"
+        : "this checkout has shared packages without having asked for them",
+    );
+  }
+  requireSame("shared layout", settings.globalVirtualStoreLayoutVersion, shared ? 4 : undefined);
   checkSettings(workspace, settings);
   for (const name of [
     "nodeLinker",
@@ -261,8 +318,9 @@ function verifyInstall(root: string): JsonMap | undefined {
     libc: ["current", "glibc"],
   });
   const store = String(modules.storeDir);
-  const expected =
-    settings.storeDir ?? NodePath.join(process.env.LOCALAPPDATA ?? "", "pnpm/store/v11");
+  const expected = shared
+    ? sharedStore(root)
+    : (settings.storeDir ?? NodePath.join(process.env.LOCALAPPDATA ?? "", "pnpm/store/v11"));
   if (
     typeof expected !== "string" ||
     !NodePath.isAbsolute(expected) ||
@@ -272,6 +330,9 @@ function verifyInstall(root: string): JsonMap | undefined {
     !samePath(NodeFS.realpathSync.native(store), store)
   )
     reject("The installed pnpm store is missing or different");
+  const virtualStore = shared ? NodePath.join(store, "links") : at("node_modules/.pnpm");
+  if (!samePath(String(modules.virtualStoreDir), virtualStore))
+    reject(`the package directory is ${String(modules.virtualStoreDir)}, not ${virtualStore}`);
   // The first lock document only pins pnpm itself, and pnpm omits it from the installed copy.
   const lockText = lockBytes.toString().split("\n---\n").at(-1) ?? "";
   const lock = parseYaml(lockText, "pnpm-lock.yaml");
@@ -293,10 +354,11 @@ function verifyInstall(root: string): JsonMap | undefined {
     asList(local.tarballs).map(fromRoot).toSorted(),
     Array.from(lockText.matchAll(LOCAL_ARCHIVE), (match) => String(match[2])).toSorted(),
   );
-  const packages = asMap(lock.packages, "locked packages");
+  const locked = asMap(lock.packages, "locked packages");
   const snapshots = asMap(lock.snapshots, "locked snapshots");
+  const metadata = (id: string) => asMap(locked[withoutPeers(id)], `locked package ${id}`);
   const unneeded = (id: string) => {
-    const { os, cpu, libc } = asMap(packages[withoutPeers(id)], `skipped package ${id}`);
+    const { os, cpu, libc } = metadata(id);
     const native = os === `[${process.platform}]` && cpu === `[${process.arch}]`;
     const wsl = os === "[linux]" && cpu === "[x64]" && (!libc || libc === "[glibc]");
     return !native && !wsl && asMap(snapshots[id], `skipped package ${id}`).optional === true;
@@ -308,8 +370,35 @@ function verifyInstall(root: string): JsonMap | undefined {
       .map((entry) => entry.name),
   );
   const installed = Object.keys(snapshots).filter((id) => !skipped.has(id));
-  const absent = installed.find((id) => !stored.has(storeName(id)));
-  if (absent) reject(`the locked package ${absent} is not installed`);
+  const childrenOf = (id: string) => {
+    const { dependencies, optionalDependencies } = asMap(snapshots[id], `locked snapshot ${id}`);
+    const groups = [dependencies, optionalDependencies].map((group) => asMap(group ?? {}, id));
+    const versions = groups.flatMap((group) => Object.entries(group));
+    return new Map(versions.map(([alias, version]) => [alias, lockedId(alias, String(version))]));
+  };
+  const builds = asMap(workspace.allowBuilds ?? {}, "allowed build scripts");
+  const paths = shared
+    ? sharedPackagePaths(root, Object.keys(snapshots), metadata, childrenOf, builds)
+    : new Map(installed.map((id) => [id, storeName(id)]));
+  const packages: Packages = {
+    skipped,
+    directoryOf(id) {
+      const path = paths.get(id) ?? reject(`the lockfile does not contain ${id}`);
+      return NodePath.join(virtualStore, path, "node_modules", packageName(id));
+    },
+    versionOf(id) {
+      const version = metadata(id).version ?? withoutPeers(id).slice(packageName(id).length + 1);
+      return String(version).startsWith("file:") ? undefined : String(version);
+    },
+  };
+  if (shared) {
+    const copies = stored.difference(new Set(["node_modules"]));
+    if (copies.size > 0) reject(`shared packages also have local copies (${[...copies][0]})`);
+    for (const id of installed) checkSharedPackage(id, childrenOf(id), packages);
+  } else {
+    const absent = installed.find((id) => !stored.has(storeName(id)));
+    if (absent) reject(`the locked package ${absent} is not installed`);
+  }
   const manifests = asMap(validation.manifestFiles, "pnpm's manifest record");
   const importers = asMap(lock.importers, "locked projects");
   for (const project of projects) {
@@ -319,12 +408,15 @@ function verifyInstall(root: string): JsonMap | undefined {
       (key) => (key in recorded || INSTALL_FIELD.test(key)) && !same(current[key], recorded[key]),
     );
     if (changed) reject(`${project}/package.json changed its ${changed} after the install`);
-    checkImporter(root, project, asMap(importers[project], `locked project ${project}`), skipped);
+    checkImporter(root, project, asMap(importers[project], `locked project ${project}`), packages);
   }
   for (const [id, aliases] of Object.entries(asMap(modules.hoistedDependencies, "hoisted list"))) {
     for (const [alias, visibility] of Object.entries(asMap(aliases, id))) {
-      if (visibility !== "public" || skipped.has(id)) continue;
-      checkLink(at(`node_modules/${alias}`), packageDirectory(root, id));
+      if (skipped.has(id)) continue;
+      const target = id in snapshots ? packages.directoryOf(id) : at(id);
+      if (visibility === "public") checkLink(at(`node_modules/${alias}`), target);
+      // Commands find undeclared packages here, because the shared store is outside the checkout.
+      else if (shared) checkLink(at(`node_modules/.pnpm/node_modules/${alias}`), target);
     }
   }
   const localPackages: JsonMap = {};
@@ -334,7 +426,7 @@ function verifyInstall(root: string): JsonMap | undefined {
     const source = fileDigests(at(directory), validation.recordedAtNs / 1e6);
     localPackages[directory] = source;
     for (const id of installed.filter((candidate) => withoutPeers(candidate) === yamlScalar(key))) {
-      const copy = fileDigests(packageDirectory(root, id));
+      const copy = fileDigests(packages.directoryOf(id));
       const changed = Object.keys({ ...source, ...copy }).find(
         (file) => source[file] !== copy[file] && NodePath.basename(file) !== ".gitignore",
       );
@@ -356,6 +448,8 @@ function verifyInstall(root: string): JsonMap | undefined {
     tree,
     localPackages,
     lock: digest(lockBytes),
+    // Receipts of checkouts with their own packages stay as they were.
+    ...(shared ? { sharedStore: store } : {}),
   };
 }
 

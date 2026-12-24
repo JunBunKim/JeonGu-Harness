@@ -2,6 +2,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { inspectDependencies } from "./readiness.ts";
+import { isInside, sharedStore, usesSharedStore } from "./shared-store.ts";
 
 export const root = NodePath.dirname(import.meta.dirname);
 const dotGit = NodePath.join(root, ".git");
@@ -100,10 +102,15 @@ function staged() {
   if (status === "interrupted" || status === "failed") throw new Error(recovery);
   const modules = NodePath.join(root, "node_modules");
   const vp = NodePath.join(modules, "vite-plus", "bin", "vp");
+  // Tools outside the checkout run only if the whole install, links included, matches its lockfile.
+  const shared = usesSharedStore(root) && inspectDependencies(root) === "ready";
+  const packages = shared
+    ? NodePath.join(sharedStore(root), "links")
+    : NodePath.join(modules, ".pnpm");
   for (const path of [vp, NodePath.join(modules, "@effect/tsgo/dist/effect-tsgo.cjs")]) {
     if (
       !NodeFS.statSync(path, { throwIfNoEntry: false })?.isFile() ||
-      !NodeFS.realpathSync.native(path).startsWith(NodePath.join(modules, ".pnpm") + NodePath.sep)
+      !isInside(packages, NodeFS.realpathSync.native(path))
     ) {
       throw new Error(
         "Staged checks need local tools. In PowerShell use & (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts with your test command first.",

@@ -52,6 +52,14 @@ one checkout and branch. Switching branches can require a fresh checkout even wh
 If a commit stops because its checks are missing,
 run an authorized test or build through the runner and retry the commit after it passes.
 Use a separately authorized ordinary clone to update dependencies and regenerate the lockfile.
+
+New checkouts can share package folders through a private store in `%LOCALAPPDATA%\JeonGu\pnpm-store`.
+This is off, and turning it on needs separate approval. Create the store folder and set
+`JEONGU_SHARED_DEPENDENCIES=1` for the Setup Worktree action. Setup records the choice in
+`.t3/shared-dependencies` before the first install. Delete that file to go back, but only while nothing
+is installed. Existing checkouts keep their own packages, and neither kind falls back to the other.
+In a shared checkout a direct `pnpm run` or `pnpm exec` stops with a settings mismatch. Use the runner.
+
 Do not use the runner's install flag to authorize installs inside other tasks. Scenario proof,
 changed-file patch checks and release smoke refuse nested installs in linked Windows worktrees
 outside CI (so `check:changed` fails its patch check whenever dependency files change here). Run

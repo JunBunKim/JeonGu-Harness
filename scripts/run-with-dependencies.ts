@@ -16,6 +16,7 @@ import {
   setupStatus,
 } from "./worktree-checks.ts";
 import { inspectDependencies, recordDependencies } from "./readiness.ts";
+import { sharedInstallSettings, sharedStore, usesSharedStore } from "./shared-store.ts";
 
 const localVp = NodePath.join(root, "node_modules", "vite-plus", "bin", "vp");
 
@@ -67,7 +68,10 @@ async function execute(
   { install = false, cwd = root } = {},
 ) {
   signal.throwIfAborted();
-  const env = { ...process.env };
+  const env =
+    install && usesSharedStore(root)
+      ? sharedInstallSettings(process.env, root)
+      : { ...process.env };
   if (managedWindowsWorktree()) {
     const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
     env[pathKey] = [NodePath.dirname(process.execPath), env[pathKey]]
@@ -142,6 +146,8 @@ async function prepare(authorized: boolean, signal: AbortSignal) {
     throw new Error(
       "Missing dependencies. If installation is authorized, put --allow-install before your task.",
     );
+  // Refuse a wrong store here, before the attempt is recorded as a failed setup.
+  if (usesSharedStore(root)) sharedStore(root);
 
   NodeFS.mkdirSync(dir, { recursive: true });
   signal.throwIfAborted();
