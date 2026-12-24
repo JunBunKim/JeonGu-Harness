@@ -41,10 +41,7 @@ const ATTENTION_ROWS = 4;
 
 type WorkLens = "graph" | "timeline" | "history";
 
-export interface WorkViewProps extends Pick<
-  WorkInspectorProps,
-  "host" | "diagnostics" | "onOpenThread" | "onOpenEnvironmentDiagnostics"
-> {
+export interface WorkViewProps extends Pick<WorkInspectorProps, "host" | "onOpenThread"> {
   readonly snapshot: WorkSnapshot;
   readonly onFocus: (key: string) => void;
   readonly onLoadEarlier: (input: EarlierWorkPage["input"]) => void;
@@ -441,13 +438,10 @@ export function WorkView(props: WorkViewProps) {
       graph={graph}
       node={node}
       reading={snapshot.readings.get(node.key)}
-      connected={snapshot.connected}
       host={props.host}
-      diagnostics={props.diagnostics}
       onSelect={selectAndShow}
       onOpenThread={props.onOpenThread}
       onReturn={onReturn}
-      onOpenEnvironmentDiagnostics={props.onOpenEnvironmentDiagnostics}
     />
   );
   const beside = wide && lens !== "history";

@@ -4,11 +4,10 @@ import type { WorkNode } from "@t3tools/client-runtime/work/graph";
 import { workReadingLabel } from "@t3tools/client-runtime/work/labels";
 import { readWorkPressure } from "@t3tools/client-runtime/work/measures";
 import { createWorkSession, type WorkSession } from "@t3tools/client-runtime/work/session";
-import {
-  AuthDiagnosticsReadScope,
-  type EnvironmentId,
-  type OrchestrationV2WorkflowOrigin,
-  type ScopedThreadRef,
+import type {
+  EnvironmentId,
+  OrchestrationV2WorkflowOrigin,
+  ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
@@ -29,9 +28,7 @@ import { useQuietThreadShellSelector, useServerConfigs } from "~/state/entities"
 import { useEnvironmentLabel } from "~/state/environments";
 import { environmentHostPressureAtom } from "~/state/presentation";
 import { useEnvironmentQuery } from "~/state/query";
-import { runDiagnosticsClient, useRunDiagnosticsAvailability } from "~/state/runDiagnostics";
 import { serverEnvironment } from "~/state/server";
-import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { createWorkPort, retryWorkFamily } from "~/state/work";
@@ -158,8 +155,6 @@ function ThreadWork({ threadRef, shown }: { threadRef: ScopedThreadRef; shown: b
   const config = useServerConfigs().get(environmentId);
   const pressure = useAtomValue(environmentHostPressureAtom, (all) => all.get(environmentId));
   const label = useEnvironmentLabel(environmentId);
-  const availability = useRunDiagnosticsAvailability(environmentId);
-  const readsDiagnostics = useEnvironmentScope(environmentId, AuthDiagnosticsReadScope);
   const workflowRun = useQuietThreadShellSelector(threadRef, (shell) => shell?.source.workflowRun);
   const loadEarlier = useAtomCommand(threadEnvironment.loadEarlierHistory);
 
@@ -214,11 +209,6 @@ function ThreadWork({ threadRef, shown }: { threadRef: ScopedThreadRef; shown: b
               ),
               snapshot: <HostReadingOnRequest environmentId={environmentId} />,
             }}
-            diagnostics={{
-              lookupClient: runDiagnosticsClient,
-              availability: (id) =>
-                id === environmentId ? availability : runDiagnosticsClient.availability(id),
-            }}
             workflow={
               workflowRun?.environmentId === environmentId ? (
                 <WorkflowSteps origin={workflowRun} session={session} />
@@ -228,15 +218,6 @@ function ThreadWork({ threadRef, shown }: { threadRef: ScopedThreadRef; shown: b
             onOpenThread={openThread}
             onLoadEarlier={(input) => void loadEarlier({ environmentId, input })}
             onRetryFamily={() => retryWorkFamily(threadRef)}
-            onOpenEnvironmentDiagnostics={
-              readsDiagnostics && config !== undefined
-                ? () =>
-                    void navigate({
-                      to: "/settings/diagnostics",
-                      search: { machine: environmentId },
-                    })
-                : undefined
-            }
           />
         </ScrollArea>
       )}

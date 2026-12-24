@@ -22,16 +22,14 @@ import {
   type WorkPressure,
 } from "@t3tools/client-runtime/work/measures";
 import type { WorkReading } from "@t3tools/client-runtime/work/monitor";
-import type {
-  RunDiagnosticsAvailability,
-  RunDiagnosticsLookupClient,
-} from "@t3tools/client-runtime/work/run-diagnostics";
-import type { HostPressureKind } from "@t3tools/contracts";
+import type { EnvironmentId, HostPressureKind } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { use, useId, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
+import { useOpensEnvironmentDiagnostics } from "~/state/runDiagnostics";
 import { RunDiagnosticsSection } from "./RunDiagnosticsSection";
 import {
   agentName,
@@ -59,18 +57,11 @@ export interface WorkInspectorProps {
   readonly graph: WorkGraph;
   readonly node: WorkNode;
   readonly reading: WorkReading | undefined;
-  readonly connected: boolean;
   readonly host: WorkHost;
-  readonly diagnostics: {
-    readonly lookupClient: RunDiagnosticsLookupClient;
-    readonly availability: (environmentId: WorkRun["environmentId"]) => RunDiagnosticsAvailability;
-  };
   readonly onSelect: (key: string) => void;
   readonly onOpenThread: (node: WorkNode) => void;
   /** Present when the inspector sits under its card and the graph is above it. */
   readonly onReturn?: (() => void) | undefined;
-  /** Present when Settings can open this environment's diagnostics for this viewer. */
-  readonly onOpenEnvironmentDiagnostics?: (() => void) | undefined;
 }
 
 function Facts({ rows }: { rows: ReadonlyArray<readonly [label: string, value: ReactNode]> }) {
@@ -338,9 +329,25 @@ function HostPressureFacts({ host }: { host: WorkHost }) {
   );
 }
 
+/** Leads to the machine the selected work runs on, which need not be the one this chat is on. */
+function EnvironmentDiagnosticsLink({ environmentId }: { environmentId: EnvironmentId }) {
+  if (!useOpensEnvironmentDiagnostics(environmentId)) return null;
+  return (
+    <div>
+      <Button
+        size="xs"
+        variant="ghost"
+        render={<Link to="/settings/diagnostics" search={{ machine: environmentId }} />}
+      >
+        <T>Environment diagnostics</T>
+      </Button>
+    </div>
+  );
+}
+
 /** Timing and evidence for the selected work, with links to where it can be steered. */
 export function WorkInspector(props: WorkInspectorProps) {
-  const { graph, node, reading, connected, diagnostics } = props;
+  const { graph, node, reading } = props;
   const gt = useGT();
   const m = useMessages();
   const headingId = useId();
@@ -350,9 +357,6 @@ export function WorkInspector(props: WorkInspectorProps) {
   // Running time counts only to the last moment the agent's own updates were trusted.
   const asOfMs = reading?.kind === "uncertain" ? (reading.lastTrustedMs ?? nowMs) : nowMs;
   const delay = run === undefined ? null : measureRunDelay(run, asOfMs);
-  const lookupEnvironmentId = run?.environmentId ?? node.target?.environmentId;
-  const availability =
-    lookupEnvironmentId === undefined ? "hidden" : diagnostics.availability(lookupEnvironmentId);
   const agent = agentName(node);
   return (
     <section
@@ -438,21 +442,8 @@ export function WorkInspector(props: WorkInspectorProps) {
       <Attempts run={run} gaps={node.gaps} />
       <Measures graph={graph} node={node} onSelect={props.onSelect} />
       {node.key === graph.leadKey ? <HostPressureFacts host={props.host} /> : null}
-      <RunDiagnosticsSection
-        key={JSON.stringify([node.key, run?.runId, connected, availability])}
-        node={node}
-        run={run}
-        connected={connected}
-        availability={availability}
-        lookupClient={diagnostics.lookupClient}
-      />
-      {props.onOpenEnvironmentDiagnostics === undefined ? null : (
-        <div>
-          <Button size="xs" variant="ghost" onClick={props.onOpenEnvironmentDiagnostics}>
-            <T>Environment diagnostics</T>
-          </Button>
-        </div>
-      )}
+      <RunDiagnosticsSection node={node} />
+      <EnvironmentDiagnosticsLink environmentId={node.environmentId} />
     </section>
   );
 }
