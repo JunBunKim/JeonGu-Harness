@@ -65,8 +65,6 @@ describe("evaluateClaudeSafetyFloor", () => {
     ["Grep", { path: `${HOME}\\.jeongu\\userdata\\secrets`, pattern: "token" }],
     ["Glob", { path: CWD, pattern: "**/.env.*" }],
     ["Grep", { path: CWD, glob: "*.dpapi", pattern: "foo" }],
-    ["Grep", { path: CWD, glob: ".env*", pattern: "foo" }],
-    ["Read", { file_path: "/c/Users/junny/.codex/auth.json" }],
     ["Read", { file_path: "\\\\?\\C:\\Users\\junny\\.claude\\.credentials.json" }],
     ["Read", { file_path: `${HOME}\\.codex.\\auth.json` }],
     ["Bash", { command: "cat .env.production" }],

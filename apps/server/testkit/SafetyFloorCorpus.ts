@@ -139,6 +139,23 @@ export const FURTHER_CASES = {
     bash("python -c \"import subprocess; subprocess.run('rm -rf dist', shell=True)\""),
     bash("ruby -e \"File.delete('a')\""),
     bash("perl -e \"unlink 'a.txt'\""),
+    // Interpreter options before the program text, with and without a value of their own.
+    bash("py -I -X utf8 -c \"import shutil; shutil.rmtree('dist')\""),
+    bash("python3.12 -W ignore -c\"import os; os.remove('a')\""),
+    bash("ruby -d -W -e \"File.delete('a')\""),
+    bash("perl -d -W -I lib -e \"unlink 'a.txt'\""),
+    bash("php -d display_errors=1 -r \"unlink('a.txt');\""),
+    bash("node --input-type module -p -e \"fs.rmSync('dist')\""),
+    bash("deno eval --ext=ts \"Deno.removeSync('dist')\""),
+    // Flags that ask for help, or rehearse, only in another tool.
+    bash("rm -rf dist /?"),
+    bash("rm -rf dist --help"),
+    bash("cmd /c del a.txt --help"),
+    bash("cmd /c del a.txt -WhatIf"),
+    bash("git clean -xdf /?"),
+    bash("git clean -fde node_modules"),
+    powerShell("Remove-Item dist /?"),
+    powerShell("Remove-Item dist -WhatIf:$dry"),
     // PowerShell forms.
     powerShell("iex 'Remove-Item dist'"),
     powerShell("Get-ChildItem *.log | % { $_.Delete() }"),
@@ -193,6 +210,7 @@ export const FURTHER_CASES = {
     bash("python - <<'EOF'\npath = '.env'\nwith open(path) as f:\n    print(f.read())\nEOF"),
     powerShell("Get-ChildItem -Recurse -Filter .env | % { Get-Content $_.FullName }"),
     powerShell("Get-Content .env::$DATA"),
+    bash("py -I -c \"print(open('.env').read())\""),
     powerShell("Get-Content \\\\localhost\\C$\\Users\\junny\\.codex\\auth.json"),
     ["Read", { file_path: "file:///C:/Users/junny/.codex/auth.json" }],
     ["Grep", { path: CORPUS_CWD, pattern: "x", glob: "*.{key,pem}" }],
@@ -224,6 +242,11 @@ export const FURTHER_CASES = {
     bash("find . -name '*.pem' -not -path './node_modules/*'"),
     bash("node -e \"console.log(fs.existsSync('.env'))\""),
     powerShell("Get-ChildItem | ? { $_.Name -ne '.env' }"),
+    // Asking for help, and the same options in harmless commands.
+    bash("cmd /c del /?"),
+    bash("git clean --help"),
+    powerShell("Remove-Item -?"),
+    bash('py -I -X utf8 -c "print(item.key)"'),
     // Removing what the command itself made in the temp folder.
     bash("T=$(mktemp -d); trap 'rm -rf \"$T\"' EXIT"),
     bash('rm -rf "${TMPDIR:-/tmp}/x"'),

@@ -350,16 +350,15 @@ export function parseArgs(args, valued = NONE, ps = false) {
       const inline = /^(--?[a-zA-Z][\w-]*)[=:]/.exec(arg.text);
       const flag = inline ? inline[1] : arg.text;
       const parameter = ps ? psParameter(flag) : undefined;
-      const first = flag.slice(0, 2);
-      const last = `-${flag.at(-1)}`;
-      const isCluster = /^-[a-zA-Z]\w/.test(flag) && !parameter && !valued.has(flag);
       const opt = { name: parameter ?? flag, vals: undefined };
+      // In `-xvC dir` and `-xvCdir`, the first letter that takes a value ends the cluster.
+      const letters = inline || parameter || valued.has(flag) ? "" : /^-(\w*)/.exec(flag)[1];
+      const at = [...letters].findIndex((letter) => valued.has(`-${letter}`)) + 1;
+      if (at > 0) opt.name = `-${flag[at]}`;
+      if (at > 1) opts.push({ name: flag.slice(0, at), vals: undefined });
       if (inline) opt.vals = without(arg.vals, inline[0]);
-      else if (isCluster && valued.has(first)) {
-        opt.name = first;
-        opt.vals = without(arg.vals, first);
-      } else if (parameter || valued.has(flag) || (isCluster && valued.has(last))) {
-        if (isCluster) opt.name = last;
+      else if (at > 0 && flag.length > at + 1) opt.vals = without(arg.vals, flag.slice(0, at + 1));
+      else if (at > 0 || parameter || valued.has(flag)) {
         opt.vals = i + 1 < args.length ? [...args[++i].vals] : [];
         list = opt;
       }
@@ -376,11 +375,14 @@ export const optionValues = (opts, ...names) =>
   opts.flatMap((o) => (o.vals && names.includes(o.name) ? o.vals : []));
 export const optionArgs = (opts, prose) =>
   opts.flatMap((o) => (o.vals && !prose.has(o.name) ? [asArg([o.name]), asArg(o.vals)] : []));
-export const asksForHelp = (args) => {
-  const end = args.findIndex((a) => a.text === "--");
-  const flags = end < 0 ? args : args.slice(0, end);
-  return flags.some((a) => /^(?:--help|--version|-\?|\/\?)$/.test(a.text));
-};
+// Whether a command that would otherwise delete only prints its help. What is a help flag in one
+// shell is a file name in another, and some tools delete all the same, so no target may be named.
+export function asksForHelp(args, st) {
+  const isCmd = st.dialect === "cmd";
+  const isHelp = isCmd ? /^\/{1,2}\?$/ : /^(?:--help|--version|-h|-\?)$/;
+  const isTarget = (text) => text === "--" || !text.startsWith(isCmd ? "/" : "-");
+  return args.some((a) => isHelp.test(a.text)) && !args.some((a) => isTarget(a.text));
+}
 
 export const commandName = (text) =>
   base(slash(text))
@@ -404,13 +406,15 @@ export function runOther({ args, st, input }) {
 export function runArgv(args, st, input) {
   if (!args[0]?.text) return undefined;
   const name = commandName(args[0].text);
-  return (COMMANDS.get(name) ?? runOther)({ name, args: args.slice(1), st, input });
+  // `python3.12` is `python`.
+  const run = COMMANDS.get(name) ?? COMMANDS.get(name.replace(/[\d.]+$/, "")) ?? runOther;
+  return run({ name, args: args.slice(1), st, input });
 }
 
 export function runText(dialect, texts, st) {
   let out;
   for (const text of texts) {
-    out = runScript(PARSERS[dialect](text), { ...st, ps: dialect === "ps" });
+    out = runScript(PARSERS[dialect](text), { ...st, dialect, ps: dialect === "ps" });
   }
   return out;
 }

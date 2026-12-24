@@ -41,9 +41,12 @@ on(
   "rm rmdir rd del erase unlink remove-item ri shred srm rimraf del-cli",
   ({ name, args, st, input }) => {
     checkFiles(args, st);
-    if (asksForHelp(args)) return;
-    const { opts, pos } = parseArgs(args, NONE, st.ps || name === "remove-item" || name === "ri");
-    if (opts.some((o) => /^-whatif$/i.test(o.name) && !/false/i.test(o.vals?.[0] ?? ""))) return;
+    if (!input && asksForHelp(args, st)) return;
+    const isCmdlet = st.ps || name === "remove-item" || name === "ri";
+    const { opts, pos } = parseArgs(args, NONE, isCmdlet);
+    const isRehearsal = (o) =>
+      /^-whatif$/i.test(o.name) && /^\$?true$/i.test(o.vals?.[0] ?? "true");
+    if (isCmdlet && opts.some(isRehearsal)) return;
     if (name === "rm" && !args.length && !input) return;
     const isSwitch = (v) => CMD_DELETES.has(name) && /^\/{1,2}[a-z](?::.*)?$/i.test(v);
     const named = [...valuesOf(pos), ...optionValues(opts, "path", "literalpath")];
@@ -328,7 +331,8 @@ on("git", ({ args, st: outer, input }) => {
   }
   const sub = args[i]?.text.toLowerCase();
   const rest = args.slice(i + 1);
-  if (!sub || GIT_NAMES_ONLY.has(sub) || asksForHelp(rest)) return undefined;
+  const isHelp = (list) => list.length === 1 && /^(?:--help|-h)$/.test(list[0].text);
+  if (!sub || GIT_NAMES_ONLY.has(sub) || isHelp(rest)) return undefined;
   switch (sub) {
     case "clean": {
       const { opts } = parseArgs(rest, words("-e --exclude"));
@@ -346,6 +350,7 @@ on("git", ({ args, st: outer, input }) => {
     }
     case "worktree": {
       const { pos } = parseArgs(rest.slice(1), words("-b -B --reason"));
+      if (isHelp(rest.slice(1))) return undefined;
       if (rest[0]?.text === "remove") requireRemovable(valuesOf(pos), st);
       else if (rest[0]?.text === "add") checkPlacement(pos[0]?.vals ?? [], st);
       return undefined;
@@ -608,39 +613,86 @@ on("npm pnpm yarn vp uv poetry pipx", ({ args, st, input }) => {
 
 // Program text given to an interpreter.
 
-const JS_CODE_FLAG = /^(?:-e|-p|-pe|--eval|--print)$/;
-const INTERPRETERS = {
-  node: ["js", JS_CODE_FLAG],
-  bun: ["js", JS_CODE_FLAG],
-  tsx: ["js", JS_CODE_FLAG],
-  "ts-node": ["js", JS_CODE_FLAG],
-  deno: ["js", /^eval$/],
-  python: ["py", /^-[a-zA-Z]*c$/],
-  python3: ["py", /^-[a-zA-Z]*c$/],
-  py: ["py", /^-[a-zA-Z]*c$/],
-  ruby: ["rb", /^-[a-zA-Z]*e$/],
-  perl: ["pl", /^-[a-zA-Z0-9]*[eE]$/],
-  php: ["php", /^-r$/],
+// `short` matches a cluster of options up to the first that takes text, which is the rest of the
+// word or the next one. `code` names those whose text is a program, and `valued` other long ones.
+const NODE = {
+  lang: "js",
+  short: /^-(e|pe?|r|C)()$/,
+  code: words("e p pe --eval --print"),
+  valued: words(
+    "--require --import --loader --experimental-loader --conditions --env-file --env-file-if-exists --input-type --title --watch-path --test-name-pattern --test-reporter --test-reporter-destination --disable-warning --tsconfig",
+  ),
 };
-const INTERPRETER_VALUED = words(
-  "-r --require --import --loader -C --conditions --env-file -W -X -m -I -d",
-);
-for (const [name, [lang, codeFlag]] of Object.entries(INTERPRETERS)) {
+const PYTHON = {
+  lang: "py",
+  short: /^-[bBdEhiIOPqRsStuvVx\d]*([cmWXQ])([\s\S]*)$/,
+  code: words("c"),
+  valued: words("--check-hash-based-pycs"),
+};
+const INTERPRETERS = {
+  node: NODE,
+  tsx: NODE,
+  "ts-node": {
+    ...NODE,
+    short: /^-(e|pe?|[rPCOID])()$/,
+    valued: words("--require --project --compiler --compilerOptions --ignore --ignoreDiagnostics"),
+  },
+  bun: {
+    ...NODE,
+    short: /^-(e|p|[rdlF])()$/,
+    valued: words("--preload --cwd --env-file --define --loader --conditions --filter"),
+  },
+  deno: {
+    ...NODE,
+    short: /^-([cL])()$/,
+    valued: words("--config --import-map --ext --lock --cert --log-level --location --seed"),
+  },
+  python: PYTHON,
+  py: PYTHON,
+  ruby: {
+    lang: "rb",
+    short: /^-[acdhlnpsSvwy\d]*([eCEIr])([\s\S]*)$/,
+    code: words("e"),
+    valued: words("--encoding --external-encoding --internal-encoding --enable --disable"),
+  },
+  perl: {
+    lang: "pl",
+    short: /^-[acdfglnpsStTuUvwWX\d]*([eEI])([\s\S]*)$/,
+    code: words("e E"),
+    valued: NONE,
+  },
+  php: {
+    lang: "php",
+    short: /^-[aCeHhilmnqsvw]*([rBREdcfFztS])([\s\S]*)$/,
+    code: words("r B R E --run --process-begin --process-code --process-end"),
+    valued: words("--define --php-ini --file --process-file --zend-extension --docroot --server"),
+  },
+};
+for (const [name, { lang, short, code, valued }] of Object.entries(INTERPRETERS)) {
   on(name, ({ args, st, input }) => {
     let ran = false;
     for (let i = 0; i < args.length; i += 1) {
-      const { text, vals } = args[i];
-      const inline = /^--(?:eval|print)=/.exec(text);
-      if (inline || codeFlag.test(text)) {
-        const code = inline ? without(vals, inline[0]) : (args[++i]?.vals ?? []);
-        for (const source of code) runCode(source, lang, st);
-        ran = true;
-      } else if (text.startsWith("-")) {
-        checkFiles([args[i]], st);
-        if (INTERPRETER_VALUED.has(text)) checkFiles(args.slice(++i, i + 1), st);
-      } else if (name === "bun" && /^(?:x|exec)$/.test(text)) {
-        return runArgv(args.slice(i + 1), st, input);
-      } else return runOther({ args: args.slice(i), st });
+      const { text } = args[i];
+      if (name === "deno" && text === "eval") {
+        const { pos } = parseArgs(args.slice(i + 1), new Set([...valued, "-c", "-L"]));
+        runCode(pos[0]?.text ?? "", lang, st);
+        return runOther({ args: pos.slice(1), st });
+      }
+      if (name === "bun" && /^(?:x|exec)$/.test(text)) return runArgv(args.slice(i + 1), st, input);
+      if (!text.startsWith("-")) return runOther({ args: args.slice(i), st });
+      const cluster = short.exec(text);
+      const [, option, attached] = cluster ?? /^(--[a-z][\w-]*)(?:=([\s\S]*))?$/i.exec(text) ?? [];
+      const isCode = code.has(option);
+      // Node prints the program of a later `-e` when `-p` has none of its own.
+      if (isCode && lang === "js" && !attached && /^-/.test(args[i + 1]?.text ?? "")) continue;
+      checkFiles([args[i]], st);
+      if (!isCode && !cluster && !valued.has(option)) continue;
+      const value = attached ? asArg([attached]) : args[++i];
+      if (!value) continue;
+      if (isCode) runCode(value.text, lang, st);
+      else checkFiles([value], st);
+      ran ||= isCode;
+      if (option === "m") return runOther({ args: args.slice(i + 1), st });
     }
     if (!ran) for (const source of input ?? []) runCode(source, lang, st);
     return undefined;
