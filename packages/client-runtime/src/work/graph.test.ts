@@ -1,0 +1,377 @@
+import {
+  NodeId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+  type WorkflowRunDetail,
+  type WorkflowStep,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  pageOf,
+  pageShowing,
+  summarizeWorkBranch,
+  workBranch,
+  workChildren,
+  workEvidence,
+  workPath,
+  workShortcuts,
+  workStatuses,
+} from "./graph.ts";
+import { agentForks, deriveWorkGraph, threadWorkKey } from "./sources.ts";
+import { workflowWorkNodes } from "./workflowSource.ts";
+import {
+  at,
+  attempt,
+  childShell,
+  editItem,
+  environmentId,
+  largeRunShells,
+  leadId,
+  leadKey,
+  nativeTask,
+  projection,
+  pullRequest,
+  question,
+  requestItem,
+  run,
+  sources,
+} from "./workTestFixtures.ts";
+
+const key = threadWorkKey;
+
+describe("deriveWorkGraph", () => {
+  it("counts a 121-agent request once each and keeps every problem reachable", () => {
+    const shells = largeRunShells().map((shell) =>
+      shell.id === "web-sync-10"
+        ? {
+            ...shell,
+            status: "running" as const,
+            activityRunStatus: "running" as const,
+            pendingRuntimeRequest: question("which-phone"),
+            pullRequests: [pullRequest(7, "failing")],
+          }
+        : shell.id === "web-sync-0"
+          ? { ...shell, pullRequests: [pullRequest(8, "passing")] }
+          : shell,
+    );
+    const graph = deriveWorkGraph(sources({ shells }));
+
+    expect(summarizeWorkBranch(graph, leadKey).agentCount).toBe(121);
+    expect(workChildren(graph, leadKey)).toEqual([key("web"), key("android"), key("desktop")]);
+    const direct = workChildren(graph, key("web-sync"));
+    expect(direct).toHaveLength(12);
+    // One agent with a failed check and an open question is one agent with both.
+    expect(workStatuses(graph.nodes.get(key("web-sync-10"))!)).toEqual(
+      new Set(["question", "failure", "pending"]),
+    );
+    const branch = summarizeWorkBranch(graph, key("web-sync"));
+    expect(branch).toMatchObject({
+      agentCount: 13,
+      counts: { question: 1, failure: 1, pending: 1, passed: 1, unchecked: 11 },
+      tone: "failure",
+    });
+    // The problem sits on the third page of four; its shortcut still leads there.
+    expect(pageOf(direct, 0, 3)).toMatchObject({ pageCount: 4, first: 0, total: 12 });
+    expect(workShortcuts(graph)).toEqual([
+      { nodeKey: key("web-sync-10"), status: "question" },
+      { nodeKey: key("web-sync-10"), status: "failure" },
+    ]);
+    const page = pageShowing(direct, key("web-sync-10"), 3);
+    expect(pageOf(direct, page, 3).keys).toContain(key("web-sync-10"));
+    expect(workPath(graph, key("web-sync-10")).map((node) => node.key)).toEqual([
+      leadKey,
+      key("web"),
+      key("web-sync"),
+      key("web-sync-10"),
+    ]);
+  });
+
+  it("never turns a branch green for its members' checks", () => {
+    const graph = deriveWorkGraph(
+      sources({
+        shells: ["a", "b"].map((id) =>
+          childShell(id, leadId, { pullRequests: [pullRequest(1, "passing")] }),
+        ),
+        details: new Map([
+          [
+            leadId,
+            projection({
+              runs: [run("lead-run", { status: "completed", completedAt: at(12) })],
+              items: [requestItem("lead-run")],
+            }),
+          ],
+        ]),
+      }),
+    );
+    expect(summarizeWorkBranch(graph, leadKey)).toMatchObject({
+      counts: { passed: 2, unchecked: 1 },
+      tone: "neutral",
+    });
+    expect(summarizeWorkBranch(graph, key("a")).tone).toBe("passed");
+  });
+
+  it("separates a report from its checks, and a check that predates the run from a current one", () => {
+    const evidence = (checks: ReturnType<typeof pullRequest> | null) => {
+      const shell = childShell("a", leadId, checks === null ? {} : { pullRequests: [checks] });
+      const node = deriveWorkGraph(sources({ shells: [shell] })).nodes.get(key("a"))!;
+      expect(node.reportedDone).toBe(true);
+      return workEvidence(node);
+    };
+    expect(evidence(null)).toEqual({ kind: "unchecked" });
+    expect(evidence(pullRequest(3, "failing"))).toMatchObject({
+      kind: "failed",
+      check: { scope: "jbk/drafts #3" },
+    });
+    expect(evidence(pullRequest(3, "passing"))).toMatchObject({
+      kind: "passed",
+      check: { scope: "jbk/drafts #3" },
+    });
+    expect(evidence(pullRequest(3, "passing", 0.5))).toEqual({ kind: "unchecked" });
+    // Someone else's pull request, linked for review, is not evidence about the reviewer.
+    expect(evidence({ ...pullRequest(3, "failing"), reviewTarget: true })).toEqual({
+      kind: "unchecked",
+    });
+  });
+
+  it("draws overlapping agents with no dependency between them", () => {
+    const graph = deriveWorkGraph(
+      sources({
+        shells: ["a", "b", "c"].map((id) =>
+          childShell(id, leadId, { status: "running", latestRunCompletedAt: null }),
+        ),
+      }),
+    );
+    expect(graph.links).toEqual([]);
+  });
+
+  it("nests native tasks, tells invocation from delegation and a fork, and drops hidden agents", () => {
+    const lead = projection({
+      items: [requestItem("lead-run")],
+      nodes: [],
+      subagents: [
+        nativeTask("outer"),
+        nativeTask("inner", { parentNodeId: NodeId.make("outer") }),
+        nativeTask("secret-task", { childThreadId: ThreadId.make("secret") }),
+      ],
+    });
+    const shells = [childShell("child", leadId), childShell("secret", leadId)];
+    const fork = childShell("fork", "child", {
+      lineage: {
+        rootThreadId: leadId,
+        parentThreadId: ThreadId.make("child"),
+        relationshipToParent: "fork",
+      },
+    });
+    const ownFork = { ...fork, id: ThreadId.make("own-fork"), createdBy: "user" as const };
+    const graph = deriveWorkGraph(
+      sources({
+        details: new Map([[leadId, lead]]),
+        shells: [...shells, ...agentForks(leadId, shells, [...shells, fork, ownFork])],
+        isThreadHidden: (id) => id === "secret",
+      }),
+    );
+    expect(
+      Object.fromEntries(
+        [...graph.nodes].map(([id, node]) => [id, [node.parentKey, node.relation]]),
+      ),
+    ).toEqual({
+      [leadKey]: [null, "lead"],
+      "task:outer": [leadKey, "invoked"],
+      "task:inner": ["task:outer", "invoked"],
+      [key("child")]: [leadKey, "delegated"],
+      [key("fork")]: [key("child"), "forked"],
+    });
+  });
+
+  it("keeps an attempt that was recorded and names the gap of one that was not", () => {
+    const child = ThreadId.make("child");
+    const detail = (attempts: ReturnType<typeof attempt>[]) => ({
+      ...projection({
+        runs: [run("child-run", { threadId: child, activeAttemptId: attempts.at(-1)!.id })],
+        attempts,
+        items: [requestItem("child-run")],
+      }),
+      thread: {
+        ...projection().thread,
+        id: child,
+        title: "child",
+        createdBy: "agent" as const,
+        creationSource: "mcp" as const,
+        lineage: childShell("child", leadId).lineage,
+      },
+    });
+    const nodeOf = (attempts: ReturnType<typeof attempt>[]) =>
+      deriveWorkGraph(
+        sources({
+          shells: [childShell("child", leadId), childShell("sibling", leadId)],
+          details: new Map([...sources().details, [child, detail(attempts)]]),
+        }),
+      );
+    const failed = attempt("child-run", 1, { status: "failed", completedAt: at(3) });
+    const retry = attempt("child-run", 2, { startedAt: at(4) });
+
+    const kept = nodeOf([failed, retry]);
+    expect(kept.nodes.get(key("child"))!.gaps).toEqual([]);
+    expect(kept.nodes.get(key("child"))!.runs[0]!.attempts).toMatchObject([
+      { id: RunAttemptId.make("child-run-attempt-1"), status: "failed" },
+      { id: RunAttemptId.make("child-run-attempt-2"), status: "running" },
+    ]);
+    // Opening an agent does not move it among its siblings.
+    expect(workChildren(kept, leadKey)).toEqual([key("child"), key("sibling")]);
+
+    expect(nodeOf([retry]).nodes.get(key("child"))!.gaps).toEqual([
+      { kind: "earlier_attempts", count: 2 },
+    ]);
+  });
+
+  it("follows one request, keeping live work of an earlier one, and says when it may be partial", () => {
+    const message = (id: string, createdBy: "user" | "agent") => ({
+      id: run(id).userMessageId,
+      threadId: leadId,
+      runId: RunId.make(id),
+      nodeId: null,
+      role: "user" as const,
+      text: id,
+      attachments: [],
+      streaming: false,
+      createdBy,
+      creationSource: "web" as const,
+      createdAt: at(0),
+      updatedAt: at(0),
+    });
+    const lead = projection({
+      runs: [
+        run("old", { ordinal: 1, status: "completed", completedAt: at(2) }),
+        run("current", { ordinal: 2, status: "completed", requestedAt: at(3), completedAt: at(5) }),
+        run("wake", { ordinal: 3, requestedAt: at(6) }),
+        run("later", { ordinal: 4, status: "queued", startedAt: null }),
+      ],
+      messages: [
+        message("old", "user"),
+        message("current", "user"),
+        message("wake", "agent"),
+        message("later", "user"),
+      ],
+      subagents: [
+        nativeTask("old-done", { runId: RunId.make("old"), status: "completed" }),
+        nativeTask("old-live", { runId: RunId.make("old") }),
+        nativeTask("current-task", { runId: RunId.make("current"), status: "completed" }),
+      ],
+      items: [requestItem("current"), editItem("wake", "edit", 7)],
+    });
+    const graph = deriveWorkGraph(sources({ details: new Map([[leadId, lead]]) }));
+    expect(graph.nodes.get(leadKey)!.runs.map((entry) => entry.runId)).toEqual(["current", "wake"]);
+    expect(workChildren(graph, leadKey)).toEqual(["task:old-live", "task:current-task"]);
+    expect(graph.partial).toBe(false);
+
+    const unloaded = { ...lead, turnItems: lead.turnItems.slice(1) };
+    expect(deriveWorkGraph(sources({ details: new Map([[leadId, unloaded]]) })).partial).toBe(true);
+    expect(deriveWorkGraph(sources({ familyComplete: false })).partial).toBe(true);
+  });
+});
+
+describe("workflowWorkNodes", () => {
+  const step = (name: string, overrides: Partial<WorkflowStep> = {}): WorkflowStep => ({
+    name,
+    kind: "agent",
+    status: "completed",
+    attempts: 1,
+    detail: null,
+    threadId: null,
+    environmentId: null,
+    result: null,
+    said: null,
+    startedAt: "2026-06-20T00:01:00.000Z",
+    endedAt: "2026-06-20T00:02:00.000Z",
+    ...overrides,
+  });
+  const detail = (producerSteps: ReadonlyArray<string>): WorkflowRunDetail => ({
+    run: {
+      runId: "wf",
+      workflow: "drafts",
+      version: 1,
+      title: "Drafts",
+      status: "waiting",
+      detail: null,
+      result: null,
+      pauses: 0,
+      retired: false,
+      resumesAt: null,
+      parentRunId: null,
+      parentStep: null,
+      startedAt: "2026-06-20T00:00:00.000Z",
+      updatedAt: "2026-06-20T00:02:00.000Z",
+      endedAt: null,
+    },
+    steps: [
+      step("build", { threadId: leadId }),
+      step("test", { threadId: "tester", attempts: 2 }),
+      step("review", { kind: "ask", status: "running", endedAt: null }),
+      step("cooldown", { kind: "sleep", status: "running", endedAt: null }),
+    ],
+    references: [],
+    questions: [
+      {
+        runId: "wf",
+        name: "review",
+        askedAt: "2026-06-20T00:02:00.000Z",
+        thread: null,
+        request: {
+          title: "Review",
+          data: {
+            review: {
+              version: 1,
+              projectRoot: "/workspace/project",
+              summary: "Drafts",
+              producerSteps,
+              items: [],
+              checks: [
+                { label: "Unit tests", status: "pass", stepName: "test", provenance: "cli" },
+                {
+                  label: "Looks right",
+                  status: "pass",
+                  stepName: "build",
+                  provenance: "self_claim",
+                },
+              ],
+            },
+          },
+        },
+      },
+    ],
+  });
+  const graphOf = (producerSteps: ReadonlyArray<string>) =>
+    deriveWorkGraph(sources({ workflow: workflowWorkNodes(environmentId, detail(producerSteps)) }));
+
+  it("links only the steps a review names, and only when both ends are recorded", () => {
+    expect(graphOf(["build", "test"]).links).toEqual([
+      { fromKey: "step:wf:build", toKey: "step:wf:review", meaning: "required_by_review" },
+      { fromKey: "step:wf:test", toKey: "step:wf:review", meaning: "required_by_review" },
+    ]);
+    expect(graphOf(["gone"]).links).toEqual([]);
+    expect(graphOf([]).links).toEqual([]);
+  });
+
+  it("puts the lead under its step, counts only agents and never trusts a self-claim", () => {
+    const graph = graphOf(["test"]);
+    expect(graph.rootKey).toBe("workflow:wf");
+    expect(workPath(graph, leadKey).map((node) => node.key)).toEqual([
+      "workflow:wf",
+      "step:wf:build",
+      leadKey,
+    ]);
+    expect(workBranch(graph, "workflow:wf").filter((node) => node.kind === "agent")).toHaveLength(
+      2,
+    );
+    const tester = graph.nodes.get(key("tester"))!;
+    expect(workEvidence(tester)).toMatchObject({ kind: "passed", check: { label: "Unit tests" } });
+    // A retried step keeps a count and its latest state, not what the first try did.
+    expect(tester.gaps).toEqual([{ kind: "earlier_attempts", count: 2 }]);
+    const lead = graph.nodes.get(leadKey)!;
+    expect(lead.checks).toMatchObject([{ label: "Looks right" }]);
+    expect(workEvidence(lead)).toEqual({ kind: "none" });
+    expect(graph.nodes.get("step:wf:cooldown")).toMatchObject({ kind: "step", phase: "waiting" });
+  });
+});
