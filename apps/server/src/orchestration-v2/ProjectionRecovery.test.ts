@@ -645,6 +645,7 @@ it.effect("recovers only recorded follow-up results with SQLite projections", ()
       },
     });
     assert.deepEqual(yield* projections.getRecoveryThreadIds("subagent-results"), [child]);
+    assert.isTrue(yield* projections.hasPendingDelegatedCompletion(child));
     yield* projections.apply({
       id: EventId.make("event:followup-settled"),
       type: "subagent.updated",
@@ -653,6 +654,7 @@ it.effect("recovers only recorded follow-up results with SQLite projections", ()
       payload: { ...task, status: "completed", result: "Follow-up result.", completedAt: now },
     });
     assert.deepEqual(yield* projections.getRecoveryThreadIds("subagent-results"), []);
+    assert.isFalse(yield* projections.hasPendingDelegatedCompletion(child));
   }).pipe(Effect.provide(layerTest)),
 );
 

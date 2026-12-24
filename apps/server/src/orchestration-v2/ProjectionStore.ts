@@ -9872,6 +9872,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         LEFT JOIN orchestration_v2_projection_runs AS owner ON owner.run_id = task.run_id
         WHERE task.child_thread_id = ${childThreadId} AND task.origin = 'app_owned'
           AND (json_extract(task.payload_json, '$.result') IS NULL
+            OR (task.status = 'waiting'
+              AND json_extract(task.payload_json, '$.outstandingWork.state') = 'pending')
             OR (task.completion_delivery_state = 'claimed'
               AND json_extract(owner.payload_json, '$.delegatedCompletion.disposition') = 'open'
               AND json_type(owner.payload_json, '$.delegatedCompletion.delivery') = 'object'))
