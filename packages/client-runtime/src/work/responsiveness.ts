@@ -1,6 +1,6 @@
 /** A live update should reach the screen this soon after the client receives it. */
-export const REFLECT_WITHIN_MS = 2_000;
-export const RESPONSIVENESS_WINDOW = 100;
+const REFLECT_WITHIN_MS = 2_000;
+const RESPONSIVENESS_WINDOW = 100;
 const TARGET_ON_TIME = 99;
 
 export interface WorkResponsiveness {

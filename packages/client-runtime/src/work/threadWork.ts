@@ -61,7 +61,7 @@ const STARTED_STATUSES: ReadonlySet<ThreadRun["status"]> = new Set([
 ]);
 
 /** The run the thread is on: the live one, else the next queued one, else the last one. */
-export function currentThreadRun(runs: ReadonlyArray<ThreadRun>): ThreadRun | null {
+function currentThreadRun(runs: ReadonlyArray<ThreadRun>): ThreadRun | null {
   const live = runs.findLast((run) => STARTED_STATUSES.has(run.status));
   if (live !== undefined) return live;
   let next: ThreadRun | null = null;
@@ -76,7 +76,7 @@ export function currentThreadRun(runs: ReadonlyArray<ThreadRun>): ThreadRun | nu
   return next ?? last;
 }
 
-export function currentRunAttempt(
+function currentRunAttempt(
   attempts: ReadonlyArray<ThreadRunAttempt>,
   run: ThreadRun | null,
 ): ThreadRunAttempt | null {

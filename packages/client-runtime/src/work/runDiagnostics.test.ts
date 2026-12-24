@@ -1,4 +1,4 @@
-import { RunAttemptId, RunId, ThreadId } from "@t3tools/contracts";
+import { EventId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -9,40 +9,45 @@ import {
   type RunDiagnosticsReply,
   type RunDiagnosticsTarget,
 } from "./runDiagnostics.ts";
-import { environmentId, startMs } from "./workTestFixtures.ts";
+import { at, environmentId } from "./workTestFixtures.ts";
 
+const run = { threadId: ThreadId.make("child"), runId: RunId.make("run") };
+const attemptId = (attempt: number) => RunAttemptId.make(`attempt-${attempt}`);
 const target = (attempt: number): RunDiagnosticsTarget => ({
-  kind: "attempt",
-  environmentId,
-  threadId: ThreadId.make("child"),
-  runId: RunId.make("run"),
-  attemptId: RunAttemptId.make(`attempt-${attempt}`),
+  ...run,
+  type: "attempt",
+  attemptId: attemptId(attempt),
 });
 const page = (
-  of: RunDiagnosticsTarget,
-  recordId: string,
-  earlierCursor: string | null = null,
+  attempt: number | null,
+  eventId: string,
+  nextCursor: string | null = null,
 ): RunDiagnosticsPage => ({
-  target: of,
-  checkedAtMs: startMs,
-  state: "failed",
-  failureClass: null,
+  ...run,
+  type: "run",
+  attemptId: attempt === null ? null : attemptId(attempt),
+  checkedAt: at(5),
+  run: { status: "failed" },
+  attempts: [],
+  attemptsTruncated: false,
   records: [
     {
-      id: recordId,
+      type: "committed",
+      eventId: EventId.make(eventId),
+      change: "run-attempt.updated",
       attemptId: null,
-      operation: "run-attempt.updated",
-      recordedState: "failed",
-      write: "committed",
-      atMs: startMs,
-      durationMs: 18,
+      status: "failed",
+      recordedAt: at(4),
       trace: null,
     },
   ],
-  coverage: "complete",
-  coverageReason: null,
-  truncated: false,
-  earlierCursor,
+  nextCursor,
+  coverage: {
+    history: nextCursor === null ? "complete" : "more",
+    traces: "complete",
+    tracesSince: at(0),
+    unverifiedWithheld: false,
+  },
 });
 
 /** A server whose replies the test releases by hand, so a late one can arrive after a change. */
@@ -51,6 +56,7 @@ function setup(availability: RunDiagnosticsAvailability = "ready") {
     readonly target: RunDiagnosticsTarget;
     readonly cursor: string | undefined;
     readonly signal: AbortSignal;
+    readonly answer: (result: RunDiagnosticsPage) => void;
     readonly reply: (reply: RunDiagnosticsReply) => void;
     readonly fail: () => void;
   }> = [];
@@ -62,23 +68,25 @@ function setup(availability: RunDiagnosticsAvailability = "ready") {
           target: of,
           cursor,
           signal,
+          answer: (result) => resolve({ kind: "result", result }),
           reply: resolve,
           fail: () => reject(new Error("socket closed")),
         });
       }),
   };
-  return { lookup: createRunDiagnosticsLookup(client), requests };
+  const lookup = createRunDiagnosticsLookup(client);
+  return { lookup, requests, check: (of: RunDiagnosticsTarget) => lookup.check(environmentId, of) };
 }
 
 describe("createRunDiagnosticsLookup", () => {
   it("sends nothing until asked, one request per ask, and none when it is not offered", async () => {
-    const { lookup, requests } = setup();
+    const { lookup, requests, check } = setup();
     lookup.subscribe(() => {});
     await lookup.loadEarlier();
     lookup.clear();
     expect(requests).toEqual([]);
 
-    const checking = lookup.check(target(1));
+    const checking = check(target(1));
     expect(lookup.getSnapshot().kind).toBe("loading");
     requests[0]!.fail();
     await checking;
@@ -88,7 +96,7 @@ describe("createRunDiagnosticsLookup", () => {
 
     for (const availability of ["hidden", "upgrade_required"] as const) {
       const closed = setup(availability);
-      await closed.lookup.check(target(1));
+      await closed.check(target(1));
       expect(closed.requests).toEqual([]);
       expect(closed.lookup.getSnapshot().kind).toBe(
         availability === "hidden" ? "idle" : "upgrade_required",
@@ -97,51 +105,62 @@ describe("createRunDiagnosticsLookup", () => {
   });
 
   it("never shows a late reply under a newer selection or after the context changed", async () => {
-    const { lookup, requests } = setup();
-    const first = lookup.check(target(1));
-    const second = lookup.check(target(2));
+    const { lookup, requests, check } = setup();
+    const first = check(target(1));
+    const second = check(target(2));
     expect(requests[0]!.signal.aborted).toBe(true);
-    requests[1]!.reply({ kind: "page", page: page(target(2), "second") });
+    expect([lookup.isAbout(target(1)), lookup.isAbout(target(2))]).toEqual([false, true]);
+    requests[1]!.answer(page(2, "second"));
     await second;
-    requests[0]!.reply({ kind: "page", page: page(target(1), "first") });
+    requests[0]!.answer(page(1, "first"));
     await first;
-    expect(lookup.getSnapshot()).toMatchObject({ page: { records: [{ id: "second" }] } });
+    expect(lookup.getSnapshot()).toMatchObject({ result: { records: [{ eventId: "second" }] } });
 
-    const third = lookup.check(target(1));
+    const third = check(target(1));
     lookup.clear();
     expect(requests[2]!.signal.aborted).toBe(true);
-    requests[2]!.reply({ kind: "page", page: page(target(1), "third") });
+    requests[2]!.answer(page(1, "third"));
     await third;
     expect(lookup.getSnapshot()).toEqual({ kind: "idle" });
   });
 
-  it("rejects a reply about another attempt", async () => {
-    const { lookup, requests } = setup();
-    const checking = lookup.check(target(1));
-    requests[0]!.reply({ kind: "page", page: page(target(2), "other") });
-    await checking;
-    expect(lookup.getSnapshot()).toMatchObject({ kind: "unavailable" });
+  it("rejects a reply about another attempt, the whole run or another run", async () => {
+    for (const answer of [
+      page(2, "other"),
+      page(null, "whole-run"),
+      { ...page(1, "other-run"), runId: RunId.make("other") },
+    ]) {
+      const { lookup, requests, check } = setup();
+      const checking = check(target(1));
+      requests[0]!.answer(answer);
+      await checking;
+      expect(lookup.getSnapshot()).toEqual({ kind: "unavailable" });
+    }
   });
 
   it("pages back within the same target and starts over on a refresh", async () => {
-    const { lookup, requests } = setup();
-    const checking = lookup.check(target(1));
-    requests[0]!.reply({ kind: "page", page: page(target(1), "newest", "cursor-1") });
+    const { lookup, requests, check } = setup();
+    const checking = check(target(1));
+    requests[0]!.answer(page(1, "newest", "cursor-1"));
     await checking;
     const earlier = lookup.loadEarlier();
     expect(requests[1]).toMatchObject({ cursor: "cursor-1", target: target(1) });
-    requests[1]!.reply({ kind: "page", page: page(target(1), "older") });
+    requests[1]!.answer(page(1, "older"));
     await earlier;
     expect(lookup.getSnapshot()).toMatchObject({
-      page: { records: [{ id: "newest" }, { id: "older" }], earlierCursor: null },
+      result: {
+        records: [{ eventId: "newest" }, { eventId: "older" }],
+        nextCursor: null,
+        coverage: { history: "complete" },
+      },
     });
     await lookup.loadEarlier();
     expect(requests).toHaveLength(2);
 
-    const refreshing = lookup.check(target(1));
+    const refreshing = check(target(1));
     expect(requests[2]!.cursor).toBeUndefined();
     requests[2]!.reply({ kind: "disconnected" });
     await refreshing;
-    expect(lookup.getSnapshot()).toMatchObject({ kind: "disconnected" });
+    expect(lookup.getSnapshot()).toEqual({ kind: "disconnected" });
   });
 });

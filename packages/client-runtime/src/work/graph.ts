@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  OrchestrationV2ProviderFailureClass,
   OrchestrationV2RunStatus,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -129,6 +130,8 @@ export interface WorkNode {
   readonly currentTask: string | null;
   readonly questions: ReadonlyArray<WorkQuestion>;
   readonly failure: string | null;
+  /** The category recorded with the failure; never read out of its text or a trace. */
+  readonly failureClass: OrchestrationV2ProviderFailureClass | null;
   readonly gaps: ReadonlyArray<WorkGap>;
   readonly checks: ReadonlyArray<WorkCheck>;
   /**
@@ -136,6 +139,12 @@ export interface WorkNode {
    * no run metric or lookup covers.
    */
   readonly runs: ReadonlyArray<WorkRun>;
+  /** The workflow agent step this is, whose run only that workflow's host can resolve. */
+  readonly workflowStep?: {
+    readonly workflowRunId: string;
+    readonly step: string;
+    readonly attempt: number;
+  };
   readonly startedAtMs: number | null;
   readonly endedAtMs: number | null;
   readonly changedAtMs: number | null;
@@ -230,7 +239,7 @@ export function workPath(graph: Pick<WorkGraph, "nodes">, key: string): Readonly
   return path;
 }
 
-export const currentWorkChecks = (node: WorkNode): ReadonlyArray<WorkCheck> =>
+const currentWorkChecks = (node: WorkNode): ReadonlyArray<WorkCheck> =>
   node.checks.filter((check) => check.independent && !check.superseded);
 
 export const WORK_STATUSES = [
@@ -267,6 +276,19 @@ export function workStatuses(node: WorkNode): ReadonlySet<WorkStatus> {
 
 export type WorkTone = "failure" | "question" | "gap" | "live" | "neutral" | "passed";
 
+const toneOf = (applies: (status: WorkStatus) => boolean, single: boolean): WorkTone =>
+  applies("failure")
+    ? "failure"
+    : applies("question")
+      ? "question"
+      : applies("gap")
+        ? "gap"
+        : single && applies("passed")
+          ? "passed"
+          : applies("pending")
+            ? "live"
+            : "neutral";
+
 export interface WorkBranchSummary {
   /** Agents in the branch, each counted once however many statuses it has. */
   readonly agentCount: number;
@@ -287,19 +309,13 @@ export function summarizeWorkBranch(graph: WorkGraph, key: string): WorkBranchSu
     if (member.kind === "agent") agentCount += 1;
     for (const status of workStatuses(member)) counts[status] += 1;
   }
-  const tone: WorkTone =
-    counts.failure > 0
-      ? "failure"
-      : counts.question > 0
-        ? "question"
-        : counts.gap > 0
-          ? "gap"
-          : members.length === 1 && counts.passed > 0
-            ? "passed"
-            : counts.pending > 0
-              ? "live"
-              : "neutral";
-  return { agentCount, counts, tone };
+  return { agentCount, counts, tone: toneOf((status) => counts[status] > 0, members.length === 1) };
+}
+
+/** What the node's own state calls for, apart from anything under it. */
+export function workNodeTone(node: WorkNode): WorkTone {
+  const statuses = workStatuses(node);
+  return toneOf((status) => statuses.has(status), true);
 }
 
 export interface WorkPage {

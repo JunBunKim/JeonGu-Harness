@@ -7,7 +7,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import { EMPTY_THREAD_HISTORY_META } from "../state/threadHistoryMerge.ts";
-import { workChildren, type WorkGraph } from "./graph.ts";
+import { workChildren } from "./graph.ts";
 import type { WorkNotice } from "./monitor.ts";
 import {
   createWorkSession,
@@ -30,6 +30,7 @@ import {
   leadKey,
   minute,
   projection,
+  question,
   requestItem,
   sources,
   startMs,
@@ -75,11 +76,8 @@ function setup(shells: WorkSummaries["descendants"] = []) {
     isHidden: () => false,
   };
   let family: WorkFamily = { read: "settled", threads: shells };
-  let output: WorkCommandOutput = { open: false, live: false, text: "" };
-  const announced: Array<{
-    readonly notices: ReadonlyArray<WorkNotice>;
-    readonly graph: WorkGraph;
-  }> = [];
+  let output: WorkCommandOutput = { following: false, text: "" };
+  const announced: WorkNotice[] = [];
   const watch = (name: string, onChange: () => void) => {
     open.push(name);
     opened.push(name);
@@ -114,7 +112,7 @@ function setup(shells: WorkSummaries["descendants"] = []) {
       timers.set(id, { dueMs: nowMs + ms, run });
       return () => timers.delete(id);
     },
-    announce: (notices, graph) => announced.push({ notices, graph }),
+    announce: (notices) => announced.push(...notices),
   };
   const session = createWorkSession(port);
   const shown = () => session.getSnapshot() as WorkSnapshot;
@@ -125,7 +123,7 @@ function setup(shells: WorkSummaries["descendants"] = []) {
     open,
     opened,
     timers,
-    announced: () => announced.flatMap(({ notices }) => notices.map((notice) => notice.kind)),
+    announced: () => announced.map((notice) => notice.kind),
     start: () => session.subscribe(() => {}),
     /** Runs every timer that comes due while `ms` pass. */
     pass: (ms: number) => {
@@ -300,25 +298,64 @@ describe("createWorkSession", () => {
     expect(reading()).toMatchObject({ kind: "command", long: true });
     expect(app.open).toContain(`output:${TurnItemId.make("command")}`);
 
-    app.setOutput({ open: true, live: true, text: "replayed" });
+    app.setOutput({ following: true, text: "replayed" });
     app.pass(100);
     expect(reading()).toMatchObject({ kind: "output" });
     app.pass(10 * minute);
-    app.setOutput({ open: true, live: true, text: "replayed\nnew" });
+    app.setOutput({ following: true, text: "replayed\nnew" });
     app.pass(14 * minute);
     expect(reading()).toMatchObject({ kind: "output" });
     app.pass(minute);
     expect(reading()).toMatchObject({ kind: "output_quiet" });
-    // A broken stream checks nothing. Reconnecting starts coverage over; it does not backdate it.
-    app.setOutput({ open: true, live: false, text: "" });
+    // Reconnecting starts coverage over: the disconnected time was not observed silence.
+    app.setConnected(false);
     app.pass(100);
-    expect(reading()).toMatchObject({ kind: "command", long: true });
-    app.setOutput({ open: true, live: true, text: "replayed\nnew" });
+    app.setConnected(true);
     app.pass(100);
     expect(reading()).toMatchObject({ kind: "output" });
-    app.setOutput({ open: false, live: false, text: "" });
+    app.pass(15 * minute - 1);
+    expect(reading()).toMatchObject({ kind: "output" });
+    app.pass(100);
+    expect(reading()).toMatchObject({ kind: "output_quiet" });
+    app.setOutput({ following: false, text: "" });
     app.pass(100);
     expect(reading()).toMatchObject({ kind: "command", long: true });
+  });
+
+  it("takes the state from the newer summary while an opened agent's own stream is behind", () => {
+    const asking = childShell("child", leadId, {
+      status: "running",
+      latestRunCompletedAt: null,
+      pendingRuntimeRequest: question("which-phone"),
+    });
+    const app = setup([asking]);
+    app.start();
+    app.session.focus(threadWorkKey("child"));
+    const node = () => app.shown().graph.nodes.get(threadWorkKey("child"))!;
+    app.setThread(asking.id, view(childDetail(asking.id), { status: "cached" }));
+    app.pass(100);
+    expect(node()).toMatchObject({ phase: "waiting", questions: [{ key: "which-phone" }] });
+    // Its live detail knows the phase, but a loaded window that lacks the question cannot hide it.
+    app.setThread(asking.id, view(childDetail(asking.id)));
+    app.pass(100);
+    expect(node()).toMatchObject({ phase: "running", questions: [{ key: "which-phone" }] });
+    app.setSummaries({ descendants: [{ ...asking, pendingRuntimeRequest: null }] });
+    app.setFamily({ read: "settled", threads: [{ ...asking, pendingRuntimeRequest: null }] });
+    app.pass(100);
+    expect(node().questions).toEqual([]);
+  });
+
+  it("stops every shown age while disconnected", () => {
+    const app = setup();
+    app.start();
+    app.setConnected(false);
+    app.pass(100);
+    const frozen = app.shown().hostNowMs;
+    app.pass(30 * minute);
+    expect(app.shown().hostNowMs).toBe(frozen);
+    app.setConnected(true);
+    app.pass(100);
+    expect(app.shown().hostNowMs - frozen).toBeGreaterThanOrEqual(30 * minute);
   });
 
   it("keeps the selection through updates, and falls back when it is gone or hidden", () => {

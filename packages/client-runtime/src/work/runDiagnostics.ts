@@ -1,78 +1,121 @@
 import type {
   EnvironmentId,
-  OrchestrationV2ProviderFailureClass,
+  EventId,
+  OrchestrationV2RunStatus,
   RunAttemptId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import type * as DateTime from "effect/DateTime";
+
+import type { WorkAttempt } from "./graph.ts";
 
 /**
  * One exact run, attempt or workflow step attempt on its own server. There is no way to name a
  * trace, a path or "the latest run": a lookup that would have to guess is not offered.
+ *
+ * These types have the shape of the server's `diagnostics.getRunDiagnostics` input and result, so a
+ * client passes both through unchanged.
  */
 export type RunDiagnosticsTarget =
+  | { readonly type: "run"; readonly threadId: ThreadId; readonly runId: RunId }
   | {
-      readonly kind: "run";
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-      readonly runId: RunId;
-    }
-  | {
-      readonly kind: "attempt";
-      readonly environmentId: EnvironmentId;
+      readonly type: "attempt";
       readonly threadId: ThreadId;
       readonly runId: RunId;
       readonly attemptId: RunAttemptId;
     }
   | {
-      readonly kind: "workflow_step";
-      readonly environmentId: EnvironmentId;
+      readonly type: "workflow_step";
       readonly workflowRunId: string;
       readonly step: string;
-      readonly stepAttempt: number;
+      readonly attempt: number;
     };
 
-/** What the server did with one write. It says nothing about whether the agent succeeded. */
-export type RunDiagnosticsWrite =
-  | "committed"
-  | "skipped"
-  | "failed"
-  | "rolled_back"
-  | "indeterminate";
-
-export interface RunDiagnosticsRecord {
-  readonly id: string;
-  readonly attemptId: RunAttemptId | null;
-  /** The server operation, such as `run.updated`. */
-  readonly operation: string;
-  /** The lifecycle state a committed event recorded; null when none was saved. */
-  readonly recordedState: string | null;
-  readonly write: RunDiagnosticsWrite;
-  readonly atMs: number;
-  readonly durationMs: number | null;
-  /** Null for a committed change whose trace link was lost: "Committed · Trace unavailable". */
-  readonly trace: { readonly traceId: string; readonly spanId: string } | null;
+export interface RunDiagnosticsTrace {
+  readonly traceId: string;
+  readonly spanId: string;
+  readonly durationMs: number;
+  /** No trace file or exporter ever held this span, so nothing else can look it up. */
+  readonly localOnly: boolean;
 }
+
+export type RunDiagnosticsOutcome = "skipped" | "failed" | "rolled_back" | "indeterminate";
+
+export type RunDiagnosticsRecord =
+  /** A change the server saved. It can be the one that records a failure. */
+  | {
+      readonly type: "committed";
+      readonly eventId: EventId;
+      readonly change: string;
+      readonly attemptId: RunAttemptId | null;
+      readonly status: OrchestrationV2RunStatus | WorkAttempt["status"] | null;
+      readonly recordedAt: DateTime.Utc;
+      /** Null when the change is saved but its trace detail is not available. */
+      readonly trace: RunDiagnosticsTrace | null;
+    }
+  /** An operation that saved nothing. It says nothing about how the agent did. */
+  | {
+      readonly type: "uncommitted";
+      readonly outcome: RunDiagnosticsOutcome;
+      readonly operation: string;
+      readonly attemptId: RunAttemptId | null;
+      readonly recordedAt: DateTime.Utc;
+      readonly trace: RunDiagnosticsTrace;
+    };
 
 export interface RunDiagnosticsPage {
-  readonly target: RunDiagnosticsTarget;
-  readonly checkedAtMs: number;
-  /** Current state from the server's projection, not from the newest retained record. */
-  readonly state: string | null;
-  readonly failureClass: OrchestrationV2ProviderFailureClass | null;
+  readonly type: "run";
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly attemptId: RunAttemptId | null;
+  readonly checkedAt: DateTime.Utc;
+  /** Current state, which retained records alone cannot establish. */
+  readonly run: { readonly status: OrchestrationV2RunStatus };
+  /** Newest first. */
+  readonly attempts: ReadonlyArray<{
+    readonly id: RunAttemptId;
+    readonly ordinal: number;
+    readonly status: WorkAttempt["status"];
+    readonly startedAt: DateTime.Utc | null;
+  }>;
+  readonly attemptsTruncated: boolean;
+  /** Newest first. */
   readonly records: ReadonlyArray<RunDiagnosticsRecord>;
-  readonly coverage: "complete" | "partial" | "unavailable";
-  /** Set only when the server established why something is missing. */
-  readonly coverageReason: string | null;
-  readonly truncated: boolean;
-  /** Opaque, and valid only for this same target. */
-  readonly earlierCursor: string | null;
+  /** Reaches earlier records of this same target; null on the last page. */
+  readonly nextCursor: string | null;
+  readonly coverage: {
+    readonly history: "complete" | "partial" | "more";
+    readonly traces: "complete" | "partial" | "unavailable";
+    readonly tracesSince: DateTime.Utc | null;
+    readonly unverifiedWithheld: boolean;
+  };
 }
 
+/** The runs one step attempt recorded. Each is read by its own `run` target. */
+export interface RunDiagnosticsWorkflowStep {
+  readonly type: "workflow_step";
+  readonly workflowRunId: string;
+  readonly step: string;
+  readonly attempt: number;
+  readonly checkedAt: DateTime.Utc;
+  readonly runs: ReadonlyArray<{
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly status: OrchestrationV2RunStatus;
+  }>;
+  readonly gaps: ReadonlyArray<
+    "linked_environment" | "missing_link" | "no_agent_run" | "truncated"
+  >;
+}
+
+export type RunDiagnosticsResult = RunDiagnosticsPage | RunDiagnosticsWorkflowStep;
+
 export type RunDiagnosticsReply =
-  | { readonly kind: "page"; readonly page: RunDiagnosticsPage }
+  | { readonly kind: "result"; readonly result: RunDiagnosticsResult }
   | { readonly kind: "upgrade_required" }
   | { readonly kind: "disconnected" }
+  | { readonly kind: "timed_out" }
   /** Missing, mismatched and not permitted look the same. */
   | { readonly kind: "unavailable" };
 
@@ -87,7 +130,11 @@ export interface RunDiagnosticsLookupClient {
   readonly availability: (environmentId: EnvironmentId) => RunDiagnosticsAvailability;
   /** One request. It must not retry, cache to disk, log its arguments or read through a peer. */
   readonly lookup: (
-    request: { readonly target: RunDiagnosticsTarget; readonly cursor?: string },
+    request: {
+      readonly environmentId: EnvironmentId;
+      readonly target: RunDiagnosticsTarget;
+      readonly cursor?: string;
+    },
     signal: AbortSignal,
   ) => Promise<RunDiagnosticsReply>;
 }
@@ -98,31 +145,39 @@ export const NO_RUN_DIAGNOSTICS: RunDiagnosticsLookupClient = {
   lookup: () => Promise.resolve({ kind: "upgrade_required" }),
 };
 
-export const runDiagnosticsTargetKey = (target: RunDiagnosticsTarget): string =>
+const targetKey = (target: RunDiagnosticsTarget): string =>
   JSON.stringify(
-    target.kind === "workflow_step"
-      ? [target.kind, target.environmentId, target.workflowRunId, target.step, target.stepAttempt]
+    target.type === "workflow_step"
+      ? [target.type, target.workflowRunId, target.step, target.attempt]
       : [
-          target.kind,
-          target.environmentId,
+          target.type,
           target.threadId,
           target.runId,
-          target.kind === "attempt" ? target.attemptId : null,
+          target.type === "attempt" ? target.attemptId : null,
         ],
+  );
+
+/** What a reply says it is about, as the target that would have asked for it. */
+const answeredKey = (result: RunDiagnosticsResult): string =>
+  targetKey(
+    result.type === "workflow_step"
+      ? result
+      : result.attemptId === null
+        ? { type: "run", threadId: result.threadId, runId: result.runId }
+        : {
+            type: "attempt",
+            threadId: result.threadId,
+            runId: result.runId,
+            attemptId: result.attemptId,
+          },
   );
 
 export type RunDiagnosticsView =
   | { readonly kind: "idle" }
-  | {
-      readonly kind: "loading";
-      readonly targetKey: string;
-      readonly shown: RunDiagnosticsPage | null;
-    }
-  | { readonly kind: "page"; readonly targetKey: string; readonly page: RunDiagnosticsPage }
-  | {
-      readonly kind: "upgrade_required" | "disconnected" | "unavailable";
-      readonly targetKey: string;
-    };
+  /** `shown` stays on screen while the page before it loads. */
+  | { readonly kind: "loading"; readonly shown: RunDiagnosticsPage | null }
+  | { readonly kind: "result"; readonly result: RunDiagnosticsResult }
+  | { readonly kind: "upgrade_required" | "disconnected" | "timed_out" | "unavailable" };
 
 const IDLE: RunDiagnosticsView = { kind: "idle" };
 
@@ -132,6 +187,10 @@ const IDLE: RunDiagnosticsView = { kind: "idle" };
  */
 export function createRunDiagnosticsLookup(client: RunDiagnosticsLookupClient) {
   let view: RunDiagnosticsView = IDLE;
+  let asked: {
+    readonly environmentId: EnvironmentId;
+    readonly target: RunDiagnosticsTarget;
+  } | null = null;
   let running: AbortController | null = null;
   const listeners = new Set<() => void>();
 
@@ -143,40 +202,38 @@ export function createRunDiagnosticsLookup(client: RunDiagnosticsLookupClient) {
 
   const clear = () => {
     running?.abort();
-    running = null;
+    running = asked = null;
     show(IDLE);
   };
 
-  const read = async (target: RunDiagnosticsTarget, earlier: RunDiagnosticsPage | null) => {
-    const availability = client.availability(target.environmentId);
+  const read = async (request: NonNullable<typeof asked>, earlier: RunDiagnosticsPage | null) => {
+    const availability = client.availability(request.environmentId);
     if (availability === "hidden") return clear();
     running?.abort();
-    const targetKey = runDiagnosticsTargetKey(target);
+    asked = request;
     if (availability === "upgrade_required") {
       running = null;
-      return show({ kind: "upgrade_required", targetKey });
+      return show({ kind: "upgrade_required" });
     }
     const controller = new AbortController();
     running = controller;
-    show({ kind: "loading", targetKey, shown: earlier });
-    const cursor = earlier?.earlierCursor;
+    show({ kind: "loading", shown: earlier });
+    const cursor = earlier?.nextCursor;
     const reply = await client
-      .lookup({ target, ...(cursor == null ? {} : { cursor }) }, controller.signal)
+      .lookup({ ...request, ...(cursor == null ? {} : { cursor }) }, controller.signal)
       .catch((): RunDiagnosticsReply => ({ kind: "unavailable" }));
     if (running !== controller) return;
     running = null;
-    if (reply.kind !== "page") return show({ kind: reply.kind, targetKey });
-    // A reply that names another target is not this one's evidence, whatever it holds.
-    if (runDiagnosticsTargetKey(reply.page.target) !== targetKey) {
-      return show({ kind: "unavailable", targetKey });
-    }
+    if (reply.kind !== "result") return show({ kind: reply.kind });
+    const { result } = reply;
+    // A reply about anything else is not this selection's evidence, whatever it holds.
+    if (answeredKey(result) !== targetKey(request.target)) return show({ kind: "unavailable" });
     show({
-      kind: "page",
-      targetKey,
-      page:
-        earlier === null
-          ? reply.page
-          : { ...reply.page, records: [...earlier.records, ...reply.page.records] },
+      kind: "result",
+      result:
+        earlier === null || result.type !== "run"
+          ? result
+          : { ...result, records: [...earlier.records, ...result.records] },
     });
   };
 
@@ -188,15 +245,20 @@ export function createRunDiagnosticsLookup(client: RunDiagnosticsLookupClient) {
       };
     },
     getSnapshot: () => view,
+    /** Whether what is shown was asked about `target`. */
+    isAbout: (target: RunDiagnosticsTarget) =>
+      asked !== null && targetKey(asked.target) === targetKey(target),
     /** The viewer asked, or asked again: a fresh snapshot of exactly `target`. */
-    check: (target: RunDiagnosticsTarget) => read(target, null),
+    check: (environmentId: EnvironmentId, target: RunDiagnosticsTarget) =>
+      read({ environmentId, target }, null),
     /** The viewer asked for the entries before those shown. */
     loadEarlier: () =>
-      view.kind === "page" && view.page.earlierCursor !== null
-        ? read(view.page.target, view.page)
+      asked !== null &&
+      view.kind === "result" &&
+      view.result.type === "run" &&
+      view.result.nextCursor !== null
+        ? read(asked, view.result)
         : Promise.resolve(),
     clear,
   };
 }
-
-export type RunDiagnosticsLookup = ReturnType<typeof createRunDiagnosticsLookup>;

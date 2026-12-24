@@ -60,6 +60,10 @@
       "types": "./src/work/graph.ts",
       "default": "./src/work/graph.ts"
     },
+    "./work/labels": {
+      "types": "./src/work/labels.ts",
+      "default": "./src/work/labels.ts"
+    },
     "./work/measures": {
       "types": "./src/work/measures.ts",
       "default": "./src/work/measures.ts"

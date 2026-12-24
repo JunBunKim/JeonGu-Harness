@@ -60,9 +60,8 @@ export interface WorkFamily {
 }
 
 export interface WorkCommandOutput {
-  /** Whether the user has this command's output open. Work only listens in, never opens it. */
-  readonly open: boolean;
-  readonly live: boolean;
+  /** The user has this command's output open and it has started to arrive. Work never opens it. */
+  readonly following: boolean;
   readonly text: string;
 }
 
@@ -94,7 +93,7 @@ export interface WorkSessionPort {
   readonly monotonicMs: () => number;
   readonly wait: (ms: number, run: () => void) => () => void;
   /** Speaks notices that just began, once each. */
-  readonly announce: (notices: ReadonlyArray<WorkNotice>, graph: WorkGraph) => void;
+  readonly announce: (notices: ReadonlyArray<WorkNotice>, shown: WorkSnapshot) => void;
   readonly resolve?: M;
 }
 
@@ -110,6 +109,7 @@ export interface WorkSnapshot {
   readonly family: WorkFamily["read"];
   /** False while disconnected: everything shown is the last known state. */
   readonly connected: boolean;
+  /** The host's time for every age shown; it stands still while disconnected. */
   readonly hostNowMs: number;
   readonly responsiveness: WorkResponsiveness;
   /** The sequence of each stream this snapshot reflects. */
@@ -162,6 +162,8 @@ export function createWorkSession(port: WorkSessionPort) {
   let cancelUpdate: (() => void) | null = null;
   let cancelDeadline: (() => void) | null = null;
   let uncertainUntilMs = 0;
+  /** Stops while disconnected, so nothing on screen keeps aging on a state nobody confirmed. */
+  let shownNowMs: number | null = null;
 
   const scheduleUpdate = () => {
     if (releases.length === 0 || cancelUpdate !== null || !port.isVisible()) return;
@@ -217,7 +219,11 @@ export function createWorkSession(port: WorkSessionPort) {
     const details = [...threads].flatMap(([threadId, { structure }]) =>
       structure === null ? [] : [[threadId, structure] as const],
     );
+    const staleDetails = new Set(
+      [...threads].flatMap(([threadId, { live }]) => (!live && summaries.live ? [threadId] : [])),
+    );
     const inputs = [
+      [...staleDetails].join(),
       summaries.leadShell,
       summaries.descendants,
       summaries.isHidden,
@@ -238,6 +244,7 @@ export function createWorkSession(port: WorkSessionPort) {
       threadId: port.threadId,
       leadShell: summaries.leadShell,
       details: new Map(details),
+      staleDetails,
       shells: readShells(summaries, family),
       familyComplete: family.read === "settled",
       isThreadHidden: summaries.isHidden,
@@ -311,12 +318,10 @@ export function createWorkSession(port: WorkSessionPort) {
   const outputChanged = (key: string, threadId: ThreadId, itemId: TurnItemId) => {
     const watch = outputs.get(key);
     if (watch === undefined) return;
-    const output = port.readCommandOutput(threadId, itemId);
-    if (!output.open || !output.live) watch.openedAtMs = watch.lastOutputAtMs = null;
+    const { text } = port.readCommandOutput(threadId, itemId);
     // What the stream replays when it opens or reopens is old output.
-    else if (watch.openedAtMs === null) watch.openedAtMs = port.hostNowMs();
-    else if (output.text !== watch.text) watch.lastOutputAtMs = port.hostNowMs();
-    watch.text = output.text;
+    if (watch.openedAtMs !== null && text !== watch.text) watch.lastOutputAtMs = port.hostNowMs();
+    watch.text = text;
     scheduleUpdate();
   };
 
@@ -326,15 +331,23 @@ export function createWorkSession(port: WorkSessionPort) {
     const { threadId, itemId } = state;
     const key = JSON.stringify([threadId, itemId]);
     commands.add(key);
-    if (!outputs.has(key)) {
+    let watch = outputs.get(key);
+    if (watch === undefined) {
       const release = port.watchCommandOutput(threadId, itemId, () =>
         outputChanged(key, threadId, itemId),
       );
-      const { open, live, text } = port.readCommandOutput(threadId, itemId);
-      const openedAtMs = open && live ? hostNowMs : null;
-      outputs.set(key, { release, openedAtMs, lastOutputAtMs: null, text });
+      const { text } = port.readCommandOutput(threadId, itemId);
+      watch = { release, openedAtMs: null, lastOutputAtMs: null, text };
+      outputs.set(key, watch);
     }
-    const { openedAtMs, lastOutputAtMs } = outputs.get(key)!;
+    // Coverage starts when it is first seen open, and starts over after any break.
+    const following =
+      coverage.kind === "watched" &&
+      coverage.current &&
+      port.readCommandOutput(threadId, itemId).following;
+    if (!following) watch.openedAtMs = watch.lastOutputAtMs = null;
+    else watch.openedAtMs ??= hostNowMs;
+    const { openedAtMs, lastOutputAtMs } = watch;
     return readWork(coverage, {
       hostNowMs,
       output: openedAtMs === null ? null : { openedAtMs, lastOutputAtMs },
@@ -385,6 +398,7 @@ export function createWorkSession(port: WorkSessionPort) {
     if (watchOpened(graph)) ({ graph, records } = deriveGraph(summaries, family));
     const connected = port.isConnected();
     const hostNowMs = port.hostNowMs();
+    if (connected || shownNowMs === null) shownNowMs = hostNowMs;
     const commands = new Set<string>();
     const entries: WorkMonitorEntry[] = [];
     for (const node of graph.nodes.values()) {
@@ -402,7 +416,6 @@ export function createWorkSession(port: WorkSessionPort) {
       release();
     }
     noticeState = nextWorkNotices(noticeState, entries);
-    if (noticeState.began.length > 0) port.announce(noticeState.began, graph);
     const coverage = summarizeWorkCoverage(entries);
     snapshot = {
       graph,
@@ -416,7 +429,7 @@ export function createWorkSession(port: WorkSessionPort) {
       ),
       family: family.read,
       connected,
-      hostNowMs,
+      hostNowMs: shownNowMs,
       responsiveness: tracker.read(),
       stamps: new Map([
         [SUMMARIES, summaries.sequence],
@@ -431,6 +444,7 @@ export function createWorkSession(port: WorkSessionPort) {
         hostNowMs,
       ),
     );
+    if (noticeState.began.length > 0) port.announce(noticeState.began, snapshot);
     for (const listener of listeners) listener();
   }
 
@@ -463,7 +477,7 @@ export function createWorkSession(port: WorkSessionPort) {
     tracker = createWorkResponsiveness();
     noticeState = NO_WORK_NOTICES;
     workflow = undefined;
-    descendants = derived = snapshot = null;
+    descendants = derived = snapshot = shownNowMs = null;
     uncertainUntilMs = 0;
   };
 

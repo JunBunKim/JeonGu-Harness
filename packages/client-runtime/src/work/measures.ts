@@ -8,7 +8,7 @@ import type {
 import type { WorkGraph, WorkNode, WorkRun } from "./graph.ts";
 
 /** Long enough for a comparison, short enough that a request rarely needs history loaded for it. */
-export const WORK_WINDOW_MS = 5 * 60_000;
+const WORK_WINDOW_MS = 5 * 60_000;
 
 const spanMs = (startMs: number | null, endMs: number | null): number | null =>
   startMs === null || endMs === null || endMs < startMs ? null : endMs - startMs;

@@ -1,7 +1,7 @@
 import type { WorkObservation, WorkWait } from "./threadWork.ts";
 
 /** A conservative reminder. It never proves a hang and never ends work. */
-export const QUIET_AFTER_MS = 15 * 60_000;
+const QUIET_AFTER_MS = 15 * 60_000;
 /** A record stamped further ahead of the host's clock than this cannot be aged. */
 const CLOCK_TOLERANCE_MS = 60_000;
 

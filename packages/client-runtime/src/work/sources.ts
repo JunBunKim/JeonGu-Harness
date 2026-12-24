@@ -49,6 +49,8 @@ export interface WorkSources {
   readonly leadShell: Shell | null;
   /** Synchronized detail: the lead's, and that of the agents the viewer has open. */
   readonly details: ReadonlyMap<ThreadId, ThreadStructure>;
+  /** Details whose stream is not current while the summaries are, so a summary knows the state. */
+  readonly staleDetails?: ReadonlySet<ThreadId>;
   /** Every authorized row under the lead the client holds; summaries only. */
   readonly shells: ReadonlyArray<Shell>;
   /** False while the family read is pending, failed or unsupported, so agents may be missing. */
@@ -155,6 +157,7 @@ const EMPTY_NODE = {
   currentTask: null,
   questions: [],
   failure: null,
+  failureClass: null,
   gaps: [],
   checks: [],
   runs: [],
@@ -162,6 +165,13 @@ const EMPTY_NODE = {
 
 const failureText = (message: string | null | undefined, resolve: M) =>
   message?.trim() || resolve(msg("Failed, with no reason recorded"));
+
+function recordedFailureClass(projection: ThreadStructure, run: ThreadRun | null) {
+  const last = projection.turnItems.findLast(
+    (item) => item.type === "error" && item.runId === run?.id,
+  );
+  return last?.type === "error" ? last.failure.class : null;
+}
 
 function detailNode(
   key: string,
@@ -198,13 +208,12 @@ function detailNode(
     phase: work.phase,
     reportedDone: work.phase === "completed",
     currentTask: newestFirst(records)[0]?.title ?? null,
-    questions: pendingRunRequests(projection, work.run).map((request) => ({
-      key: request.id,
-      kind: request.kind === "user_input" ? "question" : "approval",
-      requestId: request.id,
-      askedAtMs: epochMs(request.createdAt),
-    })),
+    questions: eitherQuestions(
+      pendingRunRequests(projection, work.run).map(questionOf),
+      shell === null ? [] : shellQuestions(shell),
+    ),
     failure: work.phase === "failed" ? failureText(failure?.title, resolve) : null,
+    failureClass: work.phase === "failed" ? recordedFailureClass(projection, work.run) : null,
     gaps: attemptGaps(runs),
     checks: pullRequestChecks(shell ?? thread, epochMs(work.run?.startedAt), resolve),
     runs,
@@ -237,17 +246,28 @@ function shellPhase(shell: Shell): WorkPhase {
   }
 }
 
+const questionOf = (
+  request: Pick<NonNullable<Shell["pendingRuntimeRequest"]>, "id" | "kind" | "createdAt">,
+): WorkQuestion => ({
+  key: request.id,
+  kind: request.kind === "user_input" ? "question" : "approval",
+  requestId: request.id,
+  askedAtMs: epochMs(request.createdAt),
+});
+
+/** A loaded window can lack the row a question hangs on, so a question in either record shows. */
+const eitherQuestions = (
+  detail: ReadonlyArray<WorkQuestion>,
+  summary: ReadonlyArray<WorkQuestion>,
+): ReadonlyArray<WorkQuestion> => {
+  const known = new Set(detail.map((question) => question.key));
+  return [...detail, ...summary.filter((question) => !known.has(question.key))];
+};
+
 function shellQuestions(shell: Shell): ReadonlyArray<WorkQuestion> {
   const request = shell.pendingRuntimeRequest;
   if (request !== null) {
-    return [
-      {
-        key: request.id,
-        kind: request.kind === "user_input" ? "question" : "approval",
-        requestId: request.id,
-        askedAtMs: epochMs(request.createdAt),
-      },
-    ];
+    return [questionOf(request)];
   }
   return backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? [])
     ? [{ key: `${shell.id}:user-action`, kind: "question", requestId: null, askedAtMs: null }]
@@ -354,6 +374,7 @@ function shellNode(
     questions: newer && !live ? [] : shellQuestions(shell),
     failure:
       phase === "failed" ? failureText(shell.lastError ?? record?.result ?? null, resolve) : null,
+    failureClass: phase === "failed" ? (shell.lastErrorClass ?? null) : null,
     checks: pullRequestChecks(shell, startedAtMs, resolve),
     runs:
       runId === null
@@ -584,7 +605,8 @@ export function deriveWorkGraph(input: WorkSources): WorkGraph {
     const key = threadWorkKey(id);
     const known = nodes.get(key);
     const isLead = id === threadId;
-    const node = detailNode(
+    const shell = isLead ? input.leadShell : (shellsById.get(id) ?? null);
+    const loaded = detailNode(
       key,
       isLead
         ? leadPlace
@@ -594,9 +616,13 @@ export function deriveWorkGraph(input: WorkSources): WorkGraph {
           },
       environmentId,
       detail,
-      isLead ? input.leadShell : (shellsById.get(id) ?? null),
+      shell,
       resolve,
     );
+    const node =
+      shell !== null && input.staleDetails?.has(id)
+        ? { ...loaded, ...currentState(shellNode(environmentId, shell, null, undefined, resolve)) }
+        : loaded;
     nodes.set(
       key,
       isLead && leadStep !== undefined
@@ -612,8 +638,17 @@ export function deriveWorkGraph(input: WorkSources): WorkGraph {
   });
 }
 
+const currentState = (node: WorkNode) => ({
+  phase: node.phase,
+  reportedDone: node.reportedDone,
+  questions: node.questions,
+  failure: node.failure,
+  failureClass: node.failureClass,
+  endedAtMs: node.endedAtMs,
+});
+
 /** Whether the message that started the request is loaded, and so every row after it. */
-export function requestLoaded(projection: ThreadStructure): boolean {
+function requestLoaded(projection: ThreadStructure): boolean {
   const [first] = requestRuns(projection);
   return (
     first === undefined ||
