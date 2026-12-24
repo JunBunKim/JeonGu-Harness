@@ -42,9 +42,11 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import { checkPrompt } from "../../../peer/automaticDelegation.ts";
 import {
   CheckCapacity,
+  checkCapacityLayer,
   InspectTest,
   inspectTestLayer,
   type TestInspector,
+  WindowsCommitAvailableBytes,
 } from "../../../peer/checkCapacity.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -972,6 +974,79 @@ it.live("a linked check revalidates the exact test, dependencies and budget befo
       expect(launched).toHaveLength(1);
     }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("CheckCapacity enforces 4 GiB physical RAM and 5 GiB Windows commit floors", () =>
+  Effect.gen(function* () {
+    const GiB = 1024 ** 3;
+    const probe = (input: {
+      readonly availableMemoryBytes: number;
+      readonly commitBytes?: number | null;
+      readonly platform?: NodeJS.Platform;
+      readonly ageMs?: number;
+      readonly cpuUtilization?: number | null;
+      readonly pressure?: Partial<{
+        readonly memory: "none" | "elevated" | "severe";
+        readonly cpu: "none" | "elevated" | "severe";
+        readonly disk: "none" | "elevated" | "severe";
+        readonly io: "none" | "elevated" | "severe";
+      }>;
+    }) => {
+      const resources = Layer.succeed(HostResources.HostResources, {
+        read: Effect.map(DateTime.now, (now) => ({
+          sampledAt: DateTime.toEpochMillis(now) - (input.ageMs ?? 0),
+          cpuCount: 4,
+          totalMemoryBytes: 16 * GiB,
+          availableMemoryBytes: input.availableMemoryBytes,
+          cpuUtilization: input.cpuUtilization === undefined ? 0.2 : input.cpuUtilization,
+        })),
+        pressure: Stream.empty,
+        readPressure: Effect.succeed({
+          memory: input.pressure?.memory ?? "none",
+          cpu: input.pressure?.cpu ?? "none",
+          disk: input.pressure?.disk ?? "none",
+          io: input.pressure?.io ?? "none",
+          diskFreeBytes: null,
+          heaviestAgents: [],
+        }),
+      });
+      const layer = checkCapacityLayer.pipe(
+        Layer.provide(resources),
+        Layer.provide(Layer.succeed(HostProcess.Platform, input.platform ?? "win32")),
+        Layer.provide(
+          Layer.succeed(
+            WindowsCommitAvailableBytes,
+            Effect.succeed(input.commitBytes === undefined ? 5 * GiB : input.commitBytes),
+          ),
+        ),
+      );
+      return Effect.flatten(CheckCapacity).pipe(Effect.provide(layer));
+    };
+
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, commitBytes: 5 * GiB })).toBe(true);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB - 1, commitBytes: 5 * GiB })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, commitBytes: 5 * GiB - 1 })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, commitBytes: null })).toBe(false);
+    expect(
+      yield* probe({ availableMemoryBytes: 4 * GiB, commitBytes: null, platform: "linux" }),
+    ).toBe(true);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, ageMs: 15_001 })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, ageMs: -1 })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, cpuUtilization: 0.9 })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, cpuUtilization: null })).toBe(false);
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, pressure: { memory: "elevated" } })).toBe(
+      false,
+    );
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, pressure: { cpu: "elevated" } })).toBe(
+      false,
+    );
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, pressure: { disk: "elevated" } })).toBe(
+      false,
+    );
+    expect(yield* probe({ availableMemoryBytes: 4 * GiB, pressure: { io: "elevated" } })).toBe(
+      false,
+    );
+  }),
 );
 
 it.effect("a fresh linked delegation checks live model quotas but an accepted launch replays", () =>

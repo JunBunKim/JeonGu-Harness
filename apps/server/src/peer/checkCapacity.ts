@@ -9,12 +9,13 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
-import { configureMemory } from "../../../../scripts/lib/workload-memory.ts";
+import { configureMemory, startHeadroomMiB } from "../../../../scripts/lib/workload-memory.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { cleanRevision, invalidCheck } from "./automaticDelegation.ts";
 
-const minimum = 6 * 1024 ** 3;
+const minimumPhysicalBytes = startHeadroomMiB.physical * 1024 ** 2;
+const minimumWindowsCommitBytes = startHeadroomMiB.commit * 1024 ** 2;
 const maxMetadataBytes = 16 * 1024 * 1024;
 const yamlLine = /^( *)(?:- (.+)|("[^"]*"|'[^']*'|[^\s"'#-].*?):(?: (.+))?)$/u;
 
@@ -30,11 +31,6 @@ const windowsCommitAvailableBytes = Effect.try({
   },
   catch: () => null,
 }).pipe(Effect.orElseSucceed(() => null));
-
-const windowsCommitAvailable = Effect.map(
-  windowsCommitAvailableBytes,
-  (bytes) => bytes !== null && bytes >= minimum,
-);
 
 const sha256Hex = (data: Uint8Array) =>
   Effect.promise(async () =>
@@ -174,11 +170,17 @@ export const canRunCheck = Effect.fn("CheckCapacity.canRunCheck")(
   Effect.orElseSucceed(() => false),
 );
 
-const checkCapacityLayer = Layer.effect(
+export class WindowsCommitAvailableBytes extends Context.Reference<Effect.Effect<number | null>>(
+  "t3/peer/WindowsCommitAvailableBytes",
+  { defaultValue: () => windowsCommitAvailableBytes },
+) {}
+
+export const checkCapacityLayer = Layer.effect(
   CheckCapacity,
   Effect.gen(function* () {
     const host = yield* HostResources.HostResources;
     const platform = yield* HostProcess.Platform;
+    const readCommitBytes = yield* WindowsCommitAvailableBytes;
     return Effect.gen(function* () {
       const [sample, pressure] = yield* Effect.all([host.read, host.readPressure], {
         concurrency: "unbounded",
@@ -187,7 +189,7 @@ const checkCapacityLayer = Layer.effect(
       if (!(
         age >= 0 &&
         age <= 15000 &&
-        sample.availableMemoryBytes >= minimum &&
+        sample.availableMemoryBytes >= minimumPhysicalBytes &&
         sample.cpuUtilization !== null &&
         sample.cpuUtilization >= 0 &&
         sample.cpuUtilization < 0.9 &&
@@ -197,7 +199,9 @@ const checkCapacityLayer = Layer.effect(
         pressure.io === "none"
       ))
         return false;
-      return platform !== "win32" || (yield* windowsCommitAvailable);
+      if (platform !== "win32") return true;
+      const commitBytes = yield* readCommitBytes.pipe(Effect.orElseSucceed(() => null));
+      return commitBytes !== null && commitBytes >= minimumWindowsCommitBytes;
     }).pipe(Effect.orElseSucceed(() => false));
   }),
 );

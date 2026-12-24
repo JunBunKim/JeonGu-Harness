@@ -5,6 +5,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 const reserve = { physical: 3072, commit: 4096 };
+const minimumMarginMiB = 1024;
+export const startHeadroomMiB = {
+  physical: reserve.physical + minimumMarginMiB,
+  commit: reserve.commit + minimumMarginMiB,
+} as const;
 type Peak = { privateMiB: number; commitMiB: number };
 type Reading = { physical: number; commit: number; elapsed: number };
 type Work = "vitest" | "node" | "check" | "build" | "large" | "setup";
@@ -30,7 +35,7 @@ export function requireHeadroom(reading: Reading) {
 
 function margin(peak: number) {
   if (!Number.isFinite(peak) || peak <= 0) throw new Error("Invalid Windows memory measurement.");
-  return Math.max(1024, Math.ceil((peak * 1.25) / 256) * 256);
+  return Math.max(minimumMarginMiB, Math.ceil((peak * 1.25) / 256) * 256);
 }
 export function chooseWorkers(
   reading: Reading,
