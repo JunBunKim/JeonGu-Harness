@@ -6,8 +6,10 @@ import { assert, it } from "@effect/vitest";
 import { EventId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -68,13 +70,19 @@ const setup = Effect.gen(function* () {
         total + (NodeFS.statSync(file + suffix, { throwIfNoEntry: false })?.size ?? 0),
       0,
     );
-  return { file, server, bytes };
+  const records = () => {
+    const database = new NodeSqlite.DatabaseSync(file, { readOnly: true });
+    const row = database.prepare("SELECT COUNT(*) AS count FROM trace_records").get();
+    database.close();
+    return Number(row?.["count"]);
+  };
+  return { file, server, bytes, records };
 });
 
 it.layer(NodeServices.layer)("RunDiagnosticsStore", (it) => {
   it.effect("keeps trace details across a restart for a day, and reports an unclean stop", () =>
     Effect.gen(function* () {
-      const { file, server } = yield* setup;
+      const { file, server, records } = yield* setup;
       yield* server((store) =>
         Effect.gen(function* () {
           store.committed(threadId, { sequence: 7, eventId: EventId.make("event:7") });
@@ -113,12 +121,13 @@ it.layer(NodeServices.layer)("RunDiagnosticsStore", (it) => {
       const expired = yield* server(read);
       assert.isUndefined(expired.link);
       assert.deepStrictEqual(expired.skipped, []);
+      assert.strictEqual(records(), 0);
     }),
   );
 
   it.effect("stays within its record and byte limits, dropping routine details first", () =>
     Effect.gen(function* () {
-      const { file, server, bytes } = yield* setup;
+      const { server, bytes, records } = yield* setup;
       const { RUN_DIAGNOSTICS_MAX_BYTES, RUN_DIAGNOSTICS_MAX_RECORDS } = RunDiagnosticsStore;
       const fill = Effect.fnUntraced(function* (
         store: RunDiagnosticsStore.RunDiagnosticsStore["Service"],
@@ -134,13 +143,6 @@ it.layer(NodeServices.layer)("RunDiagnosticsStore", (it) => {
         }
         return peak;
       });
-      const records = () => {
-        const database = new NodeSqlite.DatabaseSync(file, { readOnly: true });
-        const row = database.prepare("SELECT COUNT(*) AS count FROM trace_records").get();
-        database.close();
-        return Number(row?.["count"]);
-      };
-
       yield* server((store) =>
         Effect.gen(function* () {
           store.offer(link("event:start", START));
@@ -204,15 +206,37 @@ it.layer(NodeServices.layer)("RunDiagnosticsStore", (it) => {
           ]);
           assert.deepStrictEqual([...kept.keys()], ["event:finish"]);
           assert.strictEqual(yield* store.recordedSince, START + 1);
+        }),
+      );
 
-          yield* TestClock.adjust("1 minute");
+      yield* TestClock.adjust("1 minute");
+      yield* server((store) =>
+        Effect.gen(function* () {
+          yield* store.flush;
+          assert.strictEqual(yield* store.recordedSince, START + 1);
           const other = new NodeSqlite.DatabaseSync(file);
           other.exec("BEGIN IMMEDIATE");
-          store.offer(link("event:locked", START + 2));
-          yield* store.flush;
-          other.exec("ROLLBACK");
+          let locked = true;
+          // The first loss ends the lock, so a batch tried after it would be saved.
+          const unlock = Logger.make(() => {
+            if (locked) other.exec("ROLLBACK");
+            locked = false;
+          });
+          const backlog = Array.from(
+            { length: RunDiagnosticsStore.RUN_DIAGNOSTICS_MAX_QUEUED },
+            (_, index) => link(`event:locked:${index}`, START + 2),
+          );
+          for (const entry of backlog) store.offer(entry);
+          yield* Effect.gen(function* () {
+            const reader = yield* Effect.forkChild(store.flush, { startImmediately: true });
+            yield* Fiber.interrupt(reader);
+            assert.isTrue(locked, "a reader can stop waiting for a write in progress");
+            yield* store.flush;
+          }).pipe(Effect.provide(Logger.layer([unlock])));
+          assert.isFalse(locked);
           other.close();
-          assert.strictEqual((yield* store.links([EventId.make("event:locked")])).size, 0);
+          const saved = yield* store.links(backlog.map((entry) => entry.eventId));
+          assert.strictEqual(saved.size, 0);
           assert.strictEqual(yield* store.recordedSince, START + 61_000);
           store.offer(link("event:after", START + 61_000));
           yield* store.flush;

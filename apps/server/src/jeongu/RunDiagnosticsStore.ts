@@ -14,6 +14,8 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -47,6 +49,8 @@ const MAX_KEY_LENGTH = 512;
 const FLUSH_DELAY = Duration.millis(250);
 const IDLE_PRUNE_INTERVAL = Duration.minutes(15);
 const MAX_ANCHORED_THREADS = 1_024;
+// Only another program can hold the file's lock. One read can wait this long several times over.
+const BUSY_TIMEOUT_MS = 100;
 const SHUTDOWN_FLUSH_TIMEOUT = Duration.seconds(2);
 const RETENTION_MS = Duration.toMillis(RUN_DIAGNOSTICS_RETENTION);
 
@@ -233,6 +237,7 @@ const open = Effect.fnUntraced(function* (filename: string, scope: Scope.Scope, 
   // Without a clean stop, whatever was still queued then is gone.
   const recordedSince = recording?.stopped_cleanly === 1 ? recording.recorded_since : now;
   yield* sql`UPDATE recording SET recorded_since = ${recordedSince}, stopped_cleanly = 0`;
+  yield* sql.unsafe(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   return { sql, recordedSince, count: stored?.count ?? 0 };
 });
 
@@ -252,7 +257,6 @@ const make = Effect.gen(function* () {
   let stopped = false;
   let count = 0;
   let recordedSince = 0;
-  let savedSince = 0;
   const markGap = (at: number) => {
     recordedSince = Math.max(recordedSince, at);
   };
@@ -380,13 +384,6 @@ const make = Effect.gen(function* () {
     count += inserted.length;
   });
 
-  const saveSince = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
-    if (savedSince === recordedSince) return;
-    const since = recordedSince;
-    yield* sql`UPDATE recording SET recorded_since = ${since}`;
-    savedSince = since;
-  });
-
   let warned = false;
   const recordLoss = Effect.gen(function* () {
     markGap(yield* Clock.currentTimeMillis);
@@ -395,21 +392,24 @@ const make = Effect.gen(function* () {
     yield* Effect.logWarning("Some run diagnostics could not be saved on this machine.");
   });
 
-  // Each batch is tried once: a failed one is a recorded gap, not a retry against a bad disk.
+  // A failed batch takes the rest of the queue with it as one recorded gap. Trying each of them
+  // against a locked file or a bad disk would keep readers and shutdown waiting for every one.
   const writeQueued = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
     while (true) {
       const batch = queued.splice(0, WRITE_ROWS);
-      if (!Arr.isArrayNonEmpty(batch)) break;
-      yield* write(sql, batch).pipe(Effect.catchCause(() => recordLoss));
+      if (!Arr.isArrayNonEmpty(batch)) return;
+      const exit = yield* Effect.exit(write(sql, batch));
+      if (Exit.isSuccess(exit)) continue;
+      queued = [];
+      return yield* recordLoss;
     }
-    yield* saveSince(sql).pipe(Effect.catchCause(() => recordLoss));
   });
-  // Waiting stays interruptible, so a reader's timeout holds even while the file is opening.
+  // A request to the file always runs to its end. In a fiber of its own, whoever waits can stop.
+  const apart = <A, E>(request: Effect.Effect<A, E>) =>
+    Effect.flatMap(Effect.forkDetach(request), Fiber.join);
   const flush = Deferred.await(opened).pipe(
     Effect.flatMap((sql) =>
-      sql === undefined
-        ? Effect.void
-        : lock.withPermits(1)(Effect.uninterruptible(writeQueued(sql))),
+      sql === undefined ? Effect.void : apart(lock.withPermits(1)(writeQueued(sql))),
     ),
     Effect.withTracerEnabled(false),
   );
@@ -418,9 +418,16 @@ const make = Effect.gen(function* () {
     stopped = true;
     yield* flush;
     const sql = yield* Deferred.await(opened);
-    if (sql !== undefined) yield* sql`UPDATE recording SET stopped_cleanly = 1`;
+    if (sql === undefined) return;
+    yield* sql`UPDATE recording SET recorded_since = ${recordedSince}, stopped_cleanly = 1`;
   }).pipe(
     Effect.timeout(SHUTDOWN_FLUSH_TIMEOUT),
+    // A write that outlasts the wait ends with the batch in hand.
+    Effect.ensuring(
+      Effect.sync(() => {
+        queued = [];
+      }),
+    ),
     Effect.withTracerEnabled(false),
     Effect.ignoreCause,
   );
@@ -428,24 +435,25 @@ const make = Effect.gen(function* () {
   yield* Effect.gen(function* () {
     const directory = path.join(stateDir, "caches");
     yield* fileSystem.makeDirectory(directory, { recursive: true });
+    const client = yield* Scope.fork(scope);
     const store = yield* open(
       path.join(directory, RUN_DIAGNOSTICS_FILENAME),
-      scope,
+      client,
       yield* Clock.currentTimeMillis,
-    );
+      // A refused file is let go now, not when the server stops.
+    ).pipe(Effect.onError((cause) => Scope.close(client, Exit.failCause(cause))));
     count = store.count;
-    savedSince = store.recordedSince;
     markGap(store.recordedSince);
     // Added after the client, so it runs while the client is still open.
     yield* Scope.addFinalizer(scope, shutdown);
     yield* Deferred.succeed(opened, store.sql);
     while (true) {
+      yield* prune(store.sql).pipe(lock.withPermits(1), Effect.ignoreCause);
       yield* Queue.take(wake).pipe(
         Effect.andThen(Effect.sleep(FLUSH_DELAY)),
         Effect.timeoutOption(IDLE_PRUNE_INTERVAL),
       );
       yield* flush;
-      yield* prune(store.sql).pipe(lock.withPermits(1), Effect.ignoreCause);
     }
   }).pipe(
     Effect.catchCause((cause) => {
@@ -466,7 +474,7 @@ const make = Effect.gen(function* () {
     ) {
       yield* flush;
       const sql = yield* Deferred.await(opened);
-      return sql === undefined ? undefined : yield* use(sql, yield* Clock.currentTimeMillis);
+      return sql === undefined ? undefined : yield* apart(use(sql, yield* Clock.currentTimeMillis));
     },
     (effect) =>
       effect.pipe(
