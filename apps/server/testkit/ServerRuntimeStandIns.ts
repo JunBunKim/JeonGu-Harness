@@ -70,7 +70,11 @@ export const makeProviderInstance = (
  * for tests that run threads on stand-in providers. Workers that watch them see nothing change.
  */
 export const layerRuntimeStandIns = Layer.mergeAll(
-  Layer.mock(AnalyticsService)({ record: () => Effect.succeed(false), flush: Effect.void }),
+  Layer.mock(AnalyticsService)({
+    status: Effect.succeed({ effectiveTier: "off", configuredTier: "off" }),
+    record: () => Effect.succeed(false),
+    flush: Effect.void,
+  }),
   Layer.mock(CloudManagedEndpointRuntime)({}),
   Layer.mock(DeviceService)({}),
   Layer.mock(DocumentText)({}),
