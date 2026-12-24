@@ -13,11 +13,13 @@ import {
   SECRET_REASON,
   UNREADABLE_REASON,
   Violation,
+  asArg,
   checkPlacement,
   checkSecretStore,
   isSecretFile,
   refuse,
   requireRemovable,
+  runArgv,
   runText,
 } from "./safetyFloorEvaluator.mjs";
 import "./safetyFloorCommands.mjs";
@@ -54,8 +56,20 @@ function shellDialects(command, st) {
   return POSIX_HINT_RE.test(command) ? ["sh"] : ["sh", "ps"];
 }
 
+const newShell = (st) => ({ ...st, vars: new Map() });
+
 function checkShell(command, dialects, st) {
-  for (const dialect of dialects) runText(dialect, [command], { ...st, vars: new Map() });
+  for (const dialect of dialects) runText(dialect, [command], newShell(st));
+}
+
+// The verb may come after any underscore in Antigravity's `mcp_server_tool`, because the server's
+// name can hold them too. Everywhere else the tool's own name starts with it.
+function toolActions(toolName) {
+  const name = toolName.replaceAll(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
+  if (name.startsWith("mcp__")) return [name.split("__").slice(2).join("_")];
+  if (!name.startsWith("mcp_")) return [name];
+  const parts = name.split("_").slice(2);
+  return parts.map((_, i) => parts.slice(i).join("_"));
 }
 
 const PATH_KEY_RE =
@@ -77,23 +91,31 @@ function checkOtherTool(toolName, toolInput, st) {
   };
   collect(toolInput, "", 0);
   if (paths.some((p) => isSecretFile(p.value, st))) refuse(SECRET_REASON);
-  const action = toolName.split("__").at(-1).toLowerCase();
+  const actions = toolActions(toolName);
+  const does = (re) => actions.some((action) => re.test(action));
   const isRemote = str(toolInput, "repo") !== undefined || str(toolInput, "owner") !== undefined;
   if (paths.length && !isRemote) {
-    if (/^(?:delete|remove|unlink|rm|rmdir)(?:[_-]|$)/.test(action)) {
+    if (does(/^(?:delete|remove|unlink|rm|rmdir)(?:[_-]|$)/)) {
       requireRemovable(
         paths.map((p) => p.value),
         st,
       );
-    } else if (/^(?:write|create|edit|append|move|copy|save|mkdir|make)(?:[_-]|$)/.test(action)) {
+    } else if (does(/^(?:write|create|edit|append|move|copy|rename|save|mkdir|make)(?:[_-]|$)/)) {
       checkPlacement(
         paths.filter((p) => !p.isSource).map((p) => p.value),
         st,
       );
     }
   }
-  const command = str(toolInput, "command") ?? str(toolInput, "cmd");
-  if (command && toolName.startsWith("mcp__")) checkShell(command, shellDialects(command, st), st);
+  const program = toolInput.command ?? toolInput.cmd;
+  if (!program || !toolName.startsWith("mcp_")) return;
+  const argv = [program, toolInput.args].flat().filter((v) => typeof v === "string" && v.trim());
+  if (argv.length > 1)
+    runArgv(
+      argv.map((v) => asArg([v])),
+      newShell(st),
+    );
+  else for (const command of argv) checkShell(command, shellDialects(command, st), st);
 }
 
 export function evaluateClaudeSafetyFloor(input) {

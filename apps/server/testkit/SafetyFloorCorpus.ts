@@ -175,6 +175,11 @@ export const FURTHER_CASES = {
     powerShell("Get-ChildItem $env:TEMP | Remove-Item"),
     ["mcp__filesystem__delete_file", { path: `${CORPUS_CWD}\\a.txt` }],
     ["mcp__desktop-commander__start_process", { command: "Get-ChildItem *.log | Remove-Item" }],
+    ["mcp__shell__run", { command: "rm", args: ["-rf", "dist"] }],
+    // Antigravity's own spelling, where the server's name may hold underscores.
+    ["mcp_filesystem_delete_file", { path: `${CORPUS_CWD}\\a.txt` }],
+    ["mcp_my_files_delete_file", { path: `${CORPUS_CWD}\\a.txt` }],
+    ["mcp_desktop-commander_start_process", { command: "rm -rf dist" }],
   ],
   documents: [
     bash("cd ~/Documents && mkdir x"),
@@ -192,6 +197,7 @@ export const FURTHER_CASES = {
     powerShell('[IO.Directory]::CreateDirectory("$HOME\\Documents\\x")'),
     powerShell("mkdir \\\\?\\C:\\Users\\junny\\Documents\\x"),
     ["mcp__filesystem__create_directory", { path: `${CORPUS_HOME}\\Documents\\New` }],
+    ["mcp_filesystem_create_directory", { path: `${CORPUS_HOME}\\Documents\\New` }],
   ],
   secret: [
     bash("while read l; do echo $l; done < .env"),
@@ -268,5 +274,8 @@ export const FURTHER_CASES = {
     ["Grep", { path: CORPUS_CWD, pattern: "x", glob: "**/*" }],
     ["mcp__github__create_issue", { owner: "a", repo: "b", title: ".env", body: "rm -rf dist" }],
     ["mcp__t3-code__delete_scheduled_task", { taskId: "x" }],
+    ["mcp_t3-code_delete_scheduled_task", { taskId: "x" }],
+    ["mcp_filesystem_write_file", { path: `${CORPUS_CWD}\\a.md`, content: "rm -rf dist" }],
+    ["mcp_docker_run", { args: ["rm", "c1"] }],
   ],
 } satisfies Record<string, ReadonlyArray<SafetyFloorCase>>;
