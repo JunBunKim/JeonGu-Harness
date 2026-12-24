@@ -145,6 +145,16 @@ it.effect("materializes shared guard, merges hooks.json idempotently, and runs v
       return JSON.parse((r.stdout ?? "").trim()) as { decision?: string; reason?: string };
     };
     const sh = (CommandLine: string) => ({ CommandLine });
+    const readFile = (path: string) => ({
+      ServerName: "filesystem",
+      ToolName: "read_file",
+      Arguments: { path },
+    });
+    const windowsOnly = [
+      ["norm", "run_command", sh("Get-ChildItem *.log | % { Remove-Item $_ }"), true],
+      ["norm", "run_command", sh("mkdir $HOME\\Documents\\NewProj"), true],
+      ["norm", "run_command", sh("Get-ChildItem | Where-Object { $_.Key -eq 'a' }"), false],
+    ] as const;
     for (const [tid, name, args, deny] of [
       ["norm", "read_file", { Path: ".env" }, true],
       [undefined, "view_file", { AbsolutePath: "~/.codex/auth.json" }, true],
@@ -154,6 +164,12 @@ it.effect("materializes shared guard, merges hooks.json idempotently, and runs v
       [undefined, "replace_file_content", { TargetFile: docsAt("NewProj", "a.ts") }, true],
       ["norm", "run_command", sh("rm -rf build"), true],
       [undefined, "run_command", sh("echo x > .env >> .gitignore"), true],
+      ["norm", "run_command", sh("if [ -d build ]; then (rm -rf build); fi"), true],
+      ["norm", "run_command", sh("git clone https://example.com/y ~/Documents/y"), true],
+      ["norm", "call_mcp_tool", readFile(".env"), true],
+      ["norm", "call_mcp_tool", readFile("src/env.ts"), false],
+      ["norm", "run_command", sh("cat > a.md <<'EOF'\nrm -rf dist\ncat .env\nEOF"), false],
+      ...(win ? windowsOnly : []),
       ["norm", "read_file", { Path: ".env.example" }, false],
       ["norm", "write_file", { Path: docsAt("ExistingDir", "notes.md") }, false],
       ["norm", "write_file", { Path: docsAt("UNIFIED AI DOCUMENTS", "NewProj", "plan.md") }, false],
