@@ -226,7 +226,7 @@ function ThreadWork({ threadRef, shown }: { threadRef: ScopedThreadRef; shown: b
             }
             onFocus={session.focus}
             onOpenThread={openThread}
-            onLoadEarlier={(threadId) => void loadEarlier({ environmentId, input: { threadId } })}
+            onLoadEarlier={(input) => void loadEarlier({ environmentId, input })}
             onRetryFamily={() => retryWorkFamily(threadRef)}
             onOpenEnvironmentDiagnostics={
               readsDiagnostics && config !== undefined

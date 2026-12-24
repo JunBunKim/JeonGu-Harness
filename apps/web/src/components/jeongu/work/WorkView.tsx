@@ -13,8 +13,8 @@ import {
   workStateLabel,
   workStatusCount,
 } from "@t3tools/client-runtime/work/labels";
+import type { EarlierWorkPage } from "@t3tools/client-runtime/work/records";
 import type { WorkSnapshot } from "@t3tools/client-runtime/work/session";
-import type { ThreadId } from "@t3tools/contracts";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { Fragment, useId, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -47,7 +47,7 @@ export interface WorkViewProps extends Pick<
 > {
   readonly snapshot: WorkSnapshot;
   readonly onFocus: (key: string) => void;
-  readonly onLoadEarlier: (threadId: ThreadId) => void;
+  readonly onLoadEarlier: (input: EarlierWorkPage["input"]) => void;
   readonly onRetryFamily: () => void;
   /** Loads the steps of the workflow run this chat is a step of; null when there is none. */
   readonly workflow: ReactNode;

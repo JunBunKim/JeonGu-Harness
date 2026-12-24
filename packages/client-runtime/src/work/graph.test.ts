@@ -22,7 +22,8 @@ import {
   workShortcuts,
   workStatuses,
 } from "./graph.ts";
-import { threadWorkRecords } from "./records.ts";
+import { EMPTY_THREAD_HISTORY_META } from "../state/threadHistoryMerge.ts";
+import { earlierWorkPages, threadWorkRecords } from "./records.ts";
 import { agentForks, deriveWorkGraph, threadWorkKey } from "./sources.ts";
 import { workflowWorkNodes } from "./workflowSource.ts";
 import {
@@ -377,6 +378,31 @@ describe("deriveWorkGraph", () => {
       leadKey,
       null,
     ]);
+  });
+});
+
+describe("earlierWorkPages", () => {
+  it("asks for the newest gap by its seam, also when no older history is left", () => {
+    const graph = deriveWorkGraph(sources({ shells: [childShell("a", leadId)] }));
+    const seam = (id: string, ordinal: number) => ({
+      seamItemId: editItem("lead-run", id, 1).id,
+      ordinal,
+      afterOrdinal: ordinal - 5,
+      cursor: `before-${id}`,
+    });
+    const pages = (history: Partial<typeof EMPTY_THREAD_HISTORY_META>) =>
+      earlierWorkPages(
+        [...graph.nodes.values()],
+        new Map([[leadId, { ...EMPTY_THREAD_HISTORY_META, ...history }]]),
+      );
+    const gaps = [seam("older", 10), seam("newer", 30)];
+    for (const hasMoreHistory of [false, true]) {
+      expect(pages({ hasMoreHistory, gaps })).toMatchObject([
+        { node: { key: leadKey }, input: { threadId: leadId, gapSeamItemId: "newer" } },
+      ]);
+    }
+    expect(pages({ hasMoreHistory: true })[0]!.input).toEqual({ threadId: leadId });
+    expect(pages({})).toEqual([]);
   });
 });
 

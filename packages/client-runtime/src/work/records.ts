@@ -11,6 +11,7 @@ import { mSource, msg, type M } from "gt-i18n";
 import type { ThreadStructure, ThreadStructureTurnItem } from "../state/models.ts";
 import { formatSubagentDisplayTitle } from "../state/subagentDisplay.ts";
 import { promptTitle } from "../state/subagentRuntime.ts";
+import type { ThreadHistoryMeta } from "../state/threadHistoryMerge.ts";
 import { commandDisplayText } from "../work-log/commandLabel.ts";
 import type { WorkGraph, WorkNode } from "./graph.ts";
 import { epochMs } from "./threadWork.ts";
@@ -389,6 +390,38 @@ export function searchWorkRecords(
     return words.every((word) => text.includes(word));
   });
 }
+
+/** Records an opened agent still lacks, as the request that loads the next of them. */
+export interface EarlierWorkPage {
+  readonly node: WorkNode;
+  readonly input: { readonly threadId: ThreadId; readonly gapSeamItemId?: string };
+  readonly loading: boolean;
+  readonly error: string | null;
+}
+
+/**
+ * One page per opened agent, from the newest gap back. A gap loads only by its seam: without it the
+ * loader asks for what precedes the oldest row, which can be nothing.
+ */
+export const earlierWorkPages = (
+  nodes: ReadonlyArray<WorkNode>,
+  histories: ReadonlyMap<ThreadId, ThreadHistoryMeta>,
+): ReadonlyArray<EarlierWorkPage> =>
+  nodes.flatMap((node) => {
+    if (node.target === null || node.target.linkedLabel !== undefined) return [];
+    const { threadId } = node.target;
+    const history = histories.get(threadId);
+    const gap = history?.gaps?.at(-1);
+    if (history === undefined || (gap === undefined && !history.hasMoreHistory)) return [];
+    return [
+      {
+        node,
+        input: { threadId, ...(gap === undefined ? {} : { gapSeamItemId: gap.seamItemId }) },
+        loading: history.loading,
+        error: history.error,
+      },
+    ];
+  });
 
 export const newestFirst = (records: ReadonlyArray<WorkRecord>): ReadonlyArray<WorkRecord> =>
   records

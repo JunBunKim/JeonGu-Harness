@@ -6,9 +6,11 @@ import {
   type WorkNode,
 } from "@t3tools/client-runtime/work/graph";
 import {
+  earlierWorkPages,
   newestFirst,
   searchWorkRecords,
   WORK_RECORD_LABELS,
+  type EarlierWorkPage,
   type WorkRecord,
 } from "@t3tools/client-runtime/work/records";
 import type { ThreadHistoryMeta } from "@t3tools/client-runtime/state/threads";
@@ -35,7 +37,7 @@ interface WorkHistoryProps {
   readonly histories: ReadonlyMap<ThreadId, ThreadHistoryMeta>;
   readonly onLocate: (nodeKey: string) => void;
   readonly onOpenThread: (node: WorkNode) => void;
-  readonly onLoadEarlier: (threadId: ThreadId) => void;
+  readonly onLoadEarlier: (input: EarlierWorkPage["input"]) => void;
 }
 
 function RecordRow(props: {
@@ -126,6 +128,7 @@ export function WorkHistory(props: WorkHistoryProps) {
   const { graph, records, focusKey, histories } = props;
   const gt = useGT();
   const m = useMessages();
+  const pagesId = useId();
   const [scope, setScope] = useState<WorkHistoryScope>("branch");
   const [query, setQuery] = useState("");
   const [oldestFirst, setOldestFirst] = useState(false);
@@ -170,12 +173,7 @@ export function WorkHistory(props: WorkHistoryProps) {
     node.target && node.target.linkedLabel === undefined ? [node.target.threadId] : [],
   );
   const unopened = threads.filter((threadId) => !histories.has(threadId)).length;
-  const more = threads.flatMap((threadId) => {
-    const history = histories.get(threadId);
-    return history && (history.hasMoreHistory || (history.gaps?.length ?? 0) > 0)
-      ? [{ threadId, history }]
-      : [];
-  });
+  const more = earlierWorkPages(members, histories);
 
   return (
     <section aria-label={gt`History`} className="flex min-w-0 flex-col gap-2">
@@ -297,16 +295,25 @@ export function WorkHistory(props: WorkHistoryProps) {
         onPage={goTo}
       />
       <div className="flex flex-col gap-1.5 text-2xs text-muted-foreground empty:hidden">
-        {more.map(({ threadId, history }) => (
-          <div key={threadId} className="flex flex-wrap items-center gap-2">
-            <span>{history.error ?? <T>Earlier records of this agent are not loaded.</T>}</span>
+        {more.map(({ node, input, loading, error }) => (
+          <div key={node.key} className="flex flex-wrap items-center gap-2">
+            <span id={`${pagesId}-${node.key}`} className="min-w-0 wrap-break-word">
+              {more.length > 1 ? (
+                <>
+                  <bdi className="font-medium">{node.title}</bdi>
+                  {" · "}
+                </>
+              ) : null}
+              {error ?? <T>Earlier records of this agent are not loaded.</T>}
+            </span>
             <Button
               size="xs"
               variant="outline"
-              disabled={history.loading}
-              onClick={() => props.onLoadEarlier(threadId)}
+              aria-describedby={`${pagesId}-${node.key}`}
+              disabled={loading}
+              onClick={() => props.onLoadEarlier(input)}
             >
-              {history.loading ? <T>Loading…</T> : <T>Load earlier records</T>}
+              {loading ? <T>Loading…</T> : <T>Load earlier records</T>}
             </Button>
           </div>
         ))}
