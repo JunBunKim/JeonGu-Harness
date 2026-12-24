@@ -40,11 +40,23 @@ import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMoc
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import {
-  assembleGitReviewBrief,
+  assembleGitReviewBrief as assembleResolvedBrief,
   compactPreReviewOutput,
   containsReservedBriefSourceHeader,
   containsReservedPreReviewHeader,
+  resolveGitReview,
+  type AssembleGitReviewBriefOptions,
+  type ResolveGitReviewOptions,
 } from "./gitReviewBrief.ts";
+
+const assembleGitReviewBrief = (
+  input: OrchestratorMcpGitReviewInput,
+  allowedRoots: ReadonlyArray<string>,
+  options?: ResolveGitReviewOptions & AssembleGitReviewBriefOptions,
+) =>
+  resolveGitReview(input, allowedRoots, options).pipe(
+    Effect.flatMap((review) => assembleResolvedBrief(review, options)),
+  );
 
 const GUARD_SCRIPT =
   "C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-memory/_tools/git_diff_guard.py";
