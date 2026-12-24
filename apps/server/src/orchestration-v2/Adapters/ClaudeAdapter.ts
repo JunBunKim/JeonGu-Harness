@@ -2953,6 +2953,16 @@ const subagentInstructions =
       },
     });
 
+const CLAUDE_NATIVE_HELPER_TOOLS = ["Agent", "Workflow"];
+
+/** Permission rules that take `delegate_task` away: by name, or with every T3 or MCP tool. */
+const CLAUDE_DELEGATION_DENIALS = new Set([
+  "mcp__t3-code__delegate_task",
+  "mcp__t3-code",
+  "mcp__t3-code__*",
+  "mcp__*",
+]);
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
@@ -2980,6 +2990,7 @@ export function makeClaudeQueryOptions(input: {
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
+  readonly rolePolicy?: ProviderAdapter.WorkflowRolePolicy;
   readonly permissionMode?: PermissionMode;
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
@@ -3110,6 +3121,24 @@ export function makeClaudeQueryOptions(input: {
       ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
       : input.environment;
   const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
+  // Claude's own helpers never receive a custom system prompt, so a thread that has one loses them.
+  const disallowedTools =
+    input.systemPromptFileText === undefined
+      ? input.disallowedTools
+      : [...new Set([...(input.disallowedTools ?? []), ...CLAUDE_NATIVE_HELPER_TOOLS])];
+  const helpers =
+    input.systemPromptFileText === undefined
+      ? undefined
+      : input.rolePolicy?.readOnly === true ||
+          input.rolePolicy?.allowDelegation === false ||
+          [
+            ...(disallowedTools ?? []),
+            ...[extraArgs["disallowedTools"], extraArgs["disallowed-tools"]].flatMap(
+              (rules) => rules?.split(/[\s,]+/) ?? [],
+            ),
+          ].some((rule) => CLAUDE_DELEGATION_DENIALS.has(rule))
+        ? "none"
+        : "t3";
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -3131,7 +3160,7 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(disallowedTools === undefined ? {} : { disallowedTools: [...disallowedTools] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
@@ -3174,6 +3203,7 @@ export function makeClaudeQueryOptions(input: {
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
             : t3CodeOrchestrationInstructions({
+                helpers,
                 widgetRouting: input.homeWidgetsAvailable === true,
                 ...(input.browserToolsAvailable === undefined
                   ? {}
@@ -16856,6 +16886,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(queryPolicy.disallowedTools === undefined
               ? {}
               : { disallowedTools: queryPolicy.disallowedTools }),
+            ...(queryPolicy.rolePolicy === undefined ? {} : { rolePolicy: queryPolicy.rolePolicy }),
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),

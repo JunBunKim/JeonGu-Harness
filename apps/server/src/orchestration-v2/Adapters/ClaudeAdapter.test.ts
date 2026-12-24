@@ -60,8 +60,10 @@ import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSessi
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+  t3CodeOrchestrationSections,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -100,6 +102,7 @@ import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
 import { HomeWidgetToolkit } from "../../mcp/toolkits/homeWidgets/tools.ts";
 import { ThreadToolkit } from "../../mcp/toolkits/thread/tools.ts";
 import { WorktreeToolkit } from "../../mcp/toolkits/worktree/tools.ts";
+import { descriptorOf, layerLinkingEnvironment } from "../../peer/PeerLinks.testkit.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
@@ -1357,6 +1360,137 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
 
         const atLimit = yield* openWith(exactLimitPath);
         assert.equal(atLimit.prompt[0]!.length, 16_384);
+
+        const layerNoLinkedMachines = layerLinkingEnvironment(
+          descriptorOf("environment-laptop", "Laptop"),
+        );
+        // Every optional block is on, so helper advice added to any of them reaches these checks.
+        const openWithEveryBlock = (input: {
+          readonly systemPromptFile: string;
+          readonly linkedMachines: boolean;
+          readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
+          readonly launchArgs?: string;
+        }) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const h = yield* makeClaudeHarness({
+                settings: {
+                  ...DEFAULT_CLAUDE_SETTINGS,
+                  systemPromptFile: input.systemPromptFile,
+                  launchArgs: input.launchArgs ?? "",
+                },
+                runtimePolicy: {
+                  cwd: "/workspace",
+                  workspace: {
+                    folders: [{ name: "api", path: "/repos/api", isGitRepository: true }],
+                    extraRoots: ["/repos/api"],
+                  },
+                  ...input.runtimePolicy,
+                },
+              });
+              yield* (yield* McpProviderSessions.McpProviderSessions).set(
+                makeMcpSession(h.threadId, {
+                  capabilities: new Set(["orchestration", "preview", "device"]),
+                }),
+              );
+              yield* h.runtime.startTurn({
+                ...(yield* h.buildTurnInput("Get a second opinion")),
+                agentFeedback: "auto",
+              });
+              const opts = h.claude.latestOptions()!;
+              const sp = opts.systemPrompt;
+              const text =
+                typeof sp === "object" && "append" in sp
+                  ? sp.append!
+                  : expectCustom(opts).prompt.join("\n\n");
+              for (const block of [
+                "<workspace_folders>",
+                "<pull_request_linking>",
+                "`t3_feedback`",
+                "`t3_widget_set`",
+                "## T3 Code browser",
+                "## T3 Code devices",
+              ]) {
+                assert.include(text, block);
+              }
+              return { text, blocked: opts.disallowedTools };
+            }),
+          ).pipe(
+            Effect.provide(
+              Layer.merge(
+                FeatureFlags.layerTest({ homeWidgets: true }),
+                // Without the link service the adapter shows the block; a service with no links hides it.
+                input.linkedMachines ? Layer.empty : layerNoLinkedMachines,
+              ),
+            ),
+          );
+        const delegateTask = "mcp__t3-code__delegate_task";
+
+        for (const linkedMachines of [true, false]) {
+          const native = yield* openWithEveryBlock({ systemPromptFile: "", linkedMachines });
+          assert.isUndefined(native.blocked);
+          assert.include(native.text, t3CodeOrchestrationSections(true)[0]!);
+          assert.equal(native.text.includes("t3_thread_handoff"), linkedMachines);
+
+          for (const [runtimePolicy, blocked] of [
+            [{}, []],
+            [{ rolePolicy: { disallowedTools: ["WebFetch"] } }, ["WebFetch"]],
+            [{ interactionMode: "plan" }, ClaudeAdapter.CLAUDE_INTERROGATE_DISALLOWED_TOOLS],
+          ] as const) {
+            const delegating = yield* openWithEveryBlock({
+              systemPromptFile: absPath,
+              linkedMachines,
+              runtimePolicy,
+            });
+            assert.sameMembers(delegating.blocked ?? [], [...blocked, "Agent", "Workflow"]);
+            assert.include(delegating.text, "Use `delegate_task` for subagents");
+            assert.equal(delegating.text.includes("t3_thread_handoff"), linkedMachines);
+            assert.notInclude(delegating.text, "Agent");
+            assert.notInclude(
+              delegating.text.replace(
+                "Never switch unasked or fall back to native tools, Workflow",
+                "",
+              ),
+              "Workflow",
+            );
+          }
+
+          for (const { rolePolicy, launchArgs, blocked } of [
+            {
+              rolePolicy: { readOnly: true },
+              blocked: ClaudeAdapter.CLAUDE_INTERROGATE_DISALLOWED_TOOLS,
+            },
+            { rolePolicy: { allowDelegation: false }, blocked: [] },
+            ...[delegateTask, "mcp__t3-code", "mcp__t3-code__*"].map((rule) => ({
+              rolePolicy: { disallowedTools: [rule] },
+              blocked: [rule],
+            })),
+            { launchArgs: `--disallowedTools "WebFetch,${delegateTask}"`, blocked: [] },
+          ] as ReadonlyArray<{
+            readonly rolePolicy?: ProviderAdapter.WorkflowRolePolicy;
+            readonly launchArgs?: string;
+            readonly blocked: ReadonlyArray<string>;
+          }>) {
+            const refused = yield* openWithEveryBlock({
+              systemPromptFile: absPath,
+              linkedMachines,
+              ...(rolePolicy === undefined ? {} : { runtimePolicy: { rolePolicy } }),
+              ...(launchArgs === undefined ? {} : { launchArgs }),
+            });
+            assert.sameMembers(refused.blocked ?? [], [...blocked, "Agent", "Workflow"]);
+            assert.include(refused.text, "This thread cannot start other agents.");
+            for (const helper of [
+              "delegate_task",
+              "Agent",
+              "Workflow",
+              "t3_thread_launch",
+              "create_threads",
+              "t3_thread_handoff",
+            ]) {
+              assert.notInclude(refused.text, helper);
+            }
+          }
+        }
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 

@@ -960,7 +960,7 @@ export const ClaudeSettings = makeProviderSettingsSchema(
       Schema.annotateKey({
         title: "System prompt file",
         description:
-          "Absolute or ~/ path to a custom SYSTEM.md replacing Claude Code's built-in preset prompt. Leave empty to use Claude's default preset.",
+          "Absolute or ~/ path to a custom SYSTEM.md replacing Claude Code's built-in preset prompt. Leave empty to use Claude's default preset. Claude's built-in subagents are off while this is set; threads use T3's helpers instead, when they are allowed to.",
         providerSettingsForm: { placeholder: "~/.jeongu/SYSTEM.md", clearWhenEmpty: "omit" },
       }),
     ),

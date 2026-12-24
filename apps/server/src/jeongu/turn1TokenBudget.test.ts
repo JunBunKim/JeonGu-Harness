@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { t3CodeOrchestrationInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -55,8 +56,14 @@ describe("Turn-1 token-ceiling regression guard", () => {
         expect(live.minimalDynamicAppend).toContain(tool);
         expect(live.minimalDynamicAppendWithoutMcp).not.toContain(tool);
       }
+      // A custom prompt carries the same append, with T3's helper wording in place of Claude's.
+      const minimal = { browserTools: false, peerLinks: false };
+      const customAppend = live.minimalDynamicAppend.replace(
+        t3CodeOrchestrationInstructions(minimal),
+        () => t3CodeOrchestrationInstructions({ ...minimal, helpers: "t3" }),
+      );
       for (const [combined, append] of [
-        [live.combinedCustomTurn1Prompt, live.minimalDynamicAppend],
+        [live.combinedCustomTurn1Prompt, customAppend],
         [live.combinedCustomTurn1PromptWithoutMcp, live.minimalDynamicAppendWithoutMcp],
       ] as const) {
         expect(combined).toContain(live.systemPrompt);

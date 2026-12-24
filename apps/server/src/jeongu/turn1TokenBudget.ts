@@ -81,13 +81,13 @@ export const FORBIDDEN_MINIMAL_DYNAMIC_MARKERS = [
 ] as const;
 
 // Allow ~10% growth from Claude's 5,029 B / 487 B appends (MCP on / off)
-// and 8,103 B custom prompt with MCP on and optional capabilities off.
+// and 7,733 B custom prompt with MCP on and optional capabilities off.
 export const TURN1_TOKEN_CEILINGS: Turn1TokenCeilings = {
   systemPrompt: { maxBytes: 2_760, maxEstimatedTokens: 690 },
   memoryCue: { maxBytes: 620, maxEstimatedTokens: 155 },
   minimalDynamicAppend: { maxBytes: 5_600, maxEstimatedTokens: 1_400 },
   minimalDynamicAppendWithoutMcp: { maxBytes: 532, maxEstimatedTokens: 133 },
-  combinedCustomTurn1Prompt: { maxBytes: 8_900, maxEstimatedTokens: 2_225 },
+  combinedCustomTurn1Prompt: { maxBytes: 8_500, maxEstimatedTokens: 2_125 },
   requireEnableArtifactFalse: true,
   forbiddenMinimalDynamicMarkers: FORBIDDEN_MINIMAL_DYNAMIC_MARKERS,
 };
