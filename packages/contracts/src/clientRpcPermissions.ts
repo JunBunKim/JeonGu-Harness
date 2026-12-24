@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
   AuthAccessWriteScope,
+  AuthDiagnosticsReadScope,
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -128,6 +129,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Refresh records the card's re-checked review status; it never answers the card.
   [WS_METHODS.proposalCardRefresh]: AuthOrchestrationOperateScope,
   [WS_METHODS.jeonguModeSet]: AuthOrchestrationOperateScope,
+  [WS_METHODS.diagnosticsGetRunDiagnostics]: AuthDiagnosticsReadScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
@@ -159,6 +161,10 @@ export function clientRpcRequiredScopes(
   }
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];
+  }
+  // It answers about one thread's run, so reading diagnostics alone is not enough.
+  if (method === WS_METHODS.diagnosticsGetRunDiagnostics) {
+    return [AuthOrchestrationReadScope, AuthDiagnosticsReadScope];
   }
   // Checking a secret source resolves a caller-named reference and applies it to providers.
   if (method === WS_METHODS.serverCheckSecretSource) {

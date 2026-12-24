@@ -42,6 +42,9 @@ function makeFixture() {
   const dbHash = writeFile(p("profile/userdata/statev2.sqlite"), "sqlite-v1");
   const cfgHash = writeFile(p("profile/userdata/settings.json"), '{"v":1}');
   writeFile(p("profile/userdata/secrets/token.txt"), "do-not-copy");
+  // A running server leaves its own side files, which must not trip the backup's WAL check.
+  writeFile(p("profile/userdata/caches/run-diagnostics.sqlite"), "trace-details");
+  writeFile(p("profile/userdata/caches/run-diagnostics.sqlite-wal"), "trace-details-wal");
   const runnerLog = p("runner.log");
   const runner = p("fake-installer.cmd");
   writeFile(runner, `@echo off\r\necho %~1^|%~2>>"${runnerLog}"\r\nexit /b 0\r\n`);
@@ -232,6 +235,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
         expect(fx.fileSha("profile/userdata/statev2.sqlite")).toBe(fx.dbHash);
         expect(fx.fileSha("profile/userdata/settings.json")).toBe(fx.cfgHash);
         expect(fx.exists("profile/userdata/statev2.sqlite-wal")).toBe(false);
+        expect(fx.exists("profile/userdata/caches/run-diagnostics.sqlite")).toBe(true);
         const preRb = "archive/2026-12-18-jeongu-pre-rollback-20261218T120500Z";
         expect(fx.exists(`${preRb}/userdata/statev2.sqlite-wal`)).toBe(true);
         expect(fx.exists(`${preRb}/MANIFEST.json`)).toBe(true);

@@ -282,11 +282,19 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         const path = yield* Path.Path;
         const cwd = yield* makeTempDir;
         yield* writeTextFile(config.secretsDir, "example.bin", "example\n");
-        yield* writeTextFile(config.stateDir, "statev2.sqlite", "example\n");
+        const databases = [
+          "statev2.sqlite",
+          "caches/run-diagnostics.sqlite",
+          "caches/run-diagnostics.sqlite-wal",
+          "caches/run-diagnostics.sqlite-shm",
+        ];
+        for (const file of databases) yield* writeTextFile(config.stateDir, file, "example\n");
+        // A user's own database, attached to a message.
+        yield* writeTextFile(config.attachmentsDir, "notes.sqlite", "example\n");
 
         for (const input of [
           { cwd, relativePath: path.join(config.secretsDir, "example.bin") },
-          { cwd: config.stateDir, relativePath: "statev2.sqlite" },
+          ...databases.map((relativePath) => ({ cwd: config.stateDir, relativePath })),
         ]) {
           const error = yield* workspaceFileSystem.readFile(input).pipe(Effect.flip);
           expect(error).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
@@ -294,11 +302,17 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         const metadata = yield* workspaceFileSystem.getMetadata({
           paths: [
             path.join(config.secretsDir, "example.bin"),
-            path.join(config.stateDir, "statev2.sqlite"),
+            ...databases.map((file) => path.join(config.stateDir, file)),
             config.stateDir,
+            path.join(config.attachmentsDir, "notes.sqlite"),
           ],
         });
-        expect(metadata.entries).toEqual([null, null, { kind: "directory" }]);
+        expect(metadata.entries).toEqual([
+          null,
+          ...databases.map(() => null),
+          { kind: "directory" },
+          { kind: "file", byteLength: 8 },
+        ]);
       }),
     );
 

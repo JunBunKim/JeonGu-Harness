@@ -23,6 +23,12 @@ Event-loop stalls (>2 s) write `server.eventLoop.stall` spans and append to `eve
 
 At trace level Info or above (the default), with timing enabled, the local server file samples routine spans: SQLite, workflow runs (step code, retry schedules, cleanup and the agent threads a run starts are excluded; spans an author adds in the workflow body itself are sampled), and spans marked with `routineSpan` from `@t3tools/shared/observability` (high-volume lookups and sweeps). A routine span that succeeds in under 10 ms without events is kept only when its own span ID ends in `00` (about one in 256). The key is per span, not per trace or parent, because background fibers share the server's boot trace and recurring ticks reuse one parent span. Counts and averages for these spans in the local file and Settings → Diagnostics are therefore a biased sample. `T3CODE_TRACE_MIN_LEVEL=Debug` keeps everything. This sampling does not apply to OTLP export.
 
+## Run diagnostics store
+
+`<stateDir>/caches/run-diagnostics.sqlite` holds trace details for run and attempt writes, separately from the trace file so rotation and sampling cannot lose them. Span attributes can be exported, so never put its contents on a span, log or metric label.
+
+The server never replaces a file it cannot read: it logs `Run diagnostics storage is unavailable` once, keeps running, and answers from the event log alone. To start recording again, stop the server, move the file and its `-wal` and `-shm` files out of the folder, and start it.
+
 ## Local OTLP stack (Grafana LGTM)
 
 ```sh
