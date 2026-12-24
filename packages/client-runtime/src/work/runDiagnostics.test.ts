@@ -1,7 +1,34 @@
-import { EnvironmentId, EventId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
-
 import {
+  AuthDiagnosticsReadScope,
+  type AuthEnvironmentScope,
+  AuthOrchestrationReadScope,
+  type AuthSessionState,
+  EnvironmentId,
+  EventId,
+  RunAttemptId,
+  RunDiagnosticsError,
+  type RunDiagnosticsInput,
+  RunId,
+  type ServerConfig,
+  ThreadId,
+  WS_METHODS,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { RpcClientError } from "effect/rpc";
+import * as Socket from "effect/socket/Socket";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { EnvironmentRegistry } from "../connection/registry.ts";
+import { EnvironmentSupervisor } from "../connection/supervisor.ts";
+import { scopeRequiredError } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
+import { createEnvironmentSessionAtoms } from "../state/session.ts";
+import {
+  createRunDiagnosticsAtoms,
   createRunDiagnosticsLookup,
   runDiagnosticsChoices,
   type RunDiagnosticsAvailability,
@@ -176,6 +203,139 @@ describe("createRunDiagnosticsLookup", () => {
     requests[2]!.reply({ kind: "disconnected" });
     await refreshing;
     expect(lookup.getSnapshot()).toEqual({ kind: "disconnected" });
+  });
+});
+
+const configServing = (runDiagnostics?: boolean) =>
+  ({ environment: { capabilities: { runDiagnostics } } }) as unknown as ServerConfig;
+
+/** The atoms over one connection: `query` stands in for the server, `null` for no connection. */
+function connected(options: {
+  readonly permissions?: ReadonlyArray<AuthEnvironmentScope>;
+  readonly query?: Effect.Effect<unknown, unknown> | null;
+}) {
+  const { permissions = [AuthOrchestrationReadScope, AuthDiagnosticsReadScope], query = null } =
+    options;
+  const inputs: RunDiagnosticsInput[] = [];
+  const session = {
+    client: {
+      [WS_METHODS.diagnosticsGetRunDiagnostics]: (input: RunDiagnosticsInput) => {
+        inputs.push(input);
+        return query;
+      },
+    },
+  } as unknown as RpcSession;
+  const supervisor = SubscriptionRef.make(
+    query === null ? Option.none() : Option.some(session),
+  ).pipe(
+    Effect.map(
+      (current) =>
+        ({
+          target: { environmentId, label: "Laptop" },
+          session: current,
+        }) as unknown as EnvironmentSupervisor["Service"],
+    ),
+  );
+  const runtime = Atom.runtime(
+    Layer.succeed(EnvironmentRegistry, {
+      run: (_id, effect) => Effect.provideServiceEffect(effect, EnvironmentSupervisor, supervisor),
+    } as Partial<EnvironmentRegistry["Service"]> as EnvironmentRegistry["Service"]),
+  );
+  const registry = AtomRegistry.make({
+    initialValues: [
+      [
+        createEnvironmentSessionAtoms(runtime).sessionStateAtom(environmentId),
+        AsyncResult.success({ authenticated: true, permissions } as unknown as AuthSessionState),
+      ],
+    ],
+  });
+  const config = Atom.make<ServerConfig | null>(configServing(true));
+  const { availabilityAtom, lookupClient } = createRunDiagnosticsAtoms(runtime, () => config);
+  return { registry, config, availabilityAtom, client: lookupClient(registry), inputs };
+}
+
+describe("createRunDiagnosticsAtoms", () => {
+  it("offers the query as soon as the server's config says it serves it", () => {
+    const { registry, config, availabilityAtom, client } = connected({});
+    registry.set(config, null);
+    const seen: RunDiagnosticsAvailability[] = [];
+    registry.subscribe(availabilityAtom(environmentId), (value) => seen.push(value), {
+      immediate: true,
+    });
+    registry.set(config, configServing());
+    registry.set(config, configServing(true));
+    expect(seen).toEqual(["upgrade_required", "ready"]);
+    expect(client.availability(environmentId)).toBe("ready");
+    expect(registry.get(availabilityAtom(null))).toBe("hidden");
+  });
+
+  it("hides it and sends nothing for a viewer missing either permission", async () => {
+    for (const permissions of [[AuthOrchestrationReadScope], [AuthDiagnosticsReadScope], []]) {
+      const { client, inputs } = connected({
+        permissions,
+        query: Effect.succeed(page(1, "secret")),
+      });
+      expect(client.availability(environmentId)).toBe("hidden");
+      const reply = await client.lookup(
+        { environmentId, target: target(1) },
+        new AbortController().signal,
+      );
+      expect(reply).toEqual({ kind: "unavailable" });
+      expect(inputs).toEqual([]);
+    }
+  });
+
+  it("sends exactly the target and cursor, and passes the answer through", async () => {
+    const result = page(1, "newest", "cursor-2");
+    const { client, inputs } = connected({ query: Effect.succeed(result) });
+    const { signal } = new AbortController();
+    const request = { environmentId, target: target(1) };
+    expect(await client.lookup(request, signal)).toEqual({ kind: "result", result });
+    await client.lookup({ ...request, cursor: "cursor-1" }, signal);
+    expect(inputs).toEqual([{ target: target(1) }, { target: target(1), cursor: "cursor-1" }]);
+  });
+
+  it("tells a slow server and a lost connection apart from every other failure", async () => {
+    using _defects = vi.spyOn(console, "error").mockImplementation(() => {});
+    const socketClosed = new RpcClientError.RpcClientError({
+      reason: new Socket.SocketCloseError({ code: 1006 }),
+    });
+    for (const [query, kind] of [
+      [Effect.fail(new RunDiagnosticsError({ reason: "timeout" })), "timed_out"],
+      [Effect.fail(new RunDiagnosticsError({ reason: "unavailable" })), "unavailable"],
+      [Effect.fail(scopeRequiredError(AuthDiagnosticsReadScope)), "unavailable"],
+      [Effect.die(new Error("Unknown request tag")), "unavailable"],
+      [Effect.fail(socketClosed), "disconnected"],
+      // Closing a session interrupts its requests, which can beat the socket's own error.
+      [Effect.interrupt, "disconnected"],
+      [null, "disconnected"],
+    ] as const) {
+      const { client, inputs } = connected({ query });
+      const reply = await client.lookup(
+        { environmentId, target: target(1) },
+        new AbortController().signal,
+      );
+      expect(reply).toEqual({ kind });
+      expect(inputs).toHaveLength(query === null ? 0 : 1);
+    }
+  });
+
+  it("stops the request on its way when the viewer leaves", async () => {
+    const started = Promise.withResolvers<void>();
+    let stopped = false;
+    const { client } = connected({
+      query: Effect.sync(() => started.resolve()).pipe(
+        Effect.andThen(Effect.never),
+        Effect.onInterrupt(() => Effect.sync(() => (stopped = true))),
+      ),
+    });
+    const lookup = createRunDiagnosticsLookup(client);
+    const checking = lookup.check(environmentId, target(1));
+    await started.promise;
+    lookup.clear();
+    await checking;
+    expect(stopped).toBe(true);
+    expect(lookup.getSnapshot()).toEqual({ kind: "idle" });
   });
 });
 
