@@ -254,7 +254,7 @@ const make = Effect.gen(function* () {
     return { found, floor: { sequence: upper, id: 0 }, created: false };
   });
 
-  /** Unsaved writes below `before` whose place in the current database's history is confirmed. */
+  /** Unsaved writes below `before` whose place in the thread's current history is confirmed. */
   const readUncommitted = Effect.fnUntraced(function* (target: RunSelection, before: Position) {
     const rows = yield* store.uncommitted({
       threadId: target.threadId,
@@ -268,7 +268,8 @@ const make = Effect.gen(function* () {
         ? []
         : yield* sql<{ readonly sequence: number; readonly event_id: string }>`
             SELECT sequence, event_id FROM orchestration_events
-            WHERE ${sql.in("sequence", [...new Set(rows.map((row) => row.anchor.sequence))])}
+            WHERE ${inThread(target, END.sequence)}
+              AND ${sql.in("sequence", [...new Set(rows.map((row) => row.anchor.sequence))])}
           `.pipe(NodeSqliteClient.readOnly);
     const stored = new Map(anchors.map((row) => [row.sequence, row.event_id]));
     const verified = rows.filter((row) => stored.get(row.anchor.sequence) === row.anchor.eventId);
@@ -451,6 +452,7 @@ const make = Effect.gen(function* () {
         const { target } = input;
         if (target.type !== "workflow_step")
           return yield* readRun(target, input.cursor, sessionLive);
+        if (input.cursor !== undefined) return yield* unavailable;
         yield* readWorkflowStep(target);
         if (!(yield* sessionLive)) return yield* unavailable;
         return yield* readWorkflowStep(target);

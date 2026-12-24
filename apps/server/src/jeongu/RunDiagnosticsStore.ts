@@ -46,6 +46,7 @@ const REMOVE_ROWS = 256;
 const MAX_KEY_LENGTH = 512;
 const FLUSH_DELAY = Duration.millis(250);
 const IDLE_PRUNE_INTERVAL = Duration.minutes(15);
+const MAX_ANCHORED_THREADS = 1_024;
 const SHUTDOWN_FLUSH_TIMEOUT = Duration.seconds(2);
 const RETENTION_MS = Duration.toMillis(RUN_DIAGNOSTICS_RETENTION);
 
@@ -56,17 +57,19 @@ export interface RunTrace {
   readonly durationUs: number;
 }
 
-/** A committed event that shows where in the database's history something was observed. */
+/** A thread's committed event that shows where in its history something was observed. */
 export interface EventAnchor {
   readonly sequence: number;
   readonly eventId: EventId;
 }
-
-interface QueuedEntry {
-  readonly entry: RunTraceEntry;
-  /** The newest committed event when this was observed. */
-  readonly anchor: EventAnchor | undefined;
+/** Stands in until the thread's newest event is looked up. `before` is its first commit since. */
+interface UnknownAnchor {
+  before: number;
 }
+
+type QueuedEntry =
+  | { readonly entry: TraceLinkEntry }
+  | { readonly entry: UncommittedEntry; readonly anchor: EventAnchor | UnknownAnchor };
 
 interface EntryBase {
   readonly trace: RunTrace;
@@ -83,12 +86,14 @@ export interface UncommittedEntry extends EntryBase {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly attemptId: RunAttemptId | null;
+  /** An operation on several attempts has an entry for each, and one more that stands for the run. */
+  readonly forRun: boolean;
   readonly operation: RunDiagnosticsOperation;
   readonly outcome: RunDiagnosticsUncommittedOutcome;
 }
 export type RunTraceEntry = TraceLinkEntry | UncommittedEntry;
 
-export interface UncommittedRecord extends Omit<UncommittedEntry, "type" | "routine"> {
+export interface UncommittedRecord extends Omit<UncommittedEntry, "type" | "routine" | "forRun"> {
   readonly id: number;
   readonly anchor: EventAnchor;
 }
@@ -98,8 +103,8 @@ export class RunDiagnosticsStore extends Context.Service<
   {
     /** Queues an entry in memory. Never waits; when the queue is full, one is dropped and counted as a gap. */
     readonly offer: (entry: RunTraceEntry) => void;
-    /** The newest committed event, which places later uncommitted entries in the history. */
-    readonly committed: (anchor: EventAnchor) => void;
+    /** A thread's newest event, which places its later uncommitted entries in its history. */
+    readonly committed: (threadId: ThreadId, anchor: EventAnchor) => void;
     /** Writes everything queued. Each read below does this first. */
     readonly flush: Effect.Effect<void>;
     /** When recording last had a gap, or undefined while the store cannot be read. */
@@ -156,6 +161,7 @@ const createSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, now:
           thread_id TEXT,
           run_id TEXT,
           attempt_id TEXT,
+          for_run INTEGER,
           operation TEXT,
           outcome TEXT,
           anchor_sequence INTEGER,
@@ -241,13 +247,22 @@ const make = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
   const opened = yield* Deferred.make<SqlClient.SqlClient | undefined>();
   let queued: Array<QueuedEntry> = [];
-  let newest: EventAnchor | undefined;
+  // The threads used last. Another thread's event would not do: deleting that thread removes it.
+  const anchors = new Map<ThreadId, EventAnchor | UnknownAnchor>();
   let stopped = false;
   let count = 0;
   let recordedSince = 0;
   let savedSince = 0;
   const markGap = (at: number) => {
     recordedSince = Math.max(recordedSince, at);
+  };
+
+  const anchorAt = <A extends EventAnchor | UnknownAnchor>(threadId: ThreadId, anchor: A): A => {
+    anchors.delete(threadId);
+    anchors.set(threadId, anchor);
+    const [oldest] = anchors.keys();
+    if (anchors.size > MAX_ANCHORED_THREADS && oldest !== undefined) anchors.delete(oldest);
+    return anchor;
   };
 
   const offer: RunDiagnosticsStore["Service"]["offer"] = (entry) => {
@@ -259,7 +274,17 @@ const make = Effect.gen(function* () {
       if (routine === -1) return;
       queued.splice(routine, 1);
     }
-    queued.push({ entry, anchor: newest });
+    queued.push(
+      entry.type === "link"
+        ? { entry }
+        : {
+            entry,
+            anchor: anchorAt(
+              entry.threadId,
+              anchors.get(entry.threadId) ?? { before: Number.MAX_SAFE_INTEGER },
+            ),
+          },
+    );
     Queue.offerUnsafe(wake, undefined);
   };
 
@@ -297,16 +322,20 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const newestStoredEvent = application<{ readonly sequence: number; readonly event_id: string }>`
-    SELECT sequence, event_id FROM orchestration_events ORDER BY sequence DESC LIMIT 1
-  `.pipe(
-    NodeSqliteClient.readOnly,
-    Effect.map(([row]) =>
-      row === undefined
-        ? undefined
-        : { sequence: row.sequence, eventId: EventId.make(row.event_id) },
-    ),
-  );
+  const findAnchor = (threadId: ThreadId, { before }: UnknownAnchor) =>
+    application<{ readonly sequence: number; readonly event_id: string }>`
+      SELECT sequence, event_id FROM orchestration_events
+        INDEXED BY idx_orchestration_events_agent_stream_sequence
+      WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+        AND stream_id = ${threadId} AND sequence < ${before}
+      ORDER BY sequence DESC LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.map(([row]) => ({
+        sequence: row?.sequence ?? 0,
+        eventId: EventId.make(row?.event_id ?? "unknown"),
+      })),
+    );
 
   const write = Effect.fnUntraced(function* (
     sql: SqlClient.SqlClient,
@@ -314,26 +343,35 @@ const make = Effect.gen(function* () {
   ) {
     yield* prune(sql);
     yield* makeRoom(sql, batch.length);
-    // Only entries from before this process committed anything have no anchor yet.
-    const fallback = batch.some(({ anchor }) => anchor === undefined)
-      ? yield* newestStoredEvent
-      : undefined;
-    const rows = Arr.map(batch, ({ entry, anchor = fallback }) => ({
-      event_id: entry.type === "link" ? entry.eventId : null,
-      thread_id: entry.type === "link" ? null : entry.threadId,
-      run_id: entry.type === "link" ? null : entry.runId,
-      attempt_id: entry.type === "link" ? null : entry.attemptId,
-      operation: entry.type === "link" ? null : entry.operation,
-      outcome: entry.type === "link" ? null : entry.outcome,
-      anchor_sequence: entry.type === "link" ? null : (anchor?.sequence ?? 0),
-      anchor_event_id: entry.type === "link" ? null : (anchor?.eventId ?? null),
-      trace_id: entry.trace.traceId,
-      span_id: entry.trace.spanId,
-      local_only: entry.trace.localOnly ? 1 : 0,
-      duration_us: entry.trace.durationUs,
-      routine: entry.routine ? 1 : 0,
-      expires_at: entry.recordedAt + RETENTION_MS,
-    }));
+    const found = new Map<UnknownAnchor, EventAnchor>();
+    for (const held of batch) {
+      if (!("anchor" in held) || "eventId" in held.anchor || found.has(held.anchor)) continue;
+      found.set(held.anchor, yield* findAnchor(held.entry.threadId, held.anchor));
+    }
+    const rows = Arr.map(batch, (held) => {
+      const { trace, routine, recordedAt } = held.entry;
+      const link = "anchor" in held ? undefined : held.entry;
+      const uncommitted = "anchor" in held ? held.entry : undefined;
+      const anchor =
+        "anchor" in held && ("eventId" in held.anchor ? held.anchor : found.get(held.anchor));
+      return {
+        event_id: link?.eventId ?? null,
+        thread_id: uncommitted?.threadId ?? null,
+        run_id: uncommitted?.runId ?? null,
+        attempt_id: uncommitted?.attemptId ?? null,
+        for_run: uncommitted === undefined ? null : uncommitted.forRun ? 1 : 0,
+        operation: uncommitted?.operation ?? null,
+        outcome: uncommitted?.outcome ?? null,
+        anchor_sequence: anchor ? anchor.sequence : null,
+        anchor_event_id: anchor ? anchor.eventId : null,
+        trace_id: trace.traceId,
+        span_id: trace.spanId,
+        local_only: trace.localOnly ? 1 : 0,
+        duration_us: trace.durationUs,
+        routine: routine ? 1 : 0,
+        expires_at: recordedAt + RETENTION_MS,
+      };
+    });
     const inserted = yield* sql.withTransaction(
       sql<{ readonly id: number }>`
         INSERT INTO trace_records ${sql.insert(rows)} ON CONFLICT DO NOTHING RETURNING id
@@ -444,8 +482,10 @@ const make = Effect.gen(function* () {
 
   return RunDiagnosticsStore.of({
     offer,
-    committed: (anchor) => {
-      newest = anchor;
+    committed: (threadId, anchor) => {
+      const held = anchors.get(threadId);
+      if (held !== undefined && "before" in held) held.before = anchor.sequence;
+      anchorAt(threadId, anchor);
     },
     flush,
     recordedSince: read((sql, now) =>
@@ -473,7 +513,7 @@ const make = Effect.gen(function* () {
               readonly operation: RunDiagnosticsOperation;
               readonly outcome: RunDiagnosticsUncommittedOutcome;
               readonly anchor_sequence: number;
-              readonly anchor_event_id: string | null;
+              readonly anchor_event_id: string;
               readonly expires_at: number;
             }
           >`
@@ -482,7 +522,7 @@ const make = Effect.gen(function* () {
             FROM trace_records
             WHERE run_id = ${runId} AND thread_id = ${threadId}
               AND (anchor_sequence, id) < (${before.sequence}, ${before.id})
-              ${attemptId === null ? sql`` : sql`AND attempt_id = ${attemptId}`}
+              AND ${attemptId === null ? sql`for_run = 1` : sql`attempt_id = ${attemptId}`}
               AND ${readable(sql, now)}
             ORDER BY anchor_sequence DESC, id DESC
             LIMIT ${limit}
@@ -499,7 +539,7 @@ const make = Effect.gen(function* () {
               recordedAt: row.expires_at - RETENTION_MS,
               anchor: {
                 sequence: row.anchor_sequence,
-                eventId: EventId.make(row.anchor_event_id ?? "unknown"),
+                eventId: EventId.make(row.anchor_event_id),
               },
             })),
         ),

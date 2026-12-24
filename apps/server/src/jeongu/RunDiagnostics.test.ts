@@ -264,10 +264,26 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
             events: [providerUpdate("late-update")],
           }),
         );
+        // Both reuse a stored event's ID, which refuses the whole write.
         const refused = yield* log.during(
-          sink.write({ events: [run("retrying", { status: "failed" })] }),
+          sink.write({
+            events: [
+              attemptEvent("refused-attempt", "run-attempt.updated", 2, "failed", at),
+              run("retrying", { status: "failed" }),
+            ],
+          }),
         );
         assert.isTrue(Exit.isFailure(refused.exit));
+        const restart = yield* log.during(
+          sink.write({
+            events: [
+              attemptEvent("restart-1", "run-attempt.updated", 1, "superseded", at),
+              run("retrying", { status: "starting" }),
+              attemptEvent("restart-3", "run-attempt.created", 3, "pending", at),
+            ],
+          }),
+        );
+        assert.isTrue(Exit.isFailure(restart.exit));
         const repeated = yield* log.during(command);
         assert.isTrue(Exit.isSuccess(repeated.exit));
         const finish = yield* log.during(
@@ -281,6 +297,7 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
         assert.deepStrictEqual(page.records.map(summary), [
           ["completed", finish.span],
           ["attempt-2-completed", finish.span],
+          ["failed:write", restart.span],
           ["failed:write", refused.span],
           ["skipped:guarded_provider_thread", notOwner.span],
           ["root-update", guardedUpdate.span],
@@ -291,6 +308,11 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
           [`attempt-1:${runId}`, start.span],
           [`created:${runId}`, start.span],
         ]);
+        // The restart touched two attempts, so its one record names neither.
+        assert.deepStrictEqual(
+          page.records.flatMap((record) => (record.type === "uncommitted" ? record.attemptId : [])),
+          [null, attemptId(2), attemptId(1), attemptId(1)],
+        );
         assert.isNull(page.nextCursor);
         assert.deepInclude(page.coverage, { history: "complete", traces: "complete" });
         assert.strictEqual(page.run.status, "completed");
@@ -304,6 +326,7 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
 
         const first = yield* readPage(attemptTarget(1));
         assert.deepStrictEqual(first.records.map(summary), [
+          ["failed:write", restart.span],
           ["skipped:guarded_provider_thread", notOwner.span],
           ["skipped:guarded_run", stale.span],
           ["attempt-1-failed", retry.span],
@@ -312,6 +335,7 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
         const second = yield* readPage(attemptTarget(2));
         assert.deepStrictEqual(second.records.map(summary), [
           ["attempt-2-completed", finish.span],
+          ["failed:write", refused.span],
           ["attempt-2", retry.span],
         ]);
       }).pipe(Effect.provide(layerServer(directory)), Effect.withTracer(log.tracer));
@@ -551,6 +575,75 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
           assert.strictEqual(page.coverage.traces, "partial");
         }).pipe(Effect.provide(layerServer(directory)));
       }),
+  );
+
+  it.effect("places unsaved writes by their own thread, whatever happens to another", () =>
+    Effect.gen(function* () {
+      const directory = yield* makeProfile;
+      const names = (page: RunDiagnosticsPage) => page.records.map((record) => summary(record)[0]);
+      const skip = Effect.flatMap(EventSink.EventSinkV2, (sink) =>
+        sink.writeIfRunCurrent({
+          threadId,
+          runId,
+          activeAttemptId: attemptId(9),
+          expectedStatus: "running",
+          events: [],
+        }),
+      );
+      const created = [`attempt-1:${runId}`, `created:${runId}`];
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+        yield* createThread;
+        const at = yield* now;
+        yield* sink.write({ events: startRun(at) });
+        const elsewhere = ThreadId.make("thread:elsewhere");
+        const thread = makeThread(elsewhere, at);
+        const node = makeNode(elsewhere, NodeId.make("node:elsewhere"), at);
+        yield* sink.write({
+          events: [
+            threadCreatedEvent("elsewhere-created", thread),
+            nodeUpdatedEvent("elsewhere-busy", node, at),
+          ],
+        });
+        yield* skip;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("elsewhere-deleted"),
+              type: "thread.deleted",
+              threadId: elsewhere,
+              occurredAt: at,
+              payload: { ...thread, deletedAt: at },
+            },
+          ],
+        });
+        assert.isAbove(yield* maintenance.purgeDeletedThread(elsewhere), 0);
+
+        const page = yield* readPage(runTarget);
+        assert.deepStrictEqual(names(page), ["skipped:guarded_run", ...created]);
+        assert.deepInclude(page.coverage, { traces: "complete", unverifiedWithheld: false });
+      }).pipe(Effect.provide(layerServer(directory)));
+
+      // A restarted server has seen no commit of this thread before the skipped write.
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const at = yield* now;
+        yield* skip;
+        for (const id of ["after-skip", "later"]) {
+          yield* sink.write({
+            events: [runEvent(id, "run.updated", makeRun(threadId, runId, at), at)],
+          });
+        }
+        assert.deepStrictEqual(names(yield* readPage(runTarget)), [
+          "later",
+          "after-skip",
+          "skipped:guarded_run",
+          "skipped:guarded_run",
+          ...created,
+        ]);
+      }).pipe(Effect.provide(layerServer(directory)));
+    }),
   );
 
   it.effect("answers from the event log alone when the store is damaged", () =>
@@ -849,11 +942,12 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
         yield* turn("run:remote", "environment:other");
         yield* turn("run:gone");
 
-        const step = (attempt: number, name = "review") =>
+        const step = (attempt: number, name = "review", cursor?: string) =>
           diagnostics
             .read(
               {
                 target: { type: "workflow_step", workflowRunId: "workflow:1", step: name, attempt },
+                ...(cursor === undefined ? {} : { cursor }),
               },
               live,
             )
@@ -868,6 +962,7 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
         assert.deepStrictEqual(yield* step(3), [[], ["missing_link", "linked_environment"]]);
         assert.strictEqual((yield* step(4).pipe(Effect.flip)).reason, "unavailable");
         assert.strictEqual((yield* step(1, "other").pipe(Effect.flip)).reason, "unavailable");
+        assert.strictEqual((yield* step(1, "review", "0").pipe(Effect.flip)).reason, "unavailable");
       }).pipe(Effect.provide(layerServer(directory)));
     }),
   );

@@ -130,21 +130,32 @@ export const makeRunWrites = (
     };
 
     const uncommitted = (outcome: RunDiagnosticsUncommittedOutcome) => {
-      const targets = new Map<string, RunWriteTarget>();
+      const runs = new Map<RunId, { threadId: ThreadId; attempts: Set<RunAttemptId> }>();
       for (const target of guard === undefined ? events.map(targetOf) : [guard]) {
-        if (target !== undefined) targets.set(`${target.runId}\0${target.attemptId}`, target);
+        if (target === undefined) continue;
+        const run = runs.get(target.runId) ?? { threadId: target.threadId, attempts: new Set() };
+        if (target.attemptId !== null) run.attempts.add(target.attemptId);
+        runs.set(target.runId, run);
       }
       const routine = outcome === "skipped" && events.every(isRoutine);
-      for (const target of targets.values()) {
+      const offer = (target: RunWriteTarget, forRun: boolean) =>
         store.offer({
           type: "uncommitted",
           ...target,
+          forRun,
           operation,
           outcome,
           trace: measured(),
           recordedAt: clock.currentTimeMillisUnsafe(),
           routine,
         });
+      for (const [runId, { threadId, attempts }] of runs) {
+        const [attemptId = null, ...others] = attempts;
+        if (others.length === 0) offer({ threadId, runId, attemptId }, true);
+        else {
+          for (const each of attempts) offer({ threadId, runId, attemptId: each }, false);
+          offer({ threadId, runId, attemptId: null }, true);
+        }
       }
     };
     const record = (outcome: "committed" | RunDiagnosticsUncommittedOutcome) =>
@@ -155,9 +166,12 @@ export const makeRunWrites = (
         if (decision?.skipped) return uncommitted("skipped");
         if (outcome !== "committed") return uncommitted(outcome);
         for (const { event } of decision?.storedEvents ?? []) {
+          // A guarded update of the run's own thread counts too. Its run ID is what a read matches.
           if (
             targetOf(event) === undefined &&
-            (guard === undefined || event.type !== "provider-thread.updated")
+            (event.type !== "provider-thread.updated" ||
+              guard === undefined ||
+              event.runId !== guard.runId)
           )
             continue;
           store.offer({
@@ -192,9 +206,9 @@ export const makeRunWrites = (
     begin,
     /** Call after each commit, in order. */
     committed: (events: ReadonlyArray<OrchestrationV2StoredEvent>) => {
-      const newest = events.at(-1);
-      if (store === undefined || newest === undefined) return;
-      store.committed({ sequence: newest.sequence, eventId: newest.event.id });
+      for (const { event, sequence } of events) {
+        store?.committed(event.threadId, { sequence, eventId: event.id });
+      }
     },
   };
 };

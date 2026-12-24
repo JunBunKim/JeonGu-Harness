@@ -28,6 +28,7 @@ const skipped = (recordedAt: number, key: string = runId, routine = false) =>
     threadId,
     runId: RunId.make(key),
     attemptId: RunAttemptId.make(`attempt:${key}`),
+    forRun: true,
     operation: "guarded_run",
     outcome: "skipped",
     trace,
@@ -76,7 +77,7 @@ it.layer(NodeServices.layer)("RunDiagnosticsStore", (it) => {
       const { file, server } = yield* setup;
       yield* server((store) =>
         Effect.gen(function* () {
-          store.committed({ sequence: 7, eventId: EventId.make("event:7") });
+          store.committed(threadId, { sequence: 7, eventId: EventId.make("event:7") });
           store.offer(link("event:7", START));
           store.offer(skipped(START));
           yield* store.flush;
