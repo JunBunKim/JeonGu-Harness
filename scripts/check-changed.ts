@@ -651,6 +651,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // Cached registry metadata limits this to patches stranded by local changes, not registry drift.
   const checkPatches = Effect.scoped(
     Effect.gen(function* () {
+      const dotGit = yield* Effect.option(fs.stat(inRoot(".git")));
+      if (platform === "win32" && !ci && Option.isSome(dotGit) && dotGit.value.type === "File") {
+        return {
+          ok: false,
+          output:
+            "Unused-patch check is disabled in linked Windows worktrees outside CI because it runs vp install --lockfile-only. Run check:changed from an ordinary checkout or CI.",
+        };
+      }
       const temp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-patch-check-" });
       const copy = Effect.fnUntraced(function* (relative: string) {
         const dest = path.join(temp, relative);

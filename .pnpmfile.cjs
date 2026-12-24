@@ -22,8 +22,37 @@ function forkTarballPatches(patchedDependencies) {
   );
 }
 
+// oxlint-disable t3code/no-global-process-runtime -- This hook is loaded before the workspace is installed.
+function managedCheckout() {
+  return (
+    process.platform === "win32" &&
+    !process.env.CI &&
+    fs.lstatSync(path.join(__dirname, ".git"), { throwIfNoEntry: false })?.isFile() === true
+  );
+}
+
+// pnpm reaches this hook before resolution, including when using a frozen lockfile.
+function requireRunner() {
+  if (!managedCheckout()) return;
+  const marker = path.join(__dirname, ".t3", "setup-running");
+  const owner = process.env.JEONGU_INSTALL_OWNER;
+  if (
+    !owner ||
+    !/^[1-9]\d*$/.test(owner) ||
+    !fs.lstatSync(marker, { throwIfNoEntry: false })?.isFile() ||
+    fs.readFileSync(marker, "utf8").trim() !== owner
+  ) {
+    throw new Error(
+      "Direct worktree installs are disabled. Use node scripts/run-with-dependencies.ts for the requested command.",
+    );
+  }
+  process.kill(Number(owner), 0);
+}
+// oxlint-enable t3code/no-global-process-runtime
+
 module.exports = {
   hooks: {
+    preResolution: requireRunner,
     updateConfig(config) {
       const forkPatches = forkTarballPatches(config.patchedDependencies);
       if (forkPatches.length > 0) {
@@ -38,6 +67,8 @@ module.exports = {
       if (process.platform !== "win32") return config;
       return {
         ...config,
+        // A non-frozen repeat can skip preResolution when the lock appears current.
+        ...(managedCheckout() ? { frozenLockfile: true, verifyDepsBeforeRun: "error" } : {}),
         supportedArchitectures: {
           os: ["current", "linux"],
           cpu: ["current", "x64"],

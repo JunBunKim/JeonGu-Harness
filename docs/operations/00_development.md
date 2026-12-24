@@ -24,6 +24,41 @@ vp run dev
 
 Open the pairing URL printed by the dev runner (the bare origin does not authenticate a new browser). Prefer a container? See [Dev container](./01_devcontainer.md).
 
+## Linked Windows worktrees
+
+Outside CI, read and edit files without running package commands. For tests, builds and development,
+use PowerShell at the worktree root. The launcher looks for the Node version in `package.json`
+in the Vite+ runtime directory and on PATH without launching the downloader. If it cannot find
+the pinned runtime, stop. Even asking the Vite+ fallback for a version can trigger a download.
+
+Keep the slash quoted in the Dev and Setup Worktree commands in `t3.json`. Otherwise cmd.exe
+reads the slash as a switch. In PowerShell, read `$LASTEXITCODE` at the next prompt after Ctrl+C.
+An `exit $LASTEXITCODE` on the interrupted command line won't run.
+
+```powershell
+& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts test run scripts/check-changed.test.ts
+& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts run dev
+& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts --dir apps/mobile run dev:client
+& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts --dir apps/mobile-nitro run start
+```
+
+The runner checks this checkout and waits for a running setup. If packages are missing and you already have
+permission to install, put `--allow-install` before the task (before `--dir` if present), as in
+`& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts --allow-install run dev`.
+An initial install can still use substantial memory.
+For failed, interrupted or stale setups, check the setup output and request an authorized repair
+or use a fresh worktree. Keep the markers and dependency directories intact. A receipt is bound to
+one checkout and branch. Switching branches can require a fresh checkout even when the lockfile matches.
+If a commit stops because its checks are missing,
+run an authorized test or build through the runner and retry the commit after it passes.
+Use a separately authorized ordinary clone to update dependencies and regenerate the lockfile.
+Do not use the runner's install flag to authorize installs inside other tasks. Scenario proof,
+changed-file patch checks and release smoke refuse nested installs in linked Windows worktrees
+outside CI (so `check:changed` fails its patch check whenever dependency files change here). Run
+changed-file patch checks and release smoke from an ordinary checkout or CI, and run scenario
+proof on macOS, Linux, or CI. The first-checkout instructions still apply to main, other
+platforms and CI.
+
 ## Forge mirror (optional)
 
 GitHub is the source of truth; [source.tanstack.com/@pingdotgg/t3code](https://source.tanstack.com/@pingdotgg/t3code) is a two-way mirror for parallel agent work:

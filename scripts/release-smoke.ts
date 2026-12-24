@@ -7,6 +7,9 @@ import * as NodeURL from "node:url";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 
+import { vitePlusCommand } from "./check-changed-command.ts";
+import { managedWindowsWorktree } from "./worktree-checks.ts";
+
 const repoRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 
 const workspaceFiles = [
@@ -231,6 +234,12 @@ function assertMissing(path: string, message: string): void {
   }
 }
 
+if (managedWindowsWorktree()) {
+  throw new Error(
+    "Release smoke is disabled in linked Windows worktrees outside CI because it runs vp install --lockfile-only. Run it from an ordinary checkout or CI.",
+  );
+}
+
 const tempRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-release-smoke-"));
 
 try {
@@ -256,7 +265,8 @@ try {
     },
   );
 
-  NodeChildProcess.execFileSync("vp", ["install", "--lockfile-only", "--ignore-scripts"], {
+  const [vpCommand, vpArgs] = vitePlusCommand(["install", "--lockfile-only", "--ignore-scripts"]);
+  NodeChildProcess.execFileSync(vpCommand, vpArgs, {
     cwd: tempRoot,
     stdio: "inherit",
   });

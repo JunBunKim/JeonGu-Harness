@@ -1,1 +1,8 @@
+if [ -f .git ] && [ -z "${CI:-}" ]; then
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      exec sh scripts/worktree staged
+      ;;
+  esac
+fi
 vp staged
