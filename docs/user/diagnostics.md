@@ -23,6 +23,17 @@ Open **Settings → Maintenance → Diagnostics** (select an environment) to ins
 
 On mobile, startup crashes from the last 7 days are recorded under **Settings → Diagnostics** for bug reports.
 
+## Run diagnostics
+
+Run diagnostics show which changes the server saved, skipped or could not finish for one run or attempt, and how long each took. They describe the server's own writes. They cannot tell you why an agent failed.
+
+Saved changes come from your thread history. The server also keeps a small file of timing details on its own machine:
+
+- **What it holds:** internal IDs for threads, runs, attempts and trace spans, plus times, durations and outcomes. It never holds prompts, replies, file names or error messages.
+- **How long:** up to 24 hours, and less on a very busy day because the file stops at 32 MB. A crash can lose the last few details. Your thread history is not affected, and missing details are marked as missing.
+- **Who can read it:** connected clients allowed to read both threads and diagnostics, and anyone or anything that can open the server's data folder, such as an agent with full access to that machine. T3 Code gives agents, guests and linked environments no way to ask for it.
+- **Where it goes:** nowhere. It is recorded even when telemetry is Off, and it is left out of telemetry, OpenTelemetry export, feedback reports and profile backups.
+
 ## Inspect local trace files (`t3 trace`)
 
 Summarize latency, rates, interrupts, and failures from the server's rotated trace files directly from the host terminal:
