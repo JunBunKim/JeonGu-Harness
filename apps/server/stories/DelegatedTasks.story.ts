@@ -1,4 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
+import {
+  ProviderInstanceId,
+  type OrchestrationV2ThreadProjection,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -227,6 +232,284 @@ describe("Spec: Delegated Completion Delivery", () => {
       Story.turnStarts(parent, /FINAL_STEP_2/),
       Story.emit(Provider.turnCompleted(parent)),
       Story.runs(parent, ["completed", "completed"]),
+    );
+  });
+});
+
+describe("Spec: Answers Recorded Before Their Child Work Ends", () => {
+  const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  const claudeModel = {
+    instanceId: ProviderInstanceId.make("claude"),
+    model: "claude-sonnet-4-6",
+  };
+  const story = Story.make({
+    name: "early-answer",
+    defaultModel: codexModel,
+    continueThreadsAfterServerUpdate: false,
+    providers: { codex: { driver: "codex" }, claude: { driver: "claudeAgent" } },
+  });
+  const answer = "Checked the diff.\n\nVERDICT: ACCEPT";
+  const leftover = { taskId: "leftover-search", kind: "command", awaited: true } as const;
+  const wakes = (projection: OrchestrationV2ThreadProjection) =>
+    projection.messages.filter((message) => message.delegatedCompletion !== undefined).length;
+
+  const answersWithCommandOpen = (parent: ThreadId, child: ThreadId) => [
+    Story.runningTurn(parent, "delegate a review"),
+    Story.when(Thread.delegate(parent, "review diff", { as: child })),
+    Story.turnStarts(child, /review diff/),
+    Story.emit(Provider.turnCompleted(parent)),
+    Story.emit(
+      Provider.commandItem(child, {
+        id: leftover.taskId,
+        command: "rg --files",
+        status: "running",
+      }),
+    ),
+    Story.emit(Provider.assistantMessage(child, answer)),
+    Story.emit(Provider.backgroundTasks(child, [leftover])),
+    Story.emit(Provider.turnCompleted(child)),
+  ];
+
+  it.effect.each(["completed", "failed"] as const)(
+    "delivers a review once while its command runs, then records that the command %s",
+    (outcome) => {
+      const parent = Thread.ref(`early-parent-${outcome}`);
+      const child = Thread.ref(`early-child-${outcome}`);
+      return story(
+        ...answersWithCommandOpen(parent, child),
+
+        // The command is still open here.
+        Story.turnStarts(parent, /VERDICT: ACCEPT[\s\S]*rg --files[\s\S]*cannot authorize a merge/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.projection(parent, (p) => {
+          const task = p.subagents[0];
+          assert.equal(task?.status, "waiting");
+          assert.equal(task?.result, answer);
+          assert.isNull(task?.completedAt);
+          assert.equal(task?.completionDelivery?.state, "delivered");
+          assert.equal(task?.outstandingWork?.state, "pending");
+          assert.deepEqual(
+            task?.outstandingWork?.items.map(({ label, status }) => [label, status]),
+            [["rg --files", "running"]],
+          );
+        }),
+
+        Story.emit(
+          Provider.commandItem(child, {
+            id: leftover.taskId,
+            command: "rg --files",
+            status: outcome,
+          }),
+        ),
+        Story.emit(Provider.backgroundTasks(child, [])),
+        Story.projection(parent, (p) => {
+          const task = p.subagents[0];
+          assert.equal(task?.status, outcome);
+          assert.include(task?.result ?? "", answer);
+          assert.isNotNull(task?.completedAt);
+          assert.equal(task?.outstandingWork?.state, outcome);
+          assert.equal(task?.outstandingWork?.items[0]?.status, outcome);
+          assert.equal(wakes(p), 1);
+        }),
+        Story.runs(parent, ["completed", "completed"]),
+      );
+    },
+  );
+
+  it.effect.each([
+    { id: "quiet", helper: "completed", reply: undefined, status: "completed" },
+    { id: "unanswered", helper: "failed", reply: undefined, status: "failed" },
+    {
+      id: "revised",
+      helper: "failed",
+      reply: "The search crashed.\n\nVERDICT: REJECT",
+      status: "completed",
+    },
+  ] as const)(
+    "a $helper helper leaves a $id answer $status and wakes for new answers only",
+    (row) => {
+      const parent = Thread.ref(`helper-parent-${row.id}`);
+      const child = Thread.ref(`helper-child-${row.id}`);
+      const helper = Thread.ref(`helper-${row.id}`);
+      const wakeCount = row.reply === undefined ? 1 : 2;
+      return story(
+        Story.runningTurn(parent, "delegate a review"),
+        Story.when(Thread.delegate(parent, "review diff", { as: child })),
+        Story.turnStarts(child, /review diff/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.when(Thread.delegate(child, "search history", { as: helper })),
+        Story.turnStarts(helper, /search history/),
+        Story.emit(Provider.assistantMessage(child, answer)),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.turnStarts(parent, /VERDICT: ACCEPT[\s\S]*search history/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(
+          row.helper === "failed"
+            ? Provider.turnFailed(helper, { message: "search crashed" })
+            : Provider.turnCompleted(helper),
+        ),
+        Story.turnStarts(child),
+        // The helper has ended, but the child may still change its answer.
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.status, "waiting");
+          assert.equal(wakes(p), 1);
+        }),
+        ...(row.reply === undefined
+          ? [Story.emit(Provider.turnCompleted(child))]
+          : [
+              Story.emit(Provider.assistantMessage(child, row.reply)),
+              Story.emit(Provider.turnCompleted(child)),
+              Story.turnStarts(parent, /VERDICT: REJECT/),
+              Story.emit(Provider.turnCompleted(parent)),
+            ]),
+        Story.projection(parent, (p) => {
+          const task = p.subagents[0];
+          assert.equal(task?.status, row.status);
+          assert.isTrue(task?.result?.startsWith(row.reply ?? answer));
+          assert.equal(task?.completionDelivery?.state, "delivered");
+          assert.equal(task?.outstandingWork?.state, row.status);
+          assert.equal(task?.outstandingWork?.items[0]?.status, row.helper);
+          assert.equal(wakes(p), wakeCount);
+        }),
+      );
+    },
+  );
+
+  it.effect("a restart that loses the open command blocks the answer without a second wake", () => {
+    const parent = Thread.ref("lost-work-parent");
+    const child = Thread.ref("lost-work-child");
+    return story(
+      ...answersWithCommandOpen(parent, child),
+      Story.turnStarts(parent, /VERDICT: ACCEPT/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.reconcile("startup"),
+      Story.reconcile("startup"),
+      Story.projection(parent, (p) => {
+        const task = p.subagents[0];
+        assert.equal(task?.status, "interrupted");
+        assert.equal(task?.outstandingWork?.state, "failed");
+        assert.include(task?.result ?? "", "cannot authorize a merge");
+        assert.equal(wakes(p), 1);
+      }),
+      Story.runs(parent, ["completed", "completed"]),
+    );
+  });
+
+  it.effect("an answer for a parent that switched provider starts only the new provider", () => {
+    const parent = Thread.ref("switched-parent");
+    const child = Thread.ref("switched-child");
+    const { codex, claude } = story.providers;
+    return story(
+      Story.runningTurn(parent, "delegate a review"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.switchProvider(parent, claudeModel)),
+
+      Story.emit(Provider.assistantMessage(child, answer)),
+      Story.emit(Provider.backgroundTasks(child, [leftover])),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.call(codex.unloadThread, { threadId: parent }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(parent, /VERDICT: ACCEPT/, { provider: claude }),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.emit(Provider.backgroundTasks(child, [])),
+      Story.projection(parent, (p) => {
+        assert.deepEqual(
+          p.runs.map((run) => String(run.providerInstanceId)),
+          ["codex", "claude"],
+        );
+        assert.equal(wakes(p), 1);
+      }),
+    );
+  });
+
+  it.effect("a wake still queued when the open work ends tells the final state once", () => {
+    const parent = Thread.ref("busy-parent");
+    const child = Thread.ref("busy-child");
+    const command = (status: "running" | "completed") =>
+      Provider.commandItem(child, { id: leftover.taskId, command: "rg --files", status });
+    return story(
+      Story.runningTurn(parent, "delegate a review"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(command("running")),
+      Story.emit(Provider.assistantMessage(child, answer)),
+      Story.emit(Provider.backgroundTasks(child, [leftover])),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.call(Provider.steerTurn, { threadId: parent, text: /rg --files/ }),
+      Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+
+      Story.emit(command("completed")),
+      Story.emit(Provider.backgroundTasks(child, [])),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.turnStarts(parent, /\[completed\][\s\S]*VERDICT: ACCEPT$/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.status, "completed");
+        assert.equal(wakes(p), 1);
+      }),
+    );
+  });
+
+  it.effect("a finished native helper whose wake is still owed keeps the task open", () => {
+    const parent = Thread.ref("owed-parent");
+    const child = Thread.ref("owed-child");
+    const helper = { child: Thread.ref("owed-helper"), nativeTaskId: "agent-1" };
+    return story(
+      Story.runningTurn(parent, "delegate a review"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.nativeChild(child, { ...helper, status: "running" })),
+      Story.emit(Provider.assistantMessage(child, answer)),
+      Story.emit(Provider.nativeChild(child, { ...helper, status: "completed" })),
+      // Claude lists an ended agent as a background task until its notice reaches the child.
+      Story.emit(
+        Provider.backgroundTasks(child, [{ taskId: helper.nativeTaskId, kind: "background_task" }]),
+      ),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /VERDICT: ACCEPT[\s\S]*Still running/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.status, "waiting");
+      }),
+      Story.emit(Provider.backgroundTasks(child, [])),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.status, "completed");
+        assert.equal(wakes(p), 1);
+      }),
+    );
+  });
+
+  it.effect("a follow-up answers on its own task while the first answer's work stays open", () => {
+    const parent = Thread.ref("followup-parent");
+    const child = Thread.ref("followup-child");
+    return story(
+      ...answersWithCommandOpen(parent, child),
+      Story.turnStarts(parent, /VERDICT: ACCEPT/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.when(Thread.send(child, "check the tests too")),
+      Story.turnStarts(child, "check the tests too"),
+      Story.emit(Provider.assistantMessage(child, "TESTS_CHECKED")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /TESTS_CHECKED/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        assert.sameDeepMembers(
+          p.subagents.map((task) => [task.status, task.result]),
+          [
+            ["waiting", answer],
+            ["completed", "TESTS_CHECKED"],
+          ],
+        );
+        assert.equal(wakes(p), 2);
+      }),
     );
   });
 });
