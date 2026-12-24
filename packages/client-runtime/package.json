@@ -56,6 +56,42 @@
       "types": "./src/projectEntryPath.ts",
       "default": "./src/projectEntryPath.ts"
     },
+    "./work/graph": {
+      "types": "./src/work/graph.ts",
+      "default": "./src/work/graph.ts"
+    },
+    "./work/measures": {
+      "types": "./src/work/measures.ts",
+      "default": "./src/work/measures.ts"
+    },
+    "./work/monitor": {
+      "types": "./src/work/monitor.ts",
+      "default": "./src/work/monitor.ts"
+    },
+    "./work/records": {
+      "types": "./src/work/records.ts",
+      "default": "./src/work/records.ts"
+    },
+    "./work/responsiveness": {
+      "types": "./src/work/responsiveness.ts",
+      "default": "./src/work/responsiveness.ts"
+    },
+    "./work/run-diagnostics": {
+      "types": "./src/work/runDiagnostics.ts",
+      "default": "./src/work/runDiagnostics.ts"
+    },
+    "./work/sources": {
+      "types": "./src/work/sources.ts",
+      "default": "./src/work/sources.ts"
+    },
+    "./work/thread-work": {
+      "types": "./src/work/threadWork.ts",
+      "default": "./src/work/threadWork.ts"
+    },
+    "./work/workflow-source": {
+      "types": "./src/work/workflowSource.ts",
+      "default": "./src/work/workflowSource.ts"
+    },
     "./workspace-basename-lookup": {
       "types": "./src/workspaceBasenameLookup.ts",
       "default": "./src/workspaceBasenameLookup.ts"
