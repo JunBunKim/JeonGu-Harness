@@ -135,14 +135,21 @@ function checkLink(link: string, target: string, entry: Entry | undefined = lsta
   if (!samePath(actual, target)) reject(`${link} leads to ${actual}, not ${target}`);
 }
 
-function checkCommand(shim: string, targets: string[]): void {
-  for (const file of [shim, shim + ".cmd"]) {
-    if (!lstat(file)?.isFile() || !samePath(file, NodeFS.realpathSync.native(file)))
-      reject(file + " is missing or redirected");
-  }
+function checkCanonicalFile(file: string): void {
+  const stat = lstat(file);
+  if (!stat?.isFile() || !samePath(file, NodeFS.realpathSync.native(file)))
+    reject(`${file} is missing or redirected`);
+}
+
+function checkCommand(shim: string, candidates: { canonical: string; targets: string[] }[]): void {
+  for (const file of [shim, shim + ".cmd"]) checkCanonicalFile(file);
   const recorded = /# cmd-shim-target=(.+)\s*$/u.exec(read(shim).toString())?.[1] ?? "";
-  const target = targets.find((path) => samePath(path, recorded) && lstat(path)?.isFile());
-  if (!target) return reject(`${shim} does not start the locked package`);
+  const match = candidates.find(({ targets }) => targets.some((path) => samePath(path, recorded)));
+  const target = match?.targets.find((path) => samePath(path, recorded));
+  if (!match || !target) return reject(`${shim} does not start the locked package`);
+  checkCanonicalFile(match.canonical);
+  if (!samePath(NodeFS.realpathSync.native(target), match.canonical))
+    reject(`${shim} resolves outside its locked package`);
   const launch = `"%~dp0\\${NodePath.relative(NodePath.dirname(shim), target)}"`;
   if (!read(`${shim}.cmd`).includes(launch)) reject(`${shim}.cmd does not run ${launch}`);
 }
@@ -179,9 +186,15 @@ function checkSharedPackage(id: string, children: Map<string, string>, packages:
   if (extra) reject(`${NodePath.join(modules, extra)} is not a locked dependency of ${id}`);
 }
 
-function checkImporter(root: string, importer: string, groups: JsonMap, packages: Packages) {
+function checkImporter(
+  root: string,
+  importer: string,
+  groups: JsonMap,
+  packages: Packages,
+  metadata: (id: string) => JsonMap,
+) {
   const modules = NodePath.join(root, importer, "node_modules");
-  const commands = new Map<string, string[]>();
+  const commands = new Map<string, { canonical: string; targets: string[] }[]>();
   const locked = GROUPS.flatMap((group) => Object.entries(asMap(groups[group] ?? {}, group)));
   for (const [alias, entry] of locked) {
     const version = String(asMap(entry, `${importer} ${alias}`).version);
@@ -198,11 +211,15 @@ function checkImporter(root: string, importer: string, groups: JsonMap, packages
     checkLink(link, target);
     const manifest = checkManifest(target, id, packages.versionOf(id));
     const name = packageName(id);
+    if (metadata(id).hasBin === true && !manifest.bin)
+      reject(`${name} is missing its locked bin field`);
     const bin = typeof manifest.bin === "string" ? { [name]: manifest.bin } : manifest.bin;
     for (const [command, file] of Object.entries(asMap(bin ?? {}, `${name} bin`))) {
       const shim = NodePath.join(modules, ".bin", command.replace(/^@[^/]+\//u, ""));
-      const paths = [target, link].map((directory) => NodePath.join(directory, String(file)));
-      commands.set(shim, [...(commands.get(shim) ?? []), ...paths]);
+      const canonical = NodePath.join(target, String(file));
+      if (!isInside(target, canonical)) reject(`${name} bin ${command} escapes ${target}`);
+      const targets = [canonical, NodePath.join(link, String(file))];
+      commands.set(shim, [...(commands.get(shim) ?? []), { canonical, targets }]);
     }
   }
   for (const [shim, targets] of commands) checkCommand(shim, targets);
@@ -317,16 +334,27 @@ function verifyInstall(root: string): JsonMap | undefined {
     cpu: ["current", "x64"],
     libc: ["current", "glibc"],
   });
-  const store = String(modules.storeDir);
+  const store = typeof modules.storeDir === "string" ? modules.storeDir : "";
+  const recordedStore = settings.storeDir;
   const expected = shared
     ? sharedStore(root)
-    : (settings.storeDir ?? NodePath.join(process.env.LOCALAPPDATA ?? "", "pnpm/store/v11"));
+    : (recordedStore ?? NodePath.join(process.env.LOCALAPPDATA ?? "", "pnpm/store/v11"));
+  const filesDir = store ? NodePath.join(store, "files") : "";
+  const indexFile = store ? NodePath.join(store, "index.db") : "";
+  const indexStat = indexFile ? lstat(indexFile) : undefined;
   if (
     typeof expected !== "string" ||
     !NodePath.isAbsolute(expected) ||
     !samePath(store, expected) ||
-    !lstat(NodePath.join(store, "files"))?.isDirectory() ||
-    !lstat(NodePath.join(store, "index.db"))?.isFile() ||
+    (shared && (typeof recordedStore !== "string" || !samePath(recordedStore, expected))) ||
+    (!shared &&
+      recordedStore !== undefined &&
+      (typeof recordedStore !== "string" || !samePath(recordedStore, store))) ||
+    !lstat(filesDir)?.isDirectory() ||
+    !samePath(NodeFS.realpathSync.native(filesDir), filesDir) ||
+    !indexStat?.isFile() ||
+    indexStat.nlink !== 1 ||
+    !samePath(NodeFS.realpathSync.native(indexFile), indexFile) ||
     !samePath(NodeFS.realpathSync.native(store), store)
   )
     reject("The installed pnpm store is missing or different");
@@ -408,7 +436,13 @@ function verifyInstall(root: string): JsonMap | undefined {
       (key) => (key in recorded || INSTALL_FIELD.test(key)) && !same(current[key], recorded[key]),
     );
     if (changed) reject(`${project}/package.json changed its ${changed} after the install`);
-    checkImporter(root, project, asMap(importers[project], `locked project ${project}`), packages);
+    checkImporter(
+      root,
+      project,
+      asMap(importers[project], `locked project ${project}`),
+      packages,
+      metadata,
+    );
   }
   for (const [id, aliases] of Object.entries(asMap(modules.hoistedDependencies, "hoisted list"))) {
     for (const [alias, visibility] of Object.entries(asMap(aliases, id))) {
@@ -456,9 +490,14 @@ function verifyInstall(root: string): JsonMap | undefined {
 function examine(root: string, receiptPath?: string): JsonMap | undefined {
   try {
     const evidence = verifyInstall(root);
-    if (!evidence || !receiptPath || !lstat(receiptPath)) return evidence;
+    if (!evidence || !receiptPath) return evidence;
     const stat = lstat(receiptPath);
-    if (!stat?.isFile() || stat.nlink !== 1) reject("Invalid install receipt");
+    if (!stat) {
+      if (evidence.sharedStore !== undefined)
+        reject("Missing install receipt for shared dependencies");
+      return evidence;
+    }
+    if (!stat.isFile() || stat.nlink !== 1) reject("Invalid install receipt");
     const receipt = readJson(receiptPath);
     const keys = Object.keys({ ...receipt, ...evidence });
     const changed = keys.filter((key) => !same(receipt[key], evidence[key]));
@@ -471,7 +510,7 @@ function examine(root: string, receiptPath?: string): JsonMap | undefined {
   }
 }
 
-/** A receipt can only add reasons to reject. Without one, every other check must still pass. */
+/** Shared checkouts require a matching receipt; legacy local checkouts still work without one. */
 export function inspectDependencies(root: string): "missing" | "ready" {
   const checkout = NodeFS.realpathSync.native(root);
   return examine(checkout, NodePath.join(checkout, RECEIPT)) ? "ready" : "missing";

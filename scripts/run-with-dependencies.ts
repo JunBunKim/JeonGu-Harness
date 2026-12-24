@@ -16,7 +16,7 @@ import {
   setupStatus,
 } from "./worktree-checks.ts";
 import { inspectDependencies, recordDependencies } from "./readiness.ts";
-import { sharedInstallSettings, sharedStore, usesSharedStore } from "./shared-store.ts";
+import { sharedInstallSettings, usesSharedStore } from "./shared-store.ts";
 
 const localVp = NodePath.join(root, "node_modules", "vite-plus", "bin", "vp");
 
@@ -146,8 +146,8 @@ async function prepare(authorized: boolean, signal: AbortSignal) {
     throw new Error(
       "Missing dependencies. If installation is authorized, put --allow-install before your task.",
     );
-  // Refuse a wrong store here, before the attempt is recorded as a failed setup.
-  if (usesSharedStore(root)) sharedStore(root);
+  // Refuse a wrong store or conflicting pnpm settings before recording a failed setup.
+  if (usesSharedStore(root)) sharedInstallSettings(process.env, root);
 
   NodeFS.mkdirSync(dir, { recursive: true });
   signal.throwIfAborted();
@@ -208,6 +208,14 @@ export async function run(args: string[], signal: AbortSignal) {
     return execute(process.platform === "win32" ? "vp.exe" : "vp", command, signal, { cwd });
   }
   await prepare(authorized, signal);
+  const viteDir = NodeFS.realpathSync.native(NodePath.join(root, "node_modules", "vite-plus"));
+  const expectedVp = NodePath.join(viteDir, "bin", "vp");
+  if (
+    !NodeFS.lstatSync(localVp, { throwIfNoEntry: false })?.isFile() ||
+    NodePath.relative(NodeFS.realpathSync.native(localVp), expectedVp) !== ""
+  ) {
+    throw new Error(recovery);
+  }
   return execute(process.execPath, [localVp, ...command], signal, { cwd });
 }
 

@@ -107,10 +107,19 @@ function staged() {
   const packages = shared
     ? NodePath.join(sharedStore(root), "links")
     : NodePath.join(modules, ".pnpm");
-  for (const path of [vp, NodePath.join(modules, "@effect/tsgo/dist/effect-tsgo.cjs")]) {
+  for (const [pkg, file] of [
+    ["vite-plus", NodePath.join("bin", "vp")],
+    ["@effect/tsgo", NodePath.join("dist", "effect-tsgo.cjs")],
+  ] as const) {
+    const link = NodePath.join(modules, pkg);
+    const path = NodePath.join(link, file);
+    const pkgDir = NodeFS.existsSync(link) ? NodeFS.realpathSync.native(link) : "";
+    const expected = pkgDir ? NodePath.join(pkgDir, file) : "";
     if (
-      !NodeFS.statSync(path, { throwIfNoEntry: false })?.isFile() ||
-      !isInside(packages, NodeFS.realpathSync.native(path))
+      !pkgDir ||
+      !isInside(packages, pkgDir) ||
+      !NodeFS.lstatSync(path, { throwIfNoEntry: false })?.isFile() ||
+      NodePath.relative(NodeFS.realpathSync.native(path), expected) !== ""
     ) {
       throw new Error(
         "Staged checks need local tools. In PowerShell use & (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts with your test command first.",

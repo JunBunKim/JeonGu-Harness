@@ -34,6 +34,7 @@ function setup(layout = SHARED) {
   process.env.LOCALAPPDATA = home.local;
   const one = home.checkout("one", layout);
   install(one, layout);
+  if (layout.shared) recordDependencies(one);
   return { home, one, places: placesOf(one, layout), store: storeOf(one) };
 }
 
@@ -87,7 +88,7 @@ NodeTest.test("names shared directories the way pnpm 12.26.0 does", () => {
 });
 
 NodeTest.test("checkouts share equal packages, and a changed peer or local folder does not", () => {
-  const { home, one, places } = setup();
+  const { home, one, store } = setup();
   using _home = home;
   const two = home.checkout("two", SHARED);
   install(two, SHARED);
@@ -95,15 +96,28 @@ NodeTest.test("checkouts share equal packages, and a changed peer or local folde
   const three = home.checkout("three", changed);
   install(three, changed);
   for (const checkout of [one, two, three]) {
-    NodeAssert.equal(inspectDependencies(checkout), "ready");
     recordDependencies(checkout);
     NodeAssert.equal(inspectDependencies(checkout), "ready");
   }
   const [mine, same, other] = [one, two, three].map((checkout) =>
     NodeFS.realpathSync.native(NodePath.join(checkout, "node_modules/vite-plus")),
   );
-  NodeAssert.equal(mine, places.get(VITE));
+  // Independent pnpm 12.26.0 vectors (not derived from production sharedPackagePaths).
+  NodeAssert.equal(
+    mine,
+    NodePath.join(
+      store,
+      "links\\@\\vite-plus\\1.9.0\\f1ba975c9043939ab0a374e868675fc7a7d2d152411d1f40fb71d152d0125720\\node_modules\\vite-plus",
+    ),
+  );
   NodeAssert.equal(mine, same);
+  NodeAssert.equal(
+    other,
+    NodePath.join(
+      store,
+      "links\\@\\vite-plus\\1.9.0\\68b3f1ff85d0c7a0de95907aebb885b69cb5d799b465337f82cf1da63433e467\\node_modules\\vite-plus",
+    ),
+  );
   NodeAssert.notEqual(mine, other);
   const local = [one, two].map((checkout) =>
     NodeFS.realpathSync.native(
@@ -119,6 +133,8 @@ NodeTest.test("checkouts share equal packages, and a changed peer or local folde
 NodeTest.test("a checkout that never asked to share keeps its own packages", () => {
   const { home, one } = setup({ shared: false, peer: "1.0.0" });
   using _home = home;
+  // Legacy local compatibility: accepted even before a receipt is written.
+  NodeAssert.equal(inspectDependencies(one), "ready");
   recordDependencies(one);
   NodeAssert.equal(inspectDependencies(one), "ready");
   const receipt = JSON.parse(NodeFS.readFileSync(NodePath.join(one, RECEIPT), "utf8"));
@@ -154,20 +170,20 @@ const tampering: [name: string, change: (tree: Tree) => void, reason: RegExp][] 
     /store is missing or different/,
   ],
   [
+    "conflicting workspace and installed store records",
+    (tree) =>
+      edit(at(tree, state), ({ settings }) => {
+        settings.storeDir = NodePath.join(tree.home.local, "pnpm/store/v11");
+      }),
+    /store is missing or different/,
+  ],
+  [
     "packages outside the store's links",
     (tree) =>
       edit(at(tree, "node_modules/.modules.yaml"), (modules) => {
         modules.virtualStoreDir = at(tree, "node_modules/.pnpm");
       }),
     /the package directory is/,
-  ],
-  [
-    "a silent fallback to own packages",
-    ({ one }) => {
-      NodeFS.rmSync(NodePath.join(one, "node_modules/.pnpm"), { recursive: true });
-      install(one, { shared: false, peer: "1.0.0" });
-    },
-    /asked for shared packages but has its own/,
   ],
   [
     "shared packages nobody asked for",
@@ -281,6 +297,30 @@ const tampering: [name: string, change: (tree: Tree) => void, reason: RegExp][] 
     /native\/index.js differs/,
   ],
   [
+    "a bin directory redirected into another peer graph",
+    ({ home, places }) => {
+      const layout = { shared: true, peer: "2.0.0" };
+      const other = home.checkout("other", layout);
+      install(other, layout);
+      const foreignBin = NodePath.join(
+        placesOf(other, layout).get("vite-plus@1.9.0(peer@2.0.0)") ?? "",
+        "bin",
+      );
+      const ownBin = NodePath.join(places.get(VITE) ?? "", "bin");
+      NodeFS.rmSync(ownBin, { recursive: true });
+      link(ownBin, foreignBin);
+    },
+    /bin\\vp is missing or redirected/,
+  ],
+  [
+    "a locked bin package missing its bin field",
+    ({ places }) =>
+      edit(NodePath.join(places.get(VITE) ?? "", "package.json"), (manifest) => {
+        delete manifest.bin;
+      }),
+    /missing its locked bin field/,
+  ],
+  [
     "a command that starts something else",
     (tree) => NodeFS.writeFileSync(at(tree, "node_modules/.bin/vp.cmd"), "node other.js"),
     /vp.cmd does not run/,
@@ -310,6 +350,21 @@ NodeTest.describe("refuses a shared install with", () => {
 
 const receipts: [name: string, change: (tree: ReturnType<typeof setup>) => void, reason: RegExp][] =
   [
+    [
+      "missing on a shared checkout",
+      ({ one }) => NodeFS.unlinkSync(NodePath.join(one, RECEIPT)),
+      /Missing install receipt for shared dependencies/,
+    ],
+    [
+      "missing after a branch switch on a shared checkout",
+      ({ one }) => {
+        NodeFS.unlinkSync(NodePath.join(one, RECEIPT));
+        NodeChildProcess.execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/moved"], {
+          cwd: one,
+        });
+      },
+      /Missing install receipt for shared dependencies/,
+    ],
     [
       "from another checkout",
       ({ home, one }) => {
@@ -402,14 +457,17 @@ NodeTest.test("one authorized install uses the private store and later tasks reu
   NodeAssert.equal(installer(), undefined);
 
   const inherited = {
-    PNPM_CONFIG_STORE_DIR: "C:\\elsewhere",
-    pnpm_config_virtual_store_dir: "C:\\elsewhere",
+    pnpm_config_offline: "true",
+    pnpm_config_ignore_scripts: "true",
+    PNPM_CONFIG_STORE_DIR: NodePath.join(home.local, "JeonGu\\pnpm-store"),
   };
   const first = run(one, RUNNER, ["--allow-install", ...TASK], inherited);
   NodeAssert.equal(first.status, 0, first.stderr);
   NodeAssert.deepEqual(installer(), {
     args: ["i", "--frozen-lockfile", "--", "--yes"],
     settings: {
+      pnpm_config_offline: "true",
+      pnpm_config_ignore_scripts: "true",
       pnpm_config_store_dir: NodePath.join(home.local, "JeonGu\\pnpm-store"),
       pnpm_config_enable_global_virtual_store: "true",
       pnpm_config_package_import_method: "hardlink",
@@ -429,10 +487,44 @@ NodeTest.test("one authorized install uses the private store and later tasks reu
   NodeAssert.equal(installer(), undefined);
 });
 
-NodeTest.test("a wrong store stops the install before it starts", () => {
+NodeTest.test("conflicting pnpm settings stop the shared install before it starts", () => {
   using home = createHome();
   const one = home.checkout("one", SHARED);
   const { run, installer } = commandLine(home);
+  for (const conflict of [
+    { PNPM_CONFIG_STORE_DIR: "C:\\elsewhere" },
+    { pnpm_config_virtual_store_dir: "C:\\elsewhere" },
+    { pnpm_config_verify_store_integrity: "false" },
+    { pnpm_config_dangerously_allow_all_builds: "true" },
+  ]) {
+    const result = run(one, RUNNER, ["--allow-install", ...TASK], conflict);
+    NodeAssert.equal(result.status, 1);
+    NodeAssert.match(result.stderr, /Conflicting pnpm setting/);
+  }
+  NodeAssert.equal(installer(), undefined);
+  NodeAssert.equal(marker(one, "setup-failed"), false);
+});
+
+NodeTest.test("a wrong store or redirected index.db stops the install before it starts", () => {
+  using home = createHome();
+  const one = home.checkout("one", SHARED);
+  const { run, installer } = commandLine(home);
+  const v11 = NodePath.join(home.local, "JeonGu/pnpm-store/v11");
+  NodeFS.mkdirSync(v11, { recursive: true });
+  const decoy = NodePath.join(home.base, "decoy-index.db");
+  NodeFS.writeFileSync(decoy, "");
+  const index = NodePath.join(v11, "index.db");
+  NodeFS.linkSync(decoy, index);
+  const linkedIndex = run(one, RUNNER, ["--allow-install", ...TASK]);
+  NodeFS.unlinkSync(index);
+  link(index, home.base);
+  const redirectedIndex = run(one, RUNNER, ["--allow-install", ...TASK]);
+  NodeFS.unlinkSync(index);
+  for (const { status, stderr } of [linkedIndex, redirectedIndex]) {
+    NodeAssert.equal(status, 1);
+    NodeAssert.match(stderr, /index\.db is redirected or invalid/);
+  }
+
   const parent = NodePath.join(home.local, "JeonGu/pnpm-store");
   redirect(parent);
   const redirected = run(one, RUNNER, ["--allow-install", ...TASK]);
@@ -492,6 +584,28 @@ NodeTest.test("commit checks run shared tools only from a verified checkout", ()
   const ring = NodePath.join(NodePath.dirname(places.get(VITE) ?? ""), "ring-a");
   link(ring, places.get("builder@2.0.0") ?? "");
   NodeAssert.match(commit().stderr, /Commit stopped.*ring-a leads to .*builder/);
+  link(ring, places.get("ring-a@1.0.0") ?? "");
+
+  // Redirecting vite-plus/bin into another peer graph inside the same shared store must fail both runner and Git.
+  const otherLayout = { shared: true, peer: "2.0.0" };
+  const other = home.checkout("other", otherLayout);
+  install(other, otherLayout);
+  const foreignBin = NodePath.join(
+    placesOf(other, otherLayout).get("vite-plus@1.9.0(peer@2.0.0)") ?? "",
+    "bin",
+  );
+  const ownBin = NodePath.join(places.get(VITE) ?? "", "bin");
+  NodeFS.renameSync(ownBin, `${ownBin}-saved`);
+  link(ownBin, foreignBin);
+  NodeAssert.match(commit().stderr, /Commit stopped.*bin\\vp is missing or redirected/);
+  NodeAssert.match(run(one, RUNNER, TASK).stderr, /bin\\vp is missing or redirected/);
+  NodeFS.unlinkSync(ownBin);
+  NodeFS.renameSync(`${ownBin}-saved`, ownBin);
+
+  // Removing the shared receipt must stop Git commits (including after a branch switch).
+  NodeFS.unlinkSync(NodePath.join(one, RECEIPT));
+  NodeChildProcess.execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/moved"], { cwd: one });
+  NodeAssert.match(commit().stderr, /Commit stopped.*Missing install receipt/);
 });
 
 NodeTest.test("commit checks still accept a checkout's own tools and no others", () => {

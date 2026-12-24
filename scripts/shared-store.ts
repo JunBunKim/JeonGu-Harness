@@ -56,21 +56,68 @@ export function sharedStore(root: string): string {
       throw new Error(`The shared store directory ${path} is missing or redirected`);
     if (stat.dev !== dev) throw new Error(`${path} is on a different drive from ${root}`);
   }
+  const index = NodePath.join(store, "index.db");
+  const indexStat = lstat(index);
+  if (indexStat) {
+    if (
+      !indexStat.isFile() ||
+      indexStat.nlink !== 1 ||
+      NodePath.relative(NodeFS.realpathSync.native(index), index) !== ""
+    )
+      throw new Error(`The shared store file ${index} is redirected or invalid`);
+    if (indexStat.dev !== dev) throw new Error(`${index} is on a different drive from ${root}`);
+  }
   return store;
 }
 
+const RESTRICTED_SETTINGS: Record<string, string | null> = {
+  pnpm_config_virtual_store_dir: null,
+  pnpm_config_global_virtual_store_dir: null,
+  pnpm_config_global_virtual_store_layout_version: "4",
+  pnpm_config_modules_dir: "node_modules",
+  pnpm_config_node_linker: "isolated",
+  pnpm_config_dangerously_allow_all_builds: "false",
+  pnpm_config_frozen_lockfile: "true",
+  pnpm_config_ignore_pnpmfile: "false",
+  pnpm_config_shared_workspace_lockfile: "true",
+};
+
 /** Only an install gets these. A dev server would pass them on to installs in other projects. */
 export function sharedInstallSettings(env: NodeJS.ProcessEnv, root: string): NodeJS.ProcessEnv {
-  // Windows ignores case in names, so an inherited PNPM_CONFIG_STORE_DIR could win over ours.
-  const inherited = Object.entries(env).filter(([name]) => !/^pnpm_config_/iu.test(name));
-  return {
-    ...Object.fromEntries(inherited),
-    pnpm_config_store_dir: NodePath.dirname(sharedStore(root)),
+  const storeParent = NodePath.dirname(sharedStore(root));
+  const required: Record<string, string> = {
+    pnpm_config_store_dir: storeParent,
     pnpm_config_enable_global_virtual_store: "true",
     pnpm_config_package_import_method: "hardlink",
     pnpm_config_verify_store_integrity: "true",
     pnpm_config_verify_deps_before_run: "error",
   };
+  // Preserve caller policy (e.g. offline, ignore_scripts) and refuse conflicting overrides.
+  const next: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (!/^pnpm_config_/iu.test(name)) {
+      next[name] = value;
+      continue;
+    }
+    const key = name.toLowerCase().replaceAll("-", "_");
+    if (key in required) {
+      const wanted = required[key] ?? "";
+      const matches =
+        key === "pnpm_config_store_dir"
+          ? NodePath.isAbsolute(value) && NodePath.relative(value, wanted) === ""
+          : value.toLowerCase() === wanted;
+      if (!matches) throw new Error(`Conflicting pnpm setting ${name}`);
+      continue;
+    }
+    if (key in RESTRICTED_SETTINGS) {
+      const allowed = RESTRICTED_SETTINGS[key];
+      if (allowed === null || value.toLowerCase() !== allowed)
+        throw new Error(`Conflicting pnpm setting ${name}`);
+    }
+    next[name] = value;
+  }
+  return { ...next, ...required };
 }
 
 // pnpm hashes the byte format of npm's object-hash. Every value it hashes here is a string or object.
