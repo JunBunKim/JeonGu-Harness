@@ -45,6 +45,7 @@ import {
   OrchestrationV2DelegatedTaskRole,
   OrchestrationV2DispatchDecision,
   OrchestrationV2FileOperation,
+  OrchestrationV2OutstandingWork,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
   type OrchestrationV2ThreadHandoff,
@@ -317,6 +318,9 @@ export const orchestratorMcpThreadMovedTo = ({
 // Set only on results for still-running tasks whose completion will wake the parent.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
+// For a task whose answer is in `summary` while work its child started still runs.
+export const ORCHESTRATOR_MCP_ANSWERED_TASK_NEXT =
+  "`summary` is the child's answer; `outstandingWork` still runs. Do not merge on it or call it complete yet. You are woken again only if the answer changes: to use it for either, first call t3_thread_wait on `childThreadId` with `untilDelegatedWorkSettled`, then task_status.";
 // A string, not a literal: linked environments on other versions send their own wording.
 const OrchestratorMcpRunningTaskNext = Schema.String;
 
@@ -343,6 +347,31 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   }),
   workState: Schema.Literals(["working", "waiting_for_children", "result_available"]),
   hasPendingChildRuns: Schema.Boolean,
+  /** Work still open when the child answered, and how it ended. */
+  outstandingWork: Schema.optional(
+    Schema.Struct({
+      state: OrchestrationV2OutstandingWork.fields.state,
+      items: Schema.Array(
+        Schema.Struct({
+          label: Schema.String,
+          status: OrchestrationV2OutstandingWork.fields.items.value.fields.status,
+        }),
+      ),
+    }),
+  ),
+  blockedBy: Schema.optional(
+    Schema.Array(
+      Schema.Literals([
+        "child_work_pending",
+        "child_work_failed",
+        "reviewed_commit_changed",
+        "reviewed_commit_unverified",
+      ]),
+    ).annotate({
+      description:
+        "Set while `summary` cannot authorize a merge or certify completion. Pending work can still clear it; otherwise get the child's confirmation (`t3_thread_send`) or a new review.",
+    }),
+  ),
   latestTerminalRunId: Schema.NullOr(RunId),
   latestTerminalStatus: Schema.NullOr(OrchestratorMcpTerminalDelegatedTaskStatus),
   latestTerminalSummary: Schema.NullOr(Schema.String),

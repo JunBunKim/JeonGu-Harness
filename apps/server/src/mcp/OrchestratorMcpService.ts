@@ -10,6 +10,7 @@ import {
   type ModelSelection,
   NodeId,
   ORCHESTRATOR_MCP_QUOTA_CONSTRAINT,
+  ORCHESTRATOR_MCP_ANSWERED_TASK_NEXT,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
   type OrchestrationV2DispatchDecision,
@@ -201,6 +202,14 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
 const HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE =
   /^[ \t]*(?:PROPOSAL_SHA256|PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
+
+/** What a server-assembled `gitReview` brief had its reviewer read. */
+function reviewedCommit(prompt: string) {
+  if (!containsReservedBriefSourceHeader(prompt)) return undefined;
+  const worktree = /^WORKTREE: (.+)$/mu.exec(prompt)?.[1];
+  const headSha = /^HEAD_SHA: ([0-9a-f]{40,64})$/mu.exec(prompt)?.[1];
+  return worktree === undefined || headSha === undefined ? undefined : { worktree, headSha };
+}
 
 function isHashBoundProposalReviewTask(task: string): boolean {
   return HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE.test(task.replace(/^\ufeff+/u, ""));
@@ -752,12 +761,15 @@ function isTerminalTaskStatus(
   );
 }
 
+/** The parent has the child's answer: the task ended, or only work it left behind still runs. */
+function hasTaskAnswer(
+  result: Pick<OrchestratorMcpDelegateTaskResult, "status" | "outstandingWork">,
+): boolean {
+  return isTerminalTaskStatus(result.status) || result.outstandingWork?.state === "pending";
+}
+
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
-  return (
-    result.hasPendingQuestion ||
-    result.pendingApproval !== null ||
-    isTerminalTaskStatus(result.status)
-  );
+  return result.hasPendingQuestion || result.pendingApproval !== null || hasTaskAnswer(result);
 }
 
 const isApprovalRequestKind = Schema.is(ProviderRequestKind);
@@ -863,7 +875,8 @@ function taskResultTransfer(
       .map((run) => run.id),
   );
   if (originalRun !== undefined) resultRunIds.add(originalRun.id);
-  return child.contextTransfers.find(
+  // A child that changed its answer sent both; the task's result is the later one.
+  return child.contextTransfers.findLast(
     (transfer) =>
       transfer.type === "subagent_result" &&
       transfer.sourceThreadId === task.childThreadId &&
@@ -2301,6 +2314,25 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** Why a task's answer cannot be used to merge or certify yet, from what T3 recorded itself. */
+  const taskResultBlocks = Effect.fn("OrchestratorMcpService.taskResultBlocks")(function* (
+    task: OrchestrationV2Subagent,
+  ) {
+    if (task.result === null) return [];
+    const blocks: Array<NonNullable<OrchestratorMcpDelegateTaskResult["blockedBy"]>[number]> = [];
+    if (task.outstandingWork?.state === "pending") blocks.push("child_work_pending");
+    if (task.outstandingWork?.state === "failed") blocks.push("child_work_failed");
+    const reviewed = reviewedCommit(task.prompt);
+    if (reviewed !== undefined) {
+      const head = yield* gitDriver
+        .resolveCommit({ cwd: reviewed.worktree, revision: "HEAD" })
+        .pipe(Effect.option);
+      if (Option.isNone(head)) blocks.push("reviewed_commit_unverified");
+      else if (head.value.commitSha !== reviewed.headSha) blocks.push("reviewed_commit_changed");
+    }
+    return blocks;
+  });
+
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
@@ -2365,11 +2397,18 @@ const make = Effect.gen(function* () {
       childRun,
       heldForRestart ? taskResultRun : undefined,
     );
-    const workState =
-      task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
+    const answered = task.outstandingWork?.state === "pending";
+    const workState = answered
+      ? "waiting_for_children"
+      : task.result !== null
+        ? "result_available"
+        : heldForRestart
+          ? "working"
+          : taskWorkState;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
-    const status =
-      task.result !== null
+    const status = answered
+      ? "running"
+      : task.result !== null
         ? taskStatusForRun(
             task.status === "completed" ||
               task.status === "failed" ||
@@ -2458,6 +2497,7 @@ const make = Effect.gen(function* () {
         instanceId: task.providerInstanceId,
         model: task.model,
       };
+    const blockedBy = yield* taskResultBlocks(task);
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2470,6 +2510,15 @@ const make = Effect.gen(function* () {
       status,
       workState,
       hasPendingChildRuns: hasPendingChildRuns(childControls, childRun),
+      ...(task.outstandingWork === undefined
+        ? {}
+        : {
+            outstandingWork: {
+              state: task.outstandingWork.state,
+              items: task.outstandingWork.items.map(({ label, status }) => ({ label, status })),
+            },
+          }),
+      ...(blockedBy.length === 0 ? {} : { blockedBy }),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
       executedModel: runExecutedModel(childControls, executionRun) ?? task.executedModel ?? null,
@@ -2499,13 +2548,14 @@ const make = Effect.gen(function* () {
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
-    const response: OrchestratorMcpDelegateTaskResult =
-      endsTaskWait(result) || task.completionDelivery?.state === "disposed"
+    const response: OrchestratorMcpDelegateTaskResult = answered
+      ? { ...result, next: ORCHESTRATOR_MCP_ANSWERED_TASK_NEXT }
+      : endsTaskWait(result) || task.completionDelivery?.state === "disposed"
         ? result
         : { ...result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
     if (
       acknowledgeTerminal &&
-      isTerminalTaskStatus(status) &&
+      hasTaskAnswer(result) &&
       task.completionDelivery?.state !== "acknowledged" &&
       task.completionDelivery?.state !== "disposed"
     ) {
@@ -2588,17 +2638,18 @@ const make = Effect.gen(function* () {
           }),
         ),
       );
-    const delivered = (waited: Option.Option<OrchestratorMcpDelegateTaskResult>) =>
+    // An answered task can still change its answer or ask, and nothing waits for that any more.
+    const settled = (waited: Option.Option<OrchestratorMcpDelegateTaskResult>) =>
       Option.isSome(waited) && isTerminalTaskStatus(waited.value.status);
     // The finalizer runs uninterruptibly, and only the wait and the fallback read are
     // restored, so a cancel just before or after the wait still upgrades without the read
     // acknowledging a result the caller never receives.
     const waited = yield* restore(waitForTask(scope, taskId, timeoutMs)).pipe(
       Effect.onExit((exit) =>
-        Exit.isSuccess(exit) && delivered(exit.value) ? Effect.void : upgradeWake,
+        Exit.isSuccess(exit) && settled(exit.value) ? Effect.void : upgradeWake,
       ),
     );
-    if (Option.isSome(waited) && delivered(waited)) return waited.value;
+    if (Option.isSome(waited) && hasTaskAnswer(waited.value)) return waited.value;
     return yield* restore(readTask(scope, taskId, Option.isNone(waited), true));
   });
 

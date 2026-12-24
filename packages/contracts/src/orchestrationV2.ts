@@ -1211,6 +1211,35 @@ export const OrchestrationV2DispatchDecision = Schema.Struct({
 });
 export type OrchestrationV2DispatchDecision = typeof OrchestrationV2DispatchDecision.Type;
 
+/**
+ * Child work still running when an app-owned task's answer was recorded. The task stays `waiting`
+ * until it ends, so an early answer is never read as a finished task. `failed` also covers work
+ * that was stopped or lost, until the child answers again knowing it. `cancelled`: the parent
+ * cancelled the task instead of waiting.
+ */
+export const OrchestrationV2OutstandingWork = Schema.Struct({
+  state: Schema.Literals(["pending", "completed", "failed", "cancelled"]),
+  items: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      kind: Schema.Literals(["subagent", "command", "monitor", "background_task"]),
+      label: Schema.String,
+      itemId: Schema.optional(TurnItemId),
+      /** `unknown`: tracking ended before the provider reported an outcome. */
+      status: Schema.Literals([
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted",
+        "unknown",
+      ]),
+      endedAt: Schema.optional(IsoDateTime),
+    }),
+  ),
+});
+export type OrchestrationV2OutstandingWork = typeof OrchestrationV2OutstandingWork.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1237,6 +1266,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
   cancelledRunId: Schema.optional(RunId),
+  outstandingWork: Schema.optional(OrchestrationV2OutstandingWork),
   status: Schema.Literals([
     "idle",
     "pending",

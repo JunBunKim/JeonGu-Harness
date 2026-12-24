@@ -766,6 +766,136 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
     }),
   );
 
+  it.effect(
+    "a review stays blocked while its child work is open, failed, or its commit moved",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const worktree = yield* fileSystem.realPath(
+            yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-mcp-reviewed-commit-" }),
+          );
+          const run = (args: ReadonlyArray<string>) =>
+            git.execute({ operation: "reviewed-commit-test", cwd: worktree, args });
+          const commit = run([
+            "-c",
+            "user.email=review@example.test",
+            "-c",
+            "user.name=Review",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "change",
+          ]);
+          yield* run(["init", "-b", "main"]);
+          yield* commit;
+          const { commitSha } = yield* git.resolveCommit({ cwd: worktree, revision: "HEAD" });
+
+          const parentThreadId = ThreadId.make("thread:mcp-blocked-parent");
+          const childThreadId = ThreadId.make("thread:mcp-blocked-child");
+          const taskId = NodeId.make("node:mcp-blocked-task");
+          const childRun = makeRun({
+            id: RunId.make("run:mcp-blocked-child"),
+            threadId: childThreadId,
+            status: "completed",
+            startedAt: EPOCH,
+            completedAt: EPOCH,
+          });
+          const item = { id: "search", kind: "command" as const, label: "rg --files" };
+          const answered = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            prompt: taskPrompt({
+              role: "review",
+              task: `BRIEF_SOURCE: server-assembled\nWORKTREE: ${worktree}\nHEAD_SHA: ${commitSha}`,
+            }),
+            status: "waiting",
+            result: "VERDICT: ACCEPT",
+            completionWake: "settled_only",
+            completionDelivery: { state: "pending", observedByRunId: null },
+            outstandingWork: { state: "pending", items: [{ ...item, status: "running" }] },
+          });
+          let task = answered;
+          const commands: Array<string> = [];
+          const scope: McpInvocationScope = {
+            environmentId: EnvironmentId.make("environment:mcp-blocked"),
+            requestNamespace: "provider-session:mcp-blocked",
+            thread: {
+              threadId: parentThreadId,
+              providerSessionId: "provider-session:mcp-blocked",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          };
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const open = yield* service.taskStatus(scope, taskId);
+            assert.deepInclude(open, {
+              status: "running",
+              workState: "waiting_for_children",
+              summary: "VERDICT: ACCEPT",
+              outstandingWork: {
+                state: "pending",
+                items: [{ label: "rg --files", status: "running" }],
+              },
+              blockedBy: ["child_work_pending"],
+            });
+            assert.include(open.next ?? "", "untilDelegatedWorkSettled");
+            assert.deepEqual(commands, ["delegated_task.completion-delivery.acknowledge"]);
+
+            task = {
+              ...answered,
+              status: "failed",
+              completedAt: EPOCH,
+              outstandingWork: { state: "failed", items: [{ ...item, status: "failed" }] },
+            };
+            const failed = yield* service.taskStatus(scope, taskId);
+            assert.deepInclude(failed, { status: "failed", blockedBy: ["child_work_failed"] });
+
+            task = {
+              ...answered,
+              status: "completed",
+              completedAt: EPOCH,
+              outstandingWork: { state: "completed", items: [{ ...item, status: "completed" }] },
+            };
+            const usable = yield* service.taskStatus(scope, taskId);
+            assert.equal(usable.status, "completed");
+            assert.isUndefined(usable.blockedBy);
+            yield* commit;
+            const moved = yield* service.taskStatus(scope, taskId);
+            assert.deepEqual(moved.blockedBy, ["reviewed_commit_changed"]);
+            yield* fileSystem.remove(`${worktree}/.git/HEAD`);
+            const unreadable = yield* service.taskStatus(scope, taskId);
+            assert.deepEqual(unreadable.blockedBy, ["reviewed_commit_unverified"]);
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    getThreadRecords: (threadId) =>
+                      Effect.sync(() =>
+                        threadId === parentThreadId
+                          ? makeThreadProjection(parentThreadId, { subagents: [task] })
+                          : makeThreadProjection(childThreadId, { runs: [childRun] }),
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        commands.push(command.type);
+                        return emptyDispatchResult;
+                      }),
+                  }),
+              }),
+            ),
+          );
+        }),
+      ),
+  );
+
   it.effect("reports a restart-cut child as working until its continuation settles", () =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-restart-parent");
