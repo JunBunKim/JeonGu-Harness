@@ -156,6 +156,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.proposalCardRefresh]: "proposalCard",
   [WS_METHODS.jeonguModeGet]: "jeonguMode",
   [WS_METHODS.jeonguModeSet]: "jeonguMode",
+  [WS_METHODS.diagnosticsGetRunDiagnostics]: "diagnostics",
   [WS_METHODS.guestShareCreate]: "guest-share",
   [WS_METHODS.cloudGetRelayClientStatus]: "cloud",
   [WS_METHODS.cloudInstallRelayClient]: "cloud",
@@ -323,6 +324,7 @@ const RPC_METHODS_WITH_TRACING_DISABLED: ReadonlySet<string> = new Set([
   WS_METHODS.serverGetProcessDiagnostics,
   WS_METHODS.serverGetProcessResourceHistory,
   WS_METHODS.serverSignalProcess,
+  WS_METHODS.diagnosticsGetRunDiagnostics,
 ]);
 
 /** Add after RpcScopeAuthorization to wrap authorization and record rejected calls. */

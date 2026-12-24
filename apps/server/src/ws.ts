@@ -181,6 +181,7 @@ import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as ProposalCardService from "./proposal/ProposalCardService.ts";
 import * as JeonGuModeStore from "./jeongu/JeonGuModeStore.ts";
+import * as RunDiagnostics from "./jeongu/RunDiagnostics.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   SHELL_EVENT_BATCH_SIZE,
@@ -1276,6 +1277,9 @@ export const ServerLifecycleAndTelemetryWsRpcGroup = pickServerWsRpcGroup(
 const AUTH_ACCESS_WS_RPC_TAGS = [WS_METHODS.subscribeAuthAccess] as const;
 export const AuthAccessWsRpcGroup = pickServerWsRpcGroup(AUTH_ACCESS_WS_RPC_TAGS);
 
+const RUN_DIAGNOSTICS_WS_RPC_TAGS = [WS_METHODS.diagnosticsGetRunDiagnostics] as const;
+export const RunDiagnosticsWsRpcGroup = pickServerWsRpcGroup(RUN_DIAGNOSTICS_WS_RPC_TAGS);
+
 const ORCHESTRATION_READ_WS_RPC_TAGS = [
   ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
   ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
@@ -1315,6 +1319,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...SERVER_CONFIG_WS_RPC_TAGS,
   ...SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
   ...AUTH_ACCESS_WS_RPC_TAGS,
+  ...RUN_DIAGNOSTICS_WS_RPC_TAGS,
   ...ORCHESTRATION_READ_WS_RPC_TAGS,
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
@@ -1324,6 +1329,7 @@ type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
   | (typeof SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS)[number]
   | (typeof AUTH_ACCESS_WS_RPC_TAGS)[number]
+  | (typeof RUN_DIAGNOSTICS_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
@@ -3058,6 +3064,18 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
     }),
   );
 
+export const layerRunDiagnosticsWsRpc = (currentSessionId: AuthSessionId) =>
+  RunDiagnosticsWsRpcGroup.toLayer(
+    Effect.gen(function* () {
+      const diagnostics = yield* RunDiagnostics.RunDiagnostics;
+      const sessions = yield* SessionStore.SessionStore;
+      const sessionLive = sessions.verifyActive(currentSessionId).pipe(Effect.isSuccess);
+      return RunDiagnosticsWsRpcGroup.of({
+        [WS_METHODS.diagnosticsGetRunDiagnostics]: (input) => diagnostics.read(input, sessionLive),
+      });
+    }),
+  );
+
 export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -3420,6 +3438,7 @@ const layerWsRpc = (
     }),
     layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
     layerAuthAccessWsRpc(currentSession.sessionId),
+    layerRunDiagnosticsWsRpc(currentSession.sessionId),
     layerOrchestrationReadWsRpc,
     layerOrchestrationDispatchWsRpc({
       currentSession,

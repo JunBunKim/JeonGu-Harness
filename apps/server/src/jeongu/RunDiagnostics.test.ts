@@ -4,7 +4,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  AuthDiagnosticsReadScope,
+  type AuthEnvironmentScope,
+  AuthOrchestrationReadScope,
   CommandId,
+  EnvironmentId,
   EventId,
   NodeId,
   type OrchestrationV2DomainEvent,
@@ -19,6 +23,7 @@ import {
   type RunDiagnosticsTarget,
   RunId,
   ThreadId,
+  WS_METHODS,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -30,6 +35,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as References from "effect/References";
+import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -46,13 +52,19 @@ import {
   TEST_PROVIDER_INSTANCE_ID,
   threadCreatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
+import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as RpcInstrumentation from "../observability/RpcInstrumentation.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorkflowStore from "../workflows/WorkflowStore.ts";
+import { layerRunDiagnosticsWsRpc, RunDiagnosticsWsRpcGroup } from "../ws.ts";
 import * as RunDiagnostics from "./RunDiagnostics.ts";
 import * as RunDiagnosticsStore from "./RunDiagnosticsStore.ts";
 
@@ -741,6 +753,64 @@ it.layer(NodeServices.layer)("RunDiagnostics", (it) => {
           answers.map(() => '{"_tag":"RunDiagnosticsError","reason":"unavailable"}'),
         );
       }).pipe(Effect.provide(layerServer(directory)));
+    }),
+  );
+
+  it.effect("answers a live session that holds both read permissions, without tracing it", () =>
+    Effect.gen(function* () {
+      const directory = yield* makeProfile;
+      const log = makeSpanLog();
+      const sessionLayer = SessionStore.layer.pipe(
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provide(
+          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:diagnosed")),
+          }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const sessions = yield* SessionStore.SessionStore;
+        yield* createThread;
+        yield* sink.write({ events: startRun(yield* now) });
+        const session = yield* sessions.issue({ subject: "one-time-token" });
+        const read = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+          Effect.gen(function* () {
+            const client = yield* RpcTest.makeClient(RunDiagnosticsWsRpcGroup).pipe(
+              Effect.provide(
+                Layer.mergeAll(
+                  layerRunDiagnosticsWsRpc(session.sessionId),
+                  RpcAuthorization.layer(scopes),
+                  RpcInstrumentation.makeRpcInstrumentationLayer({
+                    userAgent: undefined,
+                    surface: undefined,
+                  }),
+                ),
+              ),
+            );
+            return yield* client[WS_METHODS.diagnosticsGetRunDiagnostics]({ target: runTarget });
+          }).pipe(Effect.scoped);
+        const both = [AuthOrchestrationReadScope, AuthDiagnosticsReadScope];
+
+        assert.lengthOf(pageOf(yield* read(both).pipe(Effect.withTracer(log.tracer))).records, 2);
+        // The in-memory transport traces its own calls, which the server's socket turns off.
+        assert.deepStrictEqual(
+          log.sources().filter(({ name }) => name !== WS_METHODS.diagnosticsGetRunDiagnostics),
+          [],
+        );
+        for (const [held, missing] of [
+          [AuthOrchestrationReadScope, AuthDiagnosticsReadScope],
+          [AuthDiagnosticsReadScope, AuthOrchestrationReadScope],
+        ] as const) {
+          assert.deepInclude(yield* read([held]).pipe(Effect.flip), {
+            _tag: "EnvironmentAuthorizationError",
+            requiredPermission: missing,
+          });
+        }
+        yield* sessions.revoke(session.sessionId);
+        assert.deepInclude(yield* read(both).pipe(Effect.flip), { reason: "unavailable" });
+      }).pipe(Effect.provide(sessionLayer.pipe(Layer.provideMerge(layerServer(directory)))));
     }),
   );
 

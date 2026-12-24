@@ -334,6 +334,7 @@ export const make = Effect.gen(function* () {
       agentFeedback: true,
       cloudMintKeyManifests: true,
       telemetryTiers: true,
+      runDiagnostics: true,
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,
     },
   };

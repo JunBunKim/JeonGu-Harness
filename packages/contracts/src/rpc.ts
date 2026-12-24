@@ -544,6 +544,11 @@ import {
   JeonguModeState,
 } from "./jeonguMode.ts";
 import {
+  RunDiagnosticsError,
+  RunDiagnosticsInput,
+  RunDiagnosticsResult,
+} from "./runDiagnostics.ts";
+import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
   ProjectCloneListEvent,
@@ -776,6 +781,7 @@ export const WS_METHODS = {
   proposalCardRefresh: "proposalCard.refresh",
   jeonguModeGet: "jeonguMode.get",
   jeonguModeSet: "jeonguMode.set",
+  diagnosticsGetRunDiagnostics: "diagnostics.getRunDiagnostics",
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
@@ -2882,6 +2888,12 @@ const WsJeonguModeSetRpc = Rpc.make(WS_METHODS.jeonguModeSet, {
   error: Schema.Union([JeonguModeError, EnvironmentAuthorizationError]),
 });
 
+const WsDiagnosticsGetRunDiagnosticsRpc = Rpc.make(WS_METHODS.diagnosticsGetRunDiagnostics, {
+  payload: RunDiagnosticsInput,
+  success: RunDiagnosticsResult,
+  error: Schema.Union([RunDiagnosticsError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksListWebhookDeliveriesRpc = Rpc.make(
   WS_METHODS.scheduledTasksListWebhookDeliveries,
   {
@@ -3046,6 +3058,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProposalCardRefreshRpc,
   WsJeonguModeGetRpc,
   WsJeonguModeSetRpc,
+  WsDiagnosticsGetRunDiagnosticsRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsServerReportClientActivityRpc,
