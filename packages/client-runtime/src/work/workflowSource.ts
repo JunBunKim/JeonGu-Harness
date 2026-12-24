@@ -1,4 +1,4 @@
-import { ThreadId, type EnvironmentId, type WorkflowRunDetail } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type WorkflowRunDetail } from "@t3tools/contracts";
 import { mSource, msg, type M } from "gt-i18n";
 
 import { parseWorkflowReviewCardData } from "../workflows.ts";
@@ -88,6 +88,7 @@ export function workflowWorkNodes(
     checks: [],
     runs: [],
     currentRunId: null,
+    workflowStep: null,
     reportedDone: false,
   } satisfies Partial<WorkNode>;
   const nodes: WorkNode[] = [
@@ -114,7 +115,8 @@ export function workflowWorkNodes(
         step.status === "failed"
           ? (step.detail ?? resolve(msg("Failed, with no reason recorded")))
           : null,
-      gaps: step.attempts > 1 ? [{ kind: "earlier_attempts" as const, count: step.attempts }] : [],
+      gaps:
+        step.attempts > 1 ? [{ kind: "earlier_step_attempts" as const, count: step.attempts }] : [],
       checks: checksOf(step),
     };
     const times = {
@@ -122,13 +124,16 @@ export function workflowWorkNodes(
       endedAtMs: isoMs(step.endedAt),
       changedAtMs: isoMs(step.endedAt) ?? isoMs(step.startedAt),
     };
-    const own = step.environmentId === null || step.environmentId === environmentId;
+    const linkedId =
+      step.environmentId === null || step.environmentId === environmentId
+        ? null
+        : EnvironmentId.make(step.environmentId);
     const agentKey =
       step.threadId === null
         ? null
-        : own
+        : linkedId === null
           ? threadWorkKey(step.threadId)
-          : `remote:${step.environmentId}:${step.threadId}`;
+          : `remote:${linkedId}:${step.threadId}`;
     // A thread two steps used is one agent, under the step that used it first.
     const newAgent = agentKey !== null && !agents.has(agentKey);
     nodes.push({
@@ -162,8 +167,13 @@ export function workflowWorkNodes(
       kind: "agent",
       relation: "workflow_step",
       title: step.name,
-      target: own ? { environmentId, threadId: ThreadId.make(step.threadId!) } : null,
-      workflowStep: { workflowRunId: run.runId, step: step.name, attempt: step.attempts },
+      target: linkedId === null ? { environmentId, threadId: ThreadId.make(step.threadId!) } : null,
+      workflowStep: {
+        environmentId,
+        workflowRunId: run.runId,
+        step: step.name,
+        attempt: step.attempts,
+      },
       phase,
       reportedDone: step.status === "completed",
       currentTask: step.said,

@@ -86,9 +86,12 @@ export interface WorkAttempt {
   readonly endedAtMs: number | null;
 }
 
-/** `count` attempts are recorded, but only the latest one's state was kept. */
+/**
+ * `count` attempts are recorded, but only the latest one's state was kept. A workflow step counts
+ * its own tries, which are not the attempts of the run its agent is on.
+ */
 export interface WorkGap {
-  readonly kind: "earlier_attempts";
+  readonly kind: "earlier_attempts" | "earlier_step_attempts";
   readonly count: number;
 }
 
@@ -141,12 +144,13 @@ export interface WorkNode {
   readonly runs: ReadonlyArray<WorkRun>;
   /** The one of `runs` that `phase` describes. A later wake can already be queued behind it. */
   readonly currentRunId: RunId | null;
-  /** The workflow agent step this is, whose run only that workflow's host can resolve. */
-  readonly workflowStep?: {
+  /** The workflow agent step this is, whose run only that workflow's own host can resolve. */
+  readonly workflowStep: {
+    readonly environmentId: EnvironmentId;
     readonly workflowRunId: string;
     readonly step: string;
     readonly attempt: number;
-  };
+  } | null;
   readonly startedAtMs: number | null;
   readonly endedAtMs: number | null;
   readonly changedAtMs: number | null;
@@ -302,20 +306,36 @@ export interface WorkBranchSummary {
   readonly tone: WorkTone;
 }
 
+function summarize(graph: WorkGraph, nodes: ReadonlyArray<WorkNode>): WorkBranchSummary {
+  const members = nodes.map((node) => ({ node, statuses: workStatuses(node) }));
+  // A step or workflow is pending for the work under it, so that work is what counts.
+  const pendingBelow = new Set<string>();
+  for (const { node, statuses } of members) {
+    if (!statuses.has("pending")) continue;
+    let parentKey = node.parentKey;
+    while (parentKey !== null && !pendingBelow.has(parentKey)) {
+      pendingBelow.add(parentKey);
+      parentKey = graph.nodes.get(parentKey)?.parentKey ?? null;
+    }
+  }
+  const counts = { question: 0, failure: 0, gap: 0, pending: 0, unchecked: 0, passed: 0 };
+  let agentCount = 0;
+  for (const { node, statuses } of members) {
+    if (node.kind === "agent") agentCount += 1;
+    for (const status of statuses) {
+      if (status === "pending" && node.kind !== "agent" && pendingBelow.has(node.key)) continue;
+      counts[status] += 1;
+    }
+  }
+  return { agentCount, counts, tone: toneOf((status) => counts[status] > 0, members.length === 1) };
+}
+
 /**
  * Counts over the whole branch, not the page on screen. A branch never reads as passed: its checks
  * are its members' own, and the group itself has none.
  */
-export function summarizeWorkBranch(graph: WorkGraph, key: string): WorkBranchSummary {
-  const members = workBranch(graph, key);
-  const counts = { question: 0, failure: 0, gap: 0, pending: 0, unchecked: 0, passed: 0 };
-  let agentCount = 0;
-  for (const member of members) {
-    if (member.kind === "agent") agentCount += 1;
-    for (const status of workStatuses(member)) counts[status] += 1;
-  }
-  return { agentCount, counts, tone: toneOf((status) => counts[status] > 0, members.length === 1) };
-}
+export const summarizeWorkBranch = (graph: WorkGraph, key: string): WorkBranchSummary =>
+  summarize(graph, workBranch(graph, key));
 
 /** What the node's own state calls for, apart from anything under it. */
 export function workNodeTone(node: WorkNode): WorkTone {

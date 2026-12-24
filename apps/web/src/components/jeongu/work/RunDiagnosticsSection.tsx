@@ -79,12 +79,17 @@ export function RunDiagnosticsSection(props: {
             notStarted: false,
           },
         ]
-      : workflowStep !== undefined && target !== null
+      : workflowStep !== null && target !== null
         ? [
             {
               value: "step",
               label: gt`Step attempt ${{ number: workflowStep.attempt }}`,
-              target: { type: "workflow_step", ...workflowStep },
+              target: {
+                type: "workflow_step",
+                workflowRunId: workflowStep.workflowRunId,
+                step: workflowStep.step,
+                attempt: workflowStep.attempt,
+              },
               notStarted: false,
             },
           ]

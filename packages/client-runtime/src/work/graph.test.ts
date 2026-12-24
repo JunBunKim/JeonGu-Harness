@@ -26,6 +26,7 @@ import { workflowWorkNodes } from "./workflowSource.ts";
 import {
   at,
   attempt,
+  childDetail,
   childShell,
   editItem,
   environmentId,
@@ -189,21 +190,11 @@ describe("deriveWorkGraph", () => {
 
   it("keeps an attempt that was recorded and names the gap of one that was not", () => {
     const child = ThreadId.make("child");
-    const detail = (attempts: ReturnType<typeof attempt>[]) => ({
-      ...projection({
+    const detail = (attempts: ReturnType<typeof attempt>[]) =>
+      childDetail("child", {
         runs: [run("child-run", { threadId: child, activeAttemptId: attempts.at(-1)!.id })],
         attempts,
-        items: [requestItem("child-run")],
-      }),
-      thread: {
-        ...projection().thread,
-        id: child,
-        title: "child",
-        createdBy: "agent" as const,
-        creationSource: "mcp" as const,
-        lineage: childShell("child", leadId).lineage,
-      },
-    });
+      });
     const nodeOf = (attempts: ReturnType<typeof attempt>[]) =>
       deriveWorkGraph(
         sources({
@@ -339,6 +330,31 @@ describe("deriveWorkGraph", () => {
       current: "first",
     });
   });
+
+  it("drops a hidden member of a provider workflow that has no row of its own", () => {
+    const task = nativeTask("coordinator", {
+      workflow: {
+        name: "sweep",
+        phases: [],
+        agents: [
+          { index: 0, label: "open", state: "running" },
+          { index: 1, label: "secret", state: "running", childThreadId: ThreadId.make("secret") },
+        ],
+      } as never,
+    });
+    const graph = deriveWorkGraph(
+      sources({
+        details: new Map([
+          [leadId, projection({ items: [requestItem("lead-run")], subagents: [task] })],
+        ]),
+        isThreadHidden: (id) => id === "secret",
+      }),
+    );
+    expect([...graph.nodes].flatMap(([id, node]) => (id === leadKey ? [] : [node.title]))).toEqual([
+      "coordinator",
+      "open",
+    ]);
+  });
 });
 
 describe("workflowWorkNodes", () => {
@@ -411,8 +427,22 @@ describe("workflowWorkNodes", () => {
       },
     ],
   });
-  const graphOf = (producerSteps: ReadonlyArray<string>) =>
-    deriveWorkGraph(sources({ workflow: workflowWorkNodes(environmentId, detail(producerSteps)) }));
+  const graphOf = (
+    producerSteps: ReadonlyArray<string>,
+    overrides: Parameters<typeof sources>[0] = {},
+    steps: Partial<Record<string, Partial<WorkflowStep>>> = {},
+  ) => {
+    const recorded = detail(producerSteps);
+    return deriveWorkGraph(
+      sources({
+        workflow: workflowWorkNodes(environmentId, {
+          ...recorded,
+          steps: recorded.steps.map((entry) => ({ ...entry, ...steps[entry.name] })),
+        }),
+        ...overrides,
+      }),
+    );
+  };
 
   it("links only the steps a review names, and only when both ends are recorded", () => {
     expect(graphOf(["build", "test"]).links).toEqual([
@@ -437,10 +467,72 @@ describe("workflowWorkNodes", () => {
     const tester = graph.nodes.get(key("tester"))!;
     expect(workEvidence(tester)).toMatchObject({ kind: "passed", check: { label: "Unit tests" } });
     // A retried step keeps a count and its latest state, not what the first try did.
-    expect(tester.gaps).toEqual([{ kind: "earlier_attempts", count: 2 }]);
+    expect(tester.gaps).toEqual([{ kind: "earlier_step_attempts", count: 2 }]);
     const lead = graph.nodes.get(leadKey)!;
     expect(lead.checks).toMatchObject([{ label: "Looks right" }]);
     expect(workEvidence(lead)).toEqual({ kind: "none" });
     expect(graph.nodes.get("step:wf:cooldown")).toMatchObject({ kind: "step", phase: "waiting" });
+
+    const hiding = graphOf(["test"], { isThreadHidden: (id) => id === "tester" });
+    expect([hiding.nodes.has(key("tester")), hiding.nodes.has("step:wf:test")]).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it("keeps what the workflow recorded of an agent once its own thread is known or opened", () => {
+    const tester = ThreadId.make("tester");
+    const steps = { build: { attempts: 3 } };
+    const running = { status: "running", latestRunCompletedAt: null } as const;
+    const opened = { details: new Map([...sources().details, [tester, childDetail("tester")]]) };
+    // Delegated by the lead too, so its row is recorded before the workflow's.
+    const delegated = { shells: [childShell("tester", leadId, running)] };
+    for (const overrides of [opened, delegated, { ...opened, ...delegated }]) {
+      const graph = graphOf(["test"], overrides, steps);
+      expect(graph.nodes.get(key("tester"))).toMatchObject({
+        phase: "running",
+        parentKey: "step:wf:test",
+        relation: "workflow_step",
+        gaps: [{ kind: "earlier_step_attempts", count: 2 }],
+        checks: [{ label: "Unit tests" }],
+        workflowStep: { environmentId, workflowRunId: "wf", step: "test", attempt: 2 },
+      });
+      expect(graph.nodes.get(leadKey)).toMatchObject({
+        parentKey: "step:wf:build",
+        gaps: [{ kind: "earlier_step_attempts", count: 3 }],
+        checks: [{ label: "Looks right" }],
+        workflowStep: { step: "build", attempt: 3 },
+      });
+    }
+    // The step can fail on what its agent delivered, which the agent's own thread never says.
+    const failing = { test: { status: "failed" as const, detail: "The reply was not valid" } };
+    const done = childDetail("tester", {
+      runs: [run("tester-run", { threadId: tester, status: "completed", completedAt: at(2) })],
+    });
+    const failed = graphOf([], { details: new Map([[tester, done]]) }, failing);
+    expect(failed.nodes.get(key("tester"))).toMatchObject({
+      reportedDone: true,
+      failure: "The reply was not valid",
+    });
+  });
+
+  it("counts a running step once, as its agent or as the step when nothing under it runs", () => {
+    const ended = { status: "completed", endedAt: "2026-06-20T00:03:00.000Z" } as const;
+    const idle = { build: ended, review: ended, cooldown: ended };
+    const done = projection({
+      runs: [run("lead-run", { status: "completed", completedAt: at(1) })],
+      items: [requestItem("lead-run")],
+    });
+    const details = new Map([[leadId, done]]);
+    const pending = (graph: ReturnType<typeof graphOf>, of: string) =>
+      summarizeWorkBranch(graph, of).counts.pending;
+
+    const testing = { ...idle, test: { status: "running", endedAt: null } as const };
+    const busy = graphOf([], { details }, testing);
+    expect([pending(busy, "workflow:wf"), pending(busy, "step:wf:test")]).toEqual([1, 1]);
+    const sleeping = graphOf([], { details }, { build: ended, review: ended });
+    expect(pending(sleeping, "workflow:wf")).toBe(1);
+    // Between steps, the workflow itself is what has not finished.
+    expect(pending(graphOf([], { details }, idle), "workflow:wf")).toBe(1);
   });
 });

@@ -162,6 +162,7 @@ const EMPTY_NODE = {
   checks: [],
   runs: [],
   currentRunId: null,
+  workflowStep: null,
 } satisfies Partial<WorkNode>;
 
 const failureText = (message: string | null | undefined, resolve: M) =>
@@ -410,14 +411,15 @@ function memberNodes(
   shells: ReadonlyMap<ThreadId, Shell>,
   resolve: M,
 ): WorkNode[] {
-  return (subagent.workflow?.agents ?? []).map((agent) => {
+  return (subagent.workflow?.agents ?? []).flatMap((agent) => {
+    if (agent.childThreadId !== undefined && input.isThreadHidden?.(agent.childThreadId)) return [];
     const shell = agent.childThreadId === undefined ? undefined : shells.get(agent.childThreadId);
     if (shell !== undefined) {
-      return shellNode(input.environmentId, shell, parentKey, undefined, resolve);
+      return [shellNode(input.environmentId, shell, parentKey, undefined, resolve)];
     }
     const phase: WorkPhase =
       agent.state === "failed" && agent.stopped === true ? "cancelled" : agent.state;
-    return {
+    const member: WorkNode = {
       ...EMPTY_NODE,
       key:
         agent.childThreadId === undefined
@@ -442,7 +444,8 @@ function memberNodes(
       startedAtMs: agent.startedAt ?? null,
       endedAtMs: agent.completedAt ?? null,
       changedAtMs: agent.completedAt ?? agent.startedAt ?? agent.queuedAt ?? null,
-    } satisfies WorkNode;
+    };
+    return [member];
   });
 }
 
@@ -572,17 +575,31 @@ function handoffNode(thread: Pick<Shell, "id" | "title" | "handoff">): WorkNode[
   ];
 }
 
+/**
+ * A workflow records facts about its agent that the agent's own thread never does: which step it
+ * runs, how often that was tried, what a review checked. They hold whatever else is loaded.
+ */
+const withWorkflowStep = (node: WorkNode, step: WorkNode): WorkNode => ({
+  ...node,
+  parentKey: step.parentKey,
+  relation: step.relation,
+  workflowStep: step.workflowStep,
+  // A step read as failed says nothing about an agent that has started again since.
+  failure: node.failure ?? (isPendingWorkPhase(node.phase) ? null : step.failure),
+  gaps: [...node.gaps, ...step.gaps],
+  checks: [...node.checks, ...step.checks],
+});
+
 export function deriveWorkGraph(input: WorkSources): WorkGraph {
   const resolve = input.resolve ?? mSource;
   const { environmentId, threadId, details } = input;
   const leadKey = threadWorkKey(threadId);
   const lead = details.get(threadId);
-  const workflowNodes = input.workflow?.nodes ?? [];
-  const leadStep = workflowNodes.find((node) => node.key === leadKey);
-  const leadPlace = {
-    parentKey: leadStep?.parentKey ?? null,
-    relation: leadStep === undefined ? ("lead" as const) : ("workflow_step" as const),
-  };
+  const workflowNodes = (input.workflow?.nodes ?? []).filter(
+    ({ key, target }) =>
+      key === leadKey || target === null || !input.isThreadHidden?.(target.threadId),
+  );
+  const leadPlace = { parentKey: null, relation: "lead" as const };
   const recordByThread = selectLatestSubagentsByChildThread(
     lead === undefined ? [] : partitionProjectionSubagents(lead).eligible,
   );
@@ -623,16 +640,16 @@ export function deriveWorkGraph(input: WorkSources): WorkGraph {
       shell,
       resolve,
     );
-    const node =
-      shell !== null && input.staleDetails?.has(id)
-        ? { ...loaded, ...currentState(shellNode(environmentId, shell, null, undefined, resolve)) }
-        : loaded;
     nodes.set(
       key,
-      isLead && leadStep !== undefined
-        ? { ...node, checks: [...node.checks, ...leadStep.checks] }
-        : node,
+      shell !== null && input.staleDetails?.has(id)
+        ? { ...loaded, ...currentState(shellNode(environmentId, shell, null, undefined, resolve)) }
+        : loaded,
     );
+  }
+  for (const step of workflowNodes) {
+    const node = nodes.get(step.key);
+    if (node !== undefined && node !== step) nodes.set(step.key, withWorkflowStep(node, step));
   }
   return buildWorkGraph({
     leadKey,

@@ -168,6 +168,24 @@ export const childShell = (
   ...overrides,
 });
 
+/** An opened agent's own detail: one run of its own, unless `overrides` says otherwise. */
+export const childDetail = (
+  id: string,
+  overrides: Parameters<typeof projection>[0] = {},
+): Projection => {
+  const base = projection({
+    runs: [run(`${id}-run`, { threadId: ThreadId.make(id) })],
+    attempts: [attempt(`${id}-run`, 1)],
+    items: [requestItem(`${id}-run`)],
+    ...overrides,
+  });
+  const { title, createdBy, creationSource, lineage } = childShell(id, leadId);
+  return {
+    ...base,
+    thread: { ...base.thread, id: ThreadId.make(id), title, createdBy, creationSource, lineage },
+  };
+};
+
 export const question = (id: string) => ({
   id: RuntimeRequestId.make(id),
   kind: "user_input" as const,

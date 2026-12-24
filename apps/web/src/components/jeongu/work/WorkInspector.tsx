@@ -153,11 +153,11 @@ function Evidence({ node }: { node: WorkNode }) {
   );
 }
 
-function Attempts({ run, earlier }: { run: WorkRun | undefined; earlier: number }) {
+function Attempts({ run, gaps }: { run: WorkRun | undefined; gaps: WorkNode["gaps"] }) {
   const m = useMessages();
   const formatTime = useWorkTime();
   const attempts = run?.attempts ?? [];
-  if (attempts.length < 2 && earlier === 0) return null;
+  if (attempts.length < 2 && gaps.length === 0) return null;
   return (
     <Section title={<T>Attempts</T>}>
       <ul className="flex flex-col gap-0.5">
@@ -173,13 +173,20 @@ function Attempts({ run, earlier }: { run: WorkRun | undefined; earlier: number 
           </li>
         ))}
       </ul>
-      {earlier === 0 ? null : (
-        <p>
-          <T>
-            <Var>{earlier}</Var> attempts recorded · Earlier details unavailable
-          </T>
+      {gaps.map(({ kind, count }, index) => (
+        // oxlint-disable-next-line react/no-array-index-key -- gaps have no identity and never reorder
+        <p key={index}>
+          {kind === "earlier_step_attempts" ? (
+            <T>
+              Workflow step tried <Var>{count}</Var> times · Earlier details unavailable
+            </T>
+          ) : (
+            <T>
+              <Var>{count}</Var> attempts recorded · Earlier details unavailable
+            </T>
+          )}
         </p>
-      )}
+      ))}
     </Section>
   );
 }
@@ -428,7 +435,7 @@ export function WorkInspector(props: WorkInspectorProps) {
         </Section>
       )}
       <Evidence node={node} />
-      <Attempts run={run} earlier={node.gaps[0]?.count ?? 0} />
+      <Attempts run={run} gaps={node.gaps} />
       <Measures graph={graph} node={node} onSelect={props.onSelect} />
       {node.key === graph.leadKey ? <HostPressureFacts host={props.host} /> : null}
       <RunDiagnosticsSection
