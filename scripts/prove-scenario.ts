@@ -231,7 +231,7 @@ const withCheckout = Effect.fn("prove.withCheckout")(function* <A, E, R>(
   ) {
     return yield* new ScenarioError({
       message:
-        "Scenario proof is disabled in linked Windows worktrees outside CI because creating a separate scenario checkout runs vp i. Run it from an ordinary checkout or CI.",
+        "Scenario proof is disabled in linked Windows worktrees outside CI because creating a separate scenario checkout runs vp i. Run it on macOS, Linux, or CI.",
     });
   }
   // Beside this checkout, not in the temp directory, so tooling resolves as it does here.

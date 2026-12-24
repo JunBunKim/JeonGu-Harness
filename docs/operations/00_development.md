@@ -54,8 +54,9 @@ run an authorized test or build through the runner and retry the commit after it
 Use a separately authorized ordinary clone to update dependencies and regenerate the lockfile.
 Do not use the runner's install flag to authorize installs inside other tasks. Scenario proof,
 changed-file patch checks and release smoke refuse nested installs in linked Windows worktrees
-outside CI (so `check:changed` fails its patch check whenever dependency files change here); run
-them from an ordinary checkout or CI. The first-checkout instructions still apply to main, other
+outside CI (so `check:changed` fails its patch check whenever dependency files change here). Run
+changed-file patch checks and release smoke from an ordinary checkout or CI, and run scenario
+proof on macOS, Linux, or CI. The first-checkout instructions still apply to main, other
 platforms and CI.
 
 ## Forge mirror (optional)
