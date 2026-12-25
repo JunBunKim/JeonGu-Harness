@@ -47,6 +47,8 @@ export interface StoryProviderConfig {
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];
   /** Sessions offer background compaction; the stub never expects it to be called. */
   readonly prepareCompaction?: true;
+  /** Every session runs with T3's limit, as one opened before rollover was turned on does. */
+  readonly keepsProviderContextLimit?: true;
   /** Number forced native threads `:epoch-N` across sessions, not `:fresh-N` within one. */
   readonly supportsFreshNativeThread?: true;
 }
@@ -111,6 +113,7 @@ export const make = (input: {
       const backgroundCompactionAllowed = yield* (
         session.backgroundCompaction ?? Effect.succeed(false)
       );
+      const providerContextLimit = yield* session.providerContextLimit ?? Effect.succeed(false);
       if (input.config.scriptOpenSession) {
         yield* calls.suspend("openSession", {
           ...base,
@@ -119,6 +122,7 @@ export const make = (input: {
           model: session.modelSelection.model,
           cwd: session.runtimePolicy.cwd,
           backgroundCompactionAllowed,
+          providerContextLimit,
         });
       }
       const now = yield* DateTime.now;
@@ -205,6 +209,9 @@ export const make = (input: {
         ...(input.config.idleTimeoutMs === undefined
           ? {}
           : { idleTimeoutMs: input.config.idleTimeoutMs }),
+        ...(input.config.keepsProviderContextLimit === true
+          ? { hasProviderContextLimit: () => Effect.succeed(true) }
+          : {}),
         ...(input.config.prepareCompaction === true
           ? { prepareCompaction: () => Effect.die("unexpected prepareCompaction") }
           : {}),
