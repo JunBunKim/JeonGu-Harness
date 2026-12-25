@@ -35,7 +35,12 @@ import {
   unnamedSwitchRefusal,
 } from "./DispatchPolicy.ts";
 import { classifyProviderQuota } from "./DispatchQuota.ts";
-import { editRow, makePolicyWriter, rawLivePolicy } from "../../testkit/DispatchPolicyFixture.ts";
+import {
+  editRow,
+  makePolicyWriter,
+  rawLivePolicy,
+  rawTieredPolicy,
+} from "../../testkit/DispatchPolicyFixture.ts";
 
 const readLoaded = (r: Parameters<typeof resolveDispatchPolicy>[0]) =>
   Effect.map(r.read, (s) => (s.kind === "Loaded" ? s.policy : undefined));
@@ -1659,6 +1664,16 @@ describe("DispatchPolicy", () => {
         },
       }),
     );
+  });
+
+  it("a missing or malformed tier description never makes a valid policy file invalid", () => {
+    for (const description of [undefined, null, 7, "", "two\nlines", "a | b"]) {
+      const raw = rawTieredPolicy();
+      raw.tiers["heavy-audit-creative"]!.description = description;
+      const tier = decodeDispatchPolicy(raw)?.tiers?.get(1);
+      assert.strictEqual(tier?.models.size, 3, JSON.stringify(description));
+      assert.strictEqual(tier?.description, description);
+    }
   });
 
   it("enforces prohibitedModels and manualOnlyModels across suffixes, filtered catalogs, and exact locks", () => {

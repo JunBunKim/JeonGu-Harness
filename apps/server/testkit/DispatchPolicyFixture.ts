@@ -98,7 +98,63 @@ const LIVE_POLICY_JSON = `{
 }
 `;
 
+// The tier slots of the live file on 2026-12-25 and the model rows they need, without its project ids.
+// `gemini-4-carbon` has no row there either.
+const TIERED_POLICY_JSON = `{
+  "version": 1,
+  "crossProviderOmittedModel": "refuse",
+  "tiers": {
+    "heavy-audit-creative": {
+      "tier": 1,
+      "description": "Heavy auditing, creative/innovation work, architecture, consequential cross-reviews",
+      "models": {
+        "claude": { "model": "claude-opus-5-6", "effort": "xhigh" },
+        "codex": { "model": "gpt-6.3-astra", "effort": "ultra" },
+        "gemini": { "model": "gemini-4-neon", "effort": "xhigh", "fallbackModel": "gemini-4-carbon", "fallbackEffort": "high" }
+      }
+    },
+    "complex-execution": {
+      "tier": 2,
+      "description": "Complex instruction-following, multi-step execution, and bounded verification at faster pace",
+      "models": {
+        "claude": { "model": "claude-opus-5-6", "effort": "high" },
+        "codex": { "model": "gpt-6.3-astra", "effort": "high" },
+        "gemini": { "model": "gemini-4-neon", "effort": "high", "fallbackModel": "gemini-4-carbon", "fallbackEffort": "high" }
+      }
+    },
+    "light-codex-and-gemini": {
+      "tier": 3,
+      "description": "Lightweight Codex tasks (always ultra) and all-around Gemini tasks",
+      "models": {
+        "codex": { "model": "gpt-6.2-sol", "effort": "ultra" },
+        "gemini": { "model": "gemini-4-neon", "effort": "medium", "fallbackModel": "gemini-4-carbon" }
+      }
+    },
+    "routine-and-probes": {
+      "tier": 4,
+      "description": "Routine boilerplate/fixtures and trivial probes or verification checks",
+      "models": {
+        "routineClaude": { "model": "claude-sonnet-5-5", "effort": "medium" },
+        "probeClaude": { "model": "claude-haiku-5-5", "effort": "low" }
+      }
+    }
+  },
+  "models": {
+    "claude-opus-5-6": { "providerDriver": "claudeAgent", "effortOption": "effort", "defaultEffort": "high", "allowedEfforts": ["medium", "high", "xhigh", "max"] },
+    "claude-sonnet-5-5": { "providerDriver": "claudeAgent", "effortOption": "effort", "defaultEffort": "medium", "allowedEfforts": ["low", "medium", "high"] },
+    "claude-haiku-5-5": { "providerDriver": "claudeAgent", "effortOption": "effort", "defaultEffort": "low", "allowedEfforts": ["low", "medium"] },
+    "gpt-6.3-astra": { "providerDriver": "codex", "effortOption": "reasoningEffort", "defaultEffort": null, "requireExplicitEffort": true, "allowedEfforts": ["high", "ultra"] },
+    "gpt-6.2-sol": { "providerDriver": "codex", "effortOption": "reasoningEffort", "defaultEffort": "ultra", "lockedEffort": "ultra", "allowedEfforts": ["ultra"] },
+    "gemini-4-neon": { "providerDriver": "antigravity", "effortOption": "thought_level", "defaultEffort": "high", "allowedEfforts": ["low", "medium", "high", "xhigh"] }
+  }
+}
+`;
+
+type RawTier = { description?: unknown; models: Record<string, Record<string, unknown>> };
 export type RawPolicy = { models: Record<string, Record<string, unknown>> };
+export type RawTieredPolicy = RawPolicy & { tiers?: Record<string, RawTier> };
+export const rawTieredPolicy = (): RawTieredPolicy & { tiers: Record<string, RawTier> } =>
+  JSON.parse(TIERED_POLICY_JSON);
 export const rawLivePolicy = (): RawPolicy => JSON.parse(LIVE_POLICY_JSON);
 
 export const editRow = (raw: RawPolicy, slug: string, edit: Record<string, unknown>) => {

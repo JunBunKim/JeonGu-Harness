@@ -81,6 +81,8 @@ const PolicyTierRoute = Schema.Struct({
 
 const PolicyTierEntry = Schema.Struct({
   tier: PolicyTierNumber,
+  // Any value decodes, so a malformed description never blocks delegation; `standingRules.ts` checks it.
+  description: Schema.optionalKey(Schema.Unknown),
   models: Schema.Record(Schema.String, PolicyTierRoute),
 });
 
@@ -122,6 +124,7 @@ export interface DispatchPolicyTierRoute {
 export interface DispatchPolicyTier {
   readonly name: string;
   readonly tier: DispatchPolicyTierNumber;
+  readonly description?: unknown;
   readonly models: ReadonlyMap<string, DispatchPolicyTierRoute>;
 }
 
@@ -166,6 +169,7 @@ const toTiers = (
       {
         name,
         tier: entry.tier,
+        ...(entry.description === undefined ? {} : { description: entry.description }),
         models: new Map(
           Object.entries(entry.models).map(([slot, route]) => [
             slot,
