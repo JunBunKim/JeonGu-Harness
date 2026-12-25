@@ -9,7 +9,11 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { compactBeforeSendTokens } from "./contextWindow.ts";
+import {
+  compactBeforeSendTokens,
+  formatContextWindowTokens,
+  resolveContextRollover,
+} from "./contextWindow.ts";
 import type { ThreadStructure } from "./models.ts";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 
@@ -202,5 +206,32 @@ describe("compactBeforeSendTokens", () => {
     expect(compactBeforeSendTokens(sendInput(overrides as Parameters<typeof sendInput>[0]))).toBe(
       expected ? 293_611 : null,
     );
+  });
+});
+
+describe("formatContextWindowTokens", () => {
+  it.each([
+    [null, "0"],
+    [Number.NaN, "0"],
+    [0, "0"],
+    [999, "999"],
+    [1_200, "1.2k"],
+    [150_000, "150k"],
+    [1_000_000, "1m"],
+  ])("formats %s as %s", (tokens, expected) => {
+    expect(formatContextWindowTokens(tokens, "en")).toBe(expected);
+  });
+});
+
+describe("resolveContextRollover", () => {
+  const rollover = { triggerTokens: 150_000, thresholdTokens: 140_000 };
+
+  it.each([
+    ["completed rollover", { status: "completed", rollover }, { failed: false, tokens: "150k" }],
+    ["failed rollover", { status: "failed", rollover }, { failed: true, tokens: "150k" }],
+    ["model handoff", { status: "completed" }, null],
+    ["failed model handoff", { status: "failed" }, null],
+  ] as const)("reads a %s from the item alone", (_name, item, expected) => {
+    expect(resolveContextRollover(item, "en")).toEqual(expected);
   });
 });

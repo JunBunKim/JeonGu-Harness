@@ -3,6 +3,7 @@ import type {
   OrchestrationV2ProviderTurn,
   OrchestrationV2ProviderTurnTokenUsage,
   OrchestrationV2ProviderThread,
+  OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -26,6 +27,50 @@ export const COMPACT_COMMAND_PATTERN = /^\/compact(?:\s|$)/i;
 
 function asFiniteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+const tokenFormats = new Map<string, Intl.NumberFormat>();
+
+function formatNumber(value: number, locale: string | undefined): string {
+  const key = locale ?? "";
+  let format = tokenFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(locale, { maximumFractionDigits: 1, useGrouping: false });
+    tokenFormats.set(key, format);
+  }
+  return format.format(value);
+}
+
+// Callers pass `useFormattingLocale()` so the React Compiler re-formats on a language switch.
+export function formatContextWindowTokens(
+  value: number | null,
+  locale: string | undefined,
+): string {
+  if (value === null || !Number.isFinite(value)) {
+    return formatNumber(0, locale);
+  }
+  if (value < 1_000) {
+    return formatNumber(Math.round(value), locale);
+  }
+  if (value < 10_000) {
+    return `${formatNumber(Math.round(value / 100) / 10, locale)}k`;
+  }
+  if (value < 999_500) {
+    return `${formatNumber(Math.round(value / 1_000), locale)}k`;
+  }
+  return `${formatNumber(Math.round(value / 100_000) / 10, locale)}m`;
+}
+
+/** What a rollover's row shows, or null when the handoff moved between models instead. */
+export function resolveContextRollover(
+  item: Pick<Extract<OrchestrationV2TurnItem, { type: "handoff" }>, "rollover" | "status">,
+  locale: string | undefined,
+): { readonly failed: boolean; readonly tokens: string } | null {
+  if (item.rollover === undefined) return null;
+  return {
+    failed: item.status === "failed",
+    tokens: formatContextWindowTokens(item.rollover.triggerTokens, locale),
+  };
 }
 
 type NullableContextWindowUsage = {
