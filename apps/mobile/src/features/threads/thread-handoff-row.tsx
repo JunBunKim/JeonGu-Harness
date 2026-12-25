@@ -7,6 +7,7 @@ import {
   type HandoffEndpoints,
 } from "@t3tools/client-runtime/handoff";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
+import { resolveContextRollover } from "@t3tools/client-runtime/state/context-window";
 import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
@@ -28,6 +29,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
 import { environmentThreadDetails } from "../../state/threads";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { useEnvironments } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { ThreadContextDivider } from "./thread-context-divider";
@@ -125,14 +127,34 @@ export function ThreadHandoffRow(props: {
   surfaceColor: string;
 }) {
   const gt = useGT();
+  const locale = useFormattingLocale();
   const { item } = props.projectedItem;
   const endpointsAtom = useMemo(
     () => handoffEndpointsAtom(props.environmentId, props.projectedItem),
     [props.environmentId, props.projectedItem],
   );
   const endpoints = useAtomValue(endpointsAtom);
-  if (item.type !== "handoff" || endpoints === null) return null;
+  if (item.type !== "handoff") return null;
   const color = item.status === "failed" ? "#e11d48" : props.iconColor;
+  const rollover = resolveContextRollover(item, locale);
+  if (rollover !== null) {
+    const { failed, tokens } = rollover;
+    return (
+      <ThreadContextDivider
+        label={failed ? gt`Context rollover failed` : gt`Context rolled over`}
+        icon="arrow.clockwise"
+        iconColor={color}
+        failed={failed}
+      >
+        <Text
+          className={failed ? "text-xs text-danger-foreground" : "text-xs text-foreground-muted"}
+        >
+          {failed ? tokens : gt`${{ tokens }} → fresh session`}
+        </Text>
+      </ThreadContextDivider>
+    );
+  }
+  if (endpoints === null) return null;
   return (
     <ThreadHandoffDivider
       environmentId={props.environmentId}

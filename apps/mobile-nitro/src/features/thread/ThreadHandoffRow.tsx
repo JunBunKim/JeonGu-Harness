@@ -7,6 +7,7 @@ import {
   type HandoffEndpoints,
 } from "@t3tools/client-runtime/handoff";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
+import { resolveContextRollover } from "@t3tools/client-runtime/state/context-window";
 import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
@@ -24,7 +25,7 @@ import { msg } from "gt-i18n";
 import { type ReactNode, useMemo } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
+import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
@@ -205,14 +206,32 @@ export function ThreadHandoffRow(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
 }) {
+  const theme = useTheme();
   const m = useMessages();
+  const locale = useFormattingLocale();
   const { item } = props.projectedItem;
   const endpointsAtom = useMemo(
     () => handoffEndpointsAtom(props.environmentId, props.projectedItem),
     [props.environmentId, props.projectedItem],
   );
   const endpoints = useAtomValue(endpointsAtom);
-  if (item.type !== "handoff" || endpoints === null) return null;
+  if (item.type !== "handoff") return null;
+  const rollover = resolveContextRollover(item, locale);
+  if (rollover !== null) {
+    const { failed, tokens } = rollover;
+    return (
+      <ThreadContextDivider
+        label={failed ? m(msg("Context rollover failed")) : m(msg("Context rolled over"))}
+        icon="arrow.clockwise"
+        failed={failed}
+      >
+        <Text fontSize={12} color={failed ? theme.danger : theme.muted}>
+          {failed ? tokens : m(msg`${{ tokens }} → fresh session`)}
+        </Text>
+      </ThreadContextDivider>
+    );
+  }
+  if (endpoints === null) return null;
   return (
     <ThreadHandoffDivider
       environmentId={props.environmentId}
