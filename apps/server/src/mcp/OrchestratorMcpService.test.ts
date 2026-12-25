@@ -108,7 +108,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
+import { localTaskPrompt, resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
@@ -5052,6 +5052,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     it("keeps a leading slash command first when the task has a role", () => {
       const prompt = taskPrompt({ task: "/echo-probe alpha", role: "research" });
       assert.isTrue(prompt.startsWith("/echo-probe alpha"), JSON.stringify(prompt));
+    });
+
+    it("asks only a proposal review where the change works", () => {
+      const line = (name: string) => `${name}_SHA256: ${"a".repeat(64)}`;
+      const asks = (task: string, role: "review" | "research" = "review") =>
+        localTaskPrompt({ task, role }) !== taskPrompt({ task, role });
+      assert.isTrue(asks(`${line("PROPOSAL")}\nReview it.`));
+      assert.isFalse(asks(line("PROPOSAL"), "research"));
+      assert.isFalse(asks(line("PRIOR_PROPOSAL")));
+      assert.isFalse(asks(line("PACKET")));
+      assert.isFalse(asks(line("FINISH_LINE")));
+      assert.isFalse(asks(`${line("PACKET")}\n${line("PROPOSAL")}`));
     });
   });
 });

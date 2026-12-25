@@ -206,6 +206,7 @@ import {
   resolveRuntimeMode,
   runtimeModeRank,
   taskPrompt,
+  localTaskPrompt,
   withoutAgentModePicks,
 } from "./delegatedTaskModes.ts";
 import {
@@ -3987,7 +3988,7 @@ const make = Effect.gen(function* () {
             );
           }
         }
-        dispatchedTask = taskPrompt({ task: input.task!, role: input.role });
+        dispatchedTask = localTaskPrompt({ task: input.task!, role: input.role });
       }
       const effectiveRole = input.gitReview !== undefined ? "review" : input.role;
       const parentNodeId = parentRun.rootNodeId;

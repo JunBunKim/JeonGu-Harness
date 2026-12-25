@@ -208,6 +208,52 @@ describe("Proposal card", () => {
     await expect.element(screen.getByText(/Approved without accepted review/)).toBeVisible();
     expect(screen.container.querySelector("[data-proposal-approve]")).toBeNull();
   });
+
+  it.each(["pending", "approved"])(
+    "%s card: shows a Summary written last above the scrolling rest of the draft",
+    async (decision) => {
+      const body =
+        "# Wire the gate\n\n## Exact change\nAdd a check.\n\n## Summary\nReviewed first.\n\n## Undo\nRevert it.";
+      await using screen = await render(view(card("READY", true, { body, decision })));
+      if (decision !== "pending") await screen.getByText(/· Approved/).click();
+      await expect.element(screen.getByText("Reviewed first.")).toBeVisible();
+      const summary = screen.getByText("Reviewed first.").element();
+      const box = screen.container.querySelector(".max-h-96")!;
+      expect(box.contains(summary)).toBe(false);
+      expect(summary.compareDocumentPosition(box)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(box.textContent).toMatch(/Wire the gate.*Add a check\..*Revert it\./s);
+    },
+  );
+
+  it("a draft with two Summaries stays whole in the scrolling box", async () => {
+    const body = "## Summary\nFirst one.\n\n## Summary\nSecond one.";
+    await using screen = await render(view(card("READY", true, { body })));
+    await expect.element(screen.getByText("Second one.")).toBeVisible();
+    const box = screen.container.querySelector(".max-h-96")!;
+    expect(box.textContent).toMatch(/First one\..*Second one\./s);
+  });
+
+  const reported = (scope: "built_in" | "only_where_set_up" | "nothing_automatic") =>
+    ({ status: "reported", scope, summary: "On **this** PC.", reviewerModel: "gpt-x" }) as const;
+  const missing = { status: "missing" } as const;
+  it.each([
+    ["READY", true, reported("built_in"), /works: Built in.*On \*\*this\*\* PC\..*gpt-x/],
+    ["READY", true, reported("only_where_set_up"), /works: Only where set up/],
+    ["READY", true, reported("nothing_automatic"), /works: Nothing automatic/],
+    ["READY", true, missing, /^The reviewer didn't say where this works\.$/],
+    ["READY", true, undefined, null],
+    ["SPLIT", true, missing, null],
+    ["REVIEW_REJECTED", false, reported("built_in"), null],
+  ] as const)("%s (ok %s) with answer %o", async (code, ok, whereItWorks, expected) => {
+    const base = card(code, ok);
+    const gate = { ...base.gate, ...(whereItWorks === undefined ? {} : { whereItWorks }) };
+    await using screen = await render(view({ ...base, gate }));
+    const approve = screen.getByRole("button", { name: "Approve", exact: true });
+    await (ok ? expect.element(approve).toBeEnabled() : expect.element(approve).toBeDisabled());
+    const line = screen.container.querySelector("[data-proposal-where-it-works]");
+    if (expected === null) expect(line).toBeNull();
+    else expect(line?.textContent).toMatch(expected);
+  });
 });
 
 // Finish line 3b: a `Review running` card updates to its resolved status on refresh/poll.

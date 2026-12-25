@@ -9,9 +9,10 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2ProposalCard,
-  OrchestrationV2TurnItem,
+import {
+  type OrchestrationV2ProposalCard,
+  OrchestrationV2ProposalGateStatus,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   type ProposalCardAnswerInput,
@@ -106,6 +107,10 @@ const titleFrom = (text: string, fallback: string) => {
   return (heading?.[1] ?? fallback).slice(0, 200);
 };
 
+const sameWhereItWorks = Schema.toEquivalence(
+  OrchestrationV2ProposalGateStatus.fields.whereItWorks,
+);
+
 const gateStatus = (gate: ProposalGate.GateResult, now: DateTime.Utc) => ({
   code: gate.code,
   ok: gate.ok,
@@ -113,6 +118,7 @@ const gateStatus = (gate: ProposalGate.GateResult, now: DateTime.Utc) => ({
   families: [...gate.families],
   reviewThreadIds: [...gate.reviewThreadIds],
   ...(gate.reviewMode === undefined ? {} : { reviewMode: gate.reviewMode }),
+  ...(gate.whereItWorks === undefined ? {} : { whereItWorks: gate.whereItWorks }),
   checkedAt: DateTime.formatIso(now),
 });
 
@@ -331,6 +337,7 @@ const make = Effect.gen(function* () {
   ) =>
     a.code === b.code &&
     a.reviewMode === b.reviewMode &&
+    sameWhereItWorks(a.whereItWorks, b.whereItWorks) &&
     a.reviewThreadIds.length === b.reviewThreadIds.length &&
     a.reviewThreadIds.every((id, index) => id === b.reviewThreadIds[index]);
 

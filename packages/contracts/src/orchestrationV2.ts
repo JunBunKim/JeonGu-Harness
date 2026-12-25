@@ -2303,6 +2303,21 @@ export const OrchestrationV2ProposalGateStatus = Schema.Struct({
   families: Schema.Array(Schema.String),
   reviewThreadIds: Schema.Array(Schema.String),
   reviewMode: Schema.optional(Schema.Literals(["cross-family", "fresh-context"])),
+  /** The accepted reviewer's answer. Absent without an accepted review and on older cards. */
+  whereItWorks: Schema.optional(
+    Schema.Union([
+      Schema.Struct({
+        status: Schema.Literal("reported"),
+        scope: Schema.Literals(["built_in", "only_where_set_up", "nothing_automatic"]),
+        summary: Schema.String,
+        reviewerModel: Schema.String,
+      }),
+      Schema.Struct({
+        status: Schema.Literal("missing"),
+        reviewerModel: Schema.optional(Schema.String),
+      }),
+    ]),
+  ),
   checkedAt: Schema.String,
 });
 export type OrchestrationV2ProposalGateStatus = typeof OrchestrationV2ProposalGateStatus.Type;

@@ -6,6 +6,7 @@
 import { reportsRequestedModel } from "@t3tools/provider-core/server/subagentProjection";
 import * as NodeCrypto from "node:crypto";
 import {
+  type OrchestrationV2ProposalGateStatus,
   OrchestrationV2ReviewStatus,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -700,6 +701,37 @@ export function parseVerdict(assistantText: string | null | undefined): Verdict 
   const strict = last === undefined ? null : VERDICT_LINE.exec(last);
   const verdict = strict?.[2] ?? strict?.[3];
   return verdict === undefined ? null : (verdict.toUpperCase() as Verdict);
+}
+
+type WhereItWorks = NonNullable<OrchestrationV2ProposalGateStatus["whereItWorks"]>;
+
+const WHERE_IT_WORKS_LINE =
+  /^WHERE_IT_WORKS:[ \t]*(BUILT IN|ONLY WHERE SET UP|NOTHING AUTOMATIC)[ \t]*\|(.+)$/su;
+const WHERE_IT_WORKS_SCOPES = {
+  "BUILT IN": "built_in",
+  "ONLY WHERE SET UP": "only_where_set_up",
+  "NOTHING AUTOMATIC": "nothing_automatic",
+} as const;
+const WHERE_IT_WORKS_MAX_CHARS = 500;
+
+/** The answer opening the latest of these accepted reviews. `proposal_gate.py` does not read it. */
+function whereItWorksOf(accepted: ReadonlyArray<ReviewRecord>): WhereItWorks {
+  const latest = accepted.reduce((best, record) =>
+    (completedDoneTsMicros(record) ?? 0n) >= (completedDoneTsMicros(best) ?? 0n) ? record : best,
+  );
+  const reviewerModel = latest.executedModel ?? latest.model;
+  const [line = ""] = normalizeText(latest.assistantText).trimStart().split("\n", 1);
+  const match = WHERE_IT_WORKS_LINE.exec(line);
+  const summary = [...(match?.[2]?.trim() ?? "")].slice(0, WHERE_IT_WORKS_MAX_CHARS).join("");
+  if (match === null || summary === "") {
+    return { status: "missing", ...(reviewerModel === null ? {} : { reviewerModel }) };
+  }
+  return {
+    status: "reported",
+    scope: WHERE_IT_WORKS_SCOPES[match[1] as keyof typeof WHERE_IT_WORKS_SCOPES],
+    summary,
+    reviewerModel: reviewerModel ?? latest.provider ?? "unknown model",
+  };
 }
 
 export interface ReviewRun {
@@ -1541,6 +1573,8 @@ export interface GateResult {
   readonly families: ReadonlyArray<Family>;
   /** Whether the gate was satisfied by independent cross-family reviewers or fresh-context same-family reviewers. */
   readonly reviewMode?: ProposalReviewMode | undefined;
+  /** Where the accepted reviewer says the change works, for READY. */
+  readonly whereItWorks?: WhereItWorks | undefined;
 }
 
 export type ReviewLookup = () => Effect.Effect<ReadonlyArray<ReviewRecord>, ProposalGateDbError>;
@@ -1836,6 +1870,7 @@ export const checkDraftText: (
       reviewThreadIds: ids(acceptedQualifying),
       families: uniqueFamilies(acceptedQualifying),
       reviewMode: cls.acceptedCross.length > 0 ? "cross-family" : "fresh-context",
+      whereItWorks: whereItWorksOf(acceptedQualifying),
     } satisfies GateResult;
   }
   if (cls.modelMismatch.length > 0) {

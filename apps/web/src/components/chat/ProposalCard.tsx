@@ -5,6 +5,7 @@ import type {
   OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { splitProposalSummary } from "@t3tools/client-runtime/proposal-summary";
 import { isAtomCommandInterrupted, type AtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import type * as Atom from "effect/reactivity/Atom";
@@ -25,6 +26,34 @@ const APPROVED = msg("Approved");
 const APPROVED_UNREVIEWED = msg("Approved without accepted review");
 const CHANGES_REQUESTED = msg("Changes requested");
 const RECORD_FAILED = msg("Could not record your answer.");
+
+const WHERE_IT_WORKS = {
+  built_in: "Built in",
+  only_where_set_up: "Only where set up",
+  nothing_automatic: "Nothing automatic",
+} as const;
+
+/** The accepted reviewer's reading of where the change works. For the user to weigh, never a lock. */
+function WhereItWorks({ gate }: { readonly gate: OrchestrationV2ProposalCard["gate"] }) {
+  const answer = gate.whereItWorks;
+  if (!gate.ok || gate.code === "SPLIT" || answer === undefined) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5 text-sm" data-proposal-where-it-works>
+      {answer.status === "missing" ? (
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
+        <p className="text-muted-foreground">The reviewer didn't say where this works.</p>
+      ) : (
+        <>
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */}
+          <p className="font-medium">Where it works: {WHERE_IT_WORKS[answer.scope]}</p>
+          <p className="wrap-anywhere">{answer.summary}</p>
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */}
+          <p className="text-xs text-muted-foreground">Reviewer: {answer.reviewerModel}</p>
+        </>
+      )}
+    </div>
+  );
+}
 
 export type ProposalAnswer = "approve" | "request_changes";
 
@@ -54,10 +83,22 @@ export function ProposalCardView(props: ProposalCardViewProps) {
       cwd={undefined}
     />
   );
+  const split = splitProposalSummary(card.body);
+  const rest = split?.rest ?? card.body;
   const body = (
-    <div className="max-h-96 min-w-0 overflow-y-auto rounded-md border border-border/50 p-3 text-sm">
-      <ChatMarkdown text={card.body} cwd={undefined} threadRef={props.threadRef} />
-    </div>
+    <>
+      <WhereItWorks gate={card.gate} />
+      {split === null ? null : (
+        <div className="min-w-0 text-sm">
+          <ChatMarkdown text={split.summary} cwd={undefined} threadRef={props.threadRef} />
+        </div>
+      )}
+      {rest.trim() === "" ? null : (
+        <div className="max-h-96 min-w-0 overflow-y-auto rounded-md border border-border/50 p-3 text-sm">
+          <ChatMarkdown text={rest} cwd={undefined} threadRef={props.threadRef} />
+        </div>
+      )}
+    </>
   );
 
   if (card.decision !== "pending") {
