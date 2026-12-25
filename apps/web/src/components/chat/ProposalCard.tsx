@@ -13,6 +13,11 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  proposalWhereItWorks,
+  resolveProposalCardDisplay,
+  type ProposalCardDisplay,
+} from "@t3tools/client-runtime/proposal-card";
 import { splitProposalSummary } from "@t3tools/client-runtime/proposal-summary";
 import {
   isAtomCommandInterrupted,
@@ -26,6 +31,7 @@ import { CheckIcon, ChevronDownIcon, FileCheckIcon, MinusIcon } from "lucide-rea
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { randomUUID } from "~/lib/utils";
+import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
@@ -36,33 +42,21 @@ import { ProposalGateBadge, ReviewThreadLinks } from "./ReviewStatusBadge";
 import { WorkLogRow } from "./WorkLog";
 
 const TITLE = msg("Proposal");
-const APPROVED = msg("Approved");
-const APPROVED_UNREVIEWED = msg("Approved without accepted review");
-const CHANGES_REQUESTED = msg("Changes requested");
 const RECORD_FAILED = msg("Could not record your answer.");
-
-const WHERE_IT_WORKS = {
-  built_in: "Built in",
-  only_where_set_up: "Only where set up",
-  nothing_automatic: "Nothing automatic",
-} as const;
 
 /** The accepted reviewer's reading of where the change works. For the user to weigh, never a lock. */
 function WhereItWorks({ gate }: { readonly gate: OrchestrationV2ProposalCard["gate"] }) {
-  const answer = gate.whereItWorks;
-  if (!gate.ok || gate.code === "SPLIT" || answer === undefined) return null;
+  const answer = proposalWhereItWorks(gate);
+  if (answer === null) return null;
   return (
     <div className="flex min-w-0 flex-col gap-0.5 text-sm" data-proposal-where-it-works>
       {answer.status === "missing" ? (
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
-        <p className="text-muted-foreground">The reviewer didn't say where this works.</p>
+        <p className="text-muted-foreground">{answer.label}</p>
       ) : (
         <>
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */}
-          <p className="font-medium">Where it works: {WHERE_IT_WORKS[answer.scope]}</p>
+          <p className="font-medium">{answer.label}</p>
           <p className="wrap-anywhere">{answer.summary}</p>
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */}
-          <p className="text-xs text-muted-foreground">Reviewer: {answer.reviewerModel}</p>
+          <p className="text-xs text-muted-foreground">{answer.reviewer}</p>
         </>
       )}
     </div>
@@ -77,11 +71,9 @@ export const PROPOSAL_REFRESH_INTERVAL_MS = 5_000;
 export interface ProposalCardViewProps {
   readonly card: OrchestrationV2ProposalCard;
   readonly threadRef: ScopedThreadRef;
-  readonly canAnswer: boolean;
-  readonly canClose: boolean;
+  readonly display: ProposalCardDisplay;
   /** The user wrote in this thread after the card appeared, and it is still waiting. */
   readonly replyMissed: boolean;
-  readonly timestampFormat: TimestampFormat;
   readonly submitting: boolean;
   readonly error: string | null;
   readonly onAnswer: (answer: ProposalAnswer) => void;
@@ -90,9 +82,9 @@ export interface ProposalCardViewProps {
 /** The card itself, without the server call, so its locks can be checked on their own. */
 export function ProposalCardView(props: ProposalCardViewProps) {
   const m = useMessages();
-  const { card } = props;
-  const locked = !card.gate.ok;
-  const disabled = props.submitting || !props.canAnswer;
+  const { card, display } = props;
+  const disabled = props.submitting || !display.canRequestChanges;
+  const note = display.disabledReason ?? display.approveLockReason;
   const links = (
     <ReviewThreadLinks
       environmentId={props.threadRef.environmentId}
@@ -119,15 +111,8 @@ export function ProposalCardView(props: ProposalCardViewProps) {
     </>
   );
 
-  if (card.decision !== "pending") {
-    const label =
-      card.decision === "approved"
-        ? card.approvedWithoutAcceptedReview === true
-          ? m(APPROVED_UNREVIEWED)
-          : m(APPROVED)
-        : card.decision === "closed"
-          ? `Closed · ${formatDayAwareTimestamp(card.decidedAt ?? "", props.timestampFormat, undefined, undefined, m)}`
-          : m(CHANGES_REQUESTED);
+  if (display.answered !== null) {
+    const label = display.answered;
     const Icon = card.decision === "approved" ? CheckIcon : MinusIcon;
     return (
       <Collapsible data-proposal-card={card.decision} data-proposal-gate={card.gate.code}>
@@ -187,20 +172,11 @@ export function ProposalCardView(props: ProposalCardViewProps) {
         <p role="alert" className="text-xs text-destructive">
           {props.error}
         </p>
-      ) : !props.canAnswer ? (
-        <p className="text-xs text-muted-foreground">
-          <T>Only someone who can run agents on this machine can answer it.</T>
-        </p>
-      ) : locked ? (
-        <p className="text-xs text-muted-foreground">
-          <T>
-            T3 found no accepted cross-family review for this exact text, so plain Approve is
-            locked.
-          </T>
-        </p>
+      ) : note !== null ? (
+        <p className="text-xs text-muted-foreground">{note}</p>
       ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {props.canClose ? (
+        {display.showClose ? (
           <Button
             type="button"
             size="sm"
@@ -224,7 +200,7 @@ export function ProposalCardView(props: ProposalCardViewProps) {
         <Button
           type="button"
           size="sm"
-          disabled={disabled || locked}
+          disabled={disabled || !display.canApprove}
           data-proposal-approve
           onClick={() => props.onAnswer("approve")}
         >
@@ -242,6 +218,7 @@ export interface ProposalCardServer {
   readonly answer: CommandOf<typeof serverEnvironment.answerProposalCard>;
   readonly refresh: CommandOf<typeof serverEnvironment.refreshProposalCard>;
   readonly canAnswer: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+  readonly connectionPhase: (environmentId: EnvironmentId) => Atom.Atom<string | undefined>;
   readonly config: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<Pick<ServerConfig, "proposalTypedReplies"> | null>;
@@ -251,6 +228,7 @@ const LIVE_PROPOSAL_CARD_SERVER: ProposalCardServer = {
   answer: serverEnvironment.answerProposalCard,
   refresh: serverEnvironment.refreshProposalCard,
   canAnswer: serverEnvironment.answerProposalCard.permissionAtom,
+  connectionPhase: environmentPresentations.connectionPhaseAtom,
   config: serverEnvironment.configValueAtom,
 };
 
@@ -274,6 +252,7 @@ export function ProposalCard(props: {
     reportFailure: false,
   });
   const canAnswer = useAtomValue(server.canAnswer(props.environmentId));
+  const phase = useAtomValue(server.connectionPhase(props.environmentId));
   const refresh = useAtomCommand(server.refresh, {
     label: "refresh proposal card",
     reportFailure: false,
@@ -283,13 +262,17 @@ export function ProposalCard(props: {
     (config) => config?.proposalTypedReplies === true,
   );
   const inherited = props.visibility === "inherited";
-  const answerable = canAnswer && !inherited;
+  const display = resolveProposalCardDisplay({
+    card: props.item.proposalCard,
+    isInherited: inherited,
+    serverSupportsTypedReplies: takesClose,
+    isConnected: phase === "connected",
+    canOperate: canAnswer,
+    formatTime: (at) => formatDayAwareTimestamp(at, props.timestampFormat, undefined, undefined, m),
+  });
   // Finish line 3b: while the review child runs, ask the server to re-check the stored text. It
   // records the new status on the card, which comes back through the feed and ends this poll.
-  const polling =
-    answerable &&
-    props.item.proposalCard.decision === "pending" &&
-    props.item.proposalCard.gate.code === "REVIEW_RUNNING";
+  const polling = display.shouldPollRefresh;
   const tick = useEffectEvent(
     () =>
       void refresh({
@@ -334,10 +317,8 @@ export function ProposalCard(props: {
     <ProposalCardView
       card={props.item.proposalCard}
       threadRef={scopeThreadRef(props.environmentId, props.item.threadId)}
-      canAnswer={answerable}
-      canClose={takesClose && !inherited}
+      display={display}
       replyMissed={props.replyMissed && !inherited}
-      timestampFormat={props.timestampFormat}
       submitting={submitting}
       error={error}
       onAnswer={(reply) => void send(reply)}

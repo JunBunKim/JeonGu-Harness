@@ -1,0 +1,88 @@
+import type { OrchestrationV2ProposalCard } from "@t3tools/contracts/orchestrationV2";
+import { expect, it } from "vite-plus/test";
+
+import { proposalGateStatus, resolveProposalCardDisplay } from "./proposalCard.ts";
+
+type Gate = OrchestrationV2ProposalCard["gate"];
+
+const gate = (overrides: Partial<Gate> = {}): Gate => ({
+  code: "READY",
+  ok: true,
+  line: "READY",
+  families: ["codex"],
+  reviewThreadIds: [],
+  checkedAt: "2026-12-24T00:00:00.000Z",
+  ...overrides,
+});
+const running = gate({ code: "REVIEW_RUNNING", ok: false, line: "BLOCKED: review running" });
+const draft = { cardId: "1", title: "Title", draftPath: "draft.md", sha256: "abc", body: "" };
+
+const display = (
+  card: Partial<OrchestrationV2ProposalCard> = {},
+  input: Partial<Parameters<typeof resolveProposalCardDisplay>[0]> = {},
+) =>
+  resolveProposalCardDisplay({
+    card: { ...draft, gate: gate(), decision: "pending", ...card },
+    isInherited: false,
+    serverSupportsTypedReplies: true,
+    isConnected: true,
+    canOperate: true,
+    formatTime: () => "14:05",
+    ...input,
+  });
+
+const allOff = { canApprove: false, canRequestChanges: false, canClose: false };
+const open = { canRequestChanges: true, canClose: true, disabledReason: null };
+const fresh = { reviewMode: "fresh-context" } as const;
+
+// ProposalReview.browser.test.tsx covers the other badges and "Where it works" on the web card.
+it.each<[Partial<Gate>, string, string]>([
+  [{ families: ["codex", "gemini"] }, "Reviewed & accepted by Codex, Gemini", "success"],
+  [{ ...fresh, code: "SPLIT" }, "Disputed (2 rounds · fresh-context, same family)", "warning"],
+  [{ code: "DB_UNAVAILABLE" }, "Unreviewed: review database unavailable", "error"],
+  [{ code: "FROM_A_NEWER_SERVER" }, "Unreviewed", "outline"],
+])("badges %o as %s", (status, label, tone) => {
+  expect(proposalGateStatus(gate(status))).toEqual({ label, tone });
+});
+
+it("offers every action on a reviewed card, and locks only Approve without a review", () => {
+  expect(display()).toMatchObject({ ...open, canApprove: true, approveLockReason: null });
+  expect(display({ gate: running })).toMatchObject({
+    ...open,
+    canApprove: false,
+    approveLockReason: expect.stringMatching(/^T3 found no accepted cross-family review/),
+    shouldPollRefresh: true,
+  });
+});
+
+it.each([
+  [{ isConnected: false, canOperate: false }, "Reconnect to answer", true],
+  [{ canOperate: false }, "Only someone who can run agents on this machine can answer it.", true],
+  [{ isInherited: true }, "Waiting in the original thread", false],
+])("turns every action off for %o", (input, disabledReason, showActions) => {
+  expect(display({ gate: running }, input)).toMatchObject({
+    ...allOff,
+    showActions,
+    showClose: showActions,
+    disabledReason,
+    approveLockReason: null,
+    shouldPollRefresh: false,
+  });
+});
+
+it.each([
+  [{ decision: "approved" }, "Approved"],
+  [{ decision: "closed", decidedAt: "2026-12-24T22:05:00Z" }, "Closed · 14:05"],
+  [{ decision: "closed" }, "Closed"],
+  [{ decision: "changes_requested" }, "Changes requested"],
+  [{ decision: "from_a_newer_server" }, "Answered"],
+])("collapses an answered card: %o", (card, answered) => {
+  expect(display({ gate: running, ...card })).toMatchObject({
+    ...allOff,
+    showClose: false,
+    disabledReason: null,
+    approveLockReason: null,
+    answered,
+    shouldPollRefresh: false,
+  });
+});

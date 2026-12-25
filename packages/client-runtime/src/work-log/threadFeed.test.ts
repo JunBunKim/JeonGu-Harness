@@ -34,6 +34,7 @@ import {
   threadFeedCompactionLabels,
   createThreadFeedCache,
   feedReplyIsInProgress,
+  isProposalCardActivityGroup,
   deriveThreadFeedPresentation,
   messageFoldRunId,
   threadFeedEntryMatchesSource,
@@ -62,6 +63,31 @@ it.each(["info", "warning", "error", undefined] as const)(
     expect(activity?.summary).toBe(item.message);
   },
 );
+
+it("gives a proposal card its own group and tells it from a plain notice", () => {
+  const notice = {
+    ...base("notice", "2026-08-29T00:00:00.000Z", 1),
+    type: "system_notice" as const,
+    message: "Proposal",
+  };
+  const proposal: OrchestrationV2TurnItem = {
+    ...notice,
+    ...base("proposal", "2026-08-29T00:00:01.000Z", 2),
+    proposalCard: {
+      cardId: "card-1",
+      title: "Title",
+      draftPath: "draft.md",
+      sha256: "abc",
+      body: "",
+      gate: { code: "READY", ok: true, line: "", families: [], reviewThreadIds: [], checkedAt: "" },
+      decision: "pending",
+    },
+  };
+  const groups = buildThreadFeed([projected(notice, 0), projected(proposal, 1)]).filter(
+    (entry) => entry.type === "activity-group",
+  );
+  expect(groups.map(isProposalCardActivityGroup)).toEqual([false, true]);
+});
 
 it("shows a captured MCP app for a failed deferred write", () => {
   const mcpApp = {

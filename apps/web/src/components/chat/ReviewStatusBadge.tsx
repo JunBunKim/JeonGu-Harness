@@ -4,17 +4,12 @@ import type {
   OrchestrationV2ProposalGateStatus,
   OrchestrationV2ReviewStatus,
 } from "@t3tools/contracts/orchestrationV2";
+import { familyList, proposalGateStatus } from "@t3tools/client-runtime/proposal-card";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { msg, useMessages } from "gt-react";
 
 import { Badge } from "../ui/badge";
 import ChatMarkdown from "../ChatMarkdown";
-
-type Tone = "success" | "warning" | "error" | "info" | "outline";
-
-const FAMILY_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
-const familyList = (families: ReadonlyArray<string>) =>
-  families.map((family) => FAMILY_NAMES[family] ?? family).join(", ");
 
 const TURN = {
   none: { label: msg("No cross-family review this turn"), tone: "outline" },
@@ -25,20 +20,8 @@ const TURN = {
   missing_verdict: { label: msg("Cross-family review ended without verdict"), tone: "warning" },
   same_family_only: { label: msg("Same-family review only this turn"), tone: "warning" },
   unavailable: { label: msg("Unreviewed: review database unavailable"), tone: "error" },
-} as const satisfies Record<string, { label: unknown; tone: Tone }>;
+} as const;
 const TURN_UNKNOWN = { label: msg("Review status not recorded"), tone: "outline" } as const;
-
-const GATE = {
-  READY: { label: msg("Reviewed & accepted"), tone: "success" },
-  SPLIT: { label: msg("Disputed (2 rounds)"), tone: "warning" },
-  NO_REVIEW: { label: msg("Unreviewed"), tone: "outline" },
-  SAME_FAMILY: { label: msg("Same-family only"), tone: "warning" },
-  REVIEW_RUNNING: { label: msg("Review running"), tone: "info" },
-  CHANGES_NEED_CONFIRMATION: { label: msg("Changes pending"), tone: "warning" },
-  REVIEW_REJECTED: { label: msg("Rejected"), tone: "error" },
-  MISSING_VERDICT_LINE: { label: msg("Review failed / missing verdict"), tone: "warning" },
-  DB_UNAVAILABLE: { label: msg("Unreviewed: review database unavailable"), tone: "error" },
-} as const satisfies Record<string, { label: unknown; tone: Tone }>;
 
 /** Server-derived review status of the turn a Question Dialog opened in. Never from the agent. */
 export function ReviewStatusBadge(props: {
@@ -72,22 +55,7 @@ export function ReviewStatusBadge(props: {
 
 /** The proposal gate's answer for one card's exact hash. */
 export function ProposalGateBadge(props: { readonly gate: OrchestrationV2ProposalGateStatus }) {
-  const m = useMessages();
-  const known = Object.hasOwn(GATE, props.gate.code);
-  const entry = known ? GATE[props.gate.code as keyof typeof GATE] : GATE.NO_REVIEW;
-  const families = props.gate.code === "READY" ? familyList(props.gate.families) : "";
-  const freshContext = props.gate.reviewMode === "fresh-context";
-  const tone: Tone = freshContext && props.gate.code === "READY" ? "info" : entry.tone;
-  const label =
-    freshContext && props.gate.code === "READY"
-      ? families === ""
-        ? m(msg("Fresh-context review (same family)"))
-        : m(msg`Fresh-context review (same family · ${{ families }})`)
-      : freshContext && props.gate.code === "SPLIT"
-        ? m(msg("Disputed (2 rounds · fresh-context, same family)"))
-        : families === ""
-          ? m(entry.label)
-          : m(msg`Reviewed & accepted by ${{ families }}`);
+  const { label, tone } = proposalGateStatus(props.gate);
   return (
     <Badge
       variant={tone}
