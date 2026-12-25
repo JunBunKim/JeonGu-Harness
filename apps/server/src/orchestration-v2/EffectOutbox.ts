@@ -5,6 +5,7 @@ import {
   MessageId,
   NodeId,
   NonNegativeInt,
+  ProjectId,
   ProviderSessionId,
   RunAttemptId,
   ProviderThreadId,
@@ -134,6 +135,12 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     skipReferenced: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
+    type: Schema.Literal("worktree-recovery.retire"),
+    /** Where the thread moved from. Absent when it was deleted, so any record of it goes. */
+    expectedProjectId: Schema.optional(ProjectId),
+    expectedWorktreePath: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread-content.purge"),
   }),
   Schema.Struct({
@@ -167,6 +174,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "terminal.cleanup",
   "preview.cleanup",
   "attachment.cleanup",
+  "worktree-recovery.retire",
   "thread-content.purge",
   "thread-title.generate",
   "delegated-tasks.stop",
@@ -204,6 +212,7 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "terminal.cleanup": "housekeeping",
   "preview.cleanup": "housekeeping",
   "attachment.cleanup": "housekeeping",
+  "worktree-recovery.retire": "housekeeping",
   "thread-content.purge": "housekeeping",
 };
 
@@ -849,7 +858,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           const deletedThreadCleanup = sql`
             candidate.effect_type IN (
               'scheduled-tasks.cleanup', 'terminal.cleanup', 'preview.cleanup',
-              'attachment.cleanup', 'thread-content.purge'
+              'attachment.cleanup', 'worktree-recovery.retire', 'thread-content.purge'
             )
             AND EXISTS (
               SELECT 1 FROM orchestration_v2_effect_outbox AS purge

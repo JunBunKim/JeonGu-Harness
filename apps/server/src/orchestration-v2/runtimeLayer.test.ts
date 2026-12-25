@@ -90,6 +90,8 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { makeWorktreeRecovery } from "../jeongu/worktreeRecovery.ts";
+import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -533,6 +535,7 @@ const layerProjectDeletionTest = Layer.mergeAll(
       Layer.provide(layerScheduledTasksForCleanup),
       Layer.provide(PreviewManager.layer),
       Layer.provide(layerTerminalManagerTest),
+      Layer.provide(layerThreadWorktreeRestore),
     ),
   ),
   Layer.provideMerge(
@@ -545,7 +548,7 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   // Exposed so tests can reach the attachments directory that resource cleanup removes from.
   Layer.provideMerge(layerServerConfig),
@@ -5967,6 +5970,124 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       const error = yield* workspace.moveWorkspace({ threadId, target }).pipe(Effect.flip);
       assert.match(error.message, /Finish or stop/);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect.each(["move", "queued move", "checkout switch", "deletion"] as const)(
+    "gives up only the commit saved for a cleaned thread after its %s",
+    (leaving) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sql = yield* SqlClient.SqlClient;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const recovery = yield* makeWorktreeRecovery;
+        const projects = yield* ProjectService.ProjectService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cleaned-thread-" });
+        const repo = path.join(root, "repo");
+        const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        const git = (cwd: string, ...args: string[]) =>
+          driver
+            .execute({ operation: "test", cwd, args: [...identity, ...args] })
+            .pipe(Effect.map(({ stdout }) => stdout.trim()));
+        yield* git(root, "init", "-b", "main", repo);
+        yield* git(repo, "commit", "--allow-empty", "-m", "base");
+        const projectId = ProjectId.make(leaving);
+        const commandId = (step: string) => CommandId.make(`${leaving}:${step}`);
+        const project = { projectId, title: leaving, workspaceRoot: repo };
+        yield* projects.create({ commandId: commandId("project"), ...project });
+        // What storage cleanup leaves: the worktree is gone, its record and recovery ref stay.
+        const clean = Effect.fn(function* (threadId: ThreadId, branch: string) {
+          const worktreePath = path.join(root, branch);
+          yield* git(repo, "worktree", "add", "-b", branch, worktreePath);
+          yield* git(worktreePath, "commit", "--allow-empty", "-m", branch);
+          const commit = yield* git(worktreePath, "rev-parse", "HEAD");
+          yield* recovery
+            .protect({ threadId, projectId, repository: repo, worktreePath, branch, commit })
+            .pipe(Effect.andThen(git(repo, "worktree", "remove", worktreePath)), Effect.scoped);
+          return commit;
+        });
+        const threadId = ThreadId.make(`${leaving}:thread`);
+        const commit = yield* clean(threadId, "feature");
+        const sibling = yield* clean(ThreadId.make(`${leaving}:sibling`), "sibling");
+        const by = { createdBy: "user", creationSource: "web" } as const;
+        const leave = { commandId: commandId("leave"), threadId };
+        const worktreePath = path.join(root, "feature");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: commandId("create"),
+          threadId,
+          projectId,
+          title: "Cleaned",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "feature",
+          worktreePath,
+          ...by,
+        });
+        const saved = Effect.gen(function* () {
+          const rows = yield* sql<{ sha: string }>`
+            SELECT commit_sha AS sha FROM jeongu_worktree_recoveries
+            WHERE project_id = ${projectId} ORDER BY sha
+          `;
+          const ref = "refs/t3/worktree-recovery/";
+          const refs = yield* git(repo, "for-each-ref", "--format=%(objectname)", ref);
+          return [rows.map(({ sha }) => sha), refs.split("\n").toSorted()];
+        });
+        if (leaving === "move") {
+          const { moveWorkspace } = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          const target = { type: "directory", path: root } as const;
+          const release = yield* tracker.holdWorkspace(threadId);
+          yield* Effect.flip(moveWorkspace({ threadId, target }));
+          yield* worker.drain();
+          const both = [commit, sibling].toSorted();
+          assert.deepEqual(yield* saved, [both, both]);
+          yield* release;
+          yield* moveWorkspace({ threadId, target });
+        } else if (leaving === "queued move") {
+          yield* orchestrator.dispatch({
+            type: "thread.workspace.move",
+            ...leave,
+            projectId,
+            worktreePath: root,
+            expectedProjectId: projectId,
+            expectedWorktreePath: worktreePath,
+          });
+        } else if (leaving === "checkout switch") {
+          const main = { branch: "main", worktreePath: null };
+          yield* orchestrator.dispatch({ type: "thread.metadata.update", ...leave, ...main });
+        } else {
+          const sideId = ThreadId.make(`${leaving}:side`);
+          yield* orchestrator.dispatch({
+            type: "thread.fork",
+            commandId: commandId("fork"),
+            sourceThreadId: threadId,
+            targetThreadId: sideId,
+            sourcePoint: { type: "latest_stable" },
+            sideChat: true,
+            ...by,
+          });
+          yield* clean(sideId, "side");
+          yield* orchestrator.dispatch({ type: "thread.delete", ...leave });
+        }
+        if (leaving !== "move") yield* worker.drain();
+        assert.deepEqual(yield* saved, [[sibling], [sibling]]);
+        if (leaving === "deletion") return;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        yield* threads.sendToThread({
+          projectId,
+          threadId,
+          commandId: commandId("send"),
+          messageId: MessageId.make(`${leaving}:send`),
+          text: "Continue here.",
+          attachments: [],
+          mode: "queue",
+          ...by,
+        });
+      }).pipe(Effect.scoped),
   );
 
   it.effect.each(["completed", "interrupted"] as const)("repairs after %s capture", (status) =>

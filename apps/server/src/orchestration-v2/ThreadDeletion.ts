@@ -286,6 +286,12 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     });
   }
   effects.push({
+    id: `effect:${command.commandId}:worktree-recovery.retire`,
+    commandId: command.commandId,
+    threadId: command.threadId,
+    request: { type: "worktree-recovery.retire" },
+  });
+  effects.push({
     id: `effect:${command.commandId}:thread-content.purge`,
     commandId: command.commandId,
     threadId: command.threadId,

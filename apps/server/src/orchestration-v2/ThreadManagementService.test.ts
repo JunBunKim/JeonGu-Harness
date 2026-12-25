@@ -350,6 +350,7 @@ it.effect.each([
       restoreLeased: () => Effect.void,
       restoreSaved: () => Effect.void,
       findSavedRestore: () => Effect.succeed(null),
+      retireSavedForThread: () => Effect.void,
       restore: () =>
         Effect.fail(
           new WorktreeRecreateError({

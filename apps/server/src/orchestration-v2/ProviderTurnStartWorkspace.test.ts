@@ -555,6 +555,35 @@ it.effect("restores a cleaned thread at its saved commit after the branch is los
     // Once restored, the thread's branch is free to move.
     yield* git(worktreePath, ["commit", "--allow-empty", "-m", "next"]);
     yield* restore.restore(thread);
+    yield* git(worktreePath, ["switch", "-c", "another"]);
+    yield* restore.restore({ ...thread, branch: "another" });
+    assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "another");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("retires only the record a thread left, after a crash or without its repository", () =>
+  Effect.gen(function* () {
+    const { fs, workspaceRoot, worktreePath, git, restore, thread, clean, saved } =
+      yield* cleanedFixture;
+    const { id: threadId, projectId } = thread;
+    const before = yield* saved;
+    for (const stale of [
+      { expectedProjectId: projectId, expectedWorktreePath: `${worktreePath}-before` },
+      { expectedProjectId: ProjectId.make("before"), expectedWorktreePath: worktreePath },
+    ]) {
+      yield* restore.retireSavedForThread({ threadId, ...stale });
+      assert.deepEqual(yield* saved, before);
+    }
+    const refs = ["for-each-ref", "--format=%(refname)", "refs/t3/worktree-recovery/"];
+    yield* git(workspaceRoot, ["update-ref", "-d", yield* git(workspaceRoot, refs)]);
+    const expected = { expectedProjectId: projectId, expectedWorktreePath: worktreePath };
+    yield* restore.retireSavedForThread({ threadId, ...expected });
+    assert.deepEqual((yield* saved).records, []);
+    yield* clean(threadId, worktreePath, "again");
+    yield* fs.rename(workspaceRoot, `${workspaceRoot}-gone`);
+    yield* restore.retireSavedForThread({ threadId });
+    yield* fs.rename(`${workspaceRoot}-gone`, workspaceRoot);
+    assert.deepEqual((yield* saved).records, []);
   }).pipe(Effect.provide(layerTest)),
 );
 

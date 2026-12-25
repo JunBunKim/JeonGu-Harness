@@ -4250,6 +4250,7 @@ describe("the commit a cleaned thread reopens on", () => {
     ["the record cannot be written", "failed", "Could not save the commit this thread reopens on."],
     ["Git cannot keep the commit", "failed", "Could not save the commit this thread reopens on."],
     ["the thread commits meanwhile", "kept", "Commit or its saved copy changed since check"],
+    ["the thread moves away", "kept", "Thread activity or shared worktree changed since check"],
     ["the record changes meanwhile", "kept", "Commit or its saved copy changed since check"],
     ["the record disappears meanwhile", "kept", "Commit or its saved copy changed since check"],
     [
@@ -4267,7 +4268,7 @@ describe("the commit a cleaned thread reopens on", () => {
       Effect.gen(function* () {
         const git = yield* GitVcsDriver.GitVcsDriver;
         let onceSaved: Effect.Effect<void> = Effect.void;
-        const { service, sql, fs, repo, worktree, command, editBeforeRemoval, saved } =
+        const { service, sql, fs, repo, worktree, command, editBeforeRemoval, saved, setThreads } =
           yield* setUpWorktree.pipe(
             Effect.provideService(GitVcsDriver.GitVcsDriver, {
               ...git,
@@ -4299,6 +4300,8 @@ describe("the commit a cleaned thread reopens on", () => {
             Effect.asVoid,
             Effect.orDie,
           );
+        } else if (failure === "the thread moves away") {
+          onceSaved = Effect.sync(() => setThreads([shell({ worktreePath: null, branch: null })]));
         } else if (failure === "the record changes meanwhile") {
           onceSaved = sql`UPDATE jeongu_worktree_recoveries SET branch = 'other'`.pipe(
             Effect.andThen(expectAsNow),

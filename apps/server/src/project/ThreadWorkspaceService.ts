@@ -21,6 +21,7 @@ import {
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
 import * as ProjectService from "./ProjectService.ts";
 
@@ -75,6 +76,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+  const worktreeRestore = yield* ThreadWorktreeRestore;
   const random = yield* SecureRandom.SecureRandom;
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -379,6 +381,22 @@ const make = Effect.gen(function* () {
               expectedWorktreePath: thread.worktreePath,
             })
             .pipe(Effect.mapError(workspaceFailure("Could not change the thread's workspace.")));
+          // The move also queued this, but a message sent right away would still be refused.
+          if (
+            thread.worktreePath !== null &&
+            (projectId !== thread.projectId || worktreePath !== thread.worktreePath)
+          )
+            yield* worktreeRestore
+              .retireSavedForThread({
+                threadId,
+                expectedProjectId: thread.projectId,
+                expectedWorktreePath: thread.worktreePath,
+              })
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("thread-workspace.retire-recovery-failed", { threadId, cause }),
+                ),
+              );
           yield* scheduledTasks
             .moveThreadTasks({ threadIds: [threadId], projectId })
             .pipe(

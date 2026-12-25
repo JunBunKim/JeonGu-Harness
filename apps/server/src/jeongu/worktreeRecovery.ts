@@ -7,6 +7,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
@@ -20,6 +21,13 @@ interface CleanedWorktree {
   readonly worktreePath: string;
   readonly branch: string;
   readonly commit: string;
+}
+
+/** Whose record to retire. An expected value keeps a record that a later cleanup saved elsewhere. */
+export interface RetiredThread {
+  readonly threadId: ThreadId;
+  readonly expectedProjectId?: ProjectId | undefined;
+  readonly expectedWorktreePath?: string | undefined;
 }
 
 class WorktreeRecoverySaveError extends Schema.TaggedError<WorktreeRecoverySaveError>()(
@@ -67,6 +75,12 @@ export type WorktreeRecoveryConflict = typeof WorktreeRecoveryConflict.Type;
 export const isWorktreeRecoveryConflict = Schema.is(WorktreeRecoveryConflict);
 
 const REF_PREFIX = "refs/t3/worktree-recovery/";
+const NO_HOOKS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "hook.reference-transaction.enabled=false",
+];
 
 // The row says what to restore and the ref keeps its commit after the branch is gone. The row is
 // written first and deleted last, so a ref without a row means the row was lost.
@@ -90,10 +104,17 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
     git.execute({
       operation: "WorktreeRecovery",
       cwd,
-      args: ["-c", "core.hooksPath=/dev/null", ...args],
+      args: [...NO_HOOKS, ...args],
+      env: { LC_ALL: "C" },
       maxOutputBytes: 16 * 1024 * 1024,
     });
 
+  const readRecords = (filter: Statement.Fragment) => sql<CleanedWorktree>`
+    SELECT thread_id AS "threadId", project_id AS "projectId", repository,
+      worktree_path AS "worktreePath", branch, commit_sha AS "commit"
+    FROM jeongu_worktree_recoveries
+    WHERE ${filter}
+  `;
   const matches = (worktree: CleanedWorktree) => sql`
     project_id = ${worktree.projectId} AND repository = ${worktree.repository}
     AND worktree_path = ${worktree.worktreePath} AND branch = ${worktree.branch}
@@ -212,12 +233,9 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
     const unverified = (cause?: unknown) =>
       new WorktreeRecoveryUnverifiedError({ threadId: thread.id, ref: ownRef, cause });
     return yield* Effect.gen(function* () {
-      const [saved, ...others] = yield* sql<CleanedWorktree>`
-        SELECT thread_id AS "threadId", project_id AS "projectId", repository,
-          worktree_path AS "worktreePath", branch, commit_sha AS "commit"
-        FROM jeongu_worktree_recoveries
-        WHERE thread_id = ${thread.id} OR worktree_path = ${thread.worktreePath}
-      `;
+      const [saved, ...others] = yield* readRecords(
+        sql`thread_id = ${thread.id} OR worktree_path = ${thread.worktreePath}`,
+      );
       if (saved === undefined) {
         if (cwd === undefined || thread.worktreePath === null || thread.branch === null)
           return null;
@@ -300,5 +318,44 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
     yield* deleteRecord(saved);
   }, Effect.uninterruptible);
 
-  return { hasUnretired, protect, stillProtected, findSaved, isRestored, isClaimed, retire };
+  const findRecord = Effect.fn("WorktreeRecovery.findRecord")(function* (thread: RetiredThread) {
+    const [saved] = yield* readRecords(sql`thread_id = ${thread.threadId}`);
+    const { expectedProjectId, expectedWorktreePath } = thread;
+    return (expectedProjectId === undefined || saved?.projectId === expectedProjectId) &&
+      (expectedWorktreePath === undefined || saved?.worktreePath === expectedWorktreePath)
+      ? saved
+      : undefined;
+  });
+
+  /** Ends the recovery of a thread that moved or was deleted, without restoring it. */
+  const retireForThread = Effect.fn("WorktreeRecovery.retireForThread")(function* (
+    saved: CleanedWorktree,
+  ) {
+    if (!(yield* recorded(saved))) return;
+    const cwd = saved.repository;
+    const ref = yield* recoveryRef(saved.threadId);
+    // A deleted repository took its refs along.
+    const listed = (yield* fileSystem.exists(cwd))
+      ? yield* run(cwd, ["for-each-ref", "--format=%(refname)", ref]).pipe(
+          Effect.map((result) => result.stdout),
+          Effect.catchIf(
+            (error) => error.reason === "not_a_repository",
+            () => Effect.succeed(""),
+          ),
+        )
+      : "";
+    yield* retire({ ...saved, cwd, ref, hasRef: listed !== "" });
+  }, Effect.uninterruptible);
+
+  return {
+    hasUnretired,
+    protect,
+    stillProtected,
+    findSaved,
+    isRestored,
+    isClaimed,
+    retire,
+    findRecord,
+    retireForThread,
+  };
 });

@@ -27,6 +27,7 @@ import * as Ref from "effect/Ref";
 import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 
+import { WorktreeRecoveryBranchMovedError } from "../jeongu/worktreeRecovery.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -202,7 +203,13 @@ const lockedIndexMessage =
 const rollbackCheckpointId = CheckpointId.make("checkpoint:effect-worker-rollback");
 const rollbackScopeId = CheckpointScopeId.make("checkpoint-scope:effect-worker-rollback");
 
-it.effect("reports a rollback blocked by a held Git index lock only after the last attempt", () =>
+it.effect.each([
+  ["a held Git index lock only after the last attempt", undefined],
+  [
+    "a cleaned worktree's moved branch on the first attempt",
+    new WorktreeRecoveryBranchMovedError({ branch: "feature", commit: "abc123" }),
+  ],
+] as const)("reports a rollback blocked by %s", ([, conflict]) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
     const timestamp = DateTime.formatIso(now);
@@ -227,6 +234,7 @@ it.effect("reports a rollback blocked by a held Git index lock only after the la
                 failureKind: "command-failed",
               }),
             }),
+            ...(conflict && { cause: conflict }),
           }),
         ),
       decorateThreads: (threads) => ({
@@ -259,11 +267,12 @@ it.effect("reports a rollback blocked by a held Git index lock only after the la
         completedAt: null,
         lastError: null,
       };
+      if (conflict) return yield* executor.execute(rollback, { willRetry: true });
       yield* Effect.flip(executor.execute(rollback, { willRetry: true }));
       assert.deepEqual(yield* Ref.get(failures), []);
       yield* Effect.flip(executor.execute(rollback, { willRetry: false }));
     }).pipe(Effect.provide(layer));
-    assert.deepEqual(yield* Ref.get(failures), [lockedIndexMessage]);
+    assert.deepEqual(yield* Ref.get(failures), [conflict?.message ?? lockedIndexMessage]);
   }),
 );
 

@@ -2805,7 +2805,12 @@ const make = Effect.gen(function* () {
                   }
                 : null;
             // Saved before the final checks, so they look at the checkout as it was saved.
-            if (reopening !== null) yield* worktreeRecovery.protect(reopening);
+            if (reopening !== null) {
+              yield* worktreeRecovery.protect(reopening);
+              // A thread that moved or was deleted before the save found nothing to retire.
+              const left = yield* blockedSinceCheck(true);
+              if (left !== null) return keep(left);
+            }
             const gitlinks: Gitlink[] = [];
             const finalChanges = yield* localChangesReason(
               worktreePath,
