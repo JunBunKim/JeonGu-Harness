@@ -338,8 +338,8 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
   }, Effect.uninterruptible);
 
   /**
-   * Ends the recoveries `findSaved` would read that a queued effect still has to retire, because
-   * their thread moved or was deleted. Takes the workspace lease of each.
+   * Ends the recoveries `findSaved` would read that a queued effect still has to retire, or gave up
+   * retiring, because their thread moved or was deleted. Takes the workspace lease of each.
    */
   const retireLeft = Effect.fn("WorktreeRecovery.retireLeft")(
     function* (thread: { readonly id: ThreadId; readonly worktreePath: string | null }) {
@@ -347,7 +347,8 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
         (thread_id = ${thread.id} OR worktree_path = ${thread.worktreePath}) AND EXISTS (
           SELECT 1 FROM orchestration_v2_effect_outbox AS effect
           WHERE effect.thread_id = jeongu_worktree_recoveries.thread_id
-            AND status IN ('pending', 'running') AND effect_type = 'worktree-recovery.retire'
+            AND effect_type = 'worktree-recovery.retire'
+            AND (status IN ('pending', 'running') OR (status = 'failed' AND created_at >= saved_at))
             AND ifnull(payload_json ->> 'expectedProjectId', project_id) = project_id
             AND ifnull(payload_json ->> 'expectedWorktreePath', worktree_path) = worktree_path
         )

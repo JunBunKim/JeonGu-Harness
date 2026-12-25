@@ -76,6 +76,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { createAttachmentId } from "../attachmentStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -83,7 +84,9 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as StorageCleanup from "../storageCleanup.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -91,7 +94,10 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { makeWorktreeRecovery } from "../jeongu/worktreeRecovery.ts";
-import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
+import {
+  layerThreadWorktreeRestore,
+  makePrepareTerminalLaunch,
+} from "../workspace/restoreMissingWorktree.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -99,14 +105,16 @@ import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as EventStore from "./EventStore.ts";
+import * as CapturingCodexAdapter from "../../testkit/CapturingCodexAdapter.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
-import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
+import { layerNoTaskFolders, layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import { shellStreamItemFromThreadShell } from "./ShellStream.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -5972,7 +5980,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
     }).pipe(Effect.scoped),
   );
 
-  it.effect.each(["move", "queued move", "checkout switch", "deletion"] as const)(
+  it.effect.each(["move", "queued move", "failed move", "checkout switch", "deletion"] as const)(
     "gives up only the commit saved for a cleaned thread after its %s",
     (leaving) =>
       Effect.gen(function* () {
@@ -6044,6 +6052,17 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
             branch,
             worktreePath,
           });
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const send = threads.sendToThread({
+          projectId,
+          threadId,
+          commandId: commandId("send"),
+          messageId: MessageId.make(`${leaving}:send`),
+          text: "Continue here.",
+          attachments: [],
+          mode: "queue",
+          ...by,
+        });
         if (leaving === "move") {
           // Back in its workspace before the retirement that leaving it queued has run.
           yield* switchTo("main", null);
@@ -6067,6 +6086,35 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
             expectedProjectId: projectId,
             expectedWorktreePath: worktreePath,
           });
+        } else if (leaving === "failed move") {
+          yield* switchTo("main", null);
+          // `git gc` holds this lock, here for longer than the retirement is retried.
+          const lock = path.join(repo, ".git", "packed-refs.lock");
+          yield* git(repo, "config", "core.packedRefsTimeout", "0");
+          yield* fs.writeFileString(lock, "");
+          yield* worker
+            .drain()
+            .pipe(Effect.andThen(TestClock.adjust("1 second")), Effect.repeat({ times: 4 }));
+          yield* fs.remove(lock);
+          const setCreatedAt = (createdAt: string) => sql<{ status: string; savedAt: string }>`
+            UPDATE orchestration_v2_effect_outbox SET created_at = ${createdAt}
+            WHERE thread_id = ${threadId} AND effect_type = 'worktree-recovery.retire'
+            RETURNING status, (
+              SELECT saved_at FROM jeongu_worktree_recoveries AS saved
+              WHERE saved.thread_id = orchestration_v2_effect_outbox.thread_id
+            ) AS "savedAt"
+          `;
+          // One that failed before this cleanup says nothing about what it saved.
+          const [failed] = yield* setCreatedAt("1969-12-31T23:59:59.999Z");
+          assert.equal(failed?.status, "failed");
+          assert.propertyVal(
+            (yield* Effect.flip(send)).cause,
+            "_tag",
+            "WorktreeRecoveryUnverifiedError",
+          );
+          const both = [commit, sibling].toSorted();
+          assert.deepEqual(yield* saved, [both, both]);
+          yield* setCreatedAt(failed!.savedAt);
         } else if (leaving === "checkout switch") {
           yield* switchTo("main", null);
         } else {
@@ -6086,17 +6134,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
           return assert.deepEqual(yield* saved, [[sibling], [sibling]]);
         }
         // Sent before the queued retirement ran.
-        const threads = yield* ThreadManagementService.ThreadManagementService;
-        yield* threads.sendToThread({
-          projectId,
-          threadId,
-          commandId: commandId("send"),
-          messageId: MessageId.make(`${leaving}:send`),
-          text: "Continue here.",
-          attachments: [],
-          mode: "queue",
-          ...by,
-        });
+        yield* send;
         assert.deepEqual(yield* saved, [[sibling], [sibling]]);
       }).pipe(Effect.scoped),
   );
@@ -7281,4 +7319,331 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
       }),
     );
   },
+);
+
+/** One server process. Closing it and opening another on the same folder is a restart. */
+const layerCleanupServer = (
+  baseDir: string,
+  instance: ProviderInstance,
+  runForThread: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"],
+) =>
+  StorageCleanup.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        IdAllocator.layer,
+        PendingSettleScripts.layer,
+        ProjectStore.layer,
+        layerTerminalManagerTest,
+        Layer.succeed(GitManager.GitManager, {
+          invalidateStatus: () => Effect.void,
+        } as unknown as GitManager.GitManager["Service"]),
+        // Sweeps run only when a test asks for one.
+        Layer.succeed(ServerActivation, Effect.never),
+      ),
+    ),
+    Layer.provideMerge(layerBaseRuntime),
+    Layer.provideMerge(layerProjectServiceTest),
+    Layer.provide(McpSessionRegistryTestkit.layer),
+    Layer.provide(McpProviderSessions.layer),
+    Layer.provide(DispatchPolicy.layerUncheckedForTest),
+    Layer.provideMerge(SqlitePersistence.layerConfig),
+    Layer.provide(layerCheckpointStoreTest),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+    Layer.provide(Layer.merge(layerNoTaskFolders, layerRealGit)),
+    Layer.provide(
+      ServerSettings.layerTest({
+        promptSuggestionsEnabled: false,
+        storageCleanup: { worktreeAfterDays: 8 },
+      }),
+    ),
+    Layer.provide(
+      Layer.mergeAll(
+        ModelManifest.layerTest,
+        Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+          getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
+          listInstances: Effect.succeed([instance]),
+          listUnavailable: Effect.succeed([]),
+          streamChanges: Stream.empty,
+          subscribeChanges: Effect.never,
+        }),
+        Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, { runForThread }),
+      ),
+    ),
+    Layer.provideMerge(layerPlatformTest),
+  );
+
+/** A chat with a commit of its own and what setup leaves, beside a chat with unsaved work. */
+const cleanableChat = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const driver = yield* GitVcsDriver.GitVcsDriver;
+  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-reopen-" }));
+  const repo = path.join(root, "repo");
+  const worktree = path.join(root, "worktrees", "repo", "feature");
+  const sibling = path.join(root, "worktrees", "repo", "sibling");
+  const git = (cwd: string, ...args: string[]) =>
+    driver
+      .execute({ operation: "test", cwd, args })
+      .pipe(Effect.map(({ stdout }) => stdout.trim()));
+  /** The branch, its commit and every change Git would not ignore. */
+  const status = (cwd: string) => git(cwd, "status", "--porcelain=v2", "--branch");
+  const commit = Effect.fn(function* (cwd: string, text: string) {
+    yield* fs.writeFileString(path.join(cwd, "work.txt"), text);
+    yield* git(cwd, "add", ".");
+    yield* git(cwd, "commit", "-m", text);
+  });
+
+  const turns: Array<{ readonly text: string; readonly on: string }> = [];
+  let setups = 0;
+  const setUp = Effect.fn(function* (cwd: string) {
+    setups++;
+    for (const folder of ["node_modules/dependency", "dist"]) {
+      yield* fs.makeDirectory(path.join(cwd, folder), { recursive: true });
+      yield* fs.writeFileString(path.join(cwd, folder, "index.js"), "");
+    }
+    return { status: "no-script" } as const;
+  });
+  const adapter = CapturingCodexAdapter.makeCapturingCodexAdapter(
+    yield* Ref.make<ReadonlyArray<CapturingCodexAdapter.CapturedTurn>>([]),
+    { response: "Done.", modelSelection },
+  );
+  const layer = layerCleanupServer(
+    root,
+    {
+      ...providerInstance,
+      orchestrationAdapter: {
+        ...adapter,
+        openSession: (input) =>
+          Effect.map(adapter.openSession(input), (session) => ({
+            ...session,
+            startTurn: (turn) =>
+              Effect.gen(function* () {
+                // What the chat missed while its start was refused comes before the message.
+                const text = turn.message.text.split("\n").at(-1)!;
+                turns.push({ text, on: yield* status(input.runtimePolicy.cwd!) });
+                yield* commit(input.runtimePolicy.cwd!, text);
+              }).pipe(Effect.orDie, Effect.andThen(session.startTurn(turn))),
+          })),
+      },
+    },
+    ({ worktreePath }) => Effect.orDie(setUp(worktreePath)),
+  );
+  const server = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService.pipe(
+      Effect.flatMap(({ recover }) => recover),
+      Effect.andThen(effect),
+      // Its own memo map, so nothing in memory outlives the process.
+      Effect.provide(layer, { local: true }),
+    );
+
+  const projectId = ProjectId.make("cleaned");
+  const threadId = ThreadId.make("cleaned");
+  const by = { createdBy: "user", creationSource: "web" } as const;
+  const message = (text: string) => ({
+    threadId,
+    commandId: CommandId.make(text),
+    messageId: MessageId.make(text),
+    text,
+    attachments: [],
+    ...by,
+  });
+  /** Sends as the composer does and returns how the turn ended. */
+  const prompt = Effect.fn(function* (text: string) {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      ...message(text),
+      dispatchMode: { type: "start_immediately" },
+    });
+    yield* worker.drain();
+    const { run } = yield* threads.waitForThread({ projectId, threadId, timeoutMs: 60_000 });
+    yield* worker.drain();
+    return run?.status;
+  });
+  const history = Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"]);
+    return turnItems.flatMap((item) => ("text" in item ? [`${item.type}: ${item.text}`] : []));
+  });
+  const ref = "refs/t3/worktree-recovery/";
+  /** The commits kept for a cleaned chat: what the database says, then what Git holds. */
+  const saved = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql`SELECT commit_sha FROM jeongu_worktree_recoveries`;
+    const refs = yield* git(repo, "for-each-ref", "--format=%(objectname)", ref);
+    return [rows.map((row) => row.commit_sha).join(), refs];
+  });
+
+  yield* git(root, "init", "-b", "main", repo);
+  yield* git(repo, "config", "user.name", "Test");
+  yield* git(repo, "config", "user.email", "test@example.com");
+  yield* fs.writeFileString(path.join(repo, ".gitignore"), "node_modules/\ndist/\n");
+  yield* commit(repo, "base");
+  yield* git(repo, "worktree", "add", "-b", "feature", worktree);
+  yield* git(repo, "worktree", "add", "-b", "sibling", sibling);
+  yield* setUp(worktree);
+  yield* fs.writeFileString(path.join(sibling, "work.txt"), "unsaved sibling work");
+  yield* server(
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      yield* projects.create({
+        commandId: CommandId.make("project"),
+        projectId,
+        title: "Cleaned",
+        workspaceRoot: repo,
+      });
+      for (const [branch, id, worktreePath] of [
+        ["feature", threadId, worktree],
+        ["sibling", ThreadId.make("sibling"), sibling],
+      ] as const)
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${id}`),
+          threadId: id,
+          projectId,
+          title: id,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch,
+          worktreePath,
+          ...by,
+        });
+      assert.equal(yield* prompt("first edit"), "completed");
+    }),
+  );
+  const siblingStatus = yield* status(sibling);
+
+  /** Restarts, runs the real cleanup and returns how the chat left its checkout. */
+  const clean = Effect.gen(function* () {
+    const left = yield* status(worktree);
+    const head = yield* git(worktree, "rev-parse", "HEAD");
+    yield* TestClock.adjust("9 days");
+    yield* server(
+      Effect.gen(function* () {
+        const { runNow } = yield* StorageCleanup.StorageCleanup;
+        const { entries } = yield* runNow;
+        assert.deepEqual(
+          entries.map(({ threadId, outcome }) => `${threadId} ${outcome}`).toSorted(),
+          ["cleaned removed", "sibling kept"],
+        );
+        assert.deepEqual(yield* saved, [head, head]);
+      }),
+    );
+    assert.isFalse(yield* fs.exists(worktree));
+    setups = 0;
+    return left;
+  });
+  const loseBranch = Effect.gen(function* () {
+    yield* git(repo, "branch", "-D", "feature");
+    yield* git(repo, "reflog", "expire", "--expire=now", "--all");
+    yield* git(repo, "gc", "--prune=now");
+    yield* commit(repo, `moved main ${turns.length}`);
+  });
+  /** The chat resumed with `text` on what it left, and nothing is kept for it any more. */
+  const assertResumed = Effect.fn(function* (text: string, left: string, setupRuns: number) {
+    assert.deepEqual(turns.at(-1), { text, on: left });
+    assert.equal(yield* fs.readFileString(path.join(worktree, "work.txt")), text);
+    assert.equal(setups, setupRuns);
+    assert.deepEqual(yield* saved, ["", ""]);
+    assert.equal(yield* status(sibling), siblingStatus);
+  });
+  const chat = { projectId, threadId, message, prompt, history, saved, turns };
+  return { chat, repo, worktree, git, commit, server, clean, loseBranch, assertResumed };
+});
+
+it.effect("reopens a cleaned chat on its last commit across restarts, twice", () =>
+  Effect.gen(function* () {
+    const { chat, worktree, server, clean, loseBranch, assertResumed } = yield* cleanableChat;
+    const fs = yield* FileSystem.FileSystem;
+    const before = ["user_message: first edit", "assistant_message: Done."];
+    for (const edit of ["cycle 1 edit", "cycle 2 edit"]) {
+      const left = yield* clean;
+      yield* loseBranch;
+      yield* server(
+        Effect.gen(function* () {
+          assert.deepEqual(yield* chat.history, before);
+          assert.isFalse(yield* fs.exists(worktree));
+          assert.equal(yield* chat.prompt(edit), "completed");
+          yield* assertResumed(edit, left, 1);
+        }),
+      );
+      before.push(`user_message: ${edit}`, "assistant_message: Done.");
+    }
+  }).pipe(Effect.provide(layerPlatformTest)),
+);
+
+it.effect("starts nothing for a cleaned chat whose branch gained code until it is set aside", () =>
+  Effect.gen(function* () {
+    const { chat, repo, worktree, git, commit, server, clean, assertResumed } =
+      yield* cleanableChat;
+    const fs = yield* FileSystem.FileSystem;
+    const left = yield* clean;
+    const kept = yield* git(repo, "rev-parse", "feature");
+    yield* git(repo, "worktree", "add", `${repo}-2`, "feature");
+    yield* commit(`${repo}-2`, "changed descendant code");
+    const moved = yield* git(`${repo}-2`, "rev-parse", "HEAD");
+    yield* git(repo, "worktree", "remove", `${repo}-2`);
+    yield* server(
+      Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const { message, projectId } = chat;
+        const refused = yield* Effect.flip(
+          threads.sendToThread({ ...message("refused send"), projectId, mode: "queue" }),
+        );
+        assert.propertyVal(refused.cause, "_tag", "WorktreeRecoveryBranchMovedError");
+        assert.equal(yield* chat.prompt("refused turn"), "failed");
+        assert.lengthOf(chat.turns, 1);
+        assert.equal(yield* git(repo, "rev-parse", "feature"), moved);
+        assert.isFalse(yield* fs.exists(worktree));
+        assert.deepEqual(yield* chat.saved, [kept, kept]);
+      }),
+    );
+    yield* git(repo, "branch", "-m", "feature", "preserved");
+    yield* server(
+      Effect.gen(function* () {
+        assert.equal(yield* chat.prompt("retried"), "completed");
+        yield* assertResumed("retried", left, 1);
+        assert.equal(yield* git(repo, "show", `${moved}:work.txt`), "changed descendant code");
+        assert.equal(yield* git(repo, "rev-parse", "preserved"), moved);
+      }),
+    );
+  }).pipe(Effect.provide(layerPlatformTest)),
+);
+
+it.effect.each([
+  ["a terminal opens alongside its next turn", 1],
+  ["cleanup stopped before removing its worktree", 0],
+  ["its restore stopped before the record went", 0],
+] as const)("reopens a cleaned chat once when %s", ([interruption, setups]) =>
+  Effect.gen(function* () {
+    const { chat, repo, worktree, git, server, clean, loseBranch, assertResumed } =
+      yield* cleanableChat;
+    const left = yield* clean;
+    if (setups === 1) yield* loseBranch;
+    // What either one leaves: the checkout at the saved commit, with its record and maybe its ref.
+    else yield* git(repo, "worktree", "add", worktree, "feature");
+    if (interruption === "its restore stopped before the record went") {
+      const ref = yield* git(
+        repo,
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/t3/worktree-recovery/",
+      );
+      yield* git(repo, "update-ref", "-d", ref);
+    }
+    yield* server(
+      Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const openTerminal = yield* makePrepareTerminalLaunch(threads.getThreadShell);
+        const terminal = openTerminal({ threadId: chat.threadId, cwd: worktree });
+        yield* Effect.all([chat.prompt("resumed"), ...(setups === 1 ? [terminal] : [])], {
+          concurrency: "unbounded",
+        });
+        yield* assertResumed("resumed", left, setups);
+      }),
+    );
+  }).pipe(Effect.provide(layerPlatformTest)),
 );
