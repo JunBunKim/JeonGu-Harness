@@ -274,6 +274,24 @@ describe("WorkflowTeamSetup", () => {
           gi.includes(".jeongu/bot-staging/") &&
           !gi.includes("drafts/"),
       );
+      const giPath = j(gitRoot, ".gitignore");
+      const giState = () => {
+        const { ino, mtimeNs } = NodeFS.statSync(giPath, { bigint: true });
+        return [NodeFS.readFileSync(giPath, "latin1"), ino, mtimeNs];
+      };
+      for (const [before, added, suffix] of [
+        ["caf\xe9/\r\ndist/", GI, `\r\n${GI.join("\r\n")}\r\n`],
+        [`caf\xe9/\n${GI[0]}\n`, GI.slice(1), `${GI.slice(1).join("\n")}\n`],
+        [`\xef\xbb\xbf${GI.join("\n")}\n`, [], ""],
+      ] as const) {
+        NodeFS.writeFileSync(giPath, before, "latin1");
+        eq((yield* scan(pGit)).missingGitignoreEntries, [...added]);
+        eq((yield* apply(pGit, hash)).gitignoreAdded, [...added]);
+        const written = giState();
+        eq(written[0], before + suffix);
+        const rerun = yield* apply(pGit, hash);
+        eq([rerun.gitignoreAdded, giState()], [[], written]);
+      }
       eq(JSON.parse(yield* rd(j(gitRoot, "team", "team.json"))), {
         teamWorkflow: "alpha-app-team",
       });

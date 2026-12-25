@@ -24,9 +24,9 @@ const WIN_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 export const isSafeBotId = (id: string) => BOT_ID_PATTERN.test(id) && !WIN_RESERVED.test(id);
 const HOLD_RE = /\b(PAUSE|PAUSED|HOLD|DO NOT PUBLISH|DO NOT RESUME)\b/i;
 
-type BoundedReadResult =
+type BoundedReadResult<Content> =
   | { readonly kind: "missing" }
-  | { readonly kind: "ok"; readonly text: string; readonly truncated: boolean }
+  | ({ readonly kind: "ok"; readonly truncated: boolean } & Content)
   | { readonly kind: "oversized"; readonly reason: string }
   | { readonly kind: "unreadable"; readonly reason: string };
 
@@ -92,12 +92,12 @@ export const walkPath = async (realRoot: string, rel: string, createDirs: boolea
   return { abs: cur, exists: false as const, stat: null };
 };
 
-export const readBoundedFile = async (
+const readBoundedBytes = async (
   realRoot: string,
   rel: string,
   maxBytes: number,
   allowTruncate: boolean,
-): Promise<BoundedReadResult> => {
+): Promise<BoundedReadResult<{ readonly bytes: Buffer }>> => {
   let res: Awaited<ReturnType<typeof walkPath>>;
   try {
     res = await walkPath(realRoot, rel, false);
@@ -135,7 +135,7 @@ export const readBoundedFile = async (
     const raw = Buffer.concat(chunks, total);
     return {
       kind: "ok",
-      text: raw.subarray(0, Math.min(total, maxBytes)).toString("utf8"),
+      bytes: raw.subarray(0, Math.min(total, maxBytes)),
       truncated: extra,
     };
   } catch (e) {
@@ -145,16 +145,39 @@ export const readBoundedFile = async (
   }
 };
 
+const readBoundedFile = async (
+  ...args: Parameters<typeof readBoundedBytes>
+): Promise<BoundedReadResult<{ readonly text: string }>> => {
+  const res = await readBoundedBytes(...args);
+  if (res.kind !== "ok") return res;
+  return { kind: "ok", text: res.bytes.toString("utf8"), truncated: res.truncated };
+};
+
 export const readBoundedText = async (realRoot: string, rel: string): Promise<string | null> => {
   const res = await readBoundedFile(realRoot, rel, MAX_FULL_FILE_BYTES, false);
   return res.kind === "ok" ? res.text : null;
 };
 
-export const readFullTextStrict = async (realRoot: string, rel: string): Promise<string | null> => {
-  const res = await readBoundedFile(realRoot, rel, MAX_FULL_FILE_BYTES, false);
+export const readFullBytesStrict = async (
+  realRoot: string,
+  rel: string,
+): Promise<Buffer | null> => {
+  const res = await readBoundedBytes(realRoot, rel, MAX_FULL_FILE_BYTES, false);
   if (res.kind === "missing") return null;
-  if (res.kind === "ok") return res.text;
+  if (res.kind === "ok") return res.bytes;
   throw setupFsFail(`"${rel}": ${res.reason}.`);
+};
+
+export const readFullTextStrict = async (realRoot: string, rel: string) =>
+  (await readFullBytesStrict(realRoot, rel))?.toString("utf8") ?? null;
+
+export const planGitignoreAppend = (existing: Buffer | null) => {
+  // Latin-1 maps each byte to one character, so any encoding can be scanned for the ASCII entries.
+  // Git ignores a leading UTF-8 BOM, so the scan does too.
+  const text = (existing?.toString("latin1") ?? "").replace(/^\xef\xbb\xbf/, "");
+  const { added, nextContents } = appendMissingGitignoreEntries(text);
+  const suffix = Buffer.from(nextContents.slice(text.length), "latin1");
+  return { added, contents: existing ? Buffer.concat([existing, suffix]) : suffix };
 };
 
 export const parseJsonObject = (raw: string | null): Record<string, unknown> | null => {
@@ -194,11 +217,9 @@ export async function scanWorkspaceSetupFs(workspaceRoot: string) {
   const isGitRepo = await isInsideGitWorktree(realRoot);
   let missingGitignoreEntries: string[] = [];
   if (isGitRepo) {
-    const gi = await readBoundedFile(realRoot, ".gitignore", MAX_FULL_FILE_BYTES, false);
-    if (gi.kind === "missing")
-      missingGitignoreEntries = [...appendMissingGitignoreEntries(null).added];
-    else if (gi.kind === "ok")
-      missingGitignoreEntries = [...appendMissingGitignoreEntries(gi.text).added];
+    const gi = await readBoundedBytes(realRoot, ".gitignore", MAX_FULL_FILE_BYTES, false);
+    if (gi.kind === "missing") missingGitignoreEntries = [...planGitignoreAppend(null).added];
+    else if (gi.kind === "ok") missingGitignoreEntries = [...planGitignoreAppend(gi.bytes).added];
     else scanWarnings.push(`.gitignore: ${gi.reason}`);
   }
   const [decisionsRes, handoffRes, agentsRes] = await Promise.all([

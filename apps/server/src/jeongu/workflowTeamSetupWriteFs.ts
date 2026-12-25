@@ -2,11 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import {
-  appendMissingGitignoreEntries,
-  ARCHIVE_ID_PATTERN,
-  type RenderedTeamBlueprint,
-} from "@t3tools/shared/teamBlueprint";
+import { ARCHIVE_ID_PATTERN, type RenderedTeamBlueprint } from "@t3tools/shared/teamBlueprint";
 
 import { isPathWithinRoot } from "./claudeSafetyFloor.mjs";
 import { getFsErrorCode } from "./workflowRoomLog.ts";
@@ -17,7 +13,9 @@ import {
   isSafeBotId,
   lstatOrNull,
   parseJsonObject,
+  planGitignoreAppend,
   readBoundedText,
+  readFullBytesStrict,
   readFullTextStrict,
   RETIRED_REL,
   setupFsFail,
@@ -64,13 +62,14 @@ const unlinkUnchanged = async (abs: string, expected: NodeFS.Stats) => {
 
 const writeFileAtomic = async (
   abs: string,
-  contents: string | { backup: string; previous: NodeFS.Stats },
+  contents: string | Buffer | { backup: string; previous: NodeFS.Stats },
   setup?: { undo: Undo[]; previous: NodeFS.Stats | null; backup: string | undefined },
 ): Promise<void> => {
   const tmp = NodePath.join(NodePath.dirname(abs), `.jeongu-tmp-${NodeCrypto.randomUUID()}`);
+  const isNewContent = typeof contents === "string" || Buffer.isBuffer(contents);
   let created = false;
   try {
-    if (typeof contents === "string") {
+    if (isNewContent) {
       const handle = await fsP.open(tmp, "wx");
       created = true;
       try {
@@ -86,7 +85,7 @@ const writeFileAtomic = async (
     const cur = await lstatOrNull(abs);
     if (cur && (cur.isSymbolicLink() || !cur.isFile()))
       throw setupFsFail("Target path is not a regular file.");
-    const expected = typeof contents === "string" ? setup?.previous : contents.previous;
+    const expected = isNewContent ? setup?.previous : contents.previous;
     if (expected !== undefined && !sameRevision(expected, cur))
       throw setupFsFail("Team file changed during setup or rollback.");
     if (setup && !cur) {
@@ -162,13 +161,16 @@ const checkAndCopyTree = async (
 
 const planWorkspaceTeamWrites = async (realRoot: string, rendered: RenderedTeamBlueprint) => {
   const isGitRepo = await isInsideGitWorktree(realRoot);
-  const toWrite = rendered.profiles.map((p) => ({ rel: p.relativePath, contents: p.contents }));
+  const toWrite: Array<{ rel: string; contents: string | Buffer }> = rendered.profiles.map((p) => ({
+    rel: p.relativePath,
+    contents: p.contents,
+  }));
   let gitignoreAdded: ReadonlyArray<string> = [];
   if (isGitRepo) {
-    const next = appendMissingGitignoreEntries(await readFullTextStrict(realRoot, ".gitignore"));
+    const next = planGitignoreAppend(await readFullBytesStrict(realRoot, ".gitignore"));
     if (next.added.length > 0) {
       gitignoreAdded = next.added;
-      toWrite.push({ rel: ".gitignore", contents: next.nextContents });
+      toWrite.push({ rel: ".gitignore", contents: next.contents });
     }
   }
   toWrite.push({ rel: "team/team.json", contents: rendered.teamJson });
