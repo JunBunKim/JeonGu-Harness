@@ -54,6 +54,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import type { ProposalReply } from "@t3tools/client-runtime/operations";
 import { createModelSelection } from "@t3tools/shared/model";
 import { type SetStateAction, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -220,7 +221,7 @@ function liveAttachmentCapabilities(
 
 // The reply leads the message, so its card sits above the text it is about. Text that
 // already points at that response, from a pasted card, keeps its one reference.
-function withReplyReference(prompt: string, replyTo: ResponseContextRecord | null) {
+export function withReplyReference(prompt: string, replyTo: ResponseContextRecord | null) {
   return replyTo && !collectInlineContextIds(prompt).includes(replyTo.contextId)
     ? `${formatInlineContextReference(responseContextReference(replyTo))} ${prompt}`
     : prompt;
@@ -501,6 +502,7 @@ export function useComposerSend(input: ComposerSendInput) {
       readonly prompt: string;
       readonly sendContext: ReturnType<NonNullable<ComposerHandleRef["current"]>["getSendContext"]>;
     },
+    proposalReply?: ProposalReply,
   ) => {
     e?.preventDefault();
     // What the user pressed send on; uploads below can take a while, and a redirect must not
@@ -1168,6 +1170,7 @@ export function useComposerSend(input: ComposerSendInput) {
       phase,
       dispatchMode,
       freshContext: freshArm !== undefined,
+      answersProposal: proposalReply !== undefined,
     });
     if (missingWorktreeBaseBranch) {
       setThreadError(
@@ -1791,6 +1794,7 @@ export function useComposerSend(input: ComposerSendInput) {
           interactionMode: activeInteractionMode,
           dispatchMode: turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
+          ...(proposalReply ? { proposalReply } : {}),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
           waitForSession: true,

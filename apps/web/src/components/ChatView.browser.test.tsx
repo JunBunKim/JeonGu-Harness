@@ -488,6 +488,61 @@ it("a rejected send leaves the timeline when a new draft was typed meanwhile", a
   expect(editor.element().textContent).toContain("Next draft");
 });
 
+it("a typed reply answers the proposal card it names, and a near-yes is asked about once", async () => {
+  const history = threadWithHistory("proposal", 1);
+  const id = TurnItemId.make("proposal-card:1");
+  const gate = { code: "READY", ok: true, line: "", families: [], reviewThreadIds: [] };
+  const proposalCard = { title: "Rollout plan", sha256: "a", body: "", gate, decision: "pending" };
+  const notice = { type: "system_notice", id, ordinal: 2, message: "Proposal", proposalCard };
+  const items = [...history.items, { ...history.items[0]!, ...notice } as never];
+  using _environment = installFakeEnvironment([{ ...history, items }], {
+    acceptCommands: true,
+    holdCommand: (command) => command.type === "message.dispatch",
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${history.id}`);
+  const editor = page.getByTestId("composer-editor");
+  const sent = () =>
+    dispatchedCommands().flatMap((command) =>
+      command.type === "message.dispatch" ? [[command.text, command.proposalReply]] : [],
+    );
+  const refuse = async () => {
+    await rejectPendingCommand("The review is no longer accepted.");
+    await expect.element(page.getByText("The review is no longer accepted.")).toBeVisible();
+  };
+  await userEvent.click(editor);
+  await insertText("approve restart");
+  await expect.element(page.getByText(/Rollout plan is still waiting/)).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByText("Does this approve Rollout plan?")).toBeVisible();
+  expect(sent()).toEqual([]);
+  await expect.element(editor).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(sent()).toEqual([["approve restart", { cardIds: [id] }]]));
+
+  // A refused send keeps the words, so the same question can be answered the other way.
+  await refuse();
+  await expect.element(editor).toHaveTextContent("approve restart");
+  await userEvent.click(page.getByRole("button", { name: "Approve and send" }));
+  await vi.waitFor(() =>
+    expect(sent()[1]).toEqual(["approve restart", { cardIds: [id], approveCardId: id }]),
+  );
+  await refuse();
+  await userEvent.click(editor);
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+  await insertText("approved");
+  const approves = page.getByText(/^Sending this approves Rollout plan/);
+  await expect.element(approves).toBeVisible();
+  // Under a reply the same word may answer that response, so the line stops promising an approval.
+  await page.getByRole("button", { name: "Reply to this response" }).first().click();
+  await expect.element(page.getByText(/Rollout plan is still waiting/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Approve and send" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel reply" }).click();
+  await expect.element(approves).toBeVisible();
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(sent()[2]).toEqual(["approved", { cardIds: [id] }]));
+});
+
 it("a send leaves a queued message alone that was opened for an edit before it ended", async () => {
   const history = threadWithHistory("rejected-send-edit", 1);
   const queuedRun = {

@@ -1,6 +1,7 @@
 import {
   CommandId,
   type EnvironmentId,
+  type MessageId,
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -25,7 +26,7 @@ import {
   type AtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
-import type * as Atom from "effect/reactivity/Atom";
+import * as Atom from "effect/reactivity/Atom";
 import { T, msg, useMessages } from "gt-react";
 import { CheckIcon, ChevronDownIcon, FileCheckIcon, MinusIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -33,6 +34,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { randomUUID } from "~/lib/utils";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
+import { environmentThreadDetails } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
@@ -138,6 +140,9 @@ export function ProposalCardView(props: ProposalCardViewProps) {
               </code>
               {links}
             </div>
+            {display.typed === null ? null : (
+              <p className="text-sm wrap-anywhere whitespace-pre-wrap">{display.typed}</p>
+            )}
             {body}
           </div>
         </CollapsiblePanel>
@@ -222,7 +227,13 @@ export interface ProposalCardServer {
   readonly config: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<Pick<ServerConfig, "proposalTypedReplies"> | null>;
+  readonly ownReplyText: (
+    threadRef: ScopedThreadRef,
+    messageId: MessageId,
+  ) => Atom.Atom<string | null>;
 }
+
+const NO_REPLY_TEXT = Atom.make<string | null>(null);
 
 const LIVE_PROPOSAL_CARD_SERVER: ProposalCardServer = {
   answer: serverEnvironment.answerProposalCard,
@@ -230,6 +241,7 @@ const LIVE_PROPOSAL_CARD_SERVER: ProposalCardServer = {
   canAnswer: serverEnvironment.answerProposalCard.permissionAtom,
   connectionPhase: environmentPresentations.connectionPhaseAtom,
   config: serverEnvironment.configValueAtom,
+  ownReplyText: environmentThreadDetails.ownReplyTextAtom,
 };
 
 export function ProposalCard(props: {
@@ -262,12 +274,19 @@ export function ProposalCard(props: {
     (config) => config?.proposalTypedReplies === true,
   );
   const inherited = props.visibility === "inherited";
+  const threadRef = scopeThreadRef(props.environmentId, props.item.threadId);
+  // An inherited card's answer is in the original thread, which this one does not load.
+  const answeredBy = inherited ? undefined : props.item.proposalCard.answeredByMessageId;
+  const typedText = useAtomValue(
+    answeredBy === undefined ? NO_REPLY_TEXT : server.ownReplyText(threadRef, answeredBy),
+  );
   const display = resolveProposalCardDisplay({
     card: props.item.proposalCard,
     isInherited: inherited,
     serverSupportsTypedReplies: takesClose,
     isConnected: phase === "connected",
     canOperate: canAnswer,
+    typedText,
     formatTime: (at) => formatDayAwareTimestamp(at, props.timestampFormat, undefined, undefined, m),
   });
   // Finish line 3b: while the review child runs, ask the server to re-check the stored text. It
@@ -316,7 +335,7 @@ export function ProposalCard(props: {
   return (
     <ProposalCardView
       card={props.item.proposalCard}
-      threadRef={scopeThreadRef(props.environmentId, props.item.threadId)}
+      threadRef={threadRef}
       display={display}
       replyMissed={props.replyMissed && !inherited}
       submitting={submitting}

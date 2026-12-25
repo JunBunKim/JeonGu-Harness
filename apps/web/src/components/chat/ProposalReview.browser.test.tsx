@@ -2,6 +2,7 @@
 // and stays answerable; the proposal card locks plain Approve unless the server's gate is green.
 import {
   EnvironmentId,
+  MessageId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
@@ -12,12 +13,19 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { resolveProposalCardDisplay } from "@t3tools/client-runtime/proposal-card";
+import {
+  createEnvironmentThreadDetailAtoms,
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+} from "@t3tools/client-runtime/state/threads";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, fakeTimers, render } from "../../../test/render";
 import type { PendingUserInput } from "../../session-logic";
+import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { ProposalCard, ProposalCardView, type ProposalCardServer } from "./ProposalCard";
 
@@ -38,6 +46,20 @@ const server: ProposalCardServer = {
   canAnswer: () => allowed,
   connectionPhase: () => connected,
   config: () => olderServer,
+  ownReplyText: createEnvironmentThreadDetailAtoms(() =>
+    Atom.make(
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some({
+          ...makeThreadProjectionFixture(),
+          messages: ["typed", "proposal-answer:1"].map(
+            (id) =>
+              ({ id, role: "user", createdBy: "user", text: "Ultrathink:\napproved" }) as never,
+          ),
+        }),
+      }),
+    ),
+  ).ownReplyTextAtom,
 };
 
 const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
@@ -276,7 +298,12 @@ describe("Closing a proposal card", () => {
     const item = { id: TurnItemId.make("proposal-card:card-1"), threadId: threadRef.threadId };
     const live = (
       config: Atom.Atom<Pick<ServerConfig, "proposalTypedReplies">>,
-      props: { visibility?: "local" | "inherited"; replyMissed?: boolean; decision?: string } = {},
+      props: {
+        visibility?: "local" | "inherited";
+        replyMissed?: boolean;
+        decision?: string;
+        answeredBy?: MessageId;
+      } = {},
     ) => (
       <ProposalCard
         environmentId={threadRef.environmentId}
@@ -285,6 +312,7 @@ describe("Closing a proposal card", () => {
           proposalCard: card("NO_REVIEW", false, {
             decision: props.decision ?? "pending",
             decidedAt: "2026-12-10T18:00:00.000Z",
+            answeredByMessageId: props.answeredBy,
           }),
         }}
         visibility={props.visibility ?? "local"}
@@ -313,6 +341,15 @@ describe("Closing a proposal card", () => {
     await expect.element(screen.getByText(/· Closed · .*\d\d:\d\d/)).toBeVisible();
     await expect.element(note).not.toBeInTheDocument();
     await expect.element(close).not.toBeInTheDocument();
+    // Words show only for a message the user typed, not for the one a card's button sends.
+    await screen.rerender(
+      live(current, { decision: "approved", answeredBy: MessageId.make("typed") }),
+    );
+    await expect.element(screen.getByText(/· Approved\. You typed: approved$/)).toBeVisible();
+    await screen.rerender(
+      live(current, { decision: "approved", answeredBy: MessageId.make("proposal-answer:1") }),
+    );
+    await expect.element(screen.getByText(/· Approved$/)).toBeVisible();
   });
 });
 
