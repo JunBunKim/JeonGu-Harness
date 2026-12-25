@@ -16,7 +16,7 @@ export function JeonGuCheckoutPicker<M extends Checkout>(p: {
   const { status, member, showPicker } = p.checkout;
   if (!showPicker) return null;
   const labelOf = (m: M) =>
-    `${checkoutComputer(p.label, m.environmentId, m.workspaceRoot)} · ${m.workspaceRoot}`;
+    `${checkoutComputer(p.label, m.environmentId, m.workspaceRoot, m.environmentId)} · ${m.workspaceRoot}`;
   const empty = status === "choose" ? "Choose a computer" : "Disconnected checkout";
   return (
     <div className="shrink-0 border-b bg-muted/15 px-4 py-1.5">
@@ -37,7 +37,7 @@ export function JeonGuCheckoutPicker<M extends Checkout>(p: {
         <SelectPopup alignItemWithTrigger={false}>
           {p.members.map((m) => (
             <SelectItem key={checkoutKey(m)} value={checkoutKey(m)}>
-              {labelOf(m)}
+              <span className="block max-w-[80vw] wrap-anywhere">{labelOf(m)}</span>
             </SelectItem>
           ))}
         </SelectPopup>

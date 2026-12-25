@@ -24,7 +24,7 @@ import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { checkoutComputer, checkoutPlace } from "./jeonguBotsHome.logic";
+import { checkoutName } from "./jeonguBotsHome.logic";
 import { JeonGuSetupApprovalCard, setupCommandError, sha256Hex } from "./JeonGuSetupApprovalCard";
 import { JeonGuSetupConfigCard, type SetupMakerRow } from "./JeonGuSetupConfigCard";
 import { JeonGuSetupScanCard } from "./JeonGuSetupScanCard";
@@ -287,10 +287,12 @@ export function JeonGuSetupArchitectView(p: {
           member,
           projectKey: g.projectKey,
           key: checkoutKey(member),
-          label: `${g.displayName} · ${
-            checkoutPlace(labels.get(g.projectKey), member.environmentId, member.workspaceRoot) ??
-            checkoutComputer(labels.get(g.projectKey), member.environmentId, member.workspaceRoot)
-          } · ${member.workspaceRoot}`,
+          label: `${g.displayName} · ${checkoutName(
+            labels.get(g.projectKey),
+            member.environmentId,
+            member.workspaceRoot,
+            member.environmentId,
+          )} · ${member.workspaceRoot}`,
         })),
     );
   const { initialEnv, initialRoot, initialProjectKey: project } = p;

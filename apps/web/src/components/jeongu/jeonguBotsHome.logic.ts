@@ -175,12 +175,22 @@ export function homeStage(
 export const checkoutPlace = (label: ProjectLabel | undefined, env: EnvironmentId, root: string) =>
   label?.checkoutPlaces.get(derivePhysicalProjectKeyFromPath(env, root));
 
-/** The computer of one checkout, told apart from the project's other checkouts. */
+/**
+ * The computer of one checkout, told apart from the project's other checkouts. Every screen names
+ * it through here. `plainName` shows only if no project has the checkout, like a pin left behind.
+ */
 export const checkoutComputer = (
   label: ProjectLabel | undefined,
   env: EnvironmentId,
   root: string,
-) => label?.computers.get(derivePhysicalProjectKeyFromPath(env, root)) ?? env;
+  plainName: string,
+) => label?.computers.get(derivePhysicalProjectKeyFromPath(env, root)) ?? plainName;
+
+/** What to show beside a project's name for one checkout: `checkoutPlace`, else its computer. */
+export const checkoutName = (...checkout: Parameters<typeof checkoutComputer>) => {
+  const [label, env, root] = checkout;
+  return checkoutPlace(label, env, root) ?? checkoutComputer(...checkout);
+};
 
 const pinKey = (p: BotQuickDmPin) => `${p.environmentId}\0${normPath(p.workspaceRoot)}\0${p.botId}`;
 export const isBotQuickDmPinned = (pins: ReadonlyArray<BotQuickDmPin>, target: BotQuickDmPin) =>
@@ -217,17 +227,44 @@ export const resolvePinnedBotTarget = (
   }
   return null;
 };
-export const formatQuickDmPinLabel = (
+type PinNaming = readonly [
   pin: BotQuickDmPin,
   resolved: ReturnType<typeof resolvePinnedBotTarget>,
   envLabel: (id: EnvironmentId) => string,
-  label?: ProjectLabel,
+  label?: ProjectLabel | undefined,
+];
+/** Which checkout of its project a pin is on. Undefined when the project's name is enough. */
+export const quickDmPinPlace = (...[pin, resolved, envLabel, label]: PinNaming) => {
+  const { environmentId: env, workspaceRoot: root } = pin;
+  const place = checkoutPlace(label, env, root);
+  if (place || !resolved?.disambiguate) return place;
+  const computer = checkoutComputer(label, env, root, envLabel(env));
+  return resolved.sameEnvCount > 1 ? `${computer} · ${normPath(root)}` : computer;
+};
+export const formatQuickDmPinLabel = (...naming: PinNaming) => {
+  const [pin, resolved, envLabel] = naming;
+  if (!resolved)
+    return `${pin.botId} (${envLabel(pin.environmentId)} · ${tail(pin.workspaceRoot)})`;
+  const place = quickDmPinPlace(...naming);
+  return `${resolved.group.displayName}${place ? ` (${place})` : ""} · ${pin.botId}`;
+};
+/** Rows for pins shown without their project. It is added when two would otherwise read the same. */
+export const describePins = (
+  pins: ReadonlyArray<BotQuickDmPin>,
+  groups: ReadonlyArray<ScopeRailProjectSource>,
+  labels: ReadonlyMap<string, ProjectLabel>,
+  envLabel: (id: EnvironmentId) => string,
 ) => {
-  const place = checkoutPlace(label, pin.environmentId, pin.workspaceRoot);
-  if (label && place) return `${label.name} (${place}) · ${pin.botId}`;
-  const env = envLabel(pin.environmentId);
-  if (!resolved) return `${pin.botId} (${env} · ${tail(pin.workspaceRoot)})`;
-  if (!resolved.disambiguate) return `${resolved.group.displayName} · ${pin.botId}`;
-  const q = resolved.sameEnvCount > 1 ? `${env} · ${normPath(pin.workspaceRoot)}` : env;
-  return `${resolved.group.displayName} (${q}) · ${pin.botId}`;
+  const rows = pins.map((pin) => {
+    const { environmentId: env, workspaceRoot: root, botId } = pin;
+    const group = resolvePinnedBotTarget(groups, pin)?.group;
+    const checkout = [group && labels.get(group.projectKey), env, root, envLabel(env)] as const;
+    const detail = `${checkoutComputer(...checkout)} · ${root}`;
+    const full = group ? `${group.displayName} · ${checkoutName(...checkout)} · ${root}` : detail;
+    return { pin, detail, full, key: `${botId}\0${detail}`.toLowerCase() };
+  });
+  return rows.map(({ pin, detail, full, key }) => {
+    const repeated = rows.filter((row) => row.key === key).length > 1;
+    return { pin, detail: repeated ? full : detail };
+  });
 };

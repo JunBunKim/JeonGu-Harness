@@ -193,6 +193,27 @@ describe("jeonguBotsHome.logic", () => {
       return Home.formatQuickDmPinLabel(pin, target, () => "Laptop", label);
     });
     expect(spoken).toEqual(["App (env-a · a) · lead", "App (env-a · b) · lead"]);
+    // One project on two computers that share a name and a path.
+    const onPcs = [A, B].map((environmentId) => ({
+      environmentId,
+      environmentLabel: "PC",
+      workspaceRoot: "/w/app",
+    }));
+    const groups = [{ ...g("app", "App", []), memberProjects: onPcs }];
+    const labels = labelProjects(groups);
+    const pins = onPcs.map((checkout) => ({ ...checkout, botId: "lead" }));
+    const spokenOnPcs = pins.map((pin) => {
+      const target = Home.resolvePinnedBotTarget(groups, pin);
+      return Home.formatQuickDmPinLabel(pin, target, () => "PC", labels.get("app"));
+    });
+    expect(spokenOnPcs).toEqual(["App (PC #1) · lead", "App (PC #2) · lead"]);
+    const details = (...args: Parameters<typeof Home.describePins>) =>
+      Home.describePins(...args).map(({ detail }) => detail);
+    expect(details(pins, groups, labels, () => "PC")).toEqual(["PC #1 · /w/app", "PC #2 · /w/app"]);
+    expect(details([d1, d2], [], new Map(), () => "Gone")).toEqual([
+      "Gone · /w/a/app",
+      "Gone · /w/b/app",
+    ]);
     expect(
       Home.resolvePinnedBotTarget(GROUPS, {
         environmentId: B,

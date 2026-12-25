@@ -12,7 +12,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import * as Review from "../workflows/reviewCard.logic";
 import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
-import { checkoutPlace, homeStage } from "./jeonguBotsHome.logic";
+import { checkoutComputer, checkoutPlace, homeStage } from "./jeonguBotsHome.logic";
 import type { useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { ReviewCheckBadges } from "./JeonGuRightPanelTabs";
@@ -110,13 +110,18 @@ export function JeonGuAllHomeViews(p: {
   };
   const ended = rows.filter((r) => r.column === "Ended");
   const title = ({ run, project, env }: Row) => {
-    // It names the computer in full, so it takes the place of the badge that would cut it off.
-    const place = project && checkoutPlace(p.labels.get(project.projectKey), env, project.root);
+    const names = project && p.labels.get(project.projectKey);
+    const plainName = p.envLabel(env);
+    const computer = project ? checkoutComputer(names, env, project.root, plainName) : plainName;
+    const showComputer = p.envIds.length > 1;
+    // With several checkouts the computer must be readable in full, and a badge would cut it off.
+    const inFull = showComputer && (names?.computers.size ?? 0) > 1 ? computer : undefined;
+    const place = (project && checkoutPlace(names, env, project.root)) ?? inFull;
     return (
       <span className={line}>
         <Badge variant="info">{label(project?.displayName ?? "Unassigned")}</Badge>
         {place && <span className="text-muted-foreground">{place}</span>}
-        {!place && p.envIds.length > 1 && <Badge variant="outline">{label(p.envLabel(env))}</Badge>}
+        {!place && showComputer && <Badge variant="outline">{label(computer)}</Badge>}
         {run.status === "paused" ? <Badge variant="warning">Paused</Badge> : run.status}
         <strong>{run.title || run.workflow}</strong>
       </span>

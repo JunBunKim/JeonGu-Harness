@@ -1,6 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 defers gt-react translations until post-release
-import { labelProjects } from "@t3tools/client-runtime/state/project-grouping";
+import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BotQuickDmPin } from "@t3tools/contracts/settings";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
@@ -70,9 +71,9 @@ const readTeam = Effect.fn("QuickDmPinDialog.readTeam")(function* (workspace: Wo
 
 function teamScan(
   groups: readonly SidebarProjectSnapshot[],
+  labels: ReadonlyMap<string, ProjectLabel>,
   environments: ReturnType<typeof useEnvironments>["presentationById"],
 ) {
-  const labels = labelProjects(groups);
   const workspaces = new Map<string, Workspace>();
   for (const group of groups) {
     if (group.archived || group.isScratch) continue;
@@ -82,11 +83,12 @@ function teamScan(
       if (member.archivedAt != null || member.isScratch || env?.connection.phase !== "connected")
         continue;
       const key = JSON.stringify([environmentId, normalizeProjectPathForComparison(cwd)]);
-      const place = Home.checkoutPlace(labels.get(group.projectKey), environmentId, cwd);
+      const label = labels.get(group.projectKey);
+      const name = Home.checkoutName(label, environmentId, cwd, env.entry.target.label);
       workspaces.set(key, {
         key,
         project: group.displayName,
-        label: `${place ?? env.entry.target.label} · ${cwd}`,
+        label: `${name} · ${cwd}`,
         environmentId,
         cwd,
       });
@@ -155,15 +157,22 @@ function PinRow({
   );
 }
 
-export function JeonGuQuickDmPinDialog({ groups }: { groups: readonly SidebarProjectSnapshot[] }) {
+export function JeonGuQuickDmPinDialog({
+  groups,
+  labels,
+}: {
+  groups: readonly SidebarProjectSnapshot[];
+  labels: ReadonlyMap<string, ProjectLabel>;
+}) {
   const { presentationById } = useEnvironments();
   const pins = useClientSettings((s) => s.botQuickDmPins);
   // Snapshot connected workspaces once per opening so sidebar updates never restart the scan.
-  const [scan] = useState(() => teamScan(groups, presentationById));
+  const [scan] = useState(() => teamScan(groups, labels, presentationById));
   const { data, error } = useEnvironmentQuery(scan);
   const teams = data?.filter((team) => team.bots.length > 0) ?? [];
   const discovered = teams.flatMap((team) => team.bots.map((bot) => bot.pin));
   const unavailable = pins.filter((pin) => !Home.isBotQuickDmPinned(discovered, pin));
+  const envLabel = (id: EnvironmentId) => presentationById.get(id)?.entry.target.label ?? id;
   const loading = !data && !error;
   return (
     <DialogPopup>
@@ -210,20 +219,16 @@ export function JeonGuQuickDmPinDialog({ groups }: { groups: readonly SidebarPro
             <h3 className="text-sm font-semibold">
               {loading ? "Pinned" : "Offline or unavailable"}
             </h3>
-            {unavailable.map((pin) => {
-              const env = presentationById.get(pin.environmentId);
-              const detail = `${env?.entry.target.label ?? pin.environmentId} · ${pin.workspaceRoot}`;
-              return (
-                <PinRow
-                  key={JSON.stringify([pin.environmentId, pin.workspaceRoot, pin.botId])}
-                  pin={pin}
-                  name={pin.botId}
-                  detail={detail}
-                  context={detail}
-                  pinned
-                />
-              );
-            })}
+            {Home.describePins(unavailable, groups, labels, envLabel).map(({ pin, detail }) => (
+              <PinRow
+                key={JSON.stringify([pin.environmentId, pin.workspaceRoot, pin.botId])}
+                pin={pin}
+                name={pin.botId}
+                detail={detail}
+                context={detail}
+                pinned
+              />
+            ))}
           </section>
         )}
       </DialogPanel>
