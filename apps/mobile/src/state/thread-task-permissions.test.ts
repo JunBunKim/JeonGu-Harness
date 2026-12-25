@@ -11,6 +11,8 @@ import {
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
+import { ProposalCardAnswerError } from "@t3tools/contracts/proposalCard";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig } from "@t3tools/contracts/server";
@@ -24,6 +26,7 @@ import type { QueuedRunEdit } from "./queued-run-edit";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { sendApprovalFeedback } from "@t3tools/client-runtime/state/thread-requests";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -44,6 +47,8 @@ const state = vi.hoisted(() => ({
   enqueue: vi.fn(async () => undefined),
   queuedEdit: null as QueuedRunEdit | null,
   editQueuedRun: vi.fn(),
+  startTurn: vi.fn(),
+  commandId: "command",
   freshPending: false,
   compactModel: null as string | null,
   compactDueAt: "",
@@ -203,6 +208,7 @@ vi.mock("./threads", async () => {
       dismissUserInput: state.dismiss,
       uploadFeedback: state.feedback,
       editQueuedRun: state.editQueuedRun,
+      startTurn: { run: (_: unknown, command: unknown) => state.startTurn(command) },
     },
   };
 });
@@ -255,7 +261,7 @@ vi.mock("../lib/composerImages", () => ({
 vi.mock("../lib/commandMetadata", () => ({
   makeQueuedMessageMetadata: () => ({
     messageId: "message",
-    commandId: "command",
+    commandId: state.commandId,
     createdAt: "2026-09-05T00:00:00.000Z",
   }),
 }));
@@ -263,7 +269,12 @@ vi.mock("../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: vi.fn() }));
 vi.mock("./use-remote-environment-registry", () => ({ setPendingConnectionError: vi.fn() }));
 
 import { Alert } from "react-native";
-import { useThreadComposerState } from "./use-thread-composer-state";
+import {
+  proposalApprovalAtom,
+  settleProposalApproval,
+  useThreadComposerState,
+} from "./use-thread-composer-state";
+import { threadComposerErrorsAtom } from "./thread-composer-error";
 import { useSelectedThreadRequests } from "./use-selected-thread-requests";
 import { appAtomRegistry } from "./atom-registry";
 import {
@@ -277,6 +288,7 @@ const NO_SIDE_CHATS = { startSideChat: async () => false };
 
 beforeEach(() => {
   state.queuedEdit = null;
+  state.commandId = "command";
   state.grantedEnvironments = new Set(["primary"]);
   state.connectionState = "connected";
   state.draft = {
@@ -293,7 +305,7 @@ beforeEach(() => {
   state.thread.latestRun = null;
   state.projection = null;
   state.serverConfig = {
-    providers: [{ instanceId: "codex", driver: "codex", enabled: true }],
+    providers: [{ instanceId: "codex", driver: "codex", enabled: true, models: [] }],
     environment: { capabilities: {} },
   } as unknown as ServerConfig;
   state.pendingRequests = {
@@ -549,6 +561,46 @@ describe("mobile task permissions", () => {
         text: "Keep my draft",
       }),
     );
+  });
+
+  it("keeps an approval's text until the server answers, and never queues it", async () => {
+    state.grantedEnvironments.add("secondary");
+    const card = TurnItemId.make("card");
+    const approve = async (outcome: Effect.Effect<unknown, { _tag: string }>) => {
+      state.startTurn.mockReturnValue(outcome);
+      const reply = { cardIds: [card], approveCardId: card };
+      return [
+        await useThreadComposerState(NO_SIDE_CHATS).onSendMessage(undefined, undefined, reply),
+        appAtomRegistry.get(proposalApprovalAtom("secondary:thread"))?.status,
+        appAtomRegistry.get(threadComposerErrorsAtom)["secondary:thread"]?.message,
+      ];
+    };
+    state.connectionState = "available";
+    expect(await approve(Effect.void)).toEqual([null, undefined, undefined]);
+    state.connectionState = "connected";
+    const offline = { _tag: "EnvironmentRpcUnavailableError", message: "Not connected." };
+    expect(await approve(Effect.fail(offline))).toEqual([null, "unconfirmed", undefined]);
+    state.commandId = "second-press";
+    const refused = new OrchestrationV2DispatchCommandError({
+      commandId: "command" as never,
+      commandType: "message.dispatch",
+      message: "Cards changed.",
+      cause: new ProposalCardAnswerError({ reason: "not_listening" }),
+    });
+    expect(await approve(Effect.fail(refused))).toEqual([null, undefined, "Cards changed."]);
+    expect(state.startTurn.mock.lastCall?.[0].input.commandId).toBe("command");
+    expect(await approve(Effect.succeed({}))).toEqual(["message", undefined, undefined]);
+    expect(state.startTurn.mock.lastCall?.[0].input.commandId).toBe("second-press");
+    expect(state.enqueue).not.toHaveBeenCalled();
+    // The card was answered on another device, or by this message.
+    for (const [answeredByMessageId, cleared] of Object.entries({ other: 1, message: 2 })) {
+      await approve(Effect.fail(offline));
+      const proposalCard = { decision: "approved", answeredByMessageId };
+      const item = { id: card, type: "system_notice", proposalCard };
+      settleProposalApproval("secondary:thread", [{ item }] as never);
+      expect(appAtomRegistry.get(proposalApprovalAtom("secondary:thread"))).toBeUndefined();
+      expect(state.clearDraft).toHaveBeenCalledTimes(cleared);
+    }
   });
 
   // `t3` in a folder makes one empty thread there on Codex, whether or not Codex is installed.

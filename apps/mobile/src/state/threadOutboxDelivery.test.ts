@@ -183,6 +183,7 @@ function queuedMessage(input: {
     messageId: MessageId.make(input.messageId),
     commandId: CommandId.make(`command-${input.messageId}`),
     text: input.text,
+    proposalReply: { cardIds: [] },
     attachments: input.fileUri
       ? [
           {
@@ -447,6 +448,7 @@ describe("thread outbox recovery rollback", () => {
       expect(composerDrafts.getComposerDraftSnapshot(draftKey).text).toBe(
         "typed offline\n\nqueued text",
       );
+      expect(composerDrafts.getComposerDraftSnapshot(draftKey)).not.toHaveProperty("proposalReply");
       expect(remainingMessages()).toEqual([]);
       expect(appAtomRegistry.get(threadComposerErrorsAtom)[draftKey]?.message).toBe("too large");
     }),

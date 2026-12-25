@@ -194,6 +194,7 @@ import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
+import type { ProposalReply } from "@t3tools/client-runtime/operations";
 import {
   environmentThreadDetails,
   environmentThreadShells,
@@ -373,6 +374,7 @@ export interface ThreadDetailScreenProps {
       text: string,
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
+    reply?: ProposalReply,
     onWillEnqueue?: () => void,
   ) => Promise<MessageId | null>;
   /** Queues a standalone text command, such as `/goal clear`, without touching the draft. */
@@ -1578,6 +1580,7 @@ function ThreadDetailBody(
   const handleSendMessage = async (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
+    reply?: ProposalReply,
   ) => {
     const scope = threadScope.current.signal;
     const targetThreadKey = selectedThreadKey;
@@ -1630,7 +1633,7 @@ function ThreadDetailBody(
           }
         : undefined;
     let dismissingKeyboard = false;
-    const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, () => {
+    const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, reply, () => {
       if (
         scope.aborted ||
         Platform.OS !== "ios" ||
@@ -2302,6 +2305,7 @@ function ThreadDetailBody(
                     <>
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
+                        threadDetailRef={props.selectedThreadDetailRef}
                         canOperateThread={props.canOperateThread}
                         reportedModelSelection={reportedModelSelection}
                         editorRef={composerEditorRef}

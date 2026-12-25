@@ -1044,6 +1044,7 @@ export function createThreadOutboxDelivery(): {
         createdAt: queuedMessage.createdAt,
         dispatchMode: queuedMessage.dispatchMode ?? "start",
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
+        ...(queuedMessage.proposalReply ? { proposalReply: queuedMessage.proposalReply } : {}),
         resendAfterSocketLoss: false,
       },
     });

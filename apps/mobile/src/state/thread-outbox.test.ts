@@ -9,6 +9,7 @@ import {
   MessageId,
   ProjectId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -582,6 +583,8 @@ describe("thread outbox", () => {
     expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(creationMessage))).toEqual(
       creationMessage,
     );
+    const reply = { ...base, proposalReply: { cardIds: [TurnItemId.make("card")] } };
+    expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(reply))).toEqual(reply);
     expect(isQueuedThreadCreationSendable(creationMessage)).toBe(true);
     expect(
       isQueuedThreadCreationSendable({

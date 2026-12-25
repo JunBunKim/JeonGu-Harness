@@ -11,6 +11,9 @@ import {
   type ProposalReplyReading,
   type ProposalReplyTurnItemRowLike,
 } from "@t3tools/shared/proposalReply";
+import * as DateTime from "effect/DateTime";
+import type { ThreadStructure } from "./state/models.ts";
+import { getUserQueuedThreadRuns } from "./state/threadWorkflows.ts";
 
 type Card = OrchestrationV2ProposalCard;
 export type ProposalReplyTurnItemRow = ProposalReplyTurnItemRowLike<Card, TurnItemId, RunId>;
@@ -51,6 +54,23 @@ const HINTS: Readonly<Record<number, string>> = {
 };
 export const selectListeningProposalCards = (input: SelectListeningProposalCardsInput) =>
   selectShared(input);
+/** The cards text typed in this thread can answer. A thread waiting for a secret passes null: only its shell knows. */
+export function threadListeningProposalCards(thread: ThreadStructure | null) {
+  if (!thread?.visibleTurnItems.some(({ item }) => "proposalCard" in item)) return [];
+  return selectListeningProposalCards({
+    threadId: thread.thread.id,
+    items: thread.visibleTurnItems.map(({ visibility, item }) => ({
+      visibility,
+      item: { ...item, startedAt: item.startedAt && DateTime.formatIso(item.startedAt) },
+    })),
+    runtimeRequests: thread.runtimeRequests,
+    // One that is not loaded has no time, which stops every card from listening.
+    heldQueuedUserMessages: getUserQueuedThreadRuns(thread)
+      .map((run) => thread.messages.find(({ id }) => id === run.userMessageId))
+      .filter((message) => message === undefined || message.createdBy === "user")
+      .map((message) => ({ createdAt: message ? DateTime.formatIso(message.createdAt) : null })),
+  });
+}
 const formatTitles = (names: ReadonlyArray<string>) =>
   names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`;
 export function deriveProposalComposerBanner(
