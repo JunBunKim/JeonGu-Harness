@@ -31,6 +31,7 @@ describe("proposal approval is human-only", () => {
           ? /ProposalCardService/u
           : null,
         /"proposal_card\.record"/u,
+        /proposalDecisions/u,
       ].flatMap((pattern) =>
         pattern !== null && pattern.test(text)
           ? [`${NodePath.relative(MCP, file)}: ${pattern}`]

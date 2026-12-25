@@ -21,7 +21,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -33,6 +33,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SettlementHolds from "../jeongu/settlementHolds.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -284,14 +285,16 @@ const servicesFor = <R = never>(
         });
         return {};
       })) as never,
-    sendToThread: ((input: {
-      readonly text: string;
-      readonly createdBy: string;
-      readonly creationSource: string;
-    }) =>
+    hasAcceptedReceipt: () => Effect.succeed(false),
+    sendToThread: ((input: Threads.ThreadManagementSendInput) =>
       Effect.gen(function* () {
         assert.strictEqual(input.createdBy, "user");
         yield* Ref.update(world.sent, (sent) => [...sent, input.text]);
+        for (const { turnItemId, ...decision } of input.proposalDecisions ?? []) {
+          yield* Ref.update(world.cards, (cards) =>
+            new Map(cards).set(turnItemId, { ...cards.get(turnItemId)!, ...decision }),
+          );
+        }
         return {};
       })) as never,
   } satisfies Partial<
@@ -318,6 +321,16 @@ const servicesFor = <R = never>(
     ),
   );
 };
+
+/** Delivers an answer through the real orchestrator, as `sendToThread` does. */
+const sendThrough =
+  (orchestrator: Orchestrator.OrchestratorV2["Service"]) =>
+  ({ projectId: _projectId, mode: _mode, ...message }: Threads.ThreadManagementSendInput) =>
+    orchestrator.dispatch({
+      ...message,
+      type: "message.dispatch",
+      dispatchMode: { type: "queue_after_active" },
+    });
 
 const run = <A, E>(
   body: (
@@ -359,6 +372,7 @@ const answer = (
   turnItemId: string,
   reply: "approve" | "request_changes",
   allowUnreviewed?: boolean,
+  commandId?: string,
 ) =>
   Effect.gen(function* () {
     const service = yield* ProposalCards.ProposalCardService;
@@ -368,13 +382,15 @@ const answer = (
         turnItemId: TurnItemId.make(turnItemId),
         answer: reply,
         ...(allowUnreviewed === undefined ? {} : { allowUnreviewed }),
+        ...(commandId === undefined ? {} : { commandId: CommandId.make(commandId) }),
       })
       .pipe(
         Effect.as("ok"),
         Effect.catchTags({
           ProposalCardAnswerError: (error) =>
             Effect.succeed(
-              `${error.reason}${error.gateCode === undefined ? "" : `:${error.gateCode}`}`,
+              error.detail ??
+                `${error.reason}${error.gateCode === undefined ? "" : `:${error.gateCode}`}`,
             ),
         }),
       );
@@ -1264,8 +1280,8 @@ describe("t3_propose cards", () => {
                         : Effect.void,
                     ),
                   ),
-              sendToThread: (i: { readonly text: string }) =>
-                Ref.update(world.sent, (s) => [...s, i.text]).pipe(Effect.as({})),
+              hasAcceptedReceipt: () => Effect.succeed(false),
+              sendToThread: sendThrough(orch),
             } as unknown as Threads.ThreadManagementService["Service"];
           }),
         );
@@ -1303,7 +1319,7 @@ describe("t3_propose cards", () => {
           const finishRun = (tag: string) =>
             orch.getThreadProjection(THREAD).pipe(
               Effect.flatMap((p) => {
-                const run = p.runs.at(-1)!;
+                const run = p.runs.findLast((candidate) => candidate.status !== "completed")!;
                 const payload = { ...run, status: "completed" as const, completedAt: doneAt };
                 return sink.write({
                   events: [
@@ -1396,11 +1412,14 @@ describe("t3_propose cards", () => {
             [],
           );
 
+          yield* finishRun("answer-2");
+          yield* finishRun("answer-1");
           yield* startRun("p2");
           const shown3 = yield* propose(world, "hold-3.md", valid3);
           yield* finishRun("p2");
           const [raceAnswer] = yield* Effect.all(
-            [answer(shown3.turnItemId, "approve"), settle(THREAD, "s:race")],
+            // Settling is refused once the answer has started its turn.
+            [answer(shown3.turnItemId, "approve"), Effect.exit(settle(THREAD, "s:race"))],
             { concurrency: "unbounded" },
           );
           assert.strictEqual(raceAnswer, "ok");
@@ -1453,8 +1472,8 @@ describe("t3_propose cards", () => {
               getThreadRecords: proj.getThreadRecords,
               dispatch: (cmd: Parameters<typeof orch.dispatch>[0]) =>
                 Effect.yieldNow.pipe(Effect.andThen(orch.dispatch(cmd))),
-              sendToThread: (i: { readonly text: string }) =>
-                Ref.update(world.sent, (s) => [...s, i.text]).pipe(Effect.as({})),
+              hasAcceptedReceipt: () => Effect.succeed(false),
+              sendToThread: sendThrough(orch),
             } as unknown as Threads.ThreadManagementService["Service"];
           }),
         );
@@ -1558,5 +1577,141 @@ describe("t3_propose cards", () => {
           Effect.provide(Layer.provideMerge(servicesFor(world, undefined, realThreads), orchLayer)),
         );
       }),
+  );
+});
+
+describe("an answer and its message", () => {
+  const instanceId = ProviderInstanceId.make("claudeAgent_2");
+  const user = (id: string) => ({
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    commandId: CommandId.make(id),
+    threadId: THREAD,
+  });
+  const providerInstances = (enabled: boolean) => ({
+    [instanceId]: { driver: ProviderDriverKind.make("claudeAgent"), enabled },
+  });
+
+  /** The real thread service, with a running turn that shows an accepted card. */
+  const withShownCard = <A, E, R>(
+    body: (shown: {
+      readonly turnItemId: string;
+      readonly provider: { queues: boolean };
+    }) => Effect.Effect<A, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld;
+      const provider = { queues: true };
+      const database = Sqlite.layerMemory;
+      const orchestration = ProviderReplayHarness.layerWithRegistry(
+        { name: "proposal-answer" },
+        ProviderAdapterRegistry.layerFromAdapters([
+          {
+            instanceId,
+            driver: "claudeAgent",
+            getCapabilities: () =>
+              Effect.sync(() => ({
+                ...CodexProviderCapabilities,
+                turns: {
+                  ...CodexProviderCapabilities.turns,
+                  supportsQueuedMessages: provider.queues,
+                },
+              })),
+            planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+            openSession: () => Effect.die("unused"),
+          } as never,
+        ]),
+        { databaseLayer: database, runEffectWorker: false },
+      );
+      const threads = Threads.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            orchestration,
+            database,
+            ServerSettings.layerTest({ providerInstances: providerInstances(true) }),
+            CommandReceiptStore.layer.pipe(Layer.provide(database)),
+          ),
+        ),
+        Layer.orDie,
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* Threads.ThreadManagementService;
+        yield* service.dispatch({
+          ...user("create"),
+          type: "thread.create",
+          projectId: ProjectId.make("project"),
+          title: "Parent",
+          modelSelection: { instanceId, model: "claude-opus-5-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* service.dispatch({
+          ...user("start"),
+          type: "message.dispatch",
+          messageId: MessageId.make("start"),
+          text: "start",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* review(shaOf(VALID), { reply: "VERDICT: ACCEPT" });
+        const { turnItemId } = yield* propose(world, "answer.md");
+        yield* body({ turnItemId, provider });
+      }).pipe(
+        Effect.provide(servicesFor(world, undefined, threads).pipe(Layer.provideMerge(threads))),
+      );
+    });
+
+  const press = (turnItemId: string, commandId: string) =>
+    answer(turnItemId, "approve", undefined, commandId);
+
+  /** The card's decision, its settlement hold, and the messages sent and still queued for it. */
+  const state = Effect.gen(function* () {
+    const threads = yield* Threads.ThreadManagementService;
+    const { turnItems, messages, runs } = yield* threads.getThreadRecords(THREAD, [
+      "turnItems",
+      "messages",
+      "runs",
+    ]);
+    const card = turnItems.flatMap((item) =>
+      item.type === "system_notice" ? (item.proposalCard ?? []) : [],
+    )[0];
+    return {
+      decision: card?.decision,
+      decidedAt: card?.decidedAt !== undefined,
+      held: (yield* SettlementHolds.listActiveSettlementHolds(THREAD, iso(30))).length === 1,
+      sent: messages.filter((message) => message.text.startsWith("Approved proposal")).length,
+      queued: runs.filter((run) => run.status === "queued").length,
+    };
+  });
+  const waiting = { decision: "pending", decidedAt: false, held: true, sent: 0, queued: 0 };
+  const approvedOnce = { decision: "approved", decidedAt: true, held: false, sent: 1, queued: 1 };
+
+  it.effect("a refused answer leaves the card waiting, then two presses approve it once", () =>
+    withShownCard(({ turnItemId, provider }) =>
+      Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({ providerInstances: providerInstances(false) });
+        assert.match(yield* press(turnItemId, "off"), /^Provider instance .* is disabled/);
+        assert.deepStrictEqual(yield* state, waiting);
+        yield* settings.updateSettings({ providerInstances: providerInstances(true) });
+
+        // The orchestrator stores its own refusals, so only a new press gets past this one.
+        provider.queues = false;
+        const refused = yield* press(turnItemId, "refused");
+        assert.match(refused, /^ClaudeAgent_2 cannot queue messages behind an active run/);
+        provider.queues = true;
+        assert.strictEqual(yield* press(turnItemId, "refused"), refused);
+        assert.deepStrictEqual(yield* state, waiting);
+
+        const both = [press(turnItemId, "press-0"), press(turnItemId, "press-1")];
+        const results = yield* Effect.all(both, { concurrency: "unbounded" });
+        assert.deepStrictEqual(results.toSorted(), ["already_answered", "ok"]);
+        // The saved press, sent again after a lost connection, gets its first result.
+        assert.strictEqual(yield* press(turnItemId, `press-${results.indexOf("ok")}`), "ok");
+        assert.deepStrictEqual(yield* state, approvedOnce);
+      }),
+    ),
   );
 });

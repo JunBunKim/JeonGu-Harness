@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProposalCard,
+  OrchestrationV2ProposalDecision,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -31,11 +32,15 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
+import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { type ProposalDraftError, readProposalDraft } from "./ProposalDraft.ts";
+
+const isPreviouslyRejected = Schema.is(Orchestrator.OrchestratorCommandPreviouslyRejectedError);
 
 export const CARD_PREFIX = "proposal-card:";
 
@@ -367,12 +372,27 @@ const make = Effect.gen(function* () {
   const answer = Effect.fn("ProposalCardService.answer")(function* (
     input: ProposalCardAnswerInput,
   ) {
+    // Each press has its own id: a refusal is stored against it, so the next press starts clean.
+    // The card's id in it keeps a press from replaying the receipt of any other command.
+    const press = input.commandId ?? (yield* random.uuidV7().pipe(Effect.orDie));
+    const answerId = `proposal-answer:${input.turnItemId}:${press}`;
     yield* answering.withPermit(
       Effect.gen(function* () {
+        // A press sent again after a lost connection was already saved.
+        if (yield* threads.hasAcceptedReceipt(CommandId.make(answerId))) return;
         const { card, target } = yield* loadCard(input);
         if (card.decision !== "pending") return yield* fail("already_answered");
-        const recordFailed = (cause: unknown) =>
-          new ProposalCardAnswerError({ reason: "record_failed", cause });
+        const recordFailed = (cause: unknown) => {
+          // A refused press sent again gets the stored refusal, without the wrapper naming its id.
+          const detail = isPreviouslyRejected(cause)
+            ? cause.detail
+            : userFacingDispatchErrorMessage(cause);
+          return new ProposalCardAnswerError({
+            reason: "record_failed",
+            ...(detail === undefined ? {} : { detail }),
+            cause,
+          });
+        };
         const now = yield* DateTime.now;
         // The live check reads the stored bytes, never the file, so it judges what the card shows.
         const gate = yield* ProposalGate.checkDraftText(card.body, lookup, {
@@ -388,6 +408,13 @@ const make = Effect.gen(function* () {
             ),
           );
         if (shell === null) return yield* fail("not_found");
+        const deliver = (decision: "approved" | "changes_requested", text: string) =>
+          send(shell.projectId, input.threadId, answerId, text, {
+            turnItemId: input.turnItemId,
+            gate: refreshed.gate,
+            decision,
+            decidedAt: DateTime.formatIso(now),
+          }).pipe(Effect.mapError(recordFailed));
         if (input.answer === "approve") {
           const reviewed = gate.ok && gate.sha256 === card.sha256;
           if (!reviewed || input.allowUnreviewed === true) {
@@ -395,49 +422,41 @@ const make = Effect.gen(function* () {
             const code = reviewed ? "ALLOW_UNREVIEWED_DISABLED" : gate.code;
             return yield* fail("review_not_accepted", code);
           }
-          const decided = {
-            ...refreshed,
-            decision: "approved",
-            decidedAt: DateTime.formatIso(now),
-          };
-          yield* record(target, decided).pipe(Effect.mapError(recordFailed));
           const reviews =
             gate.reviewThreadIds.length === 0 ? "none" : gate.reviewThreadIds.join(", ");
           const modeNote =
             gate.reviewMode === "fresh-context" ? " (fresh-context, same family)" : "";
           const text = `Approved proposal "${card.title}" (sha256=${card.sha256}). T3 checked the review on the server: ${gate.code}${gate.families.length > 0 ? ` by ${gate.families.join(", ")}` : ""}${modeNote}; review threads: ${reviews}.`;
-          yield* send(shell.projectId, input.threadId, card.cardId, text).pipe(
-            Effect.mapError(recordFailed),
-          );
+          yield* deliver("approved", text);
           return;
         }
-        const decided = {
-          ...refreshed,
-          decision: "changes_requested",
-          decidedAt: DateTime.formatIso(now),
-        };
-        yield* record(target, decided).pipe(Effect.mapError(recordFailed));
-        yield* send(
-          shell.projectId,
-          input.threadId,
-          card.cardId,
+        yield* deliver(
+          "changes_requested",
           `Requested changes to proposal "${card.title}" (sha256=${card.sha256}). Wait for my notes on what to change.`,
-        ).pipe(Effect.mapError(recordFailed));
+        );
       }),
     );
   });
 
-  const send = (projectId: ProjectId, threadId: ThreadId, cardId: string, text: string) =>
+  /** One command, so the decision and the message that carries it are saved together or not at all. */
+  const send = (
+    projectId: ProjectId,
+    threadId: ThreadId,
+    answerId: string,
+    text: string,
+    decision: OrchestrationV2ProposalDecision,
+  ) =>
     threads.sendToThread({
       projectId,
-      commandId: CommandId.make(`proposal-answer:${cardId}`),
+      commandId: CommandId.make(answerId),
       threadId,
-      messageId: MessageId.make(`proposal-answer:${cardId}`),
+      messageId: MessageId.make(answerId),
       text,
       attachments: [],
       mode: "queue",
       createdBy: "user",
       creationSource: "web",
+      proposalDecisions: [decision],
     });
 
   return ProposalCardService.of({ propose, answer, refresh });

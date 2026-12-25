@@ -68,6 +68,7 @@ import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
+import { resendAfterSocketLoss } from "../operations/commands.ts";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
@@ -2322,6 +2323,9 @@ export function createServerEnvironmentAtoms<R, E>(
     answerProposalCard: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:proposal-card:answer-request",
       tag: WS_METHODS.proposalCardAnswerRequest,
+      // The press's `commandId` makes this safe: a resend returns the first result.
+      execute: (input) =>
+        resendAfterSocketLoss(requestGuarded(WS_METHODS.proposalCardAnswerRequest, input)),
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId, input }) =>

@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TurnItemId } from "./baseSchemas.ts";
+import { CommandId, ThreadId, TurnItemId } from "./baseSchemas.ts";
 
 /**
  * The user's answer to a proposal card. Plain `approve` is refused unless the server's live
@@ -12,6 +12,8 @@ export const ProposalCardAnswerInput = Schema.Struct({
   turnItemId: TurnItemId,
   answer: Schema.Literals(["approve", "request_changes"]),
   allowUnreviewed: Schema.optionalKey(Schema.Boolean),
+  /** One per press, reused when the client resends it. Older clients send none. */
+  commandId: Schema.optionalKey(CommandId),
 });
 export type ProposalCardAnswerInput = typeof ProposalCardAnswerInput.Type;
 
@@ -50,10 +52,12 @@ export class ProposalCardAnswerError extends Schema.TaggedError<ProposalCardAnsw
     ),
     /** For `review_not_accepted`: the gate code the live check found. */
     gateCode: Schema.optionalKey(Schema.String),
+    /** For `record_failed`: the user-facing reason the server refused. */
+    detail: Schema.optionalKey(Schema.String),
     cause: Schema.optionalKey(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    return PROPOSAL_CARD_FAILURE_MESSAGES[this.reason];
+    return this.detail ?? PROPOSAL_CARD_FAILURE_MESSAGES[this.reason];
   }
 }
