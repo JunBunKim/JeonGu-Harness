@@ -36,6 +36,17 @@ export const antigravityServesT3Code = (version: string) => {
   return parsed === undefined || compareAntigravityVersions(parsed, OPEN_MODEL_ACCESS_RELEASE) >= 0;
 };
 
+export const ANTIGRAVITY_AUTO_COMPACT_OVERRIDE = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
+// `agy acp` ignored the variable before this release.
+const AUTO_COMPACT_OVERRIDE_RELEASE = [1, 5, 32] as const;
+
+export const antigravityHonorsAutoCompactOverride = (version: string | undefined) => {
+  const parsed = parseAntigravityVersion(version);
+  return (
+    parsed !== undefined && compareAntigravityVersions(parsed, AUTO_COMPACT_OVERRIDE_RELEASE) >= 0
+  );
+};
+
 export function antigravitySessionMode(
   modeId: string,
   modeState: AcpSessionModeState | undefined,

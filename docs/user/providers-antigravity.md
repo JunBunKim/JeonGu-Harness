@@ -33,6 +33,7 @@ API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Goog
 
 - Models (including Claude and GPT when included in your plan) and thinking levels come from your Antigravity account.
 - Use `/plan` for planning, `/compact` to summarize (if supported by your runtime), or `/clear` for a fresh session.
+- **Automatic compaction**: Antigravity 1.5.32 and later compacts at about 200,000 tokens, even in the middle of a turn, and the thread shows **Context compacted**. To choose another point, add `AGY_CLI_AUTO_COMPACT_OVERRIDE` (for example `800K` or `80%`) to the instance's environment variables.
 - **Edit from here** starts a fresh Antigravity session with the kept conversation history.
 - **Native goals**: Send `/goal <objective>` when supported by your runtime. Use **Stop** to interrupt, then tell Antigravity to stop pursuing it before starting new work (`pause`/`resume`/`clear` are not supported).
 - **Subagents**: Batched subagent activity is inspectable read-only via **Subagent work** (**Work** on mobile).

@@ -139,6 +139,7 @@ import {
   type ChatAttachment,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts/chatAttachment";
+import { resolveContextLimit } from "@t3tools/contracts/contextRollover";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isCompactionCommandMessage,
@@ -385,6 +386,7 @@ function claudePromptCacheTtlMs(
 // Below that, Claude compacts 33,000 tokens short of the window: Claude Code 2.1.305's
 // getContextUsage reports a 150,000 window as a 117,000 threshold, for every catalog model.
 const CLAUDE_AUTO_COMPACT_RESERVE_TOKENS = 33_000;
+const CLAUDE_MIN_AUTO_COMPACT_WINDOW = 100_000;
 
 // A /compact of a large session takes minutes; one still running after this is stuck.
 const CLAUDE_BACKGROUND_COMPACTION_TIMEOUT = "20 minutes";
@@ -392,6 +394,17 @@ const CLAUDE_BACKGROUND_COMPACTION_TIMEOUT = "20 minutes";
 // Claude Code's isEnvTruthy.
 function isClaudeEnvTruthy(value: string | undefined): boolean {
   return value !== undefined && ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
+}
+
+/** The window that makes Claude compact at T3's limit for a model, or undefined when it cannot. */
+function claudeContextLimitWindow(maxTokens: number | null): string | undefined {
+  const windowTokens =
+    resolveContextLimit(CLAUDE_PROVIDER, maxTokens ?? undefined) +
+    CLAUDE_AUTO_COMPACT_RESERVE_TOKENS;
+  return windowTokens >= CLAUDE_MIN_AUTO_COMPACT_WINDOW &&
+    (maxTokens === null || windowTokens < maxTokens)
+    ? String(windowTokens)
+    : undefined;
 }
 
 function claudeAutoCompactThreshold(autoCompactWindow: string, maxTokens: number | null) {
@@ -6701,6 +6714,8 @@ interface ClaudeLiveQueryContext {
   nativeThreadId: string;
   readonly settingsCwd: string | null;
   readonly launchArgSettings: ClaudeSdkSettings | undefined;
+  /** The window T3 opened the process with, so it compacts at T3's limit. */
+  readonly contextLimitWindow: string | undefined;
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
   /** Leaves out what may change without ending background work: folders and renewed tokens. */
@@ -7395,9 +7410,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     cwd: string | null,
     launchArgSettings: ClaudeSdkSettings | undefined,
   ) {
+    let unreadable = false;
     const rawFiles = yield* Effect.forEach(
       yield* settingsFilesByPrecedence(cwd),
-      (filePath) => fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+      (filePath) =>
+        fileSystem.readFileString(filePath).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              if (error.reason._tag !== "NotFound") unreadable = true;
+              return undefined;
+            }),
+          ),
+        ),
       { concurrency: "unbounded" },
     );
     const contents = rawFiles.filter((raw): raw is string => raw !== undefined);
@@ -7413,7 +7437,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       }
       return undefined;
     };
-    return { contents, readEnv, envSources };
+    return { contents, readEnv, envSources, unreadable };
   });
   const mcpWaitVariables = [
     "MCP_TIMEOUT",
@@ -7474,6 +7498,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     Effect.provideService(Path.Path, path),
   );
 
+  /** The user's window; "" when compaction is off or left to Claude; undefined when nothing sets it. */
   const resolveAutoCompactWindow = Effect.fn("ClaudeAdapter.resolveAutoCompactWindow")(function* (
     cwd: string | null,
     modelSelection: ModelSelection,
@@ -7491,7 +7516,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     ) {
       return "";
     }
-    const { contents, readEnv } = yield* readSettingsSnapshot(cwd, launchArgSettings);
+    const { contents, readEnv, unreadable } = yield* readSettingsSnapshot(cwd, launchArgSettings);
     // With auto-compaction off Claude never compacts, so there is no threshold to report.
     if (
       isClaudeEnvTruthy(readEnv("DISABLE_COMPACT")) ||
@@ -7499,10 +7524,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     ) {
       return "";
     }
-    const compactSources = [
-      launchArgSettings,
-      ...contents.map((raw) => Option.getOrUndefined(decodeClaudeCompactSettings(raw))),
-    ];
+    const compactSettings = contents.map((raw) =>
+      Option.getOrUndefined(decodeClaudeCompactSettings(raw)),
+    );
+    const compactSources = [launchArgSettings, ...compactSettings];
     const explicitEnabled = compactSources.find(
       (entry) => typeof entry?.autoCompactEnabled === "boolean",
     );
@@ -7538,7 +7563,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       const value = windowFrom(entry);
       if (value !== undefined) return value;
     }
-    return "";
+    // Settings nobody could read may hold the user's own choice.
+    return unreadable || compactSettings.includes(undefined) ? "" : undefined;
   });
 
   const userInvocableSkills = (cwd: string | null) =>
@@ -16955,6 +16981,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             existing.queryPolicyKey === queryPolicyKey &&
             !hasClaudeQueryEnded(existing) &&
             !replaceIdleProcess &&
+            // The window is fixed at launch, so a model with another limit needs a new process.
+            (existing.contextLimitWindow === undefined ||
+              existing.contextLimitWindow ===
+                claudeContextLimitWindow(claudeContextWindow(turnInput.modelSelection, catalog))) &&
             (existing.selection.queryIdentity === compiledSelection.queryIdentity ||
               (canApplyClaudeSelectionLive(existing.selection, compiledSelection) &&
                 (existing.selection.apiModelId === compiledSelection.apiModelId ||
@@ -17040,6 +17070,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             systemPromptFileText,
             startupEnvSettings,
             claudeInChrome,
+            contextLimitWindow,
           ] = yield* Effect.all(
             [
               readClaudeAppendSystemPromptFile({
@@ -17058,6 +17089,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 mcpSession?.capabilities?.has("preview") === true,
                 turnInput.runtimePolicy.cwd,
               ),
+              Effect.gen(function* () {
+                if (!(yield* input.providerContextLimit ?? Effect.succeed(false))) return undefined;
+                const chosen = yield* resolveAutoCompactWindow(
+                  turnInput.runtimePolicy.cwd,
+                  turnInput.modelSelection,
+                  launchArgSettings,
+                );
+                return chosen === undefined
+                  ? claudeContextLimitWindow(claudeContextWindow(turnInput.modelSelection, catalog))
+                  : undefined;
+              }),
             ],
             { concurrency: "unbounded" },
           );
@@ -17138,7 +17180,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
             attachmentsDir,
-            settings: adapterOptions.settings,
+            settings:
+              contextLimitWindow === undefined
+                ? adapterOptions.settings
+                : { ...adapterOptions.settings, autoCompactWindow: contextLimitWindow },
             promptSuggestions,
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(
@@ -17281,6 +17326,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             nativeThreadId,
             settingsCwd: turnInput.runtimePolicy.cwd,
             launchArgSettings,
+            contextLimitWindow,
             query: querySession,
             queryPolicyKey: openedQueryPolicyKey,
             backgroundWorkPolicyKey,
@@ -17722,11 +17768,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               querySession.nativeThreadId,
               turnInput.appThread.title,
             );
-            const autoCompactWindow = yield* resolveAutoCompactWindow(
-              querySession.settingsCwd,
-              turnInput.modelSelection,
-              querySession.launchArgSettings,
-            );
+            const autoCompactWindow =
+              querySession.contextLimitWindow ??
+              (yield* resolveAutoCompactWindow(
+                querySession.settingsCwd,
+                turnInput.modelSelection,
+                querySession.launchArgSettings,
+              )) ??
+              "";
             const context: ActiveClaudeTurnContext = {
               input:
                 querySession.nativeThreadId === nativeThreadId
@@ -19068,6 +19117,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             return phase === undefined ? session : { ...session, startupPhase: phase };
           },
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
+          hasProviderContextLimit: (nativeThreadId) =>
+            Effect.map(
+              Ref.get(queryContext),
+              (live) =>
+                live?.nativeThreadId === nativeThreadId && live.contextLimitWindow !== undefined,
+            ),
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,
           // Finished background work owes Claude a wake. From waking up to its first answer, only the
