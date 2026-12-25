@@ -15,7 +15,6 @@ import {
   type ChatAttachment,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts/chatAttachment";
-import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2SearchThreadInput,
@@ -110,14 +109,6 @@ export interface ThreadManagementProvenance {
   readonly creationSource: OrchestrationV2CreationSource;
 }
 
-function withoutProposalAnswer<
-  C extends { readonly context?: OrchestrationMessageContext | undefined },
->(command: C): C {
-  if (command.context?.proposalAnswer === undefined) return command;
-  const { proposalAnswer: _proposalAnswer, ...context } = command.context;
-  return { ...command, context };
-}
-
 export function withCreationProvenance(
   command: OrchestrationV2Command,
   provenance: ThreadManagementProvenance,
@@ -138,11 +129,9 @@ export function withCreationProvenance(
     }
     case "message.dispatch": {
       // Only ProposalCardService decides a card.
-      const { proposalDecisions: _proposalDecisions, ...rest } = withoutProposalAnswer(command);
+      const { proposalDecisions: _proposalDecisions, ...rest } = command;
       return { ...rest, ...provenance };
     }
-    case "queued-run.edit":
-      return withoutProposalAnswer(command);
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":

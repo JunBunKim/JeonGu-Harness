@@ -169,7 +169,6 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
 
-  const context = { version: 1 as const, records: [], proposalAnswer: true };
   const forged = ThreadManagementService.withCreationProvenance(
     {
       createdBy: "user",
@@ -182,25 +181,10 @@ it("stamps authoritative provenance on commands that create threads or messages"
       attachments: [],
       dispatchMode: { type: "queue_after_active" },
       proposalDecisions: [],
-      context,
     },
     { createdBy: "user", creationSource: "web" },
   );
   expect(forged).not.toHaveProperty("proposalDecisions");
-  expect(forged).toMatchObject({ context: { version: 1, records: [] } });
-  expect(forged).not.toHaveProperty("context.proposalAnswer");
-  const forgedEdit = ThreadManagementService.withCreationProvenance(
-    {
-      type: "queued-run.edit",
-      commandId: CommandId.make("command:thread-management:edit"),
-      threadId: command.threadId,
-      runId: RunId.make("run:thread-management:edit"),
-      text: "Approved",
-      context,
-    },
-    { createdBy: "user", creationSource: "web" },
-  );
-  expect(forgedEdit).not.toHaveProperty("context.proposalAnswer");
 });
 
 it.effect(

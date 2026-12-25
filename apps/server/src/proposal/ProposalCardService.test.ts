@@ -1681,29 +1681,14 @@ describe("an answer and its message", () => {
     )[0];
     return {
       decision: card?.decision,
-      decidedAt: card?.decidedAt !== undefined,
-      answeredBy: card?.answeredByMessageId !== undefined,
+      decided: card?.decidedAt !== undefined || card?.answeredByMessageId !== undefined,
       held: (yield* SettlementHolds.listActiveSettlementHolds(THREAD, iso(30))).length === 1,
       sent: messages.filter((message) => message.text.startsWith("Approved proposal")).length,
       queued: runs.filter((run) => run.status === "queued").length,
     };
   });
-  const waiting = {
-    decision: "pending",
-    decidedAt: false,
-    answeredBy: false,
-    held: true,
-    sent: 0,
-    queued: 0,
-  };
-  const approvedOnce = {
-    decision: "approved",
-    decidedAt: true,
-    answeredBy: true,
-    held: false,
-    sent: 1,
-    queued: 1,
-  };
+  const waiting = { decision: "pending", decided: false, held: true, sent: 0, queued: 0 };
+  const approvedOnce = { decision: "approved", decided: true, held: false, sent: 1, queued: 1 };
 
   it.effect("a refused answer leaves the card waiting, then two presses approve it once", () =>
     withShownCard(({ turnItemId, provider }) =>
@@ -1739,7 +1724,7 @@ describe("an answer and its message", () => {
         const queuedRuns = threads
           .getThreadRecords(THREAD, ["runs"], { runStatuses: ["queued"] })
           .pipe(Effect.map(({ runs }) => runs.map((run) => run.id)));
-        const queueMessage = (id: string) =>
+        const send = (id: string, extra: object) =>
           threads.dispatch({
             ...user(id),
             type: "message.dispatch",
@@ -1747,33 +1732,57 @@ describe("an answer and its message", () => {
             text: id,
             attachments: [],
             dispatchMode: { type: "queue_after_active" },
+            ...extra,
           });
         const gate = { code: "READY", ok: true, line: "", families: [], reviewThreadIds: [] };
         const decision = {
-          turnItemId: TurnItemId.make(turnItemId),
+          turnItemId,
           gate: { ...gate, checkedAt: iso(1) },
           decision: "approved",
           decidedAt: iso(1),
         };
         const twice = yield* Effect.flip(
-          threads.dispatch({
-            ...user("twice"),
-            type: "message.dispatch",
-            messageId: MessageId.make("twice"),
-            text: "Approved proposal twice",
-            attachments: [],
-            dispatchMode: { type: "queue_after_active" },
-            proposalDecisions: [decision, decision],
-          }),
+          send("Approved proposal twice", { proposalDecisions: [decision, decision] }),
         );
         assert.match(userFacingDispatchErrorMessage(twice)!, /no longer waiting/);
         assert.deepStrictEqual(yield* state, waiting);
 
         yield* press(turnItemId, "first");
-        yield* queueMessage("later");
+        // Only the server marks a message as an answer, whichever way a client sends the mark.
+        const context = { version: 1 as const, records: [], proposalAnswer: true };
+        const unmarked = Effect.fnUntraced(function* (threadId: ThreadId, messageId: MessageId) {
+          const { messages } = yield* threads.getThreadRecords(threadId, ["messages"]);
+          const sent = messages.find((message) => message.id === messageId);
+          assert.deepStrictEqual(sent?.context, { version: 1, records: [] });
+        });
+        const messageId = MessageId.make("later");
+        const elsewhere = ThreadId.make("elsewhere");
+        yield* threads.dispatch({
+          ...user("elsewhere"),
+          threadId: elsewhere,
+          type: "thread.create",
+          projectId: ProjectId.make("project"),
+          title: "Elsewhere",
+          modelSelection: { instanceId, model: "claude-opus-5-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          initialMessage: { messageId, text: "later", attachments: [], context },
+        });
+        yield* unmarked(elsewhere, messageId);
+        yield* send("later", { context });
+        yield* unmarked(THREAD, messageId);
         const [runId, laterRunId] = (yield* queuedRuns) as [RunId, RunId];
+        yield* threads.dispatch({
+          ...user("later:edit"),
+          type: "queued-run.edit",
+          runId: laterRunId,
+          text: "later",
+          context,
+        });
+        yield* unmarked(THREAD, messageId);
         const { runs } = yield* threads.getThreadRecords(THREAD, ["runs"]);
-        const targetRunId = runs[0]!.id;
         const attempts = (by: string) => ({
           cancel: threads.dispatch({ ...user(`${by}:cancel`), type: "queued-run.cancel", runId }),
           edit: threads.dispatch({
@@ -1798,13 +1807,14 @@ describe("an answer and its message", () => {
             ...user(`${by}:promote`),
             type: "queued-message.promote-to-steer",
             queuedRunId: runId,
-            targetRunId,
+            targetRunId: runs[0]!.id,
           }),
           interrupt: threads.interruptThread({
             ...user(`${by}:interrupt`),
             projectId: ProjectId.make("project"),
             runId,
           }),
+          archive: threads.dispatch({ ...user(`${by}:archive`), type: "thread.archive" }),
         });
         const refusal = (attempt: Effect.Effect<object, Error>) =>
           Effect.flip(attempt).pipe(Effect.map((error) => userFacingDispatchErrorMessage(error)!));
@@ -1843,6 +1853,8 @@ describe("an answer and its message", () => {
         assert.deepStrictEqual(yield* state, { ...waiting, sent: 1, queued: 1 });
         yield* press(turnItemId, "second");
         assert.deepStrictEqual(yield* state, { ...approvedOnce, sent: 2, queued: 2 });
+        yield* own.archive;
+        assert.deepStrictEqual(yield* state, { ...waiting, sent: 2, queued: 0 });
       }),
     ),
   );

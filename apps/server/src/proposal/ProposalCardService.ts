@@ -417,12 +417,10 @@ const make = Effect.gen(function* () {
           }).pipe(
             // The save checks the card again; one decided since the check above was answered first.
             Effect.catch((cause) =>
-              loadCard(input).pipe(
-                Effect.flatMap((current) =>
-                  current.card.decision === "pending"
-                    ? Effect.fail(recordFailed(cause))
-                    : fail("already_answered"),
-                ),
+              Effect.flatMap(loadCard(input), (current) =>
+                current.card.decision === "pending"
+                  ? Effect.fail(recordFailed(cause))
+                  : fail("already_answered"),
               ),
             ),
           );

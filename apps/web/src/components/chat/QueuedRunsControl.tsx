@@ -166,8 +166,8 @@ export function QueuedRunsControl({
       stopBlocksPromotion: queued[serverIndex]!.stopBlocksPromotion,
       serverIndex,
       text,
-      // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
-      editable: context?.guest === undefined,
+      // The user can cancel a guest's message or an answer to a proposal, not rewrite it.
+      editable: context?.guest === undefined && context?.proposalAnswer !== true,
       attachments,
       thumbnails: attachments.filter(isImageAttachment).map<ChatImageAttachment>((attachment) => {
         const previewUrl = queuedImageUrlById.get(attachment.id);
@@ -466,12 +466,7 @@ export function QueuedRunsControl({
                   <>
                     {/* The span keeps the tooltip, and its reason, on a disabled button. */}
                     <SharedTooltipTrigger
-                      render={
-                        <span
-                          className="flex shrink-0"
-                          hidden={item.message?.context?.proposalAnswer === true}
-                        />
-                      }
+                      render={<span className="flex shrink-0" />}
                       label={
                         props.editBlockedReason ??
                         (item.serverIndex === queued.length - 1 && props.editShortcutLabel
