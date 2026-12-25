@@ -11,6 +11,7 @@ import type {
   OrchestrationV2ReviewStatus,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerConfig } from "@t3tools/contracts/server";
+import { resolveProposalCardDisplay } from "@t3tools/client-runtime/proposal-card";
 import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -24,6 +25,7 @@ import { ProposalCard, ProposalCardView, type ProposalCardServer } from "./Propo
 const commands = { refresh: vi.fn(), answer: vi.fn() };
 const allowed = Atom.make(true);
 const olderServer = Atom.make({});
+const connected = Atom.make("connected");
 const server: ProposalCardServer = {
   refresh: {
     label: "refresh proposal card",
@@ -34,6 +36,7 @@ const server: ProposalCardServer = {
     run: (_registry, input) => Effect.promise(() => commands.answer(input)),
   },
   canAnswer: () => allowed,
+  connectionPhase: () => connected,
   config: () => olderServer,
 };
 
@@ -138,12 +141,17 @@ const view = (value: OrchestrationV2ProposalCard, onAnswer = vi.fn()) => (
   <ProposalCardView
     card={value}
     threadRef={threadRef}
-    canAnswer
+    display={resolveProposalCardDisplay({
+      card: value,
+      isInherited: false,
+      serverSupportsTypedReplies: false,
+      isConnected: true,
+      canOperate: true,
+      formatTime: String,
+    })}
     submitting={false}
     error={null}
-    canClose={false}
     replyMissed={false}
-    timestampFormat="24-hour"
     onAnswer={onAnswer}
   />
 );

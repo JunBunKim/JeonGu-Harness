@@ -19,6 +19,7 @@
     "./welcome-motion": "./src/welcomeMotion.ts",
     "./navigation-entries": "./src/navigationEntries.ts",
     "./search-query-history": "./src/searchQueryHistory.ts",
+    "./proposal-card": "./src/proposalCard.ts",
     "./proposal-summary": "./src/proposalSummary.ts",
     "./pull-request-diff-fold": "./src/pullRequestDiffFold.ts",
     "./turn-fold-replies": "./src/turnFoldReplies.ts",

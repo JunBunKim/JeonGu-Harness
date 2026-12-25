@@ -1,0 +1,120 @@
+/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
+import type { OrchestrationV2ProposalCard } from "@t3tools/contracts/orchestrationV2";
+
+type ProposalGate = OrchestrationV2ProposalCard["gate"];
+
+export type ProposalGateTone = "success" | "warning" | "error" | "info" | "outline";
+
+type GateStatus = { readonly label: string; readonly tone: ProposalGateTone };
+
+const FAMILY_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+export const familyList = (families: ReadonlyArray<string>): string =>
+  families.map((family) => FAMILY_NAMES[family] ?? family).join(", ");
+
+const UNREVIEWED: GateStatus = { label: "Unreviewed", tone: "outline" };
+
+const GATE: ReadonlyMap<string, GateStatus> = new Map([
+  ["READY", { label: "Reviewed & accepted", tone: "success" }],
+  ["SPLIT", { label: "Disputed (2 rounds)", tone: "warning" }],
+  ["NO_REVIEW", UNREVIEWED],
+  ["SAME_FAMILY", { label: "Same-family only", tone: "warning" }],
+  ["REVIEW_RUNNING", { label: "Review running", tone: "info" }],
+  ["CHANGES_NEED_CONFIRMATION", { label: "Changes pending", tone: "warning" }],
+  ["REVIEW_REJECTED", { label: "Rejected", tone: "error" }],
+  ["MISSING_VERDICT_LINE", { label: "Review failed / missing verdict", tone: "warning" }],
+  ["DB_UNAVAILABLE", { label: "Unreviewed: review database unavailable", tone: "error" }],
+]);
+
+/** The review badge for a card's exact text. A code this build does not know reads as unreviewed. */
+export function proposalGateStatus(gate: ProposalGate): GateStatus {
+  const status = GATE.get(gate.code) ?? UNREVIEWED;
+  const freshContext = gate.reviewMode === "fresh-context";
+  if (gate.code === "SPLIT" && freshContext) {
+    return { ...status, label: "Disputed (2 rounds · fresh-context, same family)" };
+  }
+  if (gate.code !== "READY") return status;
+  const families = familyList(gate.families);
+  if (freshContext) {
+    const detail = families === "" ? "same family" : `same family · ${families}`;
+    return { label: `Fresh-context review (${detail})`, tone: "info" };
+  }
+  return families === "" ? status : { ...status, label: `${status.label} by ${families}` };
+}
+
+const WHERE_IT_WORKS = {
+  built_in: "Built in",
+  only_where_set_up: "Only where set up",
+  nothing_automatic: "Nothing automatic",
+} as const;
+
+/** The accepted reviewer's reading of where the change works. For the user to weigh, never a lock. */
+export function proposalWhereItWorks(gate: ProposalGate) {
+  const answer = gate.whereItWorks;
+  // A split passes the gate without an accepted review.
+  if (!gate.ok || gate.code === "SPLIT" || answer === undefined) return null;
+  if (answer.status === "missing") {
+    return { status: "missing" as const, label: "The reviewer didn't say where this works." };
+  }
+  return {
+    status: "reported" as const,
+    label: `Where it works: ${WHERE_IT_WORKS[answer.scope]}`,
+    summary: answer.summary,
+    reviewer: `Reviewer: ${answer.reviewerModel}`,
+  };
+}
+
+export interface ProposalCardDisplayInput {
+  readonly card: OrchestrationV2ProposalCard;
+  /** Inherited by a fork: only the thread that proposed it can answer it. */
+  readonly isInherited: boolean;
+  /** `ServerConfig.proposalTypedReplies`: the server can record Close. */
+  readonly serverSupportsTypedReplies: boolean;
+  readonly isConnected: boolean;
+  readonly canOperate: boolean;
+  readonly formatTime: (iso: string) => string;
+}
+
+function answeredLabel({ card, formatTime }: ProposalCardDisplayInput): string {
+  if (card.decision === "closed") {
+    const closedAt = card.decidedAt && formatTime(card.decidedAt);
+    return closedAt ? `Closed · ${closedAt}` : "Closed";
+  }
+  if (card.decision === "changes_requested") return "Changes requested";
+  if (card.decision !== "approved") return "Answered";
+  return card.approvedWithoutAcceptedReview ? "Approved without accepted review" : "Approved";
+}
+
+export function resolveProposalCardDisplay(input: ProposalCardDisplayInput) {
+  const { card, isInherited } = input;
+  const isPending = card.decision === "pending";
+  const showActions = isPending && !isInherited;
+  // Permission is unknown while disconnected, so the connection is named first.
+  const blockedReason = isInherited
+    ? "Waiting in the original thread"
+    : !input.isConnected
+      ? "Reconnect to answer"
+      : !input.canOperate
+        ? "Only someone who can run agents on this machine can answer it."
+        : null;
+  const canAnswer = showActions && blockedReason === null;
+  const showClose = showActions && input.serverSupportsTypedReplies;
+  return {
+    showActions,
+    canApprove: canAnswer && card.gate.ok,
+    canRequestChanges: canAnswer,
+    showClose,
+    canClose: canAnswer && showClose,
+    /** Why a waiting card takes no answer here at all. */
+    disabledReason: isPending ? blockedReason : null,
+    /** Why Approve alone is locked. The gate's own line is written for agents, so it is not shown. */
+    approveLockReason:
+      canAnswer && !card.gate.ok
+        ? "T3 found no accepted cross-family review for this exact text, so plain Approve is locked."
+        : null,
+    /** The answer an answered card collapses to. */
+    answered: isPending ? null : answeredLabel(input),
+    shouldPollRefresh: canAnswer && card.gate.code === "REVIEW_RUNNING",
+  };
+}
+
+export type ProposalCardDisplay = ReturnType<typeof resolveProposalCardDisplay>;
