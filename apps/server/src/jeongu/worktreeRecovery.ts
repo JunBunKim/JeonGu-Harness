@@ -171,13 +171,16 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
     worktree: CleanedWorktree,
   ) {
     if (!(yield* recorded(worktree))) return false;
+    const { branch, commit } = worktree;
+    const ref = yield* recoveryRef(worktree.threadId);
     const refs = yield* run(worktree.worktreePath, [
       "for-each-ref",
-      "--format=%(HEAD)%(objectname)",
+      "--format=%(HEAD)%(objectname) %(refname)",
       `refs/heads/${worktree.branch}`,
-      yield* recoveryRef(worktree.threadId),
+      ref,
     ]);
-    return refs.stdout === `*${worktree.commit}\n ${worktree.commit}\n`;
+    const lines = refs.stdout.split("\n");
+    return lines.includes(`*${commit} refs/heads/${branch}`) && lines.includes(` ${commit} ${ref}`);
   });
 
   /** Whether `cwd` belongs to the saved repository, and its path below the checkout's root. */
@@ -264,8 +267,11 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
     function* (saved: SavedWorktree) {
       const { prefix, sameRepository } = yield* locate(saved.worktreePath, saved);
       if (prefix !== "" || !sameRepository) return false;
-      const args = ["for-each-ref", "--format=%(HEAD)%(objectname)", `refs/heads/${saved.branch}`];
-      return (yield* run(saved.worktreePath, args)).stdout === `*${saved.commit}\n`;
+      // Git also lists `<branch>/...`, so the name is compared too.
+      const ref = `refs/heads/${saved.branch}`;
+      const args = ["for-each-ref", "--format=%(HEAD)%(objectname) %(refname)", ref];
+      const { stdout } = yield* run(saved.worktreePath, args);
+      return stdout.split("\n").includes(`*${saved.commit} ${ref}`);
     },
     Effect.orElseSucceed(() => false),
   );

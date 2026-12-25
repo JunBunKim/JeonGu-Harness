@@ -1580,7 +1580,8 @@ export const layer: Layer.Layer<
       }
       const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
       if (recreateResult._tag === "Failure") {
-        if (input.willRetry === true) return yield* recreateResult.failure;
+        if (input.willRetry === true && !isWorktreeRecoveryConflict(recreateResult.failure))
+          return yield* recreateResult.failure;
         const { worktreePath } = projection.thread;
         // Git can refuse the checkout, e.g. while the branch is checked out in the project folder.
         // A folder still missing gets the same recovery as one the provider finds missing.
