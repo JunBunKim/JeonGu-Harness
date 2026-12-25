@@ -31,6 +31,7 @@ function makeTestService(serviceStatus: BootService.BootServiceStatus) {
   const service = BootService.BootService.of({
     status: Effect.succeed(serviceStatus),
     withStopped: (operation) => operation,
+    requireRuntimeSource: Effect.void,
     restart: Effect.succeed(serviceStatus.installed ? "restarted" : "skipped"),
     install: (options) =>
       Effect.sync(() => {

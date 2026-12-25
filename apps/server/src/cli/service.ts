@@ -123,6 +123,23 @@ export const writeServiceEnv = Effect.fn("cli.service.write_env")(function* (
   yield* fs.writeFileString(current.path, next);
 });
 
+/** Fails, changing nothing, when `reconcileService` would need a download and no mirror is set. */
+export const requireServiceRuntime = Effect.fn("cli.service.require_runtime")(function* (
+  status: BootService.BootServiceStatus,
+  options?: { readonly allowDowngrade?: boolean },
+) {
+  // `reconcileService` leaves or refuses these services without installing.
+  if (status.otherBaseDir !== undefined || (status.installed && status.current)) return;
+  if (
+    status.installedVersion !== undefined &&
+    options?.allowDowngrade !== true &&
+    compareExactServiceVersions(packageJson.version, status.installedVersion) < 0
+  ) {
+    return;
+  }
+  yield* (yield* BootService.BootService).requireRuntimeSource;
+});
+
 export const reconcileService = Effect.fn("cli.service.reconcile")(function* (options?: {
   readonly allowDowngrade?: boolean;
   readonly start?: boolean;
@@ -141,6 +158,7 @@ export const reconcileService = Effect.fn("cli.service.reconcile")(function* (op
   if (status.installed && status.current) {
     return { changed: false, status } satisfies ServiceReconcileResult;
   }
+  yield* requireServiceRuntime(status, options);
   if (status.supported && !status.installed) {
     // A new service listens on this machine only, until `t3 up` opens the local network.
     const { entries } = yield* readServiceEnv(baseDir);

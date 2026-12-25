@@ -17,6 +17,8 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BootService from "../cloud/bootService.ts";
 import * as CliState from "../cloud/CliState.ts";
 import { CLOUD_ENDPOINT_RUNTIME_CONFIG, CLOUD_LINK_REVOKED } from "../cloud/config.ts";
+import * as HostEnrollment from "../cloud/HostEnrollment.ts";
+import { PinnedRuntimePreflightBlockedError } from "../cloud/pinnedRuntime.ts";
 import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
 import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
@@ -280,6 +282,23 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
   const plan = planRoutes({ ...before, installed: before.service.installed }, flags);
   const interactive = !flags.yes && interactiveTerminal();
   let routes = plan.routes;
+  const routesUnknown = !before.service.installed && plan.ask.length > 0;
+  // With no service, turning every route off installs nothing.
+  if (before.service.installed || routesUnknown || routes.connect || routes.lan) {
+    yield* CliService.requireServiceRuntime(before.service).pipe(
+      Effect.catchTags({
+        PinnedRuntimePreflightBlockedError: (error) =>
+          Effect.fail(
+            routesUnknown
+              ? new PinnedRuntimePreflightBlockedError({
+                  version: error.version,
+                  reason: `${error.reason} With no background service, \`up --no-connect --no-lan\` still turns remote access off.`,
+                })
+              : error,
+          ),
+      }),
+    );
+  }
   if (plan.ask.length > 0 && interactive) {
     if (before.service.installed)
       yield* Console.log(`Current setup\n${formatSetup(before, hints)}\n`);
@@ -545,6 +564,17 @@ export const connectCommand = Command.make("connect", {
       flags,
       Effect.gen(function* () {
         if (Option.isSome(flags.for)) {
+          // Before the relay client or the request. A machine already linked needs neither.
+          if (!(yield* HostEnrollment.isLinkedLocally)) {
+            yield* (yield* BootService.BootService).status.pipe(
+              Effect.flatMap((status) => CliService.requireServiceRuntime(status)),
+              // The request outlives any other service problem, and reports it.
+              Effect.catchIf(
+                (error) => error._tag !== "PinnedRuntimePreflightBlockedError",
+                () => Effect.void,
+              ),
+            );
+          }
           return yield* requestHostEnrollment({
             baseDir: flags.baseDir,
             address: flags.for.value,

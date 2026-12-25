@@ -41,7 +41,9 @@ import * as ProcessRunner from "../processRunner.ts";
 import { forkParked } from "../serverActivation.ts";
 import {
   ensurePinnedRuntimeInstalled,
+  hasReleaseSource,
   isUnpublishedRelease,
+  NO_RELEASE_SOURCE,
   pinnedRuntimePaths,
   PinnedRuntimePreflightBlockedError,
   prunePinnedRuntimes,
@@ -215,7 +217,9 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     const launcherProtocol = launcher.protocol;
     if (capability === null || launcherProtocol === undefined) {
       return yield* failWith(
-        "Remote updates require the T3 Code background service. Run `t3 service install` on the server machine.",
+        hasReleaseSource(releaseBaseUrl)
+          ? "Remote updates require the T3 Code background service. Run `t3 service install` on the server machine."
+          : NO_RELEASE_SOURCE,
       );
     }
 
@@ -316,6 +320,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     capability === "boot-service" &&
     launcher.protocol !== undefined &&
     serverConfig.devUrl === undefined &&
+    hasReleaseSource(releaseBaseUrl) &&
     channel !== "preview" &&
     managedUpdateRefusal(policy.document, channel) === undefined
   ) {

@@ -113,6 +113,8 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     task?: { xml: string; enabled: boolean };
     /** What Win32_Process lists for the launcher query. */
     processes?: ReadonlyArray<object>;
+    /** `T3CODE_RELEASE_BASE_URL` for services made after this is set. */
+    releaseBaseUrl?: string;
   } = {
     failCommand: undefined,
     linger: "yes",
@@ -316,6 +318,9 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
                     }
                   : {}),
                 ...(underSudo ? { SUDO_USER: "julius" } : {}),
+                ...(control.releaseBaseUrl === undefined
+                  ? {}
+                  : { T3CODE_RELEASE_BASE_URL: control.releaseBaseUrl }),
               },
             }),
           ),
@@ -364,7 +369,9 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     "fails before installing files or validating a runtime when lingering needs an administrator",
     () =>
       Effect.gen(function* () {
-        const { service, fs, statePath, commands, control, runtime } = yield* makeHarness();
+        const { makeService, fs, statePath, commands, control, runtime } = yield* makeHarness();
+        control.releaseBaseUrl = "https://releases.example";
+        const service = yield* makeService();
         const before = yield* service.status;
         control.linger = "no";
         control.failCommand = "loginctl enable-linger --no-ask-password 501";
@@ -388,6 +395,21 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         ).toBe(false);
         expect(yield* fs.readFileString(before.logPath)).toContain("[linger-disabled]");
       }),
+  );
+
+  it.effect("without a mirror, refuses a missing runtime before changing anything", () =>
+    Effect.gen(function* () {
+      const { service, fs, home, commands, runtime } = yield* makeHarness("win32");
+      yield* fs.remove(runtime.sentinelPath);
+      const before = yield* fs.readDirectory(home, { recursive: true });
+
+      const error = yield* service.install().pipe(Effect.flip);
+
+      expect(error._tag).toBe("PinnedRuntimePreflightBlockedError");
+      expect(error.message).toContain("the public download is original T3 Code");
+      expect(commands).toEqual([]);
+      expect(yield* fs.readDirectory(home, { recursive: true })).toEqual(before);
+    }),
   );
 
   it.effect("enables lingering before installing and repairs stopped or disabled services", () =>

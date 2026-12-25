@@ -4,6 +4,7 @@ import { expect, it } from "@effect/vitest";
 import { DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE } from "@t3tools/contracts/desktopBootstrap";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -26,6 +27,7 @@ import * as DesktopAppUpdate from "../desktopUpdate/DesktopAppUpdate.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { UptimeHistory } from "./alwaysOn.ts";
+import { pinnedRuntimePaths } from "./pinnedRuntime.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 import * as ServerSelfUpdate from "./selfUpdate.ts";
@@ -42,6 +44,8 @@ interface HarnessOptions {
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
   readonly desktopAppUpdate?: DesktopAppUpdate.DesktopAppUpdate["Service"];
   readonly policy?: ManagedPolicyDocument;
+  /** `T3CODE_RELEASE_BASE_URL`; a mirror unless the test names another value. */
+  readonly releaseBaseUrl?: string;
 }
 
 // Three full days before the test clock's start, so background staging runs.
@@ -188,9 +192,14 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Architecture, "x64"),
     Effect.provide(
-      Layer.merge(
+      Layer.mergeAll(
         ServerConfig.layer({ ...config, mode: options.mode ?? "web" }),
         ManagedPolicy.layerTest(options.policy),
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: { T3CODE_RELEASE_BASE_URL: options.releaseBaseUrl ?? "https://releases.example" },
+          }),
+        ),
       ),
     ),
   );
@@ -284,6 +293,29 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       yield* TestClock.adjust("1 hour");
       expect([...service.urls, ...desktop.urls]).toEqual([]);
       expect([...service.order, ...desktop.order]).toEqual([]);
+    }),
+  );
+
+  it.effect("without a mirror, installs a build on disk but never downloads one", () =>
+    Effect.gen(function* () {
+      const { selfUpdate, order, urls, baseDir } = yield* makeHarness({ releaseBaseUrl: " " });
+      expect(
+        (yield* selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason,
+      ).toContain("the public download is original T3 Code");
+      // Nor does the hourly background download.
+      yield* TestClock.adjust("2 hours");
+      expect(urls).toEqual([]);
+      expect(order).toEqual([]);
+
+      const fs = yield* FileSystem.FileSystem;
+      const runtime = pinnedRuntimePaths(yield* Path.Path, baseDir, "1.1.0", "linux");
+      expect(yield* fs.exists(runtime.versionDir)).toBe(false);
+      yield* fs.makeDirectory(runtime.versionDir, { recursive: true });
+      yield* fs.writeFileString(runtime.entryPath, "");
+      yield* fs.writeFileString(runtime.sentinelPath, "1.1.0\n");
+      expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
+      expect(order).toEqual(["preflight", "accept"]);
+      expect(urls).toEqual([]);
     }),
   );
 

@@ -34,11 +34,14 @@ import {
 } from "../serviceLauncher.ts";
 import {
   ensurePinnedRuntimeInstalled,
+  hasReleaseSource,
+  isPinnedRuntimeInstalled,
   launcherOwnsVersionsDir,
+  NO_RELEASE_SOURCE,
   pinnedRuntimePaths,
   pinnedRuntimeVersionsDir,
   type PinnedRuntimePaths,
-  type PinnedRuntimePreflightBlockedError,
+  PinnedRuntimePreflightBlockedError,
   type PinnedRuntimeProgress,
 } from "./pinnedRuntime.ts";
 import {
@@ -869,6 +872,11 @@ export class BootService extends Context.Service<
       readonly onProgress?: (progress: PinnedRuntimeProgress) => void;
     }) => Effect.Effect<BootServicePlan, BootServiceError>;
     /**
+     * Fails, changing nothing, when `install` would need a download and no mirror is set.
+     * Callers that prompt or write settings before `install` run this first.
+     */
+    readonly requireRuntimeSource: Effect.Effect<void, BootServiceError>;
+    /**
      * Only when the unit serves this base dir: the unit name is per user, so
      * another home's service is left alone, which resolves `skipped`. From
      * inside the service the restart can only be `queued` with the service
@@ -1508,6 +1516,23 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     );
   });
 
+  const requireRuntimeSource: BootService["Service"]["requireRuntimeSource"] = Effect.gen(
+    function* () {
+      // Without a service manager, install refuses before any download.
+      if (detectedManager === undefined || hasReleaseSource(releaseBaseUrl)) return;
+      if (yield* isPinnedRuntimeInstalled(fs, runtimePaths, input.cliVersion)) return;
+      return yield* new PinnedRuntimePreflightBlockedError({
+        version: input.cliVersion,
+        reason: `${NO_RELEASE_SOURCE} Nothing was changed.`,
+      });
+    },
+  ).pipe(
+    Effect.mapError((cause) =>
+      cause._tag === "PlatformError" ? new BootServiceInstallError({ cause }) : cause,
+    ),
+    Effect.withSpan("cloud.boot_service.require_runtime_source"),
+  );
+
   const install = Effect.fn("cloud.boot_service.install")(function* (options?: {
     readonly allowDowngrade?: boolean;
     readonly start?: boolean;
@@ -1532,6 +1557,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       }
     });
     yield* refuseOtherBaseDir;
+    yield* requireRuntimeSource;
     yield* fs
       .makeDirectory(input.logsDir, { recursive: true })
       .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
@@ -1954,7 +1980,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     Effect.withSpan("cloud.boot_service.status"),
   );
 
-  return BootService.of({ install, restart, withStopped, uninstall, status });
+  return BootService.of({ install, requireRuntimeSource, restart, withStopped, uninstall, status });
 });
 
 export const layer = (input: {
