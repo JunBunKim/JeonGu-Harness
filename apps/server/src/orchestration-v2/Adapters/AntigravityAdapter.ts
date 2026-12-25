@@ -303,17 +303,10 @@ export function makeAntigravityAcpAdapterFlavor(
           return;
         }
         const compactionStep = yield* readAntigravityCompactionStep(profileDirectory, sessionId);
-        contextBySession.set(sessionId, {
-          used: update.used,
-          compactionStep: compactionStep ?? previous?.compactionStep ?? Infinity,
-        });
-        if (
-          previous === undefined ||
-          compactionStep === undefined ||
-          compactionStep <= previous.compactionStep
-        ) {
-          return;
-        }
+        // A new session reports usage before it has a log, so the next report reads again.
+        if (compactionStep === undefined) return;
+        contextBySession.set(sessionId, { used: update.used, compactionStep });
+        if (previous === undefined || compactionStep <= previous.compactionStep) return;
         return {
           sessionId,
           update: {

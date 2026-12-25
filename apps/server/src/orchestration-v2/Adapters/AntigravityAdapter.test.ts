@@ -796,26 +796,35 @@ describe("AntigravityAdapter context limit", () => {
 });
 
 describe("AntigravityAdapter native compaction", () => {
-  it.effect("shows only a compaction that agy's own log confirms", () =>
+  it.effect.each([
+    { session: "a new", sizes: [0, 200_000, 30_000] },
+    {
+      session: "a resumed",
+      sizes: [500_000, 50_000, 300_000, 40_000, 260_000, 45_000, 200_000, 30_000],
+    },
+  ])("shows only a compaction that agy's own log confirms in $session session", (row) =>
     Effect.gen(function* () {
       const profile = yield* makeAgyProfile();
+      const PROMPT = 14;
       const CHECKPOINT = 23;
       const DONE = 3;
       const CLEARED = 5;
-      yield* profile.appendStep(CHECKPOINT, DONE, "<summary>From an earlier session</summary>");
-      const sizes = [500_000, 50_000, 300_000, 40_000, 260_000, 45_000, 200_000, 30_000];
+      if (row.sizes[0] !== 0) {
+        yield* profile.appendStep(CHECKPOINT, DONE, "<summary>From an earlier session</summary>");
+      }
       const beforeSize = new Map([
         // Only the record from before this session.
         [50_000, Effect.void],
         [40_000, profile.appendStep(CHECKPOINT, CLEARED, "cleared")],
         [45_000, profile.appendStep(CHECKPOINT, DONE, "no summary")],
+        [200_000, profile.appendStep(PROMPT, DONE, "Keep going")],
         [30_000, profile.appendStep(CHECKPOINT, DONE, "<summary>Goal and rules</summary>")],
       ]);
       const agy = yield* openAgyHarness({
         profileDirectory: profile.dir,
         runtime: {
           onPrompt: (_payload, _options, controller) =>
-            Effect.forEach(sizes, (used) =>
+            Effect.forEach(row.sizes, (used) =>
               (beforeSize.get(used) ?? Effect.void).pipe(
                 Effect.andThen(
                   controller.emitSessionUpdate({ sessionUpdate: "usage_update", used, size: 1e6 }),

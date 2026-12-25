@@ -434,12 +434,6 @@ interface PromptBaseline {
 const promptBaselines = new WeakMap<PromptOutcomeCheck, PromptBaseline>();
 
 /**
- * Antigravity reports an upstream API failure as a chat message and `end_turn`. Its
- * session log ends that turn with an error step, so the check reads only steps the
- * current prompt added, read-only, from this session's own unlinked database. Without
- * that evidence a typed `refusal` still fails the turn.
- */
-/**
  * The session's latest finished compaction, or -1 before the first. Undefined when its log cannot
  * be read. A record without a summary, or one agy cleared since, does not count.
  */
@@ -473,6 +467,12 @@ export const readAntigravityCompactionStep = (profileDirectory: string, sessionI
       )
     : Effect.undefined;
 
+/**
+ * Antigravity reports an upstream API failure as a chat message and `end_turn`. Its
+ * session log ends that turn with an error step, so the check reads only steps the
+ * current prompt added, read-only, from this session's own unlinked database. Without
+ * that evidence a typed `refusal` still fails the turn.
+ */
 export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.watch")(function* (
   profileDirectory: string,
   sessionId: string,

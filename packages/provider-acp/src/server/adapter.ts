@@ -7911,7 +7911,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             if (stateEvent._tag === "UsageUpdated") {
               const autoCompactThreshold = runtime.autoCompactThreshold?.();
               const usage =
-                autoCompactThreshold === undefined
+                autoCompactThreshold === undefined ||
+                autoCompactThreshold >= (stateEvent.usage.maxTokens ?? Infinity)
                   ? stateEvent.usage
                   : { ...stateEvent.usage, autoCompactThreshold };
               yield* Ref.update(contextUsageBySessionId, (current) =>
