@@ -32,6 +32,7 @@ import {
   formatLiveThoughtPreview,
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
+  isProposalCardActivityGroup,
   type ThreadFeedActivity,
   type ThreadFeedEntry,
   type WorkRowCopyRequest,
@@ -91,6 +92,7 @@ import { Shimmer } from "../../ui/Shimmer.tsx";
 import { colorWithAlpha, type Theme, useTheme } from "../../ui/theme.ts";
 import { alert, prompt } from "../../ui/uikit.ts";
 import { AgentRequestCard, isAgentRequestActivityGroup } from "./AgentRequestCards.tsx";
+import { ProposalCard } from "./ProposalCard.tsx";
 import { VoiceMessage } from "./AttachmentStrip.tsx";
 import {
   FileQuoteCard,
@@ -2040,7 +2042,7 @@ const ActivityGroup = memo(function ActivityGroup(props: {
 }) {
   const { entry } = props;
   const m = useMessages();
-  const { threadRef } = useActions();
+  const { threadRef, toggleRow, workspaceRoot } = useActions();
   const first = entry.activities[0];
   if (first === undefined) return null;
   const expanded = new Set(props.row.expandedRowIds);
@@ -2050,6 +2052,18 @@ const ActivityGroup = memo(function ActivityGroup(props: {
       <ThreadHandoffRow
         environmentId={threadRef.environmentId}
         projectedItem={first.projectedItem}
+      />
+    );
+  }
+  if (isProposalCardActivityGroup(entry)) {
+    return (
+      <ProposalCard
+        key={item.id}
+        projectedItem={first.projectedItem}
+        threadRef={threadRef}
+        workspaceRoot={workspaceRoot}
+        expanded={expanded}
+        toggleRow={toggleRow}
       />
     );
   }

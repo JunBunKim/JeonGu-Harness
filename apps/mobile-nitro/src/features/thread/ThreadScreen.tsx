@@ -48,6 +48,7 @@ import {
   failedFeedRunIds,
   feedReplyIsInProgress,
   isContextCompactionActivityGroup,
+  isProposalCardActivityGroup,
   terminalAnswerIds,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
@@ -157,6 +158,7 @@ import { useThreadTitleMenu } from "./useThreadTitleMenu.ts";
 import { LinkedThreadScreen } from "./LinkedThreadScreen.tsx";
 import { threadLinkStep } from "./messageLinks.ts";
 import { ProviderSubagentBar } from "./ProviderSubagentBar.tsx";
+import { proposalExpandedIds } from "./proposalCardState.ts";
 import { PendingApprovalCard } from "./RequestCards.tsx";
 import {
   ThreadAgentsScreen,
@@ -383,6 +385,10 @@ function expandedIdsForEntry(
     return expandedRows.has(rowId) ? [rowId] : NO_EXPANDED_ROWS;
   }
   if (entry.type !== "activity-group") return NO_EXPANDED_ROWS;
+  if (isProposalCardActivityGroup(entry)) {
+    const ids = proposalExpandedIds(entry.activities[0]!.projectedItem.item.id, expandedRows);
+    return ids.length === 0 ? NO_EXPANDED_ROWS : ids;
+  }
   let matchingIds: Array<string> | undefined;
   if (expandedRows.has(entry.id)) matchingIds = [entry.id];
   for (const activity of entry.activities) {
