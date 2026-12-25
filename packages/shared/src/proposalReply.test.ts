@@ -28,6 +28,9 @@ describe("proposalReply", () => {
     const single =
       "approve|approved|i approve|approve it|approve this|go ahead|go ahead and run it|go ahead and do it|go ahead and fix it|do it|just do it|run it|just run it|yeah go ahead|Okay, go ahead and do it, then.";
     chk([...single.split("|"), `${q("Proceed?")}\napproved`], 1, "approve");
+    chk(["Ultrathink:\napproved"], 1, "approve");
+    const chip = "[Earlier note](t3-context://v1/response/r-1) ";
+    chk([`${chip}approved`, `Ultrathink:\n${chip}approved`], 1, "none");
     chk(["approved both", "approve both"], 2, "approve");
     chk(["approve all three", "Approved all three!"], 3, "approve");
     chk(["reject", "park it.", "drop it!", "close it"], 1, "close");

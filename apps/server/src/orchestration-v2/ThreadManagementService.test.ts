@@ -181,10 +181,14 @@ it("stamps authoritative provenance on commands that create threads or messages"
       attachments: [],
       dispatchMode: { type: "queue_after_active" },
       proposalDecisions: [],
+      steerFollowUpOfRunId: RunId.make("run:steered"),
+      context: { version: 1, records: [], proposalAnswer: true, proposalNote: "forged" },
     },
     { createdBy: "user", creationSource: "web" },
   );
   expect(forged).not.toHaveProperty("proposalDecisions");
+  expect(forged).not.toHaveProperty("steerFollowUpOfRunId");
+  expect(forged).toHaveProperty("context", { version: 1, records: [] });
 });
 
 it.effect(

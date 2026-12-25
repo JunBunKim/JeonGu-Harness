@@ -797,6 +797,7 @@ export function withMessageSenderNote(
     readonly scheduledTaskId?: ScheduledTaskId | undefined;
     readonly senderThreadId?: ThreadId | undefined;
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+    readonly context?: OrchestrationMessageContext | undefined;
   },
   text: string,
   options?: { readonly hideSenderThreadId?: boolean },
@@ -814,7 +815,9 @@ export function withMessageSenderNote(
               (message.creationSource === "mcp" ||
                 (hide && (message.senderThreadId ?? message.linkedSender) !== undefined))
             ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
-            : undefined;
+            : message.context?.proposalNote
+              ? `[T3 Code: ${message.context.proposalNote}]`
+              : undefined;
   if (note === undefined || LEADING_COMMAND.test(text)) return text;
   return text === "" ? note : `${note}\n\n${text}`;
 }
@@ -4087,6 +4090,13 @@ export const OrchestrationV2Command = Schema.Union([
     guestMessageId: Schema.optional(GuestMessageId),
     /** Server-only: `withCreationProvenance` drops what a client sends here. */
     proposalDecisions: Schema.optional(Schema.Array(OrchestrationV2ProposalDecision)),
+    /** The cards on screen as this was typed, and the one Approve and send approves. The server decides. */
+    proposalReply: Schema.optionalKey(
+      Schema.Struct({
+        cardIds: Schema.Array(TurnItemId),
+        approveCardId: Schema.optionalKey(TurnItemId),
+      }),
+    ),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),

@@ -74,7 +74,7 @@ interface ResolvedTurnGovernance {
   readonly directive: string;
 }
 
-const isHumanComposerTurn = (provenance: JeonguTurnProvenance): boolean =>
+export const isHumanComposerTurn = (provenance: JeonguTurnProvenance): boolean =>
   provenance.createdBy === "user" &&
   provenance.creationSource !== "mcp" &&
   provenance.scheduledTaskId === undefined &&

@@ -80,6 +80,7 @@ import * as ProjectCloneTracker from "../src/project/ProjectCloneTracker.ts";
 import * as ProjectEnrichmentService from "../src/project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../src/project/ProjectFaviconResolver.ts";
 import * as ProjectService from "../src/project/ProjectService.ts";
+import * as ProposalCardService from "../src/proposal/ProposalCardService.ts";
 import * as ProjectSetupScriptRunner from "../src/project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../src/project/RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "../src/project/T3ProjectFileLoader.ts";
@@ -321,6 +322,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
       }),
     ),
     Layer.succeed(TerminalManager.TerminalManager, input.terminalManager),
+    Layer.mock(ProposalCardService.ProposalCardService)({}),
     Layer.succeed(
       HostResources.HostResources,
       HostResources.HostResources.of({

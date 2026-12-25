@@ -260,11 +260,12 @@ export function guestShareAfterCancelledSend(
   };
 }
 
-/** Drops what a client cannot claim: guest attribution and the mark of a proposal answer. */
+/** Drops what a client cannot claim. `proposalNote` is the server's own, or none. */
 export function withoutGuestAttribution<
   C extends { readonly context?: OrchestrationMessageContext | undefined },
->(command: C): C {
-  if (command.context === undefined) return command;
-  const { guest: _guest, proposalAnswer: _proposalAnswer, ...context } = command.context;
-  return { ...command, context };
+>(command: C, proposalNote?: string): C {
+  if (command.context === undefined && proposalNote === undefined) return command;
+  const none: OrchestrationMessageContext = { version: 1, records: [] };
+  const { guest: _g, proposalAnswer: _a, proposalNote: _n, ...context } = command.context ?? none;
+  return { ...command, context: proposalNote ? { ...context, proposalNote } : context };
 }

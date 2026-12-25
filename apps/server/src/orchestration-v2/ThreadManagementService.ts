@@ -96,6 +96,7 @@ import {
   neverStarted,
 } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
+import { withoutGuestAttribution } from "./GuestShareDecider.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
@@ -128,9 +129,9 @@ export function withCreationProvenance(
       return { ...rest, ...provenance };
     }
     case "message.dispatch": {
-      // Only ProposalCardService decides a card.
-      const { proposalDecisions: _proposalDecisions, ...rest } = command;
-      return { ...rest, ...provenance };
+      // Only ProposalCardService decides a card, and only the server queues an unread steer again.
+      const { proposalDecisions: _decisions, steerFollowUpOfRunId: _steer, ...rest } = command;
+      return { ...withoutGuestAttribution(rest), ...provenance };
     }
     case "runtime-request.respond":
     case "thread.fork":
@@ -461,7 +462,7 @@ export const ThreadManagementError = Schema.Union([
 ]);
 export type ThreadManagementError = typeof ThreadManagementError.Type;
 
-type ThreadManagementFailure = ThreadManagementError | Orchestrator.OrchestratorV2Error;
+export type ThreadManagementFailure = ThreadManagementError | Orchestrator.OrchestratorV2Error;
 
 export interface ThreadManagementServiceShape {
   readonly searchThreadStream: (

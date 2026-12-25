@@ -333,6 +333,8 @@ export const OrchestrationMessageContext = Schema.Struct({
   guest: Schema.optional(GuestMessageAttribution),
   /** This message answers a proposal card, so it cannot be edited. Only the server sets it. */
   proposalAnswer: Schema.optionalKey(Schema.Boolean),
+  /** What T3 recorded about this reply to a proposal, for the agent. Only the server sets it. */
+  proposalNote: Schema.optionalKey(Schema.String),
   records: Schema.Array(Schema.Unknown)
     .check(
       Schema.isMaxLength(COMPOSER_CONTEXT_MAX_RECORDS),

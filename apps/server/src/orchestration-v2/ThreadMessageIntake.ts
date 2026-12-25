@@ -7,11 +7,13 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { extractedTextPath } from "../attachmentPaths.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import * as ProposalCardService from "../proposal/ProposalCardService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
@@ -21,9 +23,7 @@ import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 // These failures precede commitCommand; generic dispatch errors can follow commits and remain ambiguous.
-function dispatchWasNotAccepted(
-  error: Orchestrator.OrchestratorV2Error | ThreadManagement.ThreadManagementError,
-) {
+function dispatchWasNotAccepted(error: ProposalCardService.ProposalReplyError) {
   switch (error._tag) {
     case "OrchestratorCommandRejectedError":
     case "OrchestratorThreadAlreadyExistsError":
@@ -40,6 +40,7 @@ function dispatchWasNotAccepted(
     case "OrchestratorOutdatedModelError":
     case "ThreadManagementProviderInstanceDisabledError":
     case "ThreadManagementWorktreeRestoreError":
+    case "ProposalCardAnswerError":
       return true;
     default:
       return false;
@@ -276,7 +277,14 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
     return yield* claim.failure;
   }
   const claimed = claim.success;
-  return yield* threads
+  const proposals = yield* Effect.serviceOption(ProposalCardService.ProposalCardService);
+  const intake = {
+    dispatch: (next: typeof command) =>
+      next.type === "message.dispatch" && next.proposalReply
+        ? Option.getOrThrow(proposals).reply(next)
+        : threads.dispatch(next),
+  };
+  return yield* intake
     .dispatch({
       ...command,
       attachments: claimed.attachments,

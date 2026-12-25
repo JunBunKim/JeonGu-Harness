@@ -42,15 +42,16 @@ describe("proposalReplyState", () => {
         threadId: o?.t ?? T1,
         runId: o?.r ?? R1,
         type,
-        ...(o?.at ? { createdAt: o.at } : {}),
+        ...(o?.at ? { startedAt: o.at } : {}),
         ...(type === "system_notice" ? { proposalCard: card(id, id, true, o?.d) } : {}),
       },
     });
     const c = (id: string, o?: RowOpt) => row(id, "system_notice", o);
     const u = (id: string, r?: RunId) => row(id, "user_message", r ? { r } : undefined);
     const a = (id: string, r?: RunId) => row(id, "assistant_message", r ? { r } : undefined);
+    const base = { threadId: T1, heldQueuedUserMessages: [] };
     const pick = (items: ReadonlyArray<ProposalReplyTurnItemRow>, extra = {}) =>
-      selectListeningProposalCards({ threadId: T1, items, ...extra }).map((x) => x.turnItemId);
+      selectListeningProposalCards({ ...base, items, ...extra }).map((x) => x.turnItemId);
     const latest = [u("u1"), c("old"), u("u2", R2), c("new", { r: R2 }), a("a2", R2)];
     expect(pick(latest)).toEqual(["turn-item:new"]);
     const skip = [c("i", { v: "inherited" }), c("o", { t: T2 }), c("d", { d: "approved" })];
@@ -72,7 +73,8 @@ describe("proposalReplyState", () => {
     const vis = [c("c1", { at: "2026-12-24T00:00:03Z" })];
     const [t5, t1] = ["2026-12-24T00:00:05Z", "2026-12-24T00:00:01Z"];
     const h = (at?: string) => ({ heldQueuedUserMessages: [at ? { createdAt: at } : {}] });
-    for (const x of [h(t5), h()]) expect(pick(vis, x)).toEqual([]);
+    for (const x of [h(t5), h(), { hasPendingSecretRequest: true }])
+      expect(pick(vis, x)).toEqual([]);
     expect([pick([c("c1")], h(t5)), pick(vis, h(t1))]).toEqual([[], ["turn-item:c1"]]);
   });
   it("derives banner visibility, offline/permission hiding, blocks, ask-first, and hints", () => {

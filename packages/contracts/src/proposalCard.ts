@@ -41,6 +41,8 @@ const PROPOSAL_CARD_FAILURE_MESSAGES = {
   review_not_accepted:
     "No accepted cross-family review covers this exact proposal now. Complete a qualifying review before approving.",
   record_failed: "Could not record your answer.",
+  not_allowed: "Only a message you send yourself can answer a proposal.",
+  not_listening: "Something newer followed this proposal. Use its buttons to answer it.",
 } as const;
 
 export class ProposalCardAnswerError extends Schema.TaggedError<ProposalCardAnswerError>()(
@@ -53,7 +55,7 @@ export class ProposalCardAnswerError extends Schema.TaggedError<ProposalCardAnsw
     ),
     /** For `review_not_accepted`: the gate code the live check found. */
     gateCode: Schema.optionalKey(Schema.String),
-    /** For `record_failed`: the user-facing reason the server refused. */
+    /** The user-facing reason the server refused, when it says more than `reason`. */
     detail: Schema.optionalKey(Schema.String),
     cause: Schema.optionalKey(Schema.Defect()),
   },
