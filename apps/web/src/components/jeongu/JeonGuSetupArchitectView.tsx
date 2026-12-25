@@ -15,7 +15,6 @@ import { ChevronRightIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import { useRef, useState } from "react";
 import { isElectron } from "../../env";
-import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { randomUUID } from "../../lib/utils";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useEnvironmentQuery } from "../../state/query";
@@ -25,10 +24,12 @@ import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { checkoutPlace } from "./jeonguBotsHome.logic";
 import { JeonGuSetupApprovalCard, setupCommandError, sha256Hex } from "./JeonGuSetupApprovalCard";
 import { JeonGuSetupConfigCard, type SetupMakerRow } from "./JeonGuSetupConfigCard";
 import { JeonGuSetupScanCard } from "./JeonGuSetupScanCard";
 import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
+import { useBotProjects } from "./useBotProjects";
 
 const commandOptions = { reportFailure: false };
 const isTeam = Schema.is(WorkflowSetupTeamBlueprint);
@@ -276,7 +277,8 @@ export function JeonGuSetupArchitectView(p: {
   readonly initialRoot?: string | undefined;
 }) {
   const sidebar = useSidebar();
-  const targets = useSidebarProjectGroups()
+  const { groups, labels } = useBotProjects();
+  const targets = groups
     .filter((g) => !g.archived && !g.isScratch)
     .flatMap((g) =>
       g.memberProjects
@@ -285,7 +287,11 @@ export function JeonGuSetupArchitectView(p: {
           member,
           projectKey: g.projectKey,
           key: checkoutKey(member),
-          label: `${g.displayName} · ${member.environmentLabel ?? member.environmentId} · ${member.workspaceRoot}`,
+          label: `${g.displayName} · ${
+            checkoutPlace(labels.get(g.projectKey), member.environmentId, member.workspaceRoot) ??
+            member.environmentLabel ??
+            member.environmentId
+          } · ${member.workspaceRoot}`,
         })),
     );
   const { initialEnv, initialRoot, initialProjectKey: project } = p;

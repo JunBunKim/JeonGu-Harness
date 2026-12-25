@@ -8,7 +8,6 @@ import { useEffect, useState } from "react";
 import { registerAdvanceToNextThread } from "../../advanceToNextThread";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
-import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import * as KB from "../../keybindings";
 import { cn } from "../../lib/utils";
@@ -25,6 +24,7 @@ import { Button } from "../ui/button";
 import { SidebarFooter, SidebarHeader, useSidebar } from "../ui/sidebar";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import * as H from "./jeonguBotsHome.logic";
+import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
 import {
   parseScopeSearchParam,
   resolveActiveScope,
@@ -33,6 +33,7 @@ import {
 } from "./jeonguScopeRail.logic";
 import { parseProjectBotLens } from "./jeonguTeamRoom.logic";
 import { useActiveCheckout } from "./useActiveCheckout";
+import { useBotProjects } from "./useBotProjects";
 
 const ROW =
   "w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
@@ -142,9 +143,8 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   const { isMobile, setOpenMobile } = useSidebar();
   const rt = resolveThreadRouteTarget(useParams({ strict: false }));
   const routeRef = rt?.kind === "server" ? rt.threadRef : null;
-  const project = useSidebarProjectGroups().find(
-    (g) => !g.archived && !g.isScratch && g.projectKey === projectKey,
-  );
+  const { groups, labels } = useBotProjects();
+  const project = groups.find((g) => !g.archived && !g.isScratch && g.projectKey === projectKey);
   const checkout = useActiveCheckout(project);
   const kb = useAtomValue(primaryServerKeybindingsAtom);
   const raw = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
@@ -273,6 +273,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
               + Bot
             </Button>
           </div>
+          <JeonGuProjectPlace place={labels.get(projectKey)?.place} />
         </div>
         <ProjectLenses
           project={project}

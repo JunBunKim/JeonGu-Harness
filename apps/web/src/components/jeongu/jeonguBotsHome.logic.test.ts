@@ -1,3 +1,4 @@
+import { labelProjects } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowCounts } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
@@ -185,6 +186,13 @@ describe("jeonguBotsHome.logic", () => {
     ).not.toEqual(
       Home.formatQuickDmPinLabel(d2, Home.resolvePinnedBotTarget(dup, d2), () => "Laptop"),
     );
+    const twins = [g("t1", "App", [[A, "/w/a/app"]]), g("t2", "App", [[A, "/w/b/app"]])];
+    const spoken = [d1, d2].map((pin, index) => {
+      const label = labelProjects(twins).get(twins[index]!.projectKey);
+      const target = Home.resolvePinnedBotTarget(twins, pin);
+      return Home.formatQuickDmPinLabel(pin, target, () => "Laptop", label);
+    });
+    expect(spoken).toEqual(["App (env-a · a) · lead", "App (env-a · b) · lead"]);
     expect(
       Home.resolvePinnedBotTarget(GROUPS, {
         environmentId: B,

@@ -9,16 +9,18 @@ import {
   type ProjectBotLens,
 } from "../components/jeongu/jeonguTeamRoom.logic";
 import { JeonGuTeamRoomView } from "../components/jeongu/JeonGuTeamRoomView";
-import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
+import { useBotProjects } from "../components/jeongu/useBotProjects";
 
 function BotProjectPage() {
   const { projectKey } = Route.useParams();
   const { bot, env, root, lens, thread, run } = Route.useSearch();
   const navigate = Route.useNavigate();
-  const project = useSidebarProjectGroups().find(
+  const { groups, labels } = useBotProjects();
+  const project = groups.find(
     (group) => !group.archived && !group.isScratch && group.projectKey === projectKey,
   );
-  if (!project)
+  const label = labels.get(projectKey);
+  if (!project || !label)
     return (
       <JeonGuBotRouteShell
         parentLink
@@ -42,7 +44,7 @@ function BotProjectPage() {
       <JeonGuTeamRoomView
         key={project.projectKey}
         projectKey={project.projectKey}
-        displayName={project.displayName}
+        label={label}
         members={live}
         lens={lens ?? "room"}
         initialRun={run}
@@ -64,7 +66,7 @@ function BotProjectPage() {
     <JeonGuSpecialistView
       key={JSON.stringify([project.projectKey, bot])}
       projectKey={project.projectKey}
-      displayName={project.displayName}
+      label={label}
       botId={bot}
       members={live}
       onCheckout={onCheckout}

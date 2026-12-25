@@ -8,6 +8,7 @@ import { useState } from "react";
 import { JeonGuAllHomeViews } from "../components/jeongu/JeonGuAllHomeViews";
 import * as Home from "../components/jeongu/jeonguBotsHome.logic";
 import { clearSidebarAutoTuck, useJeonGuPanel } from "../components/jeongu/jeonguPanelCoordination";
+import { useBotProjects } from "../components/jeongu/useBotProjects";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import {
@@ -23,7 +24,6 @@ import { WorkflowInbox } from "../components/workflows/WorkflowInbox";
 import type { WorkflowPaneTab } from "../components/workflows/workflowPane.logic";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { isElectron } from "../env";
-import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { jeonguWorkflowCountsAcross } from "../state/jeonguWorkflowCounts";
 import { useEnvironmentQuery } from "../state/query";
@@ -46,7 +46,7 @@ function BotsIndexPage() {
   const envIds = useWorkflowEnvironmentIds();
   const primaryEnvId = usePrimaryEnvironmentId();
   const { presentationById } = useEnvironments();
-  const groups = useSidebarProjectGroups();
+  const { groups, labels } = useBotProjects();
   const counts = useAtomValue(jeonguWorkflowCountsAcross(JSON.stringify([...envIds].toSorted())));
   const boardRows = Home.buildAllBoardRows(groups, counts);
   const showBoard = Home.shouldShowAllBoard(boardRows);
@@ -135,6 +135,7 @@ function BotsIndexPage() {
           panel={panel}
           checks={activeTab === "checks"}
           groups={groups}
+          labels={labels}
           envIds={envIds}
           filter={scope}
           envLabel={envLabel}

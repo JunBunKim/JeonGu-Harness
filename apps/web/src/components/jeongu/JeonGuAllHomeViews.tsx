@@ -1,5 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu Bot UX translations are deferred until after release
 import { useAtomValue } from "@effect/atom-react";
+import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
@@ -11,7 +12,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import * as Review from "../workflows/reviewCard.logic";
 import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
-import { homeStage } from "./jeonguBotsHome.logic";
+import { checkoutPlace, homeStage } from "./jeonguBotsHome.logic";
 import type { useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { ReviewCheckBadges } from "./JeonGuRightPanelTabs";
@@ -68,6 +69,7 @@ export function JeonGuAllHomeViews(p: {
   panel: Omit<ReturnType<typeof useJeonGuPanel>, "measure">;
   checks: boolean;
   groups: readonly SidebarProjectSnapshot[];
+  labels: ReadonlyMap<string, ProjectLabel>;
   envIds: readonly EnvironmentId[];
   filter: EnvironmentId | null;
   envLabel: (env: EnvironmentId) => string;
@@ -107,14 +109,19 @@ export function JeonGuAllHomeViews(p: {
     if (item || !p.panel.open) p.panel.onTabChange("preview");
   };
   const ended = rows.filter((r) => r.column === "Ended");
-  const title = ({ run, project, env }: Row) => (
-    <span className={line}>
-      <Badge variant="info">{label(project?.displayName ?? "Unassigned")}</Badge>
-      {p.envIds.length > 1 && <Badge variant="outline">{label(p.envLabel(env))}</Badge>}
-      {run.status === "paused" ? <Badge variant="warning">Paused</Badge> : run.status}
-      <strong>{run.title || run.workflow}</strong>
-    </span>
-  );
+  const title = ({ run, project, env }: Row) => {
+    // It names the computer in full, so it takes the place of the badge that would cut it off.
+    const place = project && checkoutPlace(p.labels.get(project.projectKey), env, project.root);
+    return (
+      <span className={line}>
+        <Badge variant="info">{label(project?.displayName ?? "Unassigned")}</Badge>
+        {place && <span className="text-muted-foreground">{place}</span>}
+        {!place && p.envIds.length > 1 && <Badge variant="outline">{label(p.envLabel(env))}</Badge>}
+        {run.status === "paused" ? <Badge variant="warning">Paused</Badge> : run.status}
+        <strong>{run.title || run.workflow}</strong>
+      </span>
+    );
+  };
   const actions = (row: Row, check?: Ask) => {
     const q = check ?? firstReview(row);
     const items = Review.parseReviewCardData(q?.request)?.items;
@@ -225,7 +232,7 @@ export function JeonGuAllHomeViews(p: {
             {idle.map(({ displayName, search, ...params }) => (
               <Link key={params.projectKey} to={to} params={params} search={search}>
                 <span className="block rounded-lg border p-3 hover:bg-muted">
-                  {displayName} · Idle
+                  {p.labels.get(params.projectKey)?.text ?? displayName} · Idle
                 </span>
               </Link>
             ))}

@@ -1,3 +1,4 @@
+import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowCounts } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
@@ -80,6 +81,7 @@ export function projectTileMonogram(displayName: string): string {
 export function summarizeScopeRail(
   groups: ReadonlyArray<ScopeRailProjectSource>,
   countsByEnv: ReadonlyMap<EnvironmentId, WorkflowCounts>,
+  labels?: ReadonlyMap<string, ProjectLabel>,
 ) {
   const hidden = new Set<string>();
   for (const g of groups) {
@@ -124,10 +126,12 @@ export function summarizeScopeRail(
           active += entry.active;
         }
       }
+      const label = labels?.get(g.projectKey);
+      const monogram = projectTileMonogram(g.displayName);
       return {
         projectKey: g.projectKey,
-        displayName: g.displayName,
-        monogram: projectTileMonogram(g.displayName),
+        displayName: label?.text ?? g.displayName,
+        monogram: label?.number ? `${[...monogram][0]}${label.number}` : monogram,
         needsYou,
         active,
       };

@@ -20,6 +20,7 @@ import {
   summarizeScopeRail,
 } from "./jeonguScopeRail.logic";
 import { useActiveCheckout } from "./useActiveCheckout";
+import { useBotProjects } from "./useBotProjects";
 import { useBotsEnabled } from "./useBotsEnabled";
 
 type Attention = { readonly needsYou: number; readonly active: number };
@@ -54,10 +55,10 @@ export function useActiveScope(): ActiveScope {
 }
 
 export function useScopeSummary() {
-  const groups = useSidebarProjectGroups();
+  const { groups, labels } = useBotProjects();
   const envKey = JSON.stringify([...useWorkflowEnvironmentIds()].toSorted());
   const counts = useAtomValue(jeonguWorkflowCountsAcross(envKey));
-  return { groups, ...summarizeScopeRail(groups, counts) };
+  return { groups, labels, ...summarizeScopeRail(groups, counts, labels) };
 }
 
 function useRailModel() {

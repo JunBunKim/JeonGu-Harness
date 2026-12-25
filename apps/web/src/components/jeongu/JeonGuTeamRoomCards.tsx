@@ -8,6 +8,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import * as Review from "../workflows/reviewCard.logic";
 import type { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
+import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
 import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
 
 const pill = "max-w-full rounded-xl wrap-anywhere bg-muted px-3 py-1";
@@ -16,7 +17,8 @@ const tile = (id: string) =>
   `grid size-6 place-items-center rounded-lg border border-background text-2xs font-bold ${scopeAccent(id)}`;
 const coordinator = (bots: Bot[]) => bots.find((b) => b.primary);
 
-export function TeamHeading({ bots, title }: { bots: Bot[]; title: string }) {
+export function TeamHeading(p: { bots: Bot[]; title: string; place: string | undefined }) {
+  const { bots, title, place } = p;
   const lead = coordinator(bots);
   return (
     <>
@@ -28,7 +30,10 @@ export function TeamHeading({ bots, title }: { bots: Bot[]; title: string }) {
         ))}
         {bots.length > 4 && <span className="pl-2 text-xs">+{bots.length - 4}</span>}
       </div>
-      <h1 className="min-w-0 truncate text-sm font-semibold"># {title}</h1>
+      <h1 className="min-w-0 text-sm font-semibold">
+        <span className="block truncate"># {title}</span>
+        <JeonGuProjectPlace place={place} />
+      </h1>
       {lead && (
         <Badge variant="info" className="hidden lg:inline-flex">
           <span className="max-w-48 truncate">1× ★ {lead.name} router</span>

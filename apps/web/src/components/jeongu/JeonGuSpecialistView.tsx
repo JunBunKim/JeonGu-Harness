@@ -1,5 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
 import { RegistryContext } from "@effect/atom-react";
+import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { atomCommandFailureMessage, executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { AuthFilesystemWriteScope } from "@t3tools/contracts/auth";
@@ -25,6 +26,7 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
 import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
 import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination";
+import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
 import { JeonGuSpecialistDirectPanel } from "./JeonGuSpecialistDirectPanel";
@@ -207,6 +209,7 @@ function SpecialistBody(
             </Badge>
           </div>
           <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+          <JeonGuProjectPlace place={p.label.place && p.label.text} />
         </SharedTooltipTrigger>
       </div>
       {decide && (
@@ -307,7 +310,7 @@ function SpecialistBody(
 
 type SpecialistProps = {
   readonly projectKey: string;
-  readonly displayName: string;
+  readonly label: ProjectLabel;
   readonly botId: string;
   readonly members: ReadonlyArray<Member>;
   readonly onCheckout: (member: Member) => void;
@@ -346,7 +349,10 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
           </Button>
         )}
         {content ?? (
-          <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{`${p.displayName} · @${p.botId}`}</h1>
+          <h1 className="min-w-0 flex-1 text-sm font-medium">
+            <span className="block truncate">{`${p.label.name} · @${p.botId}`}</span>
+            <JeonGuProjectPlace place={p.label.place} />
+          </h1>
         )}
         <Button size="xs" variant="ghost" render={backLink}>
           <ArrowLeftIcon className="size-3.5" />

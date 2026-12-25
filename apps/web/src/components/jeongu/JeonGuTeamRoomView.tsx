@@ -10,6 +10,7 @@ import {
   workflowReferenceThreadId,
   type WorkflowRunNode,
 } from "@t3tools/client-runtime/workflows";
+import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type {
@@ -29,7 +30,7 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { isElectron } from "../../env";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { randomUUID } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -680,7 +681,7 @@ function TeamRoomBody({
 
 export function JeonGuTeamRoomView(p: {
   readonly projectKey: string;
-  readonly displayName: string;
+  readonly label: ProjectLabel;
   readonly members: ReadonlyArray<Member>;
   readonly lens: Room.ProjectBotLens;
   readonly onCheckout: (member: Member) => void;
@@ -692,6 +693,7 @@ export function JeonGuTeamRoomView(p: {
   const sidebar = useSidebar();
   const checkout = resolveSpecialistCheckout(p.members, p.initialEnv, p.initialRoot);
   const { member } = checkout;
+  const { name, place } = p.label;
   const panel = useJeonGuPanel(false);
   const restore = () => {
     clearSidebarAutoTuck();
@@ -701,14 +703,17 @@ export function JeonGuTeamRoomView(p: {
   const title = p.lens === "room" ? "Team Room" : p.lens === "board" ? "Board" : "Needs You";
   const header = (bots: Bot[]) => (
     <>
-      <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
+      <WorkspacePageHeader
+        electron={isElectron}
+        className={cn("gap-2 border-b", place && "h-auto! max-h-none! py-1.5")}
+      >
         {(!sidebar.open || panel.tucked) && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={restore}>
             <ChevronRightIcon className="size-3.5" />
             Sidebar
           </Button>
         )}
-        <TeamHeading bots={bots} title={`${p.displayName} ${title}`} />
+        <TeamHeading bots={bots} title={`${name} ${title}`} place={place} />
         <span className="flex-1" />
         {member && p.lens !== "needs-you" && (
           <Button size="xs" variant="outline" aria-pressed={panel.open} onClick={toggle}>

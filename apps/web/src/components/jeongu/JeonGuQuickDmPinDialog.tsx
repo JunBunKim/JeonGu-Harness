@@ -1,4 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 defers gt-react translations until post-release
+import { labelProjects } from "@t3tools/client-runtime/state/project-grouping";
 import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
 import type { BotQuickDmPin } from "@t3tools/contracts/settings";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
@@ -74,6 +75,7 @@ function teamScan(
   groups: readonly ScopeRailProjectSource[],
   environments: ReturnType<typeof useEnvironments>["presentationById"],
 ) {
+  const labels = labelProjects(groups);
   const workspaces = new Map<string, Workspace>();
   for (const group of groups) {
     if (group.archived || group.isScratch) continue;
@@ -83,10 +85,11 @@ function teamScan(
       if (member.archivedAt != null || member.isScratch || env?.connection.phase !== "connected")
         continue;
       const key = JSON.stringify([environmentId, normalizeProjectPathForComparison(cwd)]);
+      const place = Home.checkoutPlace(labels.get(group.projectKey), environmentId, cwd);
       workspaces.set(key, {
         key,
         project: group.displayName,
-        label: `${env.entry.target.label} · ${cwd}`,
+        label: `${place ?? env.entry.target.label} · ${cwd}`,
         environmentId,
         cwd,
       });

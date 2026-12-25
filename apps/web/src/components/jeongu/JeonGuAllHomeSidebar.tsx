@@ -9,6 +9,7 @@ import { Button } from "../ui/button";
 import { Dialog, DialogTrigger } from "../ui/dialog";
 import { SidebarContent, SidebarHeader, useSidebar } from "../ui/sidebar";
 import * as Home from "./jeonguBotsHome.logic";
+import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
 import { JeonGuQuickDmPinDialog } from "./JeonGuQuickDmPinDialog";
 import { useScopeSummary } from "./JeonGuScopeRail";
 import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
@@ -20,7 +21,7 @@ const pill = "ms-auto rounded-full bg-secondary px-2 py-0.5 text-2xs tabular-num
 const warning = "bg-warning/15 text-warning-foreground";
 
 export function JeonGuAllHomeSidebar() {
-  const { projects, allAttention, groups } = useScopeSummary();
+  const { projects, allAttention, groups, labels } = useScopeSummary();
   const { isMobile, setOpenMobile } = useSidebar();
   const { presentationById } = useEnvironments();
   const pins = useClientSettings((s) => s.botQuickDmPins);
@@ -77,7 +78,8 @@ export function JeonGuAllHomeSidebar() {
             const env = presentationById.get(pin.environmentId);
             const target = Home.resolvePinnedBotTarget(groups, pin);
             const envLabel = () => env?.entry.target.label ?? pin.environmentId;
-            const label = Home.formatQuickDmPinLabel(pin, target, envLabel);
+            const project = target ? labels.get(target.group.projectKey) : undefined;
+            const label = Home.formatQuickDmPinLabel(pin, target, envLabel, project);
             const key = JSON.stringify([pin.environmentId, pin.workspaceRoot, pin.botId]);
             const keep = (p: typeof pin) => !Home.isBotQuickDmPinned([pin], p);
             const glyph = cn(tile, scopeAccent(pin.botId));
@@ -89,6 +91,9 @@ export function JeonGuAllHomeSidebar() {
                   <span className="block truncate text-2xs text-muted-foreground">
                     {target?.group.displayName ?? pin.workspaceRoot}
                   </span>
+                  <JeonGuProjectPlace
+                    place={Home.checkoutPlace(project, pin.environmentId, pin.workspaceRoot)}
+                  />
                 </span>
               </>
             );

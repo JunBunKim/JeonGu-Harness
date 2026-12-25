@@ -13,6 +13,7 @@ import {
   derivePhysicalProjectKey,
   isRepositoryRootProject,
   isSubfolderOfRepositoryGroup,
+  labelProjects,
   resolveGroupDefaultProject,
   resolveScratchProjectScopeKey,
   type ProjectGroupingSettings,
@@ -451,5 +452,67 @@ describe("project pins and archives", () => {
     const partial = group({ ...local, pinnedAt: at, archivedAt: at }, other);
     expect(partial).toMatchObject({ pinned: true, archived: false });
     expect(group({ ...local, archivedAt: at }, { ...other, archivedAt: at }).archived).toBe(true);
+  });
+});
+
+describe("labelProjects", () => {
+  const at = (computer: string, workspaceRoot: string, id = computer) => ({
+    environmentId: EnvironmentId.make(id),
+    environmentLabel: computer,
+    workspaceRoot,
+  });
+  const named = (displayName: string, ...memberProjects: ReturnType<typeof at>[]) => ({
+    displayName,
+    archived: false,
+    memberProjects,
+  });
+
+  it.each([
+    [
+      "two computers",
+      [named("Site", at("Office", "C:\\Site")), named("site", at("Laptop", "C:\\Site"))],
+      ["Site (Office)", "site (Laptop)"],
+    ],
+    [
+      "folders on one computer",
+      [
+        named("Site", at("Office", "C:\\clients\\acme\\web\\Site")),
+        named("Site", at("Office", "C:\\clients\\beta\\web\\Site")),
+        named("Site", at("Office", "C:\\Site")),
+        named("Site", at("Office", "D:\\Site")),
+      ],
+      ["acme\\web", "beta\\web", "C:\\", "D:\\"].map((folder) => `Site (Office · ${folder})`),
+    ],
+    [
+      "different sets of three computers",
+      [
+        named("Site", at("A", "/Site"), at("B", "/Site"), at("C", "/Site")),
+        named("Site", at("D", "/Site"), at("E", "/Site"), at("F", "/Site")),
+      ],
+      ["Site (A + 2 more)", "Site (D + 2 more)"],
+    ],
+    [
+      "the same three computers",
+      ["one", "two"].map((dir) =>
+        named("Site", ...["A", "B", "C"].map((computer) => at(computer, `/${dir}/Site`))),
+      ),
+      ["Site (A + 2 more · one)", "Site (A + 2 more · two)"],
+    ],
+    [
+      "two computers with one name and one path",
+      [named("Site", at("PC", "/Site", "pc-1")), named("Site", at("PC", "/Site", "pc-2"))],
+      ["Site (PC · #1)", "Site (PC · #2)"],
+    ],
+    [
+      "a unique name that reads like a made label",
+      [named("Site", at("A", "/Site")), named("Site", at("B", "/Site")), named("Site (B)")],
+      ["Site (A)", "Site (B · #2)", "Site (B)"],
+    ],
+  ])("tells same-named projects apart: %s", (_case, input, expected) => {
+    const projects = input.map((project, index) => ({ ...project, projectKey: `key-${index}` }));
+    const labels = labelProjects(projects);
+    expect(projects.map(({ projectKey }) => labels.get(projectKey)?.text)).toEqual(expected);
+    // Activity reorders the list. Labels and numbers stay with their project.
+    expect(labelProjects(projects.toReversed())).toEqual(labels);
   });
 });

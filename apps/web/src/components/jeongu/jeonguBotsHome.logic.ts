@@ -1,3 +1,7 @@
+import {
+  derivePhysicalProjectKeyFromPath,
+  type ProjectLabel,
+} from "@t3tools/client-runtime/state/project-grouping";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -167,6 +171,10 @@ export function homeStage(
   return { rows, idle: projects };
 }
 
+/** Where one checkout of a project with a shared name is. Undefined when its name is enough. */
+export const checkoutPlace = (label: ProjectLabel | undefined, env: EnvironmentId, root: string) =>
+  label?.checkoutPlaces.get(derivePhysicalProjectKeyFromPath(env, root));
+
 const pinKey = (p: BotQuickDmPin) => `${p.environmentId}\0${normPath(p.workspaceRoot)}\0${p.botId}`;
 export const isBotQuickDmPinned = (pins: ReadonlyArray<BotQuickDmPin>, target: BotQuickDmPin) =>
   pins.some((p) => pinKey(p) === pinKey(target));
@@ -206,7 +214,10 @@ export const formatQuickDmPinLabel = (
   pin: BotQuickDmPin,
   resolved: ReturnType<typeof resolvePinnedBotTarget>,
   envLabel: (id: EnvironmentId) => string,
+  label?: ProjectLabel,
 ) => {
+  const place = checkoutPlace(label, pin.environmentId, pin.workspaceRoot);
+  if (label && place) return `${label.name} (${place}) · ${pin.botId}`;
   const env = envLabel(pin.environmentId);
   if (!resolved) return `${pin.botId} (${env} · ${tail(pin.workspaceRoot)})`;
   if (!resolved.disambiguate) return `${resolved.group.displayName} · ${pin.botId}`;
