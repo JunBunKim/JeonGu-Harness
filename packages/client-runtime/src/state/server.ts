@@ -6,8 +6,9 @@ import {
   thrownErrorMessage,
   withI18nMessage,
 } from "../errors/translatable.ts";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { CommandId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
+import type { ProposalCardAnswerInput } from "@t3tools/contracts/proposalCard";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
   type ServerConfig,
@@ -2323,8 +2324,8 @@ export function createServerEnvironmentAtoms<R, E>(
     answerProposalCard: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:proposal-card:answer-request",
       tag: WS_METHODS.proposalCardAnswerRequest,
-      // The press's `commandId` makes this safe: a resend returns the first result.
-      execute: (input) =>
+      // Resending needs one `commandId` per press: it returns the first result.
+      execute: (input: ProposalCardAnswerInput & { readonly commandId: CommandId }) =>
         resendAfterSocketLoss(requestGuarded(WS_METHODS.proposalCardAnswerRequest, input)),
       concurrency: {
         mode: "singleFlight",

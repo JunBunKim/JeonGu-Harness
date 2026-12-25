@@ -260,11 +260,11 @@ export function guestShareAfterCancelledSend(
   };
 }
 
-/** Guest attribution comes only from `decideGuestMessageSend`; a client cannot claim it. */
+/** Drops what a client cannot claim: guest attribution and the mark of a proposal answer. */
 export function withoutGuestAttribution<
   C extends { readonly context?: OrchestrationMessageContext | undefined },
 >(command: C): C {
-  if (command.context?.guest === undefined) return command;
-  const { guest: _guest, ...context } = command.context;
+  if (command.context === undefined) return command;
+  const { guest: _guest, proposalAnswer: _proposalAnswer, ...context } = command.context;
   return { ...command, context };
 }

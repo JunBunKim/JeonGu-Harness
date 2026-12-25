@@ -2942,9 +2942,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "This proposal is no longer waiting for an answer.",
         });
       }
-      const answered = { ...shown.card, ...decision };
+      const answered = { ...shown.card, ...decision, answeredByMessageId: command.messageId };
       yield* emitProposalCard(command, events, shown.item, answered, now);
+      // One message cannot decide a card twice.
+      cards.splice(cards.indexOf(shown), 1);
     }
+  });
+
+  /** The agent never got these messages, so the cards they answered wait again. */
+  const reopenAnsweredCards = Effect.fnUntraced(function* (
+    command: OrchestrationV2ServerCommand,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    cancelled: ReadonlyArray<Pick<OrchestrationV2ConversationMessage, "id" | "context">>,
+    now: DateTime.Utc,
+  ) {
+    const answers = cancelled.flatMap(({ id, context }) => (context?.proposalAnswer ? [id] : []));
+    if (answers.length === 0) return;
+    for (const { item, card } of yield* proposalCardItems(command, commandThreadId(command))) {
+      const { answeredByMessageId, decidedAt: _decidedAt, ...shown } = card;
+      if (answeredByMessageId === undefined || !answers.includes(answeredByMessageId)) continue;
+      yield* emitProposalCard(command, events, item, { ...shown, decision: "pending" }, now);
+    }
+  });
+
+  /** Every agent tool that writes to a thread dispatches under a mode limit; the user has none. */
+  const refuseProposalAnswerChange = Effect.fnUntraced(function* (
+    command: Pick<OrchestrationV2ServerCommand, "commandId" | "type">,
+    message: Pick<OrchestrationV2ConversationMessage, "context"> | undefined,
+    refused: "agents" | "everyone" = "agents",
+  ) {
+    if (message?.context?.proposalAnswer !== true) return;
+    if (refused === "agents" && (yield* DispatchModeLimit) === undefined) return;
+    return yield* new OrchestratorDispatchError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause: "This is the user's answer to a proposal, so only the user can change or cancel it.",
+    });
   });
 
   const emitQueuedRunCancellation = Effect.fn("Orchestrator.emitQueuedRunCancellation")(
@@ -5837,6 +5870,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} has running delegated tasks. Wait for them or cancel them before archiving.`,
       });
     }
+    const runsToCancel = (archive?.runs ?? []).filter(
+      (run) => run.status === "queued" || run.status === "preparing",
+    );
+    const messagesToCancel =
+      runsToCancel.length === 0
+        ? []
+        : (yield* loadProjectionForCommand(command, ["messages"], {
+            messageIds: runsToCancel.map((run) => run.userMessageId),
+          })).messages;
+    const queuedAnswer = messagesToCancel.find((message) => message.context?.proposalAnswer);
+    if (origin === "side-chat" && queuedAnswer && (yield* DispatchModeLimit)) return;
+    yield* refuseProposalAnswerChange(command, queuedAnswer);
     if (command.type === "thread.unarchive" && thread.archivedAt === null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -7300,9 +7345,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (command.type === "thread.archive" && archive) {
       const emitEvent = emit(events, command);
-      const runsToCancel = archive.runs.filter(
-        (run) => run.status === "queued" || run.status === "preparing",
-      );
+      yield* reopenAnsweredCards(command, events, messagesToCancel, now);
       const cancelledRuns = new Map<RunId, OrchestrationV2Run>();
       for (const run of runsToCancel) {
         const cancelled = {
@@ -14920,6 +14963,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Automatic completion deliveries cannot be promoted to Steer.",
       });
     }
+    yield* refuseProposalAnswerChange(command, queuedMessage);
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
@@ -15234,6 +15278,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Queue target ${command.beforeRunId} is not queued.`,
       });
     }
+    // A run already behind the moving one is not pushed back by the move.
+    const affected = withoutMoving
+      .slice(beforeIndex)
+      .filter((run) => queuedRuns.indexOf(run) < queuedRuns.indexOf(moving))
+      .concat(moving);
+    for (const { userMessageId } of affected) {
+      const message = projection.messages.find((candidate) => candidate.id === userMessageId);
+      yield* refuseProposalAnswerChange(command, message);
+    }
     const reordered = [
       ...automaticRuns,
       ...withoutMoving.slice(0, beforeIndex),
@@ -15295,6 +15348,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const queuedMessage = projection.messages.find(
       (candidate) => candidate.id === queuedRun.userMessageId,
     );
+    yield* refuseProposalAnswerChange(command, queuedMessage);
     const now = yield* DateTime.now;
     if (queuedMessage?.delegatedCompletion !== undefined) {
       yield* disposeDelegatedCompletionCohort({
@@ -15311,6 +15365,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     yield* emitQueuedRunCancellation({ command, events, projection, run: queuedRun, now });
+    yield* reopenAnsweredCards(command, events, queuedMessage ? [queuedMessage] : [], now);
     const emitEvent = emit(events, command);
     const guest = queuedMessage?.context?.guest;
     if (guest !== undefined) {
@@ -15439,6 +15494,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: "A guest's message cannot be edited. Cancel it instead.",
+      });
+    }
+    if (queuedMessage.context?.proposalAnswer === true) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "An answer to a proposal cannot be edited. Cancel it instead.",
       });
     }
     const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);
@@ -20180,7 +20242,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.guestMessageId === undefined
             ? undefined
             : yield* emitGuestMessageSent(command, command.guestMessageId, thread, events);
-        const dispatched =
+        const sent =
           guestSend === undefined
             ? withoutGuestAttribution(command)
             : {
@@ -20189,6 +20251,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
         yield* emitProposalDecisions(command, events);
+        // A steer the agent never read is queued again, still as the same answer.
+        const answers =
+          command.proposalDecisions?.length ||
+          (command.steerFollowUpOfRunId !== undefined && command.context?.proposalAnswer);
+        const context = { version: 1 as const, records: [], ...sent.context, proposalAnswer: true };
+        const dispatched = answers ? { ...sent, context } : sent;
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
         yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
         break;
@@ -21157,6 +21225,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const run = latestRestartContinuation(projection.runs, source);
           const target = { ...command, runId: run.id };
           if (run.status === "queued") {
+            // No person or agent is behind this stop, and only the user takes back an answer.
+            const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
+              messageIds: [run.userMessageId],
+            });
+            yield* refuseProposalAnswerChange(command, messages[0], "everyone");
             const dispatch = yield* dispatchWithReceiptEffect({
               type: "queued-run.cancel",
               commandId: command.commandId,

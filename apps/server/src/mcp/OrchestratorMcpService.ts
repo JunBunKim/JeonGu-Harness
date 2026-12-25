@@ -4200,9 +4200,16 @@ const make = Effect.gen(function* () {
             .filter((message) => message.senderThreadId === scope.thread.threadId)
             .map((message) => message.id),
         );
+        // Only the user takes back their answer to a proposal, so it stays in the held queue.
+        const answerMessageIds = new Set(
+          stopped.messages
+            .filter((message) => message.context?.proposalAnswer === true)
+            .map((message) => message.id),
+        );
         for (const run of stopped.runs) {
           if (
             run.status !== "queued" ||
+            answerMessageIds.has(run.userMessageId) ||
             (!isTaskRun(stopped, run) && !parentMessageIds.has(run.userMessageId))
           )
             continue;
@@ -5028,6 +5035,14 @@ const make = Effect.gen(function* () {
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       const key = yield* requestKey(input.clientRequestId);
       const stoppedBy = callerThread(scope);
+      const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
+      const aboveCaller = (refusal: DispatchModeRefusal) =>
+        failure(
+          refusal.mode === "runtime"
+            ? "runtime_mode_escalation_denied"
+            : "interaction_mode_escalation_denied",
+          `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
+        );
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
       if (input.stop === true) {
@@ -5045,7 +5060,6 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-        const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         const stopped = yield* Effect.gen(function* () {
           const stopped = yield* threadManagement.dispatch({
             type: "thread.stop",
@@ -5068,16 +5082,7 @@ const make = Effect.gen(function* () {
           Effect.provideService(DispatchModeLimit, { ...limits, refused }),
           Effect.catch((error) =>
             Effect.flatMap(Ref.get(refused), (refusal) =>
-              refusal === undefined
-                ? stopFailed(error)
-                : Effect.fail(
-                    failure(
-                      refusal.mode === "runtime"
-                        ? "runtime_mode_escalation_denied"
-                        : "interaction_mode_escalation_denied",
-                      `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
-                    ),
-                  ),
+              refusal === undefined ? stopFailed(error) : Effect.fail(aboveCaller(refusal)),
             ),
           ),
         );
@@ -5112,13 +5117,20 @@ const make = Effect.gen(function* () {
           ...(stoppedBy === undefined ? {} : { stoppedBy }),
         })
         .pipe(
-          Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : failure(
-                  "orchestration_error",
-                  `Unable to interrupt thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                ),
+          Effect.provideService(DispatchModeLimit, { ...limits, refused }),
+          Effect.catch((error) =>
+            Effect.flatMap(Ref.get(refused), (refusal) =>
+              Effect.fail(
+                refusal !== undefined
+                  ? aboveCaller(refusal)
+                  : isThreadManagementError(error)
+                    ? threadManagementFailure(error)
+                    : failure(
+                        "orchestration_error",
+                        `Unable to interrupt thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                      ),
+              ),
+            ),
           ),
         );
       if (result.type === "no_active_run") {
