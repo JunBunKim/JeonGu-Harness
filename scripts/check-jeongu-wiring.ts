@@ -19,8 +19,7 @@ const DEFERRED_OR_SIBLING_OWNED = [
   "settlementHolds.ts:resolveJeonGuSettlementDecision",
   "settlementHolds.ts:upsertSettlementHold",
   "settlementHolds.ts:releaseSettlementHold",
-  "standingRules.ts:renderStandingRulesDocument",
-  "standingRules.ts:mergeStandingRulesBlock",
+  "StandingRulesService.ts:layer",
 ];
 
 export function checkJeonGuWiring() {
