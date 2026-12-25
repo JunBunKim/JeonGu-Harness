@@ -590,7 +590,7 @@ function TeamRoomBody({
     const action = runAction(run, environmentId, decide);
     const selected = current?.run.runId === run.runId;
     const onSelect = (q?: WorkflowOpenQuestion, id?: string) => select(run, q, id);
-    const props = { run, questions, stale, selected, onSelect, action };
+    const props = { environmentId, run, questions, stale, selected, onSelect, action };
     return <RunCard key={run.runId} {...props} />;
   };
   return stage(

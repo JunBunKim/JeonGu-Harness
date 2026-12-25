@@ -1,8 +1,16 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
-import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
+import {
+  readWorkflowQuestion,
+  workflowCoordinatorReply,
+  workflowRequestBeyondTitle,
+} from "@t3tools/client-runtime/workflows";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowOpenQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 import { useMessages } from "gt-react";
-import type { ReactNode, ReactElement } from "react";
+import { useState, type ReactNode, type ReactElement } from "react";
+import { observeIntersection } from "../../lib/observeIntersection";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import type { Bot } from "../team/team.logic";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -79,7 +87,37 @@ export const assignedBot = ({ tags }: WorkflowRun) =>
 
 const colors = { pass: "success", fail: "error", warn: "warning" } as const;
 
+/** The recorded reason, or the Coordinator's whole reply, which only the run's steps hold. */
+function RunOutcome({ run, environmentId }: { run: WorkflowRun; environmentId: EnvironmentId }) {
+  const [seen, setSeen] = useState(false);
+  // One read per ended Coordinator mission, and only once its card is on screen.
+  const mayReply = run.status === "stopped" && assignedBot(run) === "coordinator";
+  const { data } = useEnvironmentQuery(
+    mayReply && seen
+      ? serverEnvironment.workflowRun({ environmentId, input: { runId: run.runId } })
+      : null,
+  );
+  const reply = data && workflowCoordinatorReply(run, data.steps);
+  const observe = (el: HTMLElement | null) =>
+    el && mayReply && !seen
+      ? observeIntersection(el, (entry) => entry.isIntersecting && setSeen(true))
+      : undefined;
+  return reply ? (
+    <section className="relative z-20 w-fit max-w-full space-y-1 rounded-lg border bg-background/60 p-3">
+      <h3 className="font-semibold">Coordinator’s reply</h3>
+      <p dir="auto" className="whitespace-pre-wrap">
+        {reply}
+      </p>
+    </section>
+  ) : (
+    <p ref={observe} dir="auto" className="text-muted-foreground">
+      {run.detail}
+    </p>
+  );
+}
+
 export function RunCard(p: {
+  environmentId: EnvironmentId;
   run: WorkflowRun;
   questions: readonly WorkflowOpenQuestion[];
   stale: ReturnType<typeof useLiveReviewCoverage>["isReviewCoverageInvalidated"];
@@ -88,8 +126,9 @@ export function RunCard(p: {
   action: ReactNode;
 }) {
   const m = useMessages();
-  const { run, questions } = p;
+  const { environmentId, run, questions } = p;
   const bot = assignedBot(run);
+  const request = workflowRequestBeyondTitle(run);
   const step = run.progress?.step;
   const failed = run.status === "stopped" && step?.status === "failed";
   const state = failed ? "Failed" : run.status.charAt(0).toUpperCase() + run.status.slice(1);
@@ -105,19 +144,20 @@ export function RunCard(p: {
         className="block w-fit max-w-full cursor-pointer rounded-lg bg-primary/10 px-3 py-2 text-left after:absolute after:inset-0 after:z-10"
       >
         <strong className="text-sm">{run.title || run.workflow}</strong>
-        {run.promptSummary && <span className="mt-1 block">{run.promptSummary}</span>}
+        {request && <span className="mt-1 block">{request}</span>}
       </button>
       <details>
         <summary className="relative z-20 w-fit cursor-pointer [&>span]:mr-1">
           <Badge variant={questions.length || run.status === "paused" ? "warning" : "secondary"}>
             {status}
           </Badge>
-          {bot && <Badge variant="info">@{bot}</Badge>} {step?.name ?? run.detail}
+          {bot && <Badge variant="info">@{bot}</Badge>} {step?.name}
         </summary>
         <p className="mt-1 text-muted-foreground">
-          {run.workflow} · {run.runId} {step && run.detail}
+          {run.workflow} · {run.runId}
         </p>
       </details>
+      {run.detail && <RunOutcome run={run} environmentId={environmentId} />}
       {questions.map((q) => {
         const review = Review.parseReviewCardData(q.request);
         if (!review) return null;

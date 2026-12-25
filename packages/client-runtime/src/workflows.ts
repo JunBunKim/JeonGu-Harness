@@ -479,6 +479,34 @@ export function allWorkflowRunNodes(groups: WorkflowRunGroups): ReadonlyArray<Wo
   ]);
 }
 
+/** What a run was asked, or null when its title already says all of it. */
+export function workflowRequestBeyondTitle(
+  run: Pick<WorkflowRun, "title" | "promptSummary">,
+): string | null {
+  const words = (value: string) => value.trim().replace(/\s+/g, " ");
+  const { promptSummary = "", title } = run;
+  return words(promptSummary) === words(title) ? null : text(promptSummary);
+}
+
+/**
+ * A bot team Coordinator's whole reply, when the run ended by giving it. Null when the run ended
+ * some other way, or when the server cut the step's result short and what is left is only text.
+ */
+export function workflowCoordinatorReply(
+  run: Pick<WorkflowRun, "detail" | "endedAt">,
+  steps: ReadonlyArray<Pick<WorkflowStep, "kind" | "result">>,
+): string | null {
+  const route = steps.findLast((step) => step.kind === "agent")?.result;
+  const action = field(route, "action");
+  const reason = text(field(route, "reason"));
+  const brief = text(field(route, "brief"));
+  // The team script stops with the route's own reason only when the Coordinator had the last word.
+  if (action !== "noop" && action !== "ask_human") return null;
+  if (run.endedAt === null || reason === null || reason !== run.detail) return null;
+  if (brief === null || reason.includes(brief)) return reason;
+  return brief.includes(reason) ? brief : `${reason}\n\n${brief}`;
+}
+
 export type WorkflowListTab = "needs-you" | "running" | "all";
 
 /**
