@@ -11,6 +11,7 @@ import type * as Statement from "effect/sql/Statement";
 
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { isSamePath } from "./reviewTransfer.ts";
 
 /** Where a thread reopens after storage cleanup removes its worktree. */
@@ -21,13 +22,6 @@ interface CleanedWorktree {
   readonly worktreePath: string;
   readonly branch: string;
   readonly commit: string;
-}
-
-/** Whose record to retire. An expected value keeps a record that a later cleanup saved elsewhere. */
-export interface RetiredThread {
-  readonly threadId: ThreadId;
-  readonly expectedProjectId?: ProjectId | undefined;
-  readonly expectedWorktreePath?: string | undefined;
 }
 
 class WorktreeRecoverySaveError extends Schema.TaggedError<WorktreeRecoverySaveError>()(
@@ -318,20 +312,16 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
     yield* deleteRecord(saved);
   }, Effect.uninterruptible);
 
-  const findRecord = Effect.fn("WorktreeRecovery.findRecord")(function* (thread: RetiredThread) {
-    const [saved] = yield* readRecords(sql`thread_id = ${thread.threadId}`);
-    const { expectedProjectId, expectedWorktreePath } = thread;
-    return (expectedProjectId === undefined || saved?.projectId === expectedProjectId) &&
-      (expectedWorktreePath === undefined || saved?.worktreePath === expectedWorktreePath)
-      ? saved
-      : undefined;
-  });
-
-  /** Ends the recovery of a thread that moved or was deleted, without restoring it. */
-  const retireForThread = Effect.fn("WorktreeRecovery.retireForThread")(function* (
-    saved: CleanedWorktree,
-  ) {
+  const retireUnrestored = Effect.fnUntraced(function* (saved: CleanedWorktree) {
     if (!(yield* recorded(saved))) return;
+    const [live] = yield* sql<{ worktreePath: string | null }>`
+      SELECT payload_json ->> 'worktreePath' AS "worktreePath"
+      FROM orchestration_v2_projection_threads
+      WHERE thread_id = ${saved.threadId} AND project_id = ${saved.projectId}
+        AND deleted_at IS NULL
+    `;
+    // The thread came back before this ran, so it still reopens on the commit.
+    if (isSamePath(live?.worktreePath ?? "", saved.worktreePath)) return;
     const cwd = saved.repository;
     const ref = yield* recoveryRef(saved.threadId);
     // A deleted repository took its refs along.
@@ -347,6 +337,32 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
     yield* retire({ ...saved, cwd, ref, hasRef: listed !== "" });
   }, Effect.uninterruptible);
 
+  /**
+   * Ends the recoveries `findSaved` would read that a queued effect still has to retire, because
+   * their thread moved or was deleted. Takes the workspace lease of each.
+   */
+  const retireLeft = Effect.fn("WorktreeRecovery.retireLeft")(
+    function* (thread: { readonly id: ThreadId; readonly worktreePath: string | null }) {
+      const left = yield* readRecords(sql`
+        (thread_id = ${thread.id} OR worktree_path = ${thread.worktreePath}) AND EXISTS (
+          SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+          WHERE effect.thread_id = jeongu_worktree_recoveries.thread_id
+            AND status IN ('pending', 'running') AND effect_type = 'worktree-recovery.retire'
+            AND ifnull(payload_json ->> 'expectedProjectId', project_id) = project_id
+            AND ifnull(payload_json ->> 'expectedWorktreePath', worktree_path) = worktree_path
+        )
+      `);
+      for (const saved of left)
+        yield* withWorkspaceLease(path.resolve(saved.worktreePath), retireUnrestored(saved));
+    },
+    (effect, { id: threadId }) =>
+      Effect.catch(effect, (cause) =>
+        Effect.flatMap(recoveryRef(threadId), (ref) =>
+          Effect.fail(new WorktreeRecoveryUnverifiedError({ threadId, ref, cause })),
+        ),
+      ),
+  );
+
   return {
     hasUnretired,
     protect,
@@ -355,7 +371,6 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
     isRestored,
     isClaimed,
     retire,
-    findRecord,
-    retireForThread,
+    retireLeft,
   };
 });

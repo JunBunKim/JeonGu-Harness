@@ -1,6 +1,5 @@
 import { ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
-import type { GitCommandError } from "@t3tools/contracts/git";
 import type { Project } from "@t3tools/contracts/project";
 import { type TerminalCwdNotFoundError, TerminalCwdStatError } from "@t3tools/contracts/terminal";
 import * as Context from "effect/Context";
@@ -13,14 +12,12 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
-import type * as SqlError from "effect/sql/SqlError";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import {
   isWorktreeRecoveryConflict,
   makeWorktreeRecovery,
-  type RetiredThread,
   type WorktreeRecoveryConflict,
   WorktreeRecoveryOccupiedError,
   WorktreeRecoveryUnverifiedError,
@@ -561,13 +558,10 @@ export class ThreadWorktreeRestore extends Context.Service<
       thread: WorktreeThread,
       options: { readonly keepLeftovers: boolean },
     ) => Effect.Effect<Effect.Effect<void, RestoreError> | null, WorktreeRecoveryConflict>;
-    /**
-     * Gives up the commit storage cleanup saved, once the thread moved or was deleted. Does nothing
-     * when none was saved. Takes the saved worktree's workspace lease.
-     */
-    readonly retireSavedForThread: (
-      thread: RetiredThread,
-    ) => Effect.Effect<void, GitCommandError | SqlError.SqlError | PlatformError.PlatformError>;
+    /** Drops what cleanup saved for a workspace a thread left. Must precede the caller's lease. */
+    readonly retireLeft: (
+      thread: Pick<WorktreeThread, "id" | "worktreePath">,
+    ) => Effect.Effect<void, WorktreeRecoveryConflict>;
     /** Records that a recreated checkout still needs its setup. */
     readonly markSetupPending: (worktreePath: string) => Effect.Effect<void>;
     /** A checkout this service recreated whose setup has not succeeded yet. */
@@ -642,34 +636,26 @@ export const layerThreadWorktreeRestore = Layer.effect(
       Effect.uninterruptible,
     );
     const findSavedWorktree = yield* makeFindSavedWorktree;
-    const recovery = yield* makeWorktreeRecovery;
+    const { retireLeft } = yield* makeWorktreeRecovery;
     return {
-      restore: Effect.fn("ThreadWorktreeRestore.restore")((thread: WorktreeThread) =>
-        thread.worktreePath === null
+      restore: Effect.fn("ThreadWorktreeRestore.restore")(function* (thread: WorktreeThread) {
+        yield* retireLeft(thread);
+        yield* thread.worktreePath === null
           ? restoreLeased(thread)
-          : withWorkspaceLease(path.resolve(thread.worktreePath), restoreLeased(thread)),
-      ),
+          : withWorkspaceLease(path.resolve(thread.worktreePath), restoreLeased(thread));
+      }),
       restoreLeased,
       findSavedRestore,
       restoreSaved: Effect.fn("ThreadWorktreeRestore.restoreSaved")(function* (
         thread: WorktreeThread,
       ) {
+        yield* retireLeft(thread);
         // Only a hint: it can catch cleanup halfway, and leasing every launch would wait for a push.
         const found = yield* findSavedWorktree(thread).pipe(Effect.orElseSucceed(() => undefined));
         if (found === null || thread.worktreePath === null) return;
         yield* withWorkspaceLease(path.resolve(thread.worktreePath), restoreLeased(thread));
       }),
-      retireSavedForThread: Effect.fn("ThreadWorktreeRestore.retireSavedForThread")(function* (
-        thread: RetiredThread,
-      ) {
-        const saved = yield* recovery.findRecord(thread);
-        if (saved === undefined) return;
-        // Checks the record again: a restore holding the lease may have retired it.
-        yield* withWorkspaceLease(
-          path.resolve(saved.worktreePath),
-          recovery.retireForThread(saved),
-        );
-      }),
+      retireLeft,
       markSetupPending,
       pendingSetup: Effect.fn("ThreadWorktreeRestore.pendingSetup")(function* ({
         projectId,

@@ -729,22 +729,17 @@ export const layerExecutor: Layer.Layer<
               ),
             );
           }
-          case "worktree-recovery.retire": {
-            const { threadId } = effect;
-            const { expectedProjectId, expectedWorktreePath } = effect.request;
-            return resourceCleanup
-              .retireWorktreeRecovery({ threadId, expectedProjectId, expectedWorktreePath })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestrationEffectExecutionError({
-                      effectId: effect.id,
-                      effectType: effect.request.type,
-                      cause,
-                    }),
-                ),
-              );
-          }
+          case "worktree-recovery.retire":
+            return resourceCleanup.retireWorktreeRecovery(effect.threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
           case "thread-content.purge":
             return projectionMaintenance.purgeDeletedThread(effect.threadId).pipe(
               Effect.asVoid,

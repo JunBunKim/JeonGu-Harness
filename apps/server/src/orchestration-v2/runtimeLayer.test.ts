@@ -6036,7 +6036,18 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
           const refs = yield* git(repo, "for-each-ref", "--format=%(objectname)", ref);
           return [rows.map(({ sha }) => sha), refs.split("\n").toSorted()];
         });
+        const switchTo = (branch: string, worktreePath: string | null) =>
+          orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: commandId(branch),
+            threadId,
+            branch,
+            worktreePath,
+          });
         if (leaving === "move") {
+          // Back in its workspace before the retirement that leaving it queued has run.
+          yield* switchTo("main", null);
+          yield* switchTo("feature", worktreePath);
           const { moveWorkspace } = yield* ThreadWorkspaceService.ThreadWorkspaceService;
           const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
           const target = { type: "directory", path: root } as const;
@@ -6057,8 +6068,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
             expectedWorktreePath: worktreePath,
           });
         } else if (leaving === "checkout switch") {
-          const main = { branch: "main", worktreePath: null };
-          yield* orchestrator.dispatch({ type: "thread.metadata.update", ...leave, ...main });
+          yield* switchTo("main", null);
         } else {
           const sideId = ThreadId.make(`${leaving}:side`);
           yield* orchestrator.dispatch({
@@ -6072,10 +6082,10 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
           });
           yield* clean(sideId, "side");
           yield* orchestrator.dispatch({ type: "thread.delete", ...leave });
+          yield* worker.drain();
+          return assert.deepEqual(yield* saved, [[sibling], [sibling]]);
         }
-        if (leaving !== "move") yield* worker.drain();
-        assert.deepEqual(yield* saved, [[sibling], [sibling]]);
-        if (leaving === "deletion") return;
+        // Sent before the queued retirement ran.
         const threads = yield* ThreadManagementService.ThreadManagementService;
         yield* threads.sendToThread({
           projectId,
@@ -6087,6 +6097,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
           mode: "queue",
           ...by,
         });
+        assert.deepEqual(yield* saved, [[sibling], [sibling]]);
       }).pipe(Effect.scoped),
   );
 

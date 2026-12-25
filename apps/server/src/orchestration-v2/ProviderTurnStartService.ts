@@ -4213,6 +4213,8 @@ export const layer: Layer.Layer<
           const admissionValid = admission?.valid;
           let policyPaths: ReadonlyArray<string> = [];
           const withLease = Effect.gen(function* () {
+            // One that fails keeps its record, which the restore below refuses.
+            yield* Effect.ignore(worktreeRestore.retireLeft(thread), { log: true });
             const project =
               thread.worktreePath === null
                 ? yield* projects

@@ -563,25 +563,30 @@ it.effect("restores a cleaned thread at its saved commit after the branch is los
 
 it.effect("retires only the record a thread left, after a crash or without its repository", () =>
   Effect.gen(function* () {
-    const { fs, workspaceRoot, worktreePath, git, restore, thread, clean, saved } =
+    const { fs, sql, workspaceRoot, worktreePath, git, restore, thread, clean, saved } =
       yield* cleanedFixture;
-    const { id: threadId, projectId } = thread;
+    const moved = { ...thread, worktreePath: null };
+    const leave = (id: string, payload: object) => sql`
+      INSERT INTO orchestration_v2_effect_outbox (effect_id, command_id, thread_id, effect_type,
+        payload_json, status, available_at, created_at, updated_at)
+      VALUES (${id}, ${id}, ${thread.id}, 'worktree-recovery.retire', ${JSON.stringify(payload)},
+        'pending', '', '', '')
+    `;
     const before = yield* saved;
-    for (const stale of [
-      { expectedProjectId: projectId, expectedWorktreePath: `${worktreePath}-before` },
-      { expectedProjectId: ProjectId.make("before"), expectedWorktreePath: worktreePath },
-    ]) {
-      yield* restore.retireSavedForThread({ threadId, ...stale });
-      assert.deepEqual(yield* saved, before);
-    }
+    yield* leave("path", { expectedWorktreePath: `${worktreePath}-before` });
+    yield* leave("project", { expectedProjectId: "before" });
+    const unexplained = yield* Effect.flip(restore.restore(moved));
+    assert.equal(unexplained._tag, "WorktreeRecoveryUnverifiedError");
+    assert.deepEqual(yield* saved, before);
     const refs = ["for-each-ref", "--format=%(refname)", "refs/t3/worktree-recovery/"];
     yield* git(workspaceRoot, ["update-ref", "-d", yield* git(workspaceRoot, refs)]);
-    const expected = { expectedProjectId: projectId, expectedWorktreePath: worktreePath };
-    yield* restore.retireSavedForThread({ threadId, ...expected });
+    yield* leave("left", { expectedWorktreePath: worktreePath });
+    yield* restore.restore(moved);
     assert.deepEqual((yield* saved).records, []);
-    yield* clean(threadId, worktreePath, "again");
+    yield* clean(thread.id, worktreePath, "again");
     yield* fs.rename(workspaceRoot, `${workspaceRoot}-gone`);
-    yield* restore.retireSavedForThread({ threadId });
+    // Another thread opening the same folder.
+    yield* restore.retireLeft({ id: ThreadId.make("next"), worktreePath });
     yield* fs.rename(`${workspaceRoot}-gone`, workspaceRoot);
     assert.deepEqual((yield* saved).records, []);
   }).pipe(Effect.provide(layerTest)),

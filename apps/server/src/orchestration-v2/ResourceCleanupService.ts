@@ -45,7 +45,7 @@ export class ResourceCleanupService extends Context.Reference<{
     attachmentIds: ReadonlyArray<string>,
   ) => Effect.Effect<void, ResourceCleanupError>;
   readonly retireWorktreeRecovery: (
-    ...args: Parameters<ThreadWorktreeRestore["Service"]["retireSavedForThread"]>
+    threadId: ThreadId,
   ) => Effect.Effect<void, ResourceCleanupError>;
 }>("t3/orchestration-v2/ResourceCleanupService", {
   defaultValue: () => ({
@@ -70,17 +70,15 @@ export const layer = Layer.effect(
     const worktreeRestore = yield* ThreadWorktreeRestore;
     return {
       retireWorktreeRecovery: Effect.fn("ResourceCleanupService.retireWorktreeRecovery")(
-        function (thread) {
-          const { threadId } = thread;
-          return worktreeRestore
-            .retireSavedForThread(thread)
+        (threadId: ThreadId) =>
+          worktreeRestore
+            .retireLeft({ id: threadId, worktreePath: null })
             .pipe(
               Effect.mapError(
                 (cause) =>
                   new ResourceCleanupError({ operation: "worktree-recovery", threadId, cause }),
               ),
-            );
-        },
+            ),
       ),
       cleanupScheduledTasks: Effect.fn("ResourceCleanupService.cleanupScheduledTasks")(function (
         threadId: ThreadId,
