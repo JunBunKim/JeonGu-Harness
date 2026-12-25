@@ -7,13 +7,14 @@ export type ProposalReplyReading =
   | { readonly kind: "none" };
 type CardLike = { readonly decision: string };
 export type ProposalReplyTurnItemRowLike<C extends CardLike = CardLike, I = string, R = string> = {
-  readonly visibility?: "local" | "inherited" | undefined;
+  readonly visibility?: "local" | "inherited" | "synthetic" | undefined;
   readonly item: {
     readonly id: I;
     readonly threadId: string;
     readonly runId: R | null;
     readonly type: string;
-    readonly createdAt?: string | null | undefined;
+    /** When it was shown. `updatedAt` moves when the card's review is checked again. */
+    readonly startedAt?: string | null | undefined;
     readonly proposalCard?: C | undefined;
   };
 };
@@ -37,7 +38,8 @@ const YES_RE =
   /^(?:approved?|i\s+approve|yes|yeah|yep|okay|ok|sure|go\s+ahead|do\s+it|just|run)(?=$|[\s,:;.!\-–—])/i;
 
 function stripQuotedParts(text: string) {
-  const lines = text.split(/\r?\n/);
+  // Clients put Claude's effort prefix here. A reply chip stays: its words may answer that message.
+  const lines = text.replace(/^\s*Ultrathink:\n/, "").split(/\r?\n/);
   const kept = lines.filter((l) => !/^\s*>/.test(l));
   const plain = kept.join("\n");
   let [cursor, out] = [0, ""];
@@ -85,11 +87,14 @@ export function selectListeningProposalCards<C extends CardLike, I = string, R =
   readonly threadId: string;
   readonly items: ReadonlyArray<ProposalReplyTurnItemRowLike<C, I, R>>;
   readonly runtimeRequests?: ReadonlyArray<{ readonly kind: string; readonly status: string }>;
-  readonly heldQueuedUserMessages?: ReadonlyArray<{ readonly createdAt?: string | null }>;
+  /** Secret requests are on the thread shell, not in `runtimeRequests`. */
+  readonly hasPendingSecretRequest?: boolean;
+  readonly heldQueuedUserMessages: ReadonlyArray<{ readonly createdAt?: string | null }>;
 }): ReadonlyArray<ListeningProposalCardLike<C, I, R>> {
+  if (input.hasPendingSecretRequest) return [];
   if (input.runtimeRequests?.some((r) => r.status === "pending" && r.kind !== "dynamic_tool_call"))
     return [];
-  const held = input.heldQueuedUserMessages ?? [];
+  const held = input.heldQueuedUserMessages;
   if (held.some((m) => !m.createdAt)) return [];
   let [latestRunId, lastUser]: [R | null, number] = [null, -1];
   for (let i = 0; i < input.items.length; i += 1) {
@@ -111,7 +116,7 @@ export function selectListeningProposalCards<C extends CardLike, I = string, R =
       continue;
     if (
       held.length &&
-      (!item.createdAt || held.some((m) => atOrAfter(m.createdAt!, item.createdAt!)))
+      (!item.startedAt || held.some((m) => atOrAfter(m.createdAt!, item.startedAt!)))
     )
       continue;
     out.push({ turnItemId: item.id, runId: latestRunId, card });

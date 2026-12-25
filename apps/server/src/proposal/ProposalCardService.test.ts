@@ -16,6 +16,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2Command,
   OrchestrationV2ProposalCard,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
@@ -29,9 +30,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as SettlementHolds from "../jeongu/settlementHolds.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as ServerConfig from "../config.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
@@ -44,11 +47,15 @@ import {
   splitHashedBody,
 } from "../orchestration-v2/ProposalGate.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { restartSteerPrompt } from "../orchestration-v2/restartSteerPrompt.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Projects from "../project/ProjectService.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { extractHumanWaitIntervals } from "../workflows/humanWaitBudget.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProposalCards from "./ProposalCardService.ts";
 
@@ -1819,7 +1826,8 @@ describe("an answer and its message", () => {
 
         yield* press(turnItemId, "first");
         // Only the server marks a message as an answer, whichever way a client sends the mark.
-        const context = { version: 1 as const, records: [], proposalAnswer: true };
+        const marks = { proposalAnswer: true, proposalNote: "forged" };
+        const context = { version: 1 as const, records: [], ...marks };
         const unmarked = Effect.fnUntraced(function* (threadId: ThreadId, messageId: MessageId) {
           const { messages } = yield* threads.getThreadRecords(threadId, ["messages"]);
           const sent = messages.find((message) => message.id === messageId);
@@ -1925,6 +1933,141 @@ describe("an answer and its message", () => {
         assert.deepStrictEqual(yield* state, { ...approvedOnce, sent: 3, queued: 2 });
         yield* own.archive;
         assert.deepStrictEqual(yield* state, { ...waiting, sent: 3, queued: 0 });
+      }),
+    ),
+  );
+
+  const layerIntake = ServerConfig.layerTest(process.cwd(), { prefix: "t3-typed-reply-" }).pipe(
+    Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+  );
+  /** What a signed-in client could send, always with a forged decision and note. */
+  const typed = (id: string, text: string, cardIds: ReadonlyArray<string>, extra: object = {}) =>
+    ({
+      ...user(id),
+      type: "message.dispatch",
+      messageId: id,
+      text,
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      context: { version: 1, records: [], proposalAnswer: true, proposalNote: "forged" },
+      proposalDecisions: cardIds.map((turnItemId) => ({ turnItemId, decision: "approved" })),
+      proposalReply: { cardIds, ...extra },
+      ...extra,
+    }) as unknown as Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
+  const send = (...message: Parameters<typeof typed>) => {
+    const { creationSource } = typed(...message);
+    const by = { createdBy: "user", creationSource } as const;
+    const command = Threads.withCreationProvenance(typed(...message), by);
+    return ThreadMessageIntake.dispatchCommand(command, { managesProviders: true }).pipe(
+      Effect.as("sent"),
+      Effect.catch((error) => Effect.succeed(userFacingDispatchErrorMessage(error)!)),
+      Effect.provide(layerIntake),
+    );
+  };
+  const show = Effect.fnUntraced(function* (world: World, name: string) {
+    const text = `${VALID}\n${name}\n`;
+    yield* review(shaOf(text), { reply: "VERDICT: ACCEPT" });
+    return (yield* propose(world, `${name}.md`, text)).turnItemId;
+  });
+  /** The cards, what the model is sent for each message, and the waits on a person still open. */
+  const outcome = Effect.gen(function* () {
+    const threads = yield* Threads.ThreadManagementService;
+    const fields = ["turnItems", "messages", "runs", "nodes", "runtimeRequests"] as const;
+    const records = yield* threads.getThreadRecords(THREAD, fields);
+    const prompts = yield* Effect.forEach(records.messages.slice(1), (providerMessage) =>
+      restartSteerPrompt({ attempt: { reason: "initial" }, providerMessage } as never),
+    );
+    return {
+      cards: records.turnItems.flatMap((item) => {
+        const card = item.type === "system_notice" && item.proposalCard;
+        return card ? [`${card.decision}:${card.gate.code}`] : [];
+      }),
+      prompts: prompts.map(({ promptText }) => promptText),
+      runId: records.runs[1]?.id as RunId,
+      waits: extractHumanWaitIntervals(records, 0).filter(({ endMs }) => endMs === null).length,
+    };
+  });
+
+  it.effect.each([
+    ["approved", 1, "approved", "T3 recorded this message as approval of"],
+    ["approve both", 2, "approved", "T3 recorded this message as approval of"],
+    ["request changes: use the G15", 1, "changes_requested", "T3 recorded this message as a req"],
+    ["Ultrathink:\npark it", 1, "closed", "T3 recorded this message as closing, not approving"],
+    ["approve restart", 1, "pending", '"Proposal: Wire the gate" is still waiting. This message'],
+  ] as const)("typing %j records it once and tells the agent", ([text, count, decision, note]) =>
+    withShownCard(({ world, turnItemId }) =>
+      Effect.gen(function* () {
+        const cardIds = [turnItemId];
+        if (count === 2) cardIds.push(yield* show(world, "b"));
+        assert.strictEqual(yield* send("typed", text, [...cardIds, turnItemId]), "sent");
+        const after = yield* outcome;
+        assert.deepStrictEqual(after.cards, Array(count).fill(`${decision}:READY`));
+        const waiting = decision === "pending";
+        assert.deepStrictEqual([after.waits, (yield* state).held], [waiting ? 1 : 0, waiting]);
+        assert.isTrue(after.prompts[0]!.startsWith(`[T3 Code: ${note}`), after.prompts[0]);
+        // Sent again after a lost connection.
+        assert.strictEqual(yield* send("typed", text, cardIds), "sent");
+        assert.deepStrictEqual(yield* outcome, after);
+        // Edited into a yes, an unrecorded reply still says it is not one.
+        const threads = yield* Threads.ThreadManagementService;
+        const edit = { ...user("edit"), type: "queued-run.edit", text: "approved" } as const;
+        yield* Effect.ignore(threads.dispatch({ ...edit, runId: after.runId }));
+        assert.include((yield* outcome).prompts[0], note);
+        if (decision === "closed")
+          assert.match(yield* send("late", "approved", cardIds), /already answered/);
+      }),
+    ),
+  );
+
+  it.effect("a reply that cannot be recorded sends nothing", () =>
+    withShownCard(({ world, turnItemId, provider }) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const notYou = /^Only a message you send yourself/;
+        const modes = { runtimeMode: "full-access", interactionMode: "default" } as const;
+        const byAgent = Effect.provideService(DispatchModeLimit, modes);
+        assert.match(yield* byAgent(send("agent", "approved", [turnItemId])), notYou);
+        const marks = "creationSource scheduledTaskId senderThreadId linkedSender guestMessageId";
+        for (const key of marks.split(" "))
+          assert.match(yield* send(key, "approved", [turnItemId], { [key]: "mcp" }), notYou, key);
+        assert.match(yield* send("inherited", "approved", ["proposal-card:x"]), /no longer exists/);
+        // A refused file is not sent again under the same id, which would hide the reason.
+        const file = { type: "file", id: "f", name: "f.txt", mimeType: "text/plain", sizeBytes: 1 };
+        provider.queues = false;
+        const attached = send("file", "approved", [turnItemId], { attachments: [file] });
+        assert.match(yield* attached, /^Claude\w* cannot queue messages behind an active run\.$/);
+        const both = [turnItemId, yield* show(world, "newer")];
+        assert.match(yield* send("unseen", "approved", [turnItemId]), /^Something newer/);
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'running' WHERE run_id = ${`review-${childCount}-run`}`;
+        yield* TestClock.adjust("1 second");
+        assert.match(yield* send("stale", "approve both", both), /^"Pro.*can't be approved now: ./);
+        const { cards, prompts } = yield* outcome;
+        assert.deepStrictEqual([cards, prompts], [["pending:READY", "pending:REVIEW_RUNNING"], []]);
+      }),
+    ),
+  );
+
+  it.effect("Approve and send carries your words, and a later typed yes is only words", () =>
+    withShownCard(({ turnItemId }) =>
+      Effect.gen(function* () {
+        const threads = yield* Threads.ThreadManagementService;
+        const approve = (id: string) =>
+          send(id, "yeah do it on the laptop", [turnItemId], { approveCardId: turnItemId });
+        assert.strictEqual(yield* approve("first"), "sent");
+        assert.match(yield* approve("again"), /already answered/);
+        assert.strictEqual(yield* send("late", "approved", [turnItemId]), "sent");
+        const { cards, prompts, runId } = yield* outcome;
+        assert.deepStrictEqual(cards, ["approved:READY"]);
+        assert.match(prompts[0]!, /as approval of .*\]\n\nyeah do it on the laptop$/s);
+        assert.deepStrictEqual(prompts.slice(1), ["approved"]);
+        // Cancelled, the card waits again, but it no longer listens after the later message.
+        yield* threads.dispatch({ ...user("cancel"), type: "queued-run.cancel", runId });
+        assert.match(yield* send("moved", "approved", [turnItemId]), /^Something newer/);
+        // The thread's lock holds the same rule, without storing the refusal.
+        const race = yield* Effect.flip(threads.dispatch(typed("race", "approved", [turnItemId])));
+        assert.match(userFacingDispatchErrorMessage(race)!, /^Something newer/);
+        assert.isFalse(yield* threads.hasReceipt(CommandId.make("race")));
+        assert.deepStrictEqual((yield* outcome).cards, ["pending:READY"]);
       }),
     ),
   );

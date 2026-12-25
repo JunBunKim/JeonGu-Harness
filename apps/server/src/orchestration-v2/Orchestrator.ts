@@ -78,6 +78,7 @@ import {
   WORKSPACE_MISSING_ERROR_CODE,
 } from "@t3tools/contracts/orchestrationV2";
 import { orchestratorMcpQuestionBlocksSend } from "@t3tools/contracts/orchestratorMcp";
+import { ProposalCardAnswerError } from "@t3tools/contracts/proposalCard";
 import { ProviderInstanceId, type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   ProviderInteractionMode,
@@ -257,6 +258,7 @@ import {
   decideGuestShareCommand,
   type GuestShareCommand,
 } from "./GuestShareDecider.ts";
+import * as ListeningProposalCards from "./ListeningProposalCards.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
@@ -15558,6 +15560,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const editedAttachments =
       command.attachments === undefined ? {} : { attachments: command.attachments };
     const { followsThreadSelection: _followsThreadSelection, ...pinnedMessage } = queuedMessage;
+    // Edited into a yes, a reply that recorded nothing still says so.
+    const withStoredNote = <C extends Pick<typeof queuedMessage, "context">>(edited: C) =>
+      withoutGuestAttribution(edited, queuedMessage.context?.proposalNote);
     yield* emitEvent({
       type: "message.updated",
       threadId: command.threadId,
@@ -15565,7 +15570,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedRun.rootNodeId === null ? {} : { nodeId: queuedRun.rootNodeId }),
       providerInstanceId: queuedRun.providerInstanceId,
       occurredAt: now,
-      payload: withoutGuestAttribution({
+      payload: withStoredNote({
         ...(command.modelSelection === undefined ? queuedMessage : pinnedMessage),
         text: command.text,
         ...editedAttachments,
@@ -15581,7 +15586,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(queuedRun.rootNodeId === null ? {} : { nodeId: queuedRun.rootNodeId }),
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: withoutGuestAttribution({
+        payload: withStoredNote({
           ...queuedTurnItem,
           text: command.text,
           ...editedAttachments,
@@ -20242,9 +20247,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.guestMessageId === undefined
             ? undefined
             : yield* emitGuestMessageSent(command, command.guestMessageId, thread, events);
+        // ProposalCardService wrote this note, or the unread steer already carried it.
+        const own = command.proposalReply || command.steerFollowUpOfRunId ? command.context : null;
         const sent =
           guestSend === undefined
-            ? withoutGuestAttribution(command)
+            ? withoutGuestAttribution(command, own?.proposalNote)
             : {
                 ...command,
                 text: guestSend.text,
@@ -20700,6 +20707,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getThreadShell(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       if (shell !== null) yield* refuseAboveDispatchModeLimit(command, threadId, shell);
+    }
+
+    // Typed text answers only cards still listening. Not recorded as a rejection, so it can be retried.
+    if (command.type === "message.dispatch" && command.proposalReply && command.proposalDecisions) {
+      const read = ListeningProposalCards.read(projectionStore, command.threadId);
+      const listening = yield* mapDispatchError(command)(read);
+      const ids = command.proposalDecisions.map(({ turnItemId }) => turnItemId);
+      if (listening.length !== ids.length || !listening.every((c) => ids.includes(c.turnItemId))) {
+        const cause = new ProposalCardAnswerError({ reason: "not_listening" });
+        const { commandId, type: commandType } = command;
+        return yield* new OrchestratorCommandRejectedError({ commandId, commandType, cause });
+      }
     }
 
     // The run-end release can lag behind a new send; start the queue first so the send waits behind it.

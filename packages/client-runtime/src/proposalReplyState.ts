@@ -19,7 +19,8 @@ export interface SelectListeningProposalCardsInput {
   readonly threadId: ThreadId;
   readonly items: ReadonlyArray<ProposalReplyTurnItemRow>;
   readonly runtimeRequests?: ReadonlyArray<Pick<OrchestrationV2RuntimeRequest, "kind" | "status">>;
-  readonly heldQueuedUserMessages?: ReadonlyArray<{ readonly createdAt?: string | null }>;
+  readonly hasPendingSecretRequest?: boolean;
+  readonly heldQueuedUserMessages: ReadonlyArray<{ readonly createdAt?: string | null }>;
 }
 export interface ProposalComposerBanner {
   readonly kind: "approve" | "request_changes" | "close" | "waiting" | "blocked";

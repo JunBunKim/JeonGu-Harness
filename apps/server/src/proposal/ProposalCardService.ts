@@ -10,6 +10,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  type OrchestrationV2Command,
   type OrchestrationV2ProposalCard,
   type OrchestrationV2ProposalDecision,
   OrchestrationV2ProposalGateStatus,
@@ -21,6 +22,7 @@ import {
   type ProposalCardRefreshInput,
   type ProposalCardRefreshResult,
 } from "@t3tools/contracts/proposalCard";
+import { readProposalReply } from "@t3tools/shared/proposalReply";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -33,6 +35,10 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { isHumanComposerTurn } from "../jeongu/JeonGuModeStore.ts";
+import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
+import { withoutGuestAttribution } from "../orchestration-v2/GuestShareDecider.ts";
+import * as ListeningProposalCards from "../orchestration-v2/ListeningProposalCards.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
@@ -42,6 +48,18 @@ import * as ServerSettings from "../serverSettings.ts";
 import { type ProposalDraftError, readProposalDraft } from "./ProposalDraft.ts";
 
 const isPreviouslyRejected = Schema.is(Orchestrator.OrchestratorCommandPreviouslyRejectedError);
+const isRejected = Schema.is(Orchestrator.OrchestratorCommandRejectedError);
+const isAnswerError = Schema.is(ProposalCardAnswerError);
+type MessageDispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
+export type ProposalReplyError = ProposalCardAnswerError | Threads.ThreadManagementFailure;
+/** The thread's lock found other cards. Any other rejection is stored and must not be sent again. */
+const cardsChanged = (error: ProposalReplyError) =>
+  isRejected(error) && isAnswerError(error.cause) && error.cause.reason === "not_listening";
+const RECORDED = {
+  approve: ["approved", "approval of"],
+  request_changes: ["changes_requested", "a request for changes to"],
+  close: ["closed", "closing, not approving,"],
+} as const;
 
 export const CARD_PREFIX = "proposal-card:";
 
@@ -100,6 +118,10 @@ export class ProposalCardService extends Context.Service<
     readonly answer: (
       input: ProposalCardAnswerInput,
     ) => Effect.Effect<void, ProposalCardAnswerError>;
+    /** Sends the user's message, recording what it says about the cards its `proposalReply` names. */
+    readonly reply: (
+      command: MessageDispatch,
+    ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, ProposalReplyError>;
     /** Re-checks a pending card's review and records it if it changed. Never answers the card. */
     readonly refresh: (
       input: ProposalCardRefreshInput,
@@ -460,6 +482,73 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** The message to send: with the decisions it records, with a still-waiting note, or as typed. */
+  const readReply = Effect.fnUntraced(function* (command: MessageDispatch) {
+    const { cardIds: named = [], approveCardId } = command.proposalReply ?? {};
+    const cardIds = [...new Set(named)];
+    const failed = (reason: "load_failed" | "record_failed") =>
+      Effect.mapError((cause: unknown) => new ProposalCardAnswerError({ reason, cause }));
+    const { threadId } = command;
+    const listening = yield* failed("load_failed")(ListeningProposalCards.read(threads, threadId));
+    const kind = approveCardId ? "approve" : readProposalReply(command.text, cardIds.length).kind;
+    if (kind === "none") {
+      const waiting = listening.filter((shown) => cardIds.includes(shown.turnItemId));
+      const titles = waiting.map(({ card }) => `"${card.title}" is still waiting. `).join("");
+      const note = `${titles}This message is not recorded as approval.`;
+      return withoutGuestAttribution(command, titles ? note : undefined);
+    }
+    const targets = yield* Effect.forEach(cardIds, (id) => loadCard({ threadId, turnItemId: id }));
+    if (targets.some(({ card }) => card.decision !== "pending")) {
+      // A typed yes to cards the button already approved is only words now.
+      const lost = kind === "approve" && !approveCardId && listening.length === 0;
+      return lost && targets.every(({ card }) => card.decision === "approved")
+        ? withoutGuestAttribution(command)
+        : yield* fail("already_answered");
+    }
+    const exact = (ids: ReadonlyArray<string>) =>
+      ids.length === listening.length && listening.every((c) => ids.includes(c.turnItemId));
+    if (!exact(cardIds) || (approveCardId && !exact([approveCardId])))
+      return yield* fail("not_listening");
+    const [decision, as] = RECORDED[kind];
+    const [recorded, refused]: [Array<string>, Array<string>] = [[], []];
+    const proposalDecisions: Array<OrchestrationV2ProposalDecision> = [];
+    const sameFamily = { allowSameFamily: yield* allowSameFamily() };
+    for (const { card, target } of targets) {
+      const { body, draftPath, sha256, title } = card;
+      const live = yield* ProposalGate.checkDraftText(body, lookup, { draftPath, ...sameFamily });
+      const gate = gateStatus(live, yield* DateTime.now);
+      if (kind === "approve" && !(live.ok && live.sha256 === sha256)) {
+        yield* record(target, { ...card, gate }).pipe(failed("record_failed"));
+        refused.push(`"${title}" can't be approved now: ${gate.line}`);
+      }
+      recorded.push(`"${title}" (sha256=${sha256}, ${[gate.code, ...gate.families].join(", ")})`);
+      const turnItemId = TurnItemId.make(target.turnItemId);
+      proposalDecisions.push({ turnItemId, gate, decision, decidedAt: gate.checkedAt });
+    }
+    const detail = refused.join(" ");
+    if (detail)
+      return yield* new ProposalCardAnswerError({ reason: "review_not_accepted", detail });
+    const note = `T3 recorded this message as ${as} ${recorded.join(" and ")}.`;
+    return { ...withoutGuestAttribution(command, note), proposalDecisions };
+  });
+
+  const reply = Effect.fn("ProposalCardService.reply")(function* (command: MessageDispatch) {
+    if (
+      !isHumanComposerTurn(command) ||
+      command.guestMessageId !== undefined ||
+      !["web", "mobile"].includes(command.creationSource) ||
+      (yield* DispatchModeLimit) !== undefined
+    )
+      return yield* fail("not_allowed");
+    // A resend gets its first result. Cards that changed before the thread's lock are read again.
+    return yield* threads.hasAcceptedReceipt(command.commandId).pipe(
+      Effect.flatMap((sent) => (sent ? Effect.succeed(command) : readReply(command))),
+      Effect.flatMap(threads.dispatch),
+      Effect.retry({ times: 1, while: cardsChanged }),
+      answering.withPermit,
+    );
+  });
+
   /** One command, so the decision and the message that carries it are saved together or not at all. */
   const send = (
     projectId: ProjectId,
@@ -481,7 +570,7 @@ const make = Effect.gen(function* () {
       proposalDecisions: [decision],
     });
 
-  return ProposalCardService.of({ propose, answer, refresh });
+  return ProposalCardService.of({ propose, answer, reply, refresh });
 });
 
 export const layer = Layer.effect(ProposalCardService, make);
