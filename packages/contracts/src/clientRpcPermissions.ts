@@ -130,6 +130,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.proposalCardAnswerRequest]: AuthOrchestrationOperateScope,
   // Refresh records the card's re-checked review status; it never answers the card.
   [WS_METHODS.proposalCardRefresh]: AuthOrchestrationOperateScope,
+  [WS_METHODS.proposalCardListStale]: AuthOrchestrationReadScope,
   [WS_METHODS.jeonguModeSet]: AuthOrchestrationOperateScope,
   [WS_METHODS.diagnosticsGetRunDiagnostics]: AuthDiagnosticsReadScope,
 } as const;

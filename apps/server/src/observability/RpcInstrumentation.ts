@@ -156,6 +156,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.agentFeedbackAnswerRequest]: "agentFeedback",
   [WS_METHODS.proposalCardAnswerRequest]: "proposalCard",
   [WS_METHODS.proposalCardRefresh]: "proposalCard",
+  [WS_METHODS.proposalCardListStale]: "proposalCard",
   [WS_METHODS.jeonguModeGet]: "jeonguMode",
   [WS_METHODS.jeonguModeSet]: "jeonguMode",
   [WS_METHODS.diagnosticsGetRunDiagnostics]: "diagnostics",

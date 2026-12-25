@@ -2519,6 +2519,7 @@ export const layerServerConfigWsRpc = (options: {
           pastedSecretFiles: true,
           pastedSecretReferences: true,
           proposalTypedReplies: true,
+          proposalStaleList: true,
           featureFlags: {
             secretProviders: featureFlags.secretProviders,
           },
@@ -4218,6 +4219,7 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(proposalCards.refresh(input)),
             ),
+          [WS_METHODS.proposalCardListStale]: () => proposalCards.listStale(),
           [WS_METHODS.jeonguModeGet]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(jeonguModes.get(input.threadId)),

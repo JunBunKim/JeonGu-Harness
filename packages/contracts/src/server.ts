@@ -1309,6 +1309,8 @@ export const ServerConfig = Schema.Struct({
   pastedSecretReferences: Schema.optionalKey(Schema.Boolean),
   /** The server accepts `close` on a proposal card; older servers refuse the whole answer. */
   proposalTypedReplies: Schema.optionalKey(Schema.Boolean),
+  /** The server exposes `proposalCard.listStale` for reviewing pending cards with a later human reply. */
+  proposalStaleList: Schema.optionalKey(Schema.Boolean),
   scratchWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
   newProjectsRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /**

@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { CommandId, ThreadId, TurnItemId } from "./baseSchemas.ts";
+import { CommandId, IsoDateTime, ThreadId, TurnItemId } from "./baseSchemas.ts";
 
 /**
  * The user's answer to a proposal card. Plain `approve` is refused unless the server's live
@@ -33,6 +33,21 @@ export const ProposalCardRefreshResult = Schema.Struct({
   gateCode: Schema.String,
 });
 export type ProposalCardRefreshResult = typeof ProposalCardRefreshResult.Type;
+
+/** A pending proposal card in an open non-subagent thread that had a later human composer reply. */
+export const StaleProposalCard = Schema.Struct({
+  threadId: ThreadId,
+  threadTitle: Schema.String,
+  turnItemId: TurnItemId,
+  cardTitle: Schema.String,
+  startedAt: IsoDateTime,
+});
+export type StaleProposalCard = typeof StaleProposalCard.Type;
+
+export const ProposalCardListStaleResult = Schema.Struct({
+  items: Schema.Array(StaleProposalCard),
+});
+export type ProposalCardListStaleResult = typeof ProposalCardListStaleResult.Type;
 
 const PROPOSAL_CARD_FAILURE_MESSAGES = {
   load_failed: "Could not load the proposal.",
