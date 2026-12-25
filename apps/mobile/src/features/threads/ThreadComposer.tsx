@@ -13,7 +13,9 @@ import { useAtomValue } from "@effect/atom-react";
 import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
 import { pastedTextDisposition, replaceTextSelection } from "@t3tools/client-runtime/text-paste";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, MessageId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as ProposalReplies from "@t3tools/client-runtime/proposal-reply-state";
 import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -141,6 +143,11 @@ import { useSubmitAfterNativeImages } from "./useSubmitAfterNativeImages";
 import { ComposerCommandPopover } from "./ComposerCommandPopover";
 import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
+import * as ProposalBanner from "./ProposalComposerBanner";
+import type { ProposalReply } from "@t3tools/client-runtime/operations";
+import { isUnanswered, proposalApprovalAtom } from "../../state/use-thread-composer-state";
+import { useThreadStructureValue } from "../../state/use-thread-detail";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { watchShownPage } from "./threadForkNavigation";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
@@ -170,6 +177,7 @@ const NO_MACHINES: ReadonlyArray<ComposerEnvironmentCandidate> = [];
 
 export interface ThreadComposerProps {
   readonly isDraft?: boolean;
+  readonly threadDetailRef: ScopedThreadRef | null;
   readonly canOperateThread: boolean;
   readonly placeholder: string;
   /** The provider's predicted next prompt; a space typed into the empty composer inserts it. */
@@ -229,6 +237,7 @@ export interface ThreadComposerProps {
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
+    reply?: ProposalReply,
   ) => Promise<MessageId | null>;
   readonly onShowUsageLimits: (report: UsageLimitsReport | null) => void;
   readonly canSwitchProvider: boolean;
@@ -340,11 +349,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const composerOwnerKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
   const composerDraftKey = props.draftKey ?? composerOwnerKey;
   const readResetGeneration = useComposerDraftResetGeneration(composerDraftKey);
-  const {
-    text: draftMessage,
-    attachments: draftAttachments,
-    context: draftContext,
-  } = useComposerDraft(composerDraftKey);
+  const draft = useComposerDraft(composerDraftKey);
+  const { text: draftMessage, attachments: draftAttachments, context: draftContext } = draft;
   const queuedEdit = props.queuedEdit ?? null;
   const ownsActiveDraft = () =>
     props.isDraft || getQueuedRunEdit(composerOwnerKey)?.runId === queuedEdit?.edit.runId;
@@ -431,6 +437,27 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     fork: handlesFork && draftContext === undefined,
     freshSession: props.onFreshSession !== undefined && draftContext === undefined,
   });
+  const approval = useAtomValue(proposalApprovalAtom(composerOwnerKey));
+  const cards = useThreadStructureValue(
+    props.selectedThread.source.pendingRuntimeRequest?.userOnly ? null : props.threadDetailRef,
+    ProposalReplies.threadListeningProposalCards,
+  );
+  const proposalBannerFor = (draftText: string) =>
+    draftText.trim().length === 0 ||
+    draftRunsLocally ||
+    queuedEdit !== null ||
+    approval?.status === "sending" ||
+    // A message still waiting on this phone is newer than the proposals.
+    props.queueCount > 0
+      ? null
+      : ProposalReplies.deriveProposalComposerBanner({
+          listeningCards: cards,
+          draftText,
+          serverSupportsTypedReplies: props.serverConfig?.proposalTypedReplies === true,
+          isConnected: props.connectionState === "connected",
+          canOperate: props.canOperateThread,
+        });
+  const proposalBanner = proposalBannerFor(draftMessage);
   const sendPresentation = resolveComposerSendPresentation(
     {
       editingQueuedMessage: queuedEdit !== null,
@@ -708,6 +735,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const contextImports = useAtomValue(composerContextImportsAtom);
   const sendBlockedReason =
     (queuedEdit?.saving === true ? gt`Saving…` : null) ??
+    (approval?.status === "sending" ? ProposalBanner.WAITING_FOR_ANSWER : null) ??
     props.sendBlockedReason ??
     (pendingPastedTextAttachmentCount > 0 ? gt`Attaching pasted text` : null) ??
     attachmentBlockReason;
@@ -768,10 +796,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     settingsSheetPresentation.onEditorFocusChange(false);
     onEditorFocusChange?.(false);
   };
-  const handleSend = async (followUp?: ActiveTurnComposerAction) => {
+  const handleSend = async (followUp?: ActiveTurnComposerAction, approveCardId?: TurnItemId) => {
     if (isSubmissionLocked || sendBlockedReason !== null) return;
     // Native can accept a paste before the render that disables Send.
-    if (nativePasteSubmit.deferSend(followUp)) return;
+    // A deferred send goes out as an ordinary one, so an approval is dropped instead.
+    if (approveCardId ? nativePasteSubmit.isPending() : nativePasteSubmit.deferSend(followUp))
+      return;
     if (usageLimitsOffered && isUsageLimitsCommand(draftMessage) && draftAttachments.length === 0) {
       if (openUsageLimits()) onChangeDraftMessage("");
       return;
@@ -784,7 +814,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     if (
       !flushed ||
       !ownsActiveDraft() ||
-      nativePasteSubmit.deferSend(followUp) ||
+      (approveCardId ? nativePasteSubmit.isPending() : nativePasteSubmit.deferSend(followUp)) ||
       appAtomRegistry.get(composerContextImportsAtom)[composerDraftKey]
     ) {
       inFlightThreadIdsRef.current.delete(threadKey);
@@ -819,6 +849,24 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       });
       return;
     }
+    const banner = proposalBannerFor(draftAtSend.text);
+    const cardId = banner?.showApproveAndSend ? banner.attachCardIds[0] : undefined;
+    const asked = approveCardId || ProposalBanner.askedProposalCardIds.has(cardId ?? "");
+    const question = asked ? null : banner?.askFirstQuestion;
+    const refuses = approveCardId ? approveCardId !== cardId : banner?.blocksSend;
+    if (refuses || question) inFlightThreadIdsRef.current.delete(threadKey);
+    if (refuses)
+      return Dialog.alert(banner?.label ?? ProposalBanner.NOT_SENT, banner?.blockedReason ?? "");
+    if (question && cardId) {
+      const answer = (approve?: TurnItemId) => () => {
+        const { text } = getComposerDraftSnapshot(composerDraftKey);
+        if (!stillOnSourcePage() || text !== draftAtSend.text) return;
+        if (!approve) ProposalBanner.askedProposalCardIds.add(cardId);
+        void sendLatest(followUp, approve);
+      };
+      return ProposalBanner.askBeforeSending(question, answer(cardId), answer());
+    }
+    const reply = banner ? { cardIds: banner.attachCardIds, approveCardId } : undefined;
     const stillSendable = () => {
       const draft = getComposerDraftSnapshot(composerDraftKey);
       return (
@@ -830,7 +878,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         )
       );
     };
-    const sent = await settlePromise(() => onSendMessage(followUp, stillSendable));
+    const sent = await settlePromise(() => onSendMessage(followUp, stillSendable, reply));
     inFlightThreadIdsRef.current.delete(threadKey);
     if (AsyncResult.isFailure(sent)) {
       console.error("[composer] send failed", squashAtomCommandFailure(sent));
@@ -855,6 +903,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     });
   };
 
+  // The dialog outlives the render that opened it.
+  const sendLatest = useStableCallback(handleSend);
   const handleDictationSend = (followUp?: ActiveTurnComposerAction) => {
     // Native paste events can precede the render that disables Send.
     if (!canTapSend || nativePasteSubmit.isPending()) return;
@@ -957,7 +1007,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   );
 
   const compactBeforeSend =
-    props.compactBeforeSend && !showResumeAction && queuedEdit === null
+    props.compactBeforeSend && !showResumeAction && queuedEdit === null && proposalBanner === null
       ? props.compactBeforeSend
       : null;
   const compactTokens = compactBeforeSend ? formatTokens(compactBeforeSend.tokens) : null;
@@ -1086,6 +1136,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           />
         ) : null}
 
+        <ProposalBanner.ProposalComposerBanner
+          banner={proposalBanner}
+          unanswered={isUnanswered(approval, draft)}
+          disabled={!canSend || isRecordingDictation}
+          onApprove={() => void handleSend(undefined, proposalBanner?.attachCardIds[0])}
+        />
         <ComposerSurface
           animateLayout={false}
           style={{

@@ -975,6 +975,8 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     return yield* resend ? resendAfterSocketLoss(launch) : launch;
   }
 
+  const { cardIds, approveCardId } = input.proposalReply ?? {};
+  const proposalReply = cardIds && { cardIds, ...(approveCardId ? { approveCardId } : {}) };
   const requestedMode = input.dispatchMode ?? "auto";
   if (requestedMode === "start") {
     return yield* dispatchMessage(
@@ -1005,7 +1007,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
         ...(input.freshContext ? { freshContext: true } : {}),
-        ...(input.proposalReply ? { proposalReply: input.proposalReply } : {}),
+        ...(proposalReply ? { proposalReply } : {}),
         dispatchMode: { type: "start_immediately" },
       },
       resend,
@@ -1036,7 +1038,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
       ...(input.freshContext ? { freshContext: true } : {}),
-      ...(input.proposalReply ? { proposalReply: input.proposalReply } : {}),
+      ...(proposalReply ? { proposalReply } : {}),
       ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
       dispatchMode,
     },

@@ -336,6 +336,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           isEditing: editing?.runId === run.id,
           isSavingEdit,
           isGuestMessage: context?.guest !== undefined,
+          isProposalAnswer: context?.proposalAnswer === true,
           text: withoutVoiceReferences(text, context, attachments),
         });
         const title =

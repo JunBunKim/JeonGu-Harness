@@ -1,14 +1,17 @@
 import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProposalCard } from "@t3tools/contracts/orchestrationV2";
 import { isOrchestrationV2TurnItemVisible } from "@t3tools/shared/orchestrationV2Timeline";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import {
   deriveProposalComposerBanner,
   selectListeningProposalCards,
+  threadListeningProposalCards,
   type ListeningProposalCard,
   type ProposalComposerBanner,
   type ProposalReplyTurnItemRow,
 } from "./proposalReplyState.ts";
+import { v2MessageRow, v2Now, v2Projection } from "./state/orchestrationV2TestFixtures.ts";
 
 const [T1, T2] = [ThreadId.make("t1"), ThreadId.make("t2")];
 const [R1, R2] = [RunId.make("r1"), RunId.make("r2")];
@@ -34,6 +37,18 @@ type Kind = ProposalComposerBanner["kind"];
 type Want = Partial<ProposalComposerBanner>;
 
 describe("proposalReplyState", () => {
+  it("reads a thread's waiting card unless a queued message is newer or not loaded", () => {
+    const row = v2MessageRow("c", 1);
+    const notice = { type: "system_notice", runId: R1, proposalCard: card("c", "c") };
+    const listening = (hours: number, id = "m") =>
+      threadListeningProposalCards({
+        ...v2Projection,
+        runs: [{ status: "queued", userMessageId: "m" }],
+        messages: [{ id, createdBy: "user", createdAt: DateTime.add(v2Now, { hours }) }],
+        visibleTurnItems: [{ ...row, item: { ...row.item, ...notice } }],
+      } as unknown as typeof v2Projection).length;
+    expect([listening(-1), listening(1), listening(-1, "other")]).toEqual([1, 0, 0]);
+  });
   it("selects pending local cards in the latest turn without replies, queued replies, or questions", () => {
     const row = (id: string, type: string, o?: RowOpt): ProposalReplyTurnItemRow => ({
       visibility: o?.v ?? "local",

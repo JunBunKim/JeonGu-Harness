@@ -8,6 +8,7 @@ import {
   MessageId,
   type EnvironmentId,
   type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -52,7 +53,7 @@ import {
   type ThreadStructure,
   type ThreadStructureVisibleTurnItem,
 } from "@t3tools/client-runtime/state/models";
-import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import { deriveThreadTitleSeed, type ProposalReply } from "@t3tools/client-runtime/operations";
 import type { UpgradedLegacyContext } from "@t3tools/shared/composerContextLegacy";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { trimMessageText } from "@t3tools/shared/model";
@@ -116,7 +117,12 @@ import {
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandOutcomeUnknown,
+  runAtomCommand,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../lib/followUpBehavior";
 import { mobilePreferencesAtom } from "./preferences";
@@ -144,6 +150,11 @@ import {
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
+import {
+  type QueuedThreadMessage,
+  resolveQueuedThreadSettings,
+  shouldRetryThreadOutboxDelivery,
+} from "./thread-outbox-model";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
@@ -164,6 +175,116 @@ function setKeepFullHistory(threadKey: string, keep: boolean) {
 }
 
 const EMPTY_THREAD_SEQUENCE_ATOM = Atom.make(0);
+
+/** An Approve and send without an answer yet; its text stays in the draft until there is one. */
+interface ProposalApproval {
+  readonly message: QueuedThreadMessage;
+  readonly cardId: TurnItemId;
+  /** `unconfirmed`: the server may have recorded it, so it is never reported as not approved. */
+  readonly status: "sending" | "unconfirmed";
+}
+export const proposalApprovalAtom = Atom.family((_threadKey: string) =>
+  Atom.make<ProposalApproval | undefined>(undefined).pipe(Atom.keepAlive),
+);
+const approvalFor = (threadKey: string) => appAtomRegistry.get(proposalApprovalAtom(threadKey));
+const setApproval = (threadKey: string, approval?: ProposalApproval) =>
+  appAtomRegistry.set(proposalApprovalAtom(threadKey), approval);
+type Content = Pick<QueuedThreadMessage, "text" | "context" | "attachments">;
+const contentKey = ({ text, context, attachments }: Content) =>
+  JSON.stringify([trimMessageText(text), context, attachments.map(({ id }) => id)]);
+/** It is being sent, or the draft still holds what was sent. */
+export const isUnanswered = (sent: ProposalApproval | undefined, draft: Content) =>
+  sent?.status === "sending" || (!!sent && contentKey(sent.message) === contentKey(draft));
+
+/** The server has the message: it answered, or the card shows it after a reconnect. */
+function confirmProposalApproval(threadKey: string): void {
+  const message = approvalFor(threadKey)?.message;
+  if (!message) return;
+  setApproval(threadKey);
+  if (contentKey(getComposerDraftSnapshot(threadKey)) !== contentKey(message)) return;
+  clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
+  if (message.freshContext) setFreshSessionPending(threadKey, false);
+  scheduleUnusedComposerAttachmentCleanup(message.attachments);
+}
+
+const selectCards = (thread: ThreadStructure | null) =>
+  thread?.visibleTurnItems.filter(({ item }) => "proposalCard" in item) ?? [];
+/** Settles an unanswered approval once its card shows an answer, saved with the message that gave it. */
+export function settleProposalApproval(threadKey: string, rows: ReturnType<typeof selectCards>) {
+  const approval = approvalFor(threadKey);
+  const shown = rows.find(({ item }) => item.id === approval?.cardId)?.item;
+  const card = shown?.type === "system_notice" ? shown.proposalCard : undefined;
+  if (!approval || !card || card.decision === "pending") return;
+  if (card.answeredByMessageId === approval.message.messageId) confirmProposalApproval(threadKey);
+  // Answered some other way, so this approval never will be. Its text stays in the draft.
+  else if (approval.status === "unconfirmed") setApproval(threadKey);
+}
+
+/** Sends now or not at all: it never waits for a connection and never enters the outbox. */
+async function sendProposalApproval(
+  message: QueuedThreadMessage,
+  cardId: TurnItemId,
+  settings: ReturnType<typeof resolveQueuedThreadSettings>,
+  currentRuntimeMode: RuntimeMode,
+  m: M,
+) {
+  const { environmentId, threadId, commandId, messageId, createdAt } = message;
+  const threadKey = scopedThreadKey(environmentId, threadId);
+  const { runtimeMode } = settings;
+  clearThreadComposerError(threadKey);
+  const previous = approvalFor(threadKey);
+  setApproval(threadKey, { message, cardId, status: "sending" });
+  const prepared = await settlePromise(async () => {
+    const uploads = await Effect.runPromise(
+      prepareTurnAttachments({
+        environmentId,
+        attachments: message.attachments,
+        supportsImageUploads: true,
+        uploadAttachment: (attachment) => uploadComposerAttachmentShared(environmentId, attachment),
+      }),
+    );
+    if (uploads.status !== "ready") throw new Error(m(msg("An attachment could not upload.")));
+    if (runtimeMode !== currentRuntimeMode) {
+      const mode = { environmentId, input: { threadId, runtimeMode, createdAt } };
+      const set = await runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, mode);
+      if (set._tag === "Failure") throw squashAtomCommandFailure(set);
+    }
+    const { attachments } = uploads;
+    const context = uploadedComposerContext(message.context, message.attachments, attachments);
+    return { ...serializeComposerMessageForServer(message.text, context), attachments };
+  });
+  const unsent = prepared._tag === "Failure";
+  const result = unsent
+    ? prepared
+    : await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
+        environmentId,
+        input: {
+          ...settings,
+          commandId,
+          creationSource: "mobile",
+          threadId,
+          message: { messageId, role: "user", ...prepared.value },
+          createdAt,
+          dispatchMode: message.dispatchMode ?? "start",
+          ...(message.freshContext ? { freshContext: true } : {}),
+          proposalReply: { cardIds: [cardId], approveCardId: cardId },
+          waitForSession: false,
+          resendAfterSocketLoss: true,
+        },
+      });
+  if (result._tag === "Success") confirmProposalApproval(threadKey);
+  // The card can show the answer before this one arrives.
+  if (result._tag === "Success" || !approvalFor(threadKey)) return messageId;
+  const error = squashAtomCommandFailure(result);
+  // A resend can fail offline after an earlier attempt was saved: only a refusal is a "no".
+  const unknown =
+    !unsent && (isAtomCommandOutcomeUnknown(result) || shouldRetryThreadOutboxDelivery(error));
+  const reason = errorDisplayMessage(error, m) ?? m(msg("The message could not be sent."));
+  const next = unsent ? previous : undefined;
+  setApproval(threadKey, unknown ? { message, cardId, status: "unconfirmed" } : next);
+  if (!unknown) setThreadComposerError(threadKey, reason);
+  return null;
+}
 
 const selectRuntime = (structure: ThreadStructure | null) =>
   structure === null ? null : deriveThreadStructureRuntime(structure);
@@ -357,6 +478,13 @@ export function useThreadComposerState(input: {
       messages: selectedThreadMessages,
     });
   }, [hasAcknowledgedForThread, selectedThreadKey, selectedThreadSequence, selectedThreadMessages]);
+
+  const approval = useAtomValue(proposalApprovalAtom(selectedThreadKey ?? ""));
+  const rows = useThreadStructureValue(approval ? selectedThreadDetailRef : null, selectCards);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- settles an app-wide unanswered approval from the synced thread
+  useEffect(() => {
+    if (approval && selectedThreadKey) settleProposalApproval(selectedThreadKey, rows);
+  }, [approval, selectedThreadKey, rows]);
 
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const followUpBehavior = AsyncResult.isSuccess(preferencesResult)
@@ -696,6 +824,7 @@ export function useThreadComposerState(input: {
       text: string,
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
+    reply?: ProposalReply,
     onWillEnqueue?: () => void,
   ) => {
     if (
@@ -724,6 +853,8 @@ export function useThreadComposerState(input: {
     const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
     const draft = getComposerDraftSnapshot(threadKey);
     if (appAtomRegistry.get(composerContextImportsAtom)[threadKey]) return null;
+    const prior = approvalFor(threadKey);
+    if (prior?.status === "sending") return null;
     const thread = selectedThreadShell;
     const text = trimMessageText(draft.text);
     const attachments = draft.attachments;
@@ -972,20 +1103,23 @@ export function useThreadComposerState(input: {
 
     // A redirect belongs to the approval it answers; the armed session waits for the next message.
     const freshContext = beforeDispatch === undefined && isFreshSessionPending(threadKey);
-    const metadata = makeQueuedMessageMetadata();
+    const approveCardId = reply?.approveCardId;
+    // The same words sent again keep their ids, so the server accepts them once.
+    const same = isUnanswered(prior, draft) && (approveCardId ?? prior?.cardId) === prior?.cardId;
+    const metadata = (same && prior?.message) || makeQueuedMessageMetadata();
     // A fresh session drops the context a compaction would summarize. Only a send the notice
     // announced compacts, since the notice's minute clock can trail the exact deadline.
+    // A reply to a proposal must be the next message after it, so no `/compact` goes first.
     const keptFullHistory = appAtomRegistry.get(fullHistoryThreadKeysAtom)[threadKey] === true;
     const compactBeforeSend =
       compactTokens !== null &&
+      reply === undefined &&
       !freshContext &&
       followUpDispatchMode === null &&
       !keptFullHistory &&
       resumeCompactionTokens(modelSelection, text, metadata.createdAt) !== null;
     const messageId = MessageId.make(metadata.messageId);
-    onWillEnqueue?.();
-    clearThreadComposerError(threadKey);
-    const enqueuePromise = enqueueThreadOutboxMessage({
+    const message: QueuedThreadMessage = {
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
       messageId,
@@ -1001,8 +1135,18 @@ export function useThreadComposerState(input: {
           ? {}
           : { dispatchMode: followUpDispatchMode }),
       ...(freshContext ? { freshContext: true } : {}),
+      ...(reply ? { proposalReply: { cardIds: reply.cardIds } } : {}),
       createdAt: metadata.createdAt,
-    });
+    };
+    if (approveCardId) {
+      if (!serverConfig || selectedEnvironmentRuntime?.connectionState !== "connected") return null;
+      const settings = resolveQueuedThreadSettings(message, thread, serverConfig.providers);
+      return sendProposalApproval(message, approveCardId, settings, thread.runtimeMode, resolve);
+    }
+    onWillEnqueue?.();
+    clearThreadComposerError(threadKey);
+    setApproval(threadKey);
+    const enqueuePromise = enqueueThreadOutboxMessage(message);
     clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
     if (freshContext) setFreshSessionPending(threadKey, false);
     enqueuePromise.then(

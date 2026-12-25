@@ -331,6 +331,7 @@ describe("V2 environment commands", () => {
           interactionMode: "default",
           titleSeed: mode,
           dispatchMode: mode,
+          proposalReply: { cardIds: [], approveCardId: undefined } as never,
         }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
 
         expect(commands.at(-1)).toMatchObject({
@@ -338,7 +339,9 @@ describe("V2 environment commands", () => {
           titleSeed: mode,
           dispatchMode: { type: expectedType },
           ...(mode === "queue" || mode === "start" ? {} : { deliveryIntent: mode }),
+          proposalReply: { cardIds: [] },
         });
+        expect(commands.at(-1)).not.toHaveProperty("proposalReply.approveCardId");
       }
       expect(projectionRequests).toEqual([]);
     }).pipe(Effect.provide(layerTestRandom)),

@@ -61,6 +61,7 @@ const message: QueuedThreadMessage = {
   commandId: CommandId.make("command"),
   text: "Queued task",
   freshContext: true,
+  proposalReply: { cardIds: [] },
   createdAt: "2026-09-06T10:00:00.000Z",
   attachments: [
     {
@@ -93,6 +94,7 @@ describe("editing a pending message", () => {
       expect(state.draft.text).toBe("Existing draft\n\nQueued task");
       expect(state.draft.attachments).toEqual(message.attachments);
       expect(state.draft.freshContext).toBe(true);
+      expect(state.draft).not.toHaveProperty("proposalReply");
       return true;
     });
     expect(await editPendingThreadMessage(message)).toBe(true);
