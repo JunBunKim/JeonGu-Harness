@@ -27,6 +27,7 @@ import {
   type EnvironmentId,
   type ProjectId,
   type ThreadId,
+  type TurnItemId,
   MessageId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
@@ -380,12 +381,18 @@ export function sendMessage(
     readonly compactFirst?: boolean;
     /** The model the composer shows; without it, the composer's pick. */
     readonly modelSelection?: ModelSelection | null;
+    readonly proposalReply?: {
+      readonly cardIds: ReadonlyArray<TurnItemId>;
+      readonly approveCardId?: TurnItemId;
+    };
+    readonly waitForSession?: boolean;
     /** For a sender that keeps the text until then: the message may wait for a reconnect. */
     readonly onSent?: () => void;
   },
 ) {
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
   if (thread === null) return Promise.resolve(null);
+  const waitForSession = input.waitForSession ?? input.onSent !== undefined;
   const settings = appAtomRegistry.get(composerSettingsAtom(input));
   const pick = input.modelSelection ?? settings.modelSelection;
   const modelSelection =
@@ -420,7 +427,7 @@ export function sendMessage(
           runtimeMode,
           interactionMode,
           dispatchMode: "queue",
-          waitForSession: input.onSent !== undefined,
+          waitForSession,
         },
       })
     : null;
@@ -444,7 +451,9 @@ export function sendMessage(
         interactionMode,
         dispatchMode,
         ...(input.freshContext ? { freshContext: true } : {}),
-        ...(input.onSent ? { waitForSession: true, onSent: input.onSent } : {}),
+        ...(input.proposalReply ? { proposalReply: input.proposalReply } : {}),
+        ...(input.onSent ? { onSent: input.onSent } : {}),
+        waitForSession,
       },
     });
   return (

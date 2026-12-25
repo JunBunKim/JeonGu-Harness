@@ -13,6 +13,7 @@ import {
   type RunId,
   type RuntimeRequestId,
   type ThreadId,
+  type TurnItemId,
   type GuestMessageId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment, UploadChatAttachment } from "@t3tools/contracts/chatAttachment";
@@ -231,6 +232,10 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly interactionMode: ProviderInteractionMode;
   readonly bootstrap?: StartThreadBootstrap;
   readonly sourceProposedPlan?: { readonly threadId: ThreadId; readonly planId: PlanId };
+  readonly proposalReply?: {
+    readonly cardIds: ReadonlyArray<TurnItemId>;
+    readonly approveCardId?: TurnItemId;
+  };
   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
@@ -996,6 +1001,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ...(input.sourceProposedPlan === undefined
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
+        ...(input.proposalReply === undefined ? {} : { proposalReply: input.proposalReply }),
         ...(input.freshContext ? { freshContext: true } : {}),
         dispatchMode: { type: "start_immediately" },
       },
@@ -1026,6 +1032,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ...(input.sourceProposedPlan === undefined
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
+      ...(input.proposalReply === undefined ? {} : { proposalReply: input.proposalReply }),
       ...(input.freshContext ? { freshContext: true } : {}),
       ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
       dispatchMode,

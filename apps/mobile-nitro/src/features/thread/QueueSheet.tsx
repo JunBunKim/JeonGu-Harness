@@ -57,6 +57,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { useMentionedModels } from "./mentionLinks.ts";
+import { isQueuedRunEditable } from "./proposalComposerState.ts";
 import { useMissingWorkspace } from "./useThreadWorkspace.ts";
 
 type QueueTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
@@ -146,6 +147,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
     if (entry === undefined) return;
     if (action === "edit") {
       if (editBlockedReason !== null || savingEdit || isQueuedRunEditSaving(target)) return;
+      if (!isQueuedRunEditable(entry.context)) return;
       const thread = appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(target));
       const followsThreadSelection = entry.message?.followsThreadSelection === true;
       const originalText = restoreTrailingTokenSpace(
@@ -259,7 +261,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
           !busy &&
           !savingEdit &&
           !isEditing &&
-          context?.guest === undefined &&
+          isQueuedRunEditable(context) &&
           editBlockedReason === null;
         const presentation = message ? resolveUserMessagePresentation(message) : null;
         const attribution = presentation?.attribution ?? null;

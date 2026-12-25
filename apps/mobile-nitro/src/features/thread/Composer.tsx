@@ -8,7 +8,7 @@ import {
   providerSkillInstructions,
   resolveProviderSkillsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
-import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import { atomCommandFailureMessage, executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import {
   type ActiveTurnComposerAction,
   composerRunsDraftLocally,
@@ -27,6 +27,7 @@ import {
 } from "@t3tools/client-runtime/text-paste";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   type ChatAttachment,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -136,7 +137,11 @@ import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { getNativeVoice } from "../../state/voice.ts";
-import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
+import {
+  readEnvironmentScope as readScope,
+  serverEnvironment,
+  useEnvironmentScope,
+} from "../../state/server.ts";
 import { declineForSend } from "../../state/threadRequests.ts";
 import {
   armLiveActivityForThread,
@@ -152,7 +157,7 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { sendMessage } from "../../state/threads.ts";
+import { environmentThreadDetails, sendMessage } from "../../state/threads.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -162,6 +167,7 @@ import { useAppearanceTypography } from "../../ui/fonts.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
+import { Button } from "../../ui/Button.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
@@ -203,7 +209,8 @@ import {
   FOLLOW_UP_ACTION_SUBTITLE,
 } from "./sendPresentation.ts";
 import { resolveComposerSendPresentation } from "./sendPresentation.ts";
-import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import { m as mNow, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import * as Proposal from "./proposalComposerState.ts";
 import { useThreadContentInsets } from "./embedWidth.ts";
 import { PendingUserInputCard, StopOverlay } from "./RequestCards.tsx";
 import { useBarLineBeside } from "../../ui/bottomInsets.ts";
@@ -221,6 +228,10 @@ const MIN_MEASURABLE_WIDTH = 3 * FONT_SIZE;
 // An expanded draft's text clears the pill's rounded edge.
 const EXPANDED_TEXT_INSET = 14;
 const EDITOR_FILL_LAYOUT = { flex: 1 } as const;
+const NO_LISTENING_CARDS = Atom.make<ReturnType<typeof Proposal.selectListeningCards>>([]).pipe(
+  Atom.keepAlive,
+);
+const NO_PENDING_CARDS = Atom.make<ReadonlyArray<TurnItemId> | null>(null).pipe(Atom.keepAlive);
 
 type Selection = { readonly start: number; readonly end: number };
 
@@ -459,6 +470,7 @@ function ComposerNotice(props: {
   readonly detail?: string;
   readonly tone?: "danger";
   readonly onDismiss?: () => void;
+  readonly action?: React.ReactNode;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -484,6 +496,7 @@ function ComposerNotice(props: {
           </Text>
         ) : null}
       </View>
+      {props.action}
       {props.onDismiss ? (
         <Pressable
           onPress={props.onDismiss}
@@ -686,6 +699,8 @@ export const Composer = memo(function Composer(props: {
   // Changes only when the `/`, `$` or `@` word under the caret does, not on every keystroke.
   const [trigger, setTrigger] = useState<ComposerTrigger | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [askedCardIds, setAskedCardIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [unconfirmed, setUnconfirmed] = useState<Proposal.UnconfirmedNotice | null>(null);
   const [usageOpenedAt, setUsageOpenedAt] = useState<number | null>(null);
   const [resuming, setResuming] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -883,6 +898,20 @@ export const Composer = memo(function Composer(props: {
   const supportsPastedSecretFiles = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.pastedSecretFiles === true,
+  );
+  const supportsTyped = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (c) => c?.proposalTypedReplies === true,
+  );
+  const listeningCards = useAtomValue(
+    props.run && !props.onSend
+      ? environmentThreadDetails.structureValueAtom(props.threadRef, Proposal.selectListeningCards)
+      : NO_LISTENING_CARDS,
+  );
+  const pendingProposalCardIds = useAtomValue(
+    unconfirmed?.key === composerKey && props.run && !props.onSend
+      ? environmentThreadDetails.structureValueAtom(props.threadRef, Proposal.selectPendingCardIds)
+      : NO_PENDING_CARDS,
   );
   const mayStorePastedSecret = useAtomValue(
     serverEnvironment.storePastedSecret.permissionAtom(environmentId),
@@ -1170,6 +1199,24 @@ export const Composer = memo(function Composer(props: {
     fork: local.handlesFork,
     freshSession: local.offersFreshSession && !redirectsApproval,
   });
+  const proposalEligible = props.run !== undefined && !props.onSend && !redirectsApproval;
+  const proposalBanner = proposalEligible
+    ? Proposal.deriveBanner({
+        listeningCards,
+        draftText: draft,
+        serverSupportsTypedReplies: supportsTyped,
+        isConnected: connected,
+        canOperate,
+        editingQueuedMessage: queuedEdit !== null,
+        isLocalCommand: draftRunsLocally,
+        askedCardIds,
+      })
+    : null;
+  const unconfirmedMsg =
+    unconfirmed?.key === composerKey &&
+    (!connected || Proposal.hasPendingCards(pendingProposalCardIds, unconfirmed.ids))
+      ? unconfirmed.msg
+      : null;
   const presentation = resolveComposerSendPresentation(
     {
       editingQueuedMessage: queuedEdit !== null,
@@ -1207,8 +1254,10 @@ export const Composer = memo(function Composer(props: {
     text: string,
     records: ReturnType<typeof composerDraftContext>,
     sendingReviewCommentIds: NonNullable<Parameters<typeof takeReviewComments>[2]>,
+    proposalDispatch?: Proposal.SendDispatch,
   ) => {
     setError(null);
+    setUnconfirmed(null);
     const approvals = props.run?.approvals ?? [];
     // A redirect's text answers its approval, so a command there is that text.
     const threadCommand =
@@ -1321,16 +1370,21 @@ export const Composer = memo(function Composer(props: {
       messageSent();
       releaseAttachments();
     };
-    const settle = (failure: string | null, restoreReviewComments?: () => void) => {
+    const settle = (
+      failure: string | null,
+      restoreReviewComments?: () => void,
+      note?: () => void,
+    ) => {
       release();
       // A message can wait while its server is removed, which cleared the drafts of its threads.
       const serverRemoved =
         appAtomRegistry.get(environmentPresentations.presentationAtom(environmentId)) === null;
-      if (failure === null || serverRemoved) {
+      if ((failure === null && !note) || serverRemoved) {
         discardAttachmentFiles(sending);
         return;
       }
-      setError(failure);
+      if (note) note();
+      else setError(failure);
       restoreDraft(text, records, sending, restoreReviewComments);
     };
     const context: OrchestrationMessageContext | undefined =
@@ -1422,11 +1476,13 @@ export const Composer = memo(function Composer(props: {
     // A redirect belongs to the approval it answers; the armed session waits for the next message.
     const freshContext = freshSession && local.offersFreshSession && approvals.length === 0;
     const keptFullHistory = compaction.readKeepFullHistory();
+    const proposalReply = proposalDispatch?.options.proposalReply;
     // A fresh session drops what a compaction would summarize; a picked follow-up mode sends as is.
     const compactFirst =
       !freshContext &&
       approvals.length === 0 &&
       followUp === undefined &&
+      proposalReply === undefined &&
       compaction.compactsOnSend(reviewComments.text, keptFullHistory);
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
     const result = await sendMessage({
@@ -1438,15 +1494,20 @@ export const Composer = memo(function Composer(props: {
       ...(controls ? { canSteer: controls.canSteer } : {}),
       ...(freshContext ? { freshContext: true } : {}),
       ...(compactFirst ? { compactFirst: true } : {}),
+      ...proposalDispatch?.options,
       modelSelection: picks.selection,
       onSent: messageSent,
     });
-    const failure =
-      result === null
-        ? "This thread is still loading."
-        : result._tag === "Failure"
-          ? failureText(result.cause)
-          : null;
+    const outcome = Proposal.resolveSendOutcome(result, proposalReply, (r) =>
+      proposalReply ? atomCommandFailureMessage(r, mNow) : (failureText(r.cause) ?? ""),
+    );
+    if (outcome.kind === "unconfirmed") {
+      setSentOverSuggestion(composerKey, null);
+      return settle(null, reviewComments.restore, () =>
+        setUnconfirmed({ key: composerKey, ids: outcome.cardIds, msg: outcome.message }),
+      );
+    }
+    const failure = outcome.kind === "failed" ? outcome.message : null;
     if (failure !== null) {
       setSentOverSuggestion(composerKey, null);
     } else {
@@ -1461,7 +1522,7 @@ export const Composer = memo(function Composer(props: {
     }
     settle(failure, failure !== null ? reviewComments.restore : undefined);
   };
-  const send = async (followUp?: ActiveTurnComposerAction) => {
+  const send = async (followUp?: ActiveTurnComposerAction, mode: Proposal.SendMode = "send") => {
     if (!canSend || sendInFlightRef.current || !attachmentsCurrent()) return;
     const sending = attachments;
     const typed = draftRef.current;
@@ -1484,9 +1545,40 @@ export const Composer = memo(function Composer(props: {
     setSendInFlight(true);
     let handOffSucceeded = false;
     try {
-      handOffSucceeded =
-        (await performSend(followUp, sending, typed, text, records, sendingReviewCommentIds)) ===
-        true;
+      let pd: Proposal.SendDispatch | undefined;
+      if (proposalEligible && queuedEdit === null && !draftRunsLocally) {
+        const readPlan = (mMode: Proposal.SendMode, skipAsk = false) => {
+          const g = appAtomRegistry.get.bind(appAtomRegistry);
+          const p = g(environmentThreadDetails.quietThreadAtom(props.threadRef))?.projection;
+          const live = g(environmentPresentations.presentationAtom(environmentId));
+          const cfg = g(serverEnvironment.configValueAtom(environmentId));
+          return Proposal.planProposalSend({
+            mode: mMode,
+            skipAsk,
+            draftText: text,
+            listeningCards: Proposal.selectListeningCards(p),
+            isConnected: live?.connection.phase === "connected",
+            canOperate: readScope(environmentId, AuthOrchestrationOperateScope),
+            serverSupportsTypedReplies: cfg?.proposalTypedReplies === true,
+            askedCardIds,
+          });
+        };
+        let plan = readPlan(mode);
+        if (plan.kind === "ask_first") {
+          const askedId = plan.cardId;
+          setAskedCardIds((prev) => new Set(prev).add(askedId));
+          const idx = await showAlert(plan.question, "", Proposal.ASK_FIRST_ACTIONS);
+          const choice = Proposal.askFirstChoice(idx);
+          const stale = latestDraftKey.current !== draftKey || draftRef.current !== typed;
+          if (choice === "keep_editing" || stale) return;
+          plan = readPlan(choice === "approve_and_send" ? "approve_and_send" : "send", true);
+        }
+        if (plan.kind === "block") return void setError(plan.message);
+        if (plan.kind !== "dispatch") return;
+        pd = plan;
+      } else if (mode === "approve_and_send") return void setError(Proposal.CANNOT_APPROVE);
+      const p = performSend(followUp, sending, typed, text, records, sendingReviewCommentIds, pd);
+      handOffSucceeded = (await p) === true;
     } finally {
       if (!handOffSucceeded) {
         sendInFlightRef.current = false;
@@ -2005,6 +2097,33 @@ export const Composer = memo(function Composer(props: {
         >
           {message}
         </Text>
+      )}
+      {unconfirmedMsg && (
+        <ComposerNotice
+          icon="exclamationmark.circle"
+          text={unconfirmedMsg}
+          onDismiss={() => setUnconfirmed(null)}
+        />
+      )}
+      {proposalBanner && (
+        <ComposerNotice
+          icon={proposalBanner.kind === "blocked" ? "exclamationmark.triangle" : "doc.text"}
+          text={proposalBanner.label}
+          {...(proposalBanner.blocksSend
+            ? { detail: proposalBanner.blockedReason ?? "", tone: "danger" as const }
+            : {})}
+          action={
+            proposalBanner.showApproveAndSend ? (
+              <Button
+                label={Proposal.ASK_FIRST_ACTIONS[2].title}
+                tone="primary"
+                compact
+                disabled={!canSend || sendInFlight}
+                onPress={() => void send(undefined, "approve_and_send")}
+              />
+            ) : null
+          }
+        />
       )}
       <ComposerSurface radius={pillRadius}>
         {showAttachmentStrip ? (
