@@ -1,6 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist direct mode defers gt-react translations until post-release
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { directDraftKey } from "@t3tools/client-runtime/state/jeongu-drafts";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -10,7 +11,7 @@ import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { AlertTriangle, MessageSquareWarning, Send, ShieldAlert } from "lucide-react";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { randomUUID } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
 import * as Threads from "../../state/threads";
@@ -19,31 +20,31 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
 import * as Spec from "./jeonguSpecialistView.logic";
+import { directDrafts, useJeonGuDraft } from "./useJeonGuDrafts";
 
 const EMPTY_SHELL_ATOM = Atom.make<EnvironmentThreadShell | null>(null);
 const ROW = "flex flex-wrap items-center justify-between gap-2";
 const WARN_CLS = "flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/10 p-3";
-const IDLE = { sending: false, err: null as string | null, pendingNote: null as string | null };
-const INITIAL = { ...IDLE, open: false, text: "", exitNote: "", logged: false };
+const INITIAL = { open: false, err: null as string | null, logged: false };
 
 interface DirectPanelProps {
   readonly projectKey: string;
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly workspaceRoot: string;
   readonly botId: string;
   readonly currentTid: ThreadId | null;
   readonly liveData: WorkflowRunsSnapshot | null;
 }
 
 export function JeonGuSpecialistDirectPanel(p: DirectPanelProps) {
-  const key = JSON.stringify([p.environmentId, p.projectId, p.botId, p.currentTid]);
-  return <DirectSession key={key} {...p} />;
+  const key = directDraftKey({ ...p, threadId: p.currentTid });
+  return <DirectSession key={key} draftKey={key} {...p} />;
 }
 
-function DirectSession(p: DirectPanelProps) {
-  const { environmentId, projectId, botId, currentTid: threadId, liveData } = p;
+function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
+  const { environmentId, projectId, botId, currentTid: threadId, liveData, draftKey } = p;
   const ref = threadId && scopeThreadRef(environmentId, threadId);
-  const busyRef = useRef(false);
   const threadState = Threads.useEnvironmentThread(environmentId, threadId);
   const shell = useAtomValue(
     ref ? Threads.environmentThreadShells.threadShellAtom(ref) : EMPTY_SHELL_ATOM,
@@ -52,9 +53,11 @@ function DirectSession(p: DirectPanelProps) {
   const startTurnCmd = useAtomCommand(Threads.startComposerTurn, { reportFailure: false });
   const appendNoteCmd = useAtomCommand(serverEnvironment.appendRoomNote, { reportFailure: false });
   const [direct, setDirect] = useState(INITIAL);
-  const { open, text, exitNote, pendingNote, sending, err } = direct;
+  const { open, err } = direct;
+  const { text, exitNote, pendingNote, sending } = useJeonGuDraft(directDrafts, draftKey);
+  const save = (next: Parameters<typeof directDrafts.update>[1]) =>
+    directDrafts.update(draftKey, next);
   const patch = (next: Partial<typeof direct>) => setDirect((d) => ({ ...d, ...next }));
-  const logged = { ...IDLE, logged: true };
   const projection = Option.getOrNull(threadState.data);
   const thread = projection?.thread;
   const mismatch = thread && thread.projectId !== projectId;
@@ -108,15 +111,16 @@ function DirectSession(p: DirectPanelProps) {
       environmentId,
       input: { projectId, botId, threadId: threadId ?? undefined, note },
     });
-    if (res._tag === "Success") return true;
-    patch({ sending: false, pendingNote: note, err: atomCommandFailureMessage(res) });
-    return false;
+    const saved = res._tag === "Success";
+    save({ pendingNote: saved ? null : note });
+    if (!saved) patch({ err: atomCommandFailureMessage(res) });
+    return saved;
   };
   const runBusy = async (fn: () => Promise<void>) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
+    if (directDrafts.read(draftKey).sending) return;
+    save({ sending: true });
     await fn();
-    busyRef.current = false;
+    save({ sending: false });
   };
   const prompt = text.trim();
   const canSend =
@@ -124,7 +128,7 @@ function DirectSession(p: DirectPanelProps) {
   const sendDirect = async () => {
     if (!canSend || !threadId || !thread) return;
     if (!gateAtom || registry.get(gateAtom) !== result) return;
-    patch({ sending: true, err: null, logged: false });
+    patch({ err: null, logged: false });
     const messageId = MessageId.make(randomUUID());
     const turn = await startTurnCmd({
       environmentId,
@@ -135,25 +139,28 @@ function DirectSession(p: DirectPanelProps) {
         interactionMode: thread.interactionMode,
       },
     });
-    if (turn._tag === "Failure") {
-      return patch({ sending: false, err: atomCommandFailureMessage(turn) });
-    }
-    patch({ text: "" });
+    if (turn._tag === "Failure") return patch({ err: atomCommandFailureMessage(turn) });
     const note = Spec.formatDirectModeRoomNote(botId, prompt, "direct_message");
-    if (await appendNote(note)) patch(logged);
+    // Held as unsaved until the room log confirms it, so a reload in between cannot lose it.
+    save({ text: "", pendingNote: note });
+    if (await appendNote(note)) patch({ logged: true });
   };
   const flushNotes = (action: "exit" | "retry") =>
     runBusy(async () => {
       const exitText = action === "exit" && exitNote.trim();
-      const close = { open: false, err: null, exitNote: "" };
+      const close = { open: false, err: null };
       if (!pendingNote && action === "retry") return;
       if (!pendingNote && (!exitText || !canOperate)) return patch(close);
       if (!canOperate) return;
-      patch({ sending: true, err: null });
+      patch({ err: null });
       if (pendingNote && !(await appendNote(pendingNote))) return;
-      if (exitText && !(await appendNote(Spec.formatDirectModeRoomNote(botId, exitText, "exit"))))
-        return patch({ exitNote: "" });
-      patch(action === "exit" ? { ...logged, ...close } : logged);
+      if (exitText) {
+        const saved = await appendNote(Spec.formatDirectModeRoomNote(botId, exitText, "exit"));
+        // A failed one now waits as the pending note.
+        save({ exitNote: "" });
+        if (!saved) return;
+      }
+      patch(action === "exit" ? { ...close, logged: true } : { logged: true });
     });
   const search = { scope: p.projectKey };
   const threadLink = ref && (
@@ -177,9 +184,14 @@ function DirectSession(p: DirectPanelProps) {
           {open ? "Exit direct mode" : "Message directly (bypasses Coordinator)"}
         </Button>
       </div>
-      {open && err && (
+      {((open && err) || (pendingNote && !sending)) && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
-          <span>{err}</span>
+          <span>{err ?? "A room note was not saved to .jeongu/room-log.ndjson."}</span>
+          {pendingNote && (
+            <span className="line-clamp-2 basis-full break-words text-muted-foreground">
+              {pendingNote}
+            </span>
+          )}
           {pendingNote && (
             <Button
               size="xs"
@@ -252,7 +264,7 @@ function DirectSession(p: DirectPanelProps) {
               placeholder={`Message @${botId} directly…`}
               disabled={sending}
               value={text}
-              onChange={(e) => patch({ text: e.target.value })}
+              onChange={(e) => save({ text: e.target.value })}
               rows={2}
               className="min-h-14 flex-1 resize-none"
             />
@@ -266,7 +278,7 @@ function DirectSession(p: DirectPanelProps) {
             placeholder="Optional summary note when exiting direct mode…"
             disabled={sending}
             value={exitNote}
-            onChange={(e) => patch({ exitNote: e.target.value })}
+            onChange={(e) => save({ exitNote: e.target.value })}
             rows={1}
             className="min-h-9 resize-none"
           />
