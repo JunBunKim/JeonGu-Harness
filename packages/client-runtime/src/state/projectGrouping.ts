@@ -900,3 +900,66 @@ export function labelProjects(
   }
   return labels;
 }
+
+/** Where one checkout of a project with a shared name is. Undefined when its name is enough. */
+export const checkoutPlace = (
+  label: ProjectLabel | undefined,
+  environmentId: EnvironmentId,
+  root: string,
+) => label?.checkoutPlaces.get(derivePhysicalProjectKeyFromPath(environmentId, root));
+
+/**
+ * The computer of one checkout, told apart from the project's other checkouts. Every screen names
+ * it through here. `plainName` shows only if no project has the checkout, like a pin left behind.
+ */
+export const checkoutComputer = (
+  label: ProjectLabel | undefined,
+  environmentId: EnvironmentId,
+  root: string,
+  plainName: string,
+) => label?.computers.get(derivePhysicalProjectKeyFromPath(environmentId, root)) ?? plainName;
+
+/** Project groups with their computers' names, for `labelProjects`. */
+export const labelledProjects = (
+  groups: ReadonlyArray<ProjectGroup>,
+  environmentLabel: (environmentId: EnvironmentId) => string | null | undefined,
+): ReadonlyArray<LabelledProject> =>
+  groups.map(({ key, label, archived, representative, members }) => ({
+    projectKey: key,
+    displayName: label,
+    archived,
+    isScratch: representative.isScratch,
+    memberProjects: members.map(({ project }) => ({
+      ...project,
+      environmentLabel: environmentLabel(project.environmentId),
+    })),
+  }));
+
+/**
+ * One checkout on one line, like `Site (Office PC · acme)`, for a screen that shows it alone. No
+ * two checkouts share it: folders that `computers` names alike add their path. A folder no open
+ * project has shows as itself, never under a guessed name.
+ */
+export function describeCheckout(
+  projects: ReadonlyArray<LabelledProject>,
+  environmentId: EnvironmentId,
+  folder: string,
+  environmentLabel: string | null | undefined,
+): string {
+  const key = derivePhysicalProjectKeyFromPath(environmentId, folder);
+  const labels = labelProjects(projects);
+  for (const { projectKey, memberProjects } of projects) {
+    const label = labels.get(projectKey);
+    const checkout = memberProjects.find((member) => derivePhysicalProjectKey(member) === key);
+    if (!checkout || !label?.computers.has(key)) continue;
+    const root = checkout.workspaceRoot;
+    const computer = checkoutComputer(label, environmentId, root, environmentId);
+    const alike = groupByLabel([...label.computers.values()], (name) => name);
+    const place =
+      checkoutPlace(label, environmentId, root) ??
+      (alike.get(foldLabel(computer))!.length > 1 ? `${computer} · ${root}` : computer);
+    return `${label.name} (${place})`;
+  }
+  const computer = numberComputers(projects).get(environmentId);
+  return `${folder} (${computer ?? (environmentLabel?.trim() || environmentId)})`;
+}

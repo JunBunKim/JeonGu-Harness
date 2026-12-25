@@ -1,5 +1,6 @@
 import {
-  derivePhysicalProjectKeyFromPath,
+  checkoutComputer,
+  checkoutPlace,
   type ProjectLabel,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
@@ -170,21 +171,6 @@ export function homeStage(
   });
   return { rows, idle: projects };
 }
-
-/** Where one checkout of a project with a shared name is. Undefined when its name is enough. */
-export const checkoutPlace = (label: ProjectLabel | undefined, env: EnvironmentId, root: string) =>
-  label?.checkoutPlaces.get(derivePhysicalProjectKeyFromPath(env, root));
-
-/**
- * The computer of one checkout, told apart from the project's other checkouts. Every screen names
- * it through here. `plainName` shows only if no project has the checkout, like a pin left behind.
- */
-export const checkoutComputer = (
-  label: ProjectLabel | undefined,
-  env: EnvironmentId,
-  root: string,
-  plainName: string,
-) => label?.computers.get(derivePhysicalProjectKeyFromPath(env, root)) ?? plainName;
 
 /** What to show beside a project's name for one checkout: `checkoutPlace`, else its computer. */
 export const checkoutName = (...checkout: Parameters<typeof checkoutComputer>) => {

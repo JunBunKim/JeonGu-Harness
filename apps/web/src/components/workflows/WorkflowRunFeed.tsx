@@ -96,6 +96,8 @@ import {
   type WorkflowRunNode,
   type WorkflowRunTone,
 } from "@t3tools/client-runtime/workflows";
+import { ReviewProject } from "./ReviewCard";
+import { parseReviewCardData } from "./reviewCard.logic";
 import { ignoreHeldEnter, workflowInboxAsk } from "./workflowInbox.logic";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
 import { WorkflowReferenceChip } from "./WorkflowReferences";
@@ -647,6 +649,7 @@ export function WorkflowRunFeed({
             {onDecide === undefined ? (
               <WorkflowQuestionCard
                 environmentId={environmentId}
+                run={run}
                 question={question}
                 answerGuard={answerGuard}
                 onOpenThread={onOpenThread}
@@ -2001,11 +2004,13 @@ function DecisionLink({
 
 function WorkflowQuestionCard({
   environmentId,
+  run,
   question,
   answerGuard,
   onOpenThread,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly run: WorkflowRun;
   readonly question: WorkflowQuestion;
   readonly answerGuard: WorkflowAnswerGuard;
   readonly onOpenThread: (thread: WorkflowThreadTarget) => void;
@@ -2074,6 +2079,9 @@ function WorkflowQuestionCard({
         </span>
       </p>
       <h3 className="mt-1 text-sm font-semibold break-words">{view.title}</h3>
+      {parseReviewCardData(question.request) && (
+        <ReviewProject environmentId={environmentId} run={run} />
+      )}
       {view.body ? (
         <ChatMarkdown text={view.body} cwd={undefined} className="mt-1 text-sm" />
       ) : null}

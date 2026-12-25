@@ -1,6 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { askedAgo, workflowStartedAgo } from "@t3tools/client-runtime/relative-time";
 import {
+  buildProjectGroups,
+  describeCheckout,
+  labelledProjects,
+} from "@t3tools/client-runtime/state/project-grouping";
+import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
   parseWorkflowReviewCardData,
@@ -8,6 +13,7 @@ import {
   workflowAnswer,
   workflowPausedBeat,
   workflowResultLines,
+  workflowRunProjectFolder,
   workflowRunState,
   type WorkflowAnswerOutcome,
   type WorkflowBeat,
@@ -32,6 +38,9 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { useProjects } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
+import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentSessionId } from "../../state/session";
@@ -108,7 +117,26 @@ function AnswerNotes(props: {
   );
 }
 
+/** Which project and computer a Bot review is for. */
+function ReviewProject(props: { readonly environmentId: EnvironmentId; readonly folder: string }) {
+  const { environmentId, folder } = props;
+  const gt = useGT();
+  const m = useMessages();
+  const projects = useProjects();
+  const settings = useMobileProjectGroupingSettings();
+  const { presentationById } = useEnvironments();
+  const labelOf = (id: EnvironmentId) => presentationById.get(id)?.entry.target.label;
+  const known = labelledProjects(buildProjectGroups({ projects, settings }, m), labelOf);
+  const project = describeCheckout(known, environmentId, folder, labelOf(environmentId));
+  return (
+    <Text className="font-t3-medium text-sm text-foreground">{gt`Project: ${{ project }}`}</Text>
+  );
+}
+
 function QuestionCard(props: {
+  readonly environmentId: EnvironmentId;
+  /** The folder of the Bot project that asks. Null for an ordinary workflow. */
+  readonly projectFolder: string | null;
   readonly question: WorkflowOpenQuestion;
   readonly answers: ReturnType<typeof useWorkflowRunAnswers>;
   /** Null where this device cannot open the question's thread. */
@@ -147,6 +175,9 @@ function QuestionCard(props: {
       <Text className="font-t3-medium text-base text-foreground">{view.title}</Text>
       {review !== null ? (
         <View className="gap-1.5">
+          {props.projectFolder === null ? null : (
+            <ReviewProject environmentId={props.environmentId} folder={props.projectFolder} />
+          )}
           <Text className="text-sm text-foreground-secondary">{review.summary}</Text>
           {review.items.map((item) => (
             <Text key={item.id} className="font-mono text-xs text-foreground">
@@ -320,6 +351,8 @@ function RunBody(props: {
       <QuestionCard
         inline={inline}
         key={answers.scope + workflowAnswerKey(asked)}
+        environmentId={environmentId}
+        projectFolder={workflowRunProjectFolder(run)}
         question={asked}
         answers={answers}
         onOpenThread={asked.thread === null ? null : threadOpener(asked.thread)}

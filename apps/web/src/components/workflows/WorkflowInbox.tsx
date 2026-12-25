@@ -2014,6 +2014,7 @@ function SessionInbox({
               key={ask.key}
               environmentId={environmentId}
               row={selected}
+              askingRun={nodeById.get(ask.question.runId)?.run ?? selected.run}
               ask={ask}
               kindLabel={kindLabel(ask.kind)}
               answered={answered.get(ask.askingKey)?.choice ?? null}
@@ -2327,6 +2328,7 @@ function InboxPreview({
   notes,
   environmentId,
   row,
+  askingRun,
   ask,
   kindLabel,
   answered,
@@ -2360,6 +2362,8 @@ function InboxPreview({
 }: {
   readonly environmentId: EnvironmentId;
   readonly row: WorkflowInboxRow;
+  /** The run that asks, which under All runs can be a child of the row's. */
+  readonly askingRun: WorkflowRun | null;
   readonly ask: WorkflowInboxAsk;
   readonly kindLabel: string;
   readonly notes: ReactNode;
@@ -2507,6 +2511,7 @@ function InboxPreview({
                 return (
                   <ReviewCard
                     environmentId={environmentId}
+                    run={askingRun}
                     runId={ask.question.runId}
                     questionName={ask.question.name}
                     questionKey={ask.draftKey}

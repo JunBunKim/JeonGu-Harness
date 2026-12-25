@@ -13,6 +13,7 @@ import {
   derivePhysicalProjectKey,
   isRepositoryRootProject,
   isSubfolderOfRepositoryGroup,
+  describeCheckout,
   labelProjects,
   resolveGroupDefaultProject,
   resolveScratchProjectScopeKey,
@@ -536,5 +537,38 @@ describe("labelProjects", () => {
     });
     expect(computers("plain")).toEqual({ "pc-1:/a": "PC", "pc-2:/b": "PC" });
     expect(computers("site", projects.toReversed())).toEqual(computers("site"));
+  });
+
+  it.each([
+    ["a unique name", "office", "c:\\blog", "Blog (Office)"],
+    ["one name on two computers", "office", "c:\\shop", "Shop (Office)"],
+    ["its twin", "laptop", "c:\\shop", "Shop (Laptop)"],
+    ["one name in two folders", "office", "c:\\acme\\site", "Site (Office · acme)"],
+    ["its twin", "office", "c:\\beta\\site", "Site (Office · beta)"],
+    ["one project in two folders", "office", "c:\\one\\docs", "Docs (Office · C:\\one\\docs)"],
+    ["its twin", "office", "c:\\two\\docs", "Docs (Office · C:\\two\\docs)"],
+    ["computers that share a name", "pc-1", "/kit", "Kit (PC #1)"],
+    ["its twin", "pc-2", "/kit", "Kit (PC #2)"],
+    ["an unknown folder", "pc-1", "/gone", "/gone (PC #1)"],
+    ["its twin", "pc-2", "/gone", "/gone (PC #2)"],
+    ["an archived project", "office", "/old", "/old (My PC)"],
+  ])("names one checkout alone: %s", (_case, computer, folder, expected) => {
+    const projects = [
+      named("Blog", at("Office", "C:\\Blog", "office")),
+      named("Shop", at("Office", "C:\\Shop", "office")),
+      named("Shop", at("Laptop", "C:\\Shop", "laptop")),
+      named("Site", at("Office", "C:\\acme\\Site", "office")),
+      named("Site", at("Office", "C:\\beta\\Site", "office")),
+      named(
+        "Docs",
+        at("Office", "C:\\one\\docs", "office"),
+        at("Office", "C:\\two\\docs", "office"),
+      ),
+      named("Kit", at("PC", "/kit", "pc-1"), at("PC", "/kit", "pc-2")),
+      { ...named("Old", at("Office", "/old", "office")), archived: true },
+    ].map((project, index) => ({ ...project, projectKey: `key-${index}` }));
+    expect(describeCheckout(projects, EnvironmentId.make(computer), folder, "My PC")).toBe(
+      expected,
+    );
   });
 });

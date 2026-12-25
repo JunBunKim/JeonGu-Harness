@@ -1,6 +1,10 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu Bot UX translations are deferred until after release
 import { useAtomValue } from "@effect/atom-react";
-import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  checkoutComputer,
+  checkoutPlace,
+  type ProjectLabel,
+} from "@t3tools/client-runtime/state/project-grouping";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
@@ -12,7 +16,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import * as Review from "../workflows/reviewCard.logic";
 import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
-import { checkoutComputer, checkoutPlace, homeStage } from "./jeonguBotsHome.logic";
+import { homeStage } from "./jeonguBotsHome.logic";
 import type { useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { ReviewCheckBadges } from "./JeonGuRightPanelTabs";

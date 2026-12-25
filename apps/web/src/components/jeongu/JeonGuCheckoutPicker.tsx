@@ -1,8 +1,10 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 checkout picker defers gt-react translations until post-release
-import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  checkoutComputer,
+  type ProjectLabel,
+} from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { checkoutComputer } from "./jeonguBotsHome.logic";
 import { checkoutKey, type resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
 
 type Checkout = { readonly environmentId: EnvironmentId; readonly workspaceRoot: string };

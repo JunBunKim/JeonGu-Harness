@@ -4,6 +4,7 @@ import {
   formatRelativeTimeSentence,
   workflowStartedAgo,
 } from "@t3tools/client-runtime/relative-time";
+import { describeCheckout, labelledProjects } from "@t3tools/client-runtime/state/project-grouping";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   allWorkflowRunNodes,
@@ -13,6 +14,7 @@ import {
   workflowAnswer,
   workflowPausedBeat,
   workflowResultLines,
+  workflowRunProjectFolder,
   workflowRunState,
   type WorkflowBeat,
   type WorkflowQuestionChoice,
@@ -30,6 +32,8 @@ import { Text, TextInput, type TextInputRef, View } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { copyText, openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
+import { environmentPresentations } from "../../state/environments.ts";
+import { projectGroupsAtom } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -127,7 +131,27 @@ function AnswerNotes(props: {
   );
 }
 
+/** Which project and computer a Bot review is for. */
+function ReviewProject(props: { readonly environmentId: EnvironmentId; readonly folder: string }) {
+  const { environmentId, folder } = props;
+  const theme = useTheme();
+  const m = useMessages();
+  const groups = useAtomValue(projectGroupsAtom);
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const labelOf = (id: EnvironmentId) => presentations.get(id)?.entry.target.label;
+  const known = labelledProjects(groups, labelOf);
+  const project = describeCheckout(known, environmentId, folder, labelOf(environmentId));
+  return (
+    <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
+      {m(msg`Project: ${{ project }}`)}
+    </Text>
+  );
+}
+
 function QuestionCard(props: {
+  readonly environmentId: EnvironmentId;
+  /** The folder of the Bot project that asks. Null for an ordinary workflow. */
+  readonly projectFolder: string | null;
   readonly question: WorkflowOpenQuestion;
   readonly answers: RunAnswers;
   /** Null where this device cannot open the question's thread. */
@@ -171,6 +195,9 @@ function QuestionCard(props: {
       </Text>
       {review !== null ? (
         <View layout={{ gap: 6 }}>
+          {props.projectFolder === null ? null : (
+            <ReviewProject environmentId={props.environmentId} folder={props.projectFolder} />
+          )}
           <Text fontSize={14} color={theme.secondary}>
             {review.summary}
           </Text>
@@ -374,6 +401,8 @@ function RunBody(props: {
       <QuestionCard
         inline={inline}
         key={Answers.questionKey(asked)}
+        environmentId={environmentId}
+        projectFolder={workflowRunProjectFolder(run)}
         question={asked}
         answers={answers}
         onOpenThread={
