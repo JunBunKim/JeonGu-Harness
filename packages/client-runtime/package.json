@@ -309,6 +309,7 @@
     "./work/session": "./src/work/session.ts",
     "./work/sources": "./src/work/sources.ts",
     "./work/thread-work": "./src/work/threadWork.ts",
+    "./proposal-reply-state": "./src/proposalReplyState.ts",
     "./work/workflow-source": "./src/work/workflowSource.ts"
   },
   "dependencies": {
