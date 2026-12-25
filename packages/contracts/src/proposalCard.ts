@@ -5,12 +5,13 @@ import { CommandId, ThreadId, TurnItemId } from "./baseSchemas.ts";
 /**
  * The user's answer to a proposal card. Plain `approve` is refused unless the server's live
  * check finds an accepted cross-family review (or a two-round split) for the card's exact hash;
- * `allowUnreviewed` is retained only for wire compatibility and refused server-side.
+ * `allowUnreviewed` is retained only for wire compatibility and refused server-side. `close` ends
+ * the wait without telling the agent; send it only to a server advertising `proposalTypedReplies`.
  */
 export const ProposalCardAnswerInput = Schema.Struct({
   threadId: ThreadId,
   turnItemId: TurnItemId,
-  answer: Schema.Literals(["approve", "request_changes"]),
+  answer: Schema.Literals(["approve", "request_changes", "close"]),
   allowUnreviewed: Schema.optionalKey(Schema.Boolean),
   /** One per press, reused when the client resends it. Older clients send none. */
   commandId: Schema.optionalKey(CommandId),

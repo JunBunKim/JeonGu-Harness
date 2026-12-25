@@ -2515,6 +2515,7 @@ export const layerServerConfigWsRpc = (options: {
           secretRequestReferences: true,
           pastedSecretFiles: true,
           pastedSecretReferences: true,
+          proposalTypedReplies: true,
           featureFlags: {
             secretProviders: featureFlags.secretProviders,
           },

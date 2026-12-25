@@ -1076,22 +1076,45 @@ describe("MessagesTimeline proposal cards", () => {
       },
       updatedAt: DateTime.makeUnsafe(CREATED_AT),
     });
-    const entries = deriveTimelineEntriesFromVisibleTurnItems({
-      visibleTurnItems: [projectedItem],
-      optimisticMessages: [],
-    });
-    await using screen = await renderElement(
+    const later = (id: string, fields: Record<string, unknown> = {}) =>
+      v2Item("user_message", {
+        id,
+        messageId: id,
+        text: id,
+        inputIntent: "turn_start",
+        createdBy: "user",
+        creationSource: "web",
+        updatedAt: DateTime.makeUnsafe("2026-03-17T19:13:00.000Z"),
+        ...fields,
+      });
+    const timeline = (...replies: ReadonlyArray<ReturnType<typeof later>>) => (
       <RegistryContext value={appAtomRegistry}>
-        <MessagesTimeline {...baseProps()} timelineEntries={entries} />
-      </RegistryContext>,
+        <MessagesTimeline
+          {...baseProps()}
+          timelineEntries={deriveTimelineEntriesFromVisibleTurnItems({
+            visibleTurnItems: [projectedItem, ...replies],
+            optimisticMessages: [],
+          })}
+        />
+      </RegistryContext>
     );
+    const others = [
+      later("from an agent", { createdBy: "agent", creationSource: "mcp" }),
+      later("from a schedule", { scheduledTaskId: "task" }),
+      later("proposal-answer:proposal-card:2:press"),
+    ];
+    await using screen = await renderElement(timeline(...others));
     await expect.element(screen.getByText("Wire the gate", { exact: true }).first()).toBeVisible();
+    const note = screen.getByText("Your reply didn't answer this card.");
+    await expect.element(note).not.toBeInTheDocument();
     const card = screen.container.querySelector(
       'section[data-proposal-card="pending"][data-proposal-gate="NO_REVIEW"]',
     );
     expect(card).not.toBeNull();
     expect(card?.querySelector<HTMLButtonElement>("[data-proposal-approve]")?.disabled).toBe(true);
     expect(card?.querySelector("[data-proposal-approve-unreviewed]")).toBeNull();
+    await screen.rerender(timeline(...others, later("wait why")));
+    await expect.element(note).toBeVisible();
   });
 });
 

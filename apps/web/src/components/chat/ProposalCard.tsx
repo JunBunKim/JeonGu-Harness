@@ -9,6 +9,8 @@ import type {
   OrchestrationV2ProposalCard,
   OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { splitProposalSummary } from "@t3tools/client-runtime/proposal-summary";
@@ -26,6 +28,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { randomUUID } from "~/lib/utils";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -66,7 +69,7 @@ function WhereItWorks({ gate }: { readonly gate: OrchestrationV2ProposalCard["ga
   );
 }
 
-export type ProposalAnswer = "approve" | "request_changes";
+export type ProposalAnswer = "approve" | "request_changes" | "close";
 
 /** How often a pending `Review running` card asks the server to re-check its review. */
 export const PROPOSAL_REFRESH_INTERVAL_MS = 5_000;
@@ -75,6 +78,10 @@ export interface ProposalCardViewProps {
   readonly card: OrchestrationV2ProposalCard;
   readonly threadRef: ScopedThreadRef;
   readonly canAnswer: boolean;
+  readonly canClose: boolean;
+  /** The user wrote in this thread after the card appeared, and it is still waiting. */
+  readonly replyMissed: boolean;
+  readonly timestampFormat: TimestampFormat;
   readonly submitting: boolean;
   readonly error: string | null;
   readonly onAnswer: (answer: ProposalAnswer) => void;
@@ -118,7 +125,9 @@ export function ProposalCardView(props: ProposalCardViewProps) {
         ? card.approvedWithoutAcceptedReview === true
           ? m(APPROVED_UNREVIEWED)
           : m(APPROVED)
-        : m(CHANGES_REQUESTED);
+        : card.decision === "closed"
+          ? `Closed · ${formatDayAwareTimestamp(card.decidedAt ?? "", props.timestampFormat, undefined, undefined, m)}`
+          : m(CHANGES_REQUESTED);
     const Icon = card.decision === "approved" ? CheckIcon : MinusIcon;
     return (
       <Collapsible data-proposal-card={card.decision} data-proposal-gate={card.gate.code}>
@@ -170,6 +179,10 @@ export function ProposalCardView(props: ProposalCardViewProps) {
         </div>
       </div>
       {body}
+      {props.replyMissed ? (
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
+        <p className="text-xs text-muted-foreground">Your reply didn't answer this card.</p>
+      ) : null}
       {props.error !== null ? (
         <p role="alert" className="text-xs text-destructive">
           {props.error}
@@ -187,6 +200,18 @@ export function ProposalCardView(props: ProposalCardViewProps) {
         </p>
       ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2">
+        {props.canClose ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost-muted"
+            disabled={disabled}
+            onClick={() => props.onAnswer("close")}
+          >
+            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */}
+            Close
+          </Button>
+        ) : null}
         <Button
           type="button"
           size="sm"
@@ -212,17 +237,21 @@ export function ProposalCardView(props: ProposalCardViewProps) {
 
 type CommandOf<C> = C extends AtomCommand<infer W, infer A, infer E> ? AtomCommand<W, A, E> : never;
 
-/** The server calls a live card makes: answer, re-check, and whether this client may answer. */
+/** The server calls a live card makes, whether this client may answer, and what the server takes. */
 export interface ProposalCardServer {
   readonly answer: CommandOf<typeof serverEnvironment.answerProposalCard>;
   readonly refresh: CommandOf<typeof serverEnvironment.refreshProposalCard>;
   readonly canAnswer: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+  readonly config: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<Pick<ServerConfig, "proposalTypedReplies"> | null>;
 }
 
 const LIVE_PROPOSAL_CARD_SERVER: ProposalCardServer = {
   answer: serverEnvironment.answerProposalCard,
   refresh: serverEnvironment.refreshProposalCard,
   canAnswer: serverEnvironment.answerProposalCard.permissionAtom,
+  config: serverEnvironment.configValueAtom,
 };
 
 export function ProposalCard(props: {
@@ -233,6 +262,8 @@ export function ProposalCard(props: {
     readonly proposalCard: OrchestrationV2ProposalCard;
   };
   readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
+  readonly replyMissed: boolean;
+  readonly timestampFormat: TimestampFormat;
   /** Defaults to the environment's own; tests pass their own. */
   readonly server?: ProposalCardServer;
 }) {
@@ -247,7 +278,12 @@ export function ProposalCard(props: {
     label: "refresh proposal card",
     reportFailure: false,
   });
-  const answerable = canAnswer && props.visibility !== "inherited";
+  const takesClose = useAtomValue(
+    server.config(props.environmentId),
+    (config) => config?.proposalTypedReplies === true,
+  );
+  const inherited = props.visibility === "inherited";
+  const answerable = canAnswer && !inherited;
   // Finish line 3b: while the review child runs, ask the server to re-check the stored text. It
   // records the new status on the card, which comes back through the feed and ends this poll.
   const polling =
@@ -299,6 +335,9 @@ export function ProposalCard(props: {
       card={props.item.proposalCard}
       threadRef={scopeThreadRef(props.environmentId, props.item.threadId)}
       canAnswer={answerable}
+      canClose={takesClose && !inherited}
+      replyMissed={props.replyMissed && !inherited}
+      timestampFormat={props.timestampFormat}
       submitting={submitting}
       error={error}
       onAnswer={(reply) => void send(reply)}

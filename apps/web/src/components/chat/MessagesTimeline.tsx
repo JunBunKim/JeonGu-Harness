@@ -107,6 +107,7 @@ import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection
 import type { ShortcutMatchContext } from "~/keybindings";
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
+import { isOwnReply } from "@t3tools/client-runtime/proposal-summary";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
@@ -1484,6 +1485,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .filter(isVisiblePendingApproval)
       .map((approval) => [approval.requestId, approval]),
   );
+  const lastOwnReply = timelineEntries.findLast(
+    (entry) => entry.kind === "message" && isOwnReply(entry.message),
+  );
   const sharedState: TimelineRowSharedState = {
     pendingApprovals: pendingApprovalsByRequestId,
     respondingRequestIds,
@@ -1493,6 +1497,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onReplyToResponse,
     listRef,
     timestampFormat,
+    lastOwnReplyAt: lastOwnReply?.createdAt ?? null,
     routeThreadKey,
     threadRef: citationThreadRef,
     readAloudEnabled: readAloudSettings.provider !== "off",

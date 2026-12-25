@@ -514,6 +514,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         environmentId={ctx.activeThreadEnvironmentId}
         item={{ id: notice.id, threadId: notice.threadId, proposalCard: notice.proposalCard }}
         visibility={workEntry.projectedItem?.visibility ?? "local"}
+        replyMissed={ctx.lastOwnReplyAt !== null && ctx.lastOwnReplyAt > workEntry.createdAt}
+        timestampFormat={timestampFormat}
       />
     );
   }

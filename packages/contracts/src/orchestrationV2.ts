@@ -2334,7 +2334,7 @@ export const OrchestrationV2ProposalCard = Schema.Struct({
   sha256: Schema.String,
   body: Schema.String,
   gate: OrchestrationV2ProposalGateStatus,
-  /** `pending`, `approved` or `changes_requested`; a string so newer answers still decode. */
+  /** `pending`, `approved`, `changes_requested` or `closed`; a string so newer answers still decode. */
   decision: Schema.String,
   decidedAt: Schema.optional(Schema.String),
   approvedWithoutAcceptedReview: Schema.optional(Schema.Boolean),

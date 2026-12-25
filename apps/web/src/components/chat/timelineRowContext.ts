@@ -57,6 +57,8 @@ export interface TimelineRowSharedState {
   onReplyToResponse: ((response: ResponseContextRecord) => boolean) | undefined;
   listRef: React.RefObject<LegendListRef | null>;
   timestampFormat: TimestampFormat;
+  /** When the user last wrote here, for the proposal cards shown before it. */
+  lastOwnReplyAt: string | null;
   routeThreadKey: string;
   threadRef: ScopedThreadRef | null;
   readAloudEnabled: boolean;

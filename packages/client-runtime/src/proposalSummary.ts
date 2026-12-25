@@ -34,3 +34,23 @@ export function splitProposalSummary(
   }
   return found ? { summary, rest } : null;
 }
+
+/** Whether the thread's owner wrote this message, so it could have been meant as a card's answer. */
+export function isOwnReply(message: {
+  readonly id: string;
+  readonly role: string;
+  readonly createdBy?: string | undefined;
+  readonly scheduledTaskId?: string | undefined;
+  readonly idleCompaction?: unknown;
+  readonly context?: { readonly guest?: unknown } | undefined;
+}): boolean {
+  return (
+    message.role === "user" &&
+    message.createdBy === "user" &&
+    message.scheduledTaskId === undefined &&
+    message.idleCompaction === undefined &&
+    message.context?.guest === undefined &&
+    // The message a card's own button sends.
+    !message.id.startsWith("proposal-answer:")
+  );
+}

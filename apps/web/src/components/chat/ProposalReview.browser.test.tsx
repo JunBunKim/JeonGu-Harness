@@ -10,6 +10,7 @@ import type {
   OrchestrationV2ProposalCard,
   OrchestrationV2ReviewStatus,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -22,6 +23,7 @@ import { ProposalCard, ProposalCardView, type ProposalCardServer } from "./Propo
 // The live card calls the server; these stand in for its two commands and let it answer.
 const commands = { refresh: vi.fn(), answer: vi.fn() };
 const allowed = Atom.make(true);
+const olderServer = Atom.make({});
 const server: ProposalCardServer = {
   refresh: {
     label: "refresh proposal card",
@@ -32,6 +34,7 @@ const server: ProposalCardServer = {
     run: (_registry, input) => Effect.promise(() => commands.answer(input)),
   },
   canAnswer: () => allowed,
+  config: () => olderServer,
 };
 
 const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
@@ -138,6 +141,9 @@ const view = (value: OrchestrationV2ProposalCard, onAnswer = vi.fn()) => (
     canAnswer
     submitting={false}
     error={null}
+    canClose={false}
+    replyMissed={false}
+    timestampFormat="24-hour"
     onAnswer={onAnswer}
   />
 );
@@ -256,6 +262,52 @@ describe("Proposal card", () => {
   });
 });
 
+describe("Closing a proposal card", () => {
+  it("offers Close only on this thread's card on a server that accepts it", async () => {
+    commands.answer.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+    const item = { id: TurnItemId.make("proposal-card:card-1"), threadId: threadRef.threadId };
+    const live = (
+      config: Atom.Atom<Pick<ServerConfig, "proposalTypedReplies">>,
+      props: { visibility?: "local" | "inherited"; replyMissed?: boolean; decision?: string } = {},
+    ) => (
+      <ProposalCard
+        environmentId={threadRef.environmentId}
+        item={{
+          ...item,
+          proposalCard: card("NO_REVIEW", false, {
+            decision: props.decision ?? "pending",
+            decidedAt: "2026-12-10T18:00:00.000Z",
+          }),
+        }}
+        visibility={props.visibility ?? "local"}
+        replyMissed={props.replyMissed ?? false}
+        timestampFormat="24-hour"
+        server={{ ...server, config: () => config }}
+      />
+    );
+    const current = Atom.make({ proposalTypedReplies: true });
+    await using screen = await render(live(olderServer));
+    const close = screen.getByRole("button", { name: "Close", exact: true });
+    const note = screen.getByText("Your reply didn't answer this card.");
+    await expect.element(screen.getByRole("button", { name: "Request changes" })).toBeVisible();
+    await expect.element(close).not.toBeInTheDocument();
+    await screen.rerender(live(current, { visibility: "inherited", replyMissed: true }));
+    await expect.element(close).not.toBeInTheDocument();
+    await expect.element(note).not.toBeInTheDocument();
+    await screen.rerender(live(current, { replyMissed: true }));
+    await expect.element(note).toBeVisible();
+    await close.click();
+    expect(commands.answer).toHaveBeenCalledWith({
+      environmentId: threadRef.environmentId,
+      input: expect.objectContaining({ turnItemId: item.id, answer: "close" }),
+    });
+    await screen.rerender(live(current, { replyMissed: true, decision: "closed" }));
+    await expect.element(screen.getByText(/· Closed · .*\d\d:\d\d/)).toBeVisible();
+    await expect.element(note).not.toBeInTheDocument();
+    await expect.element(close).not.toBeInTheDocument();
+  });
+});
+
 // Finish line 3b: a `Review running` card updates to its resolved status on refresh/poll.
 describe("Proposal card refresh", () => {
   const live = (value: OrchestrationV2ProposalCard) => (
@@ -267,6 +319,8 @@ describe("Proposal card refresh", () => {
         proposalCard: value,
       }}
       visibility="local"
+      replyMissed={false}
+      timestampFormat="24-hour"
       server={server}
     />
   );

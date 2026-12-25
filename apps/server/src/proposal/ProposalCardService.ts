@@ -139,6 +139,7 @@ const make = Effect.gen(function* () {
   const proposing = yield* Semaphore.make(1);
   // One answer at a time, from the live check through recording it.
   const answering = yield* Semaphore.make(1);
+  /** Closed cards are left out: showing the same text again is how a close is undone. */
   const findExistingCardsBySha = (sha256: string) =>
     sql<{
       readonly turn_item_id: string;
@@ -152,6 +153,7 @@ const make = Effect.gen(function* () {
       WHERE turn_item_id >= 'proposal-card:'
         AND turn_item_id < 'proposal-card;'
         AND json_extract(payload_json, '$.proposalCard.sha256') = ${sha256}
+        AND json_extract(payload_json, '$.proposalCard.decision') IS NOT 'closed'
       ORDER BY turn_item_id ASC
     `;
   const lookup: ProposalGate.ReviewLookup = () =>
@@ -172,12 +174,11 @@ const make = Effect.gen(function* () {
       readonly turnItemId: string;
     },
     card: OrchestrationV2ProposalCard,
+    commandId = `proposal-card:${card.cardId}:${card.decision}:${card.gate.checkedAt}`,
   ) =>
     threads.dispatch({
       type: "proposal_card.record",
-      commandId: CommandId.make(
-        `proposal-card:${card.cardId}:${card.decision}:${card.gate.checkedAt}`,
-      ),
+      commandId: CommandId.make(commandId),
       threadId: item.threadId,
       runId: item.runId,
       nodeId: item.nodeId,
@@ -401,6 +402,11 @@ const make = Effect.gen(function* () {
           });
         };
         const now = yield* DateTime.now;
+        if (input.answer === "close") {
+          const closed = { ...card, decision: "closed", decidedAt: DateTime.formatIso(now) };
+          yield* record(target, closed, answerId).pipe(Effect.mapError(recordFailed));
+          return;
+        }
         // The live check reads the stored bytes, never the file, so it judges what the card shows.
         const gate = yield* ProposalGate.checkDraftText(card.body, lookup, {
           draftPath: card.draftPath,

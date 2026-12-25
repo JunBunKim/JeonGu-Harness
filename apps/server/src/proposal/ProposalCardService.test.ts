@@ -370,15 +370,16 @@ const proposeRefusal = (world: World, name: string, text = VALID) =>
 
 const answer = (
   turnItemId: string,
-  reply: "approve" | "request_changes",
+  reply: "approve" | "request_changes" | "close",
   allowUnreviewed?: boolean,
   commandId?: string,
+  threadId = THREAD,
 ) =>
   Effect.gen(function* () {
     const service = yield* ProposalCards.ProposalCardService;
     return yield* service
       .answer({
-        threadId: THREAD,
+        threadId,
         turnItemId: TurnItemId.make(turnItemId),
         answer: reply,
         ...(allowUnreviewed === undefined ? {} : { allowUnreviewed }),
@@ -1138,6 +1139,11 @@ describe("t3_propose cards", () => {
       Effect.gen(function* () {
         yield* review(shaOf(VALID), { reply: "VERDICT: ACCEPT" });
         const shown = yield* propose(world, "draft.md");
+        // A fork lists the card with its own thread's id on it.
+        const fork = ThreadId.make("fork");
+        const fromFork = yield* answer(shown.turnItemId, "close", undefined, "fork", fork);
+        assert.strictEqual(fromFork, "not_found");
+        assert.strictEqual((yield* cardOf(world, shown.turnItemId)).decision, "pending");
         assert.strictEqual(yield* answer(shown.turnItemId, "request_changes"), "ok");
         assert.strictEqual((yield* cardOf(world, shown.turnItemId)).decision, "changes_requested");
         const [message] = yield* Ref.get(world.sent);
@@ -1639,6 +1645,7 @@ describe("an answer and its message", () => {
   /** The real thread service, with a running turn that shows an accepted card. */
   const withShownCard = <A, E, R>(
     body: (shown: {
+      readonly world: World;
       readonly turnItemId: string;
       readonly provider: { queues: boolean };
     }) => Effect.Effect<A, E, R>,
@@ -1701,7 +1708,7 @@ describe("an answer and its message", () => {
         });
         yield* review(shaOf(VALID), { reply: "VERDICT: ACCEPT" });
         const { turnItemId } = yield* propose(world, "answer.md");
-        yield* body({ turnItemId, provider });
+        yield* body({ world, turnItemId, provider });
       }).pipe(
         Effect.provide(servicesFor(world, undefined, threads).pipe(Layer.provideMerge(threads))),
       );
@@ -1725,7 +1732,7 @@ describe("an answer and its message", () => {
       decision: card?.decision,
       decidedAt: card?.decidedAt !== undefined,
       held: (yield* SettlementHolds.listActiveSettlementHolds(THREAD, iso(30))).length === 1,
-      sent: messages.filter((message) => message.text.startsWith("Approved proposal")).length,
+      sent: messages.filter((message) => message.text !== "start").length,
       queued: runs.filter((run) => run.status === "queued").length,
     };
   });
@@ -1755,6 +1762,25 @@ describe("an answer and its message", () => {
         // The saved press, sent again after a lost connection, gets its first result.
         assert.strictEqual(yield* press(turnItemId, `press-${results.indexOf("ok")}`), "ok");
         assert.deepStrictEqual(yield* state, approvedOnce);
+      }),
+    ),
+  );
+
+  it.effect("Close tells the agent nothing and lets the same text be shown again", () =>
+    withShownCard(({ world, turnItemId }) =>
+      Effect.gen(function* () {
+        const close = (id: string) => answer(turnItemId, "close", undefined, id);
+        assert.strictEqual(yield* close("press"), "ok");
+        assert.strictEqual(yield* close("press"), "ok");
+        assert.strictEqual(yield* close("later"), "already_answered");
+        const closed = { decision: "closed", decidedAt: true, held: false, sent: 0, queued: 0 };
+        assert.deepStrictEqual(yield* state, closed);
+
+        const again = yield* propose(world, "again.md");
+        assert.notStrictEqual(again.turnItemId, turnItemId);
+        assert.strictEqual(yield* proposeRefusal(world, "again.md"), "DUPLICATE_PROPOSAL_CARD");
+        assert.strictEqual(yield* press(again.turnItemId, "approve"), "ok");
+        assert.strictEqual(yield* proposeRefusal(world, "again.md"), "DUPLICATE_PROPOSAL_CARD");
       }),
     ),
   );
