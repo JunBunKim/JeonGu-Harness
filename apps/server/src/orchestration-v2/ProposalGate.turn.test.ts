@@ -613,6 +613,86 @@ describe("turnReviewStatus", () => {
     }
   });
 
+  const LINE = "WHERE_IT_WORKS: NOTHING AUTOMATIC | One trial.";
+  const DRAFT =
+    "## Summary\n- You want: a readable answer.\n- Changes: the card shows it.\n- Decision: approve it or not.\n";
+  const PRIOR = "c".repeat(64);
+  const SPLIT_DRAFT = `${DRAFT}## Split positions\nRound 1 (${PRIOR}) disagreed as well.\n`;
+  it.effect.each([
+    ["an accepted review", DRAFT, [{ reply: LINE }], "READY", "One trial."],
+    [
+      "the latest one",
+      DRAFT,
+      [{ minute: 9, reply: LINE }, { reply: "Fine." }],
+      "READY",
+      "One trial.",
+    ],
+    ["no line", DRAFT, [{ reply: "Fine." }], "READY", "missing"],
+    ["a line that is not first", DRAFT, [{ reply: `Fine.\n${LINE}` }], "READY", "missing"],
+    ["an unknown label", DRAFT, [{ reply: "WHERE_IT_WORKS: MAYBE | x" }], "READY", "missing"],
+    ["no sentence", DRAFT, [{ reply: "WHERE_IT_WORKS: BUILT IN | " }], "READY", "missing"],
+    ["a rejection", DRAFT, [{ reply: LINE, verdict: "REJECT" }], "REVIEW_REJECTED", undefined],
+    ["a running review", DRAFT, [{ reply: LINE, status: "running" }], "REVIEW_RUNNING", undefined],
+    [
+      "a split",
+      SPLIT_DRAFT,
+      [
+        { hash: PRIOR, minute: 1, reply: LINE, verdict: "REJECT" },
+        { reply: LINE, verdict: "REJECT" },
+      ],
+      "SPLIT",
+      undefined,
+    ],
+  ] as ReadonlyArray<
+    readonly [
+      string,
+      string,
+      ReadonlyArray<{
+        readonly reply: string;
+        readonly verdict?: string;
+        readonly status?: string;
+        readonly minute?: number;
+        readonly hash?: string;
+      }>,
+      string,
+      string | undefined,
+    ]
+  >)("where it works is read from accepted reviews only: %s", ([, draft, reviews, code, want]) =>
+    Effect.gen(function* () {
+      const sha = ProposalGate.canonicalSha256(draft);
+      const run = {
+        runId: "run",
+        provider: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        model: "claude-opus-5-5",
+        requestedAt: at(0),
+        completedAt: null,
+      };
+      const records = reviews.map((spec, index): ProposalGate.ReviewRecord => ({
+        ...run,
+        threadId: `review-${index}`,
+        projectId: "p",
+        title: "",
+        createdAt: at(spec.minute ?? 5),
+        parentThreadId: PARENT,
+        parentRun: run,
+        status: spec.status ?? "completed",
+        provider: "codex",
+        providerInstanceId: "codex",
+        model: "gpt-6.3-astra",
+        completedAt: at(spec.minute ?? 5),
+        userText: brief(spec.hash ?? sha),
+        assistantText: `${spec.reply}\nVERDICT: ${spec.verdict ?? "ACCEPT"}`,
+      }));
+      const gate = yield* ProposalGate.checkDraftText(draft, () => Effect.succeed(records), {
+        draftPath: "C:/x.md",
+      });
+      assert.strictEqual(gate.code, code);
+      const answer = gate.whereItWorks;
+      assert.strictEqual(answer?.status === "reported" ? answer.summary : answer?.status, want);
+    }),
+  );
+
   it.effect("same-family no-verdict attempts do not lock a clean cross-family ACCEPT", () =>
     Effect.gen(function* () {
       const result = yield* scenario(

@@ -939,6 +939,8 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
             if (cmd.type === "delegated_task.request") {
               assert.strictEqual(cmd.role, "review");
               assert.strictEqual((cmds[0] as typeof cmd).role, "review");
+              assert.include((cmds[0] as typeof cmd).task, "\nWHERE_IT_WORKS: BUILT IN | ");
+              assert.notInclude(cmd.task, "WHERE_IT_WORKS");
               assert.isTrue(
                 cmd.task.startsWith(
                   "Act as the review sub-agent for this task.\n\nBRIEF_SOURCE: server-assembled\n",

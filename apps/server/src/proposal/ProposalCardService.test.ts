@@ -873,6 +873,50 @@ describe("t3_propose cards", () => {
     ),
   );
 
+  it.effect("the card carries where the latest accepted review says the change works", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        yield* review(shaOf(VALID), {
+          reply: "\n\nWHERE_IT_WORKS: BUILT IN | Ships in the app.\nFine.\nVERDICT: ACCEPT",
+          completedAt: iso(11),
+        });
+        const { turnItemId } = yield* propose(world, "draft.md");
+        const shown = yield* cardOf(world, turnItemId);
+        const builtIn = {
+          status: "reported",
+          scope: "built_in",
+          summary: "Ships in the app.",
+          reviewerModel: "gemini-4-neon",
+        } as const;
+        assert.deepStrictEqual(shown.gate.whereItWorks, builtIn);
+        // A card saved before the field existed gains it on refresh; an unchanged one is not rewritten.
+        const { whereItWorks: _, ...olderGate } = shown.gate;
+        yield* Ref.update(world.cards, (cards) =>
+          new Map(cards).set(turnItemId, { ...shown, gate: olderGate }),
+        );
+        yield* refresh(turnItemId);
+        yield* refresh(turnItemId);
+        assert.deepStrictEqual((yield* cardOf(world, turnItemId)).gate.whereItWorks, builtIn);
+        assert.strictEqual(yield* Ref.get(world.dispatched), 2);
+        yield* review(shaOf(VALID), {
+          model: "gpt-6.3-astra",
+          instance: "codex",
+          reply: `WHERE_IT_WORKS: ONLY WHERE SET UP | ${"x".repeat(600)}\nVERDICT: ACCEPT`,
+          completedAt: iso(12),
+        });
+        assert.strictEqual(yield* answer(turnItemId, "approve"), "ok");
+        const approved = yield* cardOf(world, turnItemId);
+        assert.strictEqual(approved.decision, "approved");
+        assert.deepStrictEqual(approved.gate.whereItWorks, {
+          status: "reported",
+          scope: "only_where_set_up",
+          summary: "x".repeat(500),
+          reviewerModel: "gpt-6.3-astra",
+        });
+      }),
+    ),
+  );
+
   it.effect("3b: a Review running card updates to its resolved status on refresh", () =>
     run((world) =>
       Effect.gen(function* () {

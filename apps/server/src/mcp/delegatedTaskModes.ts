@@ -158,3 +158,28 @@ export function taskPrompt(
     ? input.task
     : `Act as the ${input.role} sub-agent for this task.\n\n${input.task}`;
 }
+
+const PROPOSAL_REVIEW_HEADER_RE = /^[ \t]*PROPOSAL_SHA256:[ \t]*[0-9a-f]{64}[ \t]*$/imu;
+const BUILD_REVIEW_HEADER_RE =
+  /^[ \t]*(?:PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
+
+/** Blind-tested wording; `ProposalGate` reads the line it asks for. */
+const WHERE_IT_WORKS_QUESTION = `Start your final reply with one line that the user will see on the approval card. It says where the change works once it has been approved and carried out. Judge from the exact change, not from what the draft claims. Use exactly one of these forms:
+WHERE_IT_WORKS: BUILT IN | <one plain sentence>
+WHERE_IT_WORKS: ONLY WHERE SET UP | <one plain sentence>
+WHERE_IT_WORKS: NOTHING AUTOMATIC | <one plain sentence>
+BUILT IN: it is part of the app, site, service or program being changed. Everyone who uses its next version gets it, with nothing to set up.
+ONLY WHERE SET UP: it works by itself afterwards, but only on the computers or accounts where someone installs it or turns it on. Say which.
+NOTHING AUTOMATIC: a one-time action, a trial, a decision, or text that a person or an agent has to follow.
+If parts of the change differ, answer for the main lasting effect and name the part that differs. If the answer is not BUILT IN and the goal is a lasting one, the sentence also says whether it could have been built in instead.`;
+
+/** `taskPrompt`, plus the approval card's question when the task reviews a proposal. */
+export function localTaskPrompt(input: Parameters<typeof taskPrompt>[0]): string {
+  const prompt = taskPrompt(input);
+  const task = input.task.replace(/^\ufeff+/u, "");
+  return input.role === "review" &&
+    PROPOSAL_REVIEW_HEADER_RE.test(task) &&
+    !BUILD_REVIEW_HEADER_RE.test(task)
+    ? `${prompt}\n\n${WHERE_IT_WORKS_QUESTION}`
+    : prompt;
+}
