@@ -15,7 +15,6 @@ import {
   scopeWorkflowsToWorkspace,
   toggleBotQuickDmPin,
 } from "../jeongu/jeonguBotsHome.logic";
-import { resolveSpecialistCheckout } from "../jeongu/jeonguSpecialistView.logic";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -54,50 +53,41 @@ const LIVE_TEAM_SOURCES: TeamSources = {
   workflowsLive: serverEnvironment.workflowsLive,
 };
 
-/** The section for the given projects, reading each team through `sources`. */
+/** The section for the given project, reading its team through `sources`. */
 export function SidebarTeams(props: {
   readonly projectKey?: string;
-  readonly projects: ReadonlyArray<{
+  readonly project: {
     readonly id: string;
     readonly environmentId: EnvironmentId;
     readonly title: string;
     readonly workspaceRoot: string;
-    readonly archivedAt?: string | null | undefined;
-    readonly isScratch?: boolean | undefined;
-  }>;
+  };
   readonly workflowEnvironmentIds: ReadonlyArray<EnvironmentId>;
   readonly sources?: TeamSources;
   readonly onNavigate?: (() => void) | undefined;
   readonly hideSectionHeader?: boolean;
   readonly onOpenPendingRun?: OpenPendingRun;
 }) {
-  const sources = props.sources ?? LIVE_TEAM_SOURCES;
-  const active = props.projects.filter((p) => p.archivedAt == null && !p.isScratch);
-  const selected = useMatch({
+  const { project } = props;
+  const activeBotId = useMatch({
     from: "/_chat/bots/$projectKey",
     shouldThrow: false,
-    select: ({ params, search }) => (params.projectKey === props.projectKey ? search : undefined),
+    select: ({ params, search }) =>
+      params.projectKey === props.projectKey ? search.bot : undefined,
   });
-  const checkout = selected?.bot
-    ? resolveSpecialistCheckout(active, selected.env, selected.root).member
-    : null;
   return (
-    <>
-      {active.map((project) => (
-        <ProjectTeam
-          key={`${project.environmentId}:${project.id}`}
-          projectKey={props.projectKey}
-          title={project.title}
-          place={{ environmentId: project.environmentId, cwd: project.workspaceRoot }}
-          workflowEnvironmentIds={props.workflowEnvironmentIds}
-          sources={sources}
-          onNavigate={props.onNavigate}
-          hideSectionHeader={props.hideSectionHeader ?? false}
-          onOpenPendingRun={props.onOpenPendingRun}
-          activeBotId={project === checkout ? selected?.bot : undefined}
-        />
-      ))}
-    </>
+    <ProjectTeam
+      key={`${project.environmentId}:${project.id}`}
+      projectKey={props.projectKey}
+      title={project.title}
+      place={{ environmentId: project.environmentId, cwd: project.workspaceRoot }}
+      workflowEnvironmentIds={props.workflowEnvironmentIds}
+      sources={props.sources ?? LIVE_TEAM_SOURCES}
+      onNavigate={props.onNavigate}
+      hideSectionHeader={props.hideSectionHeader ?? false}
+      onOpenPendingRun={props.onOpenPendingRun}
+      activeBotId={activeBotId}
+    />
   );
 }
 

@@ -16,11 +16,10 @@ import {
   parseScopeSearchParam,
   projectTileMonogram,
   resolveActiveScope,
-  type ScopeRailProjectSource,
   scopeAccent,
   summarizeScopeRail,
 } from "./jeonguScopeRail.logic";
-import { resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
+import { useActiveCheckout } from "./useActiveCheckout";
 import { useBotsEnabled } from "./useBotsEnabled";
 
 type Attention = { readonly needsYou: number; readonly active: number };
@@ -129,7 +128,7 @@ function RailItem({
 }
 
 type Project = ReturnType<typeof summarizeScopeRail>["projects"][number];
-type Members = ScopeRailProjectSource["memberProjects"];
+type Member = NonNullable<ReturnType<typeof useActiveCheckout>["member"]>;
 
 function projectTile(p: Project, active: boolean, header?: ReactElement, expanded?: boolean) {
   const link = <Link to="/bots/$projectKey" params={{ projectKey: p.projectKey }} />;
@@ -149,10 +148,8 @@ function projectTile(p: Project, active: boolean, header?: ReactElement, expande
   );
 }
 
-function ActiveProject({ project, live }: { project: Project; live: Members }) {
+function ActiveProject({ project, member }: { project: Project; member: Member }) {
   const match = useMatch({ from: "/_chat/bots/$projectKey", shouldThrow: false });
-  const { env, root } = match?.search ?? {};
-  const member = resolveSpecialistCheckout(live, env, root).member ?? live[0]!;
   const place = { environmentId: member.environmentId, cwd: member.workspaceRoot };
   const [expanded, setExpanded] = useState(false);
   const bots = useProjectTeam(place).filter((m) => m.kind === "bot");
@@ -163,7 +160,7 @@ function ActiveProject({ project, live }: { project: Project; live: Members }) {
   const action = canToggle ? (
     <button type="button" aria-expanded={open} onClick={() => setExpanded(!expanded)} />
   ) : (
-    <Link to="/bots/$projectKey" params={params} search={match ? search : {}} />
+    <Link to="/bots/$projectKey" params={params} search={search} />
   );
   const header = projectTile(project, true, action, open);
   if (!open) return header;
@@ -202,10 +199,7 @@ export function JeonGuScopeRail({
 }) {
   const { activeScope, allAttention, goToClassicCode, projects, groups } = useRailModel();
   const activeKey = activeScope.kind === "project" ? activeScope.projectKey : null;
-  const live =
-    groups
-      .find((g) => g.projectKey === activeKey)
-      ?.memberProjects.filter((m) => m.archivedAt == null && !m.isScratch) ?? [];
+  const { member, search } = useActiveCheckout(groups.find((g) => g.projectKey === activeKey));
   return (
     <nav
       aria-label="Workspace scope"
@@ -237,13 +231,16 @@ export function JeonGuScopeRail({
       </div>
       <div aria-hidden="true" className="my-1.5 h-px w-6 shrink-0 bg-sidebar-border" />
       <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden py-1 [scrollbar-width:none]">
-        {projects.map((p) =>
-          p.projectKey === activeKey && live.length > 0 ? (
-            <ActiveProject key={p.projectKey} project={p} live={live} />
-          ) : (
-            projectTile(p, p.projectKey === activeKey)
-          ),
-        )}
+        {projects.map((p) => {
+          const { projectKey } = p;
+          if (projectKey !== activeKey) return projectTile(p, false);
+          if (member) return <ActiveProject key={projectKey} project={p} member={member} />;
+          return projectTile(
+            p,
+            true,
+            <Link to="/bots/$projectKey" params={{ projectKey }} search={search} />,
+          );
+        })}
       </div>
       <div className="mt-auto flex flex-col items-center gap-1 pt-2">
         <RailItem

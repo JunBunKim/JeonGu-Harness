@@ -179,3 +179,24 @@ export function resolveSpecialistCheckout<M extends Checkout>(
       : "disconnected";
   return { status, member, showPicker: members.length > 1 || (members.length > 0 && !member) };
 }
+
+type ProjectCheckout = Checkout & {
+  readonly id: string;
+  readonly archivedAt?: string | null | undefined;
+  readonly isScratch?: boolean | undefined;
+};
+/** The checkout in use on a Bot page (`page`) or a code thread, and what links to it must carry. */
+export function resolveActiveCheckout<M extends ProjectCheckout>(
+  projects: ReadonlyArray<M>,
+  page: { readonly env?: string | undefined; readonly root?: string | undefined } | undefined,
+  thread: { readonly environmentId: string; readonly projectId: string | null } | null,
+) {
+  const home = projects.find(
+    (m) => m.environmentId === thread?.environmentId && m.id === thread.projectId,
+  );
+  const { env, root } = page ?? { env: thread?.environmentId, root: home?.workspaceRoot };
+  const live = projects.filter((m) => m.archivedAt == null && !m.isScratch);
+  const { status, member } = resolveSpecialistCheckout(live, env, root);
+  const named = { env: member?.environmentId ?? env, root: member?.workspaceRoot ?? root };
+  return { status, member, search: status === "choose" ? {} : named };
+}

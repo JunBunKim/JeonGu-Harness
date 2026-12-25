@@ -32,6 +32,7 @@ import {
   type ScopeRailProjectSource,
 } from "./jeonguScopeRail.logic";
 import { parseProjectBotLens } from "./jeonguTeamRoom.logic";
+import { useActiveCheckout } from "./useActiveCheckout";
 
 const ROW =
   "w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
@@ -45,16 +46,21 @@ const LENSES = [
 
 function ProjectLenses({
   project,
+  checkout,
   envKey,
   close,
 }: {
   readonly project: ScopeRailProjectSource;
+  readonly checkout: ReturnType<typeof useActiveCheckout>;
   readonly envKey: string;
   readonly close: () => void;
 }) {
   const { projectKey } = project;
   const counts = useAtomValue(jeonguWorkflowCountsAcross(envKey));
-  const { needsYou, active } = summarizeScopeRail([project], counts).projects[0]!;
+  const { status, member, search } = checkout;
+  const counted = member ? { ...project, memberProjects: [member] } : project;
+  const { needsYou, active } = summarizeScopeRail([counted], counts).projects[0]!;
+  const showCounts = status !== "disconnected";
   const current = useLocation({
     select: ({ pathname, search }) => {
       const scope = resolveActiveScope(pathname, new Set());
@@ -72,7 +78,7 @@ function ProjectLenses({
           key={lens}
           to="/bots/$projectKey"
           params={{ projectKey }}
-          search={lens === "room" ? {} : { lens }}
+          search={lens === "room" ? search : { ...search, lens }}
           onClick={close}
           activeOptions={{ exact: true }}
           aria-current={current === lens ? "page" : undefined}
@@ -102,7 +108,7 @@ function ProjectLenses({
               </span>
             )}
           </span>
-          {lens === "room" && (needsYou > 0 || active > 0) && (
+          {showCounts && lens === "room" && (needsYou > 0 || active > 0) && (
             <span
               aria-hidden
               className={cn(
@@ -111,7 +117,7 @@ function ProjectLenses({
               )}
             />
           )}
-          {lens === "needs-you" && (
+          {showCounts && lens === "needs-you" && (
             <span
               className={cn(
                 "rounded-full px-1.5 text-2xs font-semibold tabular-nums",
@@ -139,6 +145,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   const project = useSidebarProjectGroups().find(
     (g) => !g.archived && !g.isScratch && g.projectKey === projectKey,
   );
+  const checkout = useActiveCheckout(project);
   const kb = useAtomValue(primaryServerKeybindingsAtom);
   const raw = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const del = useAtomValue(environmentThreadShells.delegatedUnderParentAtom);
@@ -242,10 +249,6 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
         {shelves[k] && rows(xs)}
       </>
     );
-  const activeMember = project.memberProjects.find((m) => m.archivedAt == null && !m.isScratch);
-  const search = activeMember
-    ? { project: projectKey, env: activeMember.environmentId, root: activeMember.workspaceRoot }
-    : { project: projectKey };
   return (
     <>
       <SidebarHeader>
@@ -263,13 +266,20 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
               size="xs"
               variant="ghost"
               onClick={close}
-              render={<Link to="/bots/setup" search={search} />}
+              render={
+                <Link to="/bots/setup" search={{ project: projectKey, ...checkout.search }} />
+              }
             >
               + Bot
             </Button>
           </div>
         </div>
-        <ProjectLenses project={project} envKey={JSON.stringify(envIds.toSorted())} close={close} />
+        <ProjectLenses
+          project={project}
+          checkout={checkout}
+          envKey={JSON.stringify(envIds.toSorted())}
+          close={close}
+        />
       </SidebarHeader>
       <div
         className="min-h-0 flex-1 overflow-y-auto overflow-x-clip [overflow-anchor:none] group-data-[collapsible=icon]:overflow-hidden"
@@ -279,32 +289,42 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
         <div className="flex flex-col gap-3 px-2 pb-2">
           <section className="flex flex-wrap items-center gap-1 [counter-reset:bots]">
             <h3 className={cn(SECTION_LABEL, "pr-0")}>Bots</h3>
-            <ul
-              aria-label="Bots"
-              className="order-last flex w-full flex-col gap-0.5 [&>[data-team-bot]]:[counter-increment:bots]"
-            >
-              <SidebarTeams
-                projectKey={projectKey}
-                projects={project.memberProjects}
-                workflowEnvironmentIds={envIds}
-                onNavigate={close}
-                hideSectionHeader
-                onOpenPendingRun={(env, run, root) => {
-                  close();
-                  void navigate({
-                    to: "/bots/$projectKey",
-                    params: { projectKey },
-                    search: { lens: "needs-you", run, env, root },
-                  });
-                }}
-              />
-            </ul>
-            <span
-              aria-hidden
-              className="text-2xs font-semibold tabular-nums text-sidebar-muted-foreground"
-            >
-              (<span className="before:content-[counter(bots)]" />)
-            </span>
+            {checkout.member ? (
+              <>
+                <ul
+                  aria-label="Bots"
+                  className="order-last flex w-full flex-col gap-0.5 [&>[data-team-bot]]:[counter-increment:bots]"
+                >
+                  <SidebarTeams
+                    projectKey={projectKey}
+                    project={checkout.member}
+                    workflowEnvironmentIds={envIds}
+                    onNavigate={close}
+                    hideSectionHeader
+                    onOpenPendingRun={(env, run, root) => {
+                      close();
+                      void navigate({
+                        to: "/bots/$projectKey",
+                        params: { projectKey },
+                        search: { lens: "needs-you", run, env, root },
+                      });
+                    }}
+                  />
+                </ul>
+                <span
+                  aria-hidden
+                  className="text-2xs font-semibold tabular-nums text-sidebar-muted-foreground"
+                >
+                  (<span className="before:content-[counter(bots)]" />)
+                </span>
+              </>
+            ) : (
+              <p className="w-full px-2 text-xs text-sidebar-muted-foreground">
+                {checkout.status === "choose"
+                  ? "Choose a computer to see its bots"
+                  : "This checkout is disconnected."}
+              </p>
+            )}
           </section>
           <section aria-label="Code Threads">
             <button

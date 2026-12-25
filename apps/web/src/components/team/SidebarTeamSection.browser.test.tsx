@@ -156,7 +156,7 @@ describe("SidebarTeamSection", () => {
       <ul>
         <SidebarTeams
           projectKey="pilot-key"
-          projects={[pilot]}
+          project={pilot}
           workflowEnvironmentIds={[EnvironmentId.make("local")]}
           sources={fixtureSources()}
         />
@@ -220,7 +220,7 @@ describe("SidebarTeamSection", () => {
         <ul>
           <SidebarTeams
             projectKey="pilot-key"
-            projects={[pilot]}
+            project={pilot}
             workflowEnvironmentIds={[EnvironmentId.make("local")]}
             sources={fixtureSources()}
           />
@@ -261,7 +261,7 @@ describe("SidebarTeamSection", () => {
         <ul>
           <SidebarTeams
             projectKey="pilot-key"
-            projects={[pilot]}
+            project={pilot}
             workflowEnvironmentIds={[EnvironmentId.make("local")]}
             sources={fixtureSources()}
           />
