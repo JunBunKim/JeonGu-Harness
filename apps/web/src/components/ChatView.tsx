@@ -92,7 +92,12 @@ import {
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
 } from "@t3tools/contracts/auth";
-import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import type {
   ResponseContextRecord,
@@ -123,6 +128,7 @@ import {
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import {
+  listeningCardsSelector,
   runStateSelector,
   selectCompactionRows,
   selectConversationRows,
@@ -737,6 +743,10 @@ export default function ChatView(props: ChatViewProps) {
   const serverPendingRequests = useThreadStructureValue(
     routeThreadDetailRef,
     selectPendingRequests,
+  );
+  const listeningProposalCards = useThreadStructureValue(
+    routeThreadDetailRef,
+    listeningCardsSelector(serverThreadShell?.source.pendingRuntimeRequest?.userOnly === true),
   );
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
@@ -3825,6 +3835,9 @@ export default function ChatView(props: ChatViewProps) {
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const onComposerSendStable = useStableCallback(onSend);
+  const showProposalCardStable = useStableCallback((cardId: TurnItemId) => {
+    turnNavigationRef.current?.showItem(cardId);
+  });
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -4671,6 +4684,8 @@ export default function ChatView(props: ChatViewProps) {
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
                                 }
+                                listeningProposalCards={listeningProposalCards}
+                                onShowProposalCard={showProposalCardStable}
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}

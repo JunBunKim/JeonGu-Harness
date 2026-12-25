@@ -1576,6 +1576,8 @@ export function planComposerTurn(input: {
   readonly dispatchMode: ComposerDispatchMode;
   /** The turn starts a new provider session, so it neither compacts first nor steers. */
   readonly freshContext: boolean;
+  /** The message can answer a proposal card, which a /compact sent first would stop from listening. */
+  readonly answersProposal: boolean;
 }) {
   const isFirstMessage =
     !input.sendQueuesBehindSetup && (!input.isServerThread || input.activeMessageCount === 0);
@@ -1586,6 +1588,7 @@ export function planComposerTurn(input: {
   // rejected.
   const compactBeforeSend =
     !input.freshContext &&
+    !input.answersProposal &&
     input.resumeCompactionTokens !== null &&
     !input.keepFullHistory &&
     !COMPACT_COMMAND_PATTERN.test(input.messageText);

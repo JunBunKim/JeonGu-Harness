@@ -1,3 +1,4 @@
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2ConversationMessage,
@@ -7,6 +8,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { isOwnReply } from "../proposalSummary.ts";
 import { runAtomCommand } from "./runtime.ts";
 import type { createThreadEnvironmentAtoms } from "./threadCommands.ts";
 import { sameData, sameDataIgnoring } from "./sameData.ts";
@@ -1017,6 +1019,16 @@ export function createEnvironmentThreadDetailAtoms<E>(
     "environment-thread-reasoning-text",
   );
 
+  const ownReplyTextAtomFamily = Atom.family((key: string) => {
+    const separator = key.lastIndexOf("\u0000");
+    const messageId = key.slice(separator + 1);
+    return Atom.make((get) => {
+      const thread = get(quietThreadAtomFamily(key.slice(0, separator)))?.projection;
+      const message = thread?.messages.find((candidate) => candidate.id === messageId);
+      return message !== undefined && isOwnReply(message) ? message.text : null;
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-own-reply-text:${key}`));
+  });
+
   const queueWorkflowAtomFamily = Atom.family((key: string) => {
     const select = makeQueueWorkflowSelector();
     return Atom.make((get) =>
@@ -1158,6 +1170,9 @@ export function createEnvironmentThreadDetailAtoms<E>(
       assistantMessageTextAtomFamily(`${threadKey(ref)}\u0000${itemId}`),
     reasoningTextAtom: (ref: ScopedThreadRef, itemId: string) =>
       reasoningTextAtomFamily(`${threadKey(ref)}\u0000${itemId}`),
+    /** What the thread's owner typed in this message; null for any other or an unloaded one. */
+    ownReplyTextAtom: (ref: ScopedThreadRef, messageId: MessageId) =>
+      ownReplyTextAtomFamily(`${threadKey(ref)}\u0000${messageId}`),
     statusAtom: (ref: ScopedThreadRef) => statusAtomFamily(threadKey(ref)),
     sequenceAtom: (ref: ScopedThreadRef) => sequenceAtomFamily(threadKey(ref)),
     errorOptionAtom: (ref: ScopedThreadRef) => errorOptionAtomFamily(threadKey(ref)),

@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import type { OrchestrationV2ProposalCard } from "@t3tools/contracts/orchestrationV2";
+import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import type { M } from "gt-i18n";
 
 import { thrownErrorMessage } from "./errors/index.ts";
@@ -80,9 +81,17 @@ export interface ProposalCardDisplayInput {
   readonly isConnected: boolean;
   readonly canOperate: boolean;
   readonly formatTime: (iso: string) => string;
+  /** The user's message that answered the card; absent for a button or an unloaded message. */
+  readonly typedText?: string | null;
 }
 
-function answeredLabel({ card, formatTime }: ProposalCardDisplayInput): string {
+/** What the user typed: attachments by name, without Claude's effort prefix or the reply chip. */
+const typedWords = (text: string) =>
+  replaceComposerContextReferences(text.replace(/^Ultrathink:\s*/i, ""), ({ kind, label }) =>
+    kind === "response" ? "" : label,
+  ).trim();
+
+function decisionLabel({ card, formatTime }: ProposalCardDisplayInput): string {
   if (card.decision === "closed") {
     const closedAt = card.decidedAt && formatTime(card.decidedAt);
     return closedAt ? `Closed · ${closedAt}` : "Closed";
@@ -95,6 +104,8 @@ function answeredLabel({ card, formatTime }: ProposalCardDisplayInput): string {
 export function resolveProposalCardDisplay(input: ProposalCardDisplayInput) {
   const { card, isInherited } = input;
   const isPending = card.decision === "pending";
+  const words = isPending ? "" : typedWords(input.typedText ?? "");
+  const typed = words && `You typed: ${words}`;
   const showActions = isPending && !isInherited;
   // Permission is unknown while disconnected, so the connection is named first.
   const blockedReason = isInherited
@@ -119,8 +130,12 @@ export function resolveProposalCardDisplay(input: ProposalCardDisplayInput) {
       canAnswer && !card.gate.ok
         ? "T3 found no accepted cross-family review for this exact text, so plain Approve is locked."
         : null,
-    /** The answer an answered card collapses to. */
-    answered: isPending ? null : answeredLabel(input),
+    /** The answer an answered card collapses to, on one line. */
+    answered: isPending
+      ? null
+      : `${decisionLabel(input)}${typed && `. ${typed.replace(/\s+/g, " ")}`}`,
+    /** The typed words in full, for the opened card. */
+    typed: typed || null,
     shouldPollRefresh: canAnswer && card.gate.code === "REVIEW_RUNNING",
   };
 }

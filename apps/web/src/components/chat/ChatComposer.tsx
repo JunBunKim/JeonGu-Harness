@@ -43,6 +43,7 @@ import type {
   ProjectId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   type ChatAttachment as ContractChatAttachment,
@@ -181,6 +182,13 @@ import { ComposerBanner } from "./ComposerBanner";
 import { ReadAloudBar } from "./ReadAloudBar";
 import { composerMainSurfaceClassName } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
+import type { ProposalReply } from "@t3tools/client-runtime/operations";
+import {
+  deriveProposalComposerBanner,
+  type ListeningProposalCard,
+} from "@t3tools/client-runtime/proposal-reply-state";
+import { proposalBannerItem } from "./proposalBannerItem";
+import { withReplyReference } from "./useComposerSend";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
 import {
   attachmentsToReleaseOnUploadCapabilityLoss,
@@ -552,6 +560,9 @@ export interface ChatComposerProps {
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
+  /** The proposal cards a typed message can answer now. */
+  listeningProposalCards: ReadonlyArray<ListeningProposalCard>;
+  onShowProposalCard: (cardId: TurnItemId) => void;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
   scrollToEndShown?: boolean;
   resumeCompactionTokens: number | null;
@@ -632,6 +643,9 @@ export interface ChatComposerProps {
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
+    directAnnotation?: undefined,
+    detachedOverride?: undefined,
+    proposalReply?: ProposalReply,
   ) => void;
   onSteerNextQueuedMessage: () => boolean;
   /** Queued messages, or background work the thread waits on. */
@@ -1162,6 +1176,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const supportsPastedSecretFiles = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.pastedSecretFiles === true,
+  );
+  const takesTypedProposalReplies = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.proposalTypedReplies === true,
+  );
+  // Cards whose approval Send asked about, once each, with the send that was held for the answer.
+  const [askedProposals, setAskedProposals] = useState(
+    new Map<
+      TurnItemId,
+      { prompt: string; mode: ComposerDispatchMode | undefined; intent: ComposerSubmissionIntent }
+    >(),
   );
   const permitted = useAtomValue(serverEnvironment.storePastedSecret.permissionAtom(environmentId));
   const canStorePastedSecrets = canOperateThread && permitted && supportsPastedSecretFiles;
@@ -2995,6 +3020,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       staysInThread: followsUp && (isFollowUpDraft(composerDraftTarget) || threadOwesWork()),
     };
   };
+  const readProposalBanner = (draftText: string) =>
+    activePendingProgress || isEditingQueuedMessage || !hasMessageToSend
+      ? null
+      : deriveProposalComposerBanner({
+          listeningCards: props.listeningProposalCards,
+          // As it is sent: under a reply, a yes answers that response and not the card.
+          draftText: withReplyReference(draftText, composerDraft?.replyTo ?? null),
+          serverSupportsTypedReplies: takesTypedProposalReplies,
+          isConnected: environmentUnavailable === null,
+          canOperate: canOperateThread,
+        });
   const submitComposer = (
     event?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -3005,6 +3041,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       readonly ctrlEnter?: boolean;
       readonly sendsQueuedMessage?: boolean;
       readonly staysInThread?: boolean;
+      readonly approveCardId?: TurnItemId | undefined;
     },
   ) => {
     const sendIntent = options?.staysInThread ? "foreground" : submissionIntent;
@@ -3142,6 +3179,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onResume();
       return true;
     }
+    const proposal = readProposalBanner(promptRef.current);
+    const approveCardId = options?.approveCardId;
+    if (proposal && approveCardId === undefined) {
+      const cardId = proposal.attachCardIds[0]!;
+      const asks = proposal.askFirst && !askedProposals.has(cardId);
+      if (asks) {
+        const intent = sendIntent ?? "foreground";
+        const held = { prompt: promptRef.current, mode: dispatchMode, intent };
+        setAskedProposals(new Map(askedProposals).set(cardId, held));
+      }
+      if (asks || proposal.blocksSend) {
+        event?.preventDefault();
+        return false;
+      }
+    }
     const submission = submitComposerDraft({
       resolve: m,
       prompt: promptRef.current,
@@ -3159,6 +3211,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               canSteer,
             }),
           sendIntent,
+          undefined,
+          undefined,
+          proposal
+            ? { cardIds: proposal.attachCardIds, ...(approveCardId ? { approveCardId } : {}) }
+            : undefined,
         );
         return !providerInputRejectedRef.current;
       },
@@ -3562,6 +3619,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     holdsNoAttachedContext &&
     parseCodexFeedbackCommand(composerSendState.trimmedPrompt) !== null;
   const draftRunsLocally = commandRunsLocally || feedbackRunsLocally;
+  const proposalBanner = draftRunsLocally ? null : readProposalBanner(prompt);
+  const asked = proposalBanner?.askFirst && askedProposals.get(proposalBanner.attachCardIds[0]!);
+  // An edit takes the question back to the plain line; Enter then just sends.
+  const openQuestion = asked && asked.prompt === prompt ? asked : undefined;
+  const proposalBannerItems = proposalBanner
+    ? [
+        proposalBannerItem({
+          banner: proposalBanner,
+          asking: openQuestion !== undefined,
+          sendDisabled: submissionBlocked || voiceInputActive || isSendBusy || composerSendHeld,
+          onShowCard: props.onShowProposalCard,
+          onSend: (approveCardId) =>
+            submitComposerStable(undefined, openQuestion?.mode, openQuestion?.intent, {
+              approveCardId,
+            }),
+        }),
+      ]
+    : [];
   const replyBannerItems: readonly ComposerBannerStackItem[] = replyTo
     ? [
         {
@@ -3595,9 +3670,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : [];
   const bannerItems: readonly ComposerBannerStackItem[] =
     runtimeModeCeilingDenial === undefined || activePendingProgress
-      ? [...props.bannerItems, ...replyBannerItems]
+      ? [...props.bannerItems, ...proposalBannerItems, ...replyBannerItems]
       : [
           ...props.bannerItems,
+          ...proposalBannerItems,
           ...replyBannerItems,
           {
             id: "managed-runtime-mode",
@@ -5604,7 +5680,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
                     onInterrupt={handleInterruptPrimaryActionStable}
                     stopRef={footerStopRef}
-                    compactBeforeSendTokens={props.resumeCompactionTokens}
+                    compactBeforeSendTokens={proposalBanner ? null : props.resumeCompactionTokens}
                     hideCompactToggle={false}
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}

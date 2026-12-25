@@ -13,10 +13,15 @@ import {
   deriveThreadStructureRuntime,
   type ProviderDrivers,
 } from "@t3tools/client-runtime/state/thread-execution";
+import { selectListeningProposalCards } from "@t3tools/client-runtime/proposal-reply-state";
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
-import { stopRequestedRunIds } from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  getUserQueuedThreadRuns,
+  stopRequestedRunIds,
+} from "@t3tools/client-runtime/state/thread-workflows";
 import { isCompleteTurnItemRow } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
+import * as DateTime from "effect/DateTime";
 import { hasThreadStartCheckpoint } from "../ChatView.logic";
 
 // ChatView reads these through useThreadStructureValue and useQuietThreadVisibleTurnItemsValue,
@@ -24,6 +29,11 @@ import { hasThreadStartCheckpoint } from "../ChatView.logic";
 // nodes, so reading the rows themselves would render the whole chat screen for each one.
 
 type Rows = ReadonlyArray<ThreadStructureVisibleTurnItem>;
+
+const pendingCard = (item: ThreadStructureVisibleTurnItem["item"]) =>
+  item.type === "system_notice" && item.proposalCard?.decision === "pending"
+    ? item.proposalCard
+    : undefined;
 
 function deriveRunState(structure: ThreadStructure | null, providers: ProviderDrivers | undefined) {
   if (structure === null) return null;
@@ -65,6 +75,34 @@ export const selectRowCounts = (structure: ThreadStructure | null) =>
 
 export const selectPendingRequests = (structure: ThreadStructure | null) =>
   structure === null ? null : derivePendingThreadRequests(structure);
+
+const listeningCards = (structure: ThreadStructure | null, hasPendingSecretRequest: boolean) => {
+  if (!structure?.visibleTurnItems.some(({ item }) => pendingCard(item))) return [];
+  return selectListeningProposalCards({
+    threadId: structure.thread.id,
+    items: structure.visibleTurnItems.map(({ visibility, item }) => {
+      const { id, threadId, runId, type } = item;
+      const proposalCard = pendingCard(item);
+      const startedAt = proposalCard && item.startedAt && DateTime.formatIso(item.startedAt);
+      return { visibility, item: { id, threadId, runId, type, startedAt, proposalCard } };
+    }),
+    runtimeRequests: structure.runtimeRequests,
+    hasPendingSecretRequest,
+    // A queued message that is not loaded has no time, which stops every card from listening.
+    heldQueuedUserMessages: getUserQueuedThreadRuns(structure)
+      .map((run) => structure.messages.find(({ id }) => id === run.userMessageId))
+      .filter((message) => message === undefined || message.createdBy === "user")
+      .map((message) => ({ createdAt: message ? DateTime.formatIso(message.createdAt) : null })),
+  });
+};
+const selectListeningCards = (structure: ThreadStructure | null) =>
+  listeningCards(structure, false);
+const selectListeningCardsBesideSecret = (structure: ThreadStructure | null) =>
+  listeningCards(structure, true);
+
+/** The proposal cards typed text can answer now. Only the thread's shell knows of a secret request. */
+export const listeningCardsSelector = (hasPendingSecretRequest: boolean) =>
+  hasPendingSecretRequest ? selectListeningCardsBesideSecret : selectListeningCards;
 
 export const selectStopRequestedRunIds = (structure: ThreadStructure | null) =>
   stopRequestedRunIds(structure);

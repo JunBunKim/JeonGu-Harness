@@ -140,6 +140,7 @@ const makeServerConfig = (
     settings,
     threadSnapshotPagination: true,
     threadResumeCompletionMarker: true,
+    proposalTypedReplies: true,
     shellResumeCompletionMarker: true,
   }),
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS,

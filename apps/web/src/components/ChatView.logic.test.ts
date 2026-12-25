@@ -678,6 +678,7 @@ describe("planComposerTurn", () => {
     phase: "ready" as const,
     dispatchMode: "auto" as const,
     freshContext: false,
+    answersProposal: false,
   };
 
   it("prepares a worktree from the selected branch on a new thread", () => {
@@ -717,6 +718,11 @@ describe("planComposerTurn", () => {
         shouldQueueBehindActiveRun: true,
       });
     }
+    // The /compact would be the newer message that stops the card from listening.
+    expect(planComposerTurn({ ...stale, answersProposal: true })).toMatchObject({
+      compactBeforeSend: false,
+      turnDispatchMode: "auto",
+    });
     for (const messageText of ["/COMPACT", "/compact keep the API notes", "/compact\n  tests"]) {
       expect(planComposerTurn({ ...stale, messageText })).toMatchObject({
         compactBeforeSend: false,

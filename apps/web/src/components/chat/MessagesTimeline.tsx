@@ -33,6 +33,7 @@ import {
   type RunAttemptId,
   type RunId,
   ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
@@ -397,6 +398,8 @@ interface MessagesTimelineProps {
 export interface TimelineTurnNavigation {
   /** Jumps like the minimap arrows; false when there is no turn that way. */
   step(direction: "previous" | "next"): boolean;
+  /** Scrolls to a work item's row; false when the timeline has no row for it. */
+  showItem(turnItemId: TurnItemId): boolean;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -1015,6 +1018,22 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const minimapRef = useRef<ComponentRef<typeof TimelineMinimap>>(null);
   useImperativeHandle(turnNavigationRef, () => ({
     step: (direction) => minimapRef.current?.step(direction) ?? false,
+    showItem: (turnItemId) => {
+      const index = rows.findIndex(
+        (row) =>
+          row.kind === "work" && row.groupedEntries[0]?.projectedItem?.item.id === turnItemId,
+      );
+      if (index === -1) return false;
+      navigateTimeline();
+      void listRef.current?.scrollToIndex({
+        index,
+        animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+        // The list aligns its last row, often this card, to the bottom unless told otherwise.
+        viewPosition: 0,
+        viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+      });
+      return true;
+    },
   }));
   const handleAnchorReady = (info: { anchorIndex: number | undefined }) => {
     if (anchorMessageId !== null && info.anchorIndex !== undefined) {
