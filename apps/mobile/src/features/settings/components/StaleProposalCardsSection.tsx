@@ -102,8 +102,9 @@ function EnvironmentStaleProposalCardsContent({
     STALE_PROPOSAL_CARDS_COPY.description,
     !canClose && currentItems.length > 0 ? STALE_PROPOSAL_CARDS_COPY.readOnly : null,
     outcome?.message ?? null,
-    loadError,
+    items !== null ? loadError : null,
   ].filter((part): part is string => part !== null);
+  const hasLeadingRow = items !== null || loading || loadError !== null;
 
   return (
     <SettingsSection
@@ -114,20 +115,28 @@ function EnvironmentStaleProposalCardsContent({
       }
       footer={footerParts.join(" ")}
     >
-      {items === null && loading ? (
-        <View className="bg-grouped-card px-4 py-3">
-          <Text textRole="footnote" className="text-foreground-muted">
-            {STALE_PROPOSAL_CARDS_COPY.loading}
-          </Text>
-        </View>
-      ) : currentItems.length === 0 ? (
+      {items === null ? (
+        loading ? (
+          <View className="bg-grouped-card px-4 py-3">
+            <Text textRole="footnote" className="text-foreground-muted">
+              {STALE_PROPOSAL_CARDS_COPY.loading}
+            </Text>
+          </View>
+        ) : loadError !== null ? (
+          <View className="bg-grouped-card px-4 py-3">
+            <Text textRole="footnote" className="text-danger-foreground">
+              {loadError}
+            </Text>
+          </View>
+        ) : null
+      ) : items.length === 0 ? (
         <View className="bg-grouped-card px-4 py-3">
           <Text textRole="footnote" className="text-foreground-muted">
             {STALE_PROPOSAL_CARDS_COPY.empty}
           </Text>
         </View>
       ) : (
-        currentItems.map((item, index) => {
+        items.map((item, index) => {
           const { cardTitle, threadTitle } = staleProposalCardTitles(item);
           return (
             <ListChoiceRow
@@ -157,7 +166,7 @@ function EnvironmentStaleProposalCardsContent({
           />
         </View>
       ) : null}
-      <View className="border-t border-border-subtle">
+      <View className={hasLeadingRow ? "border-t border-border-subtle" : undefined}>
         <ListActionRow
           icon="arrow.clockwise"
           label={STALE_PROPOSAL_CARDS_COPY.refresh}

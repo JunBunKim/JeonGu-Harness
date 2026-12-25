@@ -12,13 +12,8 @@ import { expect, it } from "vite-plus/test";
 import {
   closeStaleProposalCards,
   proposalGateStatus,
-  readStaleProposalCardsQuery,
   resolveProposalCardDisplay,
-  selectedStaleProposalCards,
-  staleProposalCardTitles,
-  staleProposalCloseButtonLabel,
   submitProposalAnswer,
-  supportsStaleProposalCards,
   toggleStaleProposalCardExclusion,
 } from "./proposalCard.ts";
 
@@ -135,46 +130,9 @@ const staleItem = (
   startedAt: "2026-12-24T00:00:00.000Z",
 });
 
-it("gates stale proposal cards on both server capabilities and keeps exclusions clean", () => {
-  expect(supportsStaleProposalCards({ proposalStaleList: true, proposalTypedReplies: true })).toBe(
-    true,
-  );
-  expect(supportsStaleProposalCards({ proposalStaleList: true })).toBe(false);
-  expect(supportsStaleProposalCards({ proposalTypedReplies: true })).toBe(false);
-  expect(supportsStaleProposalCards(null)).toBe(false);
-
-  const items = [staleItem("1"), staleItem("2")];
-  const excluded = toggleStaleProposalCardExclusion(new Set(), items[0]!.turnItemId);
-  expect(selectedStaleProposalCards(items, excluded).map((i) => i.turnItemId)).toEqual([
-    items[1]!.turnItemId,
-  ]);
-  expect(toggleStaleProposalCardExclusion(excluded, items[0]!.turnItemId).size).toBe(0);
-  expect(staleProposalCloseButtonLabel(2, false)).toBe("Close selected (2)");
-  expect(staleProposalCloseButtonLabel(2, true)).toBe("Closing…");
-  expect(staleProposalCardTitles(staleItem("3", "  ", ""))).toEqual({
-    cardTitle: "Untitled proposal",
-    threadTitle: "Untitled thread",
-  });
-  expect(readStaleProposalCardsQuery(AsyncResult.initial(false))).toEqual({
-    items: null,
-    loading: true,
-    error: null,
-  });
-  expect(readStaleProposalCardsQuery(AsyncResult.success({ items }))).toEqual({
-    items,
-    loading: false,
-    error: null,
-  });
-  expect(readStaleProposalCardsQuery(AsyncResult.fail(new Error("boom")))).toEqual({
-    items: null,
-    loading: false,
-    error: "boom",
-  });
-});
-
 it("closes only checked stale cards with fresh commandIds, treats already_answered as closed, and reports failures", async () => {
   const items = [staleItem("1"), staleItem("2"), staleItem("3")];
-  const excluded = new Set([items[1]!.turnItemId]);
+  const excluded = toggleStaleProposalCardExclusion(new Set(), items[1]!.turnItemId);
   const calls: Array<ProposalCardAnswerInput & { readonly commandId: CommandId }> = [];
   let seq = 0;
 

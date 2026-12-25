@@ -158,12 +158,14 @@ function EnvironmentStaleProposalCardsContent({
           {STALE_PROPOSAL_CARDS_COPY.readOnly}
         </div>
       ) : null}
-      {items === null && loading ? (
-        <SettingsRow title={STALE_PROPOSAL_CARDS_COPY.loading} />
-      ) : currentItems.length === 0 ? (
+      {items === null ? (
+        loading ? (
+          <SettingsRow title={STALE_PROPOSAL_CARDS_COPY.loading} />
+        ) : null
+      ) : items.length === 0 ? (
         <SettingsRow title={STALE_PROPOSAL_CARDS_COPY.empty} />
       ) : (
-        currentItems.map((item) => {
+        items.map((item) => {
           const { cardTitle, threadTitle } = staleProposalCardTitles(item);
           const checked = !excludedIds.has(item.turnItemId);
           return (

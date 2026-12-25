@@ -116,12 +116,14 @@ function EnvironmentStaleProposalCardsContent(props: {
       footer={footerParts.join(" ")}
       problem={problem}
     >
-      {items === null && loading ? (
-        <GroupedRow title={STALE_PROPOSAL_CARDS_COPY.loading} disabled />
-      ) : currentItems.length === 0 ? (
+      {items === null ? (
+        loading ? (
+          <GroupedRow title={STALE_PROPOSAL_CARDS_COPY.loading} disabled />
+        ) : null
+      ) : items.length === 0 ? (
         <GroupedRow title={STALE_PROPOSAL_CARDS_COPY.empty} disabled />
       ) : (
-        currentItems.map((item) => {
+        items.map((item) => {
           const { cardTitle, threadTitle } = staleProposalCardTitles(item);
           return (
             <ChoiceRow
