@@ -1,42 +1,31 @@
 import type { RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
-  OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ProposalCard,
   OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   readProposalReply,
+  selectListeningProposalCards as selectShared,
   shouldConfirmProposalApproval,
+  type ListeningProposalCardLike,
   type ProposalReplyReading,
+  type ProposalReplyTurnItemRowLike,
 } from "@t3tools/shared/proposalReply";
 
-export interface ProposalReplyTurnItemRow {
-  readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
-  readonly item: {
-    readonly id: TurnItemId;
-    readonly threadId: ThreadId;
-    readonly runId: RunId | null;
-    readonly type: string;
-    readonly proposalCard?: OrchestrationV2ProposalCard | undefined;
-  };
-}
-export interface ListeningProposalCard {
-  readonly turnItemId: TurnItemId;
-  readonly runId: RunId;
-  readonly card: OrchestrationV2ProposalCard;
-}
+type Card = OrchestrationV2ProposalCard;
+export type ProposalReplyTurnItemRow = ProposalReplyTurnItemRowLike<Card, TurnItemId, RunId>;
+export type ListeningProposalCard = ListeningProposalCardLike<Card, TurnItemId, RunId>;
 export interface SelectListeningProposalCardsInput {
   readonly threadId: ThreadId;
   readonly items: ReadonlyArray<ProposalReplyTurnItemRow>;
-  readonly hasOpenAgentQuestion?: boolean;
   readonly runtimeRequests?: ReadonlyArray<Pick<OrchestrationV2RuntimeRequest, "kind" | "status">>;
+  readonly heldQueuedUserMessages?: ReadonlyArray<{ readonly createdAt?: string | null }>;
 }
 export interface ProposalComposerBanner {
   readonly kind: "approve" | "request_changes" | "close" | "waiting" | "blocked";
   readonly listeningCards: ReadonlyArray<ListeningProposalCard>;
   readonly attachCardIds: ReadonlyArray<TurnItemId>;
   readonly reading: ProposalReplyReading;
-  readonly canApproveAll: boolean;
   readonly blockedCard: ListeningProposalCard | null;
   readonly blockedReason: string | null;
   readonly blocksSend: boolean;
@@ -52,91 +41,57 @@ export interface DeriveProposalComposerBannerInput {
   readonly draftText: string;
   readonly serverSupportsTypedReplies: boolean;
   readonly isConnected: boolean;
+  readonly canOperate?: boolean;
   readonly askedCardIds?: ReadonlySet<string>;
 }
-
-const MULTI_HINTS: Readonly<Record<number, string>> = {
+const HINTS: Readonly<Record<number, string>> = {
   2: 'use "approve both" or the buttons',
   3: 'use "approve all three" or the buttons',
 };
-export function selectListeningProposalCards(
-  input: SelectListeningProposalCardsInput,
-): ReadonlyArray<ListeningProposalCard> {
-  if (
-    input.hasOpenAgentQuestion ||
-    input.runtimeRequests?.some((r) => r.status === "pending" && r.kind !== "dynamic_tool_call")
-  )
-    return [];
-  let latestRunId: RunId | null = null;
-  let lastUser = -1;
-  for (let i = 0; i < input.items.length; i += 1) {
-    const { visibility, item } = input.items[i]!;
-    if (visibility === "inherited" || item.threadId !== input.threadId) continue;
-    if (item.runId !== null) latestRunId = item.runId;
-    if (item.type === "user_message") lastUser = i;
-  }
-  if (latestRunId === null) return [];
-  const out: ListeningProposalCard[] = [];
-  for (const { visibility, item } of input.items.slice(lastUser + 1)) {
-    const card = item.type === "system_notice" ? item.proposalCard : undefined;
-    if (
-      visibility === "inherited" ||
-      item.threadId !== input.threadId ||
-      item.runId !== latestRunId
-    )
-      continue;
-    if (card?.decision === "pending") out.push({ turnItemId: item.id, runId: latestRunId, card });
-  }
-  return out;
-}
+export const selectListeningProposalCards = (input: SelectListeningProposalCardsInput) =>
+  selectShared(input);
+const formatTitles = (names: ReadonlyArray<string>) =>
+  names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`;
 export function deriveProposalComposerBanner(
   input: DeriveProposalComposerBannerInput,
 ): ProposalComposerBanner | null {
-  if (!input.serverSupportsTypedReplies || input.listeningCards.length === 0) return null;
-  const { listeningCards, draftText, isConnected, askedCardIds } = input;
-  const count = listeningCards.length;
-  const single = count === 1 ? listeningCards[0]! : null;
-  const reading = readProposalReply(draftText, count);
-  const blockedCard = listeningCards.find((c) => !c.card.gate.ok) ?? null;
-  const names = listeningCards.map((c) => c.card.title);
-  const titles =
-    names.length <= 2
-      ? names.join(" and ")
-      : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`;
+  const { listeningCards: cards, draftText: draft, askedCardIds } = input;
+  const count = cards.length;
+  const enabled =
+    input.serverSupportsTypedReplies && input.isConnected && input.canOperate !== false;
+  if (!enabled || !count) return null;
+  const single = count === 1 ? cards[0]! : null;
+  const reading = readProposalReply(draft, count);
+  const blockedCard = cards.find((c) => !c.card.gate.ok) ?? null;
+  const titles = formatTitles(cards.map((c) => c.card.title));
   let kind: ProposalComposerBannerKind = "waiting";
   let label = single
     ? `${single.card.title} is still waiting. This message won't approve it.`
     : `${titles} are still waiting. This message won't approve them.`;
   let hint: string | null = null;
-  if (reading.kind === "approve") {
-    kind = blockedCard ? "blocked" : "approve";
-    label = blockedCard
-      ? `${blockedCard.card.title} can't be approved now`
-      : `Sending this approves ${titles}, as written.`;
-  } else if (reading.kind === "request_changes" && single) {
-    kind = "request_changes";
-    label = `Sending this asks for changes to ${single.card.title}.`;
-  } else if (reading.kind === "close" && single) {
-    kind = "close";
-    label = `Sending this closes ${single.card.title} without approving it.`;
-  } else if (
+  if (reading.kind === "approve")
+    [kind, label] = blockedCard
+      ? ["blocked", `${blockedCard.card.title} can't be approved now`]
+      : ["approve", `Sending this approves ${titles}, as written.`];
+  else if (reading.kind === "request_changes" && single)
+    [kind, label] = ["request_changes", `Sending this asks for changes to ${single.card.title}.`];
+  else if (reading.kind === "close" && single)
+    [kind, label] = ["close", `Sending this closes ${single.card.title} without approving it.`];
+  else if (
     count >= 2 &&
-    [1, 2, 3].some((n) => n !== count && readProposalReply(draftText, n).kind === "approve")
+    [1, 2, 3].some((n) => n !== count && readProposalReply(draft, n).kind === "approve")
   ) {
-    hint = MULTI_HINTS[count] ?? "use the buttons";
+    hint = HINTS[count] ?? "use the buttons";
     label = `${label.slice(0, -1)}: ${hint}.`;
   }
-  const canSingle = kind === "waiting" && isConnected && single !== null && single.card.gate.ok;
+  const canSingle = kind === "waiting" && single !== null && single.card.gate.ok;
   const askFirst =
-    canSingle &&
-    shouldConfirmProposalApproval(draftText, 1) &&
-    !askedCardIds?.has(single.turnItemId);
+    canSingle && shouldConfirmProposalApproval(draft, 1) && !askedCardIds?.has(single.turnItemId);
   return {
     kind,
-    listeningCards,
-    attachCardIds: isConnected ? listeningCards.map((c) => c.turnItemId) : [],
+    listeningCards: cards,
+    attachCardIds: cards.map((c) => c.turnItemId),
     reading,
-    canApproveAll: blockedCard === null,
     blockedCard,
     blockedReason: blockedCard ? blockedCard.card.gate.line || blockedCard.card.gate.code : null,
     blocksSend: kind === "blocked",
