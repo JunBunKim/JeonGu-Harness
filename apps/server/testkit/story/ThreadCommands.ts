@@ -186,6 +186,22 @@ export const Thread = {
       }),
   }),
 
+  setInteractionMode: (
+    threadId: ThreadId,
+    interactionMode: ProviderInteractionMode,
+  ): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `thread.interaction-mode.set (${interactionMode})`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.interaction-mode.set",
+        commandId: ctx.nextCommandId("interaction-mode"),
+        threadId: tid,
+        interactionMode,
+      }),
+  }),
+
   send: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `send ${quote(text)}`,

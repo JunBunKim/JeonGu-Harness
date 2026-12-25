@@ -10,6 +10,7 @@ import * as Hook from "./antigravityInterrogateHook.ts";
 import {
   type AntigravityInterrogateToolUpdate,
   INTERROGATE_DENY_MESSAGE,
+  INTERROGATE_UNCONFIRMED_DENY_MESSAGE,
   isAntigravityInterrogateAllowedTool,
   makeAntigravityInterrogateTracker,
 } from "./interrogatePolicy.ts";
@@ -54,7 +55,7 @@ it.effect("materializes shared guard, merges hooks.json idempotently, and runs v
     expect([parsed["custom-hook"], pre.matcher]).toEqual([{ enabled: true }, "*"]);
     const cmd = pre.hooks[0]!.command;
     const statePath = at("state dir", Hook.JEONGU_INTERROGATE_STATE_FILENAME);
-    yield* fs.writeFileString(statePath, '{"threads":{"plan":true,"norm":false}}');
+    yield* fs.writeFileString(statePath, '{"threads":{"plan":true}}');
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       [Hook.JEONGU_INTERROGATE_STATE_ENV]: statePath,
@@ -76,7 +77,10 @@ it.effect("materializes shared guard, merges hooks.json idempotently, and runs v
     const check = (tid: string | undefined, name: string, args: Record<string, unknown> = {}) =>
       runRaw(tid, JSON.stringify({ toolCall: { id: "t1", name, args } }));
     const denied = { decision: "deny", reason: INTERROGATE_DENY_MESSAGE };
+    const unconfirmed = { decision: "deny", reason: INTERROGATE_UNCONFIRMED_DENY_MESSAGE };
     const readStdin = '{"toolCall":{"name":"read_file"}}';
+    const readEnvStdin = '{"toolCall":{"name":"read_file","args":{"Path":".env"}}}';
+    const writeStdin = '{"toolCall":{"name":"write_file"}}';
     for (const t of "read_file read_resource list_resources search_web ask_question update_steps tool_search mcp_t3-code_tool_search".split(
       " ",
     )) {
@@ -96,19 +100,29 @@ it.effect("materializes shared guard, merges hooks.json idempotently, and runs v
       check("plan", "invoke_subagent", { TypeName: "research" }),
       check("plan", "invoke_subagent", { TypeName: "self" }),
       check("norm", "write_file"),
-      check(undefined, "write_file"),
-      runRaw("plan", '{"toolCall":{"name":"write_file"}}', at("state dir", "missing.json")),
-    ]).toEqual([{}, {}, denied, {}, denied, {}, denied, {}, {}, {}]);
+      // No state path: the user's own agy, not one JeonGu launched.
+      runRaw(undefined, writeStdin, ""),
+    ]).toEqual([{}, {}, denied, {}, denied, {}, denied, {}, {}]);
     for (const badInput of ["", "{bad", "null", "[]", "{}", '{"toolCall":null}']) {
       expect(runRaw("plan", badInput), badInput).toEqual(denied);
     }
-    for (const badState of ["{bad", "{}", '{"threads":null}']) {
+    const missing = at("state dir", "missing.json");
+    expect([
+      runRaw(undefined, writeStdin),
+      runRaw("  ", writeStdin),
+      runRaw("norm", writeStdin, missing),
+      runRaw("norm", writeStdin, at("state dir")),
+      runRaw("norm", readStdin, missing),
+    ]).toEqual([unconfirmed, unconfirmed, unconfirmed, unconfirmed, {}]);
+    expect(runRaw("norm", readEnvStdin, missing).reason).toMatch(/^Safety floor blocked/);
+    for (const badState of ["{bad", "null", "{}", '{"threads":null}']) {
       yield* fs.writeFileString(statePath, badState);
-      expect(runRaw("plan", readStdin), badState).toEqual(denied);
+      expect(runRaw("norm", writeStdin), badState).toEqual(unconfirmed);
     }
-    expect(runRaw("plan", readStdin, at("state dir"))).toEqual(denied);
+    expect(runRaw("norm", readStdin)).toEqual({});
+    expect(runRaw("norm", readEnvStdin).reason).toMatch(/^Safety floor blocked/);
 
-    yield* fs.writeFileString(statePath, '{"threads":{"plan":true,"norm":false}}');
+    yield* fs.writeFileString(statePath, '{"threads":{"plan":true}}');
     const secondHome = at("gemini home jk12");
     yield* fs.makeDirectory(path.join(secondHome, "config"), { recursive: true });
     const h2 = yield* Hook.ensureAntigravityInterrogateHook({ ...opts, geminiHome: secondHome });
@@ -138,7 +152,7 @@ it.effect("materializes shared guard, merges hooks.json idempotently, and runs v
         ...baseEnv,
         HOME: fakeHome,
         USERPROFILE: fakeHome,
-        ...(tid ? { T3CODE_THREAD_ID: tid } : {}),
+        ...(tid ? { T3CODE_THREAD_ID: tid } : { [Hook.JEONGU_INTERROGATE_STATE_ENV]: "" }),
       };
       const r = runHook(hc, fEnv, JSON.stringify({ toolCall: { id: "sf", name, args } }));
       expect(r.status, r.stderr ?? "").toBe(0);

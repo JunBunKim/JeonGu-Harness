@@ -53,6 +53,7 @@ export interface StoryOptions extends Pick<
   | "responseStreamingMode"
   | "wrapProjectionStore"
   | "jeonguModeStore"
+  | "readOnlyRoleThreads"
 > {
   readonly name?: string;
   readonly defaultModel?: ModelSelection;

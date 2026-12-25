@@ -935,7 +935,6 @@ function ThreadRouteContent(
         ...selectedThread,
         modelSelection: composer.modelSelection ?? selectedThread.modelSelection,
         runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
-        interactionMode: composer.interactionMode ?? selectedThread.interactionMode,
       }
     : null;
 
@@ -1150,7 +1149,7 @@ function ThreadRouteContent(
       resumableRunId: composer.resumableRunId,
       queueHeld: composer.queueHeld,
       runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
-      interactionMode: composer.interactionMode ?? selectedThread.interactionMode,
+      interactionMode: selectedThread.interactionMode,
       modelSelection: composer.modelSelection,
       messageId: MessageId.make(uuidv4()),
       createdAt: new Date().toISOString(),

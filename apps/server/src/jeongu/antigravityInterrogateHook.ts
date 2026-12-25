@@ -9,6 +9,7 @@ import {
   ANTIGRAVITY_INTERROGATE_CONDITIONAL_ALLOWED_TOOLS,
   ANTIGRAVITY_T3_MCP_TOOL_PATTERN,
   INTERROGATE_DENY_MESSAGE,
+  INTERROGATE_UNCONFIRMED_DENY_MESSAGE,
 } from "./interrogatePolicy.ts";
 
 export const JEONGU_INTERROGATE_STATE_ENV = "JEONGU_INTERROGATE_STATE";
@@ -37,13 +38,11 @@ function guardSource(): string {
   const always = JSON.stringify(ANTIGRAVITY_INTERROGATE_ALWAYS_ALLOWED_TOOLS);
   const conditional = JSON.stringify(ANTIGRAVITY_INTERROGATE_CONDITIONAL_ALLOWED_TOOLS);
   const t3McpPattern = JSON.stringify(ANTIGRAVITY_T3_MCP_TOOL_PATTERN.source);
-  const deny = JSON.stringify(
-    JSON.stringify({ decision: "deny", reason: INTERROGATE_DENY_MESSAGE }),
-  );
+  const denial = (reason: string) => JSON.stringify(JSON.stringify({ decision: "deny", reason }));
   return `import * as NodeOS from "node:os";
 ${CLAUDE_SAFETY_FLOOR_SOURCE.trimEnd()}
 
-const ALWAYS = new Set(${always}), COND = ${conditional}, T3_MCP = new RegExp(${t3McpPattern}), PASS = '{}', DENY = ${deny};
+const ALWAYS = new Set(${always}), COND = ${conditional}, T3_MCP = new RegExp(${t3McpPattern}), PASS = '{}', DENY = ${denial(INTERROGATE_DENY_MESSAGE)}, UNCONFIRMED = ${denial(INTERROGATE_UNCONFIRMED_DENY_MESSAGE)};
 const READ_MAP = new Set(["read_file", "view_file", "list_dir"]), WRITE_MAP = new Set(["write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"]);
 let done = false;
 const emit = (j) => { if (done) return; done = true; try { process.stdout.write(j + "\\n"); } catch {} process.exit(0); };
@@ -64,17 +63,19 @@ const checkAntigravitySafetyFloor = (name, args) => {
 };
 process.on("uncaughtException", () => emit(DENY)); process.on("unhandledRejection", () => emit(DENY));
 try {
-  let interrogate = false, p = null; const sp = process.env.${JEONGU_INTERROGATE_STATE_ENV}, tid = process.env.T3CODE_THREAD_ID;
-  if (sp && tid) {
-    let raw = null; try { raw = NodeFS.readFileSync(sp, "utf8"); } catch (e) { if (e?.code !== "ENOENT") throw e; }
-    if (raw !== null) { const st = JSON.parse(raw); if (!st || typeof st !== "object" || Array.isArray(st) || !st.threads || typeof st.threads !== "object" || Array.isArray(st.threads)) throw new Error("bad state"); interrogate = st.threads[tid] === true; }
-  }
-  try { p = JSON.parse(NodeFS.readFileSync(0, "utf8")); } catch { emit(interrogate ? DENY : PASS); }
+  const sp = process.env.${JEONGU_INTERROGATE_STATE_ENV}, tid = process.env.T3CODE_THREAD_ID?.trim();
+  // Launched by JeonGu: read-only until a valid file shows this thread is not in Interrogate.
+  let interrogate = !!sp, blocked = sp ? UNCONFIRMED : DENY, p = null;
+  if (sp && tid) try {
+    const threads = JSON.parse(NodeFS.readFileSync(sp, "utf8")).threads;
+    if (threads && typeof threads === "object" && !Array.isArray(threads)) { interrogate = Object.hasOwn(threads, tid); blocked = DENY; }
+  } catch {}
+  try { p = JSON.parse(NodeFS.readFileSync(0, "utf8")); } catch { emit(interrogate ? blocked : PASS); }
   const c = p && typeof p === "object" && !Array.isArray(p) ? ("toolCall" in p ? p.toolCall : p) : null;
-  if (!c || typeof c !== "object" || Array.isArray(c)) emit(interrogate ? DENY : PASS);
+  if (!c || typeof c !== "object" || Array.isArray(c)) emit(interrogate ? blocked : PASS);
   const n = typeof c.name === "string" ? c.name : typeof c.tool_name === "string" ? c.tool_name : "";
   const a = c.args && typeof c.args === "object" && !Array.isArray(c.args) ? c.args : c.tool_input && typeof c.tool_input === "object" && !Array.isArray(c.tool_input) ? c.tool_input : {};
-  if (interrogate) { const rule = Object.hasOwn(COND, n) ? COND[n] : null; if (!(ALWAYS.has(n) || T3_MCP.test(n) || (rule !== null && typeof a[rule.arg] === "string" && rule.values.includes(a[rule.arg])))) emit(DENY); }
+  if (interrogate) { const rule = Object.hasOwn(COND, n) ? COND[n] : null; if (!(ALWAYS.has(n) || T3_MCP.test(n) || (rule !== null && typeof a[rule.arg] === "string" && rule.values.includes(a[rule.arg])))) emit(blocked); }
   const violation = checkAntigravitySafetyFloor(n, a); emit(violation ? JSON.stringify({ decision: "deny", reason: violation.reason }) : PASS);
 } catch { emit(DENY); }
 `;

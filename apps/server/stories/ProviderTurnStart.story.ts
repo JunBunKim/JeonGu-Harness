@@ -1,18 +1,34 @@
+// oxlint-disable effecttsgo/node-builtin-import -- runs the real guard script and damages its saved file between steps
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ServerSettings } from "@t3tools/contracts/settings";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as ServerConfig from "../src/config.ts";
+import * as InterrogateHook from "../src/jeongu/antigravityInterrogateHook.ts";
+import { INTERROGATE_DENY_MESSAGE } from "../src/jeongu/interrogatePolicy.ts";
+import * as JeonGuModeStore from "../src/jeongu/JeonGuModeStore.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import { readLatestRolloverEpoch } from "../testkit/RolloverEpoch.ts";
-import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import {
+  Provider,
+  Story,
+  type StoryOptions,
+  type StoryProviderConfig,
+  Thread,
+} from "../testkit/story/Story.ts";
 
 const decodeServerSettings = Schema.decodeEffect(ServerSettings);
 
@@ -674,5 +690,279 @@ describe("Regressions: Provider turn startup", () => {
         assert.equal(epoch?.thresholdTokens, 200_000);
         assert.isTrue(epoch?.handoffVerified);
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+});
+
+const BLOCKED = { decision: "deny", reason: INTERROGATE_DENY_MESSAGE };
+const UNCONFIRMED = {
+  decision: "deny",
+  reason:
+    "JeonGu could not confirm this chat's mode, so edits are blocked. Send your message again.",
+};
+
+/** A story whose mode store writes a real file, read back by the guard script Antigravity runs. */
+const openGuardedStory = Effect.fn("openGuardedStory")(function* (
+  options: Pick<StoryOptions, "readOnlyRoleThreads"> & {
+    readonly providers?: Readonly<Record<string, StoryProviderConfig>>;
+  } = {},
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-interrogate-" });
+  const stateDir = path.join(baseDir, "userdata");
+  const stateFile = path.join(stateDir, JeonGuModeStore.JEONGU_INTERROGATE_STATE_FILENAME);
+  const { guardScriptPath } = yield* InterrogateHook.ensureAntigravityInterrogateHook({
+    stateDir,
+    geminiHome: path.join(baseDir, "gemini"),
+    platform: yield* HostProcess.Platform,
+    nodeExecutablePath: process.execPath,
+  });
+  const disk = { full: false };
+  const layerFullDisk = Layer.succeed(FileSystem.FileSystem, {
+    ...fs,
+    rename: Effect.fn("FullDisk.rename")(function* (from: string, to: string) {
+      if (disk.full && path.basename(to) === path.basename(stateFile)) {
+        return yield* PlatformError.systemError({
+          _tag: "Unknown",
+          module: "FileSystem",
+          method: "rename",
+          pathOrDescriptor: to,
+          cause: Object.assign(new Error("ENOSPC, rename"), { code: "ENOSPC" }),
+        });
+      }
+      return yield* fs.rename(from, to);
+    }),
+  });
+  const story = Story.make({
+    name: "antigravity-interrogate",
+    providers: { antigravity: { driver: "antigravity", scriptOpenSession: true } },
+    ...options,
+    jeonguModeStore: JeonGuModeStore.layer.pipe(
+      Layer.provide(layerFullDisk),
+      Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
+      Layer.provide(NodeServices.layer),
+      Layer.orDie,
+    ),
+  });
+  const guard = (thread: ThreadId, name: string, args: Record<string, unknown> = {}) => {
+    const { stdout } = NodeChildProcess.spawnSync(process.execPath, [guardScriptPath], {
+      input: JSON.stringify({ toolCall: { id: "call", name, args } }),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        [InterrogateHook.JEONGU_INTERROGATE_STATE_ENV]: stateFile,
+        T3CODE_THREAD_ID: thread,
+      },
+    });
+    return JSON.parse(stdout) as unknown;
+  };
+  return {
+    story,
+    guard,
+    stateFile,
+    /** Runs between story steps. */
+    step: (thread: ThreadId, run: () => void) => Story.projection(thread, run),
+    diskFull: (thread: ThreadId, full: boolean) =>
+      Story.projection(thread, () => void (disk.full = full)),
+    guards: (thread: ThreadId, expected: { readonly read: unknown; readonly write: unknown }) =>
+      Story.projection(thread, () => {
+        const readme = { Path: "README.md" };
+        assert.deepEqual(
+          { read: guard(thread, "read_file", readme), write: guard(thread, "write_file", readme) },
+          expected,
+        );
+      }),
+  };
+});
+
+const opens = (thread: ThreadId) => [
+  Story.call(Provider.openSession, { threadId: thread }),
+  Story.succeed(Provider.openSession),
+];
+
+const damages = [
+  ["deleted", (file: string) => NodeFS.rmSync(file)],
+  ["emptied", (file: string) => NodeFS.writeFileSync(file, '{"threads":{}}\n')],
+  ["damaged", (file: string) => NodeFS.writeFileSync(file, "{bad")],
+] as const;
+
+describe("Spec: Antigravity Interrogate protection", () => {
+  it.effect("refuses an Interrogate turn it cannot save and holds the queue until Resume", () =>
+    Effect.gen(function* () {
+      const { story, guards, diskFull } = yield* openGuardedStory();
+      const thread = Thread.ref("interrogate-refused");
+      yield* story(
+        Story.when(Thread.create(thread, { interactionMode: "plan" })),
+        diskFull(thread, true),
+        // The unanswered open or prompt of a started turn would fail the story.
+        Story.when(Thread.send(thread, "Look around")),
+        Story.runs(thread, ["failed"]),
+        Story.projection(thread, ({ turnItems }) => {
+          const error = turnItems.findLast((item) => item.type === "error");
+          assert.equal(error?.title, "Interrogate couldn't start");
+          assert.equal(
+            error?.failure?.message,
+            "JeonGu could not confirm read-only protection for this chat, so your message was not sent to Antigravity. Send it again. If it keeps failing, JeonGu may be unable to write to its data folder (disk full or file locked).",
+          );
+        }),
+
+        diskFull(thread, false),
+        Story.when(Thread.send(thread, "Look around")),
+        opens(thread),
+        Story.turnStarts(thread, /\[JeonGu mode: Interrogate\][\s\S]*Look around$/),
+        guards(thread, { read: {}, write: BLOCKED }),
+        Story.emit(Provider.turnCompleted(thread)),
+
+        Story.when(Thread.setInteractionMode(thread, "default")),
+        Story.when(Thread.send(thread, "Edit now")),
+        Story.turnStarts(thread, /\[JeonGu mode: Guarded\][\s\S]*Edit now$/),
+        guards(thread, { read: {}, write: {} }),
+
+        Story.when(Thread.setInteractionMode(thread, "plan")),
+        Story.when(Thread.queue(thread, "Look one")),
+        Story.when(Thread.queue(thread, "Look two")),
+        diskFull(thread, true),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["failed", "completed", "completed", "failed", "queued:held"]),
+        diskFull(thread, false),
+        Story.when(Thread.resumeQueue(thread)),
+        Story.turnStarts(thread, /Look two$/),
+        guards(thread, { read: {}, write: BLOCKED }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("still runs a Guarded turn it cannot save", () =>
+    Effect.gen(function* () {
+      const { story, guards, diskFull } = yield* openGuardedStory();
+      const thread = Thread.ref("guarded-unsaved");
+      yield* story(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "Edit one")),
+        opens(thread),
+        Story.turnStarts(thread, /Edit one$/),
+        guards(thread, { read: {}, write: {} }),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.setInteractionMode(thread, "plan")),
+        Story.when(Thread.send(thread, "Look around")),
+        Story.turnStarts(thread, /Look around$/),
+        guards(thread, { read: {}, write: BLOCKED }),
+        Story.emit(Provider.turnCompleted(thread)),
+
+        diskFull(thread, true),
+        Story.when(Thread.setInteractionMode(thread, "default")),
+        Story.when(Thread.send(thread, "Edit two")),
+        Story.turnStarts(thread, /Edit two$/),
+        Story.runs(thread, ["completed", "completed", "running"]),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(damages)("repairs a file %s between Interrogate turns", ([, damage]) =>
+    Effect.gen(function* () {
+      const { story, guards, step, stateFile } = yield* openGuardedStory();
+      const thread = Thread.ref("interrogate-repaired");
+      yield* story(
+        Story.when(Thread.create(thread, { interactionMode: "plan" })),
+        Story.when(Thread.send(thread, "First look")),
+        opens(thread),
+        Story.turnStarts(thread, /First look$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        step(thread, () => damage(stateFile)),
+        Story.when(Thread.send(thread, "Second look")),
+        Story.turnStarts(thread, /Second look$/),
+        guards(thread, { read: {}, write: BLOCKED }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(damages.filter(([name]) => name !== "emptied"))(
+    "keeps a running Interrogate turn read-only when its file is %s",
+    ([, damage]) =>
+      Effect.gen(function* () {
+        const { story, guard, guards, step, stateFile } = yield* openGuardedStory();
+        const thread = Thread.ref("interrogate-damaged-mid-turn");
+        yield* story(
+          Story.when(Thread.create(thread, { interactionMode: "plan" })),
+          Story.when(Thread.send(thread, "First look")),
+          opens(thread),
+          Story.turnStarts(thread, /First look$/),
+          step(thread, () => damage(stateFile)),
+          guards(thread, { read: {}, write: UNCONFIRMED }),
+          step(thread, () => {
+            assert.propertyVal(guard(thread, "read_file", { Path: ".env" }), "decision", "deny");
+          }),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.when(Thread.send(thread, "Second look")),
+          Story.turnStarts(thread, /Second look$/),
+          guards(thread, { read: {}, write: BLOCKED }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("blocks edits by a read-only workflow role and keeps its Guarded text", () =>
+    Effect.gen(function* () {
+      const thread = Thread.ref("read-only-role");
+      const { story, guards } = yield* openGuardedStory({ readOnlyRoleThreads: [thread] });
+      yield* story(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "Review the change", { creationSource: "server" })),
+        opens(thread),
+        Story.turnStarts(thread, /\[JeonGu mode: Guarded\][\s\S]*Review the change$/),
+        guards(thread, { read: {}, write: BLOCKED }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses Edit from here at once when Interrogate cannot be saved", () =>
+    Effect.gen(function* () {
+      const { story, diskFull } = yield* openGuardedStory();
+      const thread = Thread.ref("interrogate-rewind");
+      yield* story(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "Edit one")),
+        opens(thread),
+        Story.turnStarts(thread, /Edit one$/),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.emit(Provider.streamEnded(thread)),
+        Story.when(Thread.setInteractionMode(thread, "plan")),
+        diskFull(thread, true),
+        Story.when(Thread.rollback(thread, 0, { restoreFiles: false })),
+        Story.runs(thread, ["completed"]),
+        Story.projection(thread, ({ thread: { rollbackFailure } }) => {
+          assert.equal(
+            rollbackFailure?.message,
+            "JeonGu could not confirm read-only protection for this chat, so it was not rewound. Try again. If it keeps failing, JeonGu may be unable to write to its data folder (disk full or file locked).",
+          );
+        }),
+
+        diskFull(thread, false),
+        Story.when(Thread.rollback(thread, 0, { restoreFiles: false })),
+        opens(thread),
+        Story.call(Provider.rollbackThread, { threadId: thread }),
+        Story.succeed(Provider.rollbackThread),
+        Story.runs(thread, ["rolled_back"]),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(["codex", "claudeAgent"])(
+    "still runs a %s Interrogate turn it cannot save",
+    (driver) =>
+      Effect.gen(function* () {
+        const { story, diskFull } = yield* openGuardedStory({ providers: { other: { driver } } });
+        const thread = Thread.ref(`interrogate-${driver}`);
+        yield* story(
+          Story.when(Thread.create(thread, { interactionMode: "plan" })),
+          diskFull(thread, true),
+          Story.when(Thread.send(thread, "Look around")),
+          Story.call(Provider.startTurn, {
+            threadId: thread,
+            text: /\[JeonGu mode: Interrogate\][\s\S]*Look around$/,
+          }),
+          Story.succeed(Provider.startTurn),
+          Story.runs(thread, ["running"]),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

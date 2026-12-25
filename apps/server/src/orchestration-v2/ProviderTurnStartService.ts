@@ -1806,6 +1806,24 @@ export const layer: Layer.Layer<
         providerTurns = providerTurns.map((turn) => repairedTurns.get(turn.id) ?? turn);
       }
       if (admissionValid && !(yield* admissionValid)) return RETRY_ADMISSION;
+      const interrogateResult = yield* Effect.result(
+        JeonGuModeStore.confirmInterrogate(jeonguModeStore, {
+          threadId: run.threadId,
+          driver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
+          // The resolved mode, which a read-only workflow role turns into Interrogate.
+          interactionMode: resolvedRuntimePolicy.interactionMode,
+        }),
+      );
+      if (interrogateResult._tag === "Failure") {
+        yield* settleStartFailure({
+          signal: "interrogate-unconfirmed",
+          title: "Interrogate couldn't start",
+          error: interrogateResult.failure,
+          message:
+            "JeonGu could not confirm read-only protection for this chat, so your message was not sent to Antigravity. Send it again. If it keeps failing, JeonGu may be unable to write to its data folder (disk full or file locked).",
+        });
+        return;
+      }
       const sourceOrdinalWithinScope = yield* findBaselineSourceOrdinal(
         projection.runs,
         run,

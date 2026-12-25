@@ -233,6 +233,12 @@ export function makeAntigravityAcpAdapterFlavor(
           Scope.close(scope, Exit.void),
           options.makeRuntime({
             ...input,
+            // The Interrogate guard blocks edits without it, and a thread may have no T3 MCP session.
+            ...(threadId === undefined
+              ? {}
+              : {
+                  processEnvironment: { ...input.processEnvironment, T3CODE_THREAD_ID: threadId },
+                }),
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
             ...(gitHasRemote

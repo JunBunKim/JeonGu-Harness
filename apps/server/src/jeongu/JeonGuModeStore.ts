@@ -1,6 +1,6 @@
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { RunId, type ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { RunId, type ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   JeonguModeError,
   type JeonguGovernanceMode,
@@ -12,17 +12,21 @@ import type {
   OrchestrationV2AppThreadLineage,
   OrchestrationV2CreationSource,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
+import { isInterrogateMode } from "./interrogatePolicy.ts";
 
 const JEONGU_MODES_DB_FILENAME = "jeongu-modes.sqlite";
 export const JEONGU_INTERROGATE_STATE_FILENAME = "jeongu-interrogate-state.json";
@@ -186,8 +190,62 @@ export class JeonGuModeStore extends Context.Service<
     readonly prepareTurn: (
       input: PrepareTurnInput,
     ) => Effect.Effect<PrepareTurnResult, JeonguModeError>;
+    /** Saves whether the thread is read-only, repairing the file Antigravity's guard reads. */
+    readonly recordInterrogate: (input: {
+      readonly threadId: ThreadId;
+      readonly interrogate: boolean;
+    }) => Effect.Effect<void, JeonguModeError>;
   }
 >()("t3/jeongu/JeonGuModeStore") {}
+
+export class InterrogateUnconfirmedError extends Schema.TaggedError<InterrogateUnconfirmedError>()(
+  "InterrogateUnconfirmedError",
+  { threadId: ThreadId, cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    return `Interrogate mode could not be saved for thread ${this.threadId}.`;
+  }
+}
+
+/**
+ * Call before launching or prompting a provider. Only Antigravity depends on the saved mode for
+ * read-only, so other drivers pass. A failed save in any other mode can only leave edits blocked.
+ */
+export const confirmInterrogate = Effect.fn("JeonGuModeStore.confirmInterrogate")(function* (
+  store: Option.Option<Pick<JeonGuModeStore["Service"], "recordInterrogate">>,
+  input: {
+    readonly threadId: ThreadId;
+    readonly driver: ProviderDriverKind;
+    readonly interactionMode: ProviderInteractionMode;
+  },
+) {
+  if (input.driver !== "antigravity") return;
+  const { threadId } = input;
+  const interrogate = isInterrogateMode(input.interactionMode);
+  if (Option.isNone(store)) {
+    if (interrogate) return yield* new InterrogateUnconfirmedError({ threadId });
+    return;
+  }
+  yield* store.value.recordInterrogate({ threadId, interrogate }).pipe(
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      (cause) =>
+        Effect.logWarning("Could not save the thread's Interrogate mode", {
+          threadId,
+          interrogate,
+          cause,
+        }).pipe(
+          Effect.andThen(
+            interrogate
+              ? Effect.fail(
+                  new InterrogateUnconfirmedError({ threadId, cause: Cause.squash(cause) }),
+                )
+              : Effect.void,
+          ),
+        ),
+    ),
+  );
+});
 
 const toStoreError = (cause: unknown) => new JeonguModeError({ reason: "store_failed", cause });
 
@@ -229,14 +287,20 @@ const make = Effect.gen(function* () {
     for (const row of activeRows) {
       threads[row.thread_id] = true;
     }
-    const payload = `${yield* encodeInterrogateState({ threads }).pipe(Effect.orDie)}\n`;
+    const payload = `${yield* encodeInterrogateState({ threads })}\n`;
+    const saved = yield* fs
+      .readFileString(interrogateStatePath)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (saved === payload) return;
     yield* writeFileStringAtomically({ filePath: interrogateStatePath, contents: payload }).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
     );
   });
 
-  yield* sql.withTransaction(syncInterrogateState());
+  yield* sql
+    .withTransaction(syncInterrogateState())
+    .pipe(Effect.catchTags({ SchemaError: Effect.die }));
 
   // Shared helper inside traced service methods.
   const readRow = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -295,7 +359,6 @@ const make = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const current = yield* readRow(input.threadId);
-          const nextInterrogate = input.interactionMode === "plan";
           const resolved = resolveTurnGovernance(
             current,
             input.provenance,
@@ -303,20 +366,15 @@ const make = Effect.gen(function* () {
             input.slashCommand,
             input.runId,
           );
-          const interrogateChanged = nextInterrogate !== current.interrogate;
           const oneShotChanged =
             resolved.nextOneShotGovernance !== current.oneShotGovernance ||
             resolved.nextOneShotRunId !== current.oneShotRunId;
-          if (oneShotChanged || interrogateChanged) {
+          if (oneShotChanged) {
             yield* upsertRow(input.threadId, {
-              stickyGovernance: current.stickyGovernance,
+              ...current,
               oneShotGovernance: resolved.nextOneShotGovernance,
               oneShotRunId: resolved.nextOneShotRunId,
-              interrogate: nextInterrogate,
             });
-            if (interrogateChanged) {
-              yield* syncInterrogateState();
-            }
           }
           return {
             effectiveGovernance: resolved.effectiveGovernance,
@@ -328,7 +386,24 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(toStoreError));
   });
 
-  return JeonGuModeStore.of({ get, set, prepareTurn });
+  const recordInterrogate = Effect.fn("JeonGuModeStore.recordInterrogate")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly interrogate: boolean;
+  }) {
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const current = yield* readRow(input.threadId);
+          if (current.interrogate !== input.interrogate) {
+            yield* upsertRow(input.threadId, { ...current, interrogate: input.interrogate });
+          }
+          yield* syncInterrogateState();
+        }),
+      )
+      .pipe(Effect.mapError(toStoreError));
+  });
+
+  return JeonGuModeStore.of({ get, set, prepareTurn, recordInterrogate });
 });
 
 export const layer = Layer.unwrap(

@@ -397,6 +397,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
   const inactivityChecks = yield* Queue.unbounded<"done" | "rearm" | "retired">();
   const parkedPollerAsleep = yield* Latch.make(false);
   const controllers: Array<FakeAcpRuntimeController> = [];
+  const launchThreadIds: Array<string | undefined> = [];
   let spawnCount = 0;
 
   const adapterOptions: AntigravityAdapterOptions = {
@@ -439,6 +440,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
     makeRuntime: (runtimeInput) =>
       Effect.gen(function* () {
         const index = spawnCount++;
+        launchThreadIds.push(runtimeInput.processEnvironment?.T3CODE_THREAD_ID);
         const overrides =
           typeof options.runtime === "function"
             ? options.runtime(index, runtimeInput)
@@ -519,6 +521,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
     threadId,
     modelSelection,
     controller: () => controllers.at(-1)!,
+    launchThreadIds,
     spawnCount: () => spawnCount,
     send,
     offers,
@@ -4237,6 +4240,8 @@ describe("AntigravityAdapter Interrogate violation detector", () => {
       ],
       (agy, warnings) =>
         Effect.gen(function* () {
+          // The PreToolUse guard needs the thread ID, and this session has no T3 MCP session.
+          assert.deepEqual(agy.launchThreadIds, [agy.threadId]);
           assert.equal((yield* agy.thread.turn("inspect")).terminal.status, "completed");
           assert.equal(
             (yield* agy.thread.turn("execute", {
