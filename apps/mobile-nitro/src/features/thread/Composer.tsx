@@ -469,20 +469,28 @@ function ComposerNotice(props: {
   readonly text: string;
   readonly detail?: string;
   readonly tone?: "danger";
+  readonly framed?: boolean;
   readonly onDismiss?: () => void;
   readonly action?: React.ReactNode;
 }) {
   const theme = useTheme();
   const m = useMessages();
   const color = props.tone === "danger" ? theme.danger : theme.muted;
-  return (
+  const content = (
     <View
       layout={{
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
-        paddingLeft: 16,
-        paddingRight: props.onDismiss ? 4 : 16,
+        paddingLeft: props.framed ? 14 : 16,
+        paddingRight: props.onDismiss
+          ? 4
+          : props.framed && props.action
+            ? 8
+            : props.framed
+              ? 14
+              : 16,
+        ...(props.framed ? { paddingTop: 6, paddingBottom: 6 } : {}),
       }}
     >
       <Icon name={props.icon} size={12} color={color} />
@@ -508,6 +516,7 @@ function ComposerNotice(props: {
       ) : null}
     </View>
   );
+  return props.framed ? <ComposerSurface radius={18}>{content}</ComposerSurface> : content;
 }
 
 /** The model the next message runs on; opens the picker. Spelled out only on a multi-line draft. */
@@ -1566,11 +1575,11 @@ export const Composer = memo(function Composer(props: {
         let plan = readPlan(mode);
         if (plan.kind === "ask_first") {
           const askedId = plan.cardId;
-          setAskedCardIds((prev) => new Set(prev).add(askedId));
           const idx = await showAlert(plan.question, "", Proposal.ASK_FIRST_ACTIONS);
           const choice = Proposal.askFirstChoice(idx);
           const stale = latestDraftKey.current !== draftKey || draftRef.current !== typed;
           if (choice === "keep_editing" || stale) return;
+          if (choice === "just_send") setAskedCardIds((prev) => new Set(prev).add(askedId));
           plan = readPlan(choice === "approve_and_send" ? "approve_and_send" : "send", true);
         }
         if (plan.kind === "block") return void setError(plan.message);
@@ -2102,6 +2111,7 @@ export const Composer = memo(function Composer(props: {
         <ComposerNotice
           icon="exclamationmark.circle"
           text={unconfirmedMsg}
+          framed
           onDismiss={() => setUnconfirmed(null)}
         />
       )}
@@ -2109,6 +2119,7 @@ export const Composer = memo(function Composer(props: {
         <ComposerNotice
           icon={proposalBanner.kind === "blocked" ? "exclamationmark.triangle" : "doc.text"}
           text={proposalBanner.label}
+          framed
           {...(proposalBanner.blocksSend
             ? { detail: proposalBanner.blockedReason ?? "", tone: "danger" as const }
             : {})}
