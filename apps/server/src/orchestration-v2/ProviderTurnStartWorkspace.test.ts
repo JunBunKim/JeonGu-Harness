@@ -9,8 +9,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
+import { makeWorktreeRecovery } from "../jeongu/worktreeRecovery.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -504,5 +506,111 @@ it.effect.each([
       yield* scenario === "setup marker write failure"
         ? retry
         : retry.pipe(Effect.provide(Layer.fresh(layerRestore)));
+    }).pipe(Effect.provide(layerTest)),
+);
+
+// What storage cleanup leaves: the worktree is gone, its record and recovery ref stay.
+const cleanedFixture = Effect.gen(function* () {
+  const base = yield* fixture;
+  const { fs, path, workspaceRoot, worktreePath, git, thread } = base;
+  const sql = yield* SqlClient.SqlClient;
+  const recovery = yield* makeWorktreeRecovery;
+  const clean = Effect.fnUntraced(function* (id: string, folder: string, branch: string) {
+    yield* git(workspaceRoot, ["worktree", "add", "-b", branch, folder]);
+    yield* fs.writeFileString(path.join(folder, "thread.txt"), "thread work");
+    yield* git(folder, ["add", "."]);
+    yield* git(folder, ["commit", "-m", branch]);
+    const commit = yield* git(folder, ["rev-parse", "HEAD"]);
+    const { projectId } = thread;
+    const saved = { projectId, repository: workspaceRoot, worktreePath: folder, branch, commit };
+    yield* recovery
+      .protect({ ...saved, threadId: ThreadId.make(id) })
+      .pipe(Effect.andThen(git(workspaceRoot, ["worktree", "remove", folder])), Effect.scoped);
+    return commit;
+  });
+  const commit = yield* clean(thread.id, worktreePath, thread.branch);
+  const saved = Effect.all({
+    records: sql`SELECT * FROM jeongu_worktree_recoveries ORDER BY thread_id`,
+    refs: git(workspaceRoot, ["for-each-ref", "--format=%(refname) %(objectname)"]),
+  });
+  return { ...base, sql, clean, commit, saved };
+});
+
+it.effect("restores a cleaned thread at its saved commit after the branch is lost", () =>
+  Effect.gen(function* () {
+    const { path, workspaceRoot, worktreePath, git, restore, thread, clean, commit, saved } =
+      yield* cleanedFixture;
+    const sibling = yield* clean("sibling", path.join(worktreePath, "..", "sibling"), "sibling");
+    yield* git(workspaceRoot, ["branch", "-D", thread.branch]);
+    yield* restore.restore(thread);
+    assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), thread.branch);
+    assert.equal(yield* git(worktreePath, ["rev-parse", "HEAD"]), commit);
+    assert.equal((yield* restore.pendingSetup(thread))?.worktreePath, worktreePath);
+    const { records, refs } = yield* saved;
+    assert.deepEqual(
+      records.map((record) => record.commit_sha),
+      [sibling],
+    );
+    const kept = refs.split("\n").filter((ref) => ref.startsWith("refs/t3/worktree-recovery/"));
+    assert.lengthOf(kept, 1);
+    assert.include(kept[0], sibling);
+    // Once restored, the thread's branch is free to move.
+    yield* git(worktreePath, ["commit", "--allow-empty", "-m", "next"]);
+    yield* restore.restore(thread);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  ["the branch moved on to a newer commit", "WorktreeRecoveryBranchMovedError"],
+  ["another checkout is at the thread's path", "WorktreeRecoveryOccupiedError"],
+  ["the record is lost", "WorktreeRecoveryUnverifiedError"],
+] as const)(
+  "refuses to restore a cleaned thread when %s, until that is resolved",
+  ([conflict, tag]) =>
+    Effect.gen(function* () {
+      const { fs, path, workspaceRoot, worktreePath, git, restore, thread, sql, commit, saved } =
+        yield* cleanedFixture;
+      const moved = path.join(worktreePath, "..", "moved");
+      let resolve: Effect.Effect<unknown>;
+      if (conflict === "the branch moved on to a newer commit") {
+        const args = ["commit-tree", `${commit}^{tree}`, "-p", commit, "-m", "newer"];
+        const newer = yield* git(workspaceRoot, args);
+        yield* git(workspaceRoot, ["branch", "-f", thread.branch, newer]);
+        resolve = git(workspaceRoot, ["branch", "-m", thread.branch, "newer"]).pipe(Effect.orDie);
+      } else {
+        yield* git(workspaceRoot, ["branch", "-D", thread.branch]);
+        if (conflict === "the record is lost") {
+          yield* sql`CREATE TABLE backup AS SELECT * FROM jeongu_worktree_recoveries`;
+          yield* sql`DELETE FROM jeongu_worktree_recoveries`;
+          resolve = Effect.orDie(sql`INSERT INTO jeongu_worktree_recoveries SELECT * FROM backup`);
+        } else {
+          yield* git(workspaceRoot, ["worktree", "add", "-b", "other", worktreePath]);
+          yield* fs.writeFileString(path.join(worktreePath, "notes.md"), "keep me");
+          resolve = git(workspaceRoot, ["worktree", "move", worktreePath, moved]).pipe(
+            Effect.orDie,
+          );
+        }
+      }
+      const before = yield* saved;
+      const launch = yield* WorktreeRestore.makePrepareTerminalLaunch(() => Effect.succeed(thread));
+      assert.equal((yield* Effect.flip(restore.restore(thread)))._tag, tag);
+      assert.equal(
+        (yield* Effect.flip(launch({ threadId: thread.id })))._tag,
+        "TerminalCwdStatError",
+      );
+      assert.deepEqual(yield* saved, before);
+      assert.isUndefined(yield* restore.pendingSetup(thread));
+      if (conflict === "another checkout is at the thread's path") {
+        assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "other");
+        assert.equal(yield* git(worktreePath, ["status", "--short"]), "?? notes.md");
+      } else assert.isFalse(yield* fs.exists(worktreePath));
+
+      yield* resolve;
+      yield* restore.restore(thread);
+      assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), thread.branch);
+      assert.equal(yield* git(worktreePath, ["rev-parse", "HEAD"]), commit);
+      assert.deepEqual((yield* saved).records, []);
+      if (conflict === "another checkout is at the thread's path")
+        assert.equal(yield* fs.readFileString(path.join(moved, "notes.md")), "keep me");
     }).pipe(Effect.provide(layerTest)),
 );

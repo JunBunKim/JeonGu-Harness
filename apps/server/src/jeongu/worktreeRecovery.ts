@@ -9,6 +9,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
+import { isSamePath } from "./reviewTransfer.ts";
 
 /** Where a thread reopens after storage cleanup removes its worktree. */
 interface CleanedWorktree {
@@ -28,6 +30,41 @@ class WorktreeRecoverySaveError extends Schema.TaggedError<WorktreeRecoverySaveE
     return "Could not save the commit this thread reopens on.";
   }
 }
+
+export class WorktreeRecoveryBranchMovedError extends Schema.TaggedError<WorktreeRecoveryBranchMovedError>()(
+  "WorktreeRecoveryBranchMovedError",
+  { branch: Schema.String, commit: Schema.String },
+) {
+  override get message(): string {
+    return `Branch '${this.branch}' moved after this thread's worktree was cleaned up at commit ${this.commit}. Nothing was changed. Rename the branch to keep its newer commits, or point it back at that commit, then try again.`;
+  }
+}
+
+export class WorktreeRecoveryOccupiedError extends Schema.TaggedError<WorktreeRecoveryOccupiedError>()(
+  "WorktreeRecoveryOccupiedError",
+  { worktreePath: Schema.String, branch: Schema.String, commit: Schema.String },
+) {
+  override get message(): string {
+    return `Another folder or checkout is using ${this.worktreePath} or branch '${this.branch}', so this thread cannot reopen there at commit ${this.commit}. Its files were not changed. Move it elsewhere, with 'git worktree move' if it is a Git worktree, or switch it to another branch, then try again.`;
+  }
+}
+
+export class WorktreeRecoveryUnverifiedError extends Schema.TaggedError<WorktreeRecoveryUnverifiedError>()(
+  "WorktreeRecoveryUnverifiedError",
+  { threadId: Schema.String, ref: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    return `This thread's worktree was cleaned up, but its saved record, its project folder and ${this.ref} do not confirm which commit it was on. Nothing was changed. Restore the original record and commit, then try again.`;
+  }
+}
+
+const WorktreeRecoveryConflict = Schema.Union([
+  WorktreeRecoveryBranchMovedError,
+  WorktreeRecoveryOccupiedError,
+  WorktreeRecoveryUnverifiedError,
+]);
+export type WorktreeRecoveryConflict = typeof WorktreeRecoveryConflict.Type;
+export const isWorktreeRecoveryConflict = Schema.is(WorktreeRecoveryConflict);
 
 const REF_PREFIX = "refs/t3/worktree-recovery/";
 
@@ -143,5 +180,118 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
     return refs.stdout === `*${worktree.commit}\n ${worktree.commit}\n`;
   });
 
-  return { hasUnretired, protect, stillProtected };
+  /** Whether `cwd` belongs to the saved repository, and its path below the checkout's root. */
+  const locate = Effect.fnUntraced(function* (cwd: string, { repository }: CleanedWorktree) {
+    const args = ["rev-parse", "--path-format=absolute", "--show-prefix", "--git-common-dir"];
+    const [prefix, commonDir = ""] = (yield* run(cwd, args)).stdout.split("\n");
+    const found = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : commonDir;
+    const real = yield* Effect.forEach([found, repository], (folder) =>
+      fileSystem.realPath(folder),
+    );
+    return { prefix, sameRepository: isSamePath(real[0]!, real[1]!) };
+  });
+
+  /**
+   * What cleanup saved for the thread, or for the thread it shares its folder with. Null when there
+   * was no such cleanup. `cwd` is the project folder, undefined when it is gone.
+   */
+  const findSaved = Effect.fn("WorktreeRecovery.findSaved")(function* (
+    thread: {
+      readonly id: ThreadId;
+      readonly projectId: ProjectId;
+      readonly worktreePath: string | null;
+      readonly branch: string | null;
+    },
+    cwd: string | undefined,
+  ) {
+    const ownRef = yield* recoveryRef(thread.id);
+    const unverified = (cause?: unknown) =>
+      new WorktreeRecoveryUnverifiedError({ threadId: thread.id, ref: ownRef, cause });
+    return yield* Effect.gen(function* () {
+      const [saved, ...others] = yield* sql<CleanedWorktree>`
+        SELECT thread_id AS "threadId", project_id AS "projectId", repository,
+          worktree_path AS "worktreePath", branch, commit_sha AS "commit"
+        FROM jeongu_worktree_recoveries
+        WHERE thread_id = ${thread.id} OR worktree_path = ${thread.worktreePath}
+      `;
+      if (saved === undefined) {
+        if (cwd === undefined || thread.worktreePath === null || thread.branch === null)
+          return null;
+        const listed = yield* git
+          .execute({
+            operation: "WorktreeRecovery.findOrphan",
+            cwd,
+            args: ["for-each-ref", "--format=%(refname)", ownRef],
+            env: { LC_ALL: "C" },
+            allowNonZeroExit: true,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (listed?.exitCode === 0 && listed.stdout !== "") return yield* unverified();
+        if (listed?.exitCode === 0 || isNonRepositoryGitStderr(listed?.stderr ?? "")) return null;
+        // Git cannot tell. That stops a recreation from a guess, not a thread in its own checkout.
+        if (yield* fileSystem.exists(path.join(thread.worktreePath, ".git"))) return null;
+        return yield* unverified();
+      }
+      if (
+        others.length > 0 ||
+        cwd === undefined ||
+        saved.projectId !== thread.projectId ||
+        saved.worktreePath !== thread.worktreePath ||
+        saved.branch !== thread.branch ||
+        !(yield* locate(cwd, saved)).sameRepository
+      )
+        return yield* unverified();
+      const ref = yield* recoveryRef(saved.threadId);
+      const branchRef = `refs/heads/${saved.branch}`;
+      const format = "--format=%(objecttype) %(objectname) %(refname)";
+      const listed = yield* run(cwd, ["for-each-ref", format, ref, branchRef]);
+      const tipOf = (name: string) =>
+        listed.stdout.split("\n").find((line) => line.endsWith(` ${name}`));
+      const hasRef = tipOf(ref) !== undefined;
+      if (hasRef && tipOf(ref) !== `commit ${saved.commit} ${ref}`) return yield* unverified();
+      const branchTip = tipOf(branchRef);
+      if (branchTip !== undefined && branchTip !== `commit ${saved.commit} ${branchRef}`)
+        return yield* new WorktreeRecoveryBranchMovedError(saved);
+      return { ...saved, cwd, ref, hasRef };
+    }).pipe(
+      Effect.mapError((error) => (isWorktreeRecoveryConflict(error) ? error : unverified(error))),
+    );
+  });
+  type SavedWorktree = NonNullable<Effect.Success<ReturnType<typeof findSaved>>>;
+
+  /** Whether the thread's folder is its own checkout again, on its branch at the saved commit. */
+  const isRestored = Effect.fn("WorktreeRecovery.isRestored")(
+    function* (saved: SavedWorktree) {
+      const { prefix, sameRepository } = yield* locate(saved.worktreePath, saved);
+      if (prefix !== "" || !sameRepository) return false;
+      const args = ["for-each-ref", "--format=%(HEAD)%(objectname)", `refs/heads/${saved.branch}`];
+      return (yield* run(saved.worktreePath, args)).stdout === `*${saved.commit}\n`;
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
+  /** Whether Git has the folder on another branch, or the branch in another folder. */
+  const isClaimed = Effect.fn("WorktreeRecovery.isClaimed")(function* (saved: SavedWorktree) {
+    // Git lists real paths, and the folder itself is gone.
+    const parent = path.dirname(saved.worktreePath);
+    const realParent = yield* fileSystem.realPath(parent).pipe(Effect.orElseSucceed(() => parent));
+    const folder = path.join(realParent, path.basename(saved.worktreePath));
+    const listed = yield* run(saved.cwd, ["worktree", "list", "--porcelain"]);
+    return listed.stdout.split("\n\n").some((entry) => {
+      const [worktree = "", ...attributes] = entry.split("\n");
+      return (
+        isSamePath(worktree.slice("worktree ".length), folder) !==
+        attributes.includes(`branch refs/heads/${saved.branch}`)
+      );
+    });
+  });
+
+  /** Ends the recovery once `isRestored`. Without a ref, an earlier call stopped halfway. */
+  const retire = Effect.fn("WorktreeRecovery.retire")(function* (saved: SavedWorktree) {
+    if (saved.hasRef)
+      yield* run(saved.cwd, ["update-ref", "--no-deref", "-d", saved.ref, saved.commit]);
+    yield* deleteRecord(saved);
+  }, Effect.uninterruptible);
+
+  return { hasUnretired, protect, stillProtected, findSaved, isRestored, isClaimed, retire };
 });
