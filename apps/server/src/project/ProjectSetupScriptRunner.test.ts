@@ -100,6 +100,8 @@ class FakePtyProcess implements PtyAdapter.PtyProcess {
 }
 
 const makeHarness = Effect.fn(function* (options: {
+  readonly async?: boolean;
+  readonly waitingOnly?: boolean;
   readonly canWriteCommand?: Effect.Effect<boolean>;
   readonly command?: string;
   readonly opening?: Deferred.Deferred<void>;
@@ -291,7 +293,10 @@ const makeHarness = Effect.fn(function* (options: {
     threadId,
     worktreePath,
     ...(options.canWriteCommand ? { canWriteCommand: options.canWriteCommand } : {}),
-    observeCompletion: { onOutputLine: (line) => Queue.offer(outputLines, line) },
+    observeCompletion: {
+      ...(options.waitingOnly === undefined ? {} : { waitingOnly: options.waitingOnly }),
+      onOutputLine: (line) => Queue.offer(outputLines, line),
+    },
     project: {
       id: ProjectId.make("project-1"),
       workspaceRoot: projectRoot,
@@ -302,6 +307,7 @@ const makeHarness = Effect.fn(function* (options: {
           command: options.command ?? "vp i",
           icon: "configure",
           runOnWorktreeCreate: true,
+          ...(options.async === undefined ? {} : { async: options.async }),
         },
       ],
     },
@@ -382,6 +388,19 @@ describe("ProjectSetupScriptRunner", () => {
       const submitted = yield* Queue.take(writes);
       expect(submitted).toContain("$global:LASTEXITCODE");
       expect(submitted).not.toContain("\x1b[200~");
+    }),
+  );
+
+  it.effect("a waiting-only observer leaves background setup raw, even in cmd.exe", () =>
+    Effect.gen(function* () {
+      const background = yield* makeHarness({ waitingOnly: true, shell: "cmd.exe" });
+      const started = yield* background.start;
+      expect(started).toMatchObject({ status: "started", async: true });
+      expect(started).not.toHaveProperty("completion");
+      expect((yield* Queue.take(background.writes)).trim()).toBe("vp i");
+
+      const waiting = yield* makeHarness({ waitingOnly: true, async: false, shell: "powershell" });
+      expect(yield* waiting.start).toHaveProperty("completion");
     }),
   );
 

@@ -696,6 +696,35 @@ const make = Effect.gen(function* () {
     return false;
   });
 
+  /** Interrupts once a Stop ends the run's preparation; null when the run is no longer preparing. */
+  const watchStop = Effect.fn("ThreadLaunchService.watchStop")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    const afterSequence = yield* threads.getThreadEventSequence(threadId);
+    const projection = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
+    if (projection.runs.find((run) => run.id === runId)?.status !== "preparing") return null;
+    // Only the first status after "preparing" counts: a Stop after the run is released ends
+    // the turn, not the background setup script its worktree still needs.
+    return threads
+      .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
+      .pipe(
+        Stream.filterMap((stored) =>
+          stored.event.type === "run.updated" &&
+          stored.event.payload.id === runId &&
+          stored.event.payload.status !== "preparing"
+            ? Result.succeed(stored.event.payload.status)
+            : Result.failVoid,
+        ),
+        Stream.runHead,
+        Effect.flatMap((status) =>
+          Option.contains(status, "interrupted") || Option.contains(status, "cancelled")
+            ? Effect.interrupt
+            : Effect.never,
+        ),
+      );
+  });
+
   const prepareInBackground = Effect.fn("ThreadLaunchService.prepareInBackground")(function* (
     input: PreparationInput,
     threadId: ThreadId,
@@ -1253,14 +1282,12 @@ const make = Effect.gen(function* () {
                 canWriteCommand: projectCommandsNow.pipe(
                   Effect.map((policy) => policy === "permitted"),
                 ),
-                ...(tracked
+                observeCompletion: tracked
                   ? {
-                      observeCompletion: {
-                        onOutputLine: (line: string) =>
-                          setupTracker.appendTail(threadId, "setup-script", line),
-                      },
+                      onOutputLine: (line) =>
+                        setupTracker.appendTail(threadId, "setup-script", line),
                     }
-                  : {}),
+                  : { waitingOnly: true },
                 project: {
                   id: project.id,
                   workspaceRoot: project.workspaceRoot,
@@ -1316,8 +1343,13 @@ const make = Effect.gen(function* () {
               Effect.forkChild,
             );
             awaitAsyncSetup = Fiber.join(asyncSetup);
-          } else {
+          } else if (tracked || runId === null) {
             yield* awaitCompletion;
+          } else {
+            // Only a tracked preparation is raced as a whole; here just this wait ends on Stop.
+            // Racing even an earlier Stop lets the interrupted completion clean up its terminal.
+            const stop = yield* watchStop(threadId, runId);
+            yield* Effect.raceFirst(awaitCompletion, stop ?? Effect.interrupt);
           }
         } else {
           yield* setupTracker.stageStatus(threadId, "setup-script", "done");
@@ -1565,29 +1597,9 @@ const make = Effect.gen(function* () {
       ) {
         return yield* prepare;
       }
-      const afterSequence = yield* threads.getThreadEventSequence(threadId);
-      const projection = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
-      if (projection.runs.find((run) => run.id === runId)?.status !== "preparing") return;
-      // Only the first status after "preparing" counts: a Stop after the run is released ends
-      // the turn, not the background setup script its worktree still needs.
-      const interruption = threads
-        .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
-        .pipe(
-          Stream.filterMap((stored) =>
-            stored.event.type === "run.updated" &&
-            stored.event.payload.id === runId &&
-            stored.event.payload.status !== "preparing"
-              ? Result.succeed(stored.event.payload.status)
-              : Result.failVoid,
-          ),
-          Stream.runHead,
-          Effect.flatMap((status) =>
-            Option.contains(status, "interrupted") || Option.contains(status, "cancelled")
-              ? Effect.interrupt
-              : Effect.never,
-          ),
-        );
-      yield* Effect.raceFirst(prepare, interruption);
+      const stop = yield* watchStop(threadId, runId);
+      if (stop === null) return;
+      yield* Effect.raceFirst(prepare, stop);
     });
     yield* preparation.pipe(
       Effect.onError((cause) =>

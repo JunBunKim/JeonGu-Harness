@@ -82,6 +82,8 @@ export interface ProjectSetupScriptRunnerInput {
     readonly scripts: ReadonlyArray<ProjectScript>;
   };
   readonly observeCompletion?: {
+    /** Leaves an action the agent does not wait for unobserved: raw command, any shell, open terminal. */
+    readonly waitingOnly?: boolean;
     readonly onOutputLine?: (line: string) => Effect.Effect<void>;
   };
 }
@@ -571,7 +573,10 @@ export const make = Effect.gen(function* () {
       // Project scripts keep the default shell; the preference is for interactive terminals only.
       T3CODE_TERMINAL_SHELL: "",
     };
-    const observe = input.observeCompletion;
+    const observe =
+      input.observeCompletion?.waitingOnly && script.async !== false
+        ? undefined
+        : input.observeCompletion;
     const completionToken = observe ? (yield* random.uuidV4()).replaceAll("-", "") : null;
     const echoedWrapperLines: string[] = [];
     // Subscribe before opening so neither startup activity nor the sentinel can race the listeners.

@@ -769,6 +769,103 @@ it.live.each([
   ),
 );
 
+it.live.each([
+  {
+    name: "starts the agent once a setup script it waits for succeeds",
+    async: false,
+    end: 0,
+    expected: { waited: true, status: "starting", released: true },
+  },
+  {
+    name: "fails the run when a setup script the agent waits for fails",
+    async: false,
+    end: 1,
+    expected: { waited: true, status: "failed", released: false },
+  },
+  {
+    name: "stops with the setup script the agent waits for",
+    async: false,
+    end: "stop",
+    expected: { waited: true, status: "interrupted", released: false },
+  },
+  {
+    name: "starts the agent beside a background setup script",
+    async: true,
+    end: "never",
+    expected: { waited: false, status: "starting", released: true },
+  },
+] as const)("a launch into an existing worktree $name", ({ async, end, expected }) =>
+  withGitRepo("launch-existing-setup-", ({ tmp, repo, git }) =>
+    Effect.gen(function* () {
+      const worktreePath = `${tmp}/existing`;
+      yield* git.execute({
+        operation: "launch-test",
+        cwd: repo,
+        args: ["worktree", "add", "-b", "feature/existing", worktreePath],
+      });
+      const scriptAwaited = yield* Deferred.make<void>();
+      const scriptExited = yield* Deferred.make<number>();
+      const scriptStopped = yield* Deferred.make<void>();
+      const fixture = makeLaunchFixture({
+        workspaceRoot: repo,
+        runSetup: ({ observeCompletion }) =>
+          Effect.succeed({
+            status: "started" as const,
+            scriptId: "install",
+            scriptName: "Install",
+            scriptCommand: "npm install",
+            terminalId: "setup-install",
+            cwd: worktreePath,
+            async,
+            ...(observeCompletion === undefined || (observeCompletion.waitingOnly && async)
+              ? {}
+              : {
+                  completion: Deferred.succeed(scriptAwaited, undefined).pipe(
+                    Effect.andThen(Deferred.await(scriptExited)),
+                    Effect.map((exitCode) => ({ exitCode, durationMs: 0 })),
+                    Effect.onInterrupt(() => Deferred.succeed(scriptStopped, undefined)),
+                  ),
+                }),
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const input = launchInput({
+          command: "command:launch:existing-setup",
+          message: "Start",
+          workspace: { type: "existing_worktree", worktreePath, branch: "feature/existing" },
+        });
+        const { threadId, projection } = yield* launches.launch(input);
+        const waited = yield* Effect.raceFirst(
+          Deferred.await(scriptAwaited).pipe(Effect.as(true)),
+          preparationSettled(threadId).pipe(Effect.as(false)),
+        );
+        if (end === "stop") {
+          yield* threads.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("command:stop-existing-setup"),
+            threadId,
+            runId: projection.runs[0]!.id,
+          });
+          if (waited) yield* Deferred.await(scriptStopped);
+        } else {
+          if (end !== "never") yield* Deferred.succeed(scriptExited, end);
+          yield* preparationSettled(threadId);
+        }
+        const settled = yield* threads.getThreadProjection(threadId);
+        const release = yield* outbox.listByCommandId(CommandId.make(`${input.commandId}:release`));
+        assert.deepEqual(
+          { waited, status: settled.runs[0]?.status, released: release.length > 0 },
+          expected,
+        );
+        assert.equal(settled.thread.worktreePath, worktreePath);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
+
 const launchInExistingTaskFolder = <E>(
   prefix: string,
   run: (folder: {
