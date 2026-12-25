@@ -1,7 +1,14 @@
 import type { OrchestrationV2ProposalCard } from "@t3tools/contracts/orchestrationV2";
+import { ProposalCardAnswerError } from "@t3tools/contracts/proposalCard";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it } from "vite-plus/test";
 
-import { proposalGateStatus, resolveProposalCardDisplay } from "./proposalCard.ts";
+import {
+  proposalGateStatus,
+  resolveProposalCardDisplay,
+  submitProposalAnswer,
+} from "./proposalCard.ts";
 
 type Gate = OrchestrationV2ProposalCard["gate"];
 
@@ -85,4 +92,21 @@ it.each([
     answered,
     shouldPollRefresh: false,
   });
+});
+
+it("sends a note only once its answer is saved, and never calls a lost reply a refusal", async () => {
+  const sent: Array<string> = [];
+  const press = (result: AsyncResult.AsyncResult<void, ProposalCardAnswerError> | null) =>
+    submitProposalAnswer({
+      answer: result && (async () => result as AsyncResult.Success<void>),
+      note: " Fix it ",
+      sendNote: async (text) => sent.push(text),
+    });
+  const refused = new ProposalCardAnswerError({ reason: "already_answered" });
+  expect(await press(AsyncResult.fail(refused))).toBe("This proposal was already answered.");
+  expect(await press(AsyncResult.failure(Cause.interrupt()))).toMatch(/^Couldn't confirm/);
+  expect(sent).toEqual([]);
+  expect(await press(AsyncResult.success(undefined))).toBeNull();
+  expect(await press(null)).toBeNull();
+  expect(sent).toEqual(["Fix it", "Fix it"]);
 });

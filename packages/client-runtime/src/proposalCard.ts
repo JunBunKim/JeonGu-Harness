@@ -1,5 +1,13 @@
 /* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import type { OrchestrationV2ProposalCard } from "@t3tools/contracts/orchestrationV2";
+import type { M } from "gt-i18n";
+
+import { thrownErrorMessage } from "./errors/index.ts";
+import {
+  isAtomCommandOutcomeUnknown,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "./state/runtime.ts";
 
 type ProposalGate = OrchestrationV2ProposalCard["gate"];
 
@@ -118,3 +126,28 @@ export function resolveProposalCardDisplay(input: ProposalCardDisplayInput) {
 }
 
 export type ProposalCardDisplay = ReturnType<typeof resolveProposalCardDisplay>;
+
+/** Sends one press, then its note once the answer is saved. Returns the error to show, or null. */
+export async function submitProposalAnswer(input: {
+  /** Null once the card is answered: only a note left over from an unconfirmed press is sent. */
+  readonly answer: (() => Promise<AtomCommandResult<unknown, unknown>>) | null;
+  readonly note: string | null;
+  /** The answer has no note field: its message asks the agent to wait for this one. */
+  readonly sendNote: (text: string) => Promise<unknown>;
+  readonly resolve?: M;
+}): Promise<string | null> {
+  const result = await input.answer?.();
+  if (result?._tag === "Failure") {
+    if (isAtomCommandOutcomeUnknown(result)) {
+      return "Couldn't confirm before the connection dropped. Check this card once reconnected.";
+    }
+    const error = squashAtomCommandFailure(result);
+    return thrownErrorMessage(error, input.resolve) ?? "Could not record your answer.";
+  }
+  const text = input.note?.trim();
+  if (!text) return null;
+  return input.sendNote(text).then(
+    () => null,
+    () => "Your note was not sent. Try again.",
+  );
+}

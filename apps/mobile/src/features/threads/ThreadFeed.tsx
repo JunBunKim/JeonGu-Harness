@@ -87,6 +87,7 @@ import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle";
 import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestShareBar";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
+import { ProposalCard } from "./ProposalCard";
 import { HandoffRequestCard } from "./HandoffRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
@@ -307,6 +308,7 @@ import {
   isLinkRequestActivityGroup,
   isFeedbackRequestActivityGroup,
   isHandoffRequestActivityGroup,
+  isProposalCardActivityGroup,
   isSecretRequestActivityGroup,
   type ThreadFeedDisplay,
   type ThreadFeedEntry,
@@ -2646,6 +2648,20 @@ function renderFeedEntry(
         environmentId={props.environmentId}
         projectedItem={entry.activities[0]!.projectedItem}
         iconColor={iconSubtleColor}
+      />
+    );
+  }
+
+  if (entry.type === "activity-group" && isProposalCardActivityGroup(entry)) {
+    const { projectedItem } = entry.activities[0]!;
+    return (
+      <ProposalCard
+        environmentId={props.environmentId}
+        projectedItem={projectedItem}
+        expandedRows={props.expandedWorkRows}
+        onToggleRow={(rowId) => props.onToggleWorkRow(rowId, entry.id)}
+        formatTime={props.formatMessageTime}
+        renderMarkdown={props.renderReasoning}
       />
     );
   }
