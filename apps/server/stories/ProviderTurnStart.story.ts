@@ -560,6 +560,7 @@ describe("Regressions: Provider turn startup", () => {
           Story.call(Provider.openSession, {
             threadId: thread,
             backgroundCompactionAllowed: !nativeContextRollover,
+            providerContextLimit: !nativeContextRollover,
           }),
           Story.succeed(Provider.openSession),
           Story.turnStarts(thread, "Turn one"),
@@ -653,9 +654,15 @@ describe("Regressions: Provider turn startup", () => {
               driver: "antigravity",
               supportsFreshNativeThread: true,
             },
+            claudeAgent: {
+              driver: "claudeAgent",
+              supportsFreshNativeThread: true,
+              keepsProviderContextLimit: true,
+            },
           },
           settings: { nativeContextRollover: true },
         });
+        const limited = Thread.ref("rollover-provider-limit");
 
         yield* agyStory(
           Story.when(Thread.create(thread)),
@@ -679,9 +686,26 @@ describe("Regressions: Provider turn startup", () => {
           Story.projection(thread, ({ providerThreads }) => {
             assert.equal(providerThreads[0]?.nativeThreadRef?.nativeId, rolledNativeId);
           }),
+
+          // A session whose provider already compacts at the limit is never rolled over as well.
+          Story.when(
+            Thread.create(limited, {
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                model: "claude-opus-5-6",
+              },
+            }),
+          ),
+          Story.when(Thread.send(limited, "Turn one")),
+          Story.turnStarts(limited, "Turn one"),
+          Story.emit(Provider.contextUsage(limited, { usedTokens: 400_000, maxTokens: 1_000_000 })),
+          Story.emit(Provider.turnCompleted(limited)),
+          Story.when(Thread.send(limited, "Turn two")),
+          Story.turnStarts(limited, "Turn two"),
         );
 
         const epoch = yield* readLatestRolloverEpoch(thread);
+        assert.isNull(yield* readLatestRolloverEpoch(limited));
         assert.isNotNull(epoch);
         assert.equal(epoch?.epoch, 1);
         assert.equal(epoch?.previousNativeThreadId, initialNativeId);

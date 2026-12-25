@@ -633,6 +633,13 @@ export const layerWithOptions = (
             Effect.map(isBackgroundCompactionAllowed),
             Effect.orElseSucceed(() => false),
           );
+      // Unreadable settings could hide an enabled rollover, so they leave the provider's own limit.
+      const providerContextLimit = Option.isNone(serverSettings)
+        ? Effect.succeed(false)
+        : serverSettings.value.getSettings.pipe(
+            Effect.map((settings) => !settings.nativeContextRollover),
+            Effect.orElseSucceed(() => false),
+          );
       // Read per turn, so the feedback instruction follows the setting without a restart.
       const agentFeedbackMode = Option.isNone(serverSettings)
         ? Effect.succeed("off" as const)
@@ -4136,6 +4143,7 @@ export const layerWithOptions = (
                       input.initialTurnAllowsPromptSuggestions === true,
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
+                    providerContextLimit,
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),

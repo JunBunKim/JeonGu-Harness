@@ -664,6 +664,11 @@ export interface ProviderAdapterOpenSessionInput {
   readonly promptSuggestions?: Effect.Effect<boolean>;
   /** Labs flag, read live: compact a thread's context beside the turn, where the provider can. */
   readonly backgroundCompaction?: Effect.Effect<boolean>;
+  /**
+   * Read live: have the provider compact at `resolveContextLimit`, where it takes a limit and the
+   * user set none. False while T3's own rollover is on.
+   */
+  readonly providerContextLimit?: Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
@@ -959,6 +964,8 @@ export interface ProviderAdapterSessionRuntime {
     cwd?: string | null,
   ) => number | undefined;
   readonly canReuseContextUsage?: (previous: ModelSelection, next: ModelSelection) => boolean;
+  /** Whether this native session runs with T3's `providerContextLimit`, so rollover leaves it alone. */
+  readonly hasProviderContextLimit?: (nativeThreadId: string) => Effect.Effect<boolean>;
   /**
    * False when the native session no longer holds a cancelled turn's request. Set only by
    * providers that can drop one, so a turn a restart cut off is settled like a Stop.

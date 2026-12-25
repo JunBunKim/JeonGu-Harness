@@ -3107,7 +3107,15 @@ export const layer: Layer.Layer<
           (yield* serverSettings.getSettings.pipe(
             Effect.map((s) => s.nativeContextRollover),
             Effect.orElseSucceed(() => false),
-          ));
+          )) &&
+          // Turning rollover on leaves an open session with its provider's limit until it restarts.
+          !(
+            providerThread.nativeThreadRef?.nativeId != null &&
+            (yield* (
+              session.hasProviderContextLimit?.(providerThread.nativeThreadRef.nativeId) ??
+              Effect.succeed(false)
+            ))
+          );
         const rolloverUsage = rolloverEnabled
           ? latestNativeContextUsage(projection, providerThread)
           : undefined;

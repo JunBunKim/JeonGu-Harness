@@ -11,7 +11,7 @@ import {
   findRolloverHistoryGaps,
   recordRolloverEpochInTransaction,
   type RecordRolloverEpochInput,
-  resolveRolloverThreshold,
+  resolveContextLimit,
 } from "./ContextRolloverService.ts";
 
 const recordRolloverEpoch = (input: RecordRolloverEpochInput) =>
@@ -41,14 +41,14 @@ const baseEpoch = {
 
 describe("ContextRolloverService", () => {
   it("resolves driver thresholds, applies the 75% window cap, and gates turn-boundary triggers", () => {
-    assert.strictEqual(resolveRolloverThreshold("claudeAgent"), 300_000);
-    assert.strictEqual(resolveRolloverThreshold("codex"), 180_000);
-    assert.strictEqual(resolveRolloverThreshold("antigravity"), 200_000);
-    assert.strictEqual(resolveRolloverThreshold("otherDriver"), 200_000);
-    assert.strictEqual(resolveRolloverThreshold("claudeAgent", 200_000), 150_000);
-    assert.strictEqual(resolveRolloverThreshold("codex", 128_000), 96_000);
-    assert.strictEqual(resolveRolloverThreshold("codex", 400_000), 180_000);
-    assert.strictEqual(resolveRolloverThreshold("codex", 0), 180_000);
+    assert.strictEqual(resolveContextLimit("claudeAgent"), 300_000);
+    assert.strictEqual(resolveContextLimit("codex"), 180_000);
+    assert.strictEqual(resolveContextLimit("antigravity"), 200_000);
+    assert.strictEqual(resolveContextLimit("otherDriver"), 200_000);
+    assert.strictEqual(resolveContextLimit("claudeAgent", 200_000), 150_000);
+    assert.strictEqual(resolveContextLimit("codex", 128_000), 96_000);
+    assert.strictEqual(resolveContextLimit("codex", 400_000), 180_000);
+    assert.strictEqual(resolveContextLimit("codex", 0), 180_000);
 
     const evalRollover = evaluateTurnBoundaryRollover;
     assert.deepStrictEqual(
