@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
+import { requireBotsOnForTeam } from "../../../jeongu/botsGate.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -66,6 +67,9 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
         if (input.action === "start") {
           const name = yield* required(input.workflow, "workflow");
           const idempotencyKey = yield* required(input.idempotencyKey, "idempotencyKey");
+          yield* requireBotsOnForTeam(name).pipe(
+            Effect.mapError((error) => invalid(error.problem)),
+          );
           const { runId } = yield* workflows
             .start(name, input.input === undefined ? {} : input.input, { idempotencyKey })
             .pipe(Effect.mapError(refused));

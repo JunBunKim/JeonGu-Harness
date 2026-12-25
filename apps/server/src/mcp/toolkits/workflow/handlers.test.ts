@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { WorkflowHook, WorkflowRun } from "@t3tools/contracts/workflow";
 import * as Effect from "effect/Effect";
@@ -10,6 +10,9 @@ import * as Stream from "effect/Stream";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
+import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -21,15 +24,27 @@ import { WorkflowToolkit } from "./tools.ts";
 const fullAccess = { sessionId: "session-1", label: "t3 CLI", access: "full-access" } as const;
 const supervised = { sessionId: "session-2", label: "Bot", access: "approval-required" } as const;
 
+const projectStoreLayer = Layer.orDie(
+  ProjectStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+);
+const botsOffLayer = Layer.merge(
+  Layer.orDie(ServerSettings.layerTest({ workflowsEnabled: true })),
+  projectStoreLayer,
+);
+
 const handlersWith = (
   workflows: Partial<Workflows.Workflows["Service"]>,
   scope: Partial<McpInvocationContext.McpInvocationScope> = {},
+  gate: Layer.Layer<
+    ServerSettings.ServerSettingsService | ProjectStore.ProjectStoreV2
+  > = botsOffLayer,
 ) =>
   McpToolAccess.HandlersLayer.layer(WorkflowHandlers.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         NodeCrypto.layer,
         McpToolAccessTestkit.liveThreadsLayer,
+        gate,
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId: EnvironmentId.make("environment:workflow"),
           requestNamespace: "client:workflow",
@@ -184,6 +199,74 @@ it.effect("under an administrator's ceiling, a caller at the ceiling starts runs
   }),
 );
 
+it.effect("while bots are off, a project's bot team does not start and other workflows do", () =>
+  Effect.gen(function* () {
+    const projects = yield* ProjectStore.ProjectStoreV2;
+    const started: Array<string> = [];
+    const start = (workflow: string, botsEnabled = false) =>
+      call({ action: "start", workflow, idempotencyKey: "trial" }).pipe(
+        Effect.provide(
+          handlersWith(
+            {
+              start: (name) => Effect.sync(() => (started.push(name), { runId: "run-1" })),
+              get: () => Effect.succeed(emptyRun),
+            },
+            {},
+            Layer.merge(
+              Layer.orDie(ServerSettings.layerTest({ workflowsEnabled: true, botsEnabled })),
+              Layer.succeed(ProjectStore.ProjectStoreV2, projects),
+            ),
+          ),
+        ),
+      );
+    const refusal = {
+      code: "invalid_request",
+      message: expect.stringContaining("Bots are off"),
+    };
+    const projectId = ProjectId.make("project-site");
+    const at = "2026-12-25T00:00:00.000Z";
+    const event = {
+      aggregateKind: "project",
+      aggregateId: projectId,
+      occurredAt: at,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+    } as const;
+
+    yield* projects.apply({
+      ...event,
+      sequence: 1,
+      eventId: EventId.make("event-created"),
+      type: "project.created",
+      payload: {
+        projectId,
+        title: "Renamed in the app",
+        workspaceRoot: "/work/site",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: at,
+        updatedAt: at,
+      },
+    });
+    expect(yield* start("site-team")).toMatchObject(refusal);
+    yield* projects.apply({
+      ...event,
+      sequence: 2,
+      eventId: EventId.make("event-archived"),
+      type: "project.meta-updated",
+      payload: { projectId, archivedAt: at, updatedAt: at },
+    });
+    expect(yield* start("site-team")).toMatchObject(refusal);
+    expect(started).toEqual([]);
+
+    expect(yield* start("foo-team")).toEqual(emptyRun);
+    expect(yield* start("site-team", true)).toEqual(emptyRun);
+    expect(started).toEqual(["foo-team", "site-team"]);
+  }).pipe(Effect.provide(projectStoreLayer)),
+);
+
 it.effect(
   "the server refuses a thread's call, so no answer sent through the tool lacks a client",
   () =>
@@ -248,6 +331,7 @@ it.effect(
           McpHttpServer.toolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer).pipe(
             Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
             Layer.provide(NodeCrypto.layer),
+            Layer.provide(botsOffLayer),
             Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
             Layer.provide(
               Layer.succeed(

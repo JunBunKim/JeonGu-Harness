@@ -765,7 +765,7 @@ const layerProductionRuntime = (fixture: PolicyFixture) =>
  */
 const layerProductionMcp = (fixture: PolicyFixture, forwarded: Array<string>) =>
   layerMcpHttpServer.pipe(
-    Layer.provide(layerRemoteDelegation),
+    Layer.provide(Layer.merge(layerRemoteDelegation, ProjectStore.layer)),
     Layer.provide(
       Layer.mergeAll(
         fixture.layerSettings,
