@@ -4595,11 +4595,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
         ),
       );
-    if (thread.worktreePath !== null) return;
+    // Moving to another workspace leaves the failure behind.
+    if (thread.worktreePath !== failure.worktreePath) return;
     return yield* new OrchestratorCommandRejectedError({
       commandId: command.commandId,
       commandType: command.type,
-      cause: `This thread's worktree could not be created, so it will not run in the project's own checkout. Launch a new thread to try again. ${failure}`,
+      cause:
+        failure.worktreePath === null
+          ? `This thread's worktree could not be created, so it will not run in the project's own checkout. Launch a new thread to try again. ${failure.detail}`
+          : `This thread waits for its worktree's setup, which failed. Launch a new thread to try again. ${failure.detail}`,
     });
   });
 

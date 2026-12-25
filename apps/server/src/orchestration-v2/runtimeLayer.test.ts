@@ -5933,7 +5933,10 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       const blocked = yield* workspace.moveWorkspace({ threadId, target }).pipe(Effect.flip);
       assert.match(blocked.message, /Finish or stop/);
       assert.equal((yield* shellOf(threadId))?.projectId, SCRATCH_PROJECT_ID);
-      yield* tracker.failWorkspace(threadId, "Worktree creation failed.");
+      yield* tracker.failWorkspace(threadId, {
+        detail: "Worktree creation failed.",
+        worktreePath: null,
+      });
       yield* release;
       const moved = yield* workspace.moveWorkspace({ threadId, target });
       assert.equal((yield* shellOf(sideId))?.projectId, SCRATCH_PROJECT_ID);

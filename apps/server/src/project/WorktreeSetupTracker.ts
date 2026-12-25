@@ -30,6 +30,12 @@ export class WorkspaceRetryStopped extends Context.Reference<Effect.Effect<boole
   { defaultValue: () => Effect.succeed(false) },
 ) {}
 
+interface WorkspaceFailure {
+  readonly detail: string;
+  /** The existing worktree whose setup failed; null when the launch created none. */
+  readonly worktreePath: string | null;
+}
+
 export class WorktreeSetupTracker extends Context.Service<
   WorktreeSetupTracker,
   {
@@ -74,9 +80,9 @@ export class WorktreeSetupTracker extends Context.Service<
     readonly workspaceIsHeld: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly awaitWorkspaceRelease: (threadId: ThreadId) => Effect.Effect<void>;
     /** A new hold or committed move clears the failure from a launch with no run. */
-    readonly failWorkspace: (threadId: ThreadId, detail: string) => Effect.Effect<void>;
+    readonly failWorkspace: (threadId: ThreadId, failure: WorkspaceFailure) => Effect.Effect<void>;
     readonly clearWorkspaceFailure: (threadId: ThreadId) => Effect.Effect<void>;
-    readonly workspaceFailure: (threadId: ThreadId) => Effect.Effect<string | null>;
+    readonly workspaceFailure: (threadId: ThreadId) => Effect.Effect<WorkspaceFailure | null>;
     readonly trackWorkspaceRetry: (
       threadId: ThreadId,
     ) => Effect.Effect<
@@ -117,7 +123,7 @@ export const make = Effect.gen(function* () {
     { count: number; readonly released: Deferred.Deferred<void> }
   >();
   const workspaceRetries = new Map<ThreadId, Set<Deferred.Deferred<void>>>();
-  const workspaceFailures = new Map<ThreadId, string>();
+  const workspaceFailures = new Map<ThreadId, WorkspaceFailure>();
   const changes = yield* PubSub.unbounded<{
     readonly threadId: ThreadId;
     readonly snapshot: WorktreeSetupSnapshot | null;
@@ -357,9 +363,9 @@ export const make = Effect.gen(function* () {
       return hold === undefined ? Effect.void : Deferred.await(hold.released);
     });
 
-  const failWorkspace = (threadId: ThreadId, detail: string) =>
+  const failWorkspace = (threadId: ThreadId, failure: WorkspaceFailure) =>
     Effect.sync(() => {
-      workspaceFailures.set(threadId, detail);
+      workspaceFailures.set(threadId, failure);
     });
 
   const clearWorkspaceFailure = (threadId: ThreadId) =>

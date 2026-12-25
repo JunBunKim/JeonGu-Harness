@@ -2,6 +2,7 @@ import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { resolveProjectScripts, setupProjectScript } from "@t3tools/shared/projectScripts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
@@ -1577,6 +1578,22 @@ const make = Effect.gen(function* () {
       return next;
     });
 
+  /** Known before the script starts, so messages meet the hold as soon as the launch returns. */
+  const waitsForExistingSetup = Effect.fn("ThreadLaunchService.waitsForExistingSetup")(
+    function* (input: PreparationInput, threadId: ThreadId) {
+      if (input.workspaceStrategy.type !== "existing_worktree") return false;
+      const project = Option.getOrUndefined(yield* projects.getById(input.projectId));
+      if (project === undefined) return false;
+      const scripts = resolveProjectScripts(yield* serverSettings.getSettings, project);
+      return (
+        setupProjectScript(scripts)?.async === false &&
+        (yield* projectCommandsFor(input, threadId)) === "permitted"
+      );
+    },
+    // The preparation repeats these reads and reports their failure.
+    Effect.orElseSucceed(() => false),
+  );
+
   const schedulePreparation = Effect.fn("ThreadLaunchService.schedulePreparation")(function* (
     input: PreparationInput,
     threadId: ThreadId,
@@ -1585,7 +1602,9 @@ const make = Effect.gen(function* () {
   ) {
     // Hold before forking, so a message sent once the launch returns sees the pending worktree.
     const holdsWorkspace =
-      input.workspaceStrategy.type === "worktree" || input.reusedWorktree !== undefined;
+      input.workspaceStrategy.type === "worktree" ||
+      input.reusedWorktree !== undefined ||
+      (yield* waitsForExistingSetup(input, threadId));
     const releaseWorkspace = holdsWorkspace
       ? yield* setupTracker.holdWorkspace(threadId)
       : Effect.void;
@@ -1606,7 +1625,13 @@ const make = Effect.gen(function* () {
         Effect.andThen(
           // No run carries this failure, so the next message must not start in the checkout.
           runId === null && holdsWorkspace && !Cause.hasInterruptsOnly(cause)
-            ? setupTracker.failWorkspace(threadId, failureDetail(Cause.squash(cause)))
+            ? setupTracker.failWorkspace(threadId, {
+                detail: failureDetail(Cause.squash(cause)),
+                worktreePath:
+                  input.workspaceStrategy.type === "existing_worktree"
+                    ? input.workspaceStrategy.worktreePath
+                    : null,
+              })
             : Effect.void,
           failPreparedRun(
             input,
