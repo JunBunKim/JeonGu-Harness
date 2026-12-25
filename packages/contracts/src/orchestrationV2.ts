@@ -2323,6 +2323,8 @@ export const OrchestrationV2ProposalCard = Schema.Struct({
   decision: Schema.String,
   decidedAt: Schema.optional(Schema.String),
   approvedWithoutAcceptedReview: Schema.optional(Schema.Boolean),
+  /** The message that carried the answer. Cancelling it while queued returns the card to `pending`. */
+  answeredByMessageId: Schema.optional(MessageId),
 });
 export type OrchestrationV2ProposalCard = typeof OrchestrationV2ProposalCard.Type;
 

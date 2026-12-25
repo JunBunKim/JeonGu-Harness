@@ -249,6 +249,7 @@ export function QueuedRunsControl({
       if (
         !latest ||
         latest.context?.guest !== undefined ||
+        latest.context?.proposalAnswer === true ||
         props.editingRunId !== null ||
         props.isSavingEdit === true ||
         props.editBlockedReason !== null ||
@@ -465,7 +466,12 @@ export function QueuedRunsControl({
                   <>
                     {/* The span keeps the tooltip, and its reason, on a disabled button. */}
                     <SharedTooltipTrigger
-                      render={<span className="flex shrink-0" />}
+                      render={
+                        <span
+                          className="flex shrink-0"
+                          hidden={item.message?.context?.proposalAnswer === true}
+                        />
+                      }
                       label={
                         props.editBlockedReason ??
                         (item.serverIndex === queued.length - 1 && props.editShortcutLabel

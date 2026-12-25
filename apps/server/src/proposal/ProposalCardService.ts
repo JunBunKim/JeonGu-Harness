@@ -378,9 +378,9 @@ const make = Effect.gen(function* () {
     const answerId = `proposal-answer:${input.turnItemId}:${press}`;
     yield* answering.withPermit(
       Effect.gen(function* () {
+        const { card, target } = yield* loadCard(input);
         // A press sent again after a lost connection was already saved.
         if (yield* threads.hasAcceptedReceipt(CommandId.make(answerId))) return;
-        const { card, target } = yield* loadCard(input);
         if (card.decision !== "pending") return yield* fail("already_answered");
         const recordFailed = (cause: unknown) => {
           // A refused press sent again gets the stored refusal, without the wrapper naming its id.
@@ -414,7 +414,18 @@ const make = Effect.gen(function* () {
             gate: refreshed.gate,
             decision,
             decidedAt: DateTime.formatIso(now),
-          }).pipe(Effect.mapError(recordFailed));
+          }).pipe(
+            // The save checks the card again; one decided since the check above was answered first.
+            Effect.catch((cause) =>
+              loadCard(input).pipe(
+                Effect.flatMap((current) =>
+                  current.card.decision === "pending"
+                    ? Effect.fail(recordFailed(cause))
+                    : fail("already_answered"),
+                ),
+              ),
+            ),
+          );
         if (input.answer === "approve") {
           const reviewed = gate.ok && gate.sha256 === card.sha256;
           if (!reviewed || input.allowUnreviewed === true) {

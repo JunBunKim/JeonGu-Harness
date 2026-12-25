@@ -16,6 +16,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { GitCommandError } from "@t3tools/contracts/git";
@@ -5960,6 +5961,62 @@ describe("OrchestratorMcpService thread stop", () => {
           });
           yield* worker.drain();
           assert.equal(sent.status, "queued");
+          // The user approves proposal cards the child showed, and steers the first answer in.
+          const byUser = (id: string) => ({
+            commandId: CommandId.make(id),
+            threadId: childThreadId,
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+          });
+          const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+          const decided = {
+            gate: {
+              code: "READY",
+              ok: true,
+              line: "",
+              families: [],
+              reviewThreadIds: [],
+              checkedAt: DateTime.formatIso(now),
+            },
+            decidedAt: DateTime.formatIso(now),
+          };
+          const answerCard = Effect.fnUntraced(function* (id: string) {
+            const turnItemId = TurnItemId.make(`proposal-card:${id}`);
+            yield* orchestrator.dispatch({
+              ...byUser(`show-${id}`),
+              type: "proposal_card.record",
+              runId: childRun.id,
+              nodeId: childRun.rootNodeId!,
+              turnItemId,
+              card: {
+                cardId: id,
+                title: id,
+                draftPath: `${id}.md`,
+                sha256: id,
+                body: id,
+                gate: decided.gate,
+                decision: "pending",
+              },
+            });
+            yield* orchestrator.dispatch({
+              ...byUser(`answer-${id}`),
+              type: "message.dispatch",
+              messageId: MessageId.make(`answer-${id}`),
+              text: `Approved ${id}`,
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              proposalDecisions: [{ turnItemId, ...decided, decision: "approved" }],
+            });
+            const { runs } = yield* orchestrator.getThreadProjection(childThreadId);
+            return runs.find((run) => run.userMessageId === `answer-${id}`)!;
+          });
+          const steeredAnswer = yield* answerCard("steered");
+          yield* orchestrator.dispatch({
+            ...byUser("steer-answer"),
+            type: "queued-message.promote-to-steer",
+            queuedRunId: steeredAnswer.id,
+            targetRunId: childRun.id,
+          });
           const cancelled = yield* service.cancelTask(owner, {
             taskId: task.id,
             clientRequestId: "cancel-task",
@@ -5973,6 +6030,31 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           assert.equal(childAfter.runs.find((run) => run.id === sent.runId)?.status, "cancelled");
           assert.isFalse(Orchestrator.threadHasUnfinishedWork(childAfter));
+
+          // With the task over, an answer is a follow-up task of its own, which the parent can cancel.
+          yield* answerCard("started");
+          const queuedAnswer = yield* answerCard("queued");
+          const interrupted = yield* service
+            .interruptThread(owner, {
+              threadId: childThreadId,
+              runId: queuedAnswer.id,
+              clientRequestId: "interrupt-answer",
+            })
+            .pipe(Effect.flip);
+          assert.include(interrupted.message, "only the user can change");
+          yield* service.cancelTask(owner, {
+            taskId: queuedAnswer.delegatedTaskId!,
+            clientRequestId: "cancel-answer",
+          });
+          const { runs, turnItems } = yield* orchestrator.getThreadProjection(childThreadId);
+          assert.equal(runs.find((run) => run.id === steeredAnswer.id)?.status, "cancelled");
+          assert.equal(runs.find((run) => run.id === queuedAnswer.id)?.status, "queued");
+          assert.deepEqual(
+            turnItems.flatMap((item) =>
+              item.type === "system_notice" ? (item.proposalCard?.decision ?? []) : [],
+            ),
+            ["approved", "approved", "approved"],
+          );
         }).pipe(Effect.provide(layerTest));
       }),
   );

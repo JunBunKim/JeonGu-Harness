@@ -34,6 +34,7 @@ import * as SettlementHolds from "../jeongu/settlementHolds.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -44,6 +45,7 @@ import {
 } from "../orchestration-v2/ProposalGate.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
+import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1680,13 +1682,28 @@ describe("an answer and its message", () => {
     return {
       decision: card?.decision,
       decidedAt: card?.decidedAt !== undefined,
+      answeredBy: card?.answeredByMessageId !== undefined,
       held: (yield* SettlementHolds.listActiveSettlementHolds(THREAD, iso(30))).length === 1,
       sent: messages.filter((message) => message.text.startsWith("Approved proposal")).length,
       queued: runs.filter((run) => run.status === "queued").length,
     };
   });
-  const waiting = { decision: "pending", decidedAt: false, held: true, sent: 0, queued: 0 };
-  const approvedOnce = { decision: "approved", decidedAt: true, held: false, sent: 1, queued: 1 };
+  const waiting = {
+    decision: "pending",
+    decidedAt: false,
+    answeredBy: false,
+    held: true,
+    sent: 0,
+    queued: 0,
+  };
+  const approvedOnce = {
+    decision: "approved",
+    decidedAt: true,
+    answeredBy: true,
+    held: false,
+    sent: 1,
+    queued: 1,
+  };
 
   it.effect("a refused answer leaves the card waiting, then two presses approve it once", () =>
     withShownCard(({ turnItemId, provider }) =>
@@ -1711,6 +1728,121 @@ describe("an answer and its message", () => {
         // The saved press, sent again after a lost connection, gets its first result.
         assert.strictEqual(yield* press(turnItemId, `press-${results.indexOf("ok")}`), "ok");
         assert.deepStrictEqual(yield* state, approvedOnce);
+      }),
+    ),
+  );
+
+  it.effect("only the user takes back a queued answer, and the card and its hold return", () =>
+    withShownCard(({ turnItemId }) =>
+      Effect.gen(function* () {
+        const threads = yield* Threads.ThreadManagementService;
+        const queuedRuns = threads
+          .getThreadRecords(THREAD, ["runs"], { runStatuses: ["queued"] })
+          .pipe(Effect.map(({ runs }) => runs.map((run) => run.id)));
+        const queueMessage = (id: string) =>
+          threads.dispatch({
+            ...user(id),
+            type: "message.dispatch",
+            messageId: MessageId.make(id),
+            text: id,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+          });
+        const gate = { code: "READY", ok: true, line: "", families: [], reviewThreadIds: [] };
+        const decision = {
+          turnItemId: TurnItemId.make(turnItemId),
+          gate: { ...gate, checkedAt: iso(1) },
+          decision: "approved",
+          decidedAt: iso(1),
+        };
+        const twice = yield* Effect.flip(
+          threads.dispatch({
+            ...user("twice"),
+            type: "message.dispatch",
+            messageId: MessageId.make("twice"),
+            text: "Approved proposal twice",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            proposalDecisions: [decision, decision],
+          }),
+        );
+        assert.match(userFacingDispatchErrorMessage(twice)!, /no longer waiting/);
+        assert.deepStrictEqual(yield* state, waiting);
+
+        yield* press(turnItemId, "first");
+        yield* queueMessage("later");
+        const [runId, laterRunId] = (yield* queuedRuns) as [RunId, RunId];
+        const { runs } = yield* threads.getThreadRecords(THREAD, ["runs"]);
+        const targetRunId = runs[0]!.id;
+        const attempts = (by: string) => ({
+          cancel: threads.dispatch({ ...user(`${by}:cancel`), type: "queued-run.cancel", runId }),
+          edit: threads.dispatch({
+            ...user(`${by}:edit`),
+            type: "queued-run.edit",
+            runId,
+            text: "Do something else.",
+          }),
+          reorder: threads.dispatch({
+            ...user(`${by}:reorder`),
+            type: "queued-run.reorder",
+            runId,
+            beforeRunId: null,
+          }),
+          overtake: threads.dispatch({
+            ...user(`${by}:overtake`),
+            type: "queued-run.reorder",
+            runId: laterRunId,
+            beforeRunId: runId,
+          }),
+          promote: threads.dispatch({
+            ...user(`${by}:promote`),
+            type: "queued-message.promote-to-steer",
+            queuedRunId: runId,
+            targetRunId,
+          }),
+          interrupt: threads.interruptThread({
+            ...user(`${by}:interrupt`),
+            projectId: ProjectId.make("project"),
+            runId,
+          }),
+        });
+        const refusal = (attempt: Effect.Effect<object, Error>) =>
+          Effect.flip(attempt).pipe(Effect.map((error) => userFacingDispatchErrorMessage(error)!));
+        for (const [name, attempt] of Object.entries<Effect.Effect<object, Error>>(
+          attempts("agent"),
+        )) {
+          assert.match(
+            yield* refusal(attempt).pipe(
+              Effect.provideService(DispatchModeLimit, {
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }),
+            ),
+            name === "edit" ? /cannot be edited/ : /only the user can change/,
+            name,
+          );
+        }
+        // A workflow stopping its step has no person or agent behind it.
+        const following = threads.interruptThread({
+          ...user("workflow:interrupt"),
+          projectId: ProjectId.make("project"),
+          runId,
+          followRestart: true,
+        });
+        assert.match(yield* refusal(following), /only the user can change/);
+        assert.deepStrictEqual(yield* queuedRuns, [runId, laterRunId]);
+
+        const own = attempts("user");
+        assert.match(yield* refusal(own.edit), /cannot be edited/);
+        yield* own.overtake;
+        assert.deepStrictEqual(yield* state, { ...approvedOnce, queued: 2 });
+        yield* own.cancel;
+        assert.deepStrictEqual(yield* state, { ...waiting, sent: 1, queued: 1 });
+        // The first press, sent again late, does not approve the reopened card.
+        yield* press(turnItemId, "first");
+        assert.deepStrictEqual(yield* state, { ...waiting, sent: 1, queued: 1 });
+        yield* press(turnItemId, "second");
+        assert.deepStrictEqual(yield* state, { ...approvedOnce, sent: 2, queued: 2 });
       }),
     ),
   );
