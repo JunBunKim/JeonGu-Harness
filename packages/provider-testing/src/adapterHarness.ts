@@ -26,6 +26,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -367,6 +368,8 @@ export interface AdapterHarness {
   readonly formatEventLog: () => string;
 }
 
+const WAIT_LIMIT = "20 seconds";
+
 interface PendingWaiter {
   readonly label: string;
   readonly predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean;
@@ -557,7 +560,21 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
             return Effect.fail(streamEndedError(streamExit, label));
           }
           waiters.push({ label, predicate, deferred });
-          return Deferred.await(deferred);
+          return Deferred.await(deferred).pipe(
+            Effect.timeoutOrElse({
+              duration: WAIT_LIMIT,
+              orElse: () =>
+                Effect.fail(
+                  new AdapterHarnessWaitError({
+                    waitingFor: label,
+                    reason: `nothing matched within ${WAIT_LIMIT}`,
+                    eventSummary: summarizeAdapterEvents(recorded),
+                  }),
+                ),
+            }),
+            // Real time, in it.live tests too: a test clock nobody advances would never get there.
+            Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+          );
         }),
       );
     });
