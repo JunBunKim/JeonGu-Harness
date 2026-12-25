@@ -2,10 +2,15 @@ import { useMessages, msg, plural, part } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { JeonguModeSetInput } from "@t3tools/contracts/jeonguMode";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  type AtomCommandResult,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigate } from "@tanstack/react-router";
 import { newMessageId } from "~/lib/utils";
@@ -25,7 +30,7 @@ import { draftSendGroup } from "../../lib/draftThreadGroup";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import type { ProviderInstanceEntry } from "../../providerInstances";
-import { clampInteractionModeForProvider } from "./jeonguMode.logic";
+import { type JeonGuComposerMode, resolveJeonGuComposerMode } from "./jeonguMode.logic";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   boundAttachmentIds,
@@ -53,7 +58,12 @@ interface MultipleModelSendInput {
   readonly composerRef: ComposerHandleRef;
   readonly promptRef: { current: string };
   readonly runtimeMode: RuntimeMode;
-  readonly interactionMode: ProviderInteractionMode;
+  readonly jeonguMode: JeonGuComposerMode;
+  readonly setJeonGuMode: (target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: JeonguModeSetInput;
+  }) => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly takeJeonGuOneShot: () => () => void;
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly startFromOrigin: boolean;
   readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
@@ -77,7 +87,9 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     composerRef,
     promptRef,
     runtimeMode,
-    interactionMode,
+    jeonguMode,
+    setJeonGuMode,
+    takeJeonGuOneShot,
     providerInstanceEntries,
     startFromOrigin,
     worktreeRepositories,
@@ -130,6 +142,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     let clearedDraft = false;
     let releasedComposer = false;
     let canRestoreDraft = () => false;
+    let restoreOneShot = () => {};
     let startedCount = 0;
     // Anything thrown here (an attachment the server can no longer take)
     // fails every selection; the draft restore below still runs.
@@ -151,6 +164,8 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         composerRef.current?.resetCursorState();
       }
       clearedDraft = true;
+      // The composer takes the next prompt before these threads finish starting.
+      restoreOneShot = takeJeonGuOneShot();
       const clearedDraftSnapshot = useComposerDraftStore
         .getState()
         .getComposerDraft(composerDraftTarget);
@@ -169,6 +184,15 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       );
       const starts = Promise.all(
         targets.map(async (target) => {
+          const targetMode = resolveJeonGuComposerMode({
+            interactionMode: jeonguMode.interactionMode,
+            serverState: null,
+            localOverride: jeonguMode,
+            provider: providerInstanceEntries.find(
+              (entry) => entry.instanceId === target.selection.instanceId,
+            )?.driverKind,
+          });
+          const { stickyGovernance, oneShotGovernance } = targetMode;
           const started = await startFanoutThread({
             retryKey: JSON.stringify([
               routeThreadKey,
@@ -180,15 +204,15 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
             ]),
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
-            start: (targetThreadId) => {
-              const targetDriver = providerInstanceEntries.find(
-                (entry) => entry.instanceId === target.selection.instanceId,
-              )?.driverKind;
-              const targetInteractionMode = clampInteractionModeForProvider(
-                interactionMode,
-                targetDriver,
-              );
-              return startThreadTurn({
+            prepare: async (targetThreadId) =>
+              stickyGovernance === "guarded" && oneShotGovernance === null
+                ? null
+                : setJeonGuMode({
+                    environmentId,
+                    input: { threadId: targetThreadId, stickyGovernance, oneShotGovernance },
+                  }),
+            start: (targetThreadId) =>
+              startThreadTurn({
                 environmentId,
                 input: {
                   threadId: targetThreadId,
@@ -204,14 +228,14 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   modelSelection: target.selection,
                   titleSeed: title,
                   runtimeMode,
-                  interactionMode: targetInteractionMode,
+                  interactionMode: targetMode.interactionMode,
                   bootstrap: {
                     createThread: {
                       projectId: project.id,
                       title,
                       modelSelection: target.selection,
                       runtimeMode,
-                      interactionMode: targetInteractionMode,
+                      interactionMode: targetMode.interactionMode,
                       branch,
                       worktreePath: null,
                       createdAt: createdAt,
@@ -228,8 +252,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   },
                   createdAt: createdAt,
                 },
-              });
-            },
+              }),
             openThread: (threadId) =>
               void navigate({
                 to: "/$environmentId/$threadId",
@@ -273,6 +296,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       appAtomRegistry.set(fanoutSelectionsAtom, failedSelections);
       if (clearedDraft) {
         restoreComposerDraft(composerDraftTarget, sendSnapshot);
+        restoreOneShot();
         if (composerRef.current && currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = sendSnapshot.draftText;
           composerRef.current.resetCursorState({

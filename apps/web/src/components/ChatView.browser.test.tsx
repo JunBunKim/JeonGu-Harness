@@ -16,6 +16,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
+import { JeonguModeError, type JeonguModeSetInput } from "@t3tools/contracts/jeonguMode";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
@@ -50,6 +51,7 @@ import {
   saveVoiceRecording,
 } from "~/lib/voiceRecordingStore";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { draftFanoutSelectionsAtom } from "~/components/chat/chatViewSend";
 import {
   addPreparingComposerImages,
   removePreparingComposerImages,
@@ -214,6 +216,242 @@ it("a first New worktree send reaches launch while Git status is pending", async
   await expect.element(projectCheck).not.toBeInTheDocument();
   await expect.element(editor).toHaveTextContent("Start without waiting for status");
 });
+
+/** A new worktree draft with two models selected. */
+function seedFanoutDraft(slug: string): DraftId {
+  const draftId = DraftId.make(`draft-${slug}`);
+  const threadId = ThreadId.make(`thread-${slug}`);
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId,
+      branch: "main",
+      envMode: "worktree",
+      workspaceExplicit: true,
+    });
+  const instanceId = ProviderInstanceId.make("codex");
+  appAtomRegistry.set(
+    draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, threadId))),
+    [
+      { instanceId, model: "gpt-5.4" },
+      { instanceId, model: "gpt-5.5" },
+    ],
+  );
+  return draftId;
+}
+
+it.each([
+  { direct: "once", saved: ["guarded", "direct"] },
+  { direct: "pinned", saved: ["direct", null] },
+] as const)(
+  "a multiple-model send saves Direct ($direct) before each turn and retries a failed save",
+  async ({ direct, saved }) => {
+    using _environment = installFakeEnvironment([]);
+    using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+      Effect.succeed({ commands: [] }),
+    );
+    const requests: string[] = [];
+    const modes: JeonguModeSetInput[] = [];
+    const launches: OrchestrationV2ThreadLaunchInput[] = [];
+    // The store refuses the first save only, so one of the two models starts and one is retried.
+    using _modes = answerRpc(WS_METHODS.jeonguModeSet, (input: JeonguModeSetInput) => {
+      modes.push(input);
+      if (modes.length === 1) {
+        return Effect.fail(new JeonguModeError({ reason: "store_failed" }));
+      }
+      requests.push(`mode ${input.threadId}`);
+      return Effect.succeed({ ...input, interrogate: false });
+    });
+    using _launch = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      (input: OrchestrationV2ThreadLaunchInput) => {
+        launches.push(input);
+        requests.push(`launch ${input.threadId}`);
+        return Effect.succeed({ threadId: input.threadId, resumed: false });
+      },
+    );
+    const draftId = seedFanoutDraft(`fanout-${direct}`);
+    await using _app = await openApp(`/draft/${draftId}`);
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeVisible();
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+    await page.getByRole("button", { name: "Direct mode (this turn only)" }).click();
+    if (direct === "pinned") {
+      await page.getByRole("button", { name: "Pin Direct for whole thread" }).click();
+    }
+    await userEvent.click(editor);
+    await insertText("Compare these models");
+    await userEvent.keyboard("{Enter}");
+
+    await vi.waitFor(() => expect(launches.length + modes.length).toBeGreaterThan(1));
+    expect(modes).toHaveLength(2);
+    await expect.element(page.getByText(/^Could not start gpt-5\.[45]$/)).toBeVisible();
+    expect(launches).toHaveLength(1);
+    expect(page.getByText(/previous request may have started/).query()).toBeNull();
+    expect(page.getByRole("button", { name: "Open thread", exact: true }).query()).toBeNull();
+    await expect.element(editor).toHaveTextContent("Compare these models");
+    const badge = page.getByText(direct === "once" ? "Direct · 1 turn" : "Direct · Pinned");
+    await expect.element(badge).toBeVisible();
+
+    await userEvent.click(editor);
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launches).toHaveLength(2));
+    await expect.element(editor).not.toHaveTextContent("Compare these models");
+    if (direct === "once") await expect.element(badge).not.toBeInTheDocument();
+    else await expect.element(badge).toBeVisible();
+
+    expect(launches.map((launch) => launch.modelSelection.model).toSorted()).toEqual([
+      "gpt-5.4",
+      "gpt-5.5",
+    ]);
+    expect(requests).toEqual(
+      launches.flatMap((launch) => [`mode ${launch.threadId}`, `launch ${launch.threadId}`]),
+    );
+    expect(modes.map((mode) => [mode.stickyGovernance, mode.oneShotGovernance])).toEqual(
+      modes.map(() => saved),
+    );
+  },
+);
+
+it("Direct (once) covers one multiple-model send, not the next one sent while it starts", async () => {
+  using _environment = installFakeEnvironment([]);
+  using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+    Effect.succeed({ commands: [] }),
+  );
+  const directThreads: ThreadId[] = [];
+  using _modes = answerRpc(WS_METHODS.jeonguModeSet, (input: JeonguModeSetInput) => {
+    directThreads.push(input.threadId);
+    return Effect.succeed({ ...input, interrogate: false });
+  });
+  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  await using _app = await openApp(`/draft/${seedFanoutDraft("fanout-overlap")}`);
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await page.getByRole("button", { name: "Direct mode (this turn only)" }).click();
+  for (const [index, prompt] of ["First prompt", "Second prompt"].entries()) {
+    await userEvent.click(editor);
+    await insertText(prompt);
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launch.calls).toHaveLength(2 * (index + 1)));
+  }
+  expect(launch.calls.map((call) => call.initialMessage?.text)).toEqual([
+    "First prompt",
+    "First prompt",
+    "Second prompt",
+    "Second prompt",
+  ]);
+  expect(directThreads).toEqual(launch.calls.slice(0, 2).map((call) => call.threadId));
+  launch.release();
+});
+
+it.each(["nothing", "a mode", "a prompt"] as const)(
+  "a failed multiple-model send gives Direct (once) back only with its prompt (newer: %s)",
+  async (newer) => {
+    using _environment = installFakeEnvironment([]);
+    using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+      Effect.succeed({ commands: [] }),
+    );
+    using save = holdRpc<JeonguModeSetInput>(
+      WS_METHODS.jeonguModeSet,
+      Effect.fail(new JeonguModeError({ reason: "store_failed" })),
+    );
+    const draftId = seedFanoutDraft(`fanout-newer-${newer.replaceAll(" ", "-")}`);
+    await using _app = await openApp(`/draft/${draftId}`);
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeVisible();
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+    const direct = page.getByRole("button", { name: "Direct mode (this turn only)" });
+    const once = page.getByText("Direct · 1 turn");
+    await direct.click();
+    await userEvent.click(editor);
+    await insertText("First prompt");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(save.calls).toHaveLength(2));
+    await expect.element(once).not.toBeInTheDocument();
+    if (newer === "a mode") {
+      await direct.click();
+      await page.getByRole("button", { name: "Pin Direct for whole thread" }).click();
+    } else if (newer === "a prompt") {
+      await userEvent.click(editor);
+      await insertText("Unrelated");
+    }
+    save.release();
+
+    if (newer === "a prompt") {
+      const restore = page.getByRole("button", { name: "Restore prompt" });
+      await expect.element(restore).toBeVisible();
+      await expect.element(once).not.toBeInTheDocument();
+      await userEvent.click(editor);
+      await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+      await restore.click();
+    }
+    await expect.element(editor).toHaveTextContent("First prompt");
+    await expect
+      .element(newer === "a mode" ? page.getByText("Direct · Pinned") : once)
+      .toBeVisible();
+  },
+);
+
+it.each([
+  { between: "a Guarded", retry: "Direct" },
+  { between: "a newer Direct (once)", retry: "Guarded" },
+] as const)(
+  "a prompt restored after $between send retries in $retry",
+  async ({ between, retry }) => {
+    using _environment = installFakeEnvironment([]);
+    using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+      Effect.succeed({ commands: [] }),
+    );
+    const pendingSave = Promise.withResolvers<void>();
+    const saves: ThreadId[] = [];
+    // The first send's second model waits here, then fails; every other save succeeds.
+    using _modes = answerRpc(WS_METHODS.jeonguModeSet, (input: JeonguModeSetInput) => {
+      saves.push(input.threadId);
+      if (saves.length !== 2) return Effect.succeed({ ...input, interrogate: false });
+      return Effect.promise(() => pendingSave.promise).pipe(
+        Effect.andThen(Effect.fail(new JeonguModeError({ reason: "store_failed" }))),
+      );
+    });
+    const launches: string[] = [];
+    using _launch = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      (input: OrchestrationV2ThreadLaunchInput) => {
+        const mode = saves.some((id) => id === input.threadId) ? "Direct" : "Guarded";
+        launches.push(`${input.initialMessage?.text}: ${mode}`);
+        return Effect.succeed({ threadId: input.threadId, resumed: false });
+      },
+    );
+    await using _app = await openApp(`/draft/${seedFanoutDraft(`fanout-retry-${retry}`)}`);
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeVisible();
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+    const direct = page.getByRole("button", { name: "Direct mode (this turn only)" });
+    await direct.click();
+    await userEvent.click(editor);
+    await insertText("A");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect([saves.length, launches.length]).toEqual([2, 1]));
+
+    if (between === "a newer Direct (once)") await direct.click();
+    await userEvent.click(editor);
+    await insertText("B");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launches).toHaveLength(3));
+    pendingSave.resolve();
+    await page.getByRole("button", { name: "Restore prompt" }).click();
+    await expect.element(editor).toHaveTextContent("A");
+    await userEvent.click(editor);
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launches).toHaveLength(4));
+
+    const second = retry === "Direct" ? "B: Guarded" : "B: Direct";
+    expect(launches).toEqual(["A: Direct", second, second, `A: ${retry}`]);
+  },
+);
 
 it.each(["image only", "text with an image"] as const)(
   "a failed first send (%s) keeps the new draft and lets the user copy any failed message text",

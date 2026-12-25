@@ -261,7 +261,9 @@ interface ComposerSendInput {
   readonly runtimeMode: RuntimeMode;
   readonly jeonguMode: JeonGuComposerMode;
   readonly jeonguModeDirty: boolean;
-  readonly onJeonGuModeSent?: (() => void) | undefined;
+  readonly onJeonGuModeSent: () => void;
+  /** Clears a one-turn mode as its draft is submitted; the result puts it back. */
+  readonly takeJeonGuOneShot: () => () => void;
   readonly sendEnvMode: DraftThreadEnvMode;
   /** Tracked repositories a new worktree takes; undefined leaves the choice to the server. */
   readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
@@ -371,6 +373,7 @@ export function useComposerSend(input: ComposerSendInput) {
     jeonguMode,
     jeonguModeDirty,
     onJeonGuModeSent,
+    takeJeonGuOneShot,
     sendEnvMode,
     worktreeRepositories,
     startFromOrigin,
@@ -459,7 +462,9 @@ export function useComposerSend(input: ComposerSendInput) {
     composerRef,
     promptRef,
     runtimeMode,
-    interactionMode: jeonguMode.interactionMode,
+    jeonguMode,
+    setJeonGuMode,
+    takeJeonGuOneShot,
     providerInstanceEntries,
     startFromOrigin,
     worktreeRepositories,
@@ -1830,7 +1835,7 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
-        onJeonGuModeSent?.();
+        onJeonGuModeSent();
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

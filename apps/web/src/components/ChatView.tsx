@@ -3018,15 +3018,29 @@ export default function ChatView(props: ChatViewProps) {
       });
     }
   });
-  const handleJeonGuModeSentStable = useStableCallback(() => {
+  // These two are not stable: a send acts on the draft and mode it was made with, so a mode
+  // picked since then, or in another thread, stays.
+  const replaceJeonGuGovernance = (
+    from: JeonGuGovernanceSelection | null,
+    to: JeonGuGovernanceSelection | null,
+  ) =>
     setJeonguGovernanceByTargetKey((current) => {
-      if (!(composerDraftTargetKey in current)) return current;
+      if (from === null || current[composerDraftTargetKey] !== from) return current;
       const next = { ...current };
-      delete next[composerDraftTargetKey];
+      if (to === null) delete next[composerDraftTargetKey];
+      else next[composerDraftTargetKey] = to;
       return next;
     });
+  const handleJeonGuModeSent = () => {
+    replaceJeonGuGovernance(localJeonGuGovernance, null);
     refreshJeonGuMode();
-  });
+  };
+  const takeJeonGuOneShot = () => {
+    if (!localJeonGuGovernance?.oneShotGovernance) return () => {};
+    const taken = localJeonGuGovernance && { ...localJeonGuGovernance, oneShotGovernance: null };
+    replaceJeonGuGovernance(localJeonGuGovernance, taken);
+    return () => replaceJeonGuGovernance(taken, localJeonGuGovernance);
+  };
 
   const {
     acknowledgeActiveThreadWoke,
@@ -3762,7 +3776,8 @@ export default function ChatView(props: ChatViewProps) {
     runtimeMode,
     jeonguMode,
     jeonguModeDirty: localJeonGuGovernance !== null,
-    onJeonGuModeSent: handleJeonGuModeSentStable,
+    onJeonGuModeSent: handleJeonGuModeSent,
+    takeJeonGuOneShot,
     sendEnvMode,
     worktreeRepositories,
     startFromOrigin,

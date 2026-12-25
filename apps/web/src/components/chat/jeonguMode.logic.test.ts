@@ -113,14 +113,14 @@ describe("jeonguMode.logic", () => {
       serverState: {
         threadId: ThreadId.make("codex-thread"),
         stickyGovernance: "guarded",
-        oneShotGovernance: null,
+        oneShotGovernance: "direct",
         interrogate: true,
       },
       localOverride: null,
       provider: driver("codex"),
     });
-    expect([restored.interactionMode, activeJeonGuModeStop(restored)]).toEqual([
-      "plan",
+    expect([restored, activeJeonGuModeStop(restored)]).toEqual([
+      { interactionMode: "plan", stickyGovernance: "guarded", oneShotGovernance: null },
       "interrogate",
     ]);
   });
