@@ -35,6 +35,15 @@ export interface WorkflowInboxAsk {
   readonly kind: string;
 }
 
+/** For a choice's button, which the browser clicks again and again while Enter is held on it. */
+export const ignoreHeldEnter = (event: {
+  readonly key: string;
+  readonly repeat: boolean;
+  readonly preventDefault: () => void;
+}) => {
+  if (event.repeat && event.key === "Enter") event.preventDefault();
+};
+
 /** Draft key includes `askedAt` so a re-asked step starts with a clean note. */
 export const workflowInboxDraftKey = (question: {
   readonly runId: string;
@@ -112,7 +121,7 @@ export interface WorkflowInboxRow {
   readonly item: "issue" | "pr" | "other";
 }
 
-const workflowInboxAsk = (question: WorkflowOpenQuestion): WorkflowInboxAsk => {
+export const workflowInboxAsk = (question: WorkflowOpenQuestion): WorkflowInboxAsk => {
   const view = readWorkflowQuestion(question);
   const { runId, name, askedAt, askingId } = question;
   const key = workflowQuestionKey(question);

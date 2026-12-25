@@ -12,6 +12,7 @@ import {
 import { sessionDeniesScope } from "@t3tools/client-runtime/state/session";
 import {
   allWorkflowRunNodes,
+  createWorkflowAnswerGuard,
   groupWorkflowRuns,
   listedWorkflowRuns,
   inspectWorkflowRetryRead,
@@ -19,6 +20,7 @@ import {
   workflowResultLines,
   workflowRunInvolves,
   workflowRunLists,
+  type WorkflowAnswerPress,
   type WorkflowQuestionChoice,
   type WorkflowRunNode,
   withWorkflowRun,
@@ -51,6 +53,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -110,6 +113,7 @@ import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import {
   type InboxAttempt,
   type InboxDraft,
+  ignoreHeldEnter,
   isRevisionMismatchError,
   prepareInboxAnswer,
   retargetWorkflowDraft,
@@ -369,6 +373,7 @@ function SessionInbox({
   const [armed, setArmed] = useState<{ readonly key: string; readonly choice: string } | null>(
     null,
   );
+  const [answerGuard] = useState(createWorkflowAnswerGuard);
   const root = useRef<HTMLDivElement | null>(null);
   const filterInput = useRef<HTMLInputElement | null>(null);
   const reasonInput = useRef<HTMLTextAreaElement | null>(null);
@@ -984,9 +989,14 @@ function SessionInbox({
     refreshRun(input.runId, true);
   };
 
-  const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
+  const submit = async (
+    row: WorkflowInboxRow,
+    choice: WorkflowQuestionChoice,
+    press: WorkflowAnswerPress,
+  ) => {
     const question = row.ask;
     if (!askOpen(question) || pending.has(question.askingKey) || !canAnswer) return;
+    if (!answerGuard.accepts(question.askingKey, press)) return;
     if (choice.approves !== false && reviewSavePending(question.question.request)) return;
     const { askingKey, draftKey, retargetKey } = question;
     const connection = answerConnection();
@@ -1011,7 +1021,9 @@ function SessionInbox({
     setAnswers((current) => setIn(current, askingKey, sending));
     const attempt = prepareInboxAnswer(question, choice.value, reason, saved, randomUUID);
     settle(attempt, "sending");
+    answerGuard.sent(askingKey);
     const result = await answer({ environmentId, input: attempt.input });
+    answerGuard.replied(askingKey);
     const outcome =
       answerConnection() === connection ? workflowAnswerOutcome(result) : "unconfirmed";
     const recorded = outcome === "recorded";
@@ -1235,7 +1247,7 @@ function SessionInbox({
         const choice = ask.view.choices.find((candidate) => candidate.value === armedChoice);
         if (choice !== undefined) {
           event.preventDefault();
-          void submit(selected, choice);
+          void submit(selected, choice, event);
         }
       }
       return;
@@ -1282,7 +1294,7 @@ function SessionInbox({
       const choice = ask.view.choices.find((candidate) => candidate.value === armedChoice);
       if (choice === undefined) return;
       event.preventDefault();
-      void submit(selected, choice);
+      void submit(selected, choice, event);
     };
     const navigate = () => {
       if (key === "j" || key === "k") {
@@ -1441,6 +1453,11 @@ function SessionInbox({
       document.removeEventListener("focusout", later);
     };
   }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- times the answer guard from when an answered question leaves the screen, which only a commit can tell
+  useLayoutEffect(() => {
+    if (snapshot !== undefined)
+      answerGuard.shown((key) => open.some((row) => row.ask?.askingKey === key));
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- returns DOM focus to what opened a layer once the layer has closed and that element is no longer inert or hidden
   useEffect(() => {
     const target = refocusUnderLinked.current;
@@ -2030,7 +2047,7 @@ function SessionInbox({
               onRehashStart={() => startRehash(ask)}
               onRetarget={() => retarget(ask)}
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
-              onSubmit={(choice) => void submit(selected, choice)}
+              onSubmit={(choice, press) => void submit(selected, choice, press)}
               onOpenRun={(opener) => (runLayer ? closeRun() : openRunDetail(opener))}
               runOpen={runLayer}
               runDetail={
@@ -2372,7 +2389,7 @@ function InboxPreview({
   readonly onRehashStart: () => (nextRevisionHash: string) => void;
   readonly onRetarget: () => void;
   readonly onArm: (choice: string | null) => void;
-  readonly onSubmit: (choice: WorkflowQuestionChoice) => void;
+  readonly onSubmit: (choice: WorkflowQuestionChoice, press: WorkflowAnswerPress) => void;
   readonly onOpenRun: (opener: HTMLButtonElement) => void;
   readonly runOpen: boolean;
   /** The question's run, shown in place of the question, under any linked item. */
@@ -2561,7 +2578,8 @@ function InboxPreview({
                     type="button"
                     disabled={choiceLocked}
                     aria-pressed={isArmed}
-                    onClick={() => onSubmit(choice)}
+                    onKeyDown={ignoreHeldEnter}
+                    onClick={(event) => onSubmit(choice, event)}
                     className={cn(
                       "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none disabled:cursor-default disabled:opacity-60",
                       isArmed

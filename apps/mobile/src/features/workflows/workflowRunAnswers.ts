@@ -42,6 +42,9 @@ export const workflowAnswerKey = (q: WorkflowOpenQuestion) =>
     Workflows.readWorkflowQuestion(q).revisionHash,
   ]);
 
+/** The answer was not sent: another is, the question is closed, or the last answer just landed. */
+const blocked = { outcome: "blocked" } as const;
+
 const emptyNotes: ReadonlyMap<string, WorkflowAnswerNote> = new Map();
 const notesFamily = Atom.family((_scope: string) => Atom.make(emptyNotes).pipe(Atom.keepAlive));
 
@@ -122,6 +125,9 @@ export function workflowRunAnswers(
   ) => Promise<Runtime.AtomCommandResult<WorkflowRunDetail, unknown>>,
   refresh?: (registry: AtomRegistry.AtomRegistry) => void,
 ) {
+  const guard = Workflows.createWorkflowAnswerGuard();
+  const shown = (open: ReadonlyArray<WorkflowOpenQuestion>) =>
+    guard.shown((key) => open.some((q) => workflowAnswerKey(q) === key));
   return Atom.make((get) => {
     const registry = get.registry;
     const access = get(accessAtom);
@@ -148,9 +154,9 @@ export function workflowRunAnswers(
     };
     const submit = async (q: WorkflowOpenQuestion, choice: Workflows.WorkflowQuestionChoice) => {
       const note = read(q);
-      if (note.checking) return;
-      if (note.sending !== null || note.closed || !access?.canAnswer || !current()?.canAnswer)
-        return;
+      const key = workflowAnswerKey(q);
+      if (note.checking || note.sending !== null || note.closed) return blocked;
+      if (!access?.canAnswer || !current()?.canAnswer || !guard.accepts(key)) return blocked;
       const reason = note.draft?.text.trim() ?? "";
       if (choice.requireReason && !reason) {
         edit(q, { for: choice.value, text: note.draft?.text ?? "" });
@@ -161,9 +167,10 @@ export function workflowRunAnswers(
       );
       const answer = { choice: choice.value, reason };
       const input = Workflows.workflowAnswerInput(q, answer, retry?.input ?? null, newId);
-      const key = workflowAnswerKey(q);
       save(key, { ...note, sending: choice.value });
+      guard.sent(key);
       const result = await send(registry, input);
+      guard.replied(key);
       const told = Workflows.workflowAnswerOutcome(result);
       // A refused retry says nothing about whether the first send reached the server.
       const outcome = told === "failed" && retry?.outcome === "unconfirmed" ? "unconfirmed" : told;
@@ -233,6 +240,7 @@ export function workflowRunAnswers(
       canEdit: access?.canEdit ?? false,
       edit,
       submit,
+      shown,
       retryConfirmation,
       sessionId: access?.sessionId ?? null,
       scope,

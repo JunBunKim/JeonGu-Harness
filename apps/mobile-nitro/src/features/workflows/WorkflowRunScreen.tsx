@@ -23,7 +23,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowOpenQuestion } from "@t3tools/contracts/workflow";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, TextInput, type TextInputRef, View } from "nitro-ui-renderer";
 
@@ -145,13 +145,13 @@ function QuestionCard(props: {
   const view = readWorkflowQuestion(question);
   const review = parseWorkflowReviewCardData(question.request);
   const choose = async ({ value: choice, requireReason }: WorkflowQuestionChoice) => {
-    if (!canAnswer) return;
+    if (!canAnswer || !answers.accepts(question)) return;
     if (requireReason && !reason?.text.trim()) {
       answers.writeDraft(question, { for: choice, text: reason?.text ?? "" });
       return;
     }
     const sent = await answers.sendAnswer(question, choice);
-    if (sent && sent.outcome !== "recorded")
+    if (sent && sent.outcome !== "recorded" && sent.outcome !== "blocked")
       reportFailure(mNow(answerStatus[sent.outcome]), sent.result);
   };
   return (
@@ -578,6 +578,9 @@ function RunContent({
       : allWorkflowRunNodes(
           groupWorkflowRuns(snapshot.workflows, snapshot.runs, snapshot.questions),
         ).find((candidate) => candidate.run.runId === runId);
+  useLayoutEffect(() => {
+    if (node !== undefined) answers.shown(node.questions);
+  });
   const { closed, collapsed } = Answers.closedNotes(
     answers.notes,
     runId,

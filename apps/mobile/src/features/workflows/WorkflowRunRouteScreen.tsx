@@ -19,7 +19,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowOpenQuestion } from "@t3tools/contracts/workflow";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { T, Var, msg, useGT, useMessages } from "gt-react-native";
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -128,7 +128,8 @@ function QuestionCard(props: {
   const m = useMessages();
   const choose = async (choice: WorkflowQuestionChoice) => {
     const sent = await answers.submit(question, choice);
-    if (sent) reportFailure(m(unrecordedText(sent.outcome)), sent.result);
+    if (sent && sent.outcome !== "blocked")
+      reportFailure(m(unrecordedText(sent.outcome)), sent.result);
   };
   const thread = question.thread;
   return (
@@ -480,6 +481,10 @@ export function WorkflowRunRouteScreen({ route }: StaticScreenProps<WorkflowRunP
     groups === null
       ? undefined
       : allWorkflowRunNodes(groups).find((candidate) => candidate.run.runId === runId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- times the answer guard from when an answered question leaves the screen, which only a commit can tell
+  useLayoutEffect(() => {
+    if (node !== undefined) answers.shown(node.questions);
+  });
   const openKeys = new Set(node?.questions.map(workflowAnswerKey));
   const retained = [...answers.notes]
     .filter(

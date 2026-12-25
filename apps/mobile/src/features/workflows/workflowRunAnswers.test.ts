@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import * as Answers from "./workflowRunAnswers";
 
 const environmentId = EnvironmentId.make("env");
@@ -121,6 +121,59 @@ it("cannot retry an older host's answer without a submission", async () => {
   screen.fresh.resolve(detail([]));
   expect(await screen.read().retryConfirmation(attempt)).toBeUndefined();
   expect(screen.sent).toHaveLength(1);
+});
+
+it("answers one question per double-tap, and another while a reply is in flight", async () => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  using screen = setup();
+  screen.replies.length = 0;
+  const [a, b, c] = ["a", "b", "c"].map((askingId) => ({ ...q, askingId }));
+  const tap = (question: typeof q, requireReason = false) =>
+    screen.read().submit(question, { ...revise, requireReason });
+  const pending = tap(a!);
+  clock.mockReturnValue(3_000);
+  screen.read().shown([b!, c!]);
+  clock.mockReturnValue(3_050);
+  expect(await tap(b!)).toEqual({ outcome: "blocked" });
+  clock.mockReturnValue(3_500);
+  // Asking for a reason sends nothing, so it holds up no other question.
+  await tap(c!, true);
+  void tap(b!);
+  expect(screen.sent.map((input) => input.submission?.askingId)).toEqual(["a", "b"]);
+  screen.late.resolve({ disposition: "recorded" });
+  await pending;
+  clock.mockReturnValue(3_550);
+  expect(await tap(c!)).toEqual({ outcome: "blocked" });
+  clock.mockReturnValue(4_000);
+  await tap(c!);
+  expect(screen.sent.map((input) => input.submission?.askingId)).toEqual(["a", "b", "c"]);
+});
+
+it("keeps the wait after one answer when another's reply comes back unrecorded", async () => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  using screen = setup();
+  screen.replies.reverse();
+  const b = { ...q, askingId: "b" };
+  const tap = (question: typeof q, value: string) =>
+    screen.read().submit(question, { ...revise, value, requireReason: false });
+  const sent = () => screen.sent.map((input) => [input.submission?.askingId, input.choice]);
+  const pending = tap(q, "Hold");
+  clock.mockReturnValue(3_000);
+  await tap(b, "Approve");
+  screen.read().shown([q]);
+  clock.mockReturnValue(3_010);
+  screen.late.resolve(undefined);
+  await pending;
+  clock.mockReturnValue(3_050);
+  expect(await tap(q, "Approve")).toEqual({ outcome: "blocked" });
+  // Its own reply is still settling, which never holds up the same question.
+  clock.mockReturnValue(3_500);
+  await tap(q, "Approve");
+  expect(sent()).toEqual([
+    ["a", "Hold"],
+    ["b", "Approve"],
+    ["a", "Approve"],
+  ]);
 });
 
 it.each([
@@ -260,6 +313,9 @@ it.each([false, true])("rejects stale handles and denied sessions (relay %s)", a
 it.each(["recorded", "not_open"] as const)(
   "keeps edits through late %s, session switch, remount and a new question",
   async (disposition) => {
+    let now = 0;
+    // Each answer comes once the last has settled.
+    using _clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 500));
     using screen = setup();
     screen.edit("first");
     await screen.submit();

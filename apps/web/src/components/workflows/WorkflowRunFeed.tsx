@@ -41,6 +41,7 @@ import { secondTick } from "@t3tools/client-runtime/clock";
 import {
   createContext,
   useContext,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -70,6 +71,7 @@ import {
   buildWorkflowFeed,
   buildWorkflowTimeline,
   workflowRunChildren,
+  createWorkflowAnswerGuard,
   readWorkflowQuestion,
   workflowAgentSummary,
   isOwnWorkflowAnswer,
@@ -89,9 +91,12 @@ import {
   type WorkflowFeedRow,
   type WorkflowQuestionChoice,
   type WorkflowQuickSteps,
+  type WorkflowAnswerGuard,
+  type WorkflowAnswerPress,
   type WorkflowRunNode,
   type WorkflowRunTone,
 } from "@t3tools/client-runtime/workflows";
+import { ignoreHeldEnter, workflowInboxAsk } from "./workflowInbox.logic";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
 import { WorkflowReferenceChip } from "./WorkflowReferences";
 import { useWorkflowThreadOpen } from "./useWorkflowThreadOpen";
@@ -299,6 +304,12 @@ export function WorkflowRunFeed({
   const [busy, setBusy] = useState(false);
   const target = { environmentId, input: { runId: run.runId } };
   const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(() => new Map());
+  // Held here because a question's card goes when the run's next question takes its place.
+  const [answerGuard] = useState(createWorkflowAnswerGuard);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- times the answer guard from when an answered question leaves the screen, which only a commit can tell
+  useLayoutEffect(() => {
+    answerGuard.shown((key) => node.questions.some((q) => workflowInboxAsk(q).askingKey === key));
+  });
   const answerDrafts = {
     get: (key: string) => drafts.get(key) ?? null,
     set: (key: string, reason: string | null) =>
@@ -637,6 +648,7 @@ export function WorkflowRunFeed({
               <WorkflowQuestionCard
                 environmentId={environmentId}
                 question={question}
+                answerGuard={answerGuard}
                 onOpenThread={onOpenThread}
               />
             ) : (
@@ -1990,14 +2002,16 @@ function DecisionLink({
 function WorkflowQuestionCard({
   environmentId,
   question,
+  answerGuard,
   onOpenThread,
 }: {
   readonly environmentId: EnvironmentId;
   readonly question: WorkflowQuestion;
+  readonly answerGuard: WorkflowAnswerGuard;
   readonly onOpenThread: (thread: WorkflowThreadTarget) => void;
 }) {
   const gt = useGT();
-  const view = readWorkflowQuestion(question);
+  const { askingKey, view } = workflowInboxAsk(question);
   const drafts = useContext(AnswerDrafts);
   const [ownReason, setOwnReason] = useState<string | null>(null);
   const draftKey = `${question.runId}:${question.name}:${question.askedAt}`;
@@ -2018,8 +2032,8 @@ function WorkflowQuestionCard({
   const reachable =
     useWorkflowThreadOpen(environmentId, threadEnvironmentId).open !== "unavailable";
   const [reasonFor, setReasonFor] = useState<string | null>(null);
-  const choose = async (choice: WorkflowQuestionChoice) => {
-    if (busy) return;
+  const choose = async (choice: WorkflowQuestionChoice, press: WorkflowAnswerPress) => {
+    if (busy || !answerGuard.accepts(askingKey, press)) return;
     const given = reason?.trim() ?? "";
     // The server refuses it without a reason, so the field opens and says so instead.
     if (choice.requireReason && given === "") {
@@ -2028,6 +2042,7 @@ function WorkflowQuestionCard({
       return;
     }
     setBusy(true);
+    answerGuard.sent(askingKey);
     const result = await answer({
       environmentId,
       input: {
@@ -2038,6 +2053,7 @@ function WorkflowQuestionCard({
         ...(view.revisionHash === null ? {} : { revisionHash: view.revisionHash }),
       },
     });
+    answerGuard.replied(askingKey);
     setBusy(false);
     reportFailure(gt`Could not answer the question`, result);
   };
@@ -2083,7 +2099,8 @@ function WorkflowQuestionCard({
               size="sm"
               variant={index === 0 ? "default" : "outline"}
               disabled={busy || !canAnswer}
-              onClick={() => void choose(choice)}
+              onKeyDown={ignoreHeldEnter}
+              onClick={(event) => void choose(choice, event)}
             >
               {choice.value}
             </Button>

@@ -128,6 +128,8 @@ export function workflowAnswerAccess(read: (get: Atom.AtomContext) => WorkflowAn
   });
 }
 
+/** The answer was not sent: another is, the question is closed, or the last answer just landed. */
+const blocked = { outcome: "blocked" } as const;
 const idle = { busy: false, checking: false };
 const blank = { ...idle, draft: null, held: [], closed: false };
 type Registry = AtomRegistry.AtomRegistry;
@@ -141,6 +143,8 @@ export function workflowRunAnswers(
   readRun: (registry: Registry) => Reply<WorkflowRunDetail>,
   refresh?: (registry: Registry) => void,
 ) {
+  const guard = Workflow.createWorkflowAnswerGuard();
+  const shown = (open: Questions) => guard.shown((key) => open.some((q) => questionKey(q) === key));
   return Atom.make((get) => {
     const { registry } = get;
     const access = get(accessAtom);
@@ -165,9 +169,11 @@ export function workflowRunAnswers(
     };
     const submit = async (question: Question, answer: string | HeldAnswer) => {
       const note = read(question);
-      if (question.runId !== runId || note.busy || note.checking || !active()) return;
+      const key = questionKey(question);
+      if (question.runId !== runId || note.busy || note.checking || !active()) return blocked;
       const retry = typeof answer !== "string";
-      if (retry ? !canRetry(answer) || !note.held.includes(answer) : note.closed) return;
+      if (retry && (!canRetry(answer) || !note.held.includes(answer))) return blocked;
+      if (!retry && (note.closed || !guard.accepts(key))) return blocked;
       const draft = retry ? answer.draft : note.draft;
       const reason = draft?.text.trim() ?? "";
       const choice = retry ? answer.input.choice : answer;
@@ -191,7 +197,9 @@ export function workflowRunAnswers(
             return check;
           }
         }
+        if (!retry) guard.sent(key);
         const result = await send(registry, input);
+        if (!retry) guard.replied(key);
         const told = active() ? Workflow.workflowAnswerOutcome(result) : "unconfirmed";
         const outcome =
           told === "failed" && previous?.outcome === "unconfirmed" ? "unconfirmed" : told;
@@ -220,12 +228,14 @@ export function workflowRunAnswers(
     };
     const sendAnswer = async (q: Question, choice: string) => {
       const sent = await submit(q, choice);
-      return sent && "result" in sent ? sent : undefined;
+      return sent && "outcome" in sent ? sent : undefined;
     };
+    const accepts = (q: Question) => guard.accepts(questionKey(q));
     const retryConfirmation = (attempt: HeldAnswer) => submit(attempt.question, attempt);
     const notes = atom ? get(atom) : emptyNotes;
     const canAnswer = access?.canAnswer ?? false;
     const canEdit = access?.canEdit ?? false;
-    return { scope, notes, canAnswer, canEdit, writeDraft, sendAnswer, retryConfirmation };
+    const actions = { writeDraft, accepts, sendAnswer, shown, retryConfirmation };
+    return { scope, notes, canAnswer, canEdit, ...actions };
   });
 }

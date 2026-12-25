@@ -408,6 +408,8 @@ describe("WorkflowInbox", () => {
     // The answered row keeps its place, showing what was said.
     expect(document.querySelector("[role=option]")?.textContent).toContain("Bug");
 
+    // Read before it is answered: a press right after the last answer is refused.
+    using _read = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 500);
     await screen.getByRole("button", { name: /Intended/ }).click();
     await expect.element(screen.getByText("Queue clear.")).toBeVisible();
     const a = { askingId: "a1", submissionId: expect.any(String) };
@@ -553,6 +555,7 @@ describe("WorkflowInbox", () => {
 
     // Explicit user submission now targets rev-2 with the retargeted draft note.
     state.fail = null;
+    using _read = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 500);
     await screen.getByRole("button", { name: /Revise/ }).click();
     expect(state.commands).toEqual([
       {
@@ -1308,6 +1311,44 @@ describe("WorkflowInbox", () => {
       expect(screen.getByRole("option").all()).toHaveLength(1);
     },
   );
+
+  it("answers one question per double-click, and another while a reply is in flight", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    const ids = ["a", "b", "c"];
+    state.snapshot = {
+      workflows: [],
+      runs: ids.map((id) => run(id, `Run ${id}`)),
+      questions: ids.map((id, i) => ({ ...question(id, i), askingId: `gesture-${id}` })),
+    };
+    const reply = Promise.withResolvers<void>();
+    state.reply = reply.promise;
+    await using screen = await render(<Harness id={null} />);
+    using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const bug = screen.getByRole("button", { name: /Bug/ });
+    const asks = (id: string) =>
+      expect
+        .element(screen.getByRole("heading", { name: `${id}: bug or intended?` }))
+        .toBeVisible();
+    const answered = () => state.commands.map((input) => (input as { runId: string }).runId);
+    await bug.click();
+    await expect.element(screen.getByText("Sending Bug", { exact: false })).toBeVisible();
+    await screen.getByRole("option", { name: /Run b/ }).click();
+    await asks("b");
+    state.reply = null;
+    await bug.click();
+    expect(answered()).toEqual(["a", "b"]);
+    await asks("c");
+    clock.mockReturnValue(450);
+    await bug.click();
+    await userEvent.keyboard("1{Enter}");
+    expect(answered()).toEqual(["a", "b"]);
+    clock.mockReturnValue(500);
+    await userEvent.keyboard("{Enter}");
+    expect(answered()).toEqual(["a", "b", "c"]);
+    reply.resolve();
+  });
 
   it("snoozes, rehydrates from storage, and unsnoozes listed and unlisted questions", async () => {
     setup();

@@ -153,6 +153,45 @@ export type WorkflowRetryRead =
   | { readonly kind: "revision_changed"; readonly question: WorkflowOpenQuestion }
   | { readonly kind: "safe_to_retry" };
 
+/** How long other questions refuse a press once an answered one gives way or its reply arrives. */
+const ANSWER_SETTLE_MS = 500;
+
+/** The browser event behind a press: `detail` counts a multi-click, `repeat` is a held key. */
+export interface WorkflowAnswerPress {
+  readonly detail: number;
+  readonly repeat?: boolean;
+}
+
+/**
+ * Keeps one double-click, double-tap or held key from also answering the question that takes the
+ * answered one's place. An answer still being sent holds up no other question. Keys name one asking
+ * at one revision.
+ */
+export function createWorkflowAnswerGuard() {
+  const answered = new Set<string>();
+  // When each answered question stops holding up the others.
+  const settling = new Map<string, number>();
+  const settle = (key: string) => void settling.set(key, performance.now() + ANSWER_SETTLE_MS);
+  return {
+    /** Whether a press may answer `key`; a phone's tap has no browser event to give. */
+    accepts: (key: string, press?: WorkflowAnswerPress) =>
+      press?.repeat !== true &&
+      (press === undefined || press.detail <= 1) &&
+      ![...settling].some(([other, until]) => other !== key && performance.now() < until),
+    sent: (key: string) => void answered.add(key),
+    replied: settle,
+    /** Call as the open questions change on screen. */
+    shown: (isOpen: (key: string) => boolean) => {
+      for (const key of answered) {
+        if (isOpen(key)) continue;
+        answered.delete(key);
+        settle(key);
+      }
+    },
+  };
+}
+export type WorkflowAnswerGuard = ReturnType<typeof createWorkflowAnswerGuard>;
+
 /** A retry can itself answer an open question. Check a fresh read before replaying the submission. */
 export function inspectWorkflowRetryRead(
   input: WorkflowAnswerInput,

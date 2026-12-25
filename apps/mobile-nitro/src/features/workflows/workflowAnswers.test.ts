@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import * as Answers from "./workflowAnswers.ts";
 
 const environmentId = EnvironmentId.make("env");
@@ -44,12 +44,14 @@ function setup(target: Connection.ConnectionTarget = direct, modern = true) {
   const io = {
     questions: [] as WorkflowOpenQuestion[],
     reply: undefined as WorkflowAnswerResult,
+    hold: undefined as Promise<void> | undefined,
     reads: 0,
     reconnect: false,
   };
   const send = async (_: unknown, input: WorkflowAnswerInput) => {
     sent.push(input);
     if (io.reconnect) set({ transport: {} });
+    await io.hold;
     return AsyncResult.success(io.reply);
   };
   const readRun = async () => {
@@ -109,6 +111,9 @@ it.each([direct, relay])("keeps notes only for the same pairing on %s", async (t
 });
 
 it("refuses older peers, open or revised questions and connection changes", async () => {
+  let now = 0;
+  // Each answer comes once the last has settled.
+  using _clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 500));
   using s = setup();
   await s.read().sendAnswer(legacy, "Hold");
   await s.read().retryConfirmation(s.note(legacy).held[0]!);
@@ -153,6 +158,58 @@ it.each([" original ", "later"])("only clears the confirmed note with draft %s",
   expect(s.sent[2]).toEqual(s.sent[0]);
   expect(s.note().draft?.text).toBe(edit === "later" ? edit : undefined);
   expect(s.note().held).toMatchObject([{ outcome: "not_open", input: { reason: "other" } }]);
+});
+
+it("answers one question per double-tap, and another while a reply is in flight", async () => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  using s = setup();
+  const reply = Promise.withResolvers<void>();
+  s.io.hold = reply.promise;
+  s.io.reply = { disposition: "recorded" };
+  const [a, b, c] = ["a", "b", "c"].map((askingId) => ({ ...q, askingId }));
+  const tap = (question: typeof q) => s.read().sendAnswer(question, "Hold");
+  const pending = tap(a!);
+  clock.mockReturnValue(3_000);
+  s.read().shown([b!, c!]);
+  clock.mockReturnValue(3_050);
+  expect(await tap(b!)).toEqual({ outcome: "blocked" });
+  clock.mockReturnValue(3_500);
+  void tap(b!);
+  expect(s.sent.map((input) => input.submission?.askingId)).toEqual(["a", "b"]);
+  reply.resolve();
+  await pending;
+  clock.mockReturnValue(3_550);
+  expect(await tap(c!)).toEqual({ outcome: "blocked" });
+  clock.mockReturnValue(4_000);
+  await tap(c!);
+  expect(s.sent.map((input) => input.submission?.askingId)).toEqual(["a", "b", "c"]);
+});
+
+it("keeps the wait after one answer when another's reply comes back unrecorded", async () => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  using s = setup();
+  const reply = Promise.withResolvers<void>();
+  s.io.hold = reply.promise;
+  const b = { ...q, askingId: "b" };
+  const tap = (question: typeof q, choice: string) => s.read().sendAnswer(question, choice);
+  const pending = tap(q, "Hold");
+  clock.mockReturnValue(3_000);
+  s.io.hold = undefined;
+  await tap(b, "Approve");
+  s.read().shown([q]);
+  clock.mockReturnValue(3_010);
+  reply.resolve();
+  await pending;
+  clock.mockReturnValue(3_050);
+  expect(await tap(q, "Approve")).toEqual({ outcome: "blocked" });
+  // Its own reply is still settling, which never holds up the same question.
+  clock.mockReturnValue(3_500);
+  await tap(q, "Approve");
+  expect(s.sent.map((input) => [input.submission?.askingId, input.choice])).toEqual([
+    ["a", "Hold"],
+    ["b", "Approve"],
+    ["a", "Approve"],
+  ]);
 });
 
 it("collapses only the closed snapshot and reveals new or edited notes", () => {
