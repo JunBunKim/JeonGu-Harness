@@ -60,6 +60,19 @@ This is off, and turning it on needs separate approval. Create the store folder 
 is installed. Existing checkouts keep their own packages, and neither kind falls back to the other.
 In a shared checkout a direct `pnpm run` or `pnpm exec` stops with a settings mismatch. Use the runner.
 
+Prune `%LOCALAPPDATA%\JeonGu\pnpm-store` only manually with owner approval once old lockfile
+generations build up (roughly 12 GiB unique is a prompt to check, not a hard gate). Stop before
+pruning if any install is actively running (check whether the PID in any worktree's `.t3/setup-running`
+file is alive rather than blocking on a stale marker, plus any running `pnpm`/`vp` install), if any
+live shared worktree (`.t3/shared-dependencies` and `node_modules`) is missing from `v11/projects`, or
+if no live registered shared worktree is ready with `pnpm-lock.yaml` matching `main` (otherwise pnpm
+wipes the warm store). Before the first real prune, verify on a disposable `%TEMP%` store that pinned
+`pnpm store prune` preserves `directory:` local packages, hoisted links under
+`node_modules/.pnpm/node_modules`, and post-prune readiness. Always pass `--store-dir
+%LOCALAPPDATA%\JeonGu\pnpm-store`, `pnpm_config_enable_global_virtual_store=true`, and a separate
+private `pnpm_config_cache_dir` so pruning does not clear `%LOCALAPPDATA%\pnpm-cache\v12`, then confirm
+every surviving shared worktree still passes readiness checks afterwards.
+
 Do not use the runner's install flag to authorize installs inside other tasks. Scenario proof,
 changed-file patch checks and release smoke refuse nested installs in linked Windows worktrees
 outside CI (so `check:changed` fails its patch check whenever dependency files change here). Run
