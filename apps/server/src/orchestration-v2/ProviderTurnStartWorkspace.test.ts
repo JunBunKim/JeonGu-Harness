@@ -459,11 +459,12 @@ it.effect.each([
       if (scenario === "cancel during setup marker write") {
         const writing = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
-        const recreate = yield* WorktreeRestore.makeRestoreMissingWorktree((checkout) =>
-          Deferred.succeed(writing, undefined).pipe(
-            Effect.andThen(Deferred.await(release)),
-            Effect.andThen(restore.markSetupPending(checkout)),
-          ),
+        const { restore: recreate } = yield* WorktreeRestore.makeRestoreMissingWorktree(
+          (checkout) =>
+            Deferred.succeed(writing, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.andThen(restore.markSetupPending(checkout)),
+            ),
         );
         const restoring = yield* recreate(thread).pipe(Effect.forkChild());
         yield* Deferred.await(writing);

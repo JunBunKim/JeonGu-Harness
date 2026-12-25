@@ -84,12 +84,13 @@ export const makeWorktreeRecovery = Effect.gen(function* () {
       .pipe(Effect.orDie);
     return `${REF_PREFIX}${Hex.encode(hash)}`;
   });
+  // A repository's hooks must not stop a commit from being saved or released.
   // The default output cap fails a listing of about 11,000 saved refs.
   const run = (cwd: string, args: ReadonlyArray<string>) =>
     git.execute({
       operation: "WorktreeRecovery",
       cwd,
-      args,
+      args: ["-c", "core.hooksPath=/dev/null", ...args],
       maxOutputBytes: 16 * 1024 * 1024,
     });
 

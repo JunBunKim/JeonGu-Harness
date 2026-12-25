@@ -533,7 +533,7 @@ export const layer: Layer.Layer<
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const worktreeRestore = yield* ThreadWorktreeRestore;
-    const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
+    const { restore: restoreMissingWorktree } = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
     );
     const findRemovedWorktree = yield* makeFindRemovedWorktree();

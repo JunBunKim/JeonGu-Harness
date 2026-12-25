@@ -25,15 +25,26 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { makeWorktreeRecovery } from "../jeongu/worktreeRecovery.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
+import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import {
+  layerThreadWorktreeRestore,
+  ThreadWorktreeRestore,
+} from "../workspace/restoreMissingWorktree.ts";
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import { isCheckpointRestoreIsolated } from "./CheckpointRestoreSafety.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
@@ -43,6 +54,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
+import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
   makeProviderSession,
@@ -212,6 +224,26 @@ const makeRealGitRollbackLayer = (options: {
     Layer.provide(NodeCrypto.layer),
   );
   const projectStoreLayer = ProjectStore.layer.pipe(Layer.provide(databaseLayer));
+  const projectMetadataLayer = ProjectEnrichmentService.layer.pipe(
+    Layer.provide(RepositoryIdentityResolver.layer),
+    Layer.provide(ProjectFaviconResolver.layer.pipe(Layer.provide(T3ProjectFileLoader.layer))),
+    Layer.provideMerge(WorkspacePaths.layer),
+  );
+  const worktreeRestoreLayer = layerThreadWorktreeRestore.pipe(
+    Layer.provide(RuntimeLayer.layerProjectService.pipe(Layer.provide(projectMetadataLayer))),
+    Layer.provide(
+      Layer.mergeAll(
+        serverConfigLayer,
+        ServerSettings.layerTest(),
+        databaseLayer,
+        layerNoTaskFolders,
+        workflowLayer,
+        gitDriverLayer,
+        vcsProcessLayer,
+      ),
+    ),
+    Layer.provide(NodeServices.layer),
+  );
   const runtimeLayer = ProviderReplayHarness.layerWithRegistry(
     { name: "checkpoint-restore-safety" },
     ProviderAdapterRegistry.layerFromAdapters([
@@ -240,6 +272,9 @@ const makeRealGitRollbackLayer = (options: {
     projectStoreLayer,
     runtimeLayer,
     checkpointsLayer,
+    databaseLayer,
+    gitDriverLayer,
+    worktreeRestoreLayer,
     Layer.fresh(CheckpointRollbackService.layer).pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -253,6 +288,7 @@ const makeRealGitRollbackLayer = (options: {
           projectStoreLayer,
           runtimeLayer,
           checkpointsLayer,
+          worktreeRestoreLayer,
         ),
       ),
       Layer.provide(NodeCrypto.layer),
@@ -1000,4 +1036,238 @@ it.effect(
         );
       }).pipe(Effect.provide(layerTest));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+/** A thread rewound after storage cleanup removed its worktree and saved the commit it was on. */
+const withCleanedThread = <E, R>(
+  prefix: string,
+  test: (fixture: Effect.Success<ReturnType<typeof cleanedThread>>) => Effect.Effect<void, E, R>,
+  providerInstanceId = ProviderInstanceId.make("restore-instance"),
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const parent = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: `t3-v2-${prefix}-` }),
+    );
+    const state = { providerRollbacks: 0 };
+    yield* cleanedThread(parent, state).pipe(
+      Effect.flatMap(test),
+      Effect.provide(
+        makeRealGitRollbackLayer({
+          worktreesDir: (yield* Path.Path).join(parent, "worktrees"),
+          instanceId: providerInstanceId,
+          onRollbackThread: () => Effect.sync(() => void state.providerRollbacks++),
+        }),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+const cleanedThread = Effect.fnUntraced(function* (
+  parent: string,
+  state: { readonly providerRollbacks: number },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const sql = yield* SqlClient.SqlClient;
+  const driver = yield* GitVcsDriver.GitVcsDriver;
+  const recovery = yield* makeWorktreeRecovery;
+  const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+  const repoDir = path.join(parent, "repo");
+  const worktreePath = path.join(parent, "worktrees", "repo", "feature");
+  const threadId = ThreadId.make("restore-cleaned");
+  const projectId = ProjectId.make("restore-project");
+  const target = {
+    threadId,
+    providerThreadId: ProviderThreadId.make("restore-provider"),
+    checkpointId: CheckpointId.make("restore-checkpoint"),
+    scopeId: CheckpointScopeId.make("restore-scope"),
+  };
+  const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+    driver
+      .execute({ operation: "CheckpointRestoreSafety.test.git", cwd, args })
+      .pipe(Effect.map((result) => result.stdout.trim()));
+  yield* initGitRepo(repoDir, { "README.md": "start\n" });
+  const clean = Effect.fnUntraced(function* (
+    id: ThreadId,
+    branch: string,
+    folder: string,
+    beforeCleanup: Effect.Effect<void>,
+  ) {
+    yield* git(repoDir, "worktree", "add", "-b", branch, folder);
+    yield* fs.writeFileString(path.join(folder, "thread.txt"), `${branch} work\n`);
+    yield* git(folder, "add", ".");
+    yield* git(folder, "commit", "-m", branch);
+    yield* beforeCleanup;
+    const commit = yield* git(folder, "rev-parse", "HEAD");
+    const saved = { threadId: id, projectId, repository: repoDir, worktreePath: folder, branch };
+    yield* recovery
+      .protect({ ...saved, commit })
+      .pipe(Effect.andThen(git(repoDir, "worktree", "remove", "--force", folder)), Effect.scoped);
+    return commit;
+  });
+  const seed = seedRealGitRollbackThread({
+    ...target,
+    prefix: "cleaned",
+    projectId,
+    workspaceRoot: repoDir,
+    instanceId: ProviderInstanceId.make("restore-instance"),
+    providerSessionId: ProviderSessionId.make("restore-session"),
+    worktreePath,
+    branch: "feature",
+  });
+  const seedContext = yield* Effect.context<Effect.Services<typeof seed>>();
+  const commit = yield* clean(
+    threadId,
+    "feature",
+    worktreePath,
+    // Give the checkpoint content distinct from the saved commit to prove the restore ran.
+    fs
+      .writeFileString(path.join(worktreePath, "README.md"), "checkpoint\n")
+      .pipe(Effect.andThen(seed), Effect.provide(seedContext), Effect.orDie),
+  );
+  return {
+    fs,
+    path,
+    sql,
+    repoDir,
+    worktreePath,
+    commit,
+    state,
+    git,
+    clean,
+    rollback: (restoreFiles: boolean) => service.execute({ ...target, restoreFiles }),
+    pendingSetup: (yield* ThreadWorktreeRestore)
+      .pendingSetup({ projectId, worktreePath })
+      .pipe(Effect.map((pending) => pending?.worktreePath)),
+    saved: Effect.all({
+      records: sql<{ thread_id: string }>`SELECT * FROM jeongu_worktree_recoveries`,
+      refs: git(repoDir, "for-each-ref", "refs/heads/", "refs/t3/worktree-recovery/"),
+    }),
+  };
+});
+
+it.effect.each([true, false])(
+  "rewinds a cleaned thread on its saved commit after the branch is lost, restoreFiles=%s",
+  (restoreFiles) =>
+    withCleanedThread("cleaned", (fixture) =>
+      Effect.gen(function* () {
+        const { fs, path, repoDir, worktreePath, commit, state, git, clean, saved } = fixture;
+        const sibling = ThreadId.make("restore-sibling");
+        const siblingPath = path.join(path.dirname(worktreePath), "sibling");
+        const siblingCommit = yield* clean(sibling, "sibling", siblingPath, Effect.void);
+        yield* git(repoDir, "branch", "-D", "feature");
+        // A repository hook that refuses the recovery ref must not leave it behind.
+        const hook = path.join(repoDir, ".git", "hooks", "reference-transaction");
+        yield* fs.makeDirectory(path.dirname(hook), { recursive: true });
+        yield* fs.writeFileString(hook, "#!/bin/sh\n! grep -q refs/t3/worktree-recovery/\n");
+        yield* fs.chmod(hook, 0o755);
+
+        yield* fixture.rollback(restoreFiles);
+
+        assert.equal(yield* git(worktreePath, "branch", "--show-current"), "feature");
+        assert.equal(yield* git(worktreePath, "rev-parse", "HEAD"), commit);
+        assert.equal(
+          yield* fs.readFileString(path.join(worktreePath, "README.md")),
+          restoreFiles ? "checkpoint\n" : "start\n",
+        );
+        assert.equal(state.providerRollbacks, 1);
+        assert.equal(yield* fixture.pendingSetup, worktreePath);
+        const { records, refs } = yield* saved;
+        assert.deepEqual(
+          records.map((record) => record.thread_id),
+          [sibling],
+        );
+        const kept = refs.split("\n").filter((ref) => ref.includes("refs/t3/"));
+        assert.lengthOf(kept, 1);
+        assert.include(kept[0], siblingCommit);
+        assert.isFalse(yield* fs.exists(siblingPath));
+      }),
+    ),
+);
+
+it.effect.each([
+  ["its branch moved on to changed code", false, "moved after this thread's worktree"],
+  ["another checkout is at its path", true, "Another folder or checkout is using"],
+  ["its record is lost", true, "do not confirm which commit it was on"],
+  ["a rewind without files finds a leftover folder", false, "Another folder or checkout is using"],
+] as const)(
+  "refuses to rewind a cleaned thread when %s, until that is resolved",
+  ([conflict, restoreFiles, message]) =>
+    withCleanedThread("conflict", (fixture) =>
+      Effect.gen(function* () {
+        const { fs, path, sql, repoDir, worktreePath, commit, state, git, saved } = fixture;
+        const moved = path.join(path.dirname(worktreePath), "moved");
+        let files = ["README.md", "thread.txt"];
+        let resolve: Effect.Effect<unknown>;
+        if (conflict === "its branch moved on to changed code") {
+          yield* git(repoDir, "worktree", "add", moved, "feature");
+          yield* fs.writeFileString(path.join(moved, "thread.txt"), "newer work\n");
+          yield* git(moved, "commit", "-am", "newer");
+          yield* git(moved, "switch", "--detach");
+          resolve = Effect.orDie(git(repoDir, "branch", "-m", "feature", "newer"));
+        } else if (conflict === "another checkout is at its path") {
+          yield* git(repoDir, "worktree", "add", "-b", "other", worktreePath, commit);
+          yield* fs.writeFileString(path.join(worktreePath, "notes.md"), "keep me");
+          files = [...files, "notes.md"];
+          resolve = Effect.orDie(git(repoDir, "worktree", "move", worktreePath, moved));
+        } else if (conflict === "its record is lost") {
+          yield* sql`CREATE TABLE backup AS SELECT * FROM jeongu_worktree_recoveries`;
+          yield* sql`DELETE FROM jeongu_worktree_recoveries`;
+          resolve = Effect.orDie(sql`INSERT INTO jeongu_worktree_recoveries SELECT * FROM backup`);
+        } else {
+          files = ["node_modules"];
+          yield* fs.makeDirectory(path.join(worktreePath, "node_modules"), { recursive: true });
+          resolve = Effect.orDie(fs.rename(worktreePath, moved));
+        }
+        const folder = fs
+          .readDirectory(worktreePath)
+          .pipe(Effect.orElseSucceed((): Array<string> => []));
+        const before = { saved: yield* saved, folder: yield* folder };
+
+        const error = yield* Effect.flip(fixture.rollback(restoreFiles));
+
+        assert.include(CheckpointRollbackService.rollbackFailureClientMessage(error), message);
+        assert.equal(state.providerRollbacks, 0);
+        assert.deepEqual({ saved: yield* saved, folder: yield* folder }, before);
+        assert.isUndefined(yield* fixture.pendingSetup);
+
+        yield* resolve;
+        yield* fixture.rollback(restoreFiles);
+        assert.equal(state.providerRollbacks, 1);
+        assert.equal(yield* git(worktreePath, "branch", "--show-current"), "feature");
+        assert.equal(yield* git(worktreePath, "rev-parse", "HEAD"), commit);
+        assert.deepEqual((yield* saved).records, []);
+        if (conflict !== "its record is lost") {
+          const left = (yield* fs.readDirectory(moved)).filter((name) => name !== ".git");
+          assert.deepEqual(left.toSorted(), files.toSorted());
+        }
+      }),
+    ),
+);
+
+it.effect.each([
+  ["its provider cannot open", "unexpected-failure"],
+  ["another thread works inside its folder", "shared-workspace"],
+] as const)("keeps a cleaned thread's saved commit when %s", ([blocker, reason]) =>
+  withCleanedThread(
+    "blocked",
+    (fixture) =>
+      Effect.gen(function* () {
+        if (reason === "shared-workspace") {
+          const worktreePath = fixture.path.join(fixture.worktreePath, "nested");
+          const other = makeThread(ThreadId.make("restore-other"), NOW, { worktreePath });
+          const eventSink = yield* EventSink.EventSinkV2;
+          yield* eventSink.write({ events: [threadCreatedEvent("seed:other:thread", other)] });
+        }
+        const before = yield* fixture.saved;
+        const error = yield* Effect.flip(fixture.rollback(true));
+        assert.equal(error.reason, reason);
+        assert.isFalse(yield* fixture.fs.exists(fixture.worktreePath));
+        assert.deepEqual(yield* fixture.saved, before);
+        assert.isUndefined(yield* fixture.pendingSetup);
+      }),
+    blocker === "its provider cannot open"
+      ? ProviderInstanceId.make("another-instance")
+      : undefined,
+  ),
 );
