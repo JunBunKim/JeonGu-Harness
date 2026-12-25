@@ -176,6 +176,7 @@ describe("workload admission", () => {
   it.each([
     ["starts the first job without the overlap reserve", "test", [], none, { join: "slot-0" }],
     ["overlaps another checkout", "check", ["slot-0", "wt-b"], roomy, { join: "slot-1" }],
+    ["installs beside a test", "install", ["slot-0", "wt-b"], roomy, { join: "slot-1" }],
     ["reuses the first slot", "test", ["slot-1", "wt-b"], roomy, { join: "slot-0" }],
     [
       "waits below 12 GiB RAM",

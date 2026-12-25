@@ -141,7 +141,7 @@ const runStep = (step: string, signal: AbortSignal) =>
   execute(process.execPath, [import.meta.filename, step], signal, { step: true });
 
 /**
- * Installs in two processes. The first waits for the exclusive setup job and only watches memory. The
+ * Installs in two processes. The first waits for its workload job and only watches memory. The
  * second inherits that job, so its long synchronous checks cannot stall the watch, and ends with it.
  */
 async function prepare(authorized: boolean, signal: AbortSignal, owner = false) {
@@ -199,7 +199,7 @@ async function prepare(authorized: boolean, signal: AbortSignal, owner = false) 
 
 export async function run(args: string[], signal: AbortSignal) {
   if (args[0] === QUEUE) {
-    await enterWorkload("setup", signal);
+    await enterWorkload(usesSharedStore(root) ? "install" : "setup", signal);
     return runStep(INSTALL, signal);
   }
   if (args[0] === INSTALL) {

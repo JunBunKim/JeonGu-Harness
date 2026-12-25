@@ -883,6 +883,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
             "exec",
             "node",
             "--test",
+            "--test-timeout=60000",
             ...nodeTests,
           ]),
         ]
