@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -73,6 +74,7 @@ import {
 } from "./WorkflowForge.ts";
 import { issueReference, noteReference } from "./runReferences.ts";
 import {
+  canEndHumanWait,
   computePauseAwareDeadline,
   extractHumanWaitIntervals,
   type HumanWaitInterval,
@@ -2334,9 +2336,11 @@ it.effect("pauses agent deadlines during human waits", () =>
         startedAt: ts(s),
         completedAt: e ? ts(e) : null,
       }) as never;
-    const prop = (s: number, decision: string, d?: number) =>
+    const prop = (s: number, decision: string, d?: number, runId?: string, nodeId?: string) =>
       ({
         type: "system_notice",
+        runId: runId ?? null,
+        nodeId: nodeId ?? null,
         startedAt: ts(s),
         proposalCard: { decision, decidedAt: d ? DateTime.formatIso(ts(d)) : undefined },
       }) as never;
@@ -2490,6 +2494,62 @@ it.effect("pauses agent deadlines during human waits", () =>
     );
     yield* TestClock.adjust("60 seconds");
     expect([yield* endOf(legacy.fiber), reads]).toEqual(["stopped", 0]);
+
+    const cardWaits = (from: number, ...turnItems: never[]) =>
+      extractHumanWaitIntervals(
+        {
+          runs: [
+            { id: "r0" as never, status: "completed" },
+            { id: "r1" as never, status: "running" },
+            { id: "back" as never, status: "rolled_back" },
+          ],
+          nodes: [0, 1].map((i) => ({ id: `n${i}` as never, runId: `r${i}` as never })),
+          runtimeRequests: [],
+          turnItems,
+        },
+        from,
+      );
+    // A step showed two cards from different turns, and only the newer one was approved.
+    const shown = DateTime.toEpochMillis(yield* DateTime.now);
+    const older = prop(shown + 58_000, "pending", undefined, "r0");
+    let newer = prop(shown + 59_000, "pending", undefined, "r1");
+    const answers = yield* Queue.unbounded<void>();
+    const superseded = yield* settle(
+      shown,
+      30 * 86_400_000,
+      () => Effect.sync(() => cardWaits(shown, older, newer)),
+      () => Effect.succeed(Queue.take(answers)),
+    );
+    yield* TestClock.adjust("80 seconds");
+    newer = prop(shown + 59_000, "approved", shown + 80_000, "r1");
+    expect(canEndHumanWait({ type: "turn-item.updated", payload: newer } as never)).toBe(true);
+    yield* Queue.offer(answers, undefined);
+    yield* TestClock.adjust(1_999);
+    expect(superseded.fiber.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust(1);
+    expect(superseded.fiber.pollUnsafe()).toBeDefined();
+    expect(yield* endOf(superseded.fiber)).toBe("stopped");
+    const approvedNext = prop(3_000, "approved", 5_000, "r1");
+    for (const [expected, ...cards] of [
+      ["2000:3000,3000:5000", prop(2_000, "pending", undefined, undefined, "n0"), approvedNext],
+      // Approving the older card later does not extend its pause.
+      ["2000:3000,3000:5000", prop(2_000, "approved", 9_000, "r0"), approvedNext],
+      ["2000:2500,3000:5000", prop(2_000, "approved", 2_500, "r0"), approvedNext],
+      // Cards from one turn, or from an unknown one, wait side by side.
+      ["2000:null,3000:5000", prop(2_000, "pending", undefined, undefined, "n1"), approvedNext],
+      ["2000:null,3000:5000", prop(2_000, "pending"), approvedNext],
+      [
+        "2000:null",
+        prop(2_000, "pending", undefined, "r0"),
+        prop(3_000, "pending", undefined, "back"),
+      ],
+    ] satisfies ReadonlyArray<readonly [string, ...never[]]>) {
+      expect(
+        cardWaits(1_000, ...cards)
+          .map((x) => `${x.startMs}:${x.endMs}`)
+          .join(","),
+      ).toBe(expected);
+    }
   }),
 );
 

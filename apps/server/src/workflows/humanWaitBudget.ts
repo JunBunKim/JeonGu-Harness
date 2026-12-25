@@ -74,6 +74,15 @@ export const extractHumanWaitIntervals = (
   const activeNodes = new Set(
     records.nodes.filter((n) => n.runId !== null && activeRuns.has(n.runId)).map((n) => n.id),
   );
+  const nodeRunById = new Map(records.nodes.map((n) => [n.id, n.runId]));
+  const rolledBackRuns = new Set(
+    records.runs.filter((r) => r.status === "rolled_back").map((r) => r.id),
+  );
+  const proposals: Array<{
+    readonly startMs: number;
+    readonly decidedAtMs: number | null;
+    readonly runId: RunId | null;
+  }> = [];
   const out: Array<HumanWaitInterval> = [];
   for (const req of records.runtimeRequests) {
     if (!isHumanRuntimeRequest(req.kind)) continue;
@@ -98,11 +107,25 @@ export const extractHumanWaitIntervals = (
         out.push({ startMs, endMs: null });
       }
     } else if (item.type === "system_notice" && item.proposalCard && startMs >= startedAtMs) {
+      const runId =
+        item.runId ?? (item.nodeId !== null ? (nodeRunById.get(item.nodeId) ?? null) : null);
+      if (runId !== null && rolledBackRuns.has(runId)) continue;
       const { decision, decidedAt } = item.proposalCard;
-      const endMs =
+      const decidedAtMs =
         decision === "pending" || decidedAt === undefined ? null : Date.parse(decidedAt);
-      if (endMs === null || Number.isFinite(endMs)) out.push({ startMs, endMs });
+      proposals.push({ startMs, decidedAtMs, runId });
     }
+  }
+  for (const { startMs, decidedAtMs, runId } of proposals) {
+    // A card stops pausing the step once a later turn shows a newer one, even if it is answered after that.
+    let endMs = decidedAtMs;
+    for (const other of proposals) {
+      if (runId === null || other.runId === null || other.runId === runId) continue;
+      if (other.startMs > startMs && (endMs === null || other.startMs < endMs)) {
+        endMs = other.startMs;
+      }
+    }
+    if (endMs === null || Number.isFinite(endMs)) out.push({ startMs, endMs });
   }
   return out;
 };
