@@ -2,6 +2,7 @@ import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type { ProviderReplayTranscript } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -223,8 +224,10 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
-  /** Provides `JeonGuModeStore.layer` so story tests can exercise production mode directives. */
-  readonly jeonguModeStore?: boolean;
+  /** Provides the JeonGu mode store: true for `JeonGuModeStore.layer`, or the test's own layer. */
+  readonly jeonguModeStore?: true | Layer.Layer<JeonGuModeStore.JeonGuModeStore>;
+  /** Threads whose turns resolve to Interrogate, as a read-only workflow role does. */
+  readonly readOnlyRoleThreads?: ReadonlyArray<ThreadId>;
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -307,7 +310,9 @@ export function layerWithRegistry<Error>(
         resolve: (input) =>
           Effect.succeed({
             runtimeMode: input.thread.runtimeMode,
-            interactionMode: input.thread.interactionMode,
+            interactionMode: options.readOnlyRoleThreads?.includes(input.thread.id)
+              ? "plan"
+              : input.thread.interactionMode,
             cwd: input.thread.worktreePath ?? workspace,
           }),
       };
@@ -410,9 +415,14 @@ export function layerWithRegistry<Error>(
           ),
         ).pipe(Layer.provide(layerThreadWorktreeRestore)),
   );
-  const layerRuntimeCore = options.jeonguModeStore
-    ? RuntimeLayer.layerCore.pipe(Layer.provide(JeonGuModeStore.layer))
-    : RuntimeLayer.layerCore;
+  const layerRuntimeCore =
+    options.jeonguModeStore === undefined
+      ? RuntimeLayer.layerCore
+      : RuntimeLayer.layerCore.pipe(
+          Layer.provide(
+            options.jeonguModeStore === true ? JeonGuModeStore.layer : options.jeonguModeStore,
+          ),
+        );
   const layerReplayRuntime = Layer.mergeAll(
     layerRuntimeCore,
     RuntimeLayer.layerEventSink,

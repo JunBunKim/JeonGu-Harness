@@ -3,6 +3,9 @@ import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy"
 export const INTERROGATE_DENY_MESSAGE =
   "Interrogate (Plan) mode blocks edits and execution until you switch to Guarded or Direct mode.";
 
+export const INTERROGATE_UNCONFIRMED_DENY_MESSAGE =
+  "JeonGu could not confirm this chat's mode, so edits are blocked. Send your message again.";
+
 export const ANTIGRAVITY_INTERROGATE_VIOLATION_WARNING =
   "Interrogate mode violation: Antigravity emitted disallowed tool call bypassing PreToolUse guard; cancelling turn";
 

@@ -6,10 +6,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { CLIENT_GUARDED_RPC_SCOPES } from "@t3tools/contracts/clientRpcPermissions";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { assert, describe, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import { RPC_REQUIRED_SCOPES } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
@@ -47,7 +51,7 @@ describe("JeonGuModeStore", () => {
   });
 
   it.effect(
-    "persists sticky/one-shot modes across restarts and syncs interrogate state JSON via prepareTurn",
+    "persists sticky/one-shot modes across restarts and keeps the interrogate state JSON in step",
     () =>
       Effect.gen(function* () {
         const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jeongu-modes-"));
@@ -81,13 +85,7 @@ describe("JeonGuModeStore", () => {
               },
             );
             for (const threadId of [threadA, threadB]) {
-              yield* store.prepareTurn({
-                threadId,
-                runId: RunId.make(`plan-${threadId}`),
-                provenance: humanProvenance,
-                interactionMode: "plan",
-                slashCommand: false,
-              });
+              yield* store.recordInterrogate({ threadId, interrogate: true });
             }
           }).pipe(Effect.provide(makeTestLayer(baseDir)));
 
@@ -104,13 +102,17 @@ describe("JeonGuModeStore", () => {
               oneShotGovernance: "guarded",
               interrogate: true,
             });
-            yield* store.prepareTurn({
+            // Spending the one-shot choice must not lift the saved read-only mode.
+            const spent = yield* store.prepareTurn({
               threadId: threadA,
               runId: RunId.make("default-a"),
               provenance: humanProvenance,
               interactionMode: "default",
               slashCommand: false,
             });
+            assert.isTrue(spent.consumedOneShot);
+            assert.isTrue((yield* store.get(threadA)).interrogate);
+            yield* store.recordInterrogate({ threadId: threadA, interrogate: false });
           }).pipe(Effect.provide(makeTestLayer(baseDir)));
 
           assert.deepStrictEqual(JSON.parse(NodeFS.readFileSync(stateFile, "utf8")), {
@@ -283,6 +285,35 @@ describe("JeonGuModeStore", () => {
           NodeFS.rmSync(baseDir, { recursive: true, force: true });
         }
       }),
+  );
+
+  it.effect("confirms Interrogate only when the save finished, and only for Antigravity", () =>
+    Effect.gen(function* () {
+      const storeThat = (recordInterrogate: Effect.Effect<never>) =>
+        Option.some({ recordInterrogate: () => recordInterrogate });
+      const confirm = (
+        store: Parameters<typeof JeonGuModeStore.confirmInterrogate>[0],
+        interactionMode: "plan" | "default",
+        driver = "antigravity",
+      ) =>
+        Effect.exit(
+          JeonGuModeStore.confirmInterrogate(store, {
+            threadId: ThreadId.make("thread-confirm"),
+            driver: ProviderDriverKind.make(driver),
+            interactionMode,
+          }),
+        );
+      const broken = storeThat(Effect.die("database is gone"));
+      for (const store of [Option.none(), broken]) {
+        const refused = yield* Effect.flip(yield* confirm(store, "plan"));
+        assert.strictEqual(refused._tag, "InterrogateUnconfirmedError");
+        assert.isTrue(Exit.isSuccess(yield* confirm(store, "default")));
+        assert.isTrue(Exit.isSuccess(yield* confirm(store, "plan", "codex")));
+      }
+      // Stopping the turn is not a refusal.
+      const stopped = yield* confirm(storeThat(Effect.interrupt), "plan");
+      assert.isTrue(Exit.isFailure(stopped) && Cause.hasInterruptsOnly(stopped.cause));
+    }),
   );
 
   it("enforces human-only RPC scopes and never exposes jeonguMode over MCP", () => {

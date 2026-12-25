@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
+import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -57,6 +58,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
       "provider-turn-unavailable",
       "unexpected-failure",
       "shared-workspace",
+      "interrogate-unconfirmed",
     ]),
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -74,6 +76,8 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
         return `Provider turn for rollback target ${this.checkpointId} is unavailable on provider thread ${this.providerThreadId}.`;
       case "shared-workspace":
         return SHARED_WORKSPACE_RESTORE_MESSAGE;
+      case "interrogate-unconfirmed":
+        return "JeonGu could not confirm read-only protection for this chat, so it was not rewound. Try again. If it keeps failing, JeonGu may be unable to write to its data folder (disk full or file locked).";
       case "unexpected-failure":
         return ROLLBACK_FAILED_MESSAGE;
     }
@@ -86,11 +90,12 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
 /**
- * The message clients see when a rollback fails. Only a held Git index lock
- * gets its own explanation; other reasons carry internal ids or raw Git
- * output, so they fall back to the generic message.
+ * The message clients see when a rollback fails. Only a held Git index lock and
+ * an unconfirmed Interrogate mode get their own explanation; other reasons carry
+ * internal ids or raw Git output, so they fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
+  if (error.reason === "interrogate-unconfirmed") return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
@@ -148,6 +153,7 @@ export const layer: Layer.Layer<
     const taskFolders = yield* TaskFolders.TaskFolders;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const jeonguModeStore = yield* Effect.serviceOption(JeonGuModeStore.JeonGuModeStore);
 
     // Merges `from` into `to` by renaming; an entry `to` already has stays as it is there.
     const moveMissingEntries = Effect.fn("orchestrationV2.checkpointRollback.moveMissingEntries")(
@@ -448,6 +454,23 @@ export const layer: Layer.Layer<
         thread: context.thread,
         modelSelection,
       });
+      // Opening Antigravity can resume interrupted work, so its guard must know the mode first.
+      yield* JeonGuModeStore.confirmInterrogate(jeonguModeStore, {
+        threadId: input.threadId,
+        driver: expectedDriver,
+        interactionMode: resolvedRuntimePolicy.interactionMode,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new CheckpointRollbackExecutionError({
+              reason: "interrogate-unconfirmed",
+              threadId: input.threadId,
+              providerThreadId: input.providerThreadId,
+              checkpointId: input.checkpointId,
+              cause,
+            }),
+        ),
+      );
       const existingSession = context.providerSession;
       const session = yield* sessions.open({
         threadId: input.threadId,

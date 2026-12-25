@@ -582,7 +582,11 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
           }
-          case "provider-thread.rollback":
+          case "provider-thread.rollback": {
+            // Settles on the first attempt: retries would only delay the reason the user must act on.
+            const interrogateUnconfirmed = (
+              error: CheckpointRollbackService.CheckpointRollbackExecutionError,
+            ) => error.reason === "interrogate-unconfirmed";
             return checkpointRollback
               .execute({
                 threadId: effect.threadId,
@@ -596,7 +600,9 @@ export const layerExecutor: Layer.Layer<
               })
               .pipe(
                 Effect.tapCause((cause) =>
-                  willRetry || Cause.hasInterruptsOnly(cause)
+                  (willRetry &&
+                    !Option.exists(Cause.findErrorOption(cause), interrogateUnconfirmed)) ||
+                  Cause.hasInterruptsOnly(cause)
                     ? Effect.void
                     : threads
                         .dispatch({
@@ -618,6 +624,7 @@ export const layerExecutor: Layer.Layer<
                           ),
                         ),
                 ),
+                Effect.catchIf(interrogateUnconfirmed, () => Effect.void),
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({
@@ -627,6 +634,7 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          }
           case "checkpoint.capture":
             return runFinalization
               .finalize({
