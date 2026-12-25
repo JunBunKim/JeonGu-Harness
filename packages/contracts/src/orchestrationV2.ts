@@ -2326,6 +2326,15 @@ export const OrchestrationV2ProposalCard = Schema.Struct({
 });
 export type OrchestrationV2ProposalCard = typeof OrchestrationV2ProposalCard.Type;
 
+/** An answer `ProposalCardService` checked, saved in one commit with the message that carries it. */
+export const OrchestrationV2ProposalDecision = Schema.Struct({
+  turnItemId: TurnItemId,
+  gate: OrchestrationV2ProposalGateStatus,
+  decision: Schema.String,
+  decidedAt: Schema.String,
+});
+export type OrchestrationV2ProposalDecision = typeof OrchestrationV2ProposalDecision.Type;
+
 /**
  * A report the user asked the agent to send to the T3 team, shown for approval. Send stores and
  * sends exactly `preview`, with `conversationTrace` as its trace if the user included the
@@ -4059,6 +4068,8 @@ export const OrchestrationV2Command = Schema.Union([
     notification: Schema.optional(OrchestrationV2Notification),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
+    /** Server-only: `withCreationProvenance` drops what a client sends here. */
+    proposalDecisions: Schema.optional(Schema.Array(OrchestrationV2ProposalDecision)),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),

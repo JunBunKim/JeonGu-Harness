@@ -56,6 +56,7 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ProposalCard,
   type OrchestrationV2TurnItem,
   isListedThreadLineage,
   sameThreadGroup,
@@ -1586,6 +1587,10 @@ function withoutSection({ section: _, ...stamp }: MonitorPullRequestStamp) {
   return stamp;
 }
 
+/** What a build without proposal cards shows in place of the card. */
+const proposalCardNotice = (card: OrchestrationV2ProposalCard) =>
+  `Proposal for approval: ${card.title} (sha256=${card.sha256.slice(0, 12)}, review ${card.gate.code}, ${card.decision}).`;
+
 function queuedRunCancellationEvents(
   projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
   run: OrchestrationV2Run,
@@ -2872,6 +2877,74 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     });
     return parentRun.id;
+  });
+
+  const proposalCardItems = (
+    command: Pick<OrchestrationV2ServerCommand, "commandId" | "type">,
+    threadId: ThreadId,
+  ) =>
+    projectionStore
+      .getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["system_notice"],
+        messageRoles: [],
+      })
+      .pipe(
+        mapDispatchError(command),
+        Effect.map(({ turnItems }) =>
+          turnItems.flatMap((item) =>
+            item.type === "system_notice" &&
+            item.threadId === threadId &&
+            item.proposalCard !== undefined
+              ? [{ item, card: item.proposalCard }]
+              : [],
+          ),
+        ),
+      );
+
+  const emitProposalCard = (
+    command: OrchestrationV2ServerCommand,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    item: Extract<OrchestrationV2TurnItem, { readonly type: "system_notice" }>,
+    card: OrchestrationV2ProposalCard,
+    now: DateTime.Utc,
+  ) =>
+    emit(
+      events,
+      command,
+    )({
+      type: "turn-item.updated",
+      threadId: item.threadId,
+      ...(item.runId === null ? {} : { runId: item.runId }),
+      ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+      occurredAt: now,
+      payload: {
+        ...item,
+        updatedAt: now,
+        message: proposalCardNotice(card),
+        proposalCard: card,
+      },
+    });
+
+  /** Emitted before the message, so the answers and the message that carries them commit together. */
+  const emitProposalDecisions = Effect.fn("Orchestrator.emitProposalDecisions")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    if (command.proposalDecisions === undefined) return;
+    const cards = yield* proposalCardItems(command, command.threadId);
+    const now = yield* DateTime.now;
+    for (const { turnItemId, ...decision } of command.proposalDecisions) {
+      const shown = cards.find(({ item }) => item.id === turnItemId);
+      if (shown?.card.decision !== "pending") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "This proposal is no longer waiting for an answer.",
+        });
+      }
+      const answered = { ...shown.card, ...decision };
+      yield* emitProposalCard(command, events, shown.item, answered, now);
+    }
   });
 
   const emitQueuedRunCancellation = Effect.fn("Orchestrator.emitQueuedRunCancellation")(
@@ -13845,7 +13918,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           completedAt: now,
           updatedAt: now,
           type: "system_notice",
-          message: `Proposal for approval: ${card.title} (sha256=${card.sha256.slice(0, 12)}, review ${card.gate.code}, ${card.decision}).`,
+          message: proposalCardNotice(card),
           proposalCard: card,
         },
       });
@@ -20115,6 +20188,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 text: guestSend.text,
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
+        yield* emitProposalDecisions(command, events);
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
         yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
         break;

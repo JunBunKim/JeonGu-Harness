@@ -1,17 +1,28 @@
-import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  type EnvironmentId,
+  type ThreadId,
+  type TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2ProposalCard,
   OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { isAtomCommandInterrupted, type AtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+  type AtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import type * as Atom from "effect/reactivity/Atom";
 import { T, msg, useMessages } from "gt-react";
 import { CheckIcon, ChevronDownIcon, FileCheckIcon, MinusIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { randomUUID } from "~/lib/utils";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
@@ -232,13 +243,14 @@ export function ProposalCard(props: {
         threadId: props.item.threadId,
         turnItemId: props.item.id,
         answer: reply,
+        commandId: CommandId.make(randomUUID()),
       },
     }).finally(() => {
       inFlight.current = false;
       setSubmitting(false);
     });
     if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
-    setError(m(RECORD_FAILED));
+    setError(thrownErrorMessage(squashAtomCommandFailure(result), m) ?? m(RECORD_FAILED));
   };
 
   return (
