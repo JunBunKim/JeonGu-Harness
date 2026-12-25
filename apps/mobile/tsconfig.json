@@ -4,6 +4,13 @@
     "allowImportingTsExtensions": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,
-    "noImplicitOverride": true
+    "noImplicitOverride": true,
+    "paths": {
+      "react": ["./node_modules/@types/react/index.d.ts"],
+      "react/*": ["./node_modules/@types/react/*.d.ts"],
+      "@react-navigation/core": [
+        "../../node_modules/.pnpm/node_modules/@react-navigation/core/lib/typescript/src/index.d.ts"
+      ]
+    }
   }
 }

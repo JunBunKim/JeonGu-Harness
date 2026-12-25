@@ -9,7 +9,15 @@
     "erasableSyntaxOnly": false,
     "jsx": "react-jsx",
     "lib": ["ESNext", "DOM"],
-    "types": []
+    "types": [],
+    // Extensionless targets (not .d.ts, and no react/* wildcard): Nitro's Rolldown loads .d.ts
+    // targets as runtime code and redirects react/package.json through react/*.
+    "paths": {
+      "react": ["./node_modules/@types/react"],
+      "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime"],
+      "react/jsx-dev-runtime": ["./node_modules/@types/react/jsx-dev-runtime"],
+      "react/compiler-runtime": ["./node_modules/@types/react/compiler-runtime"]
+    }
   },
   "include": ["src", "scripts"]
 }
