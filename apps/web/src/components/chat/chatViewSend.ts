@@ -90,6 +90,7 @@ export async function startFanoutThread(input: {
   readonly retryKey: string;
   readonly model: string;
   readonly uncertainSubmissions: Map<string, ThreadId>;
+  readonly prepare: (threadId: ThreadId) => Promise<AtomCommandResult<unknown, unknown> | null>;
   readonly start: (threadId: ThreadId) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly openThread: (threadId: ThreadId) => void;
 }): Promise<boolean> {
@@ -108,6 +109,8 @@ export async function startFanoutThread(input: {
         ),
       );
     }
+    const prepared = await input.prepare(targetThreadId);
+    if (prepared?._tag === "Failure") throw squashAtomCommandFailure(prepared);
     requestMayHaveStarted = true;
     const result = await input.start(targetThreadId);
     if (result._tag === "Failure") {
