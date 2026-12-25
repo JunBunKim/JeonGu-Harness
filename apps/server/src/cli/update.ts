@@ -33,8 +33,11 @@ import {
   ensurePinnedRuntimeInstalled,
   findPosixLaunchers,
   generatedWindowsShimTarget,
+  hasReleaseSource,
+  isPinnedRuntimeInstalled,
   launcherOwnsVersionsDir,
   isUnpublishedRelease,
+  NO_RELEASE_SOURCE,
   pinnedRuntimePaths,
   PinnedRuntimeInstallError,
   PinnedRuntimePreflightBlockedError,
@@ -488,6 +491,13 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       reason: `'${input.requestedVersion}' is not an exact t3 version.`,
     });
   }
+  const releaseBaseUrl =
+    mirror?.feedUrl ?? (environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined);
+  const noRelease = new CliUpdateError({ reason: `${NO_RELEASE_SOURCE} Nothing was downloaded.` });
+  // The public release list names original T3 Code's versions.
+  if (input.requestedVersion === undefined && !hasReleaseSource(releaseBaseUrl)) {
+    return yield* noRelease;
+  }
   const retryCommand = buildAuthenticatedUpdateCommand({
     requestedVersion: input.requestedVersion,
     channel: input.channel,
@@ -504,6 +514,14 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
         : resolveMirrorVersion(mirror, channel)
   ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
   const targetChannel = cliReleaseChannelOf(targetVersion);
+  const alreadyOnDisk = yield* isPinnedRuntimeInstalled(
+    fs,
+    pinnedRuntimePaths(path, input.baseDir, targetVersion, platform),
+    targetVersion,
+  ).pipe(Effect.orElseSucceed(() => false));
+  const cannotDownload = !alreadyOnDisk && !hasReleaseSource(releaseBaseUrl);
+  // Before the preview question. The current version may need no download, so its check waits.
+  if (cannotDownload && targetVersion !== currentVersion) return yield* noRelease;
 
   const currentChannel = cliReleaseChannelOf(currentVersion);
   if (targetChannel === "preview" && currentChannel !== "preview") {
@@ -564,12 +582,8 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     });
   }
 
-  const alreadyOnDisk = yield* fs
-    .readFileString(pinnedRuntimePaths(path, input.baseDir, targetVersion, platform).sentinelPath)
-    .pipe(
-      Effect.map((sentinel) => sentinel.trim() === targetVersion),
-      Effect.orElseSucceed(() => false),
-    );
+  // Before the restart question, which promises a download.
+  if (cannotDownload) return yield* noRelease;
 
   progress.heading(
     executableCurrent && restartPending
@@ -604,8 +618,6 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     }
   }
 
-  const releaseBaseUrl =
-    mirror?.feedUrl ?? (environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined);
   const runtime = yield* ensurePinnedRuntimeInstalled({
     onProgress: progress.report,
     baseDir: input.baseDir,

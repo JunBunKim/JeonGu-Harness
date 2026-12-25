@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Terminal from "effect/Terminal";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -17,9 +18,18 @@ import * as Command from "effect/cli/Command";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
+import { pinnedRuntimePaths } from "../cloud/pinnedRuntime.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import { hostShellWord } from "./invocation.ts";
-import { upsertServiceEnv } from "./service.ts";
-import { connectEnabled, planRoutes, statusCommand, upCommand } from "./up.ts";
+import { serviceCommand, upsertServiceEnv } from "./service.ts";
+import {
+  connectCommand,
+  connectEnabled,
+  planRoutes,
+  statusCommand,
+  upCommand,
+  UpConnectHooks,
+} from "./up.ts";
 
 const none = Option.none<boolean>();
 
@@ -277,6 +287,7 @@ it.layer(
       const bootService = BootService.BootService.of({
         status: Effect.succeed(status),
         withStopped: (operation) => operation,
+        requireRuntimeSource: Effect.void,
         restart: Effect.sync(() => restarts++).pipe(
           Effect.andThen(
             input.restartFails === true
@@ -352,6 +363,112 @@ it.layer(
         restarts: input.restarts,
       });
       expect(yield* fs.readFileString(`${baseDir}/service.env`)).toBe(input.envAfter);
+    }),
+  );
+
+  const older = { installed: true, current: false, installedVersion: "0.0.1" };
+
+  it.effect.each<{
+    readonly args: string;
+    readonly status?: Partial<BootService.BootServiceStatus>;
+    readonly terminal?: boolean;
+    readonly env?: Readonly<Record<string, string>>;
+    readonly runtimeOnDisk?: boolean;
+    /** What the run did, in order. Nothing means it must refuse. */
+    readonly events?: ReadonlyArray<string>;
+    readonly lanAfter?: boolean;
+  }>([
+    { args: "up", terminal: true },
+    { args: "up --connect" },
+    { args: "up --no-lan", status: older },
+    { args: "connect" },
+    { args: "connect --for me@example.com" },
+    { args: "service install" },
+    { args: "service update", status: older },
+    { args: "up --no-connect --no-lan", events: ["done"], lanAfter: false },
+    { args: "up --lan", runtimeOnDisk: true, events: ["install", "done"] },
+    {
+      args: "up --connect",
+      env: { T3CODE_RELEASE_BASE_URL: "https://releases.example" },
+      events: ["link", "install", "done"],
+    },
+  ])("downloads only from a mirror, and refuses before changing anything: $args", (input) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-up-mirror-test-" });
+      yield* fs.writeFileString(`${baseDir}/service.env`, "T3CODE_LAN=true\n");
+      const runtime = pinnedRuntimePaths(path, baseDir, packageJson.version, "win32");
+      if (input.runtimeOnDisk === true) {
+        yield* fs.makeDirectory(runtime.versionDir, { recursive: true });
+        yield* fs.writeFileString(runtime.entryPath, "");
+        yield* fs.writeFileString(runtime.sentinelPath, packageJson.version);
+      }
+      const events: string[] = [];
+      const record = (event: string) => Effect.sync(() => void events.push(event));
+      const session = {
+        USERPROFILE: baseDir,
+        LOCALAPPDATA: baseDir,
+        USERDOMAIN: "PC",
+        USERNAME: "theo",
+      };
+      const config = ConfigProvider.layer(
+        ConfigProvider.fromEnv({ env: { ...session, ...input.env } }),
+      );
+      const service = yield* BootService.make({
+        baseDir,
+        logsDir: `${baseDir}/userdata/logs`,
+        cliVersion: packageJson.version,
+      }).pipe(
+        Effect.provide(Layer.merge(config, ProcessRunner.layer)),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+      if (input.terminal === true) yield* asTerminal;
+
+      const root = Command.make("t3").pipe(
+        Command.withSubcommands([upCommand, connectCommand, serviceCommand]),
+      );
+      const result = yield* Command.runWith(root, { version: packageJson.version })([
+        ...input.args.split(" "),
+        "--base-dir",
+        baseDir,
+      ]).pipe(
+        Effect.andThen(record("done")),
+        Effect.provideService(BootService.BootService, {
+          ...service,
+          status: Effect.map(service.status, (status) => ({ ...status, ...input.status })),
+          restart: record("restart").pipe(Effect.as("restarted" as const)),
+          // Fails so that no run waits for a started service.
+          install: () =>
+            Effect.andThen(
+              record("install"),
+              Effect.fail(
+                new BootService.BootServicePrerequisiteError({ problem: "linger-disabled" }),
+              ),
+            ),
+        }),
+        Effect.provideService(UpConnectHooks, {
+          hasCloudPublicConfig: true,
+          linkEnvironmentForConnect: () => record("link").pipe(Effect.as({ identity: null })),
+          disconnectCloud: () => record("unlink").pipe(Effect.as({ status: "succeeded" as const })),
+        }),
+        Effect.provideService(HostProcess.Environment, {}),
+        Effect.provideService(Terminal.Terminal, {
+          ...answering("enter"),
+          readInput: Effect.andThen(record("prompt"), answering("enter").readInput),
+        }),
+        Effect.provide(Layer.merge(config, Layer.fresh(TestConsole.layer))),
+        Effect.match({ onSuccess: () => "", onFailure: (error) => error.message }),
+      );
+
+      expect(events).toEqual(input.events ?? []);
+      expect(yield* fs.readFileString(`${baseDir}/service.env`)).toBe(
+        `T3CODE_LAN=${input.lanAfter ?? true}\n`,
+      );
+      if (input.events === undefined) {
+        expect(result).toContain("the public download is original T3 Code");
+        expect(result.includes("`up --no-connect --no-lan`")).toBe(input.args === "up");
+      }
     }),
   );
 });

@@ -116,6 +116,35 @@ export class PinnedRuntimePreflightBlockedError extends Schema.TaggedError<Pinne
   }
 }
 
+/**
+ * JeonGu publishes no server builds. The public address serves original T3 Code under the same
+ * version numbers, and that would run on JeonGu's data, so a build comes from a configured mirror
+ * or not at all.
+ */
+export const hasReleaseSource = (releaseBaseUrl: string | undefined): boolean =>
+  Boolean(releaseBaseUrl?.trim());
+
+export const NO_RELEASE_SOURCE =
+  "There is no JeonGu server to download, and the public download is original T3 Code. Keep using the JeonGu app, and install a newer one to update it. To use your own mirror of JeonGu builds, set T3CODE_RELEASE_BASE_URL.";
+
+/** Whether `paths` holds a finished install: `.install-complete` is written last and names its version. */
+export const isPinnedRuntimeInstalled = Effect.fn("cloud.pinned_runtime.is_installed")(function* (
+  fs: FileSystem.FileSystem,
+  paths: PinnedRuntimePaths,
+  version: string,
+) {
+  const hasExecutable = yield* fs.stat(paths.entryPath).pipe(
+    Effect.map((info) => info.type === "File"),
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeed(false),
+    ),
+  );
+  if (!hasExecutable) return false;
+  const sentinel = yield* fs.readFileString(paths.sentinelPath).pipe(Effect.option);
+  return Option.isSome(sentinel) && sentinel.value.trim() === version;
+});
+
 export type PinnedRuntimeProgress =
   | { readonly stage: "download"; readonly received: number; readonly total: number | undefined }
   | { readonly stage: "verify" | "extract" | "validate" | "cached" };
@@ -575,17 +604,14 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
 ) {
   const { fs } = input;
   const paths = pinnedRuntimePaths(input.path, input.baseDir, input.version, input.platform);
-  const [versionDirExists, entryExists, sentinel] = yield* Effect.all([
+  const [versionDirExists, alreadyPinned] = yield* Effect.all([
     fs.exists(paths.versionDir),
-    fs.exists(paths.entryPath),
-    fs.readFileString(paths.sentinelPath).pipe(Effect.option),
+    isPinnedRuntimeInstalled(fs, paths, input.version),
   ]).pipe(
     Effect.mapError(
       (cause) => new PinnedRuntimeInstallError({ step: "checking the pinned runtime", cause }),
     ),
   );
-  const alreadyPinned =
-    entryExists && Option.isSome(sentinel) && sentinel.value.trim() === input.version;
   if (alreadyPinned) {
     if (input.requirePublishedRelease === true) {
       const platformKey = cliArchivePlatformKey(input.platform, input.arch);
@@ -609,6 +635,12 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
         ),
       );
     return paths;
+  }
+  if (!hasReleaseSource(input.releaseBaseUrl)) {
+    return yield* new PinnedRuntimePreflightBlockedError({
+      version: input.version,
+      reason: `${NO_RELEASE_SOURCE} Nothing was downloaded.`,
+    });
   }
   if (versionDirExists) {
     yield* fs.remove(paths.versionDir, { recursive: true, force: true }).pipe(

@@ -31,6 +31,7 @@ import {
 import { SERVICE_LAUNCHER_CONTEXT_ENV, SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 
 const version = "1.2.3";
+const releaseBaseUrl = "https://releases.example/download";
 const archiveName = `t3-${version}-linux-x64.tar.gz`;
 const archiveBytes = new TextEncoder().encode("not really a tarball");
 const archiveHex = (bytes: Uint8Array) =>
@@ -88,7 +89,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         platform: "linux",
         arch: "x64",
         httpClient: releaseHttpClient(yield* validChecksums, requests),
-        releaseBaseUrl: "https://releases.example/download",
+        releaseBaseUrl,
         runner: extractingRunner(fs, path, commands),
         validate: (staging) =>
           fs.exists(staging.entryPath).pipe(
@@ -148,6 +149,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         path,
         platform: "linux",
         arch: "x64",
+        releaseBaseUrl,
         httpClient: HttpClient.make((request) => {
           if (request.url.endsWith("/SHA256SUMS")) {
             checksumRanges.push(request.headers["range"]);
@@ -287,6 +289,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         path,
         platform: "linux",
         arch: "x64",
+        releaseBaseUrl,
         httpClient: HttpClient.make((request) => {
           if (request.url.endsWith("/SHA256SUMS")) {
             return archiveHex(archive).pipe(
@@ -377,6 +380,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         path,
         platform: "linux",
         arch: "x64",
+        releaseBaseUrl,
         httpClient: HttpClient.make((request) => {
           if (request.url.endsWith("/SHA256SUMS")) {
             return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(checksums)));
@@ -421,6 +425,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         path,
         platform: "linux",
         arch: "x64",
+        releaseBaseUrl,
         httpClient: releaseHttpClient(`${"0".repeat(64)}  ${archiveName}\n`),
         runner: extractingRunner(fs, path, commands),
         validate: () => Effect.die("must not validate an unverified archive"),
@@ -447,6 +452,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         path,
         platform: "linux",
         arch: "x64",
+        releaseBaseUrl,
         httpClient: releaseHttpClient(yield* validChecksums),
         runner: extractingRunner(fs, path),
         validate: (staging) =>
@@ -478,6 +484,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         path,
         platform: "linux",
         arch: "x64",
+        releaseBaseUrl,
         httpClient: releaseHttpClient(yield* validChecksums),
         runner: extractingRunner(fs, path),
         validate: () =>
@@ -510,6 +517,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         path,
         platform: "linux",
         arch: "x64",
+        releaseBaseUrl,
         httpClient: releaseHttpClient(yield* validChecksums),
         runner: extractingRunner(fs, path),
         validate: () => Effect.void,
@@ -518,6 +526,47 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       assert.isFalse(yield* fs.exists(path.join(finalPaths.versionDir, "partial")));
       assert.isTrue(yield* fs.exists(finalPaths.entryPath));
     }),
+  );
+
+  // The public release is original T3 Code, which would run on this JeonGu home.
+  it.effect.each([
+    { name: "an unfinished install", executable: "file", completed: undefined },
+    { name: "another version's install", executable: "file", completed: "1.2.2" },
+    { name: "a folder in place of the executable", executable: "folder", completed: version },
+  ] as const)(
+    "without a mirror, downloads nothing for $name and leaves it there",
+    ({ executable, completed }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-no-mirror-" });
+        const paths = pinnedRuntimePaths(path, baseDir, version, "linux");
+        yield* fs.makeDirectory(executable === "folder" ? paths.entryPath : paths.versionDir, {
+          recursive: true,
+        });
+        if (executable === "file") yield* fs.writeFileString(paths.entryPath, "");
+        if (completed !== undefined) yield* fs.writeFileString(paths.sentinelPath, completed);
+        const before = yield* fs.readDirectory(baseDir, { recursive: true });
+
+        const error = yield* ensurePinnedRuntimeInstalled({
+          baseDir,
+          version,
+          fs,
+          path,
+          platform: "linux",
+          arch: "x64",
+          releaseBaseUrl: " ",
+          httpClient: HttpClient.make((request) =>
+            Effect.die(`unexpected download of ${request.url}`),
+          ),
+          runner: extractingRunner(fs, path),
+          validate: () => Effect.die("must not run an unfinished install"),
+        }).pipe(Effect.flip);
+
+        assert.equal(error._tag, "PinnedRuntimePreflightBlockedError");
+        assert.include(error.message, "the public download is original T3 Code");
+        assert.deepEqual(yield* fs.readDirectory(baseDir, { recursive: true }), before);
+      }),
   );
 });
 

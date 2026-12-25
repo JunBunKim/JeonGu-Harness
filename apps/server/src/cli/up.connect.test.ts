@@ -39,6 +39,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         const bootService = BootService.BootService.of({
           status: Effect.succeed(status),
           withStopped: (operation) => operation,
+          requireRuntimeSource: Effect.void,
           restart: Effect.sync(() => events.push("restart")).pipe(
             Effect.andThen(
               Effect.fail(new BootService.BootServiceCommandError({ step: "restart" })),

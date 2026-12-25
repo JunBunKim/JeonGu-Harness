@@ -231,6 +231,21 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
     }),
   );
 
+  it.effect.each([
+    { requestedVersion: undefined },
+    { requestedVersion: "99.0.0-preview.20260101.1" },
+  ])(
+    "without a mirror, neither looks up nor downloads original T3 Code (version: $requestedVersion)",
+    ({ requestedVersion }) =>
+      Effect.gen(function* () {
+        const error = yield* runWithPolicy(
+          { mode: "auto" },
+          requestedVersion === undefined ? {} : { requestedVersion },
+        );
+        assert.include(error.message, "the public download is original T3 Code");
+      }).pipe(Effect.provideService(HostProcess.Environment, {})),
+  );
+
   it.effect("looks for updates on the policy's mirror, never the public releases", () =>
     Effect.gen(function* () {
       const requested: string[] = [];
