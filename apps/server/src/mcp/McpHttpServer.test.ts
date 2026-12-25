@@ -1884,6 +1884,38 @@ it.effect("tool_search for pull_request finds the tools that create and merge on
   }),
 );
 
+it.effect.each([
+  { cap: "result count", mode: "deferred", description: "Short.", shown: 10, omitted: 2 },
+  { cap: "result count", mode: "deferred-proxy", description: "Short.", shown: 10, omitted: 2 },
+  {
+    cap: "response size",
+    mode: "deferred-proxy",
+    description: "x".repeat(3_000),
+    shown: 2,
+    omitted: 10,
+  },
+] as const)(
+  "tool_search counts every match the $cap cap leaves out in $mode mode",
+  ({ mode, description, shown, omitted }) =>
+    Effect.gen(function* () {
+      const registered = Array.from({ length: 12 }, (_, index) => ({
+        name: `batch_tool_${index + 10}`,
+        description,
+        inputSchema: { type: "object" },
+      }));
+      const exposure = McpToolExposure.make(
+        () => registered,
+        () => Effect.void,
+      );
+      const capped = yield* exposure.search("session", "batch", { mode });
+      expect(capped.tools).toHaveLength(shown);
+      expect(capped.notice).toContain(`(${omitted} omitted)`);
+      const complete = yield* exposure.search("session", "batch_tool_13", { mode });
+      expect(complete.tools.map((tool) => tool.name)).toEqual(["batch_tool_13"]);
+      expect(complete.notice).toBeUndefined();
+    }),
+);
+
 // regression: #64624 Qwen Code's own tool_search answers for T3's and only finds listed tools.
 it("lists t3_submit_output to a proxying client before any search", () => {
   const exposure = McpToolExposure.make(

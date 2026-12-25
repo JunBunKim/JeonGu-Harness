@@ -62,16 +62,43 @@ export class McpToolExposure extends Context.Service<
   }
 >()("t3/mcp/McpToolExposure") {}
 
+/** Words agents search with that a tool's name spells differently. */
+const ALIASES: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
+  ["pr", ["pull_request"]],
+  ["prs", ["pull_request", "pull_requests"]],
+  ["remind", ["schedule_task"]],
+  ["reminder", ["schedule_task"]],
+  ["reminders", ["schedule_task"]],
+]);
+
+const searchTerms = (query: string): ReadonlyArray<string> =>
+  (query.toLowerCase().match(/[a-z0-9]+(?:_[a-z0-9]+)*/gu) ?? []).flatMap((term) => [
+    term,
+    ...(ALIASES.get(term) ?? []),
+  ]);
+
+/** Lowercase words edged by `_`, so `_word_` finds a whole word and `_word` the start of one. */
+const edgedWords = (text: string) => `_${text.toLowerCase().replace(/[^a-z0-9]+/gu, "_")}_`;
+
+/** Whole words outrank letters inside a longer word: "preview" contains both "pr" and "review". */
 const score = (
   tool: Pick<SearchableTool, "name" | "description">,
   terms: ReadonlyArray<string>,
 ) => {
-  const name = tool.name.toLowerCase();
-  const description = tool.description.toLowerCase();
+  const name = edgedWords(tool.name);
+  const description = edgedWords(tool.description);
+  const initials = name
+    .split("_")
+    .map((word) => word.charAt(0))
+    .join("");
   let total = 0;
   for (const term of terms) {
-    if (term === name) total += 100;
-    else if (name.includes(term)) total += 3;
+    if (term === tool.name.toLowerCase()) total += 100;
+    else if (name.includes(`_${term}_`)) total += 20;
+    else if (description.includes(`_${term}_`) || (term.length > 1 && initials.includes(term)))
+      total += 5;
+    else if (name.includes(`_${term}`)) total += 3;
+    else if (name.includes(term)) total += 2;
     else if (description.includes(term)) total += 1;
   }
   return total;
@@ -114,16 +141,7 @@ export const make = (
   };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
-      const terms = query
-        .toLowerCase()
-        .split(/[^a-z0-9_]+/u)
-        .filter(Boolean);
-      if (
-        options?.mode === "deferred-proxy" &&
-        terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
-      ) {
-        terms.push("schedule_task");
-      }
+      const terms = searchTerms(query);
       const matches = tools()
         .filter(
           (tool) =>

@@ -36,6 +36,7 @@ import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import {
@@ -339,7 +340,77 @@ const codexAdditionalContext = () =>
     .map((entry) => entry.value)
     .join("");
 
+// Leaves out tools no agent in a thread is offered, which cost no agent any context.
+const toolsOfferedToThreads = (mcp: McpServer.McpServer["Service"]) =>
+  mcp.tools
+    .filter(({ annotations }) => {
+      const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+      return (
+        enabledWhen !== McpInvocationContext.hiddenFromThreads &&
+        enabledWhen !== McpInvocationContext.linkedCallersOnly
+      );
+    })
+    .map(({ tool }) => ({
+      name: tool.name,
+      description: tool.description ?? "",
+      inputSchema: tool.inputSchema,
+    }));
+
+/** What an agent asks tool_search for, and the tools its first page must include. */
+const TOOL_SEARCHES: ReadonlyArray<readonly [query: string, ...tools: ReadonlyArray<string>]> = [
+  // "preview" contains both "pr" and "review".
+  ["review PR", "pull_request_review"],
+  ["pr review", "pull_request_review"],
+  ["leave a review on the PR", "pull_request_review"],
+  ["review pull request", "pull_request_review"],
+  ["approve PR", "pull_request_review"],
+  ["request changes on PR", "pull_request_review"],
+  ["comment on a PR", "pull_request_respond", "pull_request_review"],
+  ["merge PR", "pull_request_merge"],
+  ["create a PR", "pull_request_create"],
+  ["list PRs", "pull_request_list", "list_thread_pull_requests"],
+  ["pull_request", "pull_request_create", "pull_request_review", "pull_request_merge"],
+  ["preview", "preview_open", "preview_navigate"],
+  ["preview screenshot", "preview_snapshot"],
+  ["take a preview screenshot", "preview_snapshot"],
+  ["open preview", "preview_open"],
+  ["browser", "preview_snapshot"],
+  ["remind me tomorrow", "schedule_task"],
+  ["worktree", "t3_worktree_list", "t3_worktree_status", "t3_worktree_handoff"],
+  ["thread", "t3_thread_list", "t3_thread_read"],
+  ["sched", "schedule_task"],
+];
+
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
+  it.effect.each(["deferred", "deferred-proxy"] as const)(
+    "tool_search finds the tool an agent means in %s mode",
+    (mode) =>
+      Effect.gen(function* () {
+        const tools = toolsOfferedToThreads(yield* McpServer.McpServer);
+        const exposure = McpToolExposure.make(
+          () => tools,
+          () => Effect.void,
+        );
+        const misses: Array<string> = [];
+        for (const [query, ...expected] of TOOL_SEARCHES) {
+          const page = (yield* exposure.search("session", query, { mode })).tools;
+          const names = page.map((tool) => tool.name);
+          const missing = expected.filter((name) => !names.includes(name));
+          if (missing.length > 0) misses.push(`${query}: no ${missing.join()} in ${names.join()}`);
+        }
+        expect(misses).toEqual([]);
+
+        const first = yield* Effect.forEach(tools, ({ name }) =>
+          Effect.map(exposure.search("session", name, { mode }), (found) => found.tools[0]),
+        );
+        expect(first).toEqual(
+          mode === "deferred"
+            ? tools.map(({ name, description }) => ({ name, description }))
+            : tools,
+        );
+      }),
+  );
+
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
   it.effect(
     "only t3_background_wait, request_secret, and send_to_user ask Claude Code to load them up front",
@@ -366,24 +437,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
         codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
         // The model sees these fields. outputSchema and annotations are protocol metadata.
-        mcpToolListJsonBytes: utf8Bytes(
-          JSON.stringify(
-            mcp.tools
-              // No agent in a thread is offered these, so they cost no agent any context.
-              .filter(({ annotations }) => {
-                const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-                return (
-                  enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-                  enabledWhen !== McpInvocationContext.linkedCallersOnly
-                );
-              })
-              .map(({ tool }) => ({
-                name: tool.name,
-                description: tool.description,
-                inputSchema: tool.inputSchema,
-              })),
-          ),
-        ),
+        mcpToolListJsonBytes: utf8Bytes(JSON.stringify(toolsOfferedToThreads(mcp))),
       };
 
       expect(
