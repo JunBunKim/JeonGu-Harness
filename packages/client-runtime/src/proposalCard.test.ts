@@ -1,13 +1,25 @@
+import { CommandId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProposalCard } from "@t3tools/contracts/orchestrationV2";
-import { ProposalCardAnswerError } from "@t3tools/contracts/proposalCard";
+import {
+  ProposalCardAnswerError,
+  type ProposalCardAnswerInput,
+  type StaleProposalCard,
+} from "@t3tools/contracts/proposalCard";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it } from "vite-plus/test";
 
 import {
+  closeStaleProposalCards,
   proposalGateStatus,
+  readStaleProposalCardsQuery,
   resolveProposalCardDisplay,
+  selectedStaleProposalCards,
+  staleProposalCardTitles,
+  staleProposalCloseButtonLabel,
   submitProposalAnswer,
+  supportsStaleProposalCards,
+  toggleStaleProposalCardExclusion,
 } from "./proposalCard.ts";
 
 type Gate = OrchestrationV2ProposalCard["gate"];
@@ -109,4 +121,105 @@ it("sends a note only once its answer is saved, and never calls a lost reply a r
   expect(await press(AsyncResult.success(undefined))).toBeNull();
   expect(await press(null)).toBeNull();
   expect(sent).toEqual(["Fix it", "Fix it"]);
+});
+
+const staleItem = (
+  id: string,
+  cardTitle = `Card ${id}`,
+  threadTitle = `Thread ${id}`,
+): StaleProposalCard => ({
+  threadId: ThreadId.make(`t-${id}`),
+  threadTitle,
+  turnItemId: TurnItemId.make(`item-${id}`),
+  cardTitle,
+  startedAt: "2026-12-24T00:00:00.000Z",
+});
+
+it("gates stale proposal cards on both server capabilities and keeps exclusions clean", () => {
+  expect(supportsStaleProposalCards({ proposalStaleList: true, proposalTypedReplies: true })).toBe(
+    true,
+  );
+  expect(supportsStaleProposalCards({ proposalStaleList: true })).toBe(false);
+  expect(supportsStaleProposalCards({ proposalTypedReplies: true })).toBe(false);
+  expect(supportsStaleProposalCards(null)).toBe(false);
+
+  const items = [staleItem("1"), staleItem("2")];
+  const excluded = toggleStaleProposalCardExclusion(new Set(), items[0]!.turnItemId);
+  expect(selectedStaleProposalCards(items, excluded).map((i) => i.turnItemId)).toEqual([
+    items[1]!.turnItemId,
+  ]);
+  expect(toggleStaleProposalCardExclusion(excluded, items[0]!.turnItemId).size).toBe(0);
+  expect(staleProposalCloseButtonLabel(2, false)).toBe("Close selected (2)");
+  expect(staleProposalCloseButtonLabel(2, true)).toBe("Closing…");
+  expect(staleProposalCardTitles(staleItem("3", "  ", ""))).toEqual({
+    cardTitle: "Untitled proposal",
+    threadTitle: "Untitled thread",
+  });
+  expect(readStaleProposalCardsQuery(AsyncResult.initial(false))).toEqual({
+    items: null,
+    loading: true,
+    error: null,
+  });
+  expect(readStaleProposalCardsQuery(AsyncResult.success({ items }))).toEqual({
+    items,
+    loading: false,
+    error: null,
+  });
+  expect(readStaleProposalCardsQuery(AsyncResult.fail(new Error("boom")))).toEqual({
+    items: null,
+    loading: false,
+    error: "boom",
+  });
+});
+
+it("closes only checked stale cards with fresh commandIds, treats already_answered as closed, and reports failures", async () => {
+  const items = [staleItem("1"), staleItem("2"), staleItem("3")];
+  const excluded = new Set([items[1]!.turnItemId]);
+  const calls: Array<ProposalCardAnswerInput & { readonly commandId: CommandId }> = [];
+  let seq = 0;
+
+  const ok = await closeStaleProposalCards({
+    items,
+    excludedIds: excluded,
+    createCommandId: () => CommandId.make(`cmd-${++seq}`),
+    closeCard: async (req) => {
+      calls.push(req);
+      return req.turnItemId === items[2]!.turnItemId
+        ? AsyncResult.fail(new ProposalCardAnswerError({ reason: "already_answered" }))
+        : AsyncResult.success(undefined);
+    },
+  });
+  expect(calls).toEqual([
+    {
+      threadId: items[0]!.threadId,
+      turnItemId: items[0]!.turnItemId,
+      answer: "close",
+      commandId: "cmd-1",
+    },
+    {
+      threadId: items[2]!.threadId,
+      turnItemId: items[2]!.turnItemId,
+      answer: "close",
+      commandId: "cmd-2",
+    },
+  ]);
+  expect(ok).toEqual({
+    closed: 1,
+    alreadyClosed: 1,
+    failed: 0,
+    tone: "success",
+    message: "Closed 1 proposal card (1 already closed).",
+  });
+
+  const partial = await closeStaleProposalCards({
+    items: [items[0]!, items[2]!],
+    excludedIds: new Set(),
+    createCommandId: () => CommandId.make(`cmd-${++seq}`),
+    closeCard: async (req) =>
+      req.turnItemId === items[0]!.turnItemId
+        ? AsyncResult.success(undefined)
+        : AsyncResult.failure(Cause.interrupt()),
+  });
+  expect(partial).toMatchObject({ closed: 1, alreadyClosed: 0, failed: 1, tone: "error" });
+  expect(partial.message).toMatch(/^Closed 1, failed 1\. Couldn't confirm/);
 });
