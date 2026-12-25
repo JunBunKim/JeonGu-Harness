@@ -248,6 +248,23 @@ export const JEONGU_MIGRATIONS: ReadonlyArray<JeonGuMigration> = [
       `;
     }),
   },
+  {
+    id: 11,
+    name: "WorktreeRecoveries",
+    apply: Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+      yield* sql`
+        CREATE TABLE jeongu_worktree_recoveries (
+          thread_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          repository TEXT NOT NULL,
+          worktree_path TEXT NOT NULL,
+          branch TEXT NOT NULL,
+          commit_sha TEXT NOT NULL,
+          saved_at TEXT NOT NULL
+        )
+      `;
+    }),
+  },
 ];
 
 const JEONGU_MIGRATION_HEAD = Math.max(...JEONGU_MIGRATIONS.map((migration) => migration.id));

@@ -165,6 +165,7 @@ describe("JeonGuMigrations", () => {
         "jeongu_workflow_role_policies",
         "jeongu_workflow_step_audit",
         "jeongu_workflow_step_threads",
+        "jeongu_worktree_recoveries",
       ]);
       const keys = yield* sql`
         SELECT m.name, m.tbl_name, i."unique", i.partial, x.cid >= 0, x.name,

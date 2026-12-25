@@ -51,6 +51,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
+import { makeWorktreeRecovery } from "./jeongu/worktreeRecovery.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import { scratchFolderRoot } from "./project/ManagedProjectFolders.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
@@ -382,6 +383,7 @@ const make = Effect.gen(function* () {
   const gitManager = yield* GitManager.GitManager;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const reconcileBranch = yield* WorktreeBranchSync.makeReconcile;
+  const worktreeRecovery = yield* makeWorktreeRecovery;
   const terminals = yield* TerminalManager.TerminalManager;
   const pendingSettleScripts = yield* PendingSettleScripts.PendingSettleScripts;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -2782,6 +2784,24 @@ const make = Effect.gen(function* () {
               head.commitSha
             )
               return keep("commit changed since check");
+            const repository = yield* worktreeRepository(worktreePath);
+            // Shared and detached checkouts are not covered: their threads reopen by branch name.
+            const reopening =
+              group.length === 1 &&
+              thread.branch !== null &&
+              (yield* gitWorkflow.currentBranch(worktreePath)) === thread.branch
+                ? {
+                    threadId: group[0]!.id,
+                    projectId: group[0]!.projectId,
+                    repository,
+                    worktreePath,
+                    branch: thread.branch,
+                    commit: head.commitSha,
+                  }
+                : null;
+            // Saved before the final checks, so they look at the checkout as it was saved.
+            if (reopening !== null && !(yield* worktreeRecovery.protect(reopening)))
+              return keep("an earlier cleanup saved a commit that is not in this worktree");
             const gitlinks: Gitlink[] = [];
             const finalChanges = yield* localChangesReason(
               worktreePath,
@@ -2797,8 +2817,9 @@ const make = Effect.gen(function* () {
               const changes = yield* localChangesReason(worktreePath, settings);
               if (changes !== null) return keep(changes);
             }
-            const repository = yield* worktreeRepository(worktreePath);
             const adminDir = yield* worktreeAdminDir(worktreePath);
+            if (reopening !== null && !(yield* worktreeRecovery.stillProtected(reopening)))
+              return keep("commit or its saved copy changed since check");
             yield* removeLinkedWorktree({
               operation: "StorageCleanup.cleanupGit",
               cwd: repository,
@@ -2813,7 +2834,7 @@ const make = Effect.gen(function* () {
             yield* gitManager.invalidateStatus(project.workspaceRoot);
             // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.
             yield* Effect.logInfo("storage cleanup removed worktree", { threadId: thread.id });
-          }),
+          }).pipe(Effect.scoped),
         );
       }).pipe(
         Effect.catch((error) =>

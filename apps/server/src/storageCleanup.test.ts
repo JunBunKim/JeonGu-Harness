@@ -4173,6 +4173,126 @@ describe("worktrees kept for local changes", () => {
   );
 });
 
+describe("the commit a cleaned thread reopens on", () => {
+  const setUpWorktree = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const fixture = yield* cleanupFixture(undefined, sql);
+    const { fs, repo, worktree, command } = fixture;
+    yield* fs.writeFileString(`${worktree}/tracked.txt`, "thread work\n");
+    yield* command(worktree, ["commit", "-am", "thread work"]);
+    // What a project's setup leaves in every worktree.
+    yield* fs.makeDirectory(`${worktree}/node_modules/dependency`, { recursive: true });
+    yield* fs.writeFileString(`${worktree}/node_modules/dependency/index.js`, "");
+    yield* fs.makeDirectory(`${worktree}/dist`);
+    yield* fs.writeFileString(`${worktree}/dist/setup-done`, "");
+    const commit = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout.trim();
+    const saved = Effect.all({
+      rows: sql`
+        SELECT thread_id, project_id, repository, worktree_path, branch, commit_sha
+        FROM jeongu_worktree_recoveries
+      `,
+      ref: command(repo, [
+        "for-each-ref",
+        "--format=%(objectname)",
+        "refs/t3/worktree-recovery/",
+      ]).pipe(Effect.map((result) => result.stdout.trim())),
+    });
+    return { ...fixture, sql, commit, saved };
+  });
+
+  it.live("is recorded and outlives the branch once a set-up worktree is removed", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, repo, worktree, command, setPolicy, commit, saved } =
+          yield* setUpWorktree;
+        setPolicy("any-local-files");
+        expect((yield* service.runNow).entries[0]).toMatchObject({
+          outcome: "kept",
+          reason: "Has ignored files (dist/)",
+        });
+        expect(yield* saved).toEqual({ rows: [], ref: "" });
+
+        setPolicy(DEFAULT_SERVER_SETTINGS.storageCleanup.worktreeKeepWhen);
+        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+        expect(yield* fs.exists(worktree)).toBe(false);
+        expect(yield* saved).toEqual({
+          rows: [
+            {
+              thread_id: "thread-1",
+              project_id: "project-1",
+              repository: (yield* Path.Path).resolve(repo),
+              worktree_path: (yield* Path.Path).resolve(worktree),
+              branch: "feature",
+              commit_sha: commit,
+            },
+          ],
+          ref: commit,
+        });
+        yield* command(repo, ["branch", "-D", "feature"]);
+        yield* command(repo, ["reflog", "expire", "--expire=now", "--all"]);
+        yield* command(repo, ["gc", "--prune=now"]);
+        expect((yield* command(repo, ["show", `${commit}:tracked.txt`])).stdout).toBe(
+          "thread work\n",
+        );
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live.each([
+    ["the record cannot be written", "failed", "Could not save the commit this thread reopens on."],
+    ["Git cannot keep the commit", "failed", "Could not save the commit this thread reopens on."],
+    ["the thread commits meanwhile", "kept", "Commit or its saved copy changed since check"],
+    [
+      "it would replace a commit saved earlier",
+      "kept",
+      "An earlier cleanup saved a commit that is not in this worktree",
+    ],
+  ] as const)("keeps the worktree when %s", ([failure, outcome, reason]) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        let commitsMeanwhile = failure === "the thread commits meanwhile";
+        const { service, sql, fs, repo, worktree, command, commit, saved } =
+          yield* setUpWorktree.pipe(
+            Effect.provideService(GitVcsDriver.GitVcsDriver, {
+              ...git,
+              execute: (input) =>
+                Effect.gen(function* () {
+                  const result = yield* git.execute(input);
+                  if (commitsMeanwhile && input.args.includes("update-ref")) {
+                    commitsMeanwhile = false;
+                    yield* git.execute({
+                      ...input,
+                      args: ["commit", "--allow-empty", "-m", "late"],
+                    });
+                  }
+                  return result;
+                }),
+            }),
+          );
+        let expected: Effect.Success<typeof saved> = { rows: [], ref: "" };
+        if (failure === "the record cannot be written") {
+          yield* sql`
+            CREATE TRIGGER refuse_recovery BEFORE INSERT ON jeongu_worktree_recoveries
+            BEGIN SELECT RAISE(ABORT, 'refused'); END
+          `;
+        } else if (failure === "Git cannot keep the commit") {
+          yield* command(repo, ["update-ref", "refs/t3/worktree-recovery", "HEAD"]);
+        } else if (failure === "it would replace a commit saved earlier") {
+          expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+          expected = yield* saved;
+          expect(expected.ref).toBe(commit);
+          // The branch comes back from another base, so nothing else holds the saved commit.
+          yield* command(repo, ["worktree", "add", "-B", "feature", worktree, "main"]);
+        }
+        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome, reason });
+        expect(yield* fs.exists(`${worktree}/tracked.txt`)).toBe(true);
+        expect(yield* saved).toEqual(expected);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+});
+
 describe("settled worktree rechecks", () => {
   it.effect.each(["autoResumeLimitedThreads"] as const)(
     "keeps a usage-limited checkout when %s is enabled during measurement",
