@@ -2974,7 +2974,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         h.claude
           .requestToolPermission({
             toolName: "Bash",
-            toolInput: { command: "rm -rf build" },
+            toolInput: { command: "npm run build" },
             toolUseID,
             agentID: "cleaner",
           })

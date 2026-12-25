@@ -5,6 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeTimers from "node:timers";
 
 import {
   childrenOf,
@@ -18,6 +19,13 @@ import {
 } from "./fixtures/shared-checkout.ts";
 import { inspectDependencies, recordDependencies } from "./readiness.ts";
 import { lockedId, sharedPackagePaths, type JsonMap } from "./shared-store.ts";
+
+// A test timeout alone cannot end this file: children a hung test left running keep it open.
+// oxlint-disable-next-line effecttsgo/global-timers -- node:test runs before Effect is available.
+NodeTimers.setTimeout(() => {
+  process.stderr.write("shared-store.node-test.ts stopped itself after 3 minutes.\n");
+  process.exit(1);
+}, 180_000).unref();
 
 const SHARED = { shared: true, peer: "1.0.0" };
 const RECEIPT = "node_modules/.jeongu-dependencies.json";
@@ -641,12 +649,12 @@ NodeTest.test(
 
     // Ending a queued install leaves nothing to repair, so the next attempt just queues again.
     const cancelled = cli.start(three, RUNNER, install);
-    await cancelled.said("Busy on this PC: setup");
+    await cancelled.said("Busy on this PC: shared packages");
     await cancelled.stop();
     for (const name of ["setup-running", "setup-failed"])
       NodeAssert.equal(marker(three, name), false, name);
     const queued = cli.start(three, RUNNER, install);
-    await queued.said("Busy on this PC: setup");
+    await queued.said("Busy on this PC: shared packages");
 
     const readers = [cli.start(one, RUNNER, TASK), cli.start(one, "worktree-checks.ts")];
     for (const reader of readers) await reader.said("Busy on this PC: shared packages");
@@ -656,6 +664,25 @@ NodeTest.test(
     for (const checkout of [two, three]) NodeAssert.equal(marker(checkout, "setup-done"), true);
   },
 );
+
+NodeTest.test("a shared install starts beside a running test, and other jobs wait", async () => {
+  using home = createHome();
+  using cli = commandLine(home);
+  const install = ["--allow-install", ...TASK];
+  const running = cli.start(home.checkout("tests", SHARED), "hold.ts", ["test"]);
+  await running.said("admitted");
+  const shared = cli.start(home.checkout("shared", SHARED), RUNNER, install);
+  const outcome = await Promise.race([shared.closed, shared.said("Busy on this PC")]);
+  NodeAssert.equal(outcome, 0, shared.output());
+
+  const own = cli.start(home.checkout("own", { shared: false, peer: "1.0.0" }), RUNNER, install);
+  await own.said("Busy on this PC: test/check");
+  await own.stop();
+  const build = cli.start(home.checkout("build", SHARED), "hold.ts", ["build"]);
+  await build.said("Busy on this PC: test/check");
+  await build.stop();
+  await running.stop();
+});
 
 NodeTest.test("starts are spaced out, and a waiting setup goes before new tests", async () => {
   using home = createHome();

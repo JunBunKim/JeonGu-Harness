@@ -77,6 +77,8 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
   hostEnvironment: NodeJS.ProcessEnv,
 ) {
   const baseEnvironment: NodeJS.ProcessEnv = {
+    // Claude Code moves a longer command to the background and tells the agent. It does not stop it.
+    BASH_MAX_TIMEOUT_MS: "180000",
     ...hostEnvironment,
     CLAUDE_CODE_ENTRYPOINT: "t3-code",
     // Undocumented. Without it Claude Code does not declare MCP Apps support to MCP servers, and

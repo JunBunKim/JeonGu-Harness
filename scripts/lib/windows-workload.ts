@@ -11,7 +11,8 @@ import * as NodeTimersPromises from "node:timers/promises";
 const exclusiveKinds = ["setup", "build"] as const;
 // Checkouts on older commits still hold jobs with these names, so they count as active too.
 const concurrentKinds = ["test", "check"] as const;
-type Kind = (typeof exclusiveKinds | typeof concurrentKinds)[number];
+// "install" uses the shared store, whose own lock keeps installs apart. "setup" fills a private one.
+type Kind = (typeof exclusiveKinds | typeof concurrentKinds)[number] | "install";
 const CONCURRENT_SLOTS = 4;
 const slots = Array.from({ length: CONCURRENT_SLOTS }, (_, index) => "slot-" + index);
 const workloadJobs = [...exclusiveKinds, ...slots, ...concurrentKinds];
@@ -179,13 +180,10 @@ function sample(api: ReturnType<typeof kernel>) {
 function startMonitor(api: ReturnType<typeof kernel>, root: string) {
   const policy = configureMemory(root, () => sample(api));
   policy.current(true);
-  let last = performance.now();
   // oxlint-disable-next-line effecttsgo/global-timers -- This unref'ed bootstrap watchdog must run before Effect is available.
   const watch = NodeTimers.setInterval(() => {
     try {
-      if (performance.now() - last > 3000) throw new Error("Windows memory reading expired.");
       policy.current();
-      last = performance.now();
     } catch (cause) {
       process.stderr.write(
         (cause instanceof Error ? cause.message : "Unavailable Windows memory reading.") + "\n",
@@ -218,7 +216,11 @@ export async function waitForAdmission(attempt: () => string | undefined, signal
     if (performance.now() - start >= WAIT_MS)
       throw new Error("JeonGu workload still busy after 10 minutes (" + busy + ").");
     if (!waiting && busy !== "admission") {
-      process.stderr.write("JeonGu is waiting up to 10 minutes. Busy on this PC: " + busy + ".\n");
+      process.stderr.write(
+        "JeonGu is waiting up to 10 minutes. Busy on this PC: " +
+          busy +
+          ". It starts by itself. Don't stop, retry or wrap this command.\n",
+      );
       waiting = true;
     }
     await NodeTimersPromises.setTimeout(150, undefined, { signal });

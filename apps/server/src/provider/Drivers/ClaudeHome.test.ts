@@ -81,11 +81,13 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         const instance = [
           { name: "CLAUDE_CODE_ENTRYPOINT", value: "instance", sensitive: false },
           { name: "CLAUDE_EFFORT", value: "low", sensitive: false },
+          { name: "BASH_MAX_TIMEOUT_MS", value: "900000", sensitive: false },
         ];
 
         expect(
           yield* mergeClaudeProcessEnvironment({ homePath, enabled: true }, undefined, host),
         ).toEqual({
+          BASH_MAX_TIMEOUT_MS: "180000",
           CLAUDE_CODE_ENTRYPOINT: "t3-code",
           CLAUDE_CODE_MCP_APPS_HOST: "1",
           KEEP: "1",
@@ -93,6 +95,7 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         expect(
           yield* mergeClaudeProcessEnvironment({ homePath, enabled: true }, instance, host),
         ).toEqual({
+          BASH_MAX_TIMEOUT_MS: "900000",
           CLAUDE_CODE_ENTRYPOINT: "instance",
           CLAUDE_CODE_MCP_APPS_HOST: "1",
           CLAUDE_EFFORT: "low",
