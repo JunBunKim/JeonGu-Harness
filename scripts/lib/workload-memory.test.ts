@@ -2,8 +2,10 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import { shouldCheckMarketing } from "../run-workload.ts";
+import { admit, waitForAdmission } from "./windows-workload.ts";
 import {
   chooseWorkers,
   configureMemory,
@@ -164,5 +166,92 @@ describe("workload-memory", () => {
       }),
     );
     expect(() => policy.measuredTest("sample.test.ts")).toThrow(/No pressure-free/);
+  });
+});
+
+describe("workload admission", () => {
+  const roomy = { physical: 12_288, commit: 16_384 };
+  const none = { physical: 0, commit: 0 };
+
+  it.each([
+    ["starts the first job without the overlap reserve", "test", [], none, { join: "slot-0" }],
+    ["overlaps another checkout", "check", ["slot-0", "wt-b"], roomy, { join: "slot-1" }],
+    ["reuses the first slot", "test", ["slot-1", "wt-b"], roomy, { join: "slot-0" }],
+    [
+      "waits below 12 GiB RAM",
+      "test",
+      ["slot-0"],
+      { ...roomy, physical: 12_287 },
+      { busy: "memory" },
+    ],
+    [
+      "waits below 16 GiB commit",
+      "test",
+      ["slot-0"],
+      { ...roomy, commit: 16_383 },
+      { busy: "memory" },
+    ],
+    ["caps concurrent jobs at two", "test", ["slot-0", "slot-1"], roomy, { busy: "test/check" }],
+    ["counts jobs from older commits", "test", ["slot-0", "check"], roomy, { busy: "test/check" }],
+    ["never shares a checkout", "check", ["slot-0", "wt-a"], roomy, { busy: "this checkout" }],
+    ["waits for build", "check", ["build", "wt-b"], roomy, { busy: "build" }],
+    ["builds alone", "build", [], none, { join: "build" }],
+    ["holds a build for a slot", "build", ["slot-1", "wt-b"], roomy, { busy: "test/check" }],
+    ["holds setup for an older test", "setup", ["test"], roomy, { busy: "test/check" }],
+  ] as const)("%s", (_, kind, active, reading, expected) => {
+    expect(admit(kind, "wt-a", new Set<string>(active), () => reading)).toEqual(expected);
+  });
+
+  it("keeps waiting until 10 minutes have passed", async () => {
+    let now = 0;
+    using _now = vi.spyOn(performance, "now").mockImplementation(() => now);
+    using _stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const attempts = [1, 599_999, 600_000];
+
+    await expect(
+      waitForAdmission(() => {
+        now = attempts.shift() ?? Number.NaN;
+        return "memory";
+      }),
+    ).rejects.toThrow("JeonGu workload still busy after 10 minutes (memory).");
+    expect(attempts).toEqual([]);
+  });
+});
+
+describe("shouldCheckMarketing", () => {
+  const root = NodePath.resolve("checkout");
+
+  it.each([
+    [],
+    ["--fix"],
+    ["."],
+    [""],
+    ["packages/"],
+    ["../other/file.ts"],
+    ["package.json"],
+    ["apps/marketing/src/pages/index.astro"],
+    ["apps\\docs"],
+    ["packages/shared/src/path.ts"],
+    ["apps/server/src/bin.ts", "vite.config.ts"],
+    ["--", "tsconfig.json"],
+  ])("runs for %j", (...args) => {
+    expect(shouldCheckMarketing(args, root)).toBe(true);
+  });
+
+  it.each([
+    ["apps/server/src/bin.ts"],
+    ["--fix", "apps/web/src", "scripts/lib/windows-workload.ts"],
+    ["--", "packages/contracts/src/index.ts"],
+    ["--no-lint", "--", "-odd/file.ts"],
+    ["packages/shared-extra/src/index.ts"],
+    [NodePath.join(root, "apps", "desktop", "src", "main.ts")],
+  ])("skips for %j", (...args) => {
+    expect(shouldCheckMarketing(args, root)).toBe(false);
+  });
+
+  it("resolves paths from the working directory", () => {
+    const cwd = NodePath.join(root, "apps", "server");
+    expect(shouldCheckMarketing(["src/bin.ts"], root, cwd)).toBe(false);
+    expect(shouldCheckMarketing(["../marketing/src"], root, cwd)).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Windows bootstrap must work before the checkout has dependencies.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodeTimers from "node:timers";
@@ -7,8 +8,15 @@ import * as NodePath from "node:path";
 import { configureMemory } from "./workload-memory.ts";
 import * as NodeTimersPromises from "node:timers/promises";
 
-const kinds = ["test", "check", "setup", "build"] as const;
-type Kind = (typeof kinds)[number];
+const exclusiveKinds = ["setup", "build"] as const;
+// Checkouts on older commits still hold jobs with these names, so they count as active too.
+const concurrentKinds = ["test", "check"] as const;
+type Kind = (typeof exclusiveKinds | typeof concurrentKinds)[number];
+const CONCURRENT_SLOTS = 2;
+const slots = Array.from({ length: CONCURRENT_SLOTS }, (_, index) => "slot-" + index);
+const workloadJobs = [...exclusiveKinds, ...slots, ...concurrentKinds];
+const overlapHeadroomMiB = { physical: 12 * 1024, commit: 16 * 1024 } as const;
+const WAIT_MS = 600_000;
 type Argument = number | bigint | Buffer;
 
 // Node 26's built-in FFI is newer than the workspace Node typings.
@@ -46,45 +54,81 @@ function requireSuccess(value: number | bigint, operation: string) {
     throw new Error("JeonGu could not verify Windows workload ownership (" + operation + ").");
 }
 
-function attempt(api: ReturnType<typeof kernel>, prefix: string, kind: Kind) {
+/** Picks the job a workload joins, or names what it has to wait for. */
+export function admit(
+  kind: Kind,
+  checkout: string,
+  active: ReadonlySet<string>,
+  read: () => { physical: number; commit: number },
+): { join: string } | { busy: string } {
+  const exclusive = exclusiveKinds.find((job) => active.has(job));
+  if (exclusive) return { busy: exclusive };
+  if (active.has(checkout)) return { busy: "this checkout" };
+  const concurrent = [...slots, ...concurrentKinds].filter((job) => active.has(job)).length;
+  if (exclusiveKinds.some((job) => job === kind))
+    return concurrent > 0 ? { busy: "test/check" } : { join: kind };
+  const slot = slots.find((job) => !active.has(job));
+  if (concurrent >= CONCURRENT_SLOTS || !slot) return { busy: "test/check" };
+  if (concurrent > 0) {
+    const { physical, commit } = read();
+    if (!(physical >= overlapHeadroomMiB.physical && commit >= overlapHeadroomMiB.commit))
+      return { busy: "memory" };
+  }
+  return { join: slot };
+}
+
+function attempt(api: ReturnType<typeof kernel>, prefix: string, kind: Kind, checkout: string) {
   const name = (part: string) => Buffer.from(prefix + part + "\0", "utf16le");
   const mutex = api.CreateMutexW(0n, 0, name("admission"));
   requireSuccess(mutex, "mutex");
   const state = api.WaitForSingleObject(mutex, 0);
-  // WAIT_ABANDONED transfers ownership too. Still inspect all four jobs.
+  // WAIT_ABANDONED transfers ownership too. Still inspect every job.
   const acquired = state === 0 || state === 128;
+  const handles = new Map<string, bigint>();
+  const open = (job: string) => {
+    const handle = handles.get(job) ?? api.CreateJobObjectW(0n, name(job));
+    requireSuccess(handle, "job");
+    handles.set(job, handle);
+    return handle;
+  };
   try {
     if (state === 258) return "admission";
     if (!acquired) throw new Error("Cannot acquire the Windows workload mutex.");
     const self = api.GetCurrentProcess();
     const membership = Buffer.alloc(4);
-    const accounting = Buffer.alloc(48);
-    // Inspect the requested kind last, so admission and assignment share the same handle.
-    for (const other of [...kinds.filter((k) => k !== kind), kind]) {
-      const job = api.CreateJobObjectW(0n, name(other));
-      requireSuccess(job, "job");
-      let owner = false;
-      try {
-        requireSuccess(api.IsProcessInJob(self, job, membership), "membership");
-        if (membership.readUInt32LE() !== 0) return;
-        requireSuccess(
-          api.QueryInformationJobObject(job, 1, accounting, accounting.length, 0n),
-          "accounting",
-        );
-        // TotalProcesses also covers a dying job with no active processes yet to be reaped.
-        if (accounting.readUInt32LE(36) !== 0) return other;
-        if (other !== kind) continue;
-        const limits = Buffer.alloc(144);
-        limits.writeUInt32LE(0x2000, 16); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        requireSuccess(api.SetInformationJobObject(job, 9, limits, limits.length), "kill on close");
-        requireSuccess(api.AssignProcessToJobObject(job, self), "assignment");
-        // The OS owns this non-inheritable handle until process exit, including crashes.
-        owner = true;
-      } finally {
-        if (!owner) requireSuccess(api.CloseHandle(job), "release job");
-      }
+    for (const job of workloadJobs) {
+      requireSuccess(api.IsProcessInJob(self, open(job), membership), "membership");
+      if (membership.readUInt32LE() !== 0) return;
     }
+    const checkoutHandle = open(checkout);
+    const accounting = Buffer.alloc(48);
+    const active = new Set<string>();
+    for (const [job, handle] of handles) {
+      requireSuccess(
+        api.QueryInformationJobObject(handle, 1, accounting, accounting.length, 0n),
+        "accounting",
+      );
+      // TotalProcesses also covers a dying job with no active processes yet to be reaped.
+      if (accounting.readUInt32LE(36) !== 0) active.add(job);
+    }
+    // Memory is read under the mutex, so two starts cannot both claim the same headroom.
+    const admission = admit(kind, checkout, active, () => sample(api));
+    if ("busy" in admission) return admission.busy;
+    const workload = open(admission.join);
+    // Only the workload job kills on close. If its assignment fails, closing both handles must not end this process.
+    requireSuccess(api.AssignProcessToJobObject(checkoutHandle, self), "checkout assignment");
+    const limits = Buffer.alloc(144);
+    limits.writeUInt32LE(0x2000, 16); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    requireSuccess(
+      api.SetInformationJobObject(workload, 9, limits, limits.length),
+      "kill on close",
+    );
+    requireSuccess(api.AssignProcessToJobObject(workload, self), "assignment");
+    // The OS owns these non-inheritable handles until process exit, including crashes.
+    handles.delete(checkout);
+    handles.delete(admission.join);
   } finally {
+    for (const handle of handles.values()) requireSuccess(api.CloseHandle(handle), "release job");
     if (acquired) requireSuccess(api.ReleaseMutex(mutex), "release mutex");
     requireSuccess(api.CloseHandle(mutex), "release handle");
   }
@@ -125,6 +169,34 @@ function startMonitor(api: ReturnType<typeof kernel>, root: string) {
   return policy;
 }
 
+function checkoutJob(root: string) {
+  let path = root;
+  try {
+    path = NodeFS.realpathSync.native(root);
+  } catch {
+    // An unresolvable root still identifies this checkout.
+  }
+  const hash = NodeCrypto.createHash("sha256").update(path.toLowerCase()).digest("hex");
+  return "wt-" + hash.slice(0, 16);
+}
+
+export async function waitForAdmission(attempt: () => string | undefined, signal?: AbortSignal) {
+  const start = performance.now();
+  let waiting = false;
+  for (;;) {
+    signal?.throwIfAborted();
+    const busy = attempt();
+    if (!busy) return;
+    if (performance.now() - start >= WAIT_MS)
+      throw new Error("JeonGu workload still busy after 10 minutes (" + busy + ").");
+    if (!waiting && busy !== "admission") {
+      process.stderr.write("JeonGu is waiting up to 10 minutes. Busy on this PC: " + busy + ".\n");
+      waiting = true;
+    }
+    await NodeTimersPromises.setTimeout(150, undefined, { signal });
+  }
+}
+
 export async function enterWorkload(kind: Kind, signal?: AbortSignal) {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Bootstrap runs before Effect and HostProcess are available.
   const { platform, arch } = process;
@@ -135,21 +207,11 @@ export async function enterWorkload(kind: Kind, signal?: AbortSignal) {
     .update(NodeOS.userInfo().homedir.toLowerCase())
     .digest("hex");
   const api = kernel();
-  const start = performance.now();
-  let waiting = false;
-  for (;;) {
-    signal?.throwIfAborted();
-    if (performance.now() - start >= 60_000)
-      throw new Error("JeonGu workload still busy after 60 seconds.");
-    const busy = attempt(api, "Global\\JeonGu-work-" + id + "-", kind);
-    if (!busy) {
-      const root = NodePath.resolve(import.meta.dirname, "../..");
-      return startMonitor(api, root);
-    }
-    if (!waiting && busy !== "admission") {
-      process.stderr.write("Waiting for JeonGu " + busy + " on this PC (up to 60 seconds).\n");
-      waiting = true;
-    }
-    await NodeTimersPromises.setTimeout(150, undefined, { signal });
-  }
+  const root = NodePath.resolve(import.meta.dirname, "../..");
+  const checkout = checkoutJob(root);
+  await waitForAdmission(
+    () => attempt(api, "Global\\JeonGu-work-" + id + "-", kind, checkout),
+    signal,
+  );
+  return startMonitor(api, root);
 }
