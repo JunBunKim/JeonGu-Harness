@@ -7,7 +7,8 @@
 // A dependency change also gets the unused-patch install check below. CI still
 // runs the full test suites and the jobs listed in the summary.
 //
-//   vp run check:changed                  compare against the closest merge base with any remote main
+//   vp run check:changed                  compare against the closest merge base with any remote main,
+//                                         or with local main too when there is no origin remote
 //   vp run check:changed <ref>            compare against the merge base with <ref>
 //   vp run check:changed --compact        only print failing/timed-out step output plus summary
 //   vp run check:changed --format         format changed files before running checks (opt-in)
@@ -299,12 +300,17 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
   root: string,
   explicitRef: Option.Option<string>,
 ) {
-  const candidates = Option.isSome(explicitRef)
-    ? [{ ref: explicitRef.value, rev: explicitRef.value }]
-    : (yield* gitLines(root, ["remote"])).map((name) => ({
-        ref: name + "/main",
-        rev: "refs/remotes/" + name + "/main",
-      }));
+  const candidates: Array<{ ref: string; rev: string }> = [];
+  if (Option.isSome(explicitRef)) {
+    candidates.push({ ref: explicitRef.value, rev: explicitRef.value });
+  } else {
+    const remotes = yield* gitLines(root, ["remote"]);
+    for (const name of remotes) {
+      candidates.push({ ref: name + "/main", rev: "refs/remotes/" + name + "/main" });
+    }
+    // Without origin, no remote carries this repository's own main.
+    if (!remotes.includes("origin")) candidates.push({ ref: "main", rev: "refs/heads/main" });
+  }
   let closest: { ref: string; base: string; ahead: number } | undefined;
   for (const { ref, rev } of candidates) {
     const base = yield* git(root, ["merge-base", "HEAD", rev]).pipe(
@@ -318,7 +324,7 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
     if (ahead === 0) break;
   }
   if (!closest) {
-    const tried = candidates.map(({ ref }) => ref).join(", ") || "a remote main";
+    const tried = candidates.map(({ ref }) => ref).join(", ");
     return yield* Effect.fail(
       "check:changed: no merge base with " + tried + ". Run git fetch or pass a ref.",
     );

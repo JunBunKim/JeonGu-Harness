@@ -3,17 +3,21 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect } from "vite-plus/test";
 import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
   changedInputCategories,
   compactStepOutput,
+  comparisonBase,
   runSteps,
   type InputCategoryDigests,
   type Step,
@@ -136,6 +140,68 @@ const env = {
     ]),
   ),
 };
+
+// A slice one commit off local main, which is one commit ahead of every remote main.
+const sliceFixture = Effect.fn("sliceFixture")(function* (remotes: ReadonlyArray<string>) {
+  const root = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+  const git = (...args: Array<string>) =>
+    NodeChildProcess.execFileSync("git", args, { cwd: root, encoding: "utf8", env }).trim();
+  const commit = (message: string) => {
+    git("commit", "--allow-empty", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-b", "main");
+  const remoteMain = commit("remote main");
+  for (const remote of remotes) {
+    git("remote", "add", remote, "https://example.invalid/" + remote);
+    git("update-ref", "refs/remotes/" + remote + "/main", remoteMain);
+  }
+  const localMain = commit("local main");
+  git("checkout", "-q", "-b", "slice");
+  commit("slice");
+  return { root, remoteMain, localMain };
+});
+
+describe("comparisonBase", () => {
+  it.effect("compares a fork without origin against its local main", () =>
+    Effect.gen(function* () {
+      const { root, localMain } = yield* sliceFixture(["upstream"]);
+      assert.deepStrictEqual(yield* comparisonBase(root, Option.none()), {
+        ref: "main",
+        base: localMain,
+        ahead: 1,
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("ignores a local main that is ahead when origin exists", () =>
+    Effect.gen(function* () {
+      const { root, remoteMain } = yield* sliceFixture(["origin", "upstream"]);
+      assert.deepStrictEqual(yield* comparisonBase(root, Option.none()), {
+        ref: "origin/main",
+        base: remoteMain,
+        ahead: 2,
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("uses an explicit ref over both defaults", () =>
+    Effect.gen(function* () {
+      const fork = yield* sliceFixture(["upstream"]);
+      assert.deepStrictEqual(yield* comparisonBase(fork.root, Option.some("upstream/main")), {
+        ref: "upstream/main",
+        base: fork.remoteMain,
+        ahead: 2,
+      });
+      const clone = yield* sliceFixture(["origin"]);
+      assert.deepStrictEqual(yield* comparisonBase(clone.root, Option.some("main")), {
+        ref: "main",
+        base: clone.localMain,
+        ahead: 1,
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
 
 function launcherFixture() {
   const root = NodeFS.realpathSync(
