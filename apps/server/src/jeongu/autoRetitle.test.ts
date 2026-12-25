@@ -488,7 +488,7 @@ describe("EventSink-transactional background auto-retitler", () => {
     let nextTitle = "Shifted Topic";
     const h = makeHarness((input) => {
       seen.push(input.message);
-      return Effect.succeed({ title: nextTitle });
+      return Effect.succeed({ title: nextTitle, declined: nextTitle === "Title withheld" });
     });
     return Effect.gen(function* () {
       const x = yield* makeOps;
@@ -574,7 +574,7 @@ describe("EventSink-transactional background auto-retitler", () => {
       assert.equal(seen.length, 1);
       const tNoop = yield* x.seed("t:noop", "Keep Me", false);
       const rNoop = yield* x.addRun(tNoop, "r:noop:2", 2, "NoopTurn", { a: "AN2" });
-      for (const same of ["Keep Me", "New thread"] as const) {
+      for (const same of ["Keep Me", "New thread", "Title withheld"] as const) {
         const beforeCalls = seen.length;
         nextTitle = same;
         yield* x.auto(tNoop, rNoop);
