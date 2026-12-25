@@ -447,6 +447,18 @@ describe("queued task operation access", () => {
   });
 });
 
+it("leaves an Interrogate chat in Interrogate when it sends", async () => {
+  setOperateGrant("secondary", true);
+  appAtomRegistry.set(state.threadShells, [{ ...state.thread, interactionMode: "plan" }]);
+  // Messages queued by an older version of the app still carry the default mode.
+  await state.manager.enqueue(message({ interactionMode: "default" }));
+  await runDrain();
+  expect(state.start).toHaveBeenCalledWith(
+    expect.objectContaining({ input: expect.objectContaining({ interactionMode: "plan" }) }),
+  );
+  expect(state.interaction).not.toHaveBeenCalled();
+});
+
 describe("queued task launches", () => {
   const queuedTask = (creation: Partial<NonNullable<QueuedThreadMessage["creation"]>> = {}) =>
     message({
