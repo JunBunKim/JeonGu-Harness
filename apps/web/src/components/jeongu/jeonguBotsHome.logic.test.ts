@@ -62,6 +62,13 @@ describe("jeonguBotsHome.logic", () => {
     const filtered = Home.homeStage(GROUPS, sources, B);
     expect(filtered.rows.map((r) => r.project?.projectKey)).toEqual(["ig", undefined]);
     expect(filtered.idle).toEqual([]);
+    const quiet = [A, B].map((env) => ({ env, runs: [], questions: [] }));
+    const links = (...args: [typeof quiet, EnvironmentId | null]) =>
+      Object.fromEntries(Home.homeStage(GROUPS, ...args).idle.map((p) => [p.projectKey, p.search]));
+    const shorts = { env: A, root: "c:\\work\\shorts" };
+    expect(links(quiet, null)).toEqual({ ig: {}, shorts });
+    expect(links(quiet.slice(0, 1), null)).toEqual({ ig: {}, shorts });
+    expect(links(quiet, B)).toEqual({ ig: { env: B, root: "/work/ig" } });
     expect(Home.shouldShowAllBoard([])).toBe(false);
   });
 

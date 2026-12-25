@@ -27,6 +27,16 @@ function BotProjectPage() {
       />
     );
   const live = project.memberProjects.filter((m) => m.archivedAt == null && !m.isScratch);
+  const onCheckout = (member: { environmentId: string; workspaceRoot: string }) =>
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        env: member.environmentId,
+        root: member.workspaceRoot,
+        run: undefined,
+        thread: undefined,
+      }),
+    });
   if (!bot)
     return (
       <JeonGuTeamRoomView
@@ -36,16 +46,7 @@ function BotProjectPage() {
         members={live}
         lens={lens ?? "room"}
         initialRun={run}
-        onCheckout={(member) =>
-          void navigate({
-            search: (prev) => ({
-              ...prev,
-              env: member.environmentId,
-              root: member.workspaceRoot,
-              run: undefined,
-            }),
-          })
-        }
+        onCheckout={onCheckout}
         onLens={(next, runId) =>
           void navigate({
             search: (prev) => ({
@@ -61,11 +62,12 @@ function BotProjectPage() {
     );
   return (
     <JeonGuSpecialistView
-      key={JSON.stringify([project.projectKey, bot, env ?? null, root ?? null, thread ?? null])}
+      key={JSON.stringify([project.projectKey, bot])}
       projectKey={project.projectKey}
       displayName={project.displayName}
       botId={bot}
       members={live}
+      onCheckout={onCheckout}
       initialEnv={env}
       initialRoot={root}
       initialThread={thread}

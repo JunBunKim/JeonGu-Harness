@@ -30,7 +30,6 @@ import { isElectron } from "../../env";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { randomUUID } from "../../lib/utils";
-import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -39,7 +38,6 @@ import type { Bot } from "../team/team.logic";
 import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import * as Review from "../workflows/reviewCard.logic";
@@ -49,7 +47,9 @@ import type { WorkflowPaneTab } from "../workflows/workflowPane.logic";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
 import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination";
+import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
+import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
 import { assignedBot, ReadyCard, RunCard, TeamHeading } from "./JeonGuTeamRoomCards";
 import * as Room from "./jeonguTeamRoom.logic";
 
@@ -689,15 +689,9 @@ export function JeonGuTeamRoomView(p: {
   readonly initialEnv?: string | undefined;
   readonly initialRoot?: string | undefined;
 }) {
-  const [sidebar, { presentationById }] = [useSidebar(), useEnvironments()];
-  const keyOf = (m: Member) => `${m.environmentId}\0${normPath(m.workspaceRoot)}`;
-  const pinnedKey =
-    p.initialEnv && p.initialRoot ? `${p.initialEnv}\0${normPath(p.initialRoot)}` : null;
-  const activeKey = pinnedKey ?? (p.members[0] ? keyOf(p.members[0]) : null);
-  const member = p.members.find((m) => keyOf(m) === activeKey) ?? null;
-  const labelOf = (m: Member) =>
-    `${presentationById.get(m.environmentId)?.entry.target.label ?? m.environmentId} · ${m.workspaceRoot}`;
-  const showPicker = p.members.length > 1 || (p.members.length > 0 && !member);
+  const sidebar = useSidebar();
+  const checkout = resolveSpecialistCheckout(p.members, p.initialEnv, p.initialRoot);
+  const { member } = checkout;
   const panel = useJeonGuPanel(false);
   const restore = () => {
     clearSidebarAutoTuck();
@@ -728,11 +722,11 @@ export function JeonGuTeamRoomView(p: {
           render={
             <Link
               to="/bots/setup"
-              search={
-                member
-                  ? { project: p.projectKey, env: member.environmentId, root: member.workspaceRoot }
-                  : { project: p.projectKey }
-              }
+              search={{
+                project: p.projectKey,
+                env: member?.environmentId ?? p.initialEnv,
+                root: member?.workspaceRoot ?? p.initialRoot,
+              }}
             />
           }
         >
@@ -752,32 +746,7 @@ export function JeonGuTeamRoomView(p: {
           </Button>
         ))}
       </div>
-      {showPicker && activeKey && (
-        <div className="border-b px-4 py-1">
-          <Select
-            value={activeKey}
-            onValueChange={(v) => {
-              const next = p.members.find((m) => keyOf(m) === v);
-              if (next) p.onCheckout(next);
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-auto max-w-44 min-w-0 sm:max-w-60"
-              aria-label="Checkout"
-            >
-              <SelectValue>{member ? labelOf(member) : "Disconnected checkout"}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup alignItemWithTrigger={false}>
-              {p.members.map((m) => (
-                <SelectItem key={keyOf(m)} value={keyOf(m)}>
-                  {labelOf(m)}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-      )}
+      <JeonGuCheckoutPicker members={p.members} checkout={checkout} onCheckout={p.onCheckout} />
     </>
   );
   return (
@@ -785,7 +754,7 @@ export function JeonGuTeamRoomView(p: {
       {!member && header([])}
       {member ? (
         <TeamRoomBody
-          key={`${keyOf(member)}:${member.id}`}
+          key={`${checkoutKey(member)}:${member.id}`}
           header={header}
           panel={panel}
           projectKey={p.projectKey}
@@ -796,7 +765,9 @@ export function JeonGuTeamRoomView(p: {
         />
       ) : (
         <p className="p-4 text-xs text-muted-foreground">
-          The selected workspace checkout is not currently active.
+          {checkout.status === "choose"
+            ? "This project is open in more than one place. Choose a computer to see its team."
+            : "The selected workspace checkout is not currently active."}
         </p>
       )}
     </SidebarInset>

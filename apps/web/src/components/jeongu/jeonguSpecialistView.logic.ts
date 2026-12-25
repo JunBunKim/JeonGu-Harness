@@ -158,15 +158,24 @@ export function buildEnforcementPolicyTags(enf: WorkflowEnforcementStatus): stri
   ];
 }
 
-export function resolveSpecialistCheckout<
-  M extends { readonly environmentId: EnvironmentId; readonly workspaceRoot: string },
->(members: ReadonlyArray<M>, pickedKey: string | null, initialEnv?: string, initialRoot?: string) {
-  const keyOf = (m: M) => `${m.environmentId}\0${normPath(m.workspaceRoot)}`;
-  const pinnedKey = initialEnv && initialRoot ? `${initialEnv}\0${normPath(initialRoot)}` : null;
-  const pinned = members.some((m) => keyOf(m) === pinnedKey);
-  const selected = pinned ? pinnedKey : (pickedKey ?? pinnedKey);
-  const activeKey = selected ?? (members[0] ? keyOf(members[0]) : null);
-  const member = members.find((m) => keyOf(m) === activeKey) ?? null;
-  const showPicker = !pinned && (members.length > 1 || (members.length > 0 && !member));
-  return { keyOf, activeKey, member, showPicker };
+type Checkout = { readonly environmentId: string; readonly workspaceRoot: string };
+export const checkoutKey = (c: Checkout) => `${c.environmentId}\0${normPath(c.workspaceRoot)}`;
+
+/** Never substitutes a checkout: several unnamed ones must be chosen, a missing one is refused. */
+export function resolveSpecialistCheckout<M extends Checkout>(
+  members: ReadonlyArray<M>,
+  env?: string,
+  root?: string,
+) {
+  const matches = members.filter(
+    (m) =>
+      (!env || m.environmentId === env) && (!root || normPath(m.workspaceRoot) === normPath(root)),
+  );
+  const member = (env && root) || members.length === 1 ? (matches[0] ?? null) : null;
+  const status: "resolved" | "choose" | "disconnected" = member
+    ? "resolved"
+    : matches.length > 0
+      ? "choose"
+      : "disconnected";
+  return { status, member, showPicker: members.length > 1 || (members.length > 0 && !member) };
 }

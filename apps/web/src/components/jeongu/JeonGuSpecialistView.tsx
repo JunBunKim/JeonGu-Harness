@@ -9,7 +9,6 @@ import * as Option from "effect/Option";
 import { ArrowLeftIcon, ChevronRightIcon, PauseIcon, PlayIcon } from "lucide-react";
 import { useContext, useRef, useState, type ReactNode } from "react";
 import { isElectron } from "../../env";
-import { useEnvironments } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -20,11 +19,11 @@ import * as Team from "../team/team.logic";
 import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
+import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
 import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
@@ -311,6 +310,7 @@ type SpecialistProps = {
   readonly displayName: string;
   readonly botId: string;
   readonly members: ReadonlyArray<Member>;
+  readonly onCheckout: (member: Member) => void;
   readonly initialEnv?: string | undefined;
   readonly initialRoot?: string | undefined;
   readonly initialThread?: string | undefined;
@@ -319,20 +319,16 @@ type SpecialistProps = {
 export function JeonGuSpecialistView(p: SpecialistProps) {
   const sidebar = useSidebar();
   const panel = useJeonGuPanel(false);
-  const { presentationById } = useEnvironments();
-  const [pickedKey, setPickedKey] = useState<string | null>(null);
-  const { keyOf, activeKey, member, showPicker } = Spec.resolveSpecialistCheckout(
-    p.members,
-    pickedKey,
-    p.initialEnv,
-    p.initialRoot,
-  );
-  const label = (m: Member) =>
-    `${presentationById.get(m.environmentId)?.entry.target.label ?? m.environmentId} · ${m.workspaceRoot}`;
+  const checkout = Spec.resolveSpecialistCheckout(p.members, p.initialEnv, p.initialRoot);
+  const { member } = checkout;
   const params = { projectKey: p.projectKey };
-  const search = member ? { env: member.environmentId, root: member.workspaceRoot } : {};
+  const search = {
+    env: member?.environmentId ?? p.initialEnv,
+    root: member?.workspaceRoot ?? p.initialRoot,
+  };
   const backLink = <Link to="/bots/$projectKey" params={params} search={search} />;
-  const bodyKey = JSON.stringify([activeKey, member?.id, p.botId, p.initialThread]);
+  const checkoutId = member && [Spec.checkoutKey(member), member.id];
+  const bodyKey = JSON.stringify([checkoutId, p.botId, p.initialThread]);
   const restore = () => {
     clearSidebarAutoTuck();
     sidebar.setOpen(true);
@@ -357,26 +353,7 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
           <span className="@max-md:sr-only">Back to Team Room</span>
         </Button>
       </WorkspacePageHeader>
-      {showPicker && activeKey && (
-        <div className="flex shrink-0 items-center gap-2 border-b bg-muted/15 px-4 py-1.5">
-          <Select value={activeKey} onValueChange={(v) => v !== null && setPickedKey(v)}>
-            <SelectTrigger
-              size="sm"
-              className="w-auto max-w-44 min-w-0 sm:max-w-60"
-              aria-label="Checkout"
-            >
-              <SelectValue>{member ? label(member) : "Disconnected checkout"}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup alignItemWithTrigger={false}>
-              {p.members.map((m) => (
-                <SelectItem key={keyOf(m)} value={keyOf(m)}>
-                  {label(m)}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-      )}
+      <JeonGuCheckoutPicker members={p.members} checkout={checkout} onCheckout={p.onCheckout} />
     </>
   );
   return (
@@ -386,7 +363,11 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
         <SpecialistBody key={bodyKey} {...p} member={member} panel={panel} header={header} />
       ) : (
         <Preview.SpecialistMsg
-          text="The pinned workspace checkout is not currently active in this project."
+          text={
+            checkout.status === "choose"
+              ? "This project is open in more than one place. Choose a computer to see this bot."
+              : "The pinned workspace checkout is not currently active in this project."
+          }
           pad
         />
       )}

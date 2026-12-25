@@ -79,7 +79,7 @@ export function SidebarTeams(props: {
     select: ({ params, search }) => (params.projectKey === props.projectKey ? search : undefined),
   });
   const checkout = selected?.bot
-    ? resolveSpecialistCheckout(active, null, selected.env, selected.root).member
+    ? resolveSpecialistCheckout(active, selected.env, selected.root).member
     : null;
   return (
     <>

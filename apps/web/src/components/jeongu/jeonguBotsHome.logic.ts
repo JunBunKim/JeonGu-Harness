@@ -129,14 +129,17 @@ export function homeStage(
 ) {
   const visible = sources.filter((s) => !filter || s.env === filter);
   const roots = new Map<string, { projectKey: string; displayName: string; root: string }>();
-  const idle = new Map<string, { env: EnvironmentId; root: string }>();
+  const idle = new Map<string, { env?: EnvironmentId; root?: string }>();
   for (const { archived, isScratch, projectKey, displayName, memberProjects } of groups) {
     if (archived || isScratch) continue;
-    for (const { environmentId, workspaceRoot, archivedAt, isScratch } of memberProjects) {
-      if (archivedAt || isScratch || !visible.some((s) => s.env === environmentId)) continue;
+    const live = memberProjects.filter(
+      (m) => !m.archivedAt && !m.isScratch && (!filter || m.environmentId === filter),
+    );
+    for (const { environmentId, workspaceRoot } of live) {
+      if (!visible.some((s) => s.env === environmentId)) continue;
       const root = normPath(workspaceRoot);
       roots.set(`${environmentId}\0${root}`, { projectKey, displayName, root });
-      idle.set(projectKey, { env: environmentId, root });
+      idle.set(projectKey, live.length > 1 ? {} : { env: environmentId, root });
     }
   }
   const rows = visible.flatMap(({ env, runs, questions }) => {

@@ -152,7 +152,7 @@ function projectTile(p: Project, active: boolean, header?: ReactElement, expande
 function ActiveProject({ project, live }: { project: Project; live: Members }) {
   const match = useMatch({ from: "/_chat/bots/$projectKey", shouldThrow: false });
   const { env, root } = match?.search ?? {};
-  const member = resolveSpecialistCheckout(live, null, env, root).member ?? live[0]!;
+  const member = resolveSpecialistCheckout(live, env, root).member ?? live[0]!;
   const place = { environmentId: member.environmentId, cwd: member.workspaceRoot };
   const [expanded, setExpanded] = useState(false);
   const bots = useProjectTeam(place).filter((m) => m.kind === "bot");
