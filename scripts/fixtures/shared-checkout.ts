@@ -55,6 +55,18 @@ const settings = Object.fromEntries(names.map((name) => [name, process.env[name]
 process.stdout.write(JSON.stringify({ args: process.argv.slice(2), settings }));
 `;
 
+// Fixture jobs must not queue behind this PC's real jobs, block them, or depend on its free memory.
+const ISOLATE: [live: string, isolated: (base: string) => string][] = [
+  [`"Global\\\\JeonGu-work-"`, (base) => JSON.stringify(`Local\\${NodePath.basename(base)}-`)],
+  ["physical: 12 * 1024, commit: 16 * 1024", () => "physical: 0, commit: 0"],
+];
+// Holds a job of the requested kind until the test ends it.
+const HOLD = `import { enterWorkload } from "./lib/windows-workload.ts";
+await enterWorkload(process.argv[2]);
+process.stdout.write("admitted");
+process.stdin.resume();
+`;
+
 /** A cycle, a patch, a build script, a peer, an alias, platform packages and a local folder. */
 export const lockedPackages = (peer: string): Record<string, Package> => ({
   [`vite-plus@1.9.0(peer@${peer})`]: {
@@ -295,16 +307,27 @@ export function install(checkout: string, layout: Layout): void {
 
 /** Stands in for `vp i`: records what the runner passed, then installs what the test asked for. */
 export function runInstaller(): void {
-  const { INSTALL_LOG = "", INSTALL_LAYOUT = "" } = process.env;
+  const { INSTALL_LOG = "", INSTALL_LAYOUT = "", INSTALL_GATE } = process.env;
   const settings = Object.entries(process.env).filter(([name]) => /^pnpm_config_/iu.test(name));
   const { JEONGU_INSTALL_OWNER, VP_GIT_HOOKS } = process.env;
+  const owner = NodeFS.readFileSync(".t3/setup-running", "utf8").trim();
   write(INSTALL_LOG, {
     args: process.argv.slice(1).map((arg, index) => (index ? arg : NodePath.basename(arg))),
     settings: Object.fromEntries(settings),
-    owned: JEONGU_INSTALL_OWNER === String(process.ppid),
+    owned: JEONGU_INSTALL_OWNER === owner && owner === String(process.ppid),
     VP_GIT_HOOKS,
   });
-  install(process.cwd(), JSON.parse(INSTALL_LAYOUT) as Layout);
+  const layout = JSON.parse(INSTALL_LAYOUT) as Layout;
+  install(process.cwd(), layout);
+  if (!INSTALL_GATE) return;
+  // pnpm keeps a temporary folder like this in a shared package while it works.
+  const vite = placesOf(process.cwd(), layout).get(`vite-plus@1.9.0(peer@${layout.peer})`) ?? "";
+  const temporary = NodePath.join(vite, "node_modules/.pnpm-8f44a58b");
+  NodeFS.mkdirSync(temporary, { recursive: true });
+  process.stdout.write("installing");
+  const idle = new Int32Array(new SharedArrayBuffer(4));
+  while (NodeFS.existsSync(INSTALL_GATE)) Atomics.wait(idle, 0, 0, 20);
+  NodeFS.rmdirSync(temporary);
 }
 
 /** Creates a folder with a private LOCALAPPDATA and a repository that can hold linked checkouts. */
@@ -348,6 +371,16 @@ export function createHome() {
         },
       ))
         NodeFS.copyFileSync(NodePath.join(SCRIPTS, file), at(`scripts/${file}`));
+      const lib = (file: string) =>
+        NodeFS.readFileSync(NodePath.join(SCRIPTS, "lib", file), "utf8");
+      let workload = lib("windows-workload.ts");
+      for (const [live, isolated] of ISOLATE) {
+        if (workload.split(live).length !== 2) throw new Error(`Cannot isolate ${live}`);
+        workload = workload.replace(live, () => isolated(base));
+      }
+      write(at("scripts/lib/windows-workload.ts"), workload);
+      write(at("scripts/lib/workload-memory.ts"), lib("workload-memory.ts"));
+      write(at("scripts/hold.ts"), HOLD);
       // The stand-in vp.exe is Node, so `vp.exe i` runs this file.
       const fixture = NodeURL.pathToFileURL(import.meta.filename).href;
       write(at("i"), `import(${JSON.stringify(fixture)}).then((it) => it.runInstaller());\n`);

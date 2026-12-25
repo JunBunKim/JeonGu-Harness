@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { lockStore } from "./lib/windows-workload.ts";
 import { inspectDependencies } from "./readiness.ts";
 import { isInside, sharedStore, usesSharedStore } from "./shared-store.ts";
 
@@ -93,7 +94,18 @@ export function setupStatus() {
   return marker(done) ? "pending verification" : "deferred";
 }
 
-function staged() {
+/** Another checkout's install briefly changes shared packages, so only a failure under the store lock is real. */
+export async function inspectInstall(signal?: AbortSignal) {
+  try {
+    return inspectDependencies(root);
+  } catch (cause) {
+    if (!usesSharedStore(root)) throw cause;
+    using _store = await lockStore(sharedStore(root), signal);
+    return inspectDependencies(root);
+  }
+}
+
+async function staged() {
   checkWorktree();
   const status = setupStatus();
   if (status === "running" || status === "starting") {
@@ -103,7 +115,7 @@ function staged() {
   const modules = NodePath.join(root, "node_modules");
   const vp = NodePath.join(modules, "vite-plus", "bin", "vp");
   // Tools outside the checkout run only if the whole install, links included, matches its lockfile.
-  const shared = usesSharedStore(root) && inspectDependencies(root) === "ready";
+  const shared = usesSharedStore(root) && (await inspectInstall()) === "ready";
   const packages = shared
     ? NodePath.join(sharedStore(root), "links")
     : NodePath.join(modules, ".pnpm");
@@ -140,7 +152,7 @@ if (import.meta.main === undefined)
   throw new Error("Use the Node version specified in package.json.");
 if (import.meta.main) {
   try {
-    process.exitCode = staged();
+    process.exitCode = await staged();
   } catch (error) {
     process.stderr.write(
       `Commit stopped. ${error instanceof Error ? error.message : String(error)}\n`,

@@ -3,10 +3,12 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { enterWorkload, lockStore } from "./lib/windows-workload.ts";
 import {
   checkWorktree,
   done,
   failed,
+  inspectInstall,
   managedWindowsWorktree,
   marker,
   recovery,
@@ -16,9 +18,12 @@ import {
   setupStatus,
 } from "./worktree-checks.ts";
 import { inspectDependencies, recordDependencies } from "./readiness.ts";
-import { sharedInstallSettings, usesSharedStore } from "./shared-store.ts";
+import { sharedInstallSettings, sharedStore, usesSharedStore } from "./shared-store.ts";
 
 const localVp = NodePath.join(root, "node_modules", "vite-plus", "bin", "vp");
+// Internal steps of one authorized install. Only this script starts them.
+const QUEUE = "--internal-queue-install";
+const INSTALL = "--internal-own-install";
 
 function busy() {
   const status = setupStatus();
@@ -65,7 +70,7 @@ async function execute(
   file: string,
   args: string[],
   signal: AbortSignal,
-  { install = false, cwd = root } = {},
+  { install = false, step = false, cwd = root } = {},
 ) {
   signal.throwIfAborted();
   const env =
@@ -88,7 +93,7 @@ async function execute(
     cwd,
     env,
     shell: false,
-    stdio: install ? ["ignore", "inherit", "inherit"] : "inherit",
+    stdio: install || step ? ["ignore", "inherit", "inherit"] : "inherit",
   });
   const forceStop = () => {
     if (!child.pid || child.exitCode !== null || child.signalCode) return;
@@ -105,7 +110,8 @@ async function execute(
   const cancel = () => {
     if (install) return forceStop();
     // Ctrl+C already reaches the foreground task. Allow dev --share's 10s unmap and process teardown.
-    if (signal.reason !== "SIGINT") {
+    // An install step also hears the console close. Let it stop pnpm and record the failure.
+    if (signal.reason !== "SIGINT" && !step) {
       if (process.platform === "win32") return forceStop();
       child.kill(signal.reason === "SIGHUP" ? "SIGHUP" : "SIGTERM");
     }
@@ -128,15 +134,22 @@ async function execute(
 
 async function verifyOutcome(signal: AbortSignal) {
   if (busy()) await waitForOwner(signal);
-  if (inspectDependencies(root) !== "ready") throw new Error(recovery);
+  if ((await inspectInstall(signal)) !== "ready") throw new Error(recovery);
 }
 
-async function prepare(authorized: boolean, signal: AbortSignal) {
+const runStep = (step: string, signal: AbortSignal) =>
+  execute(process.execPath, [import.meta.filename, step], signal, { step: true });
+
+/**
+ * Installs in two processes. The first waits for the exclusive setup job and only watches memory. The
+ * second inherits that job, so its long synchronous checks cannot stall the watch, and ends with it.
+ */
+async function prepare(authorized: boolean, signal: AbortSignal, owner = false) {
   checkWorktree();
   if (busy() || marker(done)) return verifyOutcome(signal);
   // Another caller can start installing between checking the marker and reading the metadata.
   try {
-    if (inspectDependencies(root) === "ready" && !busy()) return;
+    if ((await inspectInstall(signal)) === "ready" && !busy()) return;
   } catch (cause) {
     if (!busy() && !marker(done)) throw cause;
     return verifyOutcome(signal);
@@ -147,8 +160,15 @@ async function prepare(authorized: boolean, signal: AbortSignal) {
       "Missing dependencies. If installation is authorized, put --allow-install before your task.",
     );
   // Refuse a wrong store or conflicting pnpm settings before recording a failed setup.
-  if (usesSharedStore(root)) sharedInstallSettings(process.env, root);
+  const shared = usesSharedStore(root);
+  if (shared) sharedInstallSettings(process.env, root);
+  if (!owner) {
+    if ((await runStep(QUEUE, signal)) !== 0) throw new Error("Setup did not finish.");
+    return;
+  }
 
+  // Nothing is recorded until the install can start, so a cancelled wait leaves nothing to repair.
+  using _store = shared ? await lockStore(sharedStore(root), signal) : undefined;
   NodeFS.mkdirSync(dir, { recursive: true });
   signal.throwIfAborted();
   try {
@@ -178,6 +198,14 @@ async function prepare(authorized: boolean, signal: AbortSignal) {
 }
 
 export async function run(args: string[], signal: AbortSignal) {
+  if (args[0] === QUEUE) {
+    await enterWorkload("setup", signal);
+    return runStep(INSTALL, signal);
+  }
+  if (args[0] === INSTALL) {
+    await prepare(true, signal, true);
+    return 0;
+  }
   const authorized = args[0] === "--allow-install";
   const task = authorized ? args.slice(1) : args;
   let cwd = root;

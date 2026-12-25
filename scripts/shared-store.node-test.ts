@@ -465,7 +465,34 @@ function commandLine(home: ReturnType<typeof createHome>, layout = SHARED) {
     INSTALL_LAYOUT: JSON.stringify(layout),
     T3CODE_PROJECT_ROOT: NodePath.join(home.base, "seed"),
   };
+  const started: NodeChildProcess.ChildProcess[] = [];
   return {
+    /** Starts a script without waiting for it, unlike `run`. */
+    start(checkout: string, script: string, args: string[] = [], extra = {}) {
+      const path = NodePath.join(checkout, "scripts", script);
+      const child = NodeChildProcess.spawn(process.execPath, [path, ...args], {
+        cwd: checkout,
+        env: { ...env, ...extra },
+      });
+      started.push(child);
+      let output = "";
+      const streams = [child.stdout, child.stderr];
+      for (const stream of streams) stream.on("data", (chunk) => (output += String(chunk)));
+      // Fires only after every descendant sharing these streams has exited too.
+      const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+      const said = (text: string) =>
+        new Promise<void>((resolve, reject) => {
+          const check = () => output.includes(text) && resolve();
+          for (const stream of streams) stream.on("data", check);
+          child.once("close", () => reject(new Error(`Never said "${text}": ${output}`)));
+          check();
+        });
+      const stop = () => (child.kill(), closed);
+      return { closed, said, stop, output: () => output };
+    },
+    [Symbol.dispose]() {
+      for (const child of started) child.kill();
+    },
     run(checkout: string, script: string, args: string[] = [], extra = {}) {
       const path = NodePath.join(checkout, "scripts", script);
       const { status, stdout, stderr } = NodeChildProcess.spawnSync(
@@ -593,6 +620,67 @@ NodeTest.test("a checkout that never asked to share installs without store setti
   const result = run(one, RUNNER, ["--allow-install", ...TASK]);
   NodeAssert.equal(result.status, 0, result.stderr);
   NodeAssert.deepEqual(installer().settings, { pnpm_config_verify_deps_before_run: "error" });
+});
+
+NodeTest.test(
+  "installs take turns, and ready checkouts wait out their temporary files",
+  async () => {
+    using home = createHome();
+    const [one = "", two = "", three = ""] = ["one", "two", "three"].map((name) =>
+      home.checkout(name, SHARED),
+    );
+    using cli = commandLine(home);
+    const install = ["--allow-install", ...TASK];
+    const ready = cli.run(one, RUNNER, install);
+    NodeAssert.equal(ready.status, 0, ready.stderr);
+
+    const gate = NodePath.join(home.base, "gate");
+    NodeFS.writeFileSync(gate, "");
+    const first = cli.start(two, RUNNER, install, { INSTALL_GATE: gate });
+    await first.said("installing");
+
+    // Ending a queued install leaves nothing to repair, so the next attempt just queues again.
+    const cancelled = cli.start(three, RUNNER, install);
+    await cancelled.said("Busy on this PC: setup");
+    await cancelled.stop();
+    for (const name of ["setup-running", "setup-failed"])
+      NodeAssert.equal(marker(three, name), false, name);
+    const queued = cli.start(three, RUNNER, install);
+    await queued.said("Busy on this PC: setup");
+
+    const readers = [cli.start(one, RUNNER, TASK), cli.start(one, "worktree-checks.ts")];
+    for (const reader of readers) await reader.said("Busy on this PC: shared packages");
+    NodeFS.unlinkSync(gate);
+    for (const job of [first, queued, ...readers])
+      NodeAssert.equal(await job.closed, 0, job.output());
+    for (const checkout of [two, three]) NodeAssert.equal(marker(checkout, "setup-done"), true);
+  },
+);
+
+NodeTest.test("starts are spaced out, and a waiting setup goes before new tests", async () => {
+  using home = createHome();
+  using cli = commandLine(home);
+  const job = (name: string, kind: string) =>
+    cli.start(home.checkout(name, SHARED), "hold.ts", [kind]);
+  const one = job("one", "test");
+  await one.said("admitted");
+  const two = job("two", "check");
+  await two.said("admitted");
+  const three = job("three", "test");
+  await three.said("Busy on this PC: another starting test/check");
+  await two.stop();
+  await three.said("admitted");
+
+  const setup = job("setup", "setup");
+  await setup.said("Busy on this PC: test/check");
+  const later = job("later", "test");
+  await later.said("Busy on this PC: a waiting setup/build");
+  await one.stop();
+  await three.stop();
+  await setup.said("admitted");
+  NodeAssert.doesNotMatch(later.output(), /admitted/);
+  await setup.stop();
+  await later.said("admitted");
 });
 
 NodeTest.test("commit checks run shared tools only from a verified checkout", () => {

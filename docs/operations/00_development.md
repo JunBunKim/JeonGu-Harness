@@ -42,10 +42,22 @@ An `exit $LASTEXITCODE` on the interrupted command line won't run.
 & (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts --dir apps/mobile-nitro run start
 ```
 
-The runner checks this checkout and waits for a running setup. If packages are missing and you already have
-permission to install, put `--allow-install` before the task (before `--dir` if present), as in
+The runner checks this checkout and waits for a running setup. If packages are missing, put
+`--allow-install` before the task (before `--dir` if present), as in
 `& (./scripts/worktree.cmd node) scripts/run-with-dependencies.ts --allow-install run dev`.
-An initial install can still use substantial memory.
+This has standing approval in a linked worktree when all of these hold:
+
+- `.t3/shared-dependencies` exists.
+- `pnpm-lock.yaml` matches `main` (`git diff --quiet main -- pnpm-lock.yaml`).
+- `.t3` has no `setup-failed` and no stale `setup-running`.
+
+Stop and ask for main, a checkout without the shared store, a lockfile edit, a nested install, or a failed
+or stale setup. Never run bare `vp i` here.
+
+An install runs as an exclusive `setup` job, so installs from different checkouts queue. Cancelling a queued
+install leaves nothing to repair. Stopping one that has started, including when memory runs low, needs an
+authorized repair. pnpm keeps temporary files in shared packages while it works, so a readiness check that
+fails in a shared checkout waits for the store and checks once more before it reports a problem.
 For failed, interrupted or stale setups, check the setup output and request an authorized repair
 or use a fresh worktree. Keep the markers and dependency directories intact. A receipt is bound to
 one checkout and branch. Switching branches can require a fresh checkout even when the lockfile matches.
@@ -54,8 +66,7 @@ run an authorized test or build through the runner and retry the commit after it
 Use a separately authorized ordinary clone to update dependencies and regenerate the lockfile.
 
 New checkouts can share package folders through a private store in `%LOCALAPPDATA%\JeonGu\pnpm-store`.
-This is off, and turning it on needs separate approval. Create the store folder and set
-`JEONGU_SHARED_DEPENDENCIES=1` for the Setup Worktree action. Setup records the choice in
+To turn this on, create the store folder and set `JEONGU_SHARED_DEPENDENCIES=1` for the Setup Worktree action. Setup records the choice in
 `.t3/shared-dependencies` before the first install. Delete that file to go back, but only while nothing
 is installed. Existing checkouts keep their own packages, and neither kind falls back to the other.
 In a shared checkout a direct `pnpm run` or `pnpm exec` stops with a settings mismatch. Use the runner.
@@ -139,7 +150,7 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 
 ### Windows worktree memory checks
 
-On Windows, root test runs, changed checks, checks and builds are scheduled per user across both the primary checkout and linked worktrees. Two test or check jobs can run at once if they come from different checkouts. The second waits until at least `12 GiB` physical RAM and `16 GiB` Windows commit are available. A checkout runs one job at a time, and `setup` and `build` jobs run alone. Every managed start requires at least `4 GiB` available physical RAM and `5 GiB` available Windows commit, and a 500 ms monitor stops the process if live headroom falls to `<= 3 GiB` RAM or `<= 4 GiB` commit. A waiting command names what is busy and gives up after 10 minutes. Press Ctrl+C to cancel. CI, custom test configs, manual installs, package-directory commands and raw test binaries are outside this scheduling path.
+On Windows, root test runs, changed checks, checks and builds are scheduled per user across both the primary checkout and linked worktrees. Four test or check jobs can run at once if they come from different checkouts. Each one after the first waits until at least `12 GiB` physical RAM and `16 GiB` Windows commit are available, then keeps the next overlapping start waiting for up to 15 seconds so its own memory use shows up first. A checkout runs one job at a time. `setup` and `build` jobs run alone, and no new test or check starts while one is waiting. Checkouts on commits from before these rules do not follow them until rebased. Every managed start requires at least `4 GiB` available physical RAM and `5 GiB` available Windows commit, and a 500 ms monitor stops the process if live headroom falls to `<= 3 GiB` RAM or `<= 4 GiB` commit. A waiting command names what is busy and gives up after 10 minutes. Press Ctrl+C to cancel. CI, custom test configs, manual installs, package-directory commands and raw test binaries are outside this scheduling path.
 
 Ordinary local commands (`vp test run`, `vp run check`, `vp run check:changed`, `vp run build`) fall back to `1` worker when `.t3/workload-budgets.json` is absent or lacks a matching entry after edits, provided live headroom meets the `4 GiB` / `5 GiB` start floor. Two workers and routed `repositoryCheck` tests (`measuredTest`) still require matched local measurements: in a separately authorized baseline run, use a Windows Job Object to measure peak job commit and sample the sum of private working sets across its processes. Match the machine, arguments and inputs. Use `workloadKey` from `scripts/lib/workload-memory.ts` with the stage name, its argument list and checkout root. Append `/1` or `/2` for the worker count. Keep the results in the checkout's ignored `.t3/workload-budgets.json` with these fields.
 

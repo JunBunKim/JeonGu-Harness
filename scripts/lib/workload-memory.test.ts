@@ -191,15 +191,45 @@ describe("workload admission", () => {
       { ...roomy, commit: 16_383 },
       { busy: "memory" },
     ],
-    ["caps concurrent jobs at two", "test", ["slot-0", "slot-1"], roomy, { busy: "test/check" }],
-    ["counts jobs from older commits", "test", ["slot-0", "check"], roomy, { busy: "test/check" }],
+    ["fills a fourth slot", "test", ["slot-0", "slot-1", "slot-2"], roomy, { join: "slot-3" }],
+    [
+      "caps concurrent jobs at four, counting older commits",
+      "test",
+      ["slot-0", "slot-1", "slot-2", "check"],
+      roomy,
+      { busy: "test/check" },
+    ],
+    [
+      "spaces out overlapping starts",
+      "test",
+      ["slot-0", "ramp"],
+      roomy,
+      { busy: "another starting test/check" },
+    ],
+    ["starts a first job during a ramp", "test", ["ramp"], none, { join: "slot-0" }],
+    [
+      "lets a waiting build go before a new test",
+      "test",
+      ["slot-0", "turn"],
+      roomy,
+      { busy: "a waiting setup/build" },
+    ],
+    [
+      "gives one exclusive job the next turn",
+      "setup",
+      ["turn"],
+      roomy,
+      { busy: "a waiting setup/build" },
+    ],
     ["never shares a checkout", "check", ["slot-0", "wt-a"], roomy, { busy: "this checkout" }],
     ["waits for build", "check", ["build", "wt-b"], roomy, { busy: "build" }],
     ["builds alone", "build", [], none, { join: "build" }],
     ["holds a build for a slot", "build", ["slot-1", "wt-b"], roomy, { busy: "test/check" }],
     ["holds setup for an older test", "setup", ["test"], roomy, { busy: "test/check" }],
   ] as const)("%s", (_, kind, active, reading, expected) => {
-    expect(admit(kind, "wt-a", new Set<string>(active), () => reading)).toEqual(expected);
+    const jobs = new Set<string>(active);
+    const claimRamp = () => !jobs.has("ramp");
+    expect(admit(kind, "wt-a", jobs, () => reading, claimRamp)).toEqual(expected);
   });
 
   it("keeps waiting until 10 minutes have passed", async () => {

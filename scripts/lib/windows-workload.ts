@@ -12,11 +12,13 @@ const exclusiveKinds = ["setup", "build"] as const;
 // Checkouts on older commits still hold jobs with these names, so they count as active too.
 const concurrentKinds = ["test", "check"] as const;
 type Kind = (typeof exclusiveKinds | typeof concurrentKinds)[number];
-const CONCURRENT_SLOTS = 2;
+const CONCURRENT_SLOTS = 4;
 const slots = Array.from({ length: CONCURRENT_SLOTS }, (_, index) => "slot-" + index);
 const workloadJobs = [...exclusiveKinds, ...slots, ...concurrentKinds];
 const overlapHeadroomMiB = { physical: 12 * 1024, commit: 16 * 1024 } as const;
 const WAIT_MS = 600_000;
+// A new job needs about this long to claim its memory, so the next overlapping start waits to see it.
+const RAMP_MS = 15_000;
 type Argument = number | bigint | Buffer;
 
 // Node 26's built-in FFI is newer than the workspace Node typings.
@@ -54,46 +56,66 @@ function requireSuccess(value: number | bigint, operation: string) {
     throw new Error("JeonGu could not verify Windows workload ownership (" + operation + ").");
 }
 
+/** Takes a named mutex without waiting and returns its release. A process that exits gives its mutexes up. */
+function tryMutex(api: ReturnType<typeof kernel>, name: string) {
+  const mutex = api.CreateMutexW(0n, 0, Buffer.from(name + "\0", "utf16le"));
+  requireSuccess(mutex, "mutex");
+  const state = api.WaitForSingleObject(mutex, 0);
+  // WAIT_ABANDONED transfers ownership too.
+  if (state === 0 || state === 128)
+    return () => {
+      requireSuccess(api.ReleaseMutex(mutex), "release mutex");
+      requireSuccess(api.CloseHandle(mutex), "release handle");
+    };
+  requireSuccess(api.CloseHandle(mutex), "release handle");
+  if (state !== 258) throw new Error("Cannot acquire the Windows workload mutex.");
+}
+
+const isExclusive = (kind: Kind) => exclusiveKinds.some((job) => job === kind);
+
 /** Picks the job a workload joins, or names what it has to wait for. */
 export function admit(
   kind: Kind,
   checkout: string,
   active: ReadonlySet<string>,
   read: () => { physical: number; commit: number },
+  claimRamp: () => boolean,
 ): { join: string } | { busy: string } {
   const exclusive = exclusiveKinds.find((job) => active.has(job));
   if (exclusive) return { busy: exclusive };
   if (active.has(checkout)) return { busy: "this checkout" };
+  if (active.has("turn")) return { busy: "a waiting setup/build" };
   const concurrent = [...slots, ...concurrentKinds].filter((job) => active.has(job)).length;
-  if (exclusiveKinds.some((job) => job === kind))
-    return concurrent > 0 ? { busy: "test/check" } : { join: kind };
+  if (isExclusive(kind)) return concurrent > 0 ? { busy: "test/check" } : { join: kind };
   const slot = slots.find((job) => !active.has(job));
   if (concurrent >= CONCURRENT_SLOTS || !slot) return { busy: "test/check" };
   if (concurrent > 0) {
     const { physical, commit } = read();
     if (!(physical >= overlapHeadroomMiB.physical && commit >= overlapHeadroomMiB.commit))
       return { busy: "memory" };
+    if (!claimRamp()) return { busy: "another starting test/check" };
   }
   return { join: slot };
 }
 
-function attempt(api: ReturnType<typeof kernel>, prefix: string, kind: Kind, checkout: string) {
-  const name = (part: string) => Buffer.from(prefix + part + "\0", "utf16le");
-  const mutex = api.CreateMutexW(0n, 0, name("admission"));
-  requireSuccess(mutex, "mutex");
-  const state = api.WaitForSingleObject(mutex, 0);
-  // WAIT_ABANDONED transfers ownership too. Still inspect every job.
-  const acquired = state === 0 || state === 128;
+function attempt(
+  api: ReturnType<typeof kernel>,
+  prefix: string,
+  kind: Kind,
+  checkout: string,
+  claimTurn: () => boolean,
+) {
+  const releaseAdmission = tryMutex(api, prefix + "admission");
+  if (!releaseAdmission) return "admission";
   const handles = new Map<string, bigint>();
   const open = (job: string) => {
-    const handle = handles.get(job) ?? api.CreateJobObjectW(0n, name(job));
+    const handle =
+      handles.get(job) ?? api.CreateJobObjectW(0n, Buffer.from(prefix + job + "\0", "utf16le"));
     requireSuccess(handle, "job");
     handles.set(job, handle);
     return handle;
   };
   try {
-    if (state === 258) return "admission";
-    if (!acquired) throw new Error("Cannot acquire the Windows workload mutex.");
     const self = api.GetCurrentProcess();
     const membership = Buffer.alloc(4);
     for (const job of workloadJobs) {
@@ -111,8 +133,15 @@ function attempt(api: ReturnType<typeof kernel>, prefix: string, kind: Kind, che
       // TotalProcesses also covers a dying job with no active processes yet to be reaped.
       if (accounting.readUInt32LE(36) !== 0) active.add(job);
     }
+    if (!claimTurn()) active.add("turn");
+    const claimRamp = () => {
+      const release = tryMutex(api, prefix + "ramp");
+      // oxlint-disable-next-line effecttsgo/global-timers -- Bootstrap runs before Effect is available. An exit frees the mutex sooner.
+      if (release) NodeTimers.setTimeout(release, RAMP_MS).unref();
+      return release !== undefined;
+    };
     // Memory is read under the mutex, so two starts cannot both claim the same headroom.
-    const admission = admit(kind, checkout, active, () => sample(api));
+    const admission = admit(kind, checkout, active, () => sample(api), claimRamp);
     if ("busy" in admission) return admission.busy;
     const workload = open(admission.join);
     // Only the workload job kills on close. If its assignment fails, closing both handles must not end this process.
@@ -129,8 +158,7 @@ function attempt(api: ReturnType<typeof kernel>, prefix: string, kind: Kind, che
     handles.delete(admission.join);
   } finally {
     for (const handle of handles.values()) requireSuccess(api.CloseHandle(handle), "release job");
-    if (acquired) requireSuccess(api.ReleaseMutex(mutex), "release mutex");
-    requireSuccess(api.CloseHandle(mutex), "release handle");
+    releaseAdmission();
   }
 }
 
@@ -197,6 +225,18 @@ export async function waitForAdmission(attempt: () => string | undefined, signal
   }
 }
 
+/** Holds the store across one install. Other installs and failed readiness checks wait for it. */
+export async function lockStore(store: string, signal?: AbortSignal): Promise<Disposable> {
+  const api = kernel();
+  const id = NodeCrypto.createHash("sha256").update(store.toLowerCase()).digest("hex");
+  let release: ReturnType<typeof tryMutex>;
+  await waitForAdmission(() => {
+    release = tryMutex(api, "Global\\JeonGu-store-" + id);
+    return release ? undefined : "shared packages";
+  }, signal);
+  return { [Symbol.dispose]: () => release?.() };
+}
+
 export async function enterWorkload(kind: Kind, signal?: AbortSignal) {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Bootstrap runs before Effect and HostProcess are available.
   const { platform, arch } = process;
@@ -209,9 +249,19 @@ export async function enterWorkload(kind: Kind, signal?: AbortSignal) {
   const api = kernel();
   const root = NodePath.resolve(import.meta.dirname, "../..");
   const checkout = checkoutJob(root);
-  await waitForAdmission(
-    () => attempt(api, "Global\\JeonGu-work-" + id + "-", kind, checkout),
-    signal,
-  );
+  const prefix = "Global\\JeonGu-work-" + id + "-";
+  let turn: ReturnType<typeof tryMutex>;
+  // Setup and build keep their turn while they wait, so a stream of new tests cannot starve them.
+  const claimTurn = () => {
+    const claimed = turn ?? tryMutex(api, prefix + "turn");
+    if (isExclusive(kind)) turn = claimed;
+    else claimed?.();
+    return claimed !== undefined;
+  };
+  try {
+    await waitForAdmission(() => attempt(api, prefix, kind, checkout, claimTurn), signal);
+  } finally {
+    turn?.();
+  }
   return startMonitor(api, root);
 }
