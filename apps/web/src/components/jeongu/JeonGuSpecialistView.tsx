@@ -359,7 +359,12 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
           <span className="@max-md:sr-only">Back to Team Room</span>
         </Button>
       </WorkspacePageHeader>
-      <JeonGuCheckoutPicker members={p.members} checkout={checkout} onCheckout={p.onCheckout} />
+      <JeonGuCheckoutPicker
+        label={p.label}
+        members={p.members}
+        checkout={checkout}
+        onCheckout={p.onCheckout}
+      />
     </>
   );
   return (

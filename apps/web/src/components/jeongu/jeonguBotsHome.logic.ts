@@ -175,6 +175,13 @@ export function homeStage(
 export const checkoutPlace = (label: ProjectLabel | undefined, env: EnvironmentId, root: string) =>
   label?.checkoutPlaces.get(derivePhysicalProjectKeyFromPath(env, root));
 
+/** The computer of one checkout, told apart from the project's other checkouts. */
+export const checkoutComputer = (
+  label: ProjectLabel | undefined,
+  env: EnvironmentId,
+  root: string,
+) => label?.computers.get(derivePhysicalProjectKeyFromPath(env, root)) ?? env;
+
 const pinKey = (p: BotQuickDmPin) => `${p.environmentId}\0${normPath(p.workspaceRoot)}\0${p.botId}`;
 export const isBotQuickDmPinned = (pins: ReadonlyArray<BotQuickDmPin>, target: BotQuickDmPin) =>
   pins.some((p) => pinKey(p) === pinKey(target));

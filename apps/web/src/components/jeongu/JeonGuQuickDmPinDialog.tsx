@@ -9,6 +9,7 @@ import { useState } from "react";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
@@ -26,11 +27,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import * as Home from "./jeonguBotsHome.logic";
-import {
-  projectTileMonogram,
-  scopeAccent,
-  type ScopeRailProjectSource,
-} from "./jeonguScopeRail.logic";
+import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
 
 type Workspace = TeamPlace & { key: string; project: string; label: string };
 
@@ -72,7 +69,7 @@ const readTeam = Effect.fn("QuickDmPinDialog.readTeam")(function* (workspace: Wo
 });
 
 function teamScan(
-  groups: readonly ScopeRailProjectSource[],
+  groups: readonly SidebarProjectSnapshot[],
   environments: ReturnType<typeof useEnvironments>["presentationById"],
 ) {
   const labels = labelProjects(groups);
@@ -158,7 +155,7 @@ function PinRow({
   );
 }
 
-export function JeonGuQuickDmPinDialog({ groups }: { groups: readonly ScopeRailProjectSource[] }) {
+export function JeonGuQuickDmPinDialog({ groups }: { groups: readonly SidebarProjectSnapshot[] }) {
   const { presentationById } = useEnvironments();
   const pins = useClientSettings((s) => s.botQuickDmPins);
   // Snapshot connected workspaces once per opening so sidebar updates never restart the scan.

@@ -515,4 +515,26 @@ describe("labelProjects", () => {
     // Activity reorders the list. Labels and numbers stay with their project.
     expect(labelProjects(projects.toReversed())).toEqual(labels);
   });
+
+  it("numbers the computers of one project that share a name and path, the same everywhere", () => {
+    const [first, second, third] = ["pc-1", "pc-2", "pc-3"].map((id) => at("PC", "/Site", id));
+    const elsewhere = at("PC", "/Other", "pc-2");
+    const projects = [
+      { ...named("Site", third!, second!), projectKey: "site" },
+      { ...named("Other", first!, second!, elsewhere, at("PC #1", "/x")), projectKey: "other" },
+      { ...named("Plain", at("PC", "/a", "pc-1"), at("PC", "/b", "pc-2")), projectKey: "plain" },
+    ];
+    const computers = (key: string, from = projects) =>
+      Object.fromEntries(labelProjects(from).get(key)!.computers);
+    // `PC #1` is a real computer's name, so the numbers start at 2.
+    expect(computers("site")).toEqual({ "pc-2:/Site": "PC #3", "pc-3:/Site": "PC #4" });
+    expect(computers("other")).toEqual({
+      "pc-1:/Site": "PC #2",
+      "pc-2:/Site": "PC #3",
+      "pc-2:/Other": "PC",
+      "PC #1:/x": "PC #1",
+    });
+    expect(computers("plain")).toEqual({ "pc-1:/a": "PC", "pc-2:/b": "PC" });
+    expect(computers("site", projects.toReversed())).toEqual(computers("site"));
+  });
 });

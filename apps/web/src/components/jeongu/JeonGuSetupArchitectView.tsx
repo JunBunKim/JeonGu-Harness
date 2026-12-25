@@ -24,7 +24,7 @@ import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { checkoutPlace } from "./jeonguBotsHome.logic";
+import { checkoutComputer, checkoutPlace } from "./jeonguBotsHome.logic";
 import { JeonGuSetupApprovalCard, setupCommandError, sha256Hex } from "./JeonGuSetupApprovalCard";
 import { JeonGuSetupConfigCard, type SetupMakerRow } from "./JeonGuSetupConfigCard";
 import { JeonGuSetupScanCard } from "./JeonGuSetupScanCard";
@@ -289,8 +289,7 @@ export function JeonGuSetupArchitectView(p: {
           key: checkoutKey(member),
           label: `${g.displayName} · ${
             checkoutPlace(labels.get(g.projectKey), member.environmentId, member.workspaceRoot) ??
-            member.environmentLabel ??
-            member.environmentId
+            checkoutComputer(labels.get(g.projectKey), member.environmentId, member.workspaceRoot)
           } · ${member.workspaceRoot}`,
         })),
     );
@@ -315,7 +314,10 @@ export function JeonGuSetupArchitectView(p: {
 
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
-      <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
+      <WorkspacePageHeader
+        electron={isElectron}
+        className="h-auto! max-h-none! flex-wrap gap-2 border-b py-1.5"
+      >
         {!sidebar.open && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={() => sidebar.setOpen(true)}>
             <ChevronRightIcon className="size-3.5" />
@@ -336,9 +338,15 @@ export function JeonGuSetupArchitectView(p: {
               if (next) setPicked({ base, env: next.environmentId, root: next.workspaceRoot });
             }}
           >
-            <SelectTrigger size="sm" className="w-auto max-w-1/3 min-w-0" aria-label="Workspace">
+            <SelectTrigger
+              size="sm"
+              className="w-auto max-w-full min-w-0 max-sm:order-last sm:max-w-1/2"
+              aria-label="Workspace"
+            >
               <SelectValue>
-                {target?.label ?? (status === "choose" ? choose : "Workspace unavailable")}
+                <span className="block whitespace-normal wrap-anywhere">
+                  {target?.label ?? (status === "choose" ? choose : "Workspace unavailable")}
+                </span>
               </SelectValue>
             </SelectTrigger>
             <SelectPopup alignItemWithTrigger={false}>

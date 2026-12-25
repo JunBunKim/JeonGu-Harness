@@ -751,7 +751,12 @@ export function JeonGuTeamRoomView(p: {
           </Button>
         ))}
       </div>
-      <JeonGuCheckoutPicker members={p.members} checkout={checkout} onCheckout={p.onCheckout} />
+      <JeonGuCheckoutPicker
+        label={p.label}
+        members={p.members}
+        checkout={checkout}
+        onCheckout={p.onCheckout}
+      />
     </>
   );
   return (

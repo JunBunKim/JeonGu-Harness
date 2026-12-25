@@ -703,6 +703,11 @@ export interface ProjectLabel {
   readonly number: number | null;
   /** The computer and folder of each checkout, by physical project key. Empty if `place` is. */
   readonly checkoutPlaces: ReadonlyMap<string, string>;
+  /**
+   * The computer of each checkout, by physical project key. Numbered, like `Desktop #2`, only if
+   * another checkout of the project has the same computer name and path.
+   */
+  readonly computers: ReadonlyMap<string, string>;
 }
 
 const foldLabel = (label: string) => label.trim().toLowerCase();
@@ -752,6 +757,57 @@ function distinguishingFolders(paths: ReadonlyArray<string>): Array<string | nul
   return found;
 }
 
+type LabelledCheckout = LabelledProject["memberProjects"][number];
+
+const computerName = (checkout: LabelledCheckout) =>
+  checkout.environmentLabel?.trim() || checkout.environmentId;
+
+/**
+ * Names for the computers that share theirs, by environment id. They are numbered across every
+ * project, in id order, so that `Desktop #2` is the same computer wherever it shows.
+ */
+function numberComputers(projects: ReadonlyArray<LabelledProject>): ReadonlyMap<string, string> {
+  const nameById = new Map<string, string>();
+  for (const { memberProjects } of projects) {
+    for (const checkout of memberProjects) {
+      nameById.set(checkout.environmentId, computerName(checkout));
+    }
+  }
+  const byName = groupByLabel([...nameById], ([, name]) => name);
+  const numbered = new Map<string, string>();
+  for (const computers of byName.values()) {
+    if (computers.length < 2) continue;
+    let number = 0;
+    for (const [id, name] of computers.sort(([left], [right]) => (left < right ? -1 : 1))) {
+      // Another computer may really be called `Desktop #1`.
+      do number += 1;
+      while (byName.has(foldLabel(`${name} #${number}`)));
+      numbered.set(id, `${name} #${number}`);
+    }
+  }
+  return numbered;
+}
+
+function nameComputers(
+  project: LabelledProject,
+  numbered: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+  const byEntry = groupByLabel(
+    project.memberProjects.filter((member) => member.archivedAt == null && !member.isScratch),
+    (member) =>
+      `${computerName(member)}\0${normalizeProjectPathForComparison(member.workspaceRoot)}`,
+  );
+  return new Map(
+    [...byEntry.values()].flatMap((checkouts) =>
+      checkouts.map((checkout) => {
+        const name = computerName(checkout);
+        const shown = checkouts.length > 1 ? (numbered.get(checkout.environmentId) ?? name) : name;
+        return [derivePhysicalProjectKey(checkout), shown] as const;
+      }),
+    ),
+  );
+}
+
 /**
  * Labels every visible project so that no two read the same. A name only one project has stays as
  * it is. Same-named projects add their computers, then the folder that separates them, and their
@@ -764,6 +820,7 @@ export function labelProjects(
     projects.filter((project) => !project.archived && !project.isScratch),
     ({ displayName }) => displayName,
   );
+  const numbered = numberComputers(projects);
   const labels = new Map<string, ProjectLabel>();
   const taken = new Set<string>();
   for (const [name, [project, rival]] of byName) {
@@ -775,6 +832,7 @@ export function labelProjects(
       text: project.displayName,
       number: null,
       checkoutPlaces: new Map(),
+      computers: nameComputers(project, numbered),
     });
   }
   for (const sameName of byName.values()) {
@@ -786,7 +844,7 @@ export function labelProjects(
           .filter((member) => member.archivedAt == null && !member.isScratch)
           .map((member) => ({
             key: derivePhysicalProjectKey(member),
-            computer: member.environmentLabel?.trim() || member.environmentId,
+            computer: computerName(member),
             path: member.workspaceRoot,
             number: index + 1,
             detail: null as string | null,
@@ -813,8 +871,9 @@ export function labelProjects(
     for (const checkouts of byComputer.values()) {
       if (checkouts.length < 2) continue;
       const folders = distinguishingFolders(checkouts.map(({ path }) => path));
+      const severalProjects = checkouts.some(({ number }) => number !== checkouts[0]!.number);
       checkouts.forEach((checkout, index) => {
-        checkout.detail = folders[index] ?? `#${checkout.number}`;
+        checkout.detail = folders[index] ?? (severalProjects ? `#${checkout.number}` : null);
       });
     }
     const byWhere = groupByLabel(rivals, ({ where }) => where);
@@ -826,14 +885,16 @@ export function labelProjects(
       const textOf = () => `${project.displayName} (${place})`;
       while (!place || taken.has(foldLabel(textOf()))) place = join(place, `#${number}`);
       taken.add(foldLabel(textOf()));
+      const computers = nameComputers(project, numbered);
       labels.set(project.projectKey, {
         name: project.displayName,
         place,
         text: textOf(),
         number,
         checkoutPlaces: new Map(
-          checkouts.map(({ key, computer, detail }) => [key, join(computer, detail)]),
+          checkouts.map(({ key, detail }) => [key, join(computers.get(key), detail)]),
         ),
+        computers,
       });
     }
   }
