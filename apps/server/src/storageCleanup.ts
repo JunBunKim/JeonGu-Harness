@@ -2785,23 +2785,27 @@ const make = Effect.gen(function* () {
             )
               return keep("commit changed since check");
             const repository = yield* worktreeRepository(worktreePath);
+            const retainedIds = group.map((member) => member.id);
+            if (yield* worktreeRecovery.hasUnretired(retainedIds, repository))
+              return keep("an earlier cleanup already saved a commit for this thread");
             // Shared and detached checkouts are not covered: their threads reopen by branch name.
+            const retained = group.length === 1 ? group[0]! : null;
             const reopening =
-              group.length === 1 &&
-              thread.branch !== null &&
-              (yield* gitWorkflow.currentBranch(worktreePath)) === thread.branch
+              retained !== null &&
+              retained.branch !== null &&
+              retained.worktreePath !== null &&
+              (yield* gitWorkflow.currentBranch(worktreePath)) === retained.branch
                 ? {
-                    threadId: group[0]!.id,
-                    projectId: group[0]!.projectId,
+                    threadId: retained.id,
+                    projectId: retained.projectId,
                     repository,
-                    worktreePath,
-                    branch: thread.branch,
+                    worktreePath: retained.worktreePath,
+                    branch: retained.branch,
                     commit: head.commitSha,
                   }
                 : null;
             // Saved before the final checks, so they look at the checkout as it was saved.
-            if (reopening !== null && !(yield* worktreeRecovery.protect(reopening)))
-              return keep("an earlier cleanup saved a commit that is not in this worktree");
+            if (reopening !== null) yield* worktreeRecovery.protect(reopening);
             const gitlinks: Gitlink[] = [];
             const finalChanges = yield* localChangesReason(
               worktreePath,
