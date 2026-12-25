@@ -33,6 +33,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { BranchNamingSettings } from "./components/BranchNamingSettings";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
+import { StaleProposalCardsSection } from "./components/StaleProposalCardsSection";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { SettingsSection } from "./components/SettingsSection";
@@ -719,6 +720,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 {!projectSelected ? (
                   <AgentFeedbackSection targets={selectedTargets} writable={writableEnvironments} />
                 ) : null}
+                {!projectSelected ? <StaleProposalCardsSection targets={selectedTargets} /> : null}
               </>
             ) : null}
           </>

@@ -62,6 +62,7 @@ import {
   createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentSubscriptionAtomFamily,
   createRuntimeCommand,
+  runAtomCommand,
 } from "./runtime.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -1512,6 +1513,35 @@ export function createServerEnvironmentAtoms<R, E>(
     readonly environmentId: EnvironmentId;
     readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerLifecycle>;
   }) => legacyThreadMigrationFamily(target.environmentId);
+  const listStaleProposalCards = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:proposal-card:list-stale",
+    tag: WS_METHODS.proposalCardListStale,
+    concurrency: {
+      mode: "singleFlight",
+      key: ({ environmentId }) => environmentId,
+    },
+  });
+  const staleProposalCards = createEnvironmentQueryAtomFamily(runtime, {
+    label: "environment-data:server:proposal-card:stale",
+    idleTtlMs: 0,
+    staleTimeMs: 0,
+    execute: Effect.fn("serverEnvironment.staleProposalCards")(function* (
+      input: EnvironmentRpcInput<typeof WS_METHODS.proposalCardListStale>,
+    ) {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      const { target } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      const result = yield* Effect.promise((signal) =>
+        runAtomCommand(
+          registry,
+          listStaleProposalCards,
+          { environmentId: target.environmentId, input },
+          { signal, reportFailure: false },
+        ),
+      );
+      if (result._tag === "Success") return result.value;
+      return yield* Effect.failCause(result.cause);
+    }),
+  });
   const updateSettings = createEnvironmentRpcCommand(runtime, {
     label: "environment-data:server:update-settings",
     tag: WS_METHODS.serverUpdateSettings,
@@ -2342,6 +2372,8 @@ export function createServerEnvironmentAtoms<R, E>(
           JSON.stringify([environmentId, input.threadId, input.turnItemId]),
       },
     }),
+    listStaleProposalCards,
+    staleProposalCards,
     /**
      * Runs one manual Refresh of a Usage query. Its reads wait until `run` calls `ready`, then
      * skip provisional and reused scans when `ready(true)` until `run` ends. A Refresh of a held

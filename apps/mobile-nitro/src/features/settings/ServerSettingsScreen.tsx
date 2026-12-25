@@ -62,6 +62,7 @@ import {
   uniformMobileSetting,
 } from "./scopedServerSettings.ts";
 import { DatabaseStorageNotice } from "./DatabaseStorageNotice.tsx";
+import { StaleProposalCardsSection } from "./StaleProposalCardsSection.tsx";
 import { SourceControlSections } from "./SourceControlScreens.tsx";
 
 export const SERVER_SETTINGS_TITLES: Record<ServerSettingsPage, string | Msg> = {
@@ -379,8 +380,12 @@ function BranchNamingSettings(props: {
             <TextInput
               defaultValue={props.prefix ?? ""}
               placeholder={props.prefix === null ? m(msg("Mixed")) : m(msg("No prefix"))}
-              onTextChanged={(change) => edit("branchNamePrefix", change.text)}
-              onBeforeTextChange={(e) => (props.disabled.prefix ? e.text : e.proposedText)}
+              onTextChanged={(change: { readonly text: string }) =>
+                edit("branchNamePrefix", change.text)
+              }
+              onBeforeTextChange={(e: { readonly text: string; readonly proposedText: string }) =>
+                props.disabled.prefix ? e.text : e.proposedText
+              }
               layout={{ minHeight: 36 }}
             />
           </View>
@@ -418,8 +423,12 @@ function BranchNamingSettings(props: {
                     )
               }
               multiline
-              onTextChanged={(change) => edit("branchNameInstructions", change.text)}
-              onBeforeTextChange={(e) => (props.disabled.instructions ? e.text : e.proposedText)}
+              onTextChanged={(change: { readonly text: string }) =>
+                edit("branchNameInstructions", change.text)
+              }
+              onBeforeTextChange={(e: { readonly text: string; readonly proposedText: string }) =>
+                props.disabled.instructions ? e.text : e.proposedText
+              }
               layout={{ minHeight: 92 }}
             />
           </View>
@@ -1031,6 +1040,7 @@ function MaintenanceSections(props: {
           ),
         )}
       </GroupedSection>
+      {props.projectSelected ? null : <StaleProposalCardsSection targets={props.targets} />}
       {feedback.map((entry) => (
         <AgentFeedbackSection
           key={`feedback:${entry.environmentId}`}

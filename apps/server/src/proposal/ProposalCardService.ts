@@ -5,11 +5,13 @@ import {
   MessageId,
   type NodeId,
   type ProjectId,
-  type RunId,
-  type ThreadId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  type OrchestrationV2AppThreadLineage,
   type OrchestrationV2Command,
   type OrchestrationV2ProposalCard,
   type OrchestrationV2ProposalDecision,
@@ -19,8 +21,10 @@ import {
 import {
   type ProposalCardAnswerInput,
   ProposalCardAnswerError,
+  type ProposalCardListStaleResult,
   type ProposalCardRefreshInput,
   type ProposalCardRefreshResult,
+  type StaleProposalCard,
 } from "@t3tools/contracts/proposalCard";
 import { readProposalReply } from "@t3tools/shared/proposalReply";
 import * as Context from "effect/Context";
@@ -126,6 +130,8 @@ export class ProposalCardService extends Context.Service<
     readonly refresh: (
       input: ProposalCardRefreshInput,
     ) => Effect.Effect<ProposalCardRefreshResult, ProposalCardAnswerError>;
+    /** Read-only list of open-thread pending cards that already have a later human reply. */
+    readonly listStale: () => Effect.Effect<ProposalCardListStaleResult, ProposalCardAnswerError>;
   }
 >()("t3/proposal/ProposalCardService") {}
 
@@ -570,7 +576,152 @@ const make = Effect.gen(function* () {
       proposalDecisions: [decision],
     });
 
-  return ProposalCardService.of({ propose, answer, reply, refresh });
+  const listStale = Effect.fn("ProposalCardService.listStale")(function* () {
+    const loadFailed = (cause: unknown) =>
+      new ProposalCardAnswerError({ reason: "load_failed", cause });
+    const cards = yield* sql<{
+      readonly turn_item_id: string;
+      readonly thread_id: string;
+      readonly card_ordinal: number;
+      readonly thread_title: string;
+      readonly relationship_to_parent: string | null;
+      readonly card_title: string;
+      readonly started_at: string;
+    }>`
+      SELECT
+        c.turn_item_id,
+        c.thread_id,
+        c.ordinal AS card_ordinal,
+        t.title AS thread_title,
+        json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship_to_parent,
+        coalesce(json_extract(c.payload_json, '$.proposalCard.title'), 'Proposal') AS card_title,
+        coalesce(json_extract(c.payload_json, '$.startedAt'), c.updated_at) AS started_at
+      FROM orchestration_v2_projection_turn_items c
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = c.thread_id
+      LEFT JOIN orchestration_v2_projection_runs cr ON cr.run_id = c.run_id
+      WHERE c.turn_item_id >= 'proposal-card:' AND c.turn_item_id < 'proposal-card;'
+        AND c.type = 'system_notice' AND c.run_id IS NOT NULL AND c.node_id IS NOT NULL
+        AND json_valid(c.payload_json)
+        AND json_extract(c.payload_json, '$.proposalCard.decision') = 'pending'
+        AND (json_extract(c.payload_json, '$.threadId') IS NULL OR json_extract(c.payload_json, '$.threadId') = c.thread_id)
+        AND (cr.run_id IS NULL OR cr.status <> 'rolled_back')
+        AND t.deleted_at IS NULL AND t.archived_at IS NULL AND json_valid(t.payload_json)
+        AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+        AND json_extract(t.payload_json, '$.settledAt') IS NULL
+        AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+      ORDER BY started_at DESC, c.turn_item_id ASC
+    `.pipe(Effect.mapError(loadFailed));
+
+    if (cards.length === 0) return { items: [] };
+
+    const relationshipByThread = new Map<
+      string,
+      OrchestrationV2AppThreadLineage["relationshipToParent"]
+    >(
+      cards.map(({ thread_id, relationship_to_parent }) => [
+        thread_id,
+        relationship_to_parent === "fork" || relationship_to_parent === "subagent"
+          ? relationship_to_parent
+          : null,
+      ]),
+    );
+    const replies = yield* sql<{
+      readonly thread_id: string;
+      readonly ordinal: number;
+      readonly created_by: string | null;
+      readonly creation_source: string | null;
+      readonly message_id: string | null;
+      readonly scheduled_task_id: string | null;
+      readonly sender_thread_id: string | null;
+      readonly linked_sender: unknown;
+      readonly idle_compaction: unknown;
+      readonly workflow_script: unknown;
+      readonly context_guest: unknown;
+      readonly context_proposal_answer: unknown;
+      readonly message_notification: unknown;
+      readonly restart_continuation_of_run_id: string | null;
+      readonly usage_limit_continuation_of_run_id: string | null;
+    }>`
+      SELECT
+        u.thread_id, u.ordinal,
+        coalesce(json_extract(u.payload_json, '$.createdBy'), CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.createdBy') END) AS created_by,
+        coalesce(json_extract(u.payload_json, '$.creationSource'), CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.creationSource') END) AS creation_source,
+        json_extract(u.payload_json, '$.messageId') AS message_id,
+        json_extract(u.payload_json, '$.scheduledTaskId') AS scheduled_task_id,
+        json_extract(u.payload_json, '$.senderThreadId') AS sender_thread_id,
+        json_extract(u.payload_json, '$.linkedSender') AS linked_sender,
+        coalesce(json_extract(u.payload_json, '$.idleCompaction'), CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.idleCompaction') END) AS idle_compaction,
+        coalesce(json_extract(u.payload_json, '$.workflowScript'), CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.workflowScript') END) AS workflow_script,
+        coalesce(json_extract(u.payload_json, '$.context.guest'), CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.context.guest') END) AS context_guest,
+        coalesce(json_extract(u.payload_json, '$.context.proposalAnswer'), CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.context.proposalAnswer') END) AS context_proposal_answer,
+        CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.notification') END AS message_notification,
+        CASE WHEN json_valid(ur.payload_json) THEN json_extract(ur.payload_json, '$.restartContinuationOfRunId') END AS restart_continuation_of_run_id,
+        CASE WHEN json_valid(ur.payload_json) THEN json_extract(ur.payload_json, '$.usageLimitContinuationOfRunId') END AS usage_limit_continuation_of_run_id
+      FROM orchestration_v2_projection_turn_items u
+      LEFT JOIN orchestration_v2_projection_messages m ON m.message_id = json_extract(u.payload_json, '$.messageId')
+      LEFT JOIN orchestration_v2_projection_runs ur ON ur.run_id = u.run_id
+      WHERE ${sql.in("u.thread_id", [...relationshipByThread.keys()])}
+        AND u.type = 'user_message' AND json_valid(u.payload_json)
+        AND (json_extract(u.payload_json, '$.threadId') IS NULL OR json_extract(u.payload_json, '$.threadId') = u.thread_id)
+        AND (ur.run_id IS NULL OR ur.status <> 'rolled_back')
+    `.pipe(Effect.mapError(loadFailed));
+
+    const maxHumanOrdinalByThread = new Map<string, number>();
+    for (const row of replies) {
+      if (
+        row.created_by !== "user" ||
+        (row.creation_source !== "web" && row.creation_source !== "mobile") ||
+        !isHumanComposerTurn({
+          createdBy: row.created_by,
+          creationSource: row.creation_source,
+          scheduledTaskId:
+            row.scheduled_task_id === null
+              ? undefined
+              : ScheduledTaskId.make(row.scheduled_task_id),
+          notification: row.message_notification ?? undefined,
+          senderThreadId:
+            row.sender_thread_id === null ? undefined : ThreadId.make(row.sender_thread_id),
+          linkedSender: row.linked_sender ?? undefined,
+          restartContinuationOfRunId:
+            row.restart_continuation_of_run_id === null
+              ? undefined
+              : RunId.make(row.restart_continuation_of_run_id),
+          usageLimitContinuationOfRunId:
+            row.usage_limit_continuation_of_run_id === null
+              ? undefined
+              : RunId.make(row.usage_limit_continuation_of_run_id),
+          relationshipToParent: relationshipByThread.get(row.thread_id) ?? null,
+        }) ||
+        row.context_guest !== null ||
+        row.context_proposal_answer === 1 ||
+        row.context_proposal_answer === true ||
+        (typeof row.message_id === "string" && row.message_id.startsWith("proposal-answer:")) ||
+        row.idle_compaction !== null ||
+        row.workflow_script !== null
+      ) {
+        continue;
+      }
+      const previous = maxHumanOrdinalByThread.get(row.thread_id);
+      if (previous === undefined || row.ordinal > previous) {
+        maxHumanOrdinalByThread.set(row.thread_id, row.ordinal);
+      }
+    }
+
+    const items: Array<StaleProposalCard> = cards
+      .filter(
+        (card) => (maxHumanOrdinalByThread.get(card.thread_id) ?? -Infinity) > card.card_ordinal,
+      )
+      .map((card) => ({
+        threadId: ThreadId.make(card.thread_id),
+        threadTitle: card.thread_title,
+        turnItemId: TurnItemId.make(card.turn_item_id),
+        cardTitle: card.card_title,
+        startedAt: card.started_at,
+      }));
+    return { items };
+  });
+
+  return ProposalCardService.of({ propose, answer, reply, refresh, listStale });
 });
 
 export const layer = Layer.effect(ProposalCardService, make);

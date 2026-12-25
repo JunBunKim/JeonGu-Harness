@@ -1,10 +1,20 @@
 /* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
+import type { CommandId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProposalCard } from "@t3tools/contracts/orchestrationV2";
+import type {
+  ProposalCardAnswerInput,
+  ProposalCardListStaleResult,
+  StaleProposalCard,
+} from "@t3tools/contracts/proposalCard";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { M } from "gt-i18n";
 
 import { thrownErrorMessage } from "./errors/index.ts";
 import {
+  isAtomCommandInterrupted,
   isAtomCommandOutcomeUnknown,
   squashAtomCommandFailure,
   type AtomCommandResult,
@@ -165,4 +175,153 @@ export async function submitProposalAnswer(input: {
     () => null,
     () => "Your note was not sent. Try again.",
   );
+}
+
+export const STALE_PROPOSAL_CARDS_COPY = {
+  title: "Stale proposal cards",
+  description:
+    "Pending proposal cards in open threads that had a later human reply. Uncheck any card that is still live before closing.",
+  loading: "Checking stale proposal cards…",
+  empty: "No stale proposal cards.",
+  refresh: "Refresh",
+  readOnly: "Only someone who can run agents on this machine can close proposal cards.",
+} as const;
+
+export function supportsStaleProposalCards(
+  config: Pick<ServerConfig, "proposalStaleList" | "proposalTypedReplies"> | null | undefined,
+): boolean {
+  return config?.proposalStaleList === true && config.proposalTypedReplies === true;
+}
+
+export function selectedStaleProposalCards(
+  items: ReadonlyArray<StaleProposalCard>,
+  excludedIds: ReadonlySet<TurnItemId>,
+): ReadonlyArray<StaleProposalCard> {
+  return items.filter((item) => !excludedIds.has(item.turnItemId));
+}
+
+export function toggleStaleProposalCardExclusion(
+  excludedIds: ReadonlySet<TurnItemId>,
+  turnItemId: TurnItemId,
+): ReadonlySet<TurnItemId> {
+  const next = new Set(excludedIds);
+  if (next.has(turnItemId)) next.delete(turnItemId);
+  else next.add(turnItemId);
+  return next;
+}
+
+export function staleProposalCardTitles(item: StaleProposalCard) {
+  return {
+    cardTitle: item.cardTitle.trim() || "Untitled proposal",
+    threadTitle: item.threadTitle.trim() || "Untitled thread",
+  };
+}
+
+export function staleProposalCloseButtonLabel(selectedCount: number, closing: boolean): string {
+  return closing ? "Closing…" : `Close selected (${selectedCount})`;
+}
+
+export function readStaleProposalCardsQuery(
+  result: AsyncResult.AsyncResult<ProposalCardListStaleResult, unknown>,
+  resolve?: M,
+): {
+  readonly items: ReadonlyArray<StaleProposalCard> | null;
+  readonly loading: boolean;
+  readonly error: string | null;
+} {
+  const items = Option.getOrNull(AsyncResult.value(result))?.items ?? null;
+  const error =
+    result._tag === "Failure" && !isAtomCommandInterrupted(result)
+      ? (thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
+        "Could not load stale proposal cards.")
+      : null;
+  return { items, loading: result.waiting || result._tag === "Initial", error };
+}
+
+export interface StaleProposalCloseOutcome {
+  readonly closed: number;
+  readonly alreadyClosed: number;
+  readonly failed: number;
+  readonly tone: "success" | "error";
+  readonly message: string;
+}
+
+function isAlreadyAnsweredError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const record = error as { readonly _tag?: unknown; readonly reason?: unknown };
+  return record._tag === "ProposalCardAnswerError" && record.reason === "already_answered";
+}
+
+const pluralCards = (count: number) => (count === 1 ? "proposal card" : "proposal cards");
+
+/** Closes only the checked stale cards via the existing per-card Close path. */
+export async function closeStaleProposalCards(input: {
+  readonly items: ReadonlyArray<StaleProposalCard>;
+  readonly excludedIds: ReadonlySet<TurnItemId>;
+  readonly closeCard: (
+    request: ProposalCardAnswerInput & { readonly commandId: CommandId },
+  ) => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly createCommandId: () => CommandId;
+  readonly resolve?: M;
+}): Promise<StaleProposalCloseOutcome> {
+  const selected = selectedStaleProposalCards(input.items, input.excludedIds);
+  if (selected.length === 0) {
+    return {
+      closed: 0,
+      alreadyClosed: 0,
+      failed: 0,
+      tone: "success",
+      message: "No stale proposal cards selected.",
+    };
+  }
+  let closed = 0;
+  let alreadyClosed = 0;
+  let failed = 0;
+  let firstError: string | null = null;
+  for (const item of selected) {
+    const result = await input.closeCard({
+      threadId: item.threadId,
+      turnItemId: item.turnItemId,
+      answer: "close",
+      commandId: input.createCommandId(),
+    });
+    if (result._tag === "Success") {
+      closed += 1;
+      continue;
+    }
+    if (isAtomCommandOutcomeUnknown(result)) {
+      failed += 1;
+      firstError ??= "Couldn't confirm before the connection dropped. Refresh and check again.";
+      continue;
+    }
+    const error = squashAtomCommandFailure(result);
+    if (isAlreadyAnsweredError(error)) {
+      alreadyClosed += 1;
+      continue;
+    }
+    failed += 1;
+    firstError ??=
+      thrownErrorMessage(error, input.resolve) ?? "Could not close one or more proposal cards.";
+  }
+  if (failed === 0) {
+    const message =
+      alreadyClosed === 0
+        ? `Closed ${closed} ${pluralCards(closed)}.`
+        : closed === 0
+          ? `${alreadyClosed} ${alreadyClosed === 1 ? "proposal card was" : "proposal cards were"} already closed.`
+          : `Closed ${closed} ${pluralCards(closed)} (${alreadyClosed} already closed).`;
+    return { closed, alreadyClosed, failed, tone: "success", message };
+  }
+  const resolved = closed + alreadyClosed;
+  const prefix =
+    resolved > 0
+      ? `Closed ${resolved}, failed ${failed}.`
+      : `Failed to close ${failed} ${pluralCards(failed)}.`;
+  return {
+    closed,
+    alreadyClosed,
+    failed,
+    tone: "error",
+    message: firstError ? `${prefix} ${firstError}` : prefix,
+  };
 }

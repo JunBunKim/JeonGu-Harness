@@ -2071,4 +2071,260 @@ describe("an answer and its message", () => {
       }),
     ),
   );
+
+  it.effect("closing a stale card via answer removes it from listStale and releases its hold", () =>
+    withShownCard(({ turnItemId }) =>
+      Effect.gen(function* () {
+        const service = yield* ProposalCards.ProposalCardService;
+        const threads = yield* Threads.ThreadManagementService;
+        // Before any later human message, the card is live (not stale) and holds settlement.
+        assert.deepStrictEqual((yield* service.listStale()).items, []);
+        assert.isTrue((yield* state).held);
+
+        // Once the turn ends and the user sends a later non-answer message, the card becomes stale
+        // while still holding settlement.
+        const { runs } = yield* threads.getThreadRecords(THREAD, ["runs"]);
+        yield* threads.interruptThread({
+          ...user("end-turn-1"),
+          projectId: ProjectId.make("project"),
+          runId: runs[0]!.id,
+        });
+        assert.strictEqual(
+          yield* send("later-question", "what about the other branch?", [], {
+            dispatchMode: { type: "start_immediately" },
+          }),
+          "sent",
+        );
+        const stale = yield* service.listStale();
+        assert.deepStrictEqual(
+          stale.items.map((item) => item.turnItemId),
+          [turnItemId],
+        );
+        assert.isTrue((yield* state).held);
+
+        // Closing through the existing human-only answer path clears both listStale and the hold.
+        yield* service.answer({
+          threadId: THREAD,
+          turnItemId: TurnItemId.make(turnItemId),
+          answer: "close",
+          commandId: CommandId.make("close-stale-1"),
+        });
+        assert.deepStrictEqual((yield* service.listStale()).items, []);
+        assert.isFalse((yield* state).held);
+      }),
+    ),
+  );
+});
+
+describe("ProposalCardService.listStale", () => {
+  const seedThread = (
+    id: string,
+    o: {
+      title?: string;
+      deletedAt?: string;
+      archivedAt?: string;
+      settledOverride?: string;
+      settledAt?: string;
+      rel?: string;
+    } = {},
+  ) =>
+    insert("orchestration_v2_projection_threads", {
+      thread_id: id,
+      project_id: "project",
+      title: o.title ?? `Thread ${id}`,
+      created_at: iso(1),
+      updated_at: iso(10),
+      deleted_at: o.deletedAt ?? null,
+      archived_at: o.archivedAt ?? null,
+      payload_json: {
+        createdAt: iso(1),
+        ...(o.settledOverride ? { settledOverride: o.settledOverride } : {}),
+        ...(o.settledAt ? { settledAt: o.settledAt } : {}),
+        lineage: { parentThreadId: null, relationshipToParent: o.rel ?? null },
+      },
+    });
+
+  const seedRun = (
+    runId: string,
+    threadId: string,
+    ordinal: number,
+    extra: Record<string, unknown> = {},
+  ) =>
+    insert("orchestration_v2_projection_runs", {
+      run_id: runId,
+      thread_id: threadId,
+      ordinal,
+      status: (extra.status as string | undefined) ?? "completed",
+      requested_at: iso(ordinal),
+      payload_json: { requestedAt: iso(ordinal), ...extra },
+    });
+
+  const seedCard = (
+    threadId: string,
+    runId: string,
+    ordinal: number,
+    cardId: string,
+    o: { title?: string; decision?: string; startedAt?: string } = {},
+  ) =>
+    insert("orchestration_v2_projection_turn_items", {
+      turn_item_id: `proposal-card:${cardId}`,
+      thread_id: threadId,
+      run_id: runId,
+      node_id: `node:${runId}`,
+      ordinal,
+      type: "system_notice",
+      status: "completed",
+      updated_at: o.startedAt ?? iso(ordinal),
+      payload_json: {
+        id: `proposal-card:${cardId}`,
+        threadId,
+        type: "system_notice",
+        startedAt: o.startedAt ?? iso(ordinal),
+        proposalCard: {
+          cardId,
+          title: o.title ?? `Card ${cardId}`,
+          decision: o.decision ?? "pending",
+        },
+      },
+    });
+
+  const seedReply = (
+    threadId: string,
+    runId: string,
+    ordinal: number,
+    messageId: string,
+    o: Record<string, unknown> = {},
+  ) =>
+    Effect.gen(function* () {
+      const { notification, ...itemFields } = o;
+      yield* insert("orchestration_v2_projection_messages", {
+        message_id: messageId,
+        thread_id: threadId,
+        run_id: runId,
+        role: "user",
+        streaming: 0,
+        created_at: iso(ordinal),
+        updated_at: iso(ordinal),
+        payload_json: { id: messageId, text: "reply", ...(notification ? { notification } : {}) },
+      });
+      yield* insert("orchestration_v2_projection_turn_items", {
+        turn_item_id: `user-item:${messageId}`,
+        thread_id: threadId,
+        run_id: runId,
+        node_id: `node:${runId}`,
+        ordinal,
+        type: "user_message",
+        status: "completed",
+        updated_at: iso(ordinal),
+        payload_json: {
+          id: `user-item:${messageId}`,
+          threadId,
+          type: "user_message",
+          messageId,
+          createdBy: "user",
+          creationSource: "web",
+          ...itemFields,
+        },
+      });
+    });
+
+  it.effect("lists only open non-subagent pending cards with a later human web/mobile reply", () =>
+    run(() =>
+      Effect.gen(function* () {
+        for (const [id, title, cardId, cardTitle, startedAt, source] of [
+          ["t-web", "Open Web Thread", "c-web", "Web Card", iso(10, 24), "web"],
+          ["t-mob", "Open Mobile Thread", "c-mob", "Mobile Card", iso(15, 24), "mobile"],
+        ] as const) {
+          yield* seedThread(id, { title });
+          yield* seedRun(`r-${id}-1`, id, 1);
+          yield* seedRun(`r-${id}-2`, id, 2);
+          yield* seedCard(id, `r-${id}-1`, 10, cardId, { title: cardTitle, startedAt });
+          yield* seedReply(id, `r-${id}-2`, 20, `m-${id}`, { creationSource: source });
+        }
+        yield* seedCard("t-web", "r-t-web-1", 8, "c-closed", { decision: "closed" });
+        yield* seedCard("t-web", "r-t-web-1", 9, "c-approved", { decision: "approved" });
+
+        // Active card with only an earlier human message stays excluded.
+        yield* seedThread("t-active");
+        yield* seedRun("r-act-1", "t-active", 1);
+        yield* seedReply("t-active", "r-act-1", 5, "m-act");
+        yield* seedCard("t-active", "r-act-1", 10, "c-act");
+
+        // Settled, archived, deleted, subagent threads and rolled-back cards stay excluded.
+        for (const [id, opts, runStatus] of [
+          ["t-settled-ov", { settledOverride: "settled" }, "completed"],
+          ["t-settled-at", { settledAt: iso(25) }, "completed"],
+          ["t-archived", { archivedAt: iso(25) }, "completed"],
+          ["t-deleted", { deletedAt: iso(25) }, "completed"],
+          ["t-subagent", { rel: "subagent" }, "completed"],
+          ["t-rolled-card", {}, "rolled_back"],
+        ] as const) {
+          yield* seedThread(id, opts);
+          yield* seedRun(`r-${id}-1`, id, 1, { status: runStatus });
+          yield* seedRun(`r-${id}-2`, id, 2);
+          yield* seedCard(id, `r-${id}-1`, 10, `c-${id}`);
+          yield* seedReply(id, `r-${id}-2`, 20, `m-${id}`);
+        }
+
+        const service = yield* ProposalCards.ProposalCardService;
+        assert.deepStrictEqual((yield* service.listStale()).items, [
+          {
+            threadId: ThreadId.make("t-mob"),
+            threadTitle: "Open Mobile Thread",
+            turnItemId: TurnItemId.make("proposal-card:c-mob"),
+            cardTitle: "Mobile Card",
+            startedAt: iso(15, 24),
+          },
+          {
+            threadId: ThreadId.make("t-web"),
+            threadTitle: "Open Web Thread",
+            turnItemId: TurnItemId.make("proposal-card:c-web"),
+            cardTitle: "Web Card",
+            startedAt: iso(10, 24),
+          },
+        ]);
+      }),
+    ),
+  );
+
+  it.effect(
+    "ignores non-human, guest, proposal-answer, continuation, and rolled-back replies",
+    () =>
+      run(() =>
+        Effect.gen(function* () {
+          yield* seedThread("t-nh");
+          yield* seedRun("r-nh-1", "t-nh", 1);
+          yield* seedRun("r-nh-2", "t-nh", 2);
+          yield* seedRun("r-nh-restart", "t-nh", 3, { restartContinuationOfRunId: "r-nh-1" });
+          yield* seedRun("r-nh-usage", "t-nh", 4, { usageLimitContinuationOfRunId: "r-nh-1" });
+          yield* seedRun("r-nh-rolled", "t-nh", 5, { status: "rolled_back" });
+          yield* seedCard("t-nh", "r-nh-1", 10, "c-live");
+
+          const nonQualifying: ReadonlyArray<readonly [string, string, Record<string, unknown>]> = [
+            ["r-nh-2", "m-agent", { createdBy: "agent" }],
+            ["r-nh-2", "m-mcp", { creationSource: "mcp" }],
+            ["r-nh-2", "m-server", { creationSource: "server" }],
+            ["r-nh-2", "m-provider", { creationSource: "provider" }],
+            ["r-nh-2", "m-sched", { scheduledTaskId: "sched:1" }],
+            ["r-nh-2", "m-peer", { senderThreadId: "t-other" }],
+            ["r-nh-2", "m-linked", { linkedSender: { environmentId: "env:2" } }],
+            ["r-nh-2", "m-notif", { notification: { kind: "delegated_task" } }],
+            ["r-nh-2", "m-guest", { context: { version: 1, records: [], guest: { label: "G" } } }],
+            ["r-nh-2", "m-ans", { context: { version: 1, records: [], proposalAnswer: true } }],
+            ["r-nh-2", "proposal-answer:proposal-card:other:1", {}],
+            ["r-nh-2", "m-compact", { idleCompaction: "beforeCacheExpires" }],
+            ["r-nh-2", "m-wf", { workflowScript: true }],
+            ["r-nh-restart", "m-restart", {}],
+            ["r-nh-usage", "m-usage", {}],
+            ["r-nh-rolled", "m-rolled", {}],
+          ];
+          for (const [index, [runId, msgId, extra]] of nonQualifying.entries()) {
+            yield* seedReply("t-nh", runId, 20 + index, msgId, extra);
+          }
+
+          const service = yield* ProposalCards.ProposalCardService;
+          assert.deepStrictEqual((yield* service.listStale()).items, []);
+        }),
+      ),
+  );
 });

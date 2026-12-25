@@ -534,6 +534,7 @@ import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeed
 import {
   ProposalCardAnswerError,
   ProposalCardAnswerInput,
+  ProposalCardListStaleResult,
   ProposalCardRefreshInput,
   ProposalCardRefreshResult,
 } from "./proposalCard.ts";
@@ -779,6 +780,7 @@ export const WS_METHODS = {
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
   proposalCardAnswerRequest: "proposalCard.answerRequest",
   proposalCardRefresh: "proposalCard.refresh",
+  proposalCardListStale: "proposalCard.listStale",
   jeonguModeGet: "jeonguMode.get",
   jeonguModeSet: "jeonguMode.set",
   diagnosticsGetRunDiagnostics: "diagnostics.getRunDiagnostics",
@@ -2876,6 +2878,12 @@ const WsProposalCardRefreshRpc = Rpc.make(WS_METHODS.proposalCardRefresh, {
   error: Schema.Union([ProposalCardAnswerError, EnvironmentAuthorizationError]),
 });
 
+const WsProposalCardListStaleRpc = Rpc.make(WS_METHODS.proposalCardListStale, {
+  payload: Schema.Struct({}),
+  success: ProposalCardListStaleResult,
+  error: Schema.Union([ProposalCardAnswerError, EnvironmentAuthorizationError]),
+});
+
 const WsJeonguModeGetRpc = Rpc.make(WS_METHODS.jeonguModeGet, {
   payload: JeonguModeGetInput,
   success: JeonguModeState,
@@ -3056,6 +3064,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsAgentFeedbackAnswerRequestRpc,
   WsProposalCardAnswerRequestRpc,
   WsProposalCardRefreshRpc,
+  WsProposalCardListStaleRpc,
   WsJeonguModeGetRpc,
   WsJeonguModeSetRpc,
   WsDiagnosticsGetRunDiagnosticsRpc,
