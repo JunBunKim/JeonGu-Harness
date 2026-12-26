@@ -58,8 +58,13 @@ export const readOnly = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect
 
 interface Acquired {
   readonly connection: "writer" | "reader";
+  readonly at: bigint;
   readonly lockWaitMs: number;
 }
+
+const SLOW_WRITER_LOCK_MS = 1_000;
+const SLOW_WRITER_WARNING_INTERVAL_NANOS = 30_000_000_000n;
+const elapsedMs = (from: bigint, to: bigint) => Number((to - from) / 1000n) / 1000;
 
 interface ConnectionOwner {
   readonly fiberId: number;
@@ -1256,6 +1261,38 @@ const make = Effect.fn("makeWithDatabase")(function* (
     connection,
   }));
   let activeWriter: ConnectionOwner | undefined;
+  let slowWriterWarnedAt: bigint | undefined;
+  // Timed from joining the writer's queue: a read that fell back after a slow reader start did not wait for the lock.
+  const queueForWriter = (fiber: Fiber.Fiber<unknown, unknown>, clock: Clock.Clock) => ({
+    owner: connectionOwner(fiber),
+    ownerAtWaitStart: activeWriter,
+    queuedAt: clock.monotonicTimeNanosUnsafe(),
+  });
+  // Call before giving the permit back. Run the returned warning after, so logging never extends the hold.
+  const endWriterHold = (
+    { owner, ownerAtWaitStart, queuedAt }: ReturnType<typeof queueForWriter>,
+    clock: Clock.Clock,
+    acquiredAt: bigint,
+  ): Effect.Effect<void> => {
+    if (activeWriter === owner) activeWriter = undefined;
+    const now = clock.monotonicTimeNanosUnsafe();
+    const waitMs = elapsedMs(queuedAt, acquiredAt);
+    const holdMs = elapsedMs(acquiredAt, now);
+    if (waitMs < SLOW_WRITER_LOCK_MS && holdMs < SLOW_WRITER_LOCK_MS) return Effect.void;
+    if (
+      slowWriterWarnedAt !== undefined &&
+      now - slowWriterWarnedAt < SLOW_WRITER_WARNING_INTERVAL_NANOS
+    ) {
+      return Effect.void;
+    }
+    slowWriterWarnedAt = now;
+    return Effect.logWarning("Slow SQLite writer lock", {
+      waitMs,
+      holdMs,
+      owner,
+      ownerAtWaitStart,
+    });
+  };
   // Callers must run route uninterruptibly and pass `claimed` a finalizer that runs `release` once.
   // Waits use the caller's `restore`, not readOnly's, which may have been captured outside a mask.
   const route = (
@@ -1303,10 +1340,12 @@ const make = Effect.fn("makeWithDatabase")(function* (
     target: { readonly name: Acquired["connection"] },
     clock: Clock.Clock,
     start: bigint,
-  ): Acquired => ({
-    connection: target.name,
-    lockWaitMs: Number((clock.monotonicTimeNanosUnsafe() - start) / 1000n) / 1000,
-  });
+  ): Acquired => {
+    const at = clock.monotonicTimeNanosUnsafe();
+    return { connection: target.name, at, lockWaitMs: elapsedMs(start, at) };
+  };
+  const tracesSql = (fiber: Fiber.Fiber<unknown, unknown>) =>
+    fiber.getRef(References.TracerEnabled) && fiber.getRef(Statement.SpanPropagationEnabled);
 
   const borrower: SqlConnection.Borrower = (use) =>
     Effect.uninterruptibleMask((restore) => {
@@ -1330,27 +1369,25 @@ const make = Effect.fn("makeWithDatabase")(function* (
   ): Effect.Effect<A, E, R> =>
     Effect.withFiber((fiber) => {
       const clock = fiber.getRef(Clock.Clock);
-      const ownerAtWaitStart = target.name === "writer" ? activeWriter : undefined;
-      const owner = target.name === "writer" ? connectionOwner(fiber) : undefined;
+      const queued = target.name === "writer" ? queueForWriter(fiber, clock) : undefined;
+      let lease: Acquired | undefined;
       const useConnection = Effect.suspend(() => {
-        if (target.name === "writer") activeWriter = owner;
-        if (
-          fiber.getRef(References.TracerEnabled) &&
-          fiber.getRef(Statement.SpanPropagationEnabled)
-        ) {
-          annotateAcquired(fiber, acquired(target, clock, start), ownerAtWaitStart);
-        }
+        if (queued !== undefined) activeWriter = queued.owner;
+        lease = acquired(target, clock, start);
+        if (tracesSql(fiber)) annotateAcquired(fiber, lease, queued?.ownerAtWaitStart);
         return use(target.connection);
       });
-      const useOwnedConnection =
-        target.name === "writer"
-          ? Effect.onExit(useConnection, () =>
-              Effect.sync(() => {
-                if (activeWriter === owner) activeWriter = undefined;
-              }),
-            )
-          : useConnection;
-      return target.lock.withPermits(1)(useOwnedConnection);
+      if (queued === undefined) return target.lock.withPermits(1)(useConnection);
+      let warning: Effect.Effect<void> = Effect.void;
+      const useWriter = Effect.onExit(useConnection, () =>
+        Effect.sync(() => {
+          if (lease !== undefined) warning = endWriterHold(queued, clock, lease.at);
+        }),
+      );
+      return Effect.ensuring(
+        target.lock.withPermits(1)(useWriter),
+        Effect.suspend(() => warning),
+      );
     });
   const claimedUntilScopeCloses = (release: Effect.Effect<void>) =>
     Effect.withFiber((fiber) =>
@@ -1365,19 +1402,23 @@ const make = Effect.fn("makeWithDatabase")(function* (
       return Effect.flatMap(route(claimedUntilScopeCloses, restore), (target) => {
         const scope = Context.getUnsafe(fiber.context, Scope.Scope);
         const clock = fiber.getRef(Clock.Clock);
-        const ownerAtWaitStart = target.name === "writer" ? activeWriter : undefined;
-        const owner = target.name === "writer" ? connectionOwner(fiber) : undefined;
+        const queued = target.name === "writer" ? queueForWriter(fiber, clock) : undefined;
         const acquire = Effect.tap(restore(target.lock.take(1)), () => {
-          if (target.name === "writer") activeWriter = owner;
+          if (queued !== undefined) activeWriter = queued.owner;
+          const lease = acquired(target, clock, start);
           if (pending !== undefined) {
-            pending.acquired = acquired(target, clock, start);
-            pending.ownerAtWaitStart = ownerAtWaitStart;
+            pending.acquired = lease;
+            pending.ownerAtWaitStart = queued?.ownerAtWaitStart;
+          } else if (tracesSql(fiber)) {
+            annotateAcquired(fiber, lease, queued?.ownerAtWaitStart);
           }
           return Scope.addFinalizer(
             scope,
-            Effect.sync(() => {
-              if (target.name === "writer" && activeWriter === owner) activeWriter = undefined;
-            }).pipe(Effect.andThen(target.lock.release(1))),
+            Effect.suspend(() => {
+              const warning =
+                queued === undefined ? Effect.void : endWriterHold(queued, clock, lease.at);
+              return Effect.andThen(target.lock.release(1), warning);
+            }),
           );
         });
         return Effect.as(

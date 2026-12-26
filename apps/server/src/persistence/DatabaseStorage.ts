@@ -3,6 +3,7 @@ import {
   DatabaseReclaimError,
   type DatabaseStorageStatus,
 } from "@t3tools/contracts/settings";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -95,8 +96,12 @@ const make = Effect.gen(function* () {
     layout !== undefined
       ? Effect.succeed(layout)
       : Effect.gen(function* () {
-          const size = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;
-          const mode = yield* sql<{ readonly auto_vacuum: number }>`PRAGMA auto_vacuum`;
+          const size = yield* NodeSqliteClient.readOnly(
+            sql<{ readonly page_size: number }>`PRAGMA page_size`,
+          );
+          const mode = yield* NodeSqliteClient.readOnly(
+            sql<{ readonly auto_vacuum: number }>`PRAGMA auto_vacuum`,
+          );
           const autoVacuum = mode[0]?.auto_vacuum ?? 0;
           layout = {
             pageSize: size[0]?.page_size ?? 0,
@@ -108,8 +113,12 @@ const make = Effect.gen(function* () {
   );
   const readPages = Effect.gen(function* () {
     const { pageSize, incrementalVacuum } = yield* readLayout;
-    const pages = yield* sql<{ readonly page_count: number }>`PRAGMA page_count`;
-    const free = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
+    const pages = yield* NodeSqliteClient.readOnly(
+      sql<{ readonly page_count: number }>`PRAGMA page_count`,
+    );
+    const free = yield* NodeSqliteClient.readOnly(
+      sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`,
+    );
     return {
       databaseBytes: (pages[0]?.page_count ?? 0) * pageSize,
       reclaimableBytes: (free[0]?.freelist_count ?? 0) * pageSize,
@@ -165,7 +174,9 @@ const make = Effect.gen(function* () {
     return Effect.gen(function* () {
       const { incrementalVacuum, pageSize } = yield* readLayout;
       if (!incrementalVacuum) return;
-      const pages = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
+      const pages = yield* NodeSqliteClient.readOnly(
+        sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`,
+      );
       const free = pages[0]?.freelist_count ?? 0;
       const backlog = free * pageSize >= DATABASE_COMPACTION_RECOMMENDED_BYTES;
       const limit = backlog ? free : Math.min(free, RECLAIM_PAGES_PER_PASS);

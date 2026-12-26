@@ -640,6 +640,115 @@ const withLogLines = <A, E, R>(
     );
   });
 
+const holdWriter = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, name: string) {
+  const held = yield* Deferred.make<Tracer.Span>();
+  const released = yield* Deferred.make<void>();
+  const fiber = yield* sql.reserve.pipe(
+    Effect.andThen(Effect.orDie(Effect.currentSpan)),
+    Effect.flatMap((span) => Deferred.succeed(held, span)),
+    Effect.andThen(Deferred.await(released)),
+    Effect.scoped,
+    Effect.withSpan(name),
+    Effect.provideService(Statement.SpanPropagationEnabled, true),
+    (effect) => Effect.forkChild(effect, { startImmediately: true }),
+  );
+  return {
+    held: Deferred.await(held),
+    release: Effect.andThen(Deferred.succeed(released, undefined), Fiber.join(fiber)),
+  };
+});
+
+it.effect("records the lock wait on the span that reserves the writer", () =>
+  Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const first = yield* holdWriter(sql, "first");
+      const firstSpan = yield* first.held;
+      const second = yield* holdWriter(sql, "second");
+      yield* TestClock.adjust(250);
+      yield* first.release;
+      const { attributes } = yield* second.held;
+      yield* second.release;
+      assert.equal(attributes.get("db.connection"), "writer");
+      assert.equal(attributes.get("db.lock_wait_ms"), 250);
+      assert.equal(attributes.get("db.lock_owner_at_start.name"), "first");
+      assert.equal(attributes.get("db.lock_owner_at_start.span_id"), firstSpan.spanId);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" })));
+
+    const { filename } = yield* makeTempDatabase;
+    const span = yield* Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      SqliteClient.withAtomicBatches(sql, () => Effect.currentSpan),
+    ).pipe(
+      Effect.provideService(Statement.SpanPropagationEnabled, true),
+      Effect.provide(SqliteClient.layer({ filename, writerWorker: true })),
+    );
+    assert.equal(span.name, "SqliteClient.withAtomicBatches");
+    assert.equal(span.attributes.get("db.connection"), "writer");
+    assert.equal(span.attributes.get("db.lock_wait_ms"), 0);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("warns about slow writer waits and holds without flooding the log", () =>
+  withLogLines((lines) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const nextWarning = Effect.map(Queue.take(lines), ([level, message, fields]) => {
+        const { owner, ownerAtWaitStart, ...times } = fields as {
+          readonly waitMs: number;
+          readonly holdMs: number;
+          readonly owner: { readonly name: string };
+          readonly ownerAtWaitStart: { readonly name: string } | undefined;
+        };
+        return { level, message, ...times, owner: owner.name, before: ownerAtWaitStart?.name };
+      });
+      const slow = { level: "Warn", message: "Slow SQLite writer lock" };
+
+      const fast = yield* holdWriter(sql, "fast");
+      const queued = yield* Effect.forkChild(sql`SELECT 1`, { startImmediately: true });
+      yield* TestClock.adjust(999);
+      yield* fast.release;
+      yield* Fiber.join(queued);
+      assert.equal(Queue.sizeUnsafe(lines), 0);
+
+      const holder = yield* holdWriter(sql, "holder");
+      const suppressed = yield* Effect.forkChild(sql`SELECT 1`, { startImmediately: true });
+      yield* TestClock.adjust(1_000);
+      yield* holder.release;
+      yield* Fiber.join(suppressed);
+      assert.equal(Queue.sizeUnsafe(lines), 1);
+      assert.deepEqual(yield* nextWarning, {
+        ...slow,
+        waitMs: 0,
+        holdMs: 1_000,
+        owner: "holder",
+        before: undefined,
+      });
+
+      // Two short holds add up to one long wait, which no single hold explains.
+      yield* TestClock.adjust("30 seconds");
+      const first = yield* holdWriter(sql, "first");
+      const second = yield* holdWriter(sql, "second");
+      const waiter = yield* sql`SELECT 1`.pipe(Effect.withSpan("waiter"), (effect) =>
+        Effect.forkChild(effect, { startImmediately: true }),
+      );
+      yield* TestClock.adjust(600);
+      yield* first.release;
+      yield* second.held;
+      yield* TestClock.adjust(600);
+      yield* second.release;
+      yield* Fiber.join(waiter);
+      assert.equal(Queue.sizeUnsafe(lines), 1);
+      assert.deepEqual(yield* nextWarning, {
+        ...slow,
+        waitMs: 1_200,
+        holdMs: 0,
+        owner: "waiter",
+        before: "first",
+      });
+    }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
+  ),
+);
+
 const readConnection = (sql: SqlClient.SqlClient) =>
   Effect.gen(function* () {
     const spans: Array<Tracer.Span> = [];
