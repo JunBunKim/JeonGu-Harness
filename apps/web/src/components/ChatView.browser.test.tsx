@@ -966,47 +966,73 @@ it.each([
   expect(userCommands()[1]).toMatchObject({ interactionMode: "plan" });
 });
 
-it.each([true, false])(
-  "a typed decline (as its reason: %s) saves the mode shown first, and does nothing if that fails",
-  async (takesReason) => {
+it.each([
+  ["as its reason", "codex", "plan", []],
+  ["as a new message", "codex", "plan", ["message.dispatch"]],
+  // This provider hides the chat's saved Interrogate, so the page shows, and saves, the other mode.
+  ["as its reason", "githubCopilot", "default", []],
+] as const)(
+  "a typed decline sent %s on %s saves the mode shown once, and does nothing if that fails",
+  async (_name, driver, shown, sentAfter) => {
     const history = threadWithHistory("typed-decline", 1);
     const run = { ...history.runs[0]!, status: "running" as const, completedAt: null };
-    const thread = { ...history, runs: [run] };
+    const thread = {
+      ...history,
+      interactionMode: shown === "plan" ? ("default" as const) : ("plan" as const),
+      runs: [run],
+    };
+    let refuse = true;
     using _environment = installFakeEnvironment([thread], {
       acceptCommands: true,
-      holdCommand: (command) => command.type === "thread.interaction-mode.set",
+      holdCommand: (command) => refuse && command.type === "thread.interaction-mode.set",
+      providers: [{ ...CODEX_PROVIDER, driver }],
     });
     await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
-    await pickInterrogate();
+    if (shown === "plan") await pickInterrogate();
     pushInterrogateNode(thread);
-    pushApproval(thread, "read", 2, takesReason);
+    pushApproval(thread, "read", 2, sentAfter.length === 0);
     await expect.element(page.getByText("May I read?").first()).toBeVisible();
     await userEvent.click(page.getByTestId("composer-editor"));
     await insertText("Read the other file.");
     await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(userCommands()).not.toHaveLength(0));
+    const commands = () => userCommands().map(({ type }) => type);
+    await vi.waitFor(() => expect(commands()).not.toHaveLength(0));
+    expect(commands()).toEqual(["thread.interaction-mode.set"]);
     await rejectPendingCommand("The mode was not saved.");
     await expect.element(page.getByText("The mode was not saved.")).toBeVisible();
-    expect(userCommands().map(({ type }) => type)).toEqual(["thread.interaction-mode.set"]);
+    expect(commands()).toHaveLength(1);
+
+    refuse = false;
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await userEvent.keyboard("{Enter}");
+    const sent = ["thread.interaction-mode.set", "runtime-request.respond", ...sentAfter];
+    await vi.waitFor(() => expect(commands().slice(1)).toEqual(sent));
+    expect(userCommands()[1]).toMatchObject({ interactionMode: shown });
   },
 );
 
-it("Send now keeps a saved Interrogate that the chat's provider cannot show", async () => {
+it("Send now waits for a turn that can edit, and keeps a saved Interrogate the page cannot show", async () => {
   const history = threadWithHistory("unshown-interrogate", 1);
+  const run = { ...history.runs[0]!, status: "starting" as const, completedAt: null };
   const thread = {
     ...history,
     interactionMode: "plan" as const,
-    runs: [...history.runs, heldRun(history)],
+    runs: [run, heldRun(history)],
   };
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
-    providers: [{ ...CODEX_PROVIDER, driver: "cursor" }],
+    providers: [{ ...CODEX_PROVIDER, driver: "githubCopilot" }],
   });
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
-  await page.getByRole("button", { name: "Send now" }).click();
-  const types = () => userCommands().map(({ type }) => type);
-  await vi.waitFor(() => expect(types()).toContain("queued-run.start"));
-  expect(types()).toEqual(["queued-run.start"]);
+  const sendNow = page.getByRole("button", { name: "Send now" });
+  await expect.element(page.getByLabelText("Edit queued message")).toBeVisible();
+  await expect.element(sendNow).not.toBeInTheDocument();
+
+  pushTo(thread, "run.updated", history.runs[0]!);
+  await sendNow.click();
+  const commands = () => userCommands().map(({ type }) => type);
+  await vi.waitFor(() => expect(commands()).toContain("queued-run.start"));
+  expect(commands()).toEqual(["queued-run.start"]);
 });
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {
