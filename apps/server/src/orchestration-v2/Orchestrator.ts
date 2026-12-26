@@ -7747,6 +7747,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       interactionMode: "default" as const,
     };
 
+  // No adapter can lower the mode of a turn already running, so text sent in Interrogate
+  // must not reach one that may still edit.
+  const interrogateBarsTurn = (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "attempts">,
+    run: OrchestrationV2Run | undefined,
+  ) =>
+    projection.thread.interactionMode === "plan" &&
+    turnStartedModes(projection.attempts, run).interactionMode !== "plan";
+  const interrogateHoldsSteer = (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "attempts">,
+    run: OrchestrationV2Run | undefined,
+  ) =>
+    (run?.status === "running" || run?.status === "waiting") &&
+    interrogateBarsTurn(projection, run);
+
   // A parked steer is delivered later by the server, without the caller's limit, into a turn
   // whose modes are not recorded yet. Only a caller allowed any turn may park or rewrite one.
   const limitForbidsParkedSteer = Effect.gen(function* () {
@@ -8606,6 +8621,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         input.command.threadId,
         turnStartedModes(input.projection.attempts, targetRun),
       );
+      if (interrogateHoldsSteer(input.projection, targetRun)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: input.command.commandId,
+          commandType: input.command.type,
+          cause:
+            "This chat is in Interrogate and the running turn can still edit files, so this message waits for it to end. Stop the turn to send it sooner.",
+        });
+      }
       // An agent's steer never reaches a live question the turn waits on; queued promotions still steer.
       if (input.command.type === "message.dispatch" && input.creationSource === "mcp") {
         const requestIds = liveQuestionRequestIds({
@@ -10062,6 +10085,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: { ...sourcePlan, status: "completed" },
           });
 
+    if (dispatchMode.type === "steer_active") {
+      const targetRunId = dispatchMode.targetRunId;
+      if (
+        interrogateHoldsSteer(
+          projection,
+          projection.runs.find((run) => run.id === targetRunId),
+        ) &&
+        !(yield* stopReachedRun(command, command.threadId, targetRunId))
+      ) {
+        dispatchMode = { type: "queue_after_active" };
+      }
+    }
     let steerWhenReadyRunId: RunId | undefined;
     if (dispatchMode.type === "steer_active") {
       const targetRunId = dispatchMode.targetRunId;
@@ -14481,7 +14516,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeRequest.responseCapability.type === "live"
           ? runtimeRequest.responseCapability.providerSessionId
           : null;
-      if (providerSessionId !== null && (yield* DispatchModeLimit) !== undefined) {
+      if (
+        providerSessionId !== null &&
+        (command.feedback !== undefined || (yield* DispatchModeLimit) !== undefined)
+      ) {
         // The answer goes into the turn that asked, which keeps the modes it started with.
         const live = yield* projectionStore
           .getThreadRecords(command.threadId, ["runs", "attempts"])
@@ -14490,14 +14528,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
             ),
           );
+        const askingRun = live.runs.find((run) => run.id === context.node?.runId);
         yield* refuseAboveDispatchModeLimit(
           command,
           command.threadId,
-          turnStartedModes(
-            live.attempts,
-            live.runs.find((run) => run.id === context.node?.runId),
-          ),
+          turnStartedModes(live.attempts, askingRun),
         );
+        if (command.feedback !== undefined && interrogateBarsTurn(live, askingRun)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause:
+              "This chat is in Interrogate and the turn that asked can still edit files, so it can't take a reason. Press Decline without a reason.",
+          });
+        }
       }
       const providerSession = context.session;
       if (providerSessionId !== null && providerSession === undefined) {
@@ -15119,7 +15163,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.targetRunId,
           modelSelection,
           queuedMessage.attachments.length > 0,
-        ))
+        ) ||
+        interrogateHoldsSteer(projection, target))
     ) {
       return yield* unattendedRefusal;
     }
@@ -15169,6 +15214,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         cause: "A message that asks for a result can't steer the current turn.",
       });
+    }
+    // Parked before the turn's mode was known. Now due, it waits its turn where it stands.
+    if (
+      queuedRun.steerWhenReadyRunId !== undefined &&
+      queuedRun.steerWhenReadyRunId === target?.id &&
+      interrogateHoldsSteer(projection, target)
+    ) {
+      const { steerWhenReadyRunId: _, ...payload } = queuedRun;
+      yield* emitEvent({
+        type: "run.updated",
+        threadId: command.threadId,
+        runId: queuedRun.id,
+        nodeId: queuedRootNode.id,
+        providerInstanceId: queuedRun.providerInstanceId,
+        occurredAt: now,
+        payload,
+      });
+      return;
     }
     // A steered command replaces the turn's task, so promoting one only moves it first.
     const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
