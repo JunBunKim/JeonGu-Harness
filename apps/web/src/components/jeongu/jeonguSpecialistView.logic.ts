@@ -69,7 +69,11 @@ export function detectThreadHumanGates(input: {
           : "Waiting for live thread and workflow gate status before allowing direct messages.",
     );
 
-  const { approvals, userInputs } = derivePendingThreadRequests(projection);
+  const { approvals, userInputs } = derivePendingThreadRequests({
+    ...projection,
+    nodes: [],
+    attempts: [],
+  });
   const pending = (
     kind: HumanGateBlocker["kind"],
     count: number,

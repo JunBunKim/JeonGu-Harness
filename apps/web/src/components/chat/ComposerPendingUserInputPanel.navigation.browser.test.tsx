@@ -11,6 +11,7 @@ import {
   derivePendingThreadRequests,
   makeThreadRequestsResolvedAnnouncer,
 } from "@t3tools/client-runtime/state/thread-requests";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useLayoutEffect, useRef, type ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -107,6 +108,7 @@ function useProbeRequests({ environmentId, projection, loading = false, draftTar
     promptRef,
     composerRef,
     setThreadError: () => {},
+    saveInteractionMode: async () => AsyncResult.success(undefined),
   });
   const draft = usePendingUserInputDraft({
     environmentId,

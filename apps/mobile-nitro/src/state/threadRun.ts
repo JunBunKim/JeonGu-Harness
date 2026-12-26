@@ -110,7 +110,7 @@ const IDLE: ThreadRunControls = {
 export function useThreadRunControls(ref: ThreadRef): ThreadRunControls {
   const workflow = useAtomValue(environmentThreadDetails.queueWorkflowAtom(ref));
   const queuedCount = useAtomValue(environmentThreadDetails.queuedCountAtom(ref));
-  const canPromoteToSteer = workflow?.canPromoteToSteer === true;
+  const canSteer = workflow?.canSteer === true;
   const queueHeld = workflow?.isHeld === true;
   // Read as one held value, so a tool call's start and finish does not render the screen.
   const select = useMemo(
@@ -124,7 +124,7 @@ export function useThreadRunControls(ref: ThreadRef): ThreadRunControls {
         interruptibleRunId: threadRuntimeHasInterruptibleRun(runtime)
           ? (runtime?.activeRunId ?? null)
           : null,
-        canSteer: canSteerRun(projection, { canPromoteToSteer }, activeRunId),
+        canSteer: canSteerRun(projection, { canSteer }, activeRunId),
         canResume: canResumeThread(
           projection,
           deriveResumableRunId(projection, runtime),
@@ -132,7 +132,7 @@ export function useThreadRunControls(ref: ThreadRef): ThreadRunControls {
         ),
       };
     },
-    [canPromoteToSteer, queueHeld],
+    [canSteer, queueHeld],
   );
   const controls = useAtomValue(environmentThreadDetails.structureValueAtom(ref, select));
   return { ...(controls ?? IDLE), queuedCount };
@@ -140,10 +140,10 @@ export function useThreadRunControls(ref: ThreadRef): ThreadRunControls {
 
 function canSteerRun(
   projection: Parameters<typeof runStopRequested>[0],
-  workflow: { readonly canPromoteToSteer: boolean } | null | undefined,
+  workflow: { readonly canSteer: boolean } | null | undefined,
   activeRunId: RunId | null,
 ) {
-  return workflow?.canPromoteToSteer === true && !runStopRequested(projection, activeRunId);
+  return workflow?.canSteer === true && !runStopRequested(projection, activeRunId);
 }
 
 /** `useThreadRunControls().canSteer` outside React, for sends that bypass the composer. */

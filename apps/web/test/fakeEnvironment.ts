@@ -1,6 +1,7 @@
 // An in-process environment for app render scenarios: a fetch stub for its HTTP API and a
 // session that answers the shell, thread and config subscriptions from fixtures. Other RPCs
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
+import type { JeonguModeSetInput, JeonguModeState } from "@t3tools/contracts/jeonguMode";
 import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
   EnvironmentId,
@@ -253,6 +254,7 @@ export interface FakeThread {
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
+  readonly interactionMode?: OrchestrationV2ThreadShell["interactionMode"];
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
@@ -304,7 +306,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: "full-access",
-    interactionMode: "default",
+    interactionMode: thread.interactionMode ?? "default",
     branch: "main",
     worktreePath: null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
@@ -545,6 +547,13 @@ const handlers: Record<string, (input: never) => unknown> = {
       };
     }),
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
+  [WS_METHODS.jeonguModeSet]: (input: JeonguModeSetInput) =>
+    Effect.succeed<JeonguModeState>({
+      stickyGovernance: "guarded",
+      oneShotGovernance: null,
+      interrogate: false,
+      ...input,
+    }),
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.

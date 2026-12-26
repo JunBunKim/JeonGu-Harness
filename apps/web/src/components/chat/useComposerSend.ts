@@ -337,8 +337,14 @@ interface ComposerSendInput {
     createdAt: string;
     branch?: string;
     runtimeMode: RuntimeMode;
-    interactionMode: ProviderInteractionMode;
+    /** Null when this send already saved it. */
+    interactionMode: ProviderInteractionMode | null;
   }) => Promise<AtomCommandResult<void, unknown>>;
+  /** The mode an action on a queued message leaves saved. */
+  readonly queueInteractionMode: ProviderInteractionMode;
+  readonly saveInteractionMode: (
+    submitted?: ProviderInteractionMode,
+  ) => Promise<AtomCommandResult<void, unknown>>;
   /** Links a checked-out pull request to its thread; best effort, failures only logged. */
   readonly linkCheckoutPullRequest: (threadRef: ScopedThreadRef, url: string) => void;
 }
@@ -430,6 +436,8 @@ export function useComposerSend(input: ComposerSendInput) {
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
+    queueInteractionMode,
+    saveInteractionMode,
     linkCheckoutPullRequest,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
@@ -965,7 +973,12 @@ export function useComposerSend(input: ComposerSendInput) {
           replyTo,
         },
         setThreadError,
-        { dispatchMode, submissionIntent },
+        {
+          dispatchMode,
+          submissionIntent,
+          interactionMode: queueInteractionMode,
+          saveInteractionMode,
+        },
       );
       return;
     }
@@ -1450,6 +1463,18 @@ export function useComposerSend(input: ComposerSendInput) {
       const approvalResponding = approvalsToDecline.some((approval) =>
         respondingRequestIdsRef.current.includes(approval.requestId),
       );
+      // A refused save must leave every approval open.
+      const saveModeBeforeDecline = async () => {
+        const saved = await saveInteractionMode(jeonguMode.interactionMode);
+        if (saved._tag === "Failure" && !isAtomCommandInterrupted(saved)) {
+          setThreadError(
+            threadIdForSend,
+            thrownErrorMessage(squashAtomCommandFailure(saved), m) ??
+              m(msg("Failed to send message.")),
+          );
+        }
+        return saved._tag !== "Failure";
+      };
       if (approvalFeedbackTarget !== undefined) {
         if (composerAttachmentsSnapshot.length > 0 || outgoingMessageContext !== undefined) {
           setThreadError(
@@ -1467,11 +1492,13 @@ export function useComposerSend(input: ComposerSendInput) {
           sendInFlightRef.current = false;
           return;
         }
-        const sent = await sendApprovalFeedback(
-          approvalFeedbackTarget,
-          messageTextForSend,
-          onRespondToApprovalStable,
-        ).catch(() => false);
+        const sent =
+          (await saveModeBeforeDecline()) &&
+          (await sendApprovalFeedback(
+            approvalFeedbackTarget,
+            messageTextForSend,
+            onRespondToApprovalStable,
+          ).catch(() => false));
         sendInFlightRef.current = false;
         if (
           sent &&
@@ -1489,6 +1516,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const declined =
         !changedBeforeDecline &&
         !approvalResponding &&
+        (await saveModeBeforeDecline()) &&
         (await declinePendingApprovals(approvalsToDecline, onRespondToApprovalStable).catch(
           () => false,
         ));
@@ -1647,7 +1675,7 @@ export function useComposerSend(input: ComposerSendInput) {
           ? { branch: localCheckoutBranchMismatch.currentBranch }
           : {}),
         runtimeMode,
-        interactionMode: activeInteractionMode,
+        interactionMode: approvalsToDecline.length > 0 ? null : activeInteractionMode,
       });
       if (settingsResult._tag === "Failure") {
         failure = settingsResult;

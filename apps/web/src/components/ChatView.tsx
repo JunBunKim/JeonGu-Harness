@@ -45,6 +45,7 @@ import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import {
+  clampInteractionModeForProvider,
   resolveJeonGuComposerMode,
   type JeonGuComposerMode,
   type JeonGuGovernanceSelection,
@@ -896,7 +897,7 @@ export default function ChatView(props: ChatViewProps) {
     (store) => store.getComposerDraft(composerDraftTarget)?.runtimeMode ?? null,
   );
   const composerInteractionMode = useComposerDraftStore(
-    (store) => store.getComposerDraft(composerDraftTarget)?.interactionMode ?? null,
+    (store) => store.getComposerDraft(baseComposerDraftTarget)?.interactionMode ?? null,
   );
   const setComposerDraftInteractionMode = useComposerDraftStore(
     (store) => store.setInteractionMode,
@@ -1725,6 +1726,36 @@ export default function ChatView(props: ChatViewProps) {
     setLocalServerErrorsByThreadKey,
     setLocalDraftErrorsByDraftId,
   });
+  const shownInteractionMode = clampInteractionModeForProvider(
+    composerInteractionMode ?? serverThread?.interactionMode ?? DEFAULT_INTERACTION_MODE,
+    selectedProvider,
+  );
+  // A queued message changes the chat's mode only to one clicked here. Without a click it keeps the
+  // saved mode, which the provider may be hiding.
+  const queueInteractionMode =
+    composerInteractionMode === shownInteractionMode
+      ? shownInteractionMode
+      : (serverThread?.interactionMode ?? shownInteractionMode);
+  // A clicked switch stays in the browser until a command that gives the agent the user's words
+  // saves it, so each of those calls this first.
+  const saveInteractionMode = async (
+    submitted?: ProviderInteractionMode,
+    createdAt?: string,
+  ): Promise<AtomCommandResult<void, unknown>> => {
+    const interactionMode = submitted ?? queueInteractionMode;
+    if (!serverThread || interactionMode === serverThread.interactionMode) {
+      return AsyncResult.success(undefined);
+    }
+    const result = await setThreadInteractionMode({
+      environmentId,
+      input: {
+        threadId: serverThread.id,
+        interactionMode,
+        createdAt: createdAt ?? new Date().toISOString(),
+      },
+    });
+    return mapAtomCommandResult(result, () => undefined);
+  };
   const {
     pendingApprovals,
     pendingUserInputs,
@@ -1750,6 +1781,7 @@ export default function ChatView(props: ChatViewProps) {
     promptRef,
     composerRef,
     setThreadError,
+    saveInteractionMode,
   });
   const [heldApprovalRequestIds, setHeldApprovalRequestIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -1842,6 +1874,7 @@ export default function ChatView(props: ChatViewProps) {
     compactCommandIsActive,
     compactionRunning,
     activeRunId: activeRuntime?.activeRunId,
+    interactionMode: shownInteractionMode,
   };
   // Stop is read from the rows only for a run that could otherwise be steered.
   const steerableUnlessStopped =
@@ -2560,7 +2593,7 @@ export default function ChatView(props: ChatViewProps) {
     createdAt: string;
     branch?: string;
     runtimeMode: RuntimeMode;
-    interactionMode: ProviderInteractionMode;
+    interactionMode: ProviderInteractionMode | null;
   }): Promise<AtomCommandResult<void, unknown>> => {
     if (!serverThread) {
       return AsyncResult.success(undefined);
@@ -2605,20 +2638,9 @@ export default function ChatView(props: ChatViewProps) {
       }
     }
 
-    if (input.interactionMode !== serverThread.interactionMode) {
-      result = mapAtomCommandResult(
-        await setThreadInteractionMode({
-          environmentId,
-          input: {
-            threadId: input.threadId,
-            interactionMode: input.interactionMode,
-            createdAt: input.createdAt,
-          },
-        }),
-        () => undefined,
-      );
-    }
-    return result;
+    return input.interactionMode === null
+      ? result
+      : saveInteractionMode(input.interactionMode, input.createdAt);
   };
 
   const {
@@ -2978,10 +3000,7 @@ export default function ChatView(props: ChatViewProps) {
   >({});
   const localJeonGuGovernance = jeonguGovernanceByTargetKey[composerDraftTargetKey] ?? null;
   const jeonguMode = resolveJeonGuComposerMode({
-    interactionMode:
-      composerInteractionMode ??
-      (isServerThread ? activeThread?.interactionMode : undefined) ??
-      DEFAULT_INTERACTION_MODE,
+    interactionMode: shownInteractionMode,
     serverState: isServerThread ? jeonguModeQuery.data : null,
     localOverride: localJeonGuGovernance,
     provider: selectedProvider,
@@ -2992,7 +3011,7 @@ export default function ChatView(props: ChatViewProps) {
       stickyGovernance: next.stickyGovernance,
       oneShotGovernance: next.oneShotGovernance,
     };
-    setComposerDraftInteractionMode(composerDraftTarget, next.interactionMode);
+    setComposerDraftInteractionMode(baseComposerDraftTarget, next.interactionMode);
     if (isLocalDraftThread) {
       setDraftThreadContext(composerDraftTarget, { interactionMode: next.interactionMode });
     }
@@ -3750,6 +3769,7 @@ export default function ChatView(props: ChatViewProps) {
     localCheckoutBranchMismatch,
     composerRef,
     persistThreadSettingsForNextTurn,
+    saveInteractionMode,
     clearUsageLimitsFor,
     scrollToEnd,
     setThreadError,
@@ -3837,6 +3857,8 @@ export default function ChatView(props: ChatViewProps) {
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
+    queueInteractionMode,
+    saveInteractionMode,
     linkCheckoutPullRequest,
   });
 
@@ -3989,6 +4011,8 @@ export default function ChatView(props: ChatViewProps) {
           optimisticMessages={optimisticUserMessages}
           editingRunId={queuedRunEdit.editingRunId}
           isSavingEdit={queuedRunEdit.isSaving}
+          interactionMode={queueInteractionMode}
+          saveInteractionMode={saveInteractionMode}
           workspaceMissing={missingWorkspace !== null}
           editBlockedReason={queuedRunEditBlockedReason(
             { openQuestionCount: pendingUserInputs.length },
