@@ -22,7 +22,7 @@ const OUTPUT_TAIL_CHARS = 4_000;
 
 export const DEFAULT_BOT_DRAFT_CHECK_LIMITS = { maxFiles: 5_000, maxBytes: 500 * 1024 * 1024 };
 
-type Mode = "scoped_copy" | "direct_draft";
+type Mode = "scoped_copy" | "git_worktree" | "direct_draft";
 type Outcome = "passed" | "failed" | "did_not_finish" | "check_files_changed" | "refused";
 
 /** `path` is relative to the staging folder and `targetPath` to the project. */
@@ -62,7 +62,7 @@ export interface BotDraftCheckResult {
 export const botDraftCheckLabel = (outcome: Outcome | "out_of_date", mode: Mode): string => {
   switch (outcome) {
     case "passed":
-      return `Command passed (${{ scoped_copy: "scoped copy", direct_draft: "draft path" }[mode]})`;
+      return `Command passed (${{ scoped_copy: "scoped copy", git_worktree: "git worktree", direct_draft: "draft path" }[mode]})`;
     case "failed":
       return "Command failed";
     case "did_not_finish":
@@ -222,12 +222,15 @@ const copyRoots = Effect.fn("botDraftCheck.copyRoots")(function* (
   copy: string,
   limits: { readonly maxFiles: number; readonly maxBytes: number },
 ) {
+  const isWindows = (yield* HostProcess.Platform) === "win32";
   const pending = [...roots];
   const seen = new Set<string>();
   let [files, bytes] = [0, 0];
   for (let rel = pending.pop(); rel !== undefined; rel = pending.pop()) {
-    if (seen.has(rel) || isProtected(keyOf(rel), nested)) continue;
-    seen.add(rel);
+    // Elsewhere two names that differ only in case can be two files, and both must be copied.
+    const name = isWindows ? rel.toLowerCase() : rel;
+    if (seen.has(name) || isProtected(keyOf(rel), nested)) continue;
+    seen.add(name);
     const [from, to] = [NodePath.join(root, rel), NodePath.join(copy, rel)];
     const stat = yield* io(() => lstatOrNull(from));
     if (stat?.isDirectory()) {
@@ -235,13 +238,13 @@ const copyRoots = Effect.fn("botDraftCheck.copyRoots")(function* (
         await fs.mkdir(to, { recursive: true });
         return fs.readdir(from);
       });
-      for (const name of names) pending.push(rel === "." ? name : `${rel}/${name}`);
+      for (const child of names) pending.push(rel === "." ? child : `${rel}/${child}`);
     } else if (stat?.isFile()) {
       files += 1;
       bytes += stat.size;
       if (files > limits.maxFiles || bytes > limits.maxBytes)
         return yield* refuse(
-          `The project copy is over the limit of ${limits.maxFiles} files or ${Math.ceil(limits.maxBytes / 1024 / 1024)} MB. List only the folders the check needs as copy folders, or change the check mode to direct_draft.`,
+          `The project copy is over the limit of ${limits.maxFiles} files or ${Math.ceil(limits.maxBytes / 1024 / 1024)} MB. List only the folders the check needs as copy folders, or change the check mode to git_worktree or direct_draft.`,
         );
       yield* io(async () => {
         await fs.mkdir(NodePath.dirname(to), { recursive: true });
@@ -251,9 +254,68 @@ const copyRoots = Effect.fn("botDraftCheck.copyRoots")(function* (
   }
 });
 
+const git = Effect.fnUntraced(function* (cwd: string, args: ReadonlyArray<string>) {
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const [env, platform] = [yield* HostProcess.Environment, yield* HostProcess.Platform];
+  // Hooks and submodules are off: a checkout here must not run or write anything in the project.
+  const settings = [
+    "core.hooksPath=/dev/null",
+    "submodule.recurse=false",
+    "core.longpaths=true",
+    "core.quotePath=false",
+  ];
+  return yield* runner
+    .run({
+      command: "git",
+      args: [
+        "--no-optional-locks",
+        ...VcsProcess.WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+        ...settings.flatMap((setting) => ["-c", setting]),
+        ...args,
+      ],
+      cwd,
+      env: {
+        ...VcsProcess.unsetInheritedRepositoryEnv(env, platform),
+        ...VcsProcess.serverGitConfigEnv(env, platform),
+      },
+      timeout: "10 minutes",
+      outputMode: "truncate",
+    })
+    .pipe(Effect.mapError((cause) => unfinished("Git did not finish.", cause)));
+});
+
+const addWorktree = Effect.fn("botDraftCheck.addWorktree")(function* (root: string, copy: string) {
+  const prefix = yield* git(root, ["rev-parse", "--show-prefix"]);
+  if (prefix.code !== 0) return yield* refuse("The project is not a Git repository.");
+  const status = yield* git(root, ["status", "--porcelain", "--untracked-files=no"]);
+  if (status.code !== 0) return yield* unfinished("Git could not read the project's status.");
+  const dirty = status.stdout.split(/\r?\n/u).filter((line) => line !== "");
+  if (dirty.length > 0)
+    return yield* refuse(
+      `The project has uncommitted changes, so a Git copy would not match it. Commit them or change the check mode: ${dirty.slice(0, 5).join(", ")}`,
+    );
+  const added = yield* git(root, ["worktree", "add", "--detach", copy]);
+  if (added.code !== 0) return yield* unfinished("Git could not make a temporary worktree.");
+  // The project can be a folder inside its repository.
+  return yield* io(() =>
+    realFolder(
+      NodePath.join(copy, prefix.stdout.replace(/\r?\n$/u, "")),
+      "The project folder in Git",
+    ),
+  );
+});
+
+/** Deletes the files itself first, so Git never meets a link the check may have made in there. */
 const cleanUp = Effect.fn("botDraftCheck.cleanUp")(
-  function* (temp: string) {
+  function* (temp: string, root: string, mode: Mode) {
+    const copy = NodePath.join(temp, COPY);
+    const made = yield* io(() => lstatOrNull(copy));
     yield* io(() => fs.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    if (mode !== "git_worktree" || made === null) return;
+    // Forced twice, because an interrupted `worktree add` leaves its record locked.
+    const removed = yield* git(root, ["worktree", "remove", "--force", "--force", copy]);
+    if (removed.code !== 0)
+      return yield* unfinished("Git kept its record of the temporary worktree.");
   },
   (effect, temp) =>
     effect.pipe(
@@ -273,7 +335,7 @@ const runPlan = Effect.fnUntraced(function* (input: BotDraftCheckInput, plan: Pl
   const direct = check.mode === "direct_draft";
   if (check.mode === "scoped_copy")
     yield* copyRoots(plan, copy, input.limits ?? DEFAULT_BOT_DRAFT_CHECK_LIMITS);
-  const cwd = direct ? root : copy;
+  const cwd = direct ? root : check.mode === "git_worktree" ? yield* addWorktree(root, copy) : copy;
 
   const place = async (path: string, write: (to: string) => Promise<void>) => {
     await fs.mkdir(cwd, { recursive: true });
@@ -386,7 +448,7 @@ export const runBotDraftCheck = Effect.fn("botDraftCheck.run")(function* (
           fs.realpath(await fs.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jeongu-bot-check-"))),
         ),
         (temp) => runPlan(input, plan, temp),
-        (temp) => cleanUp(temp),
+        (temp) => cleanUp(temp, plan.root, mode),
       ).pipe(Effect.catchTags({ BotDraftCheckStop: stopped(plan.draft.digest) })),
     ),
     Effect.catchTags({ BotDraftCheckStop: stopped("") }),
