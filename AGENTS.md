@@ -82,12 +82,39 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 
 ## Verifying
 
-- Before handoff or push, run `vp run check:changed` **once**, with your base commit if your branch is stacked on unmerged work. **Do not run repo-wide checks** (`vp run -r test`) unless asked—CI owns the full suite. Once your failure-first proof and these checks pass, **stop**.
+Run only your role's checks, each once, then **stop**. CI owns the full suites (`vp run -r test`); run them only when asked.
+
+- **Slice builder:** one failing-first `vp test run <file> -t "<name>"` -> the same `-t` run green -> `vp run check:changed <base> --no-tests --compact` -> commit and stop. That last command already covers format, lint, types, JeonGu wiring and React Compiler coverage, so it replaces separate runs of them and whole-file test runs on base and head.
+- **Reviewer:** read the diff and run `git_diff_guard.py`. Run a targeted `-t` test only to confirm a suspected blocking bug; otherwise cite the builder's receipt.
+- **`main` merge or PR handoff:** `vp run check:changed <base> --compact` once on the combined result. This is the run that includes the sibling test files.
+
 - Workload-locked commands (`vp test run`, `vp run check`, `vp run check:changed`, `run-with-dependencies.ts`) queue by themselves for up to 10 minutes. Don't wrap them in retries or a timeout that kills them.
 - Prefer Vitest or `node --test` over throwaway scripts. Give any probe script its own 60 s limit.
 - Iterate with `vp test run <files>` (add `-t "<name>"` for large files) and `vp run check <paths>` (format, lint, type errors and the Effect rules in one pass; without paths it checks the whole workspace, which takes about a minute and 12 GB of RAM). Plain `vp lint` and `vp check` fail with an unknown `effecttsgo` plugin: only this script loads the Effect build of Oxlint. Run `node -e` snippets from the owning package (`effect` does not resolve from repo root).
 - Proof of a fix is not automatically a permanent test: commit a new test only when it clears the keep bar in [15_testing.md](docs/internals/15_testing.md) (zero new tests is valid, and almost never add a new standalone test file for a single bug fix). Follow [15_testing.md](docs/internals/15_testing.md) for draining async work (no sleeps/polling), web browser tests (`await using screen = await render(...)`), and real-app [Scenarios](docs/internals/15_testing.md#scenarios) (`vp run scenarios:prove`).
 - Give user-visible frontend changes one integrated pass in a real client: `test-t3-app` for web, `test-t3-mobile` for mobile (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Use the free `Replay (dev)` provider unless the change depends on a real provider (then pick its cheapest model, e.g. Haiku or Luna). On mobile, run `vp run mobile:install <ios|android> [device-id]` before Metro rather than rebuilding from scratch.
+
+### Verification rule table
+
+A rule marked `judgment` has no mechanical check, so check it yourself.
+
+| Rule                                                                                               | Enforcer                                                                                       |
+| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Changed web and mobile files pass the React Compiler                                               | `check:changed` `react compiler` step, which also fails when its `-t` filter runs 0 tests      |
+| A `--no-tests` pass never stands in for the merge run                                              | `check:changed` cache key                                                                      |
+| Format, lint, types, Effect rules, JeonGu wiring                                                   | `check:changed` static steps                                                                   |
+| Lint allowlists only shrink                                                                        | `check:changed` allowlist steps                                                                |
+| Tests have no sleeps, polling, wall-clock reads, frame waits, custom timeouts or unexplained skips | `t3code/*` lint rules listed in [15_testing.md](docs/internals/15_testing.md#waiting-for-work) |
+| Browser tests use `await using screen = await render(...)`                                         | `t3code/require-disposable-render`                                                             |
+| Heavy commands queue instead of overlapping                                                        | `scripts/lib/windows-workload.ts` (local Windows)                                              |
+| Slice is committed, clean and descends from its base                                               | `git_diff_guard.py`                                                                            |
+| Slice stays within 400 LOC                                                                         | `git_diff_guard.py` reports it without blocking; judgment                                      |
+| Nothing is rerun on unchanged inputs                                                               | `check:changed` cache; judgment for other commands                                             |
+| Your own `-t` proof ran a test (Vitest exits 0 when none match)                                    | judgment: read `N passed` on the `Tests` line                                                  |
+| The proof fails before the fix, for the reported reason                                            | judgment                                                                                       |
+| A committed test clears the keep bar                                                               | judgment                                                                                       |
+| Reviewers do not repeat the builder's runs                                                         | judgment                                                                                       |
+| User-visible changes get one pass in a real client                                                 | judgment                                                                                       |
 
 ## Evals
 
