@@ -15,8 +15,14 @@ export interface BuiltInWorkflow {
   readonly cleansUp: ReadonlyArray<number>;
 }
 
+export const botMissionBuiltIn: BuiltInWorkflow = {
+  name: "jeongu-bot-mission",
+  load: async () => [(await import("../jeongu/botMission.ts")).botMission],
+  cleansUp: [1],
+};
+
 /** The built-in workflows of this app. */
-export const builtInWorkflows: ReadonlyArray<BuiltInWorkflow> = [];
+export const builtInWorkflows: ReadonlyArray<BuiltInWorkflow> = [botMissionBuiltIn];
 
 // Kept in this file, so a start can only carry it by going through `startBuiltIn`.
 const startedByApp = Symbol("t3/workflows/startedByApp");

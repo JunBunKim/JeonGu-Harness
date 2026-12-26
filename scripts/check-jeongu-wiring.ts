@@ -15,18 +15,13 @@ const VERIFICATION_HELPERS = [
   "turn1TokenBudget.ts:measureTurn1PromptBudget",
   "turn1TokenBudget.ts:checkTurn1TokenCeilings",
 ];
+/** Loaded by `workflows/builtIn.ts` through `import()`, which this check doesn't follow. */
+const LAZILY_IMPORTED = ["botMission.ts:botMission"];
 const DEFERRED_OR_SIBLING_OWNED = [
   "settlementHolds.ts:resolveJeonGuSettlementDecision",
   "settlementHolds.ts:upsertSettlementHold",
   "settlementHolds.ts:releaseSettlementHold",
   "StandingRulesService.ts:layer",
-  "botDraftCheck.ts:botDraftCheckLabel",
-  "botDraftCheck.ts:computeDraftDigest",
-  "botDraftCheck.ts:runBotDraftCheck",
-  "botDraftDelivery.ts:BotDraftCandidate",
-  "botDraftDelivery.ts:sealBotDraftCandidate",
-  "botDraftDelivery.ts:applyVerifiedBotDraft",
-  "botDraftDeliveryLog.ts:BotDraftDeliveryResult",
 ];
 
 export function checkJeonGuWiring() {
@@ -74,7 +69,11 @@ export function checkJeonGuWiring() {
   const program = ts.createProgram([...targets], options, host);
   const checker = program.getTypeChecker();
   const sources = program.getSourceFiles();
-  const allowed = new Set([...VERIFICATION_HELPERS, ...DEFERRED_OR_SIBLING_OWNED]);
+  const allowed = new Set([
+    ...VERIFICATION_HELPERS,
+    ...LAZILY_IMPORTED,
+    ...DEFERRED_OR_SIBLING_OWNED,
+  ]);
   const errors: string[] = [];
   const uses = new Map<ts.Symbol, Set<string>>();
   for (const file of sources) {

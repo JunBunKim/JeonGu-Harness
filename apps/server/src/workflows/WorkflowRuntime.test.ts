@@ -30,7 +30,7 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
-import { type BuiltInWorkflow, startBuiltIn } from "./builtIn.ts";
+import { type BuiltInWorkflow, builtInWorkflows, startBuiltIn } from "./builtIn.ts";
 import { every, webhook } from "./triggers.ts";
 import { wait, workflow } from "./workflow.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
@@ -856,7 +856,7 @@ it.effect("only the app starts a built-in, no file replaces it, and no old bot t
     const shipped = makeShipped();
     const { fileSystem, at, runtime } = yield* setup({
       wrap: (fileSystem) => ({ ...fileSystem, watch: toldBy(changed) }),
-      builtIns: [shipped],
+      builtIns: [shipped, ...builtInWorkflows],
     });
     yield* fileSystem.writeFileString(at("early.ts"), defines("shipped", 9));
     yield* fileSystem.writeFileString(at("broken.ts"), "T3.workflow(");
@@ -884,6 +884,7 @@ it.effect("only the app starts a built-in, no file replaces it, and no old bot t
       assert.deepStrictEqual(yield* problems, taken);
       yield* refuses("shipped", only);
       assert.equal(shipped.loads, 0);
+      yield* refuses("jeongu-bot-mission", only.replaceAll("shipped", "jeongu-bot-mission"));
       yield* refuses("site-team", team);
       const other = yield* workflows.start("other-team", {}, { idempotencyKey: "k" });
       yield* until(other.runId, "completed");
