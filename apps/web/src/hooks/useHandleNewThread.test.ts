@@ -298,14 +298,16 @@ describe.each([
     },
   ],
 ])("useNewThreadHandler with a %s draft", (_, draft) => {
-  it("opens the draft before the project file is read, then applies its workspace default", async () => {
+  it("opens the draft in its project scope before the project file is read, then applies its workspace default", async () => {
     testState.reset(draft, { envMode: null, startFromOrigin: false });
-    const opened = await useNewThreadHandler()({
-      environmentId: "environment-ssh",
-      projectId: "project-remote",
-    } as never);
+    const opened = await useNewThreadHandler()(
+      { environmentId: "environment-ssh", projectId: "project-remote" } as never,
+      { scope: "bot-project" },
+    );
 
-    expect(testState.router.navigate).toHaveBeenCalledOnce();
+    expect(testState.router.navigate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ search: { scope: "bot-project" } }),
+    );
     expect(testState.draftStore.setLogicalProjectDraftThreadId).toHaveBeenCalledWith(
       "remote-project",
       expect.anything(),

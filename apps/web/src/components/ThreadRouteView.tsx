@@ -8,7 +8,7 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
-import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, Navigate, useLocation, useNavigate, useRouterState } from "@tanstack/react-router";
 import { T, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
@@ -16,6 +16,7 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+import { parseScopeSearchParam } from "./jeongu/jeonguScopeRail.logic";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
@@ -93,6 +94,10 @@ export function ThreadRouteView({
   const navigate = useNavigate();
   // Matches still name the thread being left while a navigation away from it loads.
   const navigating = useRouterState({ select: (state) => state.isLoading });
+  // A draft opened in a Bot project's sidebar stays there once it is sent.
+  const scope = useLocation({
+    select: (location) => parseScopeSearchParam((location.search as Record<string, unknown>).scope),
+  });
   const draftId = target.kind === "draft" ? target.draftId : null;
   const draftSession = useComposerDraftStore((store) =>
     draftId === null ? null : store.getDraftSession(draftId),
@@ -226,6 +231,7 @@ export function ThreadRouteView({
         <Navigate
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(draftRedirect)}
+          search={{ scope }}
           replace
         />
       );
@@ -243,6 +249,7 @@ export function ThreadRouteView({
         <Navigate
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(draftRedirect)}
+          search={{ scope }}
           replace
         />
       );

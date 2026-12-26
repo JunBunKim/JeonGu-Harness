@@ -112,6 +112,8 @@ export function createNewThreadHandler(router: AnyRouter) {
       envMode?: DraftThreadEnvMode;
       startFromOrigin?: boolean;
       replace?: boolean;
+      /** The Bot project whose sidebar the draft opens in. */
+      scope?: string;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
       /**
@@ -374,6 +376,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         await router.navigate({
           to: "/draft/$draftId",
           params: { draftId: emptyStoredDraftThread.draftId },
+          search: { scope: options?.scope },
           replace: options?.replace ?? false,
         });
         return opened;
@@ -441,6 +444,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       await router.navigate({
         to: "/draft/$draftId",
         params: { draftId },
+        search: { scope: options?.scope },
         replace: options?.replace ?? false,
       });
       return { draftId, threadId };

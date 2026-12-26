@@ -284,6 +284,80 @@ it("keeps unrelated projects filtered out when a thread outside the filter opens
   await expect.element(screen.getByText("Thread 2")).not.toBeInTheDocument();
 });
 
+it("keeps an embedded sidebar in its own project and leaves the project filter alone", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  const [own, other] = [project("web"), project("api")];
+  const projectKey = `local:${own.workspaceRoot}`;
+  const classicScope = [`local:${other.workspaceRoot}`];
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: classicScope,
+    sidebarExcludedEnvironmentIds: [own.environmentId],
+  });
+  const settled = { settledOverride: "settled", settledAt: "2026-01-01T00:00:00.000Z" } as const;
+  const opened = threadShell(other.id, 2);
+  const startThread = vi.fn().mockResolvedValue(null);
+  vi.mocked(useProjects).mockReturnValue([own, other]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    threadShell(own.id, 0),
+    { ...threadShell(own.id, 1), ...settled },
+    opened,
+    { ...threadShell(other.id, 3), ...settled },
+  ]);
+  // Opening another project's thread widens the ordinary sidebar's filter.
+  vi.mocked(useThreadRouteTarget).mockReturnValue({
+    kind: "server",
+    threadRef: scopeThreadRef(opened.environmentId, opened.id),
+  });
+  vi.mocked(useHandleNewThread).mockReturnValue({
+    activeDraftThread: null,
+    activeThread: opened,
+    defaultProjectRef: scopeProjectRef(other.environmentId, other.id),
+    defaultProjectFallbackReady: true,
+    handleNewThread: startThread,
+    routeDraftId: null,
+    routeThreadRef: null,
+  });
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  stack.defer(() => vi.mocked(useThreadRouteTarget).mockRestore());
+  stack.defer(() => vi.mocked(useHandleNewThread).mockRestore());
+  const sidebar = (key: string) => (
+    <SidebarProvider>
+      <Sidebar
+        routeReveal={{ observedKey: null, pendingKey: null }}
+        embeddedProjectScope={{ projectKey: key }}
+      />
+    </SidebarProvider>
+  );
+
+  await using screen = await render(sidebar(projectKey));
+  const thread = (index: number) => screen.getByText(`Thread ${index}`).first();
+  await expect.element(thread(0)).toBeInTheDocument();
+  const shelf = screen.container.querySelector<HTMLElement>('[data-sidebar-row="shelf:settled"]')!;
+  if (shelf.getAttribute("aria-expanded") === "false") await act(() => shelf.click());
+  await expect.element(thread(1)).toBeInTheDocument();
+  await expect.element(thread(2)).not.toBeInTheDocument();
+  await expect.element(thread(3)).not.toBeInTheDocument();
+
+  // Shift asks for the open thread's project, which here is not the embedded one.
+  await userEvent.click(screen.getByRole("button", { name: "New thread", exact: true }), {
+    modifiers: ["Shift"],
+  });
+  expect(startThread).toHaveBeenCalledExactlyOnceWith(scopeProjectRef(own.environmentId, own.id), {
+    scope: projectKey,
+  });
+  await act(() => (thread(0).element() as HTMLElement).click());
+  await vi.waitFor(() =>
+    expect(screen.router!.state.location.search).toEqual({ scope: projectKey }),
+  );
+
+  await screen.rerender(sidebar("local:/projects/gone"));
+  for (const index of [0, 1, 2, 3]) await expect.element(thread(index)).not.toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toBe(classicScope);
+});
+
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them
 describe("sidebar numbered jumps", () => {
   it("numbers the unsent draft at the top before the threads below it", async () => {
