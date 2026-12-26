@@ -4,6 +4,7 @@
 // runs both on the same fixtures. Python's `re` treats only "\n" as a line break and has its own
 // whitespace and word classes, so lines are split by hand and those classes are spelled out here.
 import { reportsRequestedModel } from "@t3tools/provider-core/server/subagentProjection";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeCrypto from "node:crypto";
 import {
   type OrchestrationV2ProposalGateStatus,
@@ -786,9 +787,16 @@ const modelOf = (payload: Record<string, unknown>) =>
 
 type Row = Record<string, unknown>;
 const query = (sql: SqlClient.SqlClient, text: string, params: ReadonlyArray<unknown>) =>
-  sql
-    .unsafe<Row>(text, params as Array<unknown>)
-    .pipe(Effect.map((rows) => rows as ReadonlyArray<Row>));
+  sql.unsafe<Row>(text, params as Array<unknown>).pipe(
+    Effect.map((rows) => rows as ReadonlyArray<Row>),
+    NodeSqliteClient.readOnly,
+  );
+
+const joinUserText = (rows: ReadonlyArray<Row>) =>
+  rows
+    .map((row) => row.text)
+    .filter((text): text is string => typeof text === "string" && text.length > 0)
+    .join("\n");
 
 const isDbError = Schema.is(ProposalGateDbError);
 const toDbError = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -801,6 +809,7 @@ const toDbError = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
   sql: SqlClient.SqlClient,
   childId: string,
+  tables: ReadonlySet<string>,
 ) {
   const [thread] = yield* query(
     sql,
@@ -839,10 +848,6 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
             `,
     [childId],
   );
-  const userText = userRows
-    .map((row) => row.text)
-    .filter((text): text is string => typeof text === "string" && text.length > 0)
-    .join("\n");
   const [assistant] = yield* query(
     sql,
     `
@@ -890,13 +895,6 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
       };
     }
   }
-  const tables = new Set(
-    (yield* query(
-      sql,
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('orchestration_v2_projection_provider_turns', 'orchestration_v2_projection_subagents')`,
-      [],
-    )).map((row) => String(row.name)),
-  );
   const tasks =
     truthy(parentThreadId) && tables.has("orchestration_v2_projection_subagents")
       ? yield* query(
@@ -959,55 +957,83 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
     ...(executedModel === null ? {} : { executedModel }),
     requestedAt: asText(rpayload.requestedAt),
     completedAt: asText(rpayload.completedAt),
-    userText,
+    userText: joinUserText(userRows),
     assistantText: assistant === undefined ? "" : (asText(or(assistant.text, "")) ?? ""),
     ...(childWork === undefined ? {} : { childWork }),
   };
   return record;
 });
 
-/** `t3_registry.review_children_matching`: the same SQL on T3's own connection. */
-export const reviewChildrenMatching = (
+const reviewRecordsFor = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
-  needle: string,
-): Effect.Effect<ReadonlyArray<ReviewRecord>, ProposalGateDbError> =>
-  toDbError(reviewChildrenMatchingUnmapped(sql, needle));
-
-const reviewChildrenMatchingUnmapped = Effect.fn("ProposalGate.reviewChildrenMatching")(function* (
-  sql: SqlClient.SqlClient,
-  needle: string,
+  childIds: ReadonlyArray<string>,
 ) {
-  if (!needle) return [];
-  const matches = yield* query(
-    sql,
-    `
-            SELECT DISTINCT m.thread_id AS thread_id
-            FROM orchestration_v2_projection_messages m
-            JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
-            WHERE m.role = 'user'
-              AND t.deleted_at IS NULL
-              AND instr(COALESCE(json_extract(m.payload_json, '$.text'), ''), ?) > 0
-              AND (m.thread_id LIKE 'thread:delegated-task:%'
-                   OR json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent')
-        `,
-    [needle],
+  if (childIds.length === 0) return [];
+  const tables = new Set(
+    (yield* query(
+      sql,
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('orchestration_v2_projection_provider_turns', 'orchestration_v2_projection_subagents')`,
+      [],
+    )).map((row) => String(row.name)),
   );
-  const results: Array<ReviewRecord> = [];
-  for (const match of matches) {
-    const record = yield* reviewRecordFor(sql, String(match.thread_id));
-    if (record !== undefined) results.push(record);
+  const records: Array<ReviewRecord> = [];
+  for (const childId of childIds) {
+    const record = yield* reviewRecordFor(sql, childId, tables);
+    if (record !== undefined) records.push(record);
   }
-  return results;
+  return records;
 });
 
-/** `t3_registry.review_children_by_hash`: delegates to `reviewChildrenMatching`. */
-export const reviewChildrenByHash = (
+/**
+ * The records of `t3_registry.review_children_matching` that belong to the draft's lineage. The
+ * gate reads no others, so the rest of the review history is matched on its briefs alone.
+ */
+export const sqlReviewLookup =
+  (sql: SqlClient.SqlClient): ReviewLookup =>
+  (draft) =>
+    toDbError(reviewChildrenForDraft(sql, draft));
+
+const reviewChildrenForDraft = Effect.fn("ProposalGate.reviewChildrenForDraft")(function* (
   sql: SqlClient.SqlClient,
-  proposalSha256: string,
-): Effect.Effect<ReadonlyArray<ReviewRecord>, ProposalGateDbError> =>
-  proposalSha256.length !== 64
-    ? Effect.succeed([])
-    : reviewChildrenMatching(sql, `PROPOSAL_SHA256: ${proposalSha256}`);
+  { sha256, canonPath }: ReviewedDraft,
+) {
+  // CROSS JOIN fixes the join order: left to choose, SQLite walks every stored message to skip a sort.
+  const rows = yield* query(
+    sql,
+    `
+      WITH reviews AS (
+        SELECT t.thread_id, t.project_id
+        FROM orchestration_v2_projection_threads t
+        WHERE t.deleted_at IS NULL
+          AND (t.thread_id LIKE 'thread:delegated-task:%'
+               OR json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent')
+          AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id)
+          AND EXISTS (SELECT 1 FROM orchestration_v2_projection_messages b
+                      WHERE b.thread_id = t.thread_id AND b.role = 'user'
+                        AND instr(COALESCE(json_extract(b.payload_json, '$.text'), ''), ?) > 0)
+      )
+      SELECT reviews.thread_id AS thread_id, reviews.project_id AS project_id,
+             json_extract(m.payload_json, '$.text') AS text
+      FROM reviews
+      CROSS JOIN orchestration_v2_projection_messages m ON m.thread_id = reviews.thread_id
+      WHERE m.role = 'user'
+      ORDER BY m.thread_id ASC, m.created_at ASC, m.message_id ASC
+    `,
+    ["PROPOSAL_SHA256: "],
+  );
+  const briefs = [...Map.groupBy(rows, (row) => String(row.thread_id))].map(
+    ([threadId, messages]) => ({
+      threadId,
+      projectId: asText(messages[0]!.project_id),
+      userText: joinUserText(messages),
+    }),
+  );
+  const lineage = proposalLineageRecords(briefs, sha256, canonPath);
+  return yield* reviewRecordsFor(
+    sql,
+    lineage.map((meta) => meta.rec.threadId),
+  );
+});
 
 /** Badge states for a Question Dialog, in the order they win. */
 export type TurnReviewState =
@@ -1080,13 +1106,12 @@ const turnReviewRecords = Effect.fn("ProposalGate.turnReviewRecords")(function* 
     `,
     [threadId, since],
   );
-  const records: Array<ReviewRecord> = [];
-  for (const child of children) {
-    if (!BRIEF_HASH.test(String(child.brief ?? ""))) continue;
-    const record = yield* reviewRecordFor(sql, String(child.thread_id));
-    if (record !== undefined) records.push(record);
-  }
-  return records;
+  return yield* reviewRecordsFor(
+    sql,
+    children
+      .filter((child) => BRIEF_HASH.test(String(child.brief ?? "")))
+      .map((child) => String(child.thread_id)),
+  );
 });
 
 const decodeStoredReviewStatus = Schema.decodeUnknownOption(
@@ -1318,8 +1343,10 @@ export function classifyRecords(
   return out;
 }
 
-interface ProposalMeta {
-  readonly rec: ReviewRecord;
+type ReviewBrief = Pick<ReviewRecord, "projectId" | "userText">;
+
+interface ProposalMeta<Rec extends ReviewBrief = ReviewRecord> {
+  readonly rec: Rec;
   readonly sha: string | null;
   readonly allShas: ReadonlySet<string>;
   readonly priorShas: ReadonlySet<string>;
@@ -1327,7 +1354,7 @@ interface ProposalMeta {
   readonly canonPath: string | null;
 }
 
-function extractProposalMeta(rec: ReviewRecord): ProposalMeta {
+function extractProposalMeta<Rec extends ReviewBrief>(rec: Rec): ProposalMeta<Rec> {
   const utext = normalizeText(rec.userText ?? "");
   const shas = extractProposalShas(utext);
   const priors = new Set<string>();
@@ -1353,13 +1380,13 @@ function setsIntersect(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean 
   return false;
 }
 
-function proposalLineageRecords(
-  allRecords: ReadonlyArray<ReviewRecord>,
+function proposalLineageRecords<Rec extends ReviewBrief>(
+  allRecords: ReadonlyArray<Rec>,
   targetSha: string,
   targetCanonPath: string | null = null,
   seedPriorSha: string | null = null,
-): Array<ProposalMeta> {
-  const metas = allRecords.map(extractProposalMeta).filter((m) => m.sha !== null);
+): Array<ProposalMeta<Rec>> {
+  const metas = allRecords.map((rec) => extractProposalMeta(rec)).filter((m) => m.sha !== null);
   if (metas.length === 0) return [];
 
   const seedIndices = new Set<number>();
@@ -1577,7 +1604,15 @@ export interface GateResult {
   readonly whereItWorks?: WhereItWorks | undefined;
 }
 
-export type ReviewLookup = () => Effect.Effect<ReadonlyArray<ReviewRecord>, ProposalGateDbError>;
+interface ReviewedDraft {
+  readonly sha256: string;
+  /** `canonicalPathKey` of the draft; finds its lineage while no review names `sha256`. */
+  readonly canonPath: string | null;
+}
+
+export type ReviewLookup = (
+  draft: ReviewedDraft,
+) => Effect.Effect<ReadonlyArray<ReviewRecord>, ProposalGateDbError>;
 
 export interface CheckDraftOptions {
   readonly draftPath?: string | undefined;
@@ -1594,7 +1629,7 @@ const uniqueFamilies = (records: ReadonlyArray<ReviewRecord>) => [
 /** `proposal_gate.py check` on a draft's bytes. Never fails: an unreadable database is DB_UNAVAILABLE. */
 export const checkDraftBytes = (
   bytes: Uint8Array,
-  lookupAll: ReviewLookup,
+  lookup: ReviewLookup,
   options?: CheckDraftOptions,
 ): Effect.Effect<GateResult> => {
   const raw = decodeDraftBytes(bytes);
@@ -1613,16 +1648,16 @@ export const checkDraftBytes = (
       families: [],
     });
   }
-  return checkDraftText(raw, lookupAll, options);
+  return checkDraftText(raw, lookup, options);
 };
 
 export const checkDraftText: (
   raw: string,
-  lookupAll: ReviewLookup,
+  lookup: ReviewLookup,
   options?: CheckDraftOptions,
 ) => Effect.Effect<GateResult> = Effect.fn("ProposalGate.checkDraftText")(function* (
   raw: string,
-  lookupAll: ReviewLookup,
+  lookup: ReviewLookup,
   options?: CheckDraftOptions,
 ) {
   const { body, error } = splitHashedBody(raw);
@@ -1678,11 +1713,11 @@ export const checkDraftText: (
 
   const unavailable = (cause: ProposalGateDbError) =>
     blocked("DB_UNAVAILABLE", `BLOCKED: DB_UNAVAILABLE ${DASH} ${cause.message}`);
-  const allResult = yield* lookupAll().pipe(Effect.result);
-  if (allResult._tag === "Failure") return unavailable(allResult.failure);
+  const canonPath = canonicalPathKey(options?.draftPath);
+  const reviews = yield* lookup({ sha256: sha, canonPath }).pipe(Effect.result);
+  if (reviews._tag === "Failure") return unavailable(reviews.failure);
 
-  const canonKey = canonicalPathKey(options?.draftPath);
-  const lineageMetas = proposalLineageRecords(allResult.success, sha, canonKey);
+  const lineageMetas = proposalLineageRecords(reviews.success, sha, canonPath);
   const byHash = new Map<string, Array<ReviewRecord>>();
   for (const m of lineageMetas) {
     const list = byHash.get(m.sha!);
