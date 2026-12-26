@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Cause from "effect/Cause";
@@ -24,6 +25,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import * as FileState from "../files/projectFilesQueryState";
 import { WorkflowInbox } from "./WorkflowInbox";
+import { reviewReviseRequestAtom } from "./reviewCard.logic";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
 
 const environmentId = EnvironmentId.make("laptop");
@@ -700,6 +702,60 @@ describe("WorkflowInbox", () => {
     await screen.rerender(el("filt-2"));
     await expect.element(btn(/Approve/)).toBeDisabled();
     FileState.confirmProjectFileQueryData(environmentId, "C:/workspace/demo", b, "dirty");
+  });
+
+  it("adds a check picked in the Bots panel to that review's note, never to its replacement", async () => {
+    setup();
+    await using _ = await desktop();
+    const review = reviewQ("revise-run", "a.md", true);
+    const items = [{ id: "c1", label: "Caption" }];
+    const n = vi.fn();
+    const open = (label: string) => {
+      const check = { label, targetItemId: "c1" };
+      const request = { environmentId, question: review, check, items };
+      appAtomRegistry.set(reviewReviseRequestAtom, request);
+      return render(
+        <RegistryContext value={appAtomRegistry}>
+          <WorkflowInbox
+            environmentId={environmentId}
+            scope="needs-you"
+            selectedRunId="revise-run"
+            runOpen={false}
+            shownTab={null}
+            onOpenRunDetail={n}
+            onCloseRunDetail={n}
+            onOpenRun={n}
+            onOpenReference={n}
+            onCloseLinked={n}
+            onOpenThread={n}
+            onOpenDefinitions={n}
+          />
+        </RegistryContext>,
+      );
+    };
+    const runs = [run("revise-run", "Carousel")];
+    // The run's first question is another one.
+    state.snapshot = { workflows: [], runs, questions: [question("revise-run", 1), review] };
+    const note = browserPage.getByRole("textbox", { name: "Reason for Approve carousel" });
+    {
+      await using _screen = await open("C");
+      await expect.element(note).toHaveValue("Revise (C · Caption):");
+      await userEvent.type(note, " keep the blue");
+    }
+    const both = "Revise (C · Caption): keep the blue\nRevise (D · Caption):";
+    {
+      await using _screen = await open("D");
+      await expect.element(note).toHaveValue(both);
+    }
+    state.snapshot = {
+      workflows: [],
+      runs,
+      questions: [reviewQ("revise-run", "a.md", true, "rev-2")],
+    };
+    await using screen = await open("E");
+    await expect.element(screen.getByText(/has closed or changed/)).toBeVisible();
+    await expect.element(note).toHaveValue("");
+    expect(state.commands).toEqual([]);
   });
 
   it("composes Before/After compare, shared-path item identity, and marker seek rail in ReviewItemPreview", async () => {

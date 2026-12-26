@@ -5,6 +5,7 @@ import {
   type ParsedWorkflowReviewItem,
 } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowOpenQuestion } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForDispatch } from "@t3tools/shared/path";
 import { isSafeRelativeSourcePath } from "@t3tools/shared/safeRelativePath";
 import * as Atom from "effect/reactivity/Atom";
@@ -24,6 +25,18 @@ export interface ActiveReviewPanelTarget {
 }
 
 export const activeReviewPanelTargetAtom = Atom.make<ActiveReviewPanelTarget | null>(null).pipe(
+  Atom.keepAlive,
+);
+
+/** A check picked for Revise outside Needs You, for the list to add to that review's note. */
+export interface ReviewReviseRequest {
+  readonly environmentId: EnvironmentId;
+  readonly question: WorkflowOpenQuestion;
+  readonly check: Pick<ParsedWorkflowReviewCheck, "label" | "detail" | "targetItemId">;
+  readonly items: ReadonlyArray<Pick<ParsedWorkflowReviewItem, "id" | "label">>;
+}
+
+export const reviewReviseRequestAtom = Atom.make<ReviewReviseRequest | null>(null).pipe(
   Atom.keepAlive,
 );
 

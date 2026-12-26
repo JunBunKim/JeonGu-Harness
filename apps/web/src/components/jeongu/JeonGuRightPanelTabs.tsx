@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { atomCommandFailureMessage, executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -9,7 +9,7 @@ import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { useMessages } from "gt-react";
-import { useContext, useRef, useState } from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -133,33 +133,44 @@ const date = (iso: string) =>
 const card = "space-y-2 rounded-lg border bg-card p-3";
 const noChecks = <p>No review checks or run check steps.</p>;
 function ChecksTab(p: Live) {
-  const { environmentId, question, onRevise, onOpenDecide } = p;
+  const { environmentId, question, onOpenDecide } = p;
+  const requestRevise = useAtomSet(Review.reviewReviseRequestAtom);
+  const canAnswer = useAtomValue(
+    serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
+  );
   const tracker = useLiveReviewCoverage(environmentId);
   const review = Review.parseReviewCardData(question?.request);
   const hash = question ? readWorkflowQuestion(question).revisionHash : null;
   const stale = !question || !review || tracker.isReviewCoverageInvalidated(question, review);
+  const reviseButton = (check: Review.ReviewReviseRequest["check"]) =>
+    question &&
+    review &&
+    onOpenDecide && (
+      <Button
+        size="xs"
+        disabled={!canAnswer}
+        onClick={() => {
+          requestRevise({ environmentId, question, check, items: review.items });
+          onOpenDecide();
+        }}
+      >
+        Revise
+      </Button>
+    );
   return (
     <>
       {review?.checks.length ? (
-        review.checks.map((check, i) => {
-          const revise = () =>
-            onRevise?.(Review.appendReviewCheckReviseNote("", check, review.items));
-          return (
-            <article key={`${check.label}:${check.stepName ?? i}`} className={card}>
-              <ReviewCheckBadges check={check} hash={hash} stale={stale} />
-              {check.detail && <p>{check.detail}</p>}
-              {onRevise && (
-                <Button size="xs" onClick={revise}>
-                  Revise
-                </Button>
-              )}
-            </article>
-          );
-        })
+        review.checks.map((check, i) => (
+          <article key={`${check.label}:${check.stepName ?? i}`} className={card}>
+            <ReviewCheckBadges check={check} hash={hash} stale={stale} />
+            {check.detail && <p>{check.detail}</p>}
+            {reviseButton(check)}
+          </article>
+        ))
       ) : (
-        <RunTab {...p} checks />
+        <RunTab {...p} checks={reviseButton} />
       )}
-      {question && !onRevise && onOpenDecide && (
+      {question && onOpenDecide && (
         <Button size="sm" onClick={onOpenDecide}>
           Review &amp; Decide
         </Button>
@@ -188,8 +199,9 @@ function Directory(p: Live & { directoryPath: string; name: string }) {
   return <p>{`${path}/ · ${status}`}</p>;
 }
 
-function RunTab(p: Live & { checks?: boolean }) {
-  const { environmentId, runId, checks, onRevise } = p;
+type StepCheck = { label: string; detail: string };
+function RunTab(p: Live & { checks?: (check: StepCheck) => ReactNode }) {
+  const { environmentId, runId, checks } = p;
   const query = useEnvironmentQuery(
     runId ? serverEnvironment.workflowRun({ environmentId, input: { runId } }) : null,
   );
@@ -225,7 +237,7 @@ function RunTab(p: Live & { checks?: boolean }) {
       {shown.map((step) => {
         const summary = checkSummary(step);
         const detail = step.detail || step.said;
-        const note = [step.name, summary, detail].filter(Boolean).join(" · ");
+        const found = [summary, detail].filter(Boolean).join(" · ");
         return (
           <article key={step.name} className={card}>
             <strong>{step.name}</strong>
@@ -236,11 +248,7 @@ function RunTab(p: Live & { checks?: boolean }) {
             </p>
             {summary && <p>{summary}</p>}
             {detail && <p>{detail}</p>}
-            {checks && onRevise && (
-              <Button size="xs" onClick={() => onRevise(note)}>
-                Revise
-              </Button>
-            )}
+            {checks?.({ label: step.name, detail: found })}
           </article>
         );
       })}

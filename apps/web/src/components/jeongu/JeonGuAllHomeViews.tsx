@@ -5,7 +5,10 @@ import {
   checkoutPlace,
   type ProjectLabel,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
+import {
+  readWorkflowQuestion,
+  workflowRequestBeyondTitle,
+} from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -39,6 +42,7 @@ const decision = ({ project, env, run }: Row) =>
     params: { projectKey: project.projectKey },
     search: { env, root: project.root, lens: "needs-you", run: run.runId },
   } as const);
+const waitsOnYou = ({ open, run }: Row) => open.length > 0 || run.status === "paused";
 const label = (s: string) => <span className="max-w-32 truncate">{s}</span>;
 
 function LiveReviews(p: {
@@ -168,9 +172,21 @@ export function JeonGuAllHomeViews(p: {
             ))}
           </div>
         ) : null}
-        <Button size="xs" render={decide}>
-          Review &amp; Decide
-        </Button>
+        {waitsOnYou(row) ? (
+          <Button size="xs" render={decide}>
+            Review &amp; Decide
+          </Button>
+        ) : (
+          !target && (
+            <Button
+              size="xs"
+              variant="outline"
+              render={<Link to="/workflows" search={{ env, run: runId }} />}
+            >
+              Open in Workflows
+            </Button>
+          )
+        )}
         {target && (
           <Button size="xs" variant="outline" render={<Link {...target} search={search} />}>
             Open Project
@@ -196,7 +212,7 @@ export function JeonGuAllHomeViews(p: {
       {selected === row.key && (
         <>
           <p>{`${row.run.workflow} · ${row.run.runId}`}</p>
-          <p>{row.run.detail ?? row.run.promptSummary}</p>
+          <p>{row.run.detail ?? workflowRequestBeyondTitle(row.run)}</p>
           {actions(row)}
         </>
       )}
@@ -264,7 +280,7 @@ export function JeonGuAllHomeViews(p: {
         workspaceRoot={member?.workspaceRoot ?? null}
         projectId={member?.id ?? null}
         botId={bot?.slice(4) ?? null}
-        onOpenDecide={openDecide}
+        {...(current && waitsOnYou(current) && { onOpenDecide: openDecide })}
         runId={current?.run.runId ?? null}
         question={question ?? null}
         itemRequest={target}
