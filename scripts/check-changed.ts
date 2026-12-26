@@ -535,10 +535,21 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
             forceKillAfter: "5 seconds",
           }),
         );
-        const [output, exitCode] = yield* Effect.all(
-          [Stream.mkString(Stream.decodeText(handle.all)), handle.exitCode],
-          { concurrency: 2 },
+        // Collect stdout and stderr separately so pipe scheduling cannot move stderr
+        // diagnostics ahead of a stdout FAIL line (where --compact would trim them)
+        // or splice chunks mid-line across streams.
+        const [stdout, stderr, exitCode] = yield* Effect.all(
+          [
+            Stream.mkString(Stream.decodeText(handle.stdout)),
+            Stream.mkString(Stream.decodeText(handle.stderr)),
+            handle.exitCode,
+          ],
+          { concurrency: "unbounded" },
         );
+        const output =
+          stdout && stderr
+            ? `${stdout}${stdout.endsWith("\n") ? "" : "\n"}${stderr}`
+            : stdout || stderr;
         return { ok: exitCode === 0, output };
       }),
     ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })));
