@@ -62,11 +62,13 @@ import {
   createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentSubscriptionAtomFamily,
   createRuntimeCommand,
+  environmentConnectionAtom,
   runAtomCommand,
 } from "./runtime.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
+import { createHostResourcesReadingAtom } from "../hostStorage.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
@@ -1592,6 +1594,28 @@ export function createServerEnvironmentAtoms<R, E>(
       ).pipe(Atom.withLabel("environment-data:server:workflows:about-everywhere")),
   );
 
+  /** The same snapshot as `hostResources`, refreshed while a thread's details card shows it. */
+  const liveHostResources = createEnvironmentQueryAtomFamily(runtime, {
+    label: "environment-data:server:live-host-resources",
+    idleTtlMs: 0,
+    staleTimeMs: 15_000,
+    refreshIntervalMs: 15_000,
+    execute: (input: EnvironmentRpcInput<typeof WS_METHODS.serverGetHostResources>) =>
+      request(WS_METHODS.serverGetHostResources, input).pipe(Effect.timeout("5 seconds")),
+  });
+  const liveHostResourcesReading = Atom.family((environmentId: EnvironmentId) =>
+    createHostResourcesReadingAtom({
+      resultAtom: liveHostResources({ environmentId, input: {} }),
+      connectedAtom: Atom.make((get) => {
+        const connection = AsyncResult.getOrElse(
+          get(environmentConnectionAtom(runtime, environmentId)),
+          () => null,
+        );
+        return connection?.[0].phase === "connected";
+      }),
+    }).pipe(Atom.withLabel(`environment-data:server:live-host-resources-reading:${environmentId}`)),
+  );
+
   return {
     configValueAtom,
     skillMentionsAtom,
@@ -1759,15 +1783,9 @@ export function createServerEnvironmentAtoms<R, E>(
       execute: (input: EnvironmentRpcInput<typeof WS_METHODS.serverGetHostResources>) =>
         request(WS_METHODS.serverGetHostResources, input).pipe(Effect.timeout("5 seconds")),
     }),
-    /** The same snapshot, refreshed while a thread's details card shows machine load. */
-    liveHostResources: createEnvironmentQueryAtomFamily(runtime, {
-      label: "environment-data:server:live-host-resources",
-      idleTtlMs: 0,
-      staleTimeMs: 15_000,
-      refreshIntervalMs: 15_000,
-      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.serverGetHostResources>) =>
-        request(WS_METHODS.serverGetHostResources, input).pipe(Effect.timeout("5 seconds")),
-    }),
+    liveHostResources,
+    /** The live snapshot as the machine load card shows it, marked stale while polls fail. */
+    liveHostResourcesReading,
     processResourceHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:process-resource-history",
       tag: WS_METHODS.serverGetProcessResourceHistory,
