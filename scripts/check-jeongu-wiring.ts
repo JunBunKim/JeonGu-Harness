@@ -23,6 +23,10 @@ const DEFERRED_OR_SIBLING_OWNED = [
   "botDraftCheck.ts:botDraftCheckLabel",
   "botDraftCheck.ts:computeDraftDigest",
   "botDraftCheck.ts:runBotDraftCheck",
+  "botDraftDelivery.ts:BotDraftCandidate",
+  "botDraftDelivery.ts:sealBotDraftCandidate",
+  "botDraftDelivery.ts:applyVerifiedBotDraft",
+  "botDraftDeliveryLog.ts:BotDraftDeliveryResult",
 ];
 
 export function checkJeonGuWiring() {
