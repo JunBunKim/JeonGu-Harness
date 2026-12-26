@@ -1075,6 +1075,8 @@ function CheckoutGitActionsControl({
     useState<PendingDefaultBranchAction | null>(null);
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   const vcsActionState = useAtomValue(vcsActionManager.stateAtom(sourceControlScope));
+  // Every view of the folder shares this action, so a read-only one must not stop it.
+  const cancelAction = canWriteSourceControl ? vcsActionState.cancel : undefined;
   const inlineSuccessExpired = useDeadlinePassed(inlineSuccess?.expiresAtMs ?? null);
   const visibleInlineSuccess = inlineSuccessExpired ? null : inlineSuccess;
 
@@ -1731,7 +1733,7 @@ function CheckoutGitActionsControl({
               <GitActionProgressButtonContent
                 id={progressLabelId}
                 progress={gitActionProgress}
-                showElapsed={!vcsActionState.cancel}
+                showElapsed={!cancelAction}
               />
             </ThreadDetailsControl>
           ) : visibleInlineSuccess ? (
@@ -1800,13 +1802,13 @@ function CheckoutGitActionsControl({
               </span>
             </SharedTooltipTrigger>
           )}
-          {gitActionProgress && vcsActionState.cancel ? (
+          {gitActionProgress && cancelAction ? (
             <div className="flex h-8 shrink-0 items-center self-start overflow-clip pe-2">
               <Button
                 size="xs"
                 variant="ghost-destructive"
                 aria-describedby={progressLabelId}
-                onClick={vcsActionState.cancel}
+                onClick={cancelAction}
               >
                 <T>Cancel</T>
               </Button>

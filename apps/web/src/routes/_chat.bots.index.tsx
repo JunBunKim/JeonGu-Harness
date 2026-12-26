@@ -60,6 +60,7 @@ function BotsIndexPage() {
   const showBoard = Home.shouldShowAllBoard(boardRows);
   const activeTab = requested ?? (showBoard ? "board" : "needs");
   const inbox = activeTab === "needs";
+  const showHome = !inbox && envIds.length > 0;
   const { measure, ...panel } = useJeonGuPanel();
   const details = useJeonGuDetails(panel, false);
   const [filter, setFilter] = useState<EnvironmentId | null>(null);
@@ -149,10 +150,11 @@ function BotsIndexPage() {
           Setup
         </Button>
       </WorkspacePageHeader>
-      <JeonGuDetailsAnchor onChange={details.setAnchor} />
+      {!showHome && <JeonGuDetailsAnchor onChange={details.setAnchor} />}
 
-      {!inbox && envIds.length > 0 ? (
+      {showHome ? (
         <JeonGuAllHomeViews
+          onDetailsAnchor={details.setAnchor}
           panel={panel}
           checks={activeTab === "checks"}
           groups={groups}

@@ -40,6 +40,7 @@ import {
   JeonGuWorkspaceDetailsCard,
   useJeonGuDetails,
 } from "./JeonGuWorkspaceDetailsCard";
+import { resolveBotCheckout } from "./jeonguWorkspaceDetails.logic";
 import { useBotLifecycle } from "./useBotLifecycle";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
@@ -107,12 +108,15 @@ function SpecialistDetails(p: {
   isEarlier: boolean;
 }) {
   const { environmentId, id, workspaceRoot: root } = p.member;
+  const project = { id, root };
   const state = useEnvironmentThread(environmentId, p.threadId);
-  const found = Option.getOrNull(state.data);
-  // Another project's thread says nothing about this checkout.
-  const projection = found?.thread.projectId === id ? found : null;
+  const { projection, cwd, lock } = resolveBotCheckout({
+    threadId: p.threadId,
+    status: state.status,
+    projection: Option.getOrNull(state.data),
+    project,
+  });
   const thread = projection?.thread;
-  const settled = !p.threadId || found !== null || state.status === "deleted";
   const providerThread = projection?.providerThreads.find(
     (each) => each.id === projection.thread.activeProviderThreadId,
   );
@@ -128,8 +132,9 @@ function SpecialistDetails(p: {
     <JeonGuWorkspaceDetailsCard
       status="resolved"
       environmentId={environmentId}
-      project={{ id, root }}
-      cwd={settled ? (thread?.worktreePath ?? root) : null}
+      project={project}
+      cwd={cwd}
+      checkoutLock={lock}
       threadRef={thread && !p.isEarlier ? { environmentId, threadId: thread.id } : null}
       historical={p.isEarlier}
       preferred={[thread?.modelSelection ?? null, p.bot.model]}

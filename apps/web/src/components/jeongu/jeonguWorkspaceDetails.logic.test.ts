@@ -1,9 +1,12 @@
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  resolveBotCheckout,
   resolveQuotaAccount,
   workspaceLocks,
   type QuotaPreference,
@@ -45,7 +48,9 @@ describe("workspaceLocks", () => {
     status: "resolved",
     connected: true,
     historical: false,
+    checkoutLock: null,
     canWriteSourceControl: true,
+    canOperateThread: true,
     canWriteSettings: true,
   };
 
@@ -57,6 +62,7 @@ describe("workspaceLocks", () => {
         [{ status: "disconnected" }, /offline/i, /offline/i],
         [{ connected: false }, /offline/i, /offline/i],
         [{ historical: true }, /earlier thread/i, /earlier thread/i],
+        [{ checkoutLock: "Thread is gone." }, /thread is gone/i, /thread is gone/i],
         [{ canWriteSourceControl: false }, /source control/i, null],
         [{ canWriteSettings: false }, null, /project scripts/i],
       ];
@@ -69,6 +75,55 @@ describe("workspaceLocks", () => {
         if (expected === null) expect(reason, JSON.stringify(access)).toBeNull();
         else expect(reason, JSON.stringify(access)).toMatch(expected);
     }
+    // Switching records the new branch on the thread, so it needs that permission as well.
+    const viewer = workspaceLocks({ ...open, canOperateThread: false });
+    expect(viewer.branch).toMatch(/thread's branch/i);
+    expect([viewer.sourceControl, workspaceLocks(open).branch]).toEqual([null, null]);
+  });
+});
+
+describe("resolveBotCheckout", () => {
+  const project = { id: ProjectId.make("project"), root: "/repo" };
+  const threadId = ThreadId.make("thread");
+  const thread = {
+    projectId: project.id,
+    worktreePath: "/repo-worktree" as string | null,
+    archivedAt: null as DateTime.Utc | null,
+    deletedAt: null as DateTime.Utc | null,
+  };
+  const at = DateTime.makeUnsafe(checkedAt);
+  const resolve = (
+    status: Parameters<typeof resolveBotCheckout>[0]["status"],
+    overrides: Partial<typeof thread> | null = {},
+  ) =>
+    resolveBotCheckout({
+      threadId,
+      status,
+      projection: overrides && { thread: { ...thread, ...overrides } },
+      project,
+    });
+
+  it("opens only a live thread's own checkout, and the project folder only without a thread", () => {
+    expect(resolve("live")).toMatchObject({ cwd: "/repo-worktree", lock: null });
+    expect(resolve("live", { worktreePath: null })).toMatchObject({ cwd: "/repo", lock: null });
+    expect(
+      resolveBotCheckout({ threadId: null, status: "empty", projection: null, project }),
+    ).toEqual({ projection: null, cwd: "/repo", lock: null });
+    const unknown = {
+      deleted: resolve("deleted", null),
+      "deleted in its projection": resolve("live", { deletedAt: at }),
+      archived: resolve("live", { archivedAt: at }),
+      "another project's": resolve("live", { projectId: ProjectId.make("other") }),
+      "not loaded": resolve("empty", null),
+      cached: resolve("cached"),
+      synchronizing: resolve("synchronizing"),
+    };
+    for (const [name, checkout] of Object.entries(unknown))
+      expect(checkout, name).toEqual({
+        projection: null,
+        cwd: null,
+        lock: expect.stringMatching(/thread/i),
+      });
   });
 });
 

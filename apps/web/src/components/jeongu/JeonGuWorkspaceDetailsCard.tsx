@@ -7,7 +7,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthSettingsWriteScope, AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
+  AuthSourceControlWriteScope,
+} from "@t3tools/contracts/auth";
 import {
   trimAsciiWhitespace,
   type EnvironmentId,
@@ -44,10 +48,12 @@ import { usePaginatedBranches } from "../../state/queries";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vcsEnvironment } from "../../state/vcs";
 import { BranchPicker, BranchPickerRefItem } from "../BranchPicker";
 import {
+  deriveLocalBranchNameFromRemoteRef,
   sanitizeNewRefName,
   shouldIncludeBranchPickerItem,
   toBranchActionErrorMessage,
@@ -109,9 +115,10 @@ function WorkspaceBranch(p: {
   environmentId: EnvironmentId;
   cwd: string;
   current: string | null;
+  threadRef: ScopedThreadRef | null;
   lock: string | null;
 }) {
-  const { environmentId, cwd, current, lock } = p;
+  const { environmentId, cwd, current, threadRef, lock } = p;
   const messages = useMessages();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -121,6 +128,7 @@ function WorkspaceBranch(p: {
     reportFailure: false,
   });
   const switchRef = useAtomCommand(vcsEnvironment.switchRef, { reportFailure: false });
+  const updateThread = useAtomCommand(threadEnvironment.updateMetadata, "thread metadata update");
   const branches = usePaginatedBranches(
     { environmentId, cwd: open ? cwd : null, query: sanitizeNewRefName(query) },
     messages,
@@ -142,7 +150,22 @@ function WorkspaceBranch(p: {
     setSwitching(true);
     const result = await switchRef({ environmentId, input: { cwd, refName: ref.name } });
     setSwitching(false);
-    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+    if (result._tag === "Success") {
+      // The server follows branch changes only in worktrees, never in the project folder.
+      if (threadRef)
+        void updateThread({
+          environmentId,
+          input: {
+            threadId: threadRef.threadId,
+            branch: ref.isRemote
+              ? (result.value.refName ??
+                deriveLocalBranchNameFromRemoteRef(ref.name, ref.remoteName))
+              : ref.name,
+          },
+        });
+      return;
+    }
+    if (isAtomCommandInterrupted(result)) return;
     toastManager.add(
       stackedThreadToast({
         type: "error",
@@ -371,7 +394,8 @@ function CheckoutBlocks(p: {
         environmentId={environmentId}
         cwd={cwd}
         current={status.data.refName}
-        lock={locks.sourceControl}
+        threadRef={p.threadRef}
+        lock={locks.branch}
       />
     ),
     git: offersGit && (visible.gitActions || visible.changes) && (
@@ -398,6 +422,8 @@ export interface JeonGuWorkspaceDetails {
   /** The bot's current thread, which Git actions then belong to. */
   readonly threadRef?: ScopedThreadRef | null;
   readonly historical?: boolean;
+  /** Why `cwd` is unknown although the bot has a thread. */
+  readonly checkoutLock?: string | null;
   readonly preferred?: readonly QuotaPreference[];
   /** Only for an inspected live thread. */
   readonly context?:
@@ -418,16 +444,16 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
   const connected =
     useEnvironmentConnection(environmentId).connection?.phase === "connected" &&
     environmentId !== null;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const locks = workspaceLocks({
     status,
     connected,
     historical: p.historical ?? false,
+    checkoutLock: p.checkoutLock ?? null,
+    canOperateThread: !p.threadRef || canOperate,
     canWriteSourceControl: useEnvironmentScope(environmentId, AuthSourceControlWriteScope),
     canWriteSettings: useEnvironmentScope(environmentId, AuthSettingsWriteScope),
   });
-  // Without a checkout these rows are the whole card, so the shared choices only apply with one.
-  const shows = (item: "environment" | "usage" | "context" | "machineLoad") =>
-    !project || visible[item];
   const hostText =
     status === "choose"
       ? "Choose a computer"
@@ -436,8 +462,8 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
         : `${host ?? environmentId}${connected ? "" : " · Disconnected"}`;
   const render = (checkout: Partial<Record<ThreadDetailsBlockId, ReactNode>>) => {
     const own: typeof checkout = {
-      environment: shows("environment") && <InfoRow icon={MonitorIcon} text={hostText} />,
-      usage: environmentId !== null && shows("usage") && (
+      environment: visible.environment && <InfoRow icon={MonitorIcon} text={hostText} />,
+      usage: environmentId !== null && visible.usage && (
         <WorkspaceUsage
           key={environmentId}
           environmentId={environmentId}
@@ -446,19 +472,27 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
           cwd={cwd}
         />
       ),
-      context: environmentId !== null && p.context && shows("context") && (
+      context: environmentId !== null && p.context && visible.context && (
         <ThreadDetailsContext environmentId={environmentId} {...p.context} />
       ),
-      machineLoad: environmentId !== null && shows("machineLoad") && (
+      machineLoad: environmentId !== null && visible.machineLoad && (
         <ThreadDetailsMachineLoad environmentId={environmentId} />
       ),
     };
     const blocks = Object.fromEntries(
       order.map((id) => [id, own[id] || checkout[id] || null]),
     ) as Record<ThreadDetailsBlockId, ReactNode>;
+    if (order.every((id) => blocks[id] === null))
+      return (
+        <p className="px-4 py-3 text-xs text-muted-foreground">
+          Nothing is set to show here. Turn items on under “Choose what to show”.
+        </p>
+      );
     return <ThreadDetailsBlocks order={order} blocks={blocks} />;
   };
-  const hints = project ? [...new Set([locks.sourceControl, locks.scripts])].filter(Boolean) : [];
+  const hints = project
+    ? [...new Set([locks.sourceControl, locks.branch, locks.scripts])].filter(Boolean)
+    : [];
   return (
     <div
       data-jeongu-workspace-details
@@ -485,19 +519,17 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
       ) : (
         render({})
       )}
-      {project && (
-        <div className="border-t border-border/65 p-2">
-          <Menu>
-            <MenuTrigger render={<ThreadDetailsControl part="row" tone="muted" />}>
-              <SlidersHorizontalIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-              <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Choose what to show</span>
-            </MenuTrigger>
-            <MenuPopup align="start" side="bottom">
-              <ThreadDetailsItemsMenuItems />
-            </MenuPopup>
-          </Menu>
-        </div>
-      )}
+      <div className="border-t border-border/65 p-2">
+        <Menu>
+          <MenuTrigger render={<ThreadDetailsControl part="row" tone="muted" />}>
+            <SlidersHorizontalIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+            <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Choose what to show</span>
+          </MenuTrigger>
+          <MenuPopup align="start" side="bottom">
+            <ThreadDetailsItemsMenuItems />
+          </MenuPopup>
+        </Menu>
+      </div>
     </div>
   );
 }

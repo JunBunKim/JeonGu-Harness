@@ -1,3 +1,6 @@
+import type { EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
@@ -11,7 +14,11 @@ export interface WorkspaceAccess {
   readonly connected: boolean;
   /** The page shows a bot's earlier thread, not its current one. */
   readonly historical: boolean;
+  /** Why the inspected thread's checkout is unknown; null when it is known. */
+  readonly checkoutLock: string | null;
   readonly canWriteSourceControl: boolean;
+  /** True without a thread, whose branch would otherwise follow a switch. */
+  readonly canOperateThread: boolean;
   readonly canWriteSettings: boolean;
 }
 
@@ -24,14 +31,50 @@ export function workspaceLocks(access: WorkspaceAccess) {
         ? "This checkout is offline, so it is read-only."
         : access.historical
           ? "Read-only while you view an earlier thread."
-          : null;
+          : access.checkoutLock;
+  const sourceControl =
+    every ??
+    (access.canWriteSourceControl ? null : "This connection cannot change source control.");
   return {
-    sourceControl:
-      every ??
-      (access.canWriteSourceControl ? null : "This connection cannot change source control."),
+    sourceControl,
+    branch:
+      sourceControl ??
+      (access.canOperateThread ? null : "This connection cannot change the thread's branch."),
     scripts:
       every ?? (access.canWriteSettings ? null : "This connection cannot change project scripts."),
   };
+}
+
+type CheckoutThread = Pick<
+  OrchestrationV2ThreadProjection["thread"],
+  "projectId" | "worktreePath" | "archivedAt" | "deletedAt"
+>;
+
+/**
+ * The folder a bot's thread works in. Only a live thread of this project can name it; anything
+ * else leaves it unknown and locked, since the project folder may not be where that thread worked.
+ */
+export function resolveBotCheckout<P extends { readonly thread: CheckoutThread }>(p: {
+  readonly threadId: ThreadId | null;
+  readonly status: EnvironmentThreadStatus;
+  readonly projection: P | null;
+  readonly project: { readonly id: ProjectId; readonly root: string };
+}): { readonly projection: P | null; readonly cwd: string | null; readonly lock: string | null } {
+  const { projection, project } = p;
+  if (p.threadId === null) return { projection: null, cwd: project.root, lock: null };
+  const thread = projection?.thread;
+  const lock =
+    p.status === "deleted" || thread?.deletedAt
+      ? "This thread no longer exists, so its checkout is unknown."
+      : thread && thread.projectId !== project.id
+        ? "This thread belongs to another project, so its checkout is locked."
+        : thread?.archivedAt
+          ? "This thread is archived, so its checkout is locked."
+          : !thread || p.status !== "live"
+            ? "Read-only until this bot's thread loads."
+            : null;
+  if (!thread || lock !== null) return { projection: null, cwd: null, lock };
+  return { projection, cwd: thread.worktreePath ?? project.root, lock: null };
 }
 
 /** An account to show first, with the model whose limits matter. */

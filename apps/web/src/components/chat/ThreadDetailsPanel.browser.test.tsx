@@ -2,6 +2,7 @@ import "~/index.css";
 
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { beginVcsActionState, type VcsActionState } from "@t3tools/client-runtime/state/vcs";
 import { AuthSourceControlWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -219,6 +220,7 @@ import { render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { vcsActionManager } from "../../state/vcs";
 import { GitActionsControl } from "../GitActionsControl";
 import { PopoverCreateHandle } from "../ui/popover";
 import { toastManager } from "../ui/toast";
@@ -527,6 +529,39 @@ it("keeps the message and left-out files of a commit that fails after you left t
   await expect.element(message).not.toBeInTheDocument();
   await openCommitDialog();
   await expect.element(message).toHaveValue("");
+});
+
+it("lets only a writable view cancel the push its folder shares with other threads", async () => {
+  const folder = "/work/shared-push";
+  using _fixture = setup({
+    workspaceRoot: folder,
+    folder,
+    repo: { currentBranch: "feature", refs: [] },
+  });
+  const cancel = vi.fn();
+  const push = vcsActionManager.stateAtom({ environmentId: threadRef.environmentId, cwd: folder });
+  appAtomRegistry.set(push as Atom.Writable<VcsActionState>, {
+    ...beginVcsActionState({ operation: "run_change_request", label: "Pushing" }),
+    cancel,
+  });
+  const gitActions = (readOnlyReason: string | null) => (
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <GitActionsControl
+        target={{ key: folder, cwd: folder, name: "repo" }}
+        threadRef={threadRef}
+        readOnlyReason={readOnlyReason}
+      />
+    </RegistryContext.Provider>
+  );
+  const button = page.getByRole("button", { name: "Cancel", exact: true });
+
+  await using screen = await render(gitActions("Read-only while you view an earlier thread."));
+  await expect.element(page.getByText("Pushing")).toBeInTheDocument();
+  await expect.element(button).not.toBeInTheDocument();
+
+  await screen.rerender(gitActions(null));
+  await button.click();
+  expect(cancel).toHaveBeenCalledOnce();
 });
 
 it("lists a linked issue when the project root is not a repository", async () => {
