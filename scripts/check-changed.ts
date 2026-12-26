@@ -23,8 +23,8 @@
 // TIMEOUT. A rerun on exactly the files of the last passing run prints that
 // run's summary.
 //
-// On Windows the check step runs in batches, and the summary names i18n and
-// knip as not run instead of failing on them.
+// On Windows the check step runs in batches, and the summary names knip as not
+// run instead of failing on it.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 
@@ -870,9 +870,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(affected.includes("@t3tools/shared") || files.includes("scripts/generate-html-render.ts")
       ? [command("HTML preview assets", ["run", "html-render:generate", "--check"])]
       : []),
-    ...(i18nApps.length > 0 && platform !== "win32"
-      ? [command("i18n", ["run", "i18n:check", ...i18nApps])]
-      : []),
+    ...(i18nApps.length > 0 ? [command("i18n", ["run", "i18n:check", ...i18nApps])] : []),
     ...(affected.includes("@t3tools/marketing")
       ? [command("astro check", ["run", "--filter", "@t3tools/marketing", "typecheck"])]
       : []),
@@ -958,7 +956,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
   if (platform === "win32") {
-    if (i18nApps.length > 0) summary.push("  i18n (translations): postponed");
     if (runKnip) summary.push("  knip (unused code): not run here, needs more than 8 GB");
   }
   yield* Console.log(`\n${summary.join("\n")}`);
