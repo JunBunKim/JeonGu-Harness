@@ -1,11 +1,24 @@
+import {
+  AVAILABLE_CONNECTION_STATE,
+  BearerConnectionTarget,
+} from "@t3tools/client-runtime/connection";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type * as Context from "effect/Context";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
+import { environmentCatalog } from "~/connection/catalog";
 import * as primaryAuth from "~/environments/primary/auth";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useSearchQueryHistoryStore } from "~/searchQueryHistoryStore";
+import { serverEnvironment } from "~/state/server";
+import { environmentShell, environmentSnapshotAtom } from "~/state/shell";
+import { useUiStateStore } from "~/uiStateStore";
 import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -13,6 +26,7 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
+import { act } from "../../test/render";
 
 vi.mock("~/environments/primary/auth", { spy: true });
 vi.mock("~/components/ThreadRouteView", () => ({ ThreadRouteView: () => null }));
@@ -166,4 +180,167 @@ it("widens the header icon buttons' touch targets without covering each other", 
   expect(hit(box.left + box.width / 2, box.bottom + 8)).toBe(newThread);
   const edge = projects.getBoundingClientRect();
   expect(hit(edge.right - 2, edge.top + edge.height / 2)).toBe(projects);
+});
+
+it("never moves a Bot project to another computer while its own is away", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  stack.use(installFakeEnvironment([first], { settings: { botsEnabled: true } }));
+  stack.use(
+    vi
+      .spyOn(primaryAuth, "resolveInitialServerAuthGateState")
+      .mockResolvedValue({ status: "authenticated" }),
+  );
+
+  // The fake server is the project's computer. A laptop with a project of its own stays connected.
+  const laptop = EnvironmentId.make("laptop");
+  const studioOnline = Atom.make(true).pipe(Atom.keepAlive);
+  const laptopHasCheckout = Atom.make(false).pipe(Atom.keepAlive);
+  const projectKey = "github.com/acme/render";
+  const repositoryIdentity = {
+    canonicalKey: projectKey,
+    locator: {
+      source: "git-remote" as const,
+      remoteName: "origin",
+      remoteUrl: `https://${projectKey}.git`,
+    },
+  };
+  const replaceRead = <A,>(
+    atom: Atom.Atom<A>,
+    read: (get: Atom.AtomContext, original: Atom.Atom<A>["read"]) => A,
+  ) => {
+    const original = atom.read;
+    const spy = vi.spyOn(atom, "read").mockImplementation((get) => read(get, original));
+    appAtomRegistry.refresh(atom);
+    stack.defer(() => {
+      spy.mockRestore();
+      appAtomRegistry.refresh(atom);
+    });
+  };
+  const studioState = environmentCatalog.stateAtom(ENVIRONMENT_ID);
+  const studioShell = environmentShell.stateAtom(ENVIRONMENT_ID);
+  replaceRead(environmentCatalog.catalogValueAtom, (get, original) => {
+    const catalog = original(get);
+    const studio = catalog.entries.get(ENVIRONMENT_ID);
+    if (studio === undefined) return catalog;
+    const target = new BearerConnectionTarget({
+      environmentId: laptop,
+      label: "Laptop",
+      connectionId: "laptop",
+    });
+    return { ...catalog, entries: new Map([...catalog.entries, [laptop, { ...studio, target }]]) };
+  });
+  replaceRead(studioState, (get, original) =>
+    get(studioOnline)
+      ? original(get)
+      : AsyncResult.success({ ...AVAILABLE_CONNECTION_STATE, phase: "offline" as const }),
+  );
+  replaceRead(environmentCatalog.stateAtom(laptop), () =>
+    AsyncResult.success({ ...AVAILABLE_CONNECTION_STATE, phase: "connected" as const }),
+  );
+  replaceRead(serverEnvironment.configValueAtom(laptop), (get) =>
+    get(serverEnvironment.configValueAtom(ENVIRONMENT_ID)),
+  );
+  replaceRead(environmentSnapshotAtom(ENVIRONMENT_ID), (get, original) => {
+    const snapshot = original(get);
+    return (
+      snapshot && {
+        ...snapshot,
+        projects: snapshot.projects.map((project) => ({ ...project, repositoryIdentity })),
+      }
+    );
+  });
+  replaceRead(environmentShell.stateAtom(laptop), (get) =>
+    AsyncResult.map(get(studioShell), (shell) => ({
+      ...shell,
+      snapshot: Option.map(shell.snapshot, (snapshot) => ({
+        ...snapshot,
+        projects: snapshot.projects.map((project) => ({
+          ...project,
+          id: ProjectId.make("laptop-project"),
+          title: "laptop-project",
+          workspaceRoot: "/workspace/laptop-project",
+          repositoryIdentity: get(laptopHasCheckout) ? repositoryIdentity : null,
+        })),
+        threads: snapshot.threads.map((thread) => ({
+          ...thread,
+          id: ThreadId.make("laptop-thread"),
+          projectId: ProjectId.make("laptop-project"),
+          title: "Laptop thread",
+        })),
+      })),
+    })),
+  );
+  const classicScope = [`${laptop}:/workspace/laptop-project`];
+  useUiStateStore.setState({ sidebarProjectScopeKeys: classicScope });
+
+  await page.viewport(1400, 900);
+  const scope = encodeURIComponent(projectKey);
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${first.id}?scope=${scope}`);
+  const sidebar = app.getByRole("navigation", { name: "Threads", exact: true });
+  const thread = sidebar.getByText(first.title);
+  const newThread = sidebar.getByRole("button", { name: "New thread", exact: true });
+  const offline = sidebar.getByText(/^This project is offline\./);
+  const expectOpen = async () => {
+    await expect.element(thread).toBeVisible();
+    await expect.element(newThread).toBeEnabled();
+    await expect.element(offline).not.toBeInTheDocument();
+  };
+  await expectOpen();
+
+  await act(() => appAtomRegistry.set(studioOnline, false));
+  await expect.element(newThread).not.toBeInTheDocument();
+  await expect.element(offline).toBeVisible();
+  await expect.element(sidebar.getByRole("link", { name: "Back to All Bots" })).toBeVisible();
+  await expect.element(sidebar.getByRole("button", { name: "Settings" })).toBeVisible();
+  await expect.element(thread).not.toBeInTheDocument();
+  await expect.element(sidebar.getByText("Laptop thread")).not.toBeInTheDocument();
+  // The project is only cached now, which is what used to keep its sidebar open.
+  const cached = AsyncResult.getOrThrow(appAtomRegistry.get(studioShell)).snapshot;
+  expect(Option.getOrThrow(cached).projects).toHaveLength(1);
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toBe(classicScope);
+
+  await act(() => appAtomRegistry.set(studioOnline, true));
+  await expectOpen();
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toBe(classicScope);
+
+  // With a checkout on the laptop too, the sidebar stays open but its menu and button keep to studio's.
+  const expectMenu = async (enabled: boolean) => {
+    await (enabled
+      ? expect.element(newThread).toBeEnabled()
+      : expect.element(newThread).toBeDisabled());
+    await sidebar.getByText("render", { exact: true }).first().click({ button: "right" });
+    for (const name of ["New thread", "Copy path"]) {
+      const item = expect.element(page.getByRole("menuitem", { name, exact: true }));
+      await (enabled ? item.toBeEnabled() : item.toBeDisabled());
+    }
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  };
+  await act(() => appAtomRegistry.set(laptopHasCheckout, true));
+  await expect.element(sidebar.getByText("Laptop thread")).toBeVisible();
+  await expectMenu(true);
+  // Disconnecting while the header context menu is open must still block stale actions.
+  await sidebar.getByText("render", { exact: true }).first().click({ button: "right" });
+  const staleNewThread = page.getByRole("menuitem", { name: "New thread", exact: true });
+  await expect.element(staleNewThread).toBeEnabled();
+  await act(() => appAtomRegistry.set(studioOnline, false));
+  await staleNewThread.click();
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
+  await expect.element(offline).not.toBeInTheDocument();
+  await expectMenu(false);
+  await act(() => appAtomRegistry.set(studioOnline, true));
+  // A thread missing from the list names its computer but not its checkout.
+  const unlisted = { environmentId: ENVIRONMENT_ID, threadId: ThreadId.make("unlisted") };
+  await act(() =>
+    app.router.navigate({
+      to: "/$environmentId/$threadId",
+      params: unlisted,
+      search: { scope: projectKey },
+    }),
+  );
+  await expect.element(sidebar.getByText("Choose a computer to see its bots")).toBeVisible();
+  await expectMenu(false);
 });

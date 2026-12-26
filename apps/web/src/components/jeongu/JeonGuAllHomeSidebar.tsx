@@ -1,10 +1,15 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 sidebar defers gt-react translations until post-release
-import { Link, useMatch } from "@tanstack/react-router";
+import { Link, useMatch, useNavigate } from "@tanstack/react-router";
 import { AlertCircleIcon, CheckIcon, LayoutGridIcon, XIcon } from "lucide-react";
-import { useState } from "react";
+import { useState, type MouseEvent } from "react";
+import { contextMenuSourceOf } from "../../contextMenuSource";
+import { isElectron } from "../../env";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
 import { useEnvironments } from "../../state/environments";
+import { SidebarChromeFooter, SidebarChromeHeader } from "../sidebar/SidebarChrome";
 import { Button } from "../ui/button";
 import { Dialog, DialogTrigger } from "../ui/dialog";
 import { SidebarContent, SidebarHeader, useSidebar } from "../ui/sidebar";
@@ -30,7 +35,38 @@ export function JeonGuAllHomeSidebar() {
   const home = useMatch({ from: "/_chat/bots/", shouldThrow: false });
   const active = home && (home.search.view ?? "needs");
   const close = () => isMobile && setOpenMobile(false);
-  const inset = !isMobile && "pl-(--workspace-titlebar-content-left)";
+  const navigate = useNavigate();
+  const { copyToClipboard } = useCopyToClipboard<void>();
+  type Pin = (typeof pins)[number];
+  const unpin = (pin: Pin) =>
+    void persistClientSettingsUpdate((s) => ({
+      ...s,
+      botQuickDmPins: s.botQuickDmPins.filter((p) => !Home.isBotQuickDmPinned([pin], p)),
+    })).catch(() => undefined);
+  const openPinMenu = async (event: MouseEvent, pin: Pin, target: (typeof targets)[number]) => {
+    event.preventDefault();
+    const clicked = await readLocalApi()
+      ?.contextMenu.show(
+        [
+          { id: "open", label: "Open specialist", disabled: target === null },
+          { id: "unpin", label: "Unpin from Quick DMs", icon: "pin-off" },
+          { id: "copy", label: "Copy @mention" },
+        ],
+        { x: event.clientX, y: event.clientY },
+        contextMenuSourceOf(event),
+      )
+      .catch(() => null);
+    if (clicked === "unpin") unpin(pin);
+    else if (clicked === "copy") copyToClipboard(`@${pin.botId}`);
+    else if (clicked === "open" && target) {
+      close();
+      void navigate({
+        to: "/bots/$projectKey",
+        params: { projectKey: target.group.projectKey },
+        search: target.search,
+      });
+    }
+  };
   const views = [
     ["board", "All Board", LayoutGridIcon, projects.length, "bg-info"],
     ["needs", "Needs You", AlertCircleIcon, allAttention.needsYou, "bg-warning"],
@@ -38,8 +74,9 @@ export function JeonGuAllHomeSidebar() {
   ] as const;
   return (
     <>
+      <SidebarChromeHeader isElectron={isElectron} />
       <SidebarHeader>
-        <div className={cn("flex items-center border-b pb-2 text-sm font-semibold", inset)}>
+        <div className="flex items-center border-b pb-2 text-sm font-semibold">
           All Projects <span className={pill}>{projects.length}</span>
         </div>
       </SidebarHeader>
@@ -75,9 +112,15 @@ export function JeonGuAllHomeSidebar() {
               {editingPins && <JeonGuQuickDmPinDialog groups={groups} labels={labels} />}
             </Dialog>
           </div>
+          {pins.length === 0 && (
+            <p className="px-2 text-xs text-muted-foreground">Click ☆ to pin in Quick DMs</p>
+          )}
           {pins.map((pin, index) => {
             const env = presentationById.get(pin.environmentId);
+            const connected = env?.connection.phase === "connected";
             const target = targets[index] ?? null;
+            const onContextMenu = (event: MouseEvent) =>
+              void openPinMenu(event, pin, connected ? target : null);
             const envLabel = () => env?.entry.target.label ?? pin.environmentId;
             const project = target ? labels.get(target.group.projectKey) : undefined;
             const naming = [pin, target, envLabel, project] as const;
@@ -87,7 +130,6 @@ export function JeonGuAllHomeSidebar() {
                 i !== index && other?.group === target?.group && pins[i]?.botId === pin.botId,
             );
             const key = JSON.stringify([pin.environmentId, pin.workspaceRoot, pin.botId]);
-            const keep = (p: typeof pin) => !Home.isBotQuickDmPinned([pin], p);
             const glyph = cn(tile, scopeAccent(pin.botId));
             const content = (
               <>
@@ -103,31 +145,31 @@ export function JeonGuAllHomeSidebar() {
                 </span>
               </>
             );
-            return target && env?.connection.phase === "connected" ? (
+            return target && connected ? (
               <Link
                 key={key}
                 to="/bots/$projectKey"
                 params={{ projectKey: target.group.projectKey }}
                 search={target.search}
                 onClick={close}
+                onContextMenu={onContextMenu}
                 aria-label={label}
                 className={row}
               >
                 {content}
               </Link>
             ) : (
-              <div key={key} className={cn(row, "text-muted-foreground")}>
+              <div
+                key={key}
+                onContextMenu={onContextMenu}
+                className={cn(row, "text-muted-foreground")}
+              >
                 {content}
                 <Button
                   size="icon-xs"
                   variant="ghost"
                   aria-label={`Unpin ${label}`}
-                  onClick={() =>
-                    void persistClientSettingsUpdate((s) => ({
-                      ...s,
-                      botQuickDmPins: s.botQuickDmPins.filter(keep),
-                    })).catch(() => undefined)
-                  }
+                  onClick={() => unpin(pin)}
                 >
                   <XIcon className="size-3" />
                 </Button>
@@ -136,9 +178,7 @@ export function JeonGuAllHomeSidebar() {
           })}
         </nav>
       </SidebarContent>
-      <footer className="border-t border-sidebar-border p-2 text-2xs text-muted-foreground">
-        Pin bots with ☆ in any project
-      </footer>
+      <SidebarChromeFooter isElectron={isElectron} />
     </>
   );
 }

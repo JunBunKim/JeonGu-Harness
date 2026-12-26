@@ -4,12 +4,17 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as commandPalette from "../commandPaletteBus";
+import { useComposerDraftStore } from "../composerDraftStore";
 import * as newThread from "../hooks/useHandleNewThread";
 import * as settings from "../hooks/useSettings";
 import * as storage from "../hooks/useLocalStorage";
 import * as threadActions from "../lib/chatThreadActions";
 import * as entities from "../state/entities";
 import * as projectsState from "../state/projects";
+import * as sessionState from "../state/session";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentPresentations, environmentSummaries } from "../state/presentation";
+import { environmentServerConfigsAtom } from "../state/server";
 import { useUiStateStore } from "../uiStateStore";
 import * as Atom from "effect/reactivity/Atom";
 import type { Project } from "../types";
@@ -32,6 +37,16 @@ function project(id: string): Project {
   };
 }
 
+function routerAt(
+  pathname: string,
+  search: Record<string, string> = {},
+  params: Record<string, string> = {},
+) {
+  return {
+    state: { location: { pathname, search }, matches: [{ params }] },
+  } as unknown as AnyRouter;
+}
+
 describe("new thread commands", () => {
   it.each([
     { mode: "normal", count: 2, command: "chat.new", picker: true },
@@ -52,7 +67,7 @@ describe("new thread commands", () => {
     using openPicker = vi.spyOn(commandPalette, "openCommandPalette").mockImplementation(() => {});
     using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
     using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
-    const router = { state: { matches: [] } } as unknown as AnyRouter;
+    const router = routerAt("/");
     using stack = new DisposableStack();
     stack.defer(installChatRouteCommands(router));
     const commands = register.mock.calls[0]![0];
@@ -90,7 +105,7 @@ describe("new thread commands", () => {
       .spyOn(newThread, "createNewThreadHandler")
       .mockReturnValue(handleNewThread as never);
     using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
-    const router = { state: { matches: [] } } as unknown as AnyRouter;
+    const router = routerAt("/");
     using stack = new DisposableStack();
     stack.defer(installChatRouteCommands(router));
     const idleKey = buildSidebarProjectSnapshots({
@@ -125,5 +140,224 @@ describe("new thread commands", () => {
       environmentId: "studio",
       projectId: "remote",
     });
+  });
+
+  // A is one project on two computers, B is the only project the ordinary sidebar's filter allows.
+  const A = "github.com/acme/a";
+  const S = "github.com/acme/single";
+  const onStudio = { params: { environmentId: "studio", threadId: "a" } };
+  const page = `/bots/${encodeURIComponent(A)}`;
+  const singlePage = `/bots/${encodeURIComponent(S)}`;
+  const botScenarios: ReadonlyArray<{
+    readonly on: string;
+    readonly path: string;
+    readonly search: Record<string, string>;
+    readonly params?: Record<string, string>;
+    readonly scope?: string;
+    readonly projectId?: string;
+    readonly draft?: { readonly environmentId: string; readonly projectId: string };
+    readonly away?: string;
+    readonly studioNoProvider?: boolean;
+    readonly opens: string | null;
+  }> = [
+    { on: "a thread of A", path: "/studio/a", search: { scope: A }, ...onStudio, opens: "studio" },
+    {
+      on: "a thread of A when studio has no ready provider",
+      path: "/studio/a",
+      search: { scope: A },
+      ...onStudio,
+      studioNoProvider: true,
+      opens: "studio",
+    },
+    { on: "A's page", path: page, search: { env: "studio", root: "/studio/a" }, opens: "studio" },
+    {
+      on: "a single-computer Bot project's page",
+      path: singlePage,
+      search: {},
+      params: {},
+      scope: S,
+      projectId: "single",
+      opens: "studio",
+    },
+    {
+      on: "a draft of A on studio",
+      path: "/draft/draft-a",
+      search: { scope: A },
+      params: { draftId: "draft-a" },
+      draft: { environmentId: "studio", projectId: "a" },
+      opens: "studio",
+    },
+    {
+      on: "a draft of A whose computer is away",
+      path: "/draft/draft-a",
+      search: { scope: A },
+      params: { draftId: "draft-a" },
+      draft: { environmentId: "studio", projectId: "a" },
+      away: "studio",
+      opens: null,
+    },
+    {
+      on: "an unloaded draft under A",
+      path: "/draft/missing",
+      search: { scope: A },
+      params: { draftId: "missing" },
+      opens: null,
+    },
+    { on: "a thread of B", path: "/local/b", search: { scope: A }, opens: null },
+    {
+      on: "a thread of B while A's first computer is away",
+      path: "/local/b",
+      search: { scope: A },
+      away: "local",
+      opens: null,
+    },
+    {
+      on: "a thread of A whose computer is away",
+      path: "/studio/a",
+      search: { scope: A },
+      ...onStudio,
+      away: "studio",
+      opens: null,
+    },
+    {
+      on: "A's page on a computer that is away",
+      path: page,
+      search: { env: "studio", root: "/studio/a" },
+      away: "studio",
+      opens: null,
+    },
+    {
+      on: "a thread this client has not loaded",
+      path: "/studio/unknown",
+      search: { scope: A },
+      params: { environmentId: "studio", threadId: "unknown" },
+      opens: null,
+    },
+    { on: "A's page with no computer chosen", path: page, search: {}, opens: null },
+    { on: "a project that is gone", path: "/", search: { scope: "gone" }, opens: null },
+  ];
+  it.each(botScenarios)("keeps both commands in the open Bot project on $on", (scenario) => {
+    const {
+      path,
+      search,
+      params = { environmentId: "local", threadId: "b" },
+      scope = A,
+      projectId = "a",
+      opens,
+    } = scenario;
+    const repo = (canonicalKey: string) =>
+      ({
+        canonicalKey,
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: `https://${canonicalKey}.git`,
+        },
+      }) as const;
+    const inA = (environmentId: string): Project => ({
+      ...project("a"),
+      environmentId: EnvironmentId.make(environmentId),
+      workspaceRoot: `/${environmentId}/a`,
+      repositoryIdentity: repo(A),
+    });
+    const inSingle: Project = {
+      ...project("single"),
+      environmentId: EnvironmentId.make("studio"),
+      workspaceRoot: "/studio/single",
+      repositoryIdentity: repo(S),
+    };
+    const allProjects = [inA("local"), inA("studio"), inSingle, project("b")];
+    // The spare computer holds no project. It keeps bots on when another computer is away.
+    const connected = ["local", "studio", "spare"]
+      .filter((id) => id !== scenario.away)
+      .map((id) => EnvironmentId.make(id));
+    const readyProvider = {
+      provider: "codex",
+      driver: "codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      availability: "available",
+      auth: { status: "authenticated" },
+      models: [{ slug: "gpt-5", name: "GPT-5" }],
+    };
+    const configs = new Map<EnvironmentId, unknown>([
+      [EnvironmentId.make("spare"), { settings: { botsEnabled: true }, providers: [] }],
+      ...(scenario.studioNoProvider
+        ? ([
+            [
+              EnvironmentId.make("local"),
+              { settings: { botsEnabled: true }, providers: [readyProvider] },
+            ],
+            [EnvironmentId.make("studio"), { settings: { botsEnabled: true }, providers: [] }],
+          ] as const)
+        : []),
+    ]);
+    const get = appAtomRegistry.get.bind(appAtomRegistry);
+    using _atoms = vi
+      .spyOn(appAtomRegistry, "get")
+      .mockImplementation(((atom: Parameters<typeof get>[0]) =>
+        atom === environmentSummaries.connectedEnvironmentIdsAtom
+          ? connected
+          : atom === environmentPresentations.serverConfigsAtom ||
+              atom === environmentServerConfigsAtom
+            ? configs
+            : get(atom)) as typeof get);
+    using _scope = vi.spyOn(sessionState, "readEnvironmentScope").mockReturnValue(true);
+    using _settings = vi
+      .spyOn(settings, "getClientSettings")
+      .mockReturnValue(DEFAULT_CLIENT_SETTINGS);
+    using _projects = vi.spyOn(entities, "readProjects").mockReturnValue(allProjects);
+    using _project = vi
+      .spyOn(entities, "readProject")
+      .mockImplementation(
+        (ref) =>
+          allProjects.find(
+            (candidate) =>
+              candidate.environmentId === ref.environmentId && candidate.id === ref.projectId,
+          ) ?? null,
+      );
+    using _threads = vi
+      .spyOn(entities, "readThreadShell")
+      .mockImplementation(({ environmentId, threadId }) =>
+        threadId === "unknown" ? null : ({ environmentId, projectId: threadId } as never),
+      );
+    const draftState = useComposerDraftStore.getState();
+    using _draftSession = vi.spyOn(draftState, "getDraftSession").mockImplementation((draftId) =>
+      scenario.draft && draftId === params.draftId
+        ? ({
+            environmentId: EnvironmentId.make(scenario.draft.environmentId),
+            projectId: ProjectId.make(scenario.draft.projectId),
+          } as never)
+        : null,
+    );
+    using openPicker = vi.spyOn(commandPalette, "openCommandPalette").mockImplementation(() => {});
+    const handleNewThread = vi.fn(async () => {});
+    using _handler = vi
+      .spyOn(newThread, "createNewThreadHandler")
+      .mockReturnValue(handleNewThread as never);
+    using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+    using stack = new DisposableStack();
+    const previous = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(previous, true));
+    useUiStateStore.setState({
+      sidebarProjectScopeKeys: ["local:/projects/b"],
+      sidebarExcludedEnvironmentIds: [EnvironmentId.make("studio")],
+    });
+    const classic = useUiStateStore.getState();
+    stack.defer(installChatRouteCommands(routerAt(path, search, params)));
+
+    for (const command of ["chat.new", "chat.newLocal"] as const) {
+      handleNewThread.mockClear();
+      const event = { preventDefault: vi.fn(), stopPropagation: vi.fn() };
+      register.mock.calls[0]![0][command]!(event as unknown as KeyboardEvent);
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(handleNewThread.mock.calls).toEqual(
+        opens === null ? [] : [[{ environmentId: opens, projectId }, { scope }]],
+      );
+    }
+    expect(openPicker).not.toHaveBeenCalled();
+    expect(useUiStateStore.getState()).toBe(classic);
   });
 });
