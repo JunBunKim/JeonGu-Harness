@@ -20,8 +20,6 @@ export type Context = PreviewContext & {
   projectId?: ProjectId | null;
   threadId?: ThreadId | null;
   onOpenDecide?: () => void;
-  onTogglePause?: () => void;
-  pauseBusy?: boolean;
 };
 
 export function JeonGuRightPanel(
