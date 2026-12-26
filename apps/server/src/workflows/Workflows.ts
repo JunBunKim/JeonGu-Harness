@@ -20,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import type { StartedByApp } from "./builtIn.ts";
 import type { WebhookRequest } from "./triggers.ts";
 import type * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -96,6 +97,8 @@ export class Workflows extends Context.Service<
         readonly subject?: WorkflowStore.ReferenceInput;
         /** Server-internal reserved tags (`project:` / `room:`) stamped atomically at start. */
         readonly reservedTags?: ReadonlyArray<string> | undefined;
+        /** Lets it start a built-in workflow. Only `startBuiltIn` has one to give. */
+        readonly by?: StartedByApp;
       },
     ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
     /**

@@ -22,11 +22,12 @@ export const makeRequireBotsOn = Effect.map(ServerSettings.ServerSettingsService
 );
 
 /**
- * Fails while bots are off when `workflow` is the bot team of a project here, archived ones
- * included. A team's file says nowhere that it is one, so only its name tells.
+ * Runs `check` when `workflow` is the bot team of a project here, archived ones included. A team's
+ * file says nowhere that it is one, so only its name tells.
  */
-export const requireBotsOnForTeam = Effect.fn("botsGate.requireBotsOnForTeam")(function* (
+const forProjectTeam = Effect.fn("botsGate.forProjectTeam")(function* <R>(
   workflow: string,
+  check: Effect.Effect<void, RoomDomainError, R>,
 ) {
   if (!workflow.endsWith("-team")) return;
   const projects = yield* ProjectStore.ProjectStoreV2;
@@ -39,6 +40,16 @@ export const requireBotsOnForTeam = Effect.fn("botsGate.requireBotsOnForTeam")(f
       ),
     );
   if (rows.some((row) => expectedProjectTeamWorkflowName(row.workspaceRoot) === workflow)) {
-    yield* yield* makeRequireBotsOn;
+    yield* check;
   }
 });
+
+/** Fails while bots are off when `workflow` is the bot team of a project here. */
+export const requireBotsOnForTeam = (workflow: string) =>
+  forProjectTeam(workflow, Effect.flatten(makeRequireBotsOn));
+
+/** Fails when `workflow` is the bot team script of a project here, whether bots are on or off. */
+export const refuseProjectTeam = (workflow: string) => {
+  const problem = `${workflow} is an old bot team script, and JeonGu no longer starts those.`;
+  return forProjectTeam(workflow, Effect.fail(new RoomDomainError({ problem })));
+};

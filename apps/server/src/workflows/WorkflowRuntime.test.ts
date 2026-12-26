@@ -12,11 +12,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
@@ -27,6 +29,9 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
+import { type BuiltInWorkflow, startBuiltIn } from "./builtIn.ts";
+import { every, webhook } from "./triggers.ts";
+import { wait, workflow } from "./workflow.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
@@ -92,6 +97,13 @@ const waitForProblem = (
     Stream.runHead,
   );
 
+// Like the real watch it says when it is watching, which is what rescans the folder after a watch is
+// opened again. Windows does that for a burst of writes beside it, and loses what the old one held.
+const toldBy =
+  (changed: Queue.Queue<FileSystem.WatchEvent>): FileSystem.FileSystem["watch"] =>
+  (_path, options) =>
+    Stream.fromQueue(changed).pipe(Stream.onStart(Effect.sync(() => options?.onReady?.())));
+
 const makeFolder = Effect.fn("makeFolder")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -108,6 +120,7 @@ const setup = Effect.fn("setup")(function* (
     readonly wrap?: (fileSystem: FileSystem.FileSystem) => FileSystem.FileSystem;
     readonly agents?: WorkflowAgents["Service"];
     readonly store?: typeof WorkflowStore.layer;
+    readonly builtIns?: ReadonlyArray<BuiltInWorkflow>;
   } = {},
 ) {
   const { fileSystem, path, home, directory, at } = yield* makeFolder();
@@ -136,7 +149,12 @@ const setup = Effect.fn("setup")(function* (
     ),
     directory,
     Effect.succeed(true),
+    options.builtIns,
   ).pipe(
+    Effect.provideService(ProjectStore.ProjectStoreV2, {
+      list: () => Effect.succeed([{ workspaceRoot: "/work/site" }]),
+    } as never),
+    Effect.provide(Layer.orDie(database)),
     Effect.provideService(
       FileSystem.FileSystem,
       options.wrap ? options.wrap(fileSystem) : fileSystem,
@@ -153,7 +171,7 @@ it.effect(
       const { fileSystem, at, runtime } = yield* setup({
         wrap: (fileSystem) => ({
           ...fileSystem,
-          watch: () => Stream.fromQueue(changed),
+          watch: toldBy(changed),
         }),
       });
       const writeOutside = (name: string, contents: string) =>
@@ -473,7 +491,7 @@ it.effect("a change held back by a run goes in once that run ends, with no furth
     const { fileSystem, at, runtime } = yield* setup({
       wrap: (fileSystem) => ({
         ...fileSystem,
-        watch: () => Stream.fromQueue(changed),
+        watch: toldBy(changed),
       }),
     });
     yield* Effect.gen(function* () {
@@ -518,6 +536,7 @@ it.live("a load that cannot find a helper counts it among the files it imports",
       import { loadDefinitions } from ${JSON.stringify(new URL("./WorkflowRuntime.ts", import.meta.url).href)};
       const file = process.argv.at(-1);
       const helpers = NodePath.join(NodePath.dirname(file), "helpers");
+      const named = (path) => NodePath.relative(NodePath.dirname(file), path).replaceAll(NodePath.sep, "/");
       const program = Effect.gen(function* () {
         const missing = new Set();
         const failed = yield* loadDefinitions(file, 1, missing).pipe(Effect.flip);
@@ -527,8 +546,8 @@ it.live("a load that cannot find a helper counts it among the files it imports",
         const loaded = yield* loadDefinitions(file, 2, found);
         return [
           failed._tag,
-          [...missing].map((path) => NodePath.relative(NodePath.dirname(file), path)),
-          [...found].map((path) => NodePath.relative(NodePath.dirname(file), path)),
+          [...missing].map(named),
+          [...found].map(named),
           loaded.length,
         ];
       });
@@ -570,7 +589,7 @@ it.effect("with no engine up, a change still keeps a version a waiting run needs
       ),
     );
     const { fileSystem, at, runtime } = yield* setup({
-      wrap: (fileSystem) => ({ ...fileSystem, watch: () => Stream.fromQueue(changed) }),
+      wrap: (fileSystem) => ({ ...fileSystem, watch: toldBy(changed) }),
       store,
     });
     yield* Effect.gen(function* () {
@@ -774,4 +793,179 @@ it.effect(
         assert.equal(freed.result, "go on");
       }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+const Live = Workflows.Workflows;
+/** A built-in workflow that waits to be let go, then says its version. */
+const makeShipped = () => {
+  const onEnd = () => Effect.suspend(() => shipped.cleanup);
+  const definition = (version: number) => ({
+    ...workflow("shipped", { version, payload: Schema.Struct({}), onEnd }, () =>
+      wait("go", { returns: Schema.String }).pipe(
+        Effect.map((said) => `${Option.getOrNull(said)} on ${version}`),
+      ),
+    ),
+    triggers: [every("1 minute"), webhook("in")],
+  });
+  const shipped = {
+    name: "shipped",
+    cleansUp: [1, 2],
+    cleanup: Effect.void as Effect.Effect<unknown>,
+    versions: [1],
+    loads: 0,
+    load: async () => (shipped.loads++, shipped.versions.map(definition)),
+  };
+  return shipped;
+};
+const defines = (name: string, version: number) =>
+  `T3.workflow(${JSON.stringify(name)}, { version: ${version}, payload: Schema.Struct({}) }, () => Effect.void);\n`;
+/** Two that look like bot teams, one of them a project's, and two that start the one they are told. */
+const teams = `${defines("site-team", 1)}${defines("other-team", 1)}
+const told = { version: 1, payload: Schema.Struct({ name: Schema.String }) };
+T3.workflow("starts", told, ({ name }) =>
+  T3.step("start", { returns: Schema.Json, retry: { times: 0 } }, T3.start({ name, version: 1 }, {}, { key: "s" })));
+T3.workflow("invokes", told, ({ name }) => T3.invoke("call", { name, version: 1 }, {}));
+`;
+const ticking = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  TestClock.adjust("1 second").pipe(
+    Effect.andThen(Effect.scoped(effect)),
+    Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+  );
+const until = (runId: string, status: string) =>
+  Live.use((live) => live.waitFor(runId, (run) => run.status === status));
+const waiting = <E, R>(started: Effect.Effect<{ readonly runId: string }, E, R>) =>
+  Effect.tap(started, ({ runId }) => until(runId, "waiting"));
+const letGo = (runId: string) =>
+  Live.use((live) => live.signal({ runId, wait: "go" }, "let go", { id: runId }));
+
+it.effect("only the app starts a built-in, no file replaces it, and no old bot team starts", () =>
+  Effect.gen(function* () {
+    const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
+    const shipped = makeShipped();
+    const { fileSystem, at, runtime } = yield* setup({
+      wrap: (fileSystem) => ({ ...fileSystem, watch: toldBy(changed) }),
+      builtIns: [shipped],
+    });
+    yield* fileSystem.writeFileString(at("early.ts"), defines("shipped", 9));
+    yield* fileSystem.writeFileString(at("broken.ts"), "T3.workflow(");
+    yield* fileSystem.writeFileString(at("teams.ts"), teams);
+    const built = "shipped is built into JeonGu";
+    const only = `${built}, and only JeonGu itself starts it.`;
+    const team = "site-team is an old bot team script, and JeonGu no longer starts those.";
+    yield* Effect.gen(function* () {
+      const workflows = yield* Live;
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const problems = Effect.map(definitions.read, ({ files }) =>
+        files.flatMap(({ name, problems, workflows }) =>
+          problems.map(({ message }) => `${name} ${workflows.length} ${message.includes(built)}`),
+        ),
+      );
+      const refuses = Effect.fnUntraced(function* (name: string, why: string, key = name) {
+        const start = workflows.start(name, {}, { idempotencyKey: "k" });
+        assert.equal((yield* Effect.flip(start)).message, why);
+        for (const caller of ["starts", "invokes"]) {
+          const { runId } = yield* workflows.start(caller, { name }, { idempotencyKey: key });
+          assert.include((yield* until(runId, "paused")).detail ?? "", why);
+        }
+      });
+      const taken = ["broken.ts 0 false", "early.ts 0 true"];
+      assert.deepStrictEqual(yield* problems, taken);
+      yield* refuses("shipped", only);
+      assert.equal(shipped.loads, 0);
+      yield* refuses("site-team", team);
+      const other = yield* workflows.start("other-team", {}, { idempotencyKey: "k" });
+      yield* until(other.runId, "completed");
+      const { runId } = yield* waiting(
+        startBuiltIn(workflows, shipped, {}, { idempotencyKey: "k" }),
+      );
+      assert.equal(shipped.loads, 1);
+      yield* refuses("shipped", only, "once it runs");
+      const [, , , hookId = "", token = ""] = (yield* workflows.hooks)[0]?.path.split("/") ?? [];
+      const request = { method: "POST", headers: {}, query: "", body: "" };
+      const posted = workflows.deliver({ hookId, token, request });
+      assert.equal((yield* Effect.flip(posted)).message, only);
+      const saved = yield* definitions.save("late.ts", defines("shipped", 2));
+      assert.include(saved.problems[0]?.message ?? "", built);
+      yield* fileSystem.writeFileString(at("late.ts"), defines("shipped", 1));
+      yield* Queue.offer(changed, { _tag: "Create", path: at("late.ts") });
+      yield* waitForProblem(workflows, (text) => text?.includes("late.ts") === true);
+      assert.deepStrictEqual(yield* problems, [...taken, "late.ts 0 true"]);
+      // The schedule was due many times over by now, and none of it started a run.
+      yield* TestClock.adjust("5 minutes");
+      yield* workflows.sweep;
+      yield* letGo(runId);
+      assert.equal((yield* until(runId, "completed")).result, "let go on 1");
+      const runs = (yield* workflows.list()).filter((row) => row.workflow === "shipped");
+      assert.deepEqual([runs.length, runs[0]?.runId], [1, runId]);
+    }).pipe(Effect.provide(runtime), ticking);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a built-in's runs wait for their own version, finish, and are never a file's", () =>
+  Effect.gen(function* () {
+    const shipped = makeShipped();
+    const builtIns: Array<BuiltInWorkflow> = [];
+    const { fileSystem, at, runtime } = yield* setup({ builtIns });
+    /** Runs it on the server started anew, with these versions in it. */
+    const on = (versions: Array<number>) => {
+      Object.assign(shipped, { versions, loads: 0 });
+      return <A, E, R>(use: Effect.Effect<A, E, R>) => use.pipe(Effect.provide(runtime), ticking);
+    };
+    const start = (key: string) =>
+      Live.use((live) => startBuiltIn(live, shipped, {}, { idempotencyKey: key })).pipe(waiting);
+    const get = (runId: string) => Live.use((live) => live.get(runId));
+    // A file had the name before the app did, and left a run of the same version.
+    yield* fileSystem.writeFileString(at("shipped.ts"), hold.replace("hold", "shipped"));
+    const file = yield* Live.use((live) =>
+      live.start("shipped", {}, { idempotencyKey: "file" }),
+    ).pipe(waiting, on([]));
+    builtIns.push(shipped);
+    const old = yield* Effect.gen(function* () {
+      assert.equal(shipped.loads, 0);
+      const run = yield* start("old");
+      assert.include((yield* Effect.flip(start("file"))).message, "a workflow file named shipped");
+      yield* letGo(file.runId);
+      return run;
+    }).pipe(on([1]));
+    yield* Effect.gen(function* () {
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const { run } = yield* get(old.runId);
+      const why = "version 1 of shipped, which this JeonGu does not have";
+      assert.deepStrictEqual([run.status, run.detail, run.retired], ["waiting", why, true]);
+      // Other files change and other runs go on as if it were not there.
+      const taken = { changed: true, problems: [] };
+      assert.deepStrictEqual(yield* definitions.save("other.ts", defines("other", 1)), taken);
+      assert.deepStrictEqual(yield* definitions.remove("other.ts"), taken);
+      const fresh = yield* start("fresh");
+      yield* letGo(fresh.runId);
+      assert.equal((yield* until(fresh.runId, "completed")).result, "let go on 2");
+      // Let go while its version is missing, for longer than the engine gives one to turn up.
+      assert.equal(yield* letGo(old.runId), "delivered");
+      yield* TestClock.adjust("10 minutes");
+      assert.equal((yield* get(old.runId)).run.status, "waiting");
+    }).pipe(on([2]));
+    const gone = yield* Effect.gen(function* () {
+      assert.equal((yield* until(old.runId, "completed")).result, "let go on 1");
+      // The file's run was let go too, and there is a version 1, but not its own.
+      const { run } = yield* get(file.runId);
+      assert.deepStrictEqual([run.status, run.retired], ["waiting", true]);
+      const cancelled = yield* start("gone");
+      shipped.cleanup = Effect.never;
+      yield* Live.use((live) => live.cancel(cancelled.runId));
+      return cancelled;
+    }).pipe(on([1, 2]));
+    // Its cleanup was cut off. That alone loads the built-in, beside a file that only looks like a
+    // workflow and stops the engine. Once the cleanup is done, nothing does.
+    const odd = `{ name: "odd", version: 1, body() {}, triggers: [], resumeAfter: [], asks: {} }`;
+    yield* fileSystem.writeFileString(at("odd.ts"), `export default ${odd};\n`);
+    shipped.cleanup = Effect.void;
+    yield* Live.use((live) =>
+      Stream.filter(live.watch, ({ runs }) =>
+        runs.some((run) => run.runId === gone.runId && run.progress?.step?.status === "completed"),
+      ).pipe(Stream.runHead),
+    ).pipe(on([1, 2]));
+    assert.equal(shipped.loads, 1);
+    yield* Live.pipe(on([1, 2]));
+    assert.equal(shipped.loads, 0);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
