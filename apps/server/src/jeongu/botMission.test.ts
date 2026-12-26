@@ -291,8 +291,10 @@ const setup = Effect.gen(function* () {
     yield* sql`UPDATE workflow_waits SET deadline = opened_at WHERE run_id = ${runId}`;
     return Number(row?.days);
   });
-  const forgetAudits = Context.get(services, SqlClient.SqlClient)`
-    DELETE FROM jeongu_workflow_step_audit`.pipe(Effect.orDie);
+  /** Loses the records of every step, or of those named like `step`. */
+  const forgetAudits = (step = "%") =>
+    Context.get(services, SqlClient.SqlClient)`
+      DELETE FROM jeongu_workflow_step_audit WHERE step_name LIKE ${step}`.pipe(Effect.orDie);
   const archived = (runId: string) =>
     list(`.jeongu/bot-staging/${runId}`).length === 0 &&
     list(".jeongu/bot-backup").includes(`${runId}-rejected`);
@@ -318,6 +320,7 @@ const setup = Effect.gen(function* () {
     runs,
     script,
     sessions,
+    settings,
     starts,
     steps,
     working,
@@ -412,6 +415,9 @@ mission("a failed draft can only be revised, and a person delivers the one that 
 
 mission("a check cut off by a restart is not run again until a person asks", (f) =>
   Effect.gen(function* () {
+    const options = [{ id: "fastMode", value: true }];
+    const model = { instanceId: "codex", model: "gpt-6.3-astra", options };
+    Object.assign(f.settings, { reviewer: { enabled: true, model } });
     f.draft(1, { "a.md": "a new" });
     const checking = yield* Deferred.make<void>();
     const runId = yield* f
@@ -429,6 +435,10 @@ mission("a check cut off by a restart is not run again until a person asks", (f)
         const rechecked = yield* asked(runId, "review-r1-2");
         assert.deepStrictEqual(rechecked.choices, ["approve", "revise", "reject"]);
         assert.deepStrictEqual([f.runs(), f.steps().at(-1)], [1, "critic-r1-a2"]);
+        assert.deepStrictEqual(f.starts.at(-1)!.model?.options, [
+          { id: "fastMode", value: true },
+          { id: "reasoningEffort", value: "high" },
+        ]);
 
         // The check the owner accepted is not the one in the project any more.
         f.put("checks/run.mjs", "process.exit(0)");
@@ -672,18 +682,22 @@ mission("a delivery that loses what allowed it halfway is undone", (f) =>
       assert.deepStrictEqual(inProject(), ["a original", null]);
       assert.isTrue(f.archived(runId));
     };
-    for (const key of ["cancel", "replay"]) {
+    for (const [key, lost] of [
+      ["cancel", null],
+      ["all lost", "%"],
+      ["maker lost", "maker-r2"],
+    ] as const) {
       const runId = yield* f.bootLive(
         ({ live, start, pick, cleaned }) =>
           Effect.gen(function* () {
             const runId = yield* start(key);
-            const round = key === "replay" ? 2 : 1;
+            const round = lost === null ? 1 : 2;
             if (round === 2) yield* pick(runId, "review-r1-1", "revise");
             yield* pick(runId, `review-r${round}-1`, "approve");
             const paused = yield* live.waitFor(runId, (run) => run.status === "paused");
             assert.include(paused.detail ?? "", "Could not read who approved.");
             assert.deepStrictEqual(inProject(), ["a new", null]);
-            if (key === "replay") return runId;
+            if (lost !== null) return runId;
             yield* live.cancel(runId);
             yield* cleaned(runId);
             untouched(runId);
@@ -691,9 +705,14 @@ mission("a delivery that loses what allowed it halfway is undone", (f) =>
           }),
         { deliveryProblem: halfway([], unreadable) },
       );
-      if (key === "cancel") continue;
-      // The server comes back without its records, so nothing but the rollback may go on.
-      yield* f.forgetAudits;
+      if (lost === null) continue;
+      // The server comes back without records it needs, so nothing but the rollback may go on.
+      yield* f.forgetAudits(lost);
+      const left = yield* f.realAudits.listForRun(runId).pipe(Effect.orDie);
+      assert.strictEqual(
+        left.some(({ stepName }) => stepName === "maker-r1"),
+        lost === "maker-r2",
+      );
       yield* f.bootLive(({ live, ended }) =>
         Effect.gen(function* () {
           yield* live.resume(runId);

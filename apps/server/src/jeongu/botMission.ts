@@ -15,6 +15,7 @@ import {
   checkRound,
   type CheckOutcome,
   type CriticVerdict,
+  makerStepName,
   reviewChecks,
   reviewCoverage,
   reviewRound,
@@ -229,7 +230,7 @@ export const botMission = workflow(
         brief: `${brief}\n\n${makerBrief(run.id, round, maker.writeRoots)}`,
         returns: MakerReply,
       };
-      const makerStep = `maker-r${round}`;
+      const makerStep = makerStepName(round);
       const warm = thread;
       const options = warm
         ? { ...task, thread: { threadId: warm.threadId, environment: warm.environment } }

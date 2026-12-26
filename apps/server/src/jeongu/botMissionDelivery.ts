@@ -16,7 +16,12 @@ import {
 import { BotDraftDeliveryResult, hasOpenDelivery, type StopReason } from "./botDraftDeliveryLog.ts";
 import type { BotMission } from "./botMissionInput.ts";
 import type { BotMissionHost } from "./BotMissionHost.ts";
-import { checkStepName, criticStepName, type SealedDraft } from "./botMissionCheck.ts";
+import {
+  checkStepName,
+  criticStepName,
+  makerStepName,
+  type SealedDraft,
+} from "./botMissionCheck.ts";
 import { archiveStagingFolder, stagingFsInternals as S } from "./workflowStagingFs.ts";
 import { parseStructuredCriticVerdict } from "./workflowStepAudit.ts";
 
@@ -114,7 +119,7 @@ export const deliverRound = Effect.fn("botMission.deliverRound")(function* (
       !critic.threadInherited &&
       !critic.mutatedDuringCheck &&
       family !== null &&
-      makers.length > 0 &&
+      makers.some((row) => row.stepName === makerStepName(round)) &&
       makers.every((row) => row.executedFamily !== null && row.executedFamily !== family) &&
       parseStructuredCriticVerdict(critic.structuredVerdictJson)?.verdict === "pass"
     );

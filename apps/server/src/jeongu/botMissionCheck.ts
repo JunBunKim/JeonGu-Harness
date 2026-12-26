@@ -1,3 +1,4 @@
+import { ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { WorkflowReviewCheck } from "@t3tools/contracts/workflow";
 import type { BotTeamSettings } from "@t3tools/shared/botTeamSettings";
 import * as Effect from "effect/Effect";
@@ -52,7 +53,7 @@ const Reviewer = Schema.Struct({
   model: Schema.Struct({
     instanceId: Schema.String,
     model: Schema.String,
-    options: Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.String })),
+    options: Schema.Array(ProviderOptionSelection),
   }),
 });
 
@@ -119,6 +120,7 @@ export const sealRound = (
     ),
   );
 
+export const makerStepName = (round: number) => `maker-r${round}`;
 export const checkStepName = (round: number, attempt: number) => `check-r${round}-a${attempt}`;
 export const criticStepName = (round: number, attempt: number) => `critic-r${round}-a${attempt}`;
 
@@ -218,8 +220,11 @@ export const reviewRound = Effect.fn("botMission.reviewRound")(function* (
     `reviewer-r${round}-a${attempt}`,
     { returns: Reviewer },
     Effect.gen(function* () {
-      const makers = (yield* run.listStepAudits).filter((row) => row.role === "maker");
-      const makerFamily = makers.at(-1)?.executedFamily ?? "claude";
+      const maker = (yield* run.listStepAudits).find(
+        (row) => row.stepName === makerStepName(round),
+      );
+      // Makers only launch on Claude. Without this round's own record, delivery refuses the draft.
+      const makerFamily = maker?.executedFamily ?? "claude";
       const chosen = withEffort(settings.reviewer.model ?? (yield* host.defaultReviewer));
       yield* assertDifferentFamily(makerFamily, chosen).pipe(
         Effect.mapError((cause) => new RoomDomainError({ problem: cause.reason, cause })),
@@ -232,12 +237,8 @@ export const reviewRound = Effect.fn("botMission.reviewRound")(function* (
       }).pipe(Effect.provideService(RunContext, run));
       if (gate.skipped)
         return yield* new RoomDomainError({ problem: "The check did not pass, so no review ran." });
-      const options = (chosen.options ?? []) as ReadonlyArray<{ id: string; value: unknown }>;
-      const model = {
-        ...chosen,
-        options: options.map(({ id, value }) => ({ id, value: String(value) })),
-      };
-      return { makerFamily, model };
+      const options = Array.isArray(chosen.options) ? chosen.options : [];
+      return { makerFamily, model: { ...chosen, options } };
     }),
   );
   const { value } = yield* agent(criticStepName(round, attempt), {
