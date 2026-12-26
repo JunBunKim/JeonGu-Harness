@@ -29,8 +29,9 @@ import { BotTeamStatus } from "./JeonGuBotTeamStatus";
 import { JeonGuSetupApprovalCard, setupCommandError, sha256Hex } from "./JeonGuSetupApprovalCard";
 import { JeonGuSetupConfigCard, type SetupMakerRow } from "./JeonGuSetupConfigCard";
 import { EMPTY_LAUNCH, RecentConsultations, SetupPrompt } from "./JeonGuSetupLaunchpad";
-import { JeonGuSetupScanCard } from "./JeonGuSetupScanCard";
+import { SetupBotsDrawer, SetupScanWarnings } from "./JeonGuSetupScanCard";
 import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
+import { useBotLifecycle } from "./useBotLifecycle";
 import { useBotProjects } from "./useBotProjects";
 import { useBotComputers } from "./useBotsEnabled";
 
@@ -110,17 +111,20 @@ function SetupBody({ projectKey, member, state }: Target & { state: ReturnType<t
     server.workflowSetupScan({ environmentId: envId, input: { projectId } }),
   );
   const canApply = useAtomValue(server.applyTeamBlueprint.permissionAtom(envId)) && !scan.isPending;
-  const canRetire = useAtomValue(server.retireWorkflowBot.permissionAtom(envId)) && !scan.isPending;
-  const canRestore =
-    useAtomValue(server.restoreRetiredWorkflowBot.permissionAtom(envId)) && !scan.isPending;
   const applyCmd = useAtomCommand(server.applyTeamBlueprint, commandOptions);
-  const retireCmd = useAtomCommand(server.retireWorkflowBot, commandOptions);
-  const restoreCmd = useAtomCommand(server.restoreRetiredWorkflowBot, commandOptions);
   const busyRef = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [applied, setApplied] = useState<WorkflowApplyTeamBlueprintResult | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  const team = useEnvironmentQuery(server.botTeam({ environmentId: envId, input: { projectId } }));
+  const lifecycle = useBotLifecycle({
+    environmentId: envId,
+    projectId,
+    onChanged: () => {
+      scan.refresh();
+      team.refresh();
+    },
+  });
 
   const { data } = scan;
   if (scan.isPending && !data)
@@ -186,7 +190,6 @@ function SetupBody({ projectKey, member, state }: Target & { state: ReturnType<t
     busyRef.current = true;
     setBusy(tag);
     setErr(null);
-    setNote(null);
     setApplied(null);
     void fn().finally(() => {
       busyRef.current = false;
@@ -210,48 +213,14 @@ function SetupBody({ projectKey, member, state }: Target & { state: ReturnType<t
       scan.refresh();
     });
   };
-  const onRetire = (botId: string) => {
-    if (!canRetire) return;
-    onAction(`retire:${botId}`, async () => {
-      const res = await retireCmd({
-        environmentId: envId,
-        input: { projectId, botId, archiveWorkflow: true },
-      });
-      if (res._tag === "Failure")
-        return setErr(setupCommandError(res, `Could not retire "${botId}".`));
-      edit(`existing:${botId}`, null);
-      setNote(`Archived "${botId}" to ${res.value.archivePath} (reversible).`);
-      scan.refresh();
-    });
-  };
-  const onRestore = (archiveId: string, botId: string, restoreWorkflow: boolean) => {
-    if (!canRestore) return;
-    onAction(`restore:${archiveId}`, async () => {
-      const res = await restoreCmd({
-        environmentId: envId,
-        input: { projectId, archiveId, restoreWorkflow },
-      });
-      if (res._tag === "Failure")
-        return setErr(setupCommandError(res, `Could not restore "${botId}".`));
-      setDraft((d) => {
-        const edits = { ...d.edits };
-        delete edits[`existing:${res.value.botId}`];
-        return { ...(res.value.workflowRestored ? EMPTY_DRAFT : d), edits, added: d.added };
-      });
-      setNote(`Restored "${res.value.botId}" to ${res.value.restoredPath}.`);
-      scan.refresh();
-    });
-  };
-
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-      <JeonGuSetupScanCard
+      <SetupScanWarnings data={data} />
+      <SetupBotsDrawer
         data={data}
-        canRetire={canRetire}
-        canRestore={canRestore}
-        busy={busy}
-        onRetire={onRetire}
-        onRestore={onRestore}
+        lifecycle={lifecycle}
+        projectKey={projectKey}
+        place={{ env: envId, root: workspaceRoot }}
       />
       <JeonGuSetupConfigCard
         preset={preset}
@@ -282,7 +251,7 @@ function SetupBody({ projectKey, member, state }: Target & { state: ReturnType<t
         canApply={canApply}
         busy={busy}
         error={err}
-        note={note}
+        note={null}
         applied={applied}
         blueprint={validation.ok ? validation.value : null}
         rendered={rendered}
