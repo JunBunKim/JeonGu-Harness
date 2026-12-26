@@ -4775,10 +4775,9 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
           });
 
-        assert.notProperty(
-          optionsFor({ ...settings, deferSkillFrontmatter: false }).settings,
-          "skillListingMaxDescChars",
-        );
+        const switchedOff = optionsFor({ ...settings, deferSkillFrontmatter: false });
+        assert.notProperty(switchedOff, "skills");
+        assert.notProperty(switchedOff.settings, "skillListingMaxDescChars");
         assert.deepInclude(optionsFor(settings, { skillListingMaxDescChars: 40 }).settings, {
           skillListingMaxDescChars: 40,
         });
