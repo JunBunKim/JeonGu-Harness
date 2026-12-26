@@ -1,3 +1,4 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
@@ -9,6 +10,11 @@ import { isPreviewAvailableFor } from "../browser/previewRuntime";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { dispatchPreviewAction, type PreviewAction } from "../components/preview/previewActionBus";
+import {
+  parseScopeSearchParam,
+  resolveActiveScope,
+} from "../components/jeongu/jeonguScopeRail.logic";
+import { resolveActiveCheckout } from "../components/jeongu/jeonguSpecialistView.logic";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { isBrowserSurfaceFocused, isPanelFindAvailable } from "../lib/previewFocus";
 import {
@@ -26,6 +32,7 @@ import { startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import {
   pickableProjectGroups,
+  selectGroupDefaultProject,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
@@ -36,7 +43,7 @@ import {
 } from "../sidebarProjectGrouping";
 import { readProjects, readThreadShell } from "../state/entities";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
-import { environmentPresentations } from "../state/presentation";
+import { environmentPresentations, environmentSummaries } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readEnvironmentScope } from "../state/session";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -84,8 +91,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       ? selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, threadRef) === "preview"
       : false;
   };
-  const readThreadContext = () => {
-    const lastUsedProjectKey = readLastUsedProjectKey();
+  const readViewedThread = () => {
     const target = readRouteTarget();
     const drafts = useComposerDraftStore.getState();
     const activeThread = target?.kind === "server" ? readThreadShell(target.threadRef) : null;
@@ -94,9 +100,12 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         ? drafts.getDraftThread(target.threadRef)
         : drafts.getDraftSession(target.draftId)
       : null;
+    return { activeDraftThread, activeThread: activeThread ?? undefined };
+  };
+  const readThreadContext = () => {
+    const lastUsedProjectKey = readLastUsedProjectKey();
     return {
-      activeDraftThread,
-      activeThread: activeThread ?? undefined,
+      ...readViewedThread(),
       defaultProjectRef: resolveDefaultProjectRef(
         readProjects(),
         useUiStateStore.getState().projectOrder,
@@ -128,6 +137,73 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     event.stopPropagation();
   };
 
+  /**
+   * The Bot project whose sidebar is open. One that is missing still counts, so its shortcuts
+   * never start a thread in another project.
+   */
+  const readBotScope = () => {
+    const { pathname, search } = router.state.location;
+    const scope = resolveActiveScope(pathname, new Set());
+    if (scope.kind === "project") {
+      const env = parseScopeSearchParam(search.env);
+      const root = parseScopeSearchParam(search.root);
+      return { projectKey: scope.projectKey, page: { env, root } };
+    }
+    const configs = appAtomRegistry.get(environmentPresentations.serverConfigsAtom);
+    const botsOn = appAtomRegistry
+      .get(environmentSummaries.connectedEnvironmentIdsAtom)
+      .some((id) => configs.get(id)?.settings.botsEnabled === true);
+    const projectKey = botsOn ? parseScopeSearchParam(search.scope) : undefined;
+    return projectKey === undefined ? null : { projectKey, page: undefined };
+  };
+  type BotScope = NonNullable<ReturnType<typeof readBotScope>>;
+  /** Where a new thread in a Bot project goes. Null rather than another computer's checkout. */
+  const readBotProjectTarget = ({ projectKey, page }: BotScope) => {
+    const group = pickableProjectGroups(readProjectGroups(new Set())).find(
+      (candidate) => !candidate.isScratch && candidate.projectKey === projectKey,
+    );
+    if (!group) return null;
+    const connectedIds = appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom);
+    const connected = group.memberProjects.filter(
+      (member) =>
+        member.archivedAt == null &&
+        !member.isScratch &&
+        connectedIds.includes(member.environmentId),
+    );
+    const { activeThread, activeDraftThread } = readViewedThread();
+    const viewed = activeThread ?? activeDraftThread;
+    const routeThreadRef = readRouteThreadRef();
+    const inGroup = group.memberProjects.some(
+      (member) => member.environmentId === viewed?.environmentId && member.id === viewed.projectId,
+    );
+    // A thread that has not loaded names only its computer, which may not settle the checkout.
+    const unloaded = !viewed && routeThreadRef !== null;
+    if (page || inGroup || unloaded) {
+      const thread = viewed ?? (routeThreadRef && { ...routeThreadRef, projectId: null });
+      const { member } = resolveActiveCheckout(group.memberProjects, page, thread);
+      return connected.find((candidate) => candidate === member) ?? null;
+    }
+    return (
+      connected.find(
+        (member) => member.environmentId === group.environmentId && member.id === group.id,
+      ) ??
+      selectGroupDefaultProject(connected) ??
+      null
+    );
+  };
+  /** Runs `command` in the ordinary app. In a Bot project, starts the thread there or nowhere. */
+  const keepInBotProject =
+    (command: CommandHandler): CommandHandler =>
+    (event) => {
+      const scope = readBotScope();
+      if (scope === null) return command(event);
+      claim(event);
+      const target = readBotProjectTarget(scope);
+      if (!target) return;
+      const ref = scopeProjectRef(target.environmentId, target.id);
+      void handleNewThread(readNewThreadProjectRef(ref), { scope: scope.projectKey });
+    };
+
   const startNewLocal: CommandHandler = (event) => {
     claim(event);
     // With no current or open project, such as when every project is archived, pick one.
@@ -147,7 +223,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
 
   return registerCommands(
     {
-      "chat.newLocal": startNewLocal,
+      "chat.newLocal": keepInBotProject(startNewLocal),
       "chat.newWithoutProject": (event) => {
         const { activeThread, activeDraftThread } = readThreadContext();
         const environmentId = scratch.scratchEnvironmentId(
@@ -157,7 +233,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         claim(event);
         void scratch.startScratchThread(environmentId);
       },
-      "chat.new": (event) => {
+      "chat.new": keepInBotProject((event) => {
         const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys } =
           useUiStateStore.getState();
         const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
@@ -198,7 +274,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
           return;
         }
         startNewLocal(event);
-      },
+      }),
       "preview.toggle": (event) => {
         claim(event);
         const threadRef = readRouteThreadRef();

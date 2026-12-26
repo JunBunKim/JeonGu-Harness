@@ -17,7 +17,7 @@ import * as primaryAuth from "~/environments/primary/auth";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useSearchQueryHistoryStore } from "~/searchQueryHistoryStore";
 import { serverEnvironment } from "~/state/server";
-import { environmentShell } from "~/state/shell";
+import { environmentShell, environmentSnapshotAtom } from "~/state/shell";
 import { useUiStateStore } from "~/uiStateStore";
 import {
   ENVIRONMENT_ID,
@@ -182,7 +182,7 @@ it("widens the header icon buttons' touch targets without covering each other", 
   expect(hit(edge.right - 2, edge.top + edge.height / 2)).toBe(projects);
 });
 
-it("closes a Bot project's sidebar while its only computer is away", async () => {
+it("never moves a Bot project to another computer while its own is away", async () => {
   using stack = new DisposableStack();
   const ui = useUiStateStore.getState();
   stack.defer(() => useUiStateStore.setState(ui, true));
@@ -196,6 +196,16 @@ it("closes a Bot project's sidebar while its only computer is away", async () =>
   // The fake server is the project's computer. A laptop with a project of its own stays connected.
   const laptop = EnvironmentId.make("laptop");
   const studioOnline = Atom.make(true).pipe(Atom.keepAlive);
+  const laptopHasCheckout = Atom.make(false).pipe(Atom.keepAlive);
+  const projectKey = "github.com/acme/render";
+  const repositoryIdentity = {
+    canonicalKey: projectKey,
+    locator: {
+      source: "git-remote" as const,
+      remoteName: "origin",
+      remoteUrl: `https://${projectKey}.git`,
+    },
+  };
   const replaceRead = <A,>(
     atom: Atom.Atom<A>,
     read: (get: Atom.AtomContext, original: Atom.Atom<A>["read"]) => A,
@@ -232,6 +242,15 @@ it("closes a Bot project's sidebar while its only computer is away", async () =>
   replaceRead(serverEnvironment.configValueAtom(laptop), (get) =>
     get(serverEnvironment.configValueAtom(ENVIRONMENT_ID)),
   );
+  replaceRead(environmentSnapshotAtom(ENVIRONMENT_ID), (get, original) => {
+    const snapshot = original(get);
+    return (
+      snapshot && {
+        ...snapshot,
+        projects: snapshot.projects.map((project) => ({ ...project, repositoryIdentity })),
+      }
+    );
+  });
   replaceRead(environmentShell.stateAtom(laptop), (get) =>
     AsyncResult.map(get(studioShell), (shell) => ({
       ...shell,
@@ -242,6 +261,7 @@ it("closes a Bot project's sidebar while its only computer is away", async () =>
           id: ProjectId.make("laptop-project"),
           title: "laptop-project",
           workspaceRoot: "/workspace/laptop-project",
+          repositoryIdentity: get(laptopHasCheckout) ? repositoryIdentity : null,
         })),
         threads: snapshot.threads.map((thread) => ({
           ...thread,
@@ -256,7 +276,7 @@ it("closes a Bot project's sidebar while its only computer is away", async () =>
   useUiStateStore.setState({ sidebarProjectScopeKeys: classicScope });
 
   await page.viewport(1400, 900);
-  const scope = encodeURIComponent(`${ENVIRONMENT_ID}:/workspace/render`);
+  const scope = encodeURIComponent(projectKey);
   await using app = await openApp(`/${ENVIRONMENT_ID}/${first.id}?scope=${scope}`);
   const sidebar = app.getByRole("navigation", { name: "Threads", exact: true });
   const thread = sidebar.getByText(first.title);
@@ -284,4 +304,33 @@ it("closes a Bot project's sidebar while its only computer is away", async () =>
   await act(() => appAtomRegistry.set(studioOnline, true));
   await expectOpen();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).toBe(classicScope);
+
+  // With a checkout on the laptop too, the sidebar stays open but its menu keeps to the studio's.
+  const expectMenu = async (enabled: boolean) => {
+    await sidebar.getByText("render", { exact: true }).first().click({ button: "right" });
+    for (const name of ["New thread", "Copy path"]) {
+      const item = expect.element(page.getByRole("menuitem", { name, exact: true }));
+      await (enabled ? item.toBeEnabled() : item.toBeDisabled());
+    }
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  };
+  await act(() => appAtomRegistry.set(laptopHasCheckout, true));
+  await expect.element(sidebar.getByText("Laptop thread")).toBeVisible();
+  await expectMenu(true);
+  await act(() => appAtomRegistry.set(studioOnline, false));
+  await expect.element(offline).not.toBeInTheDocument();
+  await expectMenu(false);
+  await act(() => appAtomRegistry.set(studioOnline, true));
+  // A thread missing from the list names its computer but not its checkout.
+  const unlisted = { environmentId: ENVIRONMENT_ID, threadId: ThreadId.make("unlisted") };
+  await act(() =>
+    app.router.navigate({
+      to: "/$environmentId/$threadId",
+      params: unlisted,
+      search: { scope: projectKey },
+    }),
+  );
+  await expect.element(sidebar.getByText("Choose a computer to see its bots")).toBeVisible();
+  await expectMenu(false);
 });

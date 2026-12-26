@@ -1,10 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 sidebar defers gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import {
-  groupIconFallbacks,
-  selectGroupDefaultProject,
-} from "@t3tools/client-runtime/state/project-grouping";
+import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { ChevronRightIcon, LayoutGridIcon } from "lucide-react";
@@ -154,14 +151,15 @@ function ProjectLenses({
 /** The project's name, its menu and its views. */
 function ProjectHeader({
   project,
-  liveMember,
+  target,
   place,
   checkout,
   children,
   close,
 }: {
   readonly project: SidebarProjectSnapshot;
-  readonly liveMember: SidebarProjectGroupMember;
+  /** The open checkout, while its computer is connected. */
+  readonly target: SidebarProjectGroupMember | null;
   readonly place: string | undefined;
   readonly checkout: ReturnType<typeof useActiveCheckout>;
   readonly children: ReactNode;
@@ -190,8 +188,8 @@ function ProjectHeader({
     const clicked = await readLocalApi()
       ?.contextMenu.show(
         [
-          { id: "new-thread", label: "New thread" },
-          { id: "copy-path", label: "Copy path" },
+          { id: "new-thread", label: "New thread", disabled: target === null },
+          { id: "copy-path", label: "Copy path", disabled: target === null },
           ...(canPinProjectGroup(project)
             ? [
                 project.pinned
@@ -206,15 +204,16 @@ function ProjectHeader({
         contextMenuSourceOf(event),
       )
       .catch(() => null);
-    const target = checkout.member ?? liveMember;
     switch (clicked) {
       case "new-thread":
+        if (!target) return;
         close();
         void newThread(readNewThreadProjectRef(scopeProjectRef(target.environmentId, target.id)), {
           scope: projectKey,
         });
         return;
       case "copy-path":
+        if (!target) return;
         copyToClipboard(target.workspaceRoot);
         return;
       case "pin":
@@ -358,20 +357,19 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   const computers = useBotComputers();
   const connectedIds = useAtomValue(environmentSummaries.connectedEnvironmentIdsAtom);
   // A computer that is away keeps its projects cached, so a listed project may not be reachable.
-  const connectedMembers =
-    project?.memberProjects.filter(
-      (m) => !m.archivedAt && !m.isScratch && connectedIds.includes(m.environmentId),
-    ) ?? [];
-  const liveMember =
-    connectedMembers.find(
-      (m) => m.environmentId === project?.environmentId && m.id === project.id,
-    ) ?? selectGroupDefaultProject(connectedMembers);
+  const reachable = project?.memberProjects.some(
+    (m) => !m.archivedAt && !m.isScratch && connectedIds.includes(m.environmentId),
+  );
+  const target =
+    checkout.member && connectedIds.includes(checkout.member.environmentId)
+      ? checkout.member
+      : null;
   const [routeReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
     pendingKey: null,
   }));
   const close = () => isMobile && setOpenMobile(false);
-  if (!project || !liveMember)
+  if (!project || !reachable)
     return (
       <>
         <SidebarChromeHeader isElectron={isElectron} />
@@ -396,7 +394,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
         headerSlot: (
           <ProjectHeader
             project={project}
-            liveMember={liveMember}
+            target={target}
             place={labels.get(projectKey)?.place}
             checkout={checkout}
             close={close}

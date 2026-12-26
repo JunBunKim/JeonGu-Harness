@@ -3803,6 +3803,7 @@ export default function Sidebar({
       void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
       return;
     }
+    if (isEmbedded) return;
     if (event?.shiftKey || canReuseCurrentProject) {
       if (isMobile) setOpenMobile(false);
       // With no current or open project, such as when every project is archived, pick one.
