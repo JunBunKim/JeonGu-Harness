@@ -10,6 +10,7 @@ import {
   setupProjectScript,
 } from "@t3tools/shared/projectScripts";
 
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -20,11 +21,13 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
+import type { WaitingSetupOutcome } from "./WorktreeSetupTracker.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
@@ -127,6 +130,15 @@ export class ProjectSetupScriptUnsupportedShellError extends Schema.TaggedError<
   }
 }
 
+export class WorktreeSetupScriptFailedError extends Schema.TaggedError<WorktreeSetupScriptFailedError>()(
+  "WorktreeSetupScriptFailedError",
+  { worktreePath: Schema.String, exitCode: Schema.NullOr(Schema.Number) },
+) {
+  override get message(): string {
+    return `Setup script exited with ${this.exitCode ?? "no exit code"} in '${this.worktreePath}'.`;
+  }
+}
+
 export const ProjectSetupScriptRunnerError = Schema.Union([
   ProjectSetupScriptOperationError,
   ProjectSetupScriptProjectNotFoundError,
@@ -142,6 +154,50 @@ export class ProjectSetupScriptRunner extends Context.Service<
     ) => Effect.Effect<ProjectSetupScriptRunnerResult, ProjectSetupScriptRunnerError>;
   }
 >()("t3/project/ProjectSetupScriptRunner") {}
+
+/**
+ * Makes turns wait for the setup from before it runs, and settles their wait however it ends. A
+ * script the agent waits for is observed in `scope`, so callers continue once it has started.
+ */
+export const settleWaitingSetup =
+  (
+    begin: Effect.Effect<(outcome: WaitingSetupOutcome) => Effect.Effect<void>>,
+    scope: Scope.Scope,
+  ) =>
+  (run: Effect.Effect<ProjectSetupScriptRunnerResult, ProjectSetupScriptRunnerError>) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.flatMap(begin, (settle) => {
+        const settleCause = (cause: Cause.Cause<unknown>) => {
+          if (Cause.hasInterruptsOnly(cause)) return settle({ status: "cancelled" });
+          const error = Cause.squash(cause);
+          return settle({
+            status: "failed",
+            error: error instanceof Error ? error : new Error(String(error)),
+          });
+        };
+        return restore(run).pipe(
+          Effect.tap((result) => {
+            if (result.status !== "started" || result.async || !result.completion)
+              return settle({ status: "succeeded" });
+            const { completion, cwd: worktreePath } = result;
+            return completion.pipe(
+              Effect.flatMap(({ exitCode, skipped }) => {
+                if (exitCode === 0 && !skipped) return settle({ status: "succeeded" });
+                const error = new WorktreeSetupScriptFailedError({
+                  worktreePath,
+                  exitCode: skipped ? null : exitCode,
+                });
+                return settle({ status: "failed", error });
+              }),
+              Effect.onError((cause) => settleCause(cause)),
+              // Started now, so closing the scope cannot skip the settling above.
+              Effect.forkIn(scope, { startImmediately: true }),
+            );
+          }),
+          Effect.onError((cause) => settleCause(cause)),
+        );
+      }),
+    );
 
 /** @public */
 // Random per-run tokens prevent script output from spoofing completion.

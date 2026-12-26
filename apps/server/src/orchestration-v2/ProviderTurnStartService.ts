@@ -165,15 +165,6 @@ export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStart
   },
 ) {}
 
-class WorktreeSetupScriptFailedError extends Schema.TaggedError<WorktreeSetupScriptFailedError>()(
-  "WorktreeSetupScriptFailedError",
-  { worktreePath: Schema.String, exitCode: Schema.NullOr(Schema.Number) },
-) {
-  override get message(): string {
-    return `Setup script exited with ${this.exitCode ?? "no exit code"} in '${this.worktreePath}'.`;
-  }
-}
-
 /** Runs that ended without completing: their provider turn may still project as running. */
 const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "failed",
@@ -1614,7 +1605,7 @@ export const layer: Layer.Layer<
             if (outcome.status === "succeeded") return true;
             // The next start in this worktree runs the setup again, as after a failed restore.
             yield* worktreeRestore.markSetupPending(checkout);
-            yield* setupTracker.clearWaitingSetup(checkout);
+            yield* setupTracker.clearWaitingSetup(checkout, waitingSetup);
             if (outcome.status !== "failed") return true;
             yield* settleStartFailure({
               signal: "worktree-setup-failure",
@@ -1662,7 +1653,7 @@ export const layer: Layer.Layer<
                         yield* providerRegistry.value.rescanWorkspace(worktreePath);
                       }
                       if (exitCode !== 0)
-                        return yield* new WorktreeSetupScriptFailedError({
+                        return yield* new ProjectSetupScriptRunner.WorktreeSetupScriptFailedError({
                           worktreePath,
                           exitCode,
                         });

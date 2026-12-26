@@ -82,6 +82,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { pullRequestServiceTestLayer } from "../../testkit/PullRequestFixtures.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitManager from "./GitManager.ts";
@@ -853,11 +854,13 @@ function makeManager(input?: {
     if (input?.seed !== undefined) {
       yield* input.seed.pipe(Effect.provideContext(stores), Effect.orDie);
     }
+    const setupTracker = yield* WorktreeSetupTracker.make;
     const manager = yield* GitManager.make.pipe(
       Effect.provide(layerManager),
       Effect.provideContext(stores),
+      Effect.provideService(WorktreeSetupTracker.WorktreeSetupTracker, setupTracker),
     );
-    return { manager, providerCalls };
+    return { manager, providerCalls, setupTracker };
   });
 }
 
@@ -6067,6 +6070,62 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         "uncommitted edit\n",
       );
       expect(setupCalls).toHaveLength(0);
+    }),
+  );
+
+  it.effect.each([
+    { name: "a setup that succeeds", async: false, exitCode: 0, outcome: "succeeded" },
+    { name: "a setup that fails", async: false, exitCode: 1, outcome: "failed" },
+    { name: "no background setup", async: true, exitCode: 0, outcome: null },
+  ])("turns in a new PR worktree wait for $name", ({ async, exitCode, outcome }) =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["branch", "pr-setup"]);
+      yield* runGit(repoDir, ["push", "origin", "pr-setup:refs/pull/79/head"]);
+      const exited = yield* Deferred.make<void>();
+      const { manager, setupTracker } = yield* makeManager({
+        providerScenario: {
+          pullRequest: {
+            number: 79,
+            title: "Setup PR",
+            url: "https://github.com/pingdotgg/codething-mvp/pull/79",
+            baseRefName: "main",
+            headRefName: "pr-setup",
+          },
+        },
+        setupScriptRunner: {
+          runForThread: ({ worktreePath, observeCompletion }) =>
+            Effect.succeed({
+              status: "started",
+              scriptId: "setup",
+              scriptName: "Setup",
+              scriptCommand: "npm install",
+              terminalId: "setup-setup",
+              cwd: worktreePath,
+              async,
+              ...(async || observeCompletion === undefined
+                ? {}
+                : {
+                    completion: Effect.as(Deferred.await(exited), { exitCode, durationMs: 0 }),
+                  }),
+            }),
+        },
+      });
+
+      const { worktreePath } = yield* preparePullRequestThread(manager, {
+        cwd: repoDir,
+        reference: "79",
+        mode: "worktree",
+        threadId: asThreadId("thread-pr-setup"),
+      });
+
+      const waiting = yield* setupTracker.waitingSetup(NodePath.resolve(worktreePath!));
+      yield* Deferred.succeed(exited, undefined);
+      expect(waiting === null ? null : (yield* waiting).status).toBe(outcome);
     }),
   );
 

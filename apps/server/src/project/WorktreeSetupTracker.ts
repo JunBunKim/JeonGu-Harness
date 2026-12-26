@@ -100,7 +100,11 @@ export class WorktreeSetupTracker extends Context.Service<
     readonly waitingSetup: (
       worktreePath: string,
     ) => Effect.Effect<Effect.Effect<WaitingSetupOutcome> | null>;
-    readonly clearWaitingSetup: (worktreePath: string) => Effect.Effect<void>;
+    /** Drops the setup a turn waited for. Turns still wait for an earlier one that has not ended. */
+    readonly clearWaitingSetup: (
+      worktreePath: string,
+      waited: Effect.Effect<WaitingSetupOutcome>,
+    ) => Effect.Effect<void>;
     readonly trackWorkspaceRetry: (
       threadId: ThreadId,
     ) => Effect.Effect<
@@ -129,6 +133,13 @@ const FINISHED_RETENTION = "30 seconds";
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
+interface WaitingSetup {
+  readonly outcome: Deferred.Deferred<WaitingSetupOutcome>;
+  readonly wait: Effect.Effect<WaitingSetupOutcome>;
+  /** The setup this one overlapped in the same worktree. */
+  readonly earlier: WaitingSetup | undefined;
+}
+
 interface TrackedSetup {
   readonly snapshot: WorktreeSetupSnapshot;
   readonly fiber: Fiber.Fiber<unknown, unknown> | null;
@@ -142,7 +153,7 @@ export const make = Effect.gen(function* () {
   >();
   const workspaceRetries = new Map<ThreadId, Set<Deferred.Deferred<void>>>();
   const workspaceFailures = new Map<ThreadId, WorkspaceFailure>();
-  const waitingSetups = new Map<string, Deferred.Deferred<WaitingSetupOutcome>>();
+  const waitingSetups = new Map<string, WaitingSetup>();
   const changes = yield* PubSub.unbounded<{
     readonly threadId: ThreadId;
     readonly snapshot: WorktreeSetupSnapshot | null;
@@ -395,32 +406,40 @@ export const make = Effect.gen(function* () {
   const workspaceFailure = (threadId: ThreadId) =>
     Effect.sync(() => workspaceFailures.get(threadId) ?? null);
 
+  const dropWaitingSetup = (worktreePath: string, { earlier }: WaitingSetup) => {
+    let next = earlier;
+    while (next && Deferred.isDoneUnsafe(next.outcome)) next = next.earlier;
+    if (next) waitingSetups.set(worktreePath, next);
+    else waitingSetups.delete(worktreePath);
+  };
+
   const beginWaitingSetup = (worktreePath: string) =>
     Effect.sync(() => {
-      const earlier = waitingSetups.get(worktreePath);
-      const setup = Deferred.makeUnsafe<WaitingSetupOutcome>();
+      const outcome = Deferred.makeUnsafe<WaitingSetupOutcome>();
+      const setup: WaitingSetup = {
+        outcome,
+        wait: Effect.flatMap(Quiescence.Quiescence, ({ waiting }) =>
+          waiting(Deferred.await(outcome)),
+        ),
+        earlier: waitingSetups.get(worktreePath),
+      };
       waitingSetups.set(worktreePath, setup);
-      return (outcome: WaitingSetupOutcome) =>
+      return (ended: WaitingSetupOutcome) =>
         Effect.sync(() => {
-          if (!Deferred.doneUnsafe(setup, Effect.succeed(outcome))) return;
-          if (outcome.status !== "succeeded" || waitingSetups.get(worktreePath) !== setup) return;
-          // Turns still wait for an earlier setup that this one overlapped.
-          if (earlier && !Deferred.isDoneUnsafe(earlier)) waitingSetups.set(worktreePath, earlier);
-          else waitingSetups.delete(worktreePath);
+          if (!Deferred.doneUnsafe(outcome, Effect.succeed(ended))) return;
+          if (ended.status === "succeeded" && waitingSetups.get(worktreePath) === setup)
+            dropWaitingSetup(worktreePath, setup);
         });
     });
 
   const waitingSetup = (worktreePath: string) =>
-    Effect.sync(() => {
-      const setup = waitingSetups.get(worktreePath);
-      if (setup === undefined) return null;
-      return Effect.flatMap(Quiescence.Quiescence, ({ waiting }) => waiting(Deferred.await(setup)));
-    });
+    Effect.sync(() => waitingSetups.get(worktreePath)?.wait ?? null);
 
-  const clearWaitingSetup = (worktreePath: string) =>
+  const clearWaitingSetup = (worktreePath: string, waited: Effect.Effect<WaitingSetupOutcome>) =>
     Effect.sync(() => {
       const setup = waitingSetups.get(worktreePath);
-      if (setup && Deferred.isDoneUnsafe(setup)) waitingSetups.delete(worktreePath);
+      if (setup?.wait === waited && Deferred.isDoneUnsafe(setup.outcome))
+        dropWaitingSetup(worktreePath, setup);
     });
 
   const trackWorkspaceRetry = Effect.fn("WorktreeSetupTracker.trackWorkspaceRetry")(function* (

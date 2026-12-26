@@ -92,6 +92,7 @@ import {
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import type { ProviderChangeRequestActivity } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { createdPullRequestKey } from "./linkCreatedPullRequest.ts";
@@ -926,7 +927,9 @@ export const make = Effect.gen(function* () {
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const serviceScope = yield* Effect.scope;
   const projectSetupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
+  const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -4525,8 +4528,13 @@ export const make = Effect.gen(function* () {
           threadId: input.threadId,
           projectCwd: input.cwd,
           worktreePath,
+          observeCompletion: { waitingOnly: true },
         })
         .pipe(
+          ProjectSetupScriptRunner.settleWaitingSetup(
+            setupTracker.beginWaitingSetup(path.resolve(worktreePath)),
+            serviceScope,
+          ),
           Effect.catch((error) =>
             Effect.logWarning("GitManager.preparePullRequestThread setup script failed", {
               threadId: input.threadId,
@@ -5401,4 +5409,4 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(GitManager, make);
+export const layer = Layer.effect(GitManager, make).pipe(Layer.provide(WorktreeSetupTracker.layer));

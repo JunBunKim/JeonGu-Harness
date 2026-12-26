@@ -993,7 +993,7 @@ it.live.each([
 );
 
 it.live.each(["existing_worktree", "worktree"] as const)(
-  "a message after a launch into its %s fails setup is refused until the setup is retried",
+  "a launch into its %s that fails setup holds a queued message and refuses the next until retried",
   (type) =>
     withExistingWorktreeSetup(false, (setup) =>
       Effect.gen(function* () {
@@ -1009,9 +1009,6 @@ it.live.each(["existing_worktree", "worktree"] as const)(
         );
         const runId = projection.runs[0]!.id;
         yield* Deferred.await(setup.scriptAwaited);
-        yield* Deferred.succeed(setup.scriptExited, 1);
-        const failed = yield* preparationSettled(threadId);
-        assert.isNotNull(failed.thread.worktreePath);
         const send = (id: string) =>
           threads.dispatch({
             type: "message.dispatch",
@@ -1024,6 +1021,26 @@ it.live.each(["existing_worktree", "worktree"] as const)(
             createdBy: "user",
             creationSource: "web",
           });
+        yield* send("queued");
+        yield* Deferred.succeed(setup.scriptExited, 1);
+        const failed = yield* preparationSettled(threadId);
+        assert.isNotNull(failed.thread.worktreePath);
+        const queued = failed.runs.find((run) => run.userMessageId === "queued")!;
+        yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.id === queued.id &&
+              (event.payload.status !== "queued" || event.payload.queueHeld === true),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        const { runs } = yield* threads.getThreadProjection(threadId);
+        assert.include(
+          runs.find((run) => run.id === queued.id),
+          { status: "queued", queueHeld: true },
+        );
         const refused = yield* Effect.flip(send("refused"));
         assert.include(String(refused.cause), "Setup script exited with 1");
         assert.deepEqual(yield* setup.startedRuns, []);

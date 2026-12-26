@@ -114,4 +114,28 @@ describe("WorktreeSetupTracker", () => {
       expect(yield* tracker.cancel(ThreadId.make("unknown"))).toBe(false);
     }),
   );
+
+  it.effect("clearing a failed setup keeps turns waiting for the others in its worktree", () =>
+    Effect.gen(function* () {
+      const tracker = yield* WorktreeSetupTracker.make;
+      const waitingSetup = tracker.waitingSetup("/worktree");
+      const failed = (message: string) =>
+        ({ status: "failed", error: new Error(message) }) as const;
+
+      const settleEarlier = yield* tracker.beginWaitingSetup("/worktree");
+      const settleLater = yield* tracker.beginWaitingSetup("/worktree");
+      yield* settleLater(failed("later"));
+      const later = (yield* waitingSetup)!;
+      expect(yield* later).toMatchObject({ error: { message: "later" } });
+      yield* tracker.clearWaitingSetup("/worktree", later);
+      const earlier = yield* waitingSetup;
+      expect(earlier).not.toBeNull();
+
+      // A turn that waited for one failure must not drop a newer one it never saw.
+      yield* settleEarlier(failed("earlier"));
+      yield* (yield* tracker.beginWaitingSetup("/worktree"))(failed("newest"));
+      yield* tracker.clearWaitingSetup("/worktree", earlier!);
+      expect(yield* (yield* waitingSetup)!).toMatchObject({ error: { message: "newest" } });
+    }),
+  );
 });
