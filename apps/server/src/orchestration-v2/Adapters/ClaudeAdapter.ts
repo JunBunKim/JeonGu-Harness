@@ -140,7 +140,7 @@ import {
   type ChatAttachment,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts/chatAttachment";
-import { resolveContextLimit } from "@t3tools/contracts/contextRollover";
+import { resolveContextLimit } from "@t3tools/contracts/contextLimit";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isCompactionCommandMessage,

@@ -25,7 +25,7 @@
     "./clientRpcPermissions": "./src/clientRpcPermissions.ts",
     "./composerContext": "./src/composerContext.ts",
     "./composerContextClipboard": "./src/composerContextClipboard.ts",
-    "./contextRollover": "./src/contextRollover.ts",
+    "./contextLimit": "./src/contextLimit.ts",
     "./desktopAppActivation": "./src/desktopAppActivation.ts",
     "./desktopBootstrap": "./src/desktopBootstrap.ts",
     "./desktopBrowser": "./src/desktopBrowser.ts",

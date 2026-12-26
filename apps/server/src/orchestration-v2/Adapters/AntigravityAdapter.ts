@@ -1,4 +1,4 @@
-import { resolveContextLimit } from "@t3tools/contracts/contextRollover";
+import { resolveContextLimit } from "@t3tools/contracts/contextLimit";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";

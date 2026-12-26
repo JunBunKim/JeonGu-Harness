@@ -57,7 +57,7 @@ import {
   type ProviderTurnId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
-import { resolveContextLimit } from "@t3tools/contracts/contextRollover";
+import { resolveContextLimit } from "@t3tools/contracts/contextLimit";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
