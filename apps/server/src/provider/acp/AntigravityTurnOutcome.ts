@@ -20,6 +20,8 @@ const USER_INPUT_STEP_TYPE = 14;
 const ERROR_STEP_TYPE = 17;
 // CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn.
 const PLANNER_RESPONSE_STEP_TYPE = 15;
+// CORTEX_STEP_TYPE_CHECKPOINT: a compaction, whose payload holds the summary it continues from.
+const COMPACTION_STEP_TYPE = 23;
 // CORTEX_STEP_STATUS_DONE.
 const DONE_STEP_STATUS = 3;
 // The harness error text leads the payload; a Go stack trace follows it.
@@ -430,6 +432,40 @@ interface PromptBaseline {
 
 // Where each check's prompt started, so a prompt-steer can read the whole turn.
 const promptBaselines = new WeakMap<PromptOutcomeCheck, PromptBaseline>();
+
+/**
+ * The session's latest finished compaction, or -1 before the first. Undefined when its log cannot
+ * be read. A record without a summary, or one agy cleared since, does not count.
+ */
+export const readAntigravityCompactionStep = (profileDirectory: string, sessionId: string) =>
+  NATIVE_SESSION_ID.test(sessionId)
+    ? Effect.tryPromise({
+        try: async () => {
+          const root = await antigravityProfileRoot(profileDirectory);
+          const segments = [...conversationSegments, `${sessionId}.db`];
+          return root === undefined ||
+            (await antigravityManagedPath(root, segments, "file")) === undefined
+            ? undefined
+            : NodePath.join(root, ...segments);
+        },
+        catch: sessionLogError,
+      }).pipe(
+        Effect.flatMap((file) =>
+          file === undefined
+            ? Effect.undefined
+            : readSteps(file, (database) => {
+                const index = database
+                  .prepare(
+                    `SELECT max(idx) AS idx FROM steps
+                     WHERE step_type = ? AND status = ? AND instr(step_payload, ?) > 0`,
+                  )
+                  .get(COMPACTION_STEP_TYPE, DONE_STEP_STATUS, Buffer.from("<summary>"))?.idx;
+                return typeof index === "number" ? index : -1;
+              }),
+        ),
+        Effect.orElseSucceed(() => undefined),
+      )
+    : Effect.undefined;
 
 /**
  * Antigravity reports an upstream API failure as a chat message and `end_turn`. Its

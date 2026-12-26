@@ -27,6 +27,7 @@ interface OpenSessionCallView extends CallViewBase {
   readonly model: string;
   readonly cwd: string | null;
   readonly backgroundCompactionAllowed: boolean;
+  readonly providerContextLimit: boolean;
 }
 
 interface EnsureThreadCallView extends CallViewBase {}

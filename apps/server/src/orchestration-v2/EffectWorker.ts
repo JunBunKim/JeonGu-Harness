@@ -35,6 +35,7 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { isWorktreeRecoveryConflict } from "../jeongu/worktreeRecovery.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
@@ -587,9 +588,8 @@ export const layerExecutor: Layer.Layer<
           }
           case "provider-thread.rollback": {
             // Settles on the first attempt: retries would only delay the reason the user must act on.
-            const interrogateUnconfirmed = (
-              error: CheckpointRollbackService.CheckpointRollbackExecutionError,
-            ) => error.reason === "interrogate-unconfirmed";
+            const needsUser = (error: CheckpointRollbackService.CheckpointRollbackExecutionError) =>
+              error.reason === "interrogate-unconfirmed" || isWorktreeRecoveryConflict(error.cause);
             return checkpointRollback
               .execute({
                 threadId: effect.threadId,
@@ -603,8 +603,7 @@ export const layerExecutor: Layer.Layer<
               })
               .pipe(
                 Effect.tapCause((cause) =>
-                  (willRetry &&
-                    !Option.exists(Cause.findErrorOption(cause), interrogateUnconfirmed)) ||
+                  (willRetry && !Option.exists(Cause.findErrorOption(cause), needsUser)) ||
                   Cause.hasInterruptsOnly(cause)
                     ? Effect.void
                     : threads
@@ -627,7 +626,7 @@ export const layerExecutor: Layer.Layer<
                           ),
                         ),
                 ),
-                Effect.catchIf(interrogateUnconfirmed, () => Effect.void),
+                Effect.catchIf(needsUser, () => Effect.void),
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({
@@ -730,6 +729,17 @@ export const layerExecutor: Layer.Layer<
               ),
             );
           }
+          case "worktree-recovery.retire":
+            return resourceCleanup.retireWorktreeRecovery(effect.threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
           case "thread-content.purge":
             return projectionMaintenance.purgeDeletedThread(effect.threadId).pipe(
               Effect.asVoid,

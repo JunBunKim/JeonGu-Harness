@@ -7587,6 +7587,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }
+    // What storage cleanup saved for the workspace the thread left would refuse its next one.
+    if (workspaceChanged && thread.worktreePath !== null) {
+      const { projectId, worktreePath } = thread;
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        {
+          id: `effect:${command.commandId}:worktree-recovery.retire`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: {
+            type: "worktree-recovery.retire",
+            expectedProjectId: projectId,
+            expectedWorktreePath: worktreePath,
+          },
+        } satisfies PendingOrchestrationEffectV2,
+      ]);
+    }
     return { ownerTitleLockOp, autoRetitleGuard };
   });
 

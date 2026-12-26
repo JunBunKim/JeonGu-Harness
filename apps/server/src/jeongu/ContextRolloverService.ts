@@ -1,4 +1,4 @@
-import { resolveRolloverThreshold } from "@t3tools/contracts/contextRollover";
+import { resolveContextLimit } from "@t3tools/contracts/contextRollover";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -6,7 +6,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { verifyHandoffIntegrity, type HandoffIntegrityInput } from "./handoffIntegrity.ts";
 
-export { resolveRolloverThreshold };
+export { resolveContextLimit };
 
 const isPositiveFinite = (value: number | undefined): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -20,7 +20,7 @@ export interface TurnBoundaryRolloverInput {
 }
 
 export function evaluateTurnBoundaryRollover(input: TurnBoundaryRolloverInput) {
-  const thresholdTokens = resolveRolloverThreshold(input.driver, input.modelContextWindow);
+  const thresholdTokens = resolveContextLimit(input.driver, input.modelContextWindow);
   const triggerTokens = isPositiveFinite(input.usedTokens) ? Math.floor(input.usedTokens) : 0;
   return {
     shouldRollover:

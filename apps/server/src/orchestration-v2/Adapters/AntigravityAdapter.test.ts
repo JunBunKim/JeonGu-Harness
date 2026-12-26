@@ -380,6 +380,8 @@ interface OpenAgyOptions {
   readonly flavorOverrides?: Partial<AcpAdapterFlavor>;
   readonly enableContinuation?: boolean;
   readonly ensureThread?: boolean;
+  readonly environment?: NodeJS.ProcessEnv;
+  readonly providerContextLimit?: boolean;
   readonly runtime?:
     | FakeAcpRuntimeOptions
     | ((index: number, input: AntigravityAdapterRuntimeInput) => FakeAcpRuntimeOptions);
@@ -423,6 +425,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
         },
       },
     ]),
+    ...(options.environment ? { environment: options.environment } : {}),
     ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}),
     ...(options.supportsNativeGoals ? { supportsNativeGoals: options.supportsNativeGoals } : {}),
     ...(options.onSessionEvent ? { onSessionEvent: options.onSessionEvent } : {}),
@@ -503,6 +506,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
     interactionMode: options.interactionMode ?? "default",
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(options.runtimePolicy ? { runtimePolicy: options.runtimePolicy } : {}),
+    providerContextLimit: Effect.succeed(options.providerContextLimit === true),
     ...(options.initialNativeThreadId
       ? { initialNativeThreadId: options.initialNativeThreadId }
       : {}),
@@ -746,6 +750,104 @@ describe("AntigravityAdapter compaction", () => {
           nativeGoals ? [{ objective: "Count to 3", status: "active" }, null] : [],
         );
       }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapter context limit", () => {
+  it.effect.each([
+    { name: "takes T3's limit", version: "1.6.4", override: "200000", threshold: 200_000 },
+    { name: "is too old to honor it", version: "1.5.31", override: "200000", threshold: undefined },
+    {
+      name: "keeps the user's own",
+      version: "1.6.4",
+      environment: { agy_cli_auto_compact_override: "80%" },
+      override: undefined,
+      threshold: undefined,
+    },
+  ])("$name", ({ version, environment, override, threshold }) =>
+    Effect.gen(function* () {
+      const launches: Array<string | undefined> = [];
+      const agy = yield* openAgyHarness({
+        agentVersion: version,
+        providerContextLimit: true,
+        ...(environment === undefined ? {} : { environment }),
+        runtime: (_index, input) => {
+          launches.push(input.processEnvironment?.AGY_CLI_AUTO_COMPACT_OVERRIDE);
+          return {
+            onPrompt: (_payload, _options, controller) =>
+              controller.emitSessionUpdate(AGY_USAGE).pipe(Effect.as(END_TURN)),
+          };
+        },
+      });
+      yield* agy.thread.turn("Hello");
+      const reported = yield* agy.harness.awaitEventOf(
+        "provider_turn.updated",
+        ({ providerTurn }) => providerTurn.tokenUsage !== undefined,
+        "context usage",
+      );
+      assert.deepEqual(launches, [override]);
+      assert.equal(reported.providerTurn.tokenUsage?.autoCompactThreshold, threshold);
+      assert.equal(
+        yield* agy.harness.session.hasProviderContextLimit!(SESSION_ID),
+        threshold !== undefined,
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapter native compaction", () => {
+  it.effect.each([
+    { session: "a new", sizes: [0, 200_000, 30_000] },
+    {
+      session: "a resumed",
+      sizes: [500_000, 50_000, 300_000, 40_000, 260_000, 45_000, 200_000, 30_000],
+    },
+  ])("shows only a compaction that agy's own log confirms in $session session", (row) =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile();
+      const PROMPT = 14;
+      const CHECKPOINT = 23;
+      const DONE = 3;
+      const CLEARED = 5;
+      if (row.sizes[0] !== 0) {
+        yield* profile.appendStep(CHECKPOINT, DONE, "<summary>From an earlier session</summary>");
+      }
+      const beforeSize = new Map([
+        // Only the record from before this session.
+        [50_000, Effect.void],
+        [40_000, profile.appendStep(CHECKPOINT, CLEARED, "cleared")],
+        [45_000, profile.appendStep(CHECKPOINT, DONE, "no summary")],
+        [200_000, profile.appendStep(PROMPT, DONE, "Keep going")],
+        [30_000, profile.appendStep(CHECKPOINT, DONE, "<summary>Goal and rules</summary>")],
+      ]);
+      const agy = yield* openAgyHarness({
+        profileDirectory: profile.dir,
+        runtime: {
+          onPrompt: (_payload, _options, controller) =>
+            Effect.forEach(row.sizes, (used) =>
+              (beforeSize.get(used) ?? Effect.void).pipe(
+                Effect.andThen(
+                  controller.emitSessionUpdate({ sessionUpdate: "usage_update", used, size: 1e6 }),
+                ),
+              ),
+            ).pipe(Effect.as(END_TURN)),
+        },
+      });
+      yield* agy.thread.turn("Keep going");
+      yield* agy.harness.awaitEventOf(
+        "provider_turn.updated",
+        ({ providerTurn }) => providerTurn.tokenUsage?.usedTokens === 30_000,
+        "the last usage report",
+      );
+      assert.deepEqual(
+        agy.harness
+          .turnItems()
+          .flatMap((item) =>
+            item.type === "compaction" ? [[item.status, item.beforeTokenCount]] : [],
+          ),
+        [["completed", 200_000]],
+      );
+    }).pipe(Effect.provide(layerSession)),
   );
 });
 

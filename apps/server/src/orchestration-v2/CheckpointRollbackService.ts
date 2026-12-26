@@ -24,8 +24,10 @@ import * as Schema from "effect/Schema";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
 import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
+import { isWorktreeRecoveryConflict } from "../jeongu/worktreeRecovery.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
+import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
   withCheckpointRestoreReservation,
@@ -90,13 +92,15 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
 /**
- * The message clients see when a rollback fails. Only a held Git index lock and
- * an unconfirmed Interrogate mode get their own explanation; other reasons carry
- * internal ids or raw Git output, so they fall back to the generic message.
+ * The message clients see when a rollback fails. Only a held Git index lock, an
+ * unconfirmed Interrogate mode and a conflict with a cleaned chat's saved commit get
+ * their own explanation; other reasons carry internal ids or raw Git output, so they
+ * fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   if (error.reason === "interrogate-unconfirmed") return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
+  if (isWorktreeRecoveryConflict(error.cause)) return error.cause.message;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
     ? GIT_INDEX_LOCKED_DETAIL
@@ -137,6 +141,7 @@ export const layer: Layer.Layer<
   | ServerSettings.ServerSettingsService
   | TaskFolders.TaskFolders
   | ThreadCommandExecutor.ThreadCommandExecutor
+  | ThreadWorktreeRestore
 > = Layer.effect(
   CheckpointRollbackServiceV2,
   Effect.gen(function* () {
@@ -153,6 +158,7 @@ export const layer: Layer.Layer<
     const taskFolders = yield* TaskFolders.TaskFolders;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const worktreeRestore = yield* ThreadWorktreeRestore;
     const jeonguModeStore = yield* Effect.serviceOption(JeonGuModeStore.JeonGuModeStore);
 
     // Merges `from` into `to` by renaming; an entry `to` already has stays as it is there.
@@ -323,6 +329,16 @@ export const layer: Layer.Layer<
         instanceId: context.thread.modelSelection.instanceId,
         expectedDriver,
       });
+
+      // Checked whatever is at the path now: another checkout there is not this chat's code.
+      const restoreSaved = yield* worktreeRestore.findSavedRestore(context.thread, {
+        keepLeftovers: !restoreFiles,
+      });
+      if (restoreSaved !== null) {
+        yield* ensureProviderCanOpen;
+        if (restoreFiles && !(yield* isolated)) return yield* sharedWorkspace();
+        yield* restoreSaved;
+      }
 
       if (taskFolder !== null && branch != null) {
         yield* ensureProviderCanOpen;
@@ -720,6 +736,7 @@ export const layer: Layer.Layer<
         function* (input) {
           // Storage cleanup removes worktrees under the same lease.
           const thread = yield* projections.getThread(input.threadId);
+          yield* worktreeRestore.retireLeft(thread);
           if (thread.worktreePath === null) return yield* execute(input);
           const worktreePath = path.resolve(thread.worktreePath);
           const rollback = withWorkspaceLease(worktreePath, execute(input));

@@ -348,6 +348,9 @@ it.effect.each([
       setupDone: () => Effect.void,
       runSetupOnce: (_worktreePath, setup) => setup,
       restoreLeased: () => Effect.void,
+      restoreSaved: () => Effect.void,
+      findSavedRestore: () => Effect.succeed(null),
+      retireLeft: () => Effect.void,
       restore: () =>
         Effect.fail(
           new WorktreeRecreateError({

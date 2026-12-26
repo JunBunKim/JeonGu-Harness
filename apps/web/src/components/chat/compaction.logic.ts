@@ -1,4 +1,4 @@
-import { resolveRolloverThreshold } from "@t3tools/contracts/contextRollover";
+import { resolveContextLimit } from "@t3tools/contracts/contextRollover";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource, msg } from "gt-react";
 
@@ -47,7 +47,7 @@ export function resolveContextWindowThreshold(input: {
   if (input.nativeContextRollover) {
     return {
       kind: "rollover",
-      threshold: resolveRolloverThreshold(input.driver ?? "", input.maxTokens ?? undefined),
+      threshold: resolveContextLimit(input.driver ?? "", input.maxTokens ?? undefined),
     };
   }
   if (typeof input.autoCompactThreshold === "number" && input.autoCompactThreshold > 0) {

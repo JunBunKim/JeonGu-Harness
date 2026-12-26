@@ -40,6 +40,7 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import type * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -49,6 +50,7 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import type * as SqlClient from "effect/sql/SqlClient";
 import * as Struct from "effect/Struct";
 import * as EffectAcpErrors from "effect-acp/errors";
 
@@ -65,6 +67,7 @@ import {
   type RecordRolloverEpochInput,
 } from "../jeongu/ContextRolloverService.ts";
 import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
+import { isWorktreeRecoveryConflict } from "../jeongu/worktreeRecovery.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
@@ -89,6 +92,7 @@ import {
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
+import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
 import {
@@ -485,6 +489,9 @@ export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   never,
   | BackgroundCompactionService.BackgroundCompactions
+  | Digest.Digest
+  | GitVcsDriver.GitVcsDriver
+  | SqlClient.SqlClient
   | DelegateLaunches.DelegateLaunches
   | EventSink.EventSinkV2
   | ContextHandoffService.ContextHandoffServiceV2
@@ -526,7 +533,7 @@ export const layer: Layer.Layer<
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const worktreeRestore = yield* ThreadWorktreeRestore;
-    const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
+    const { restore: restoreMissingWorktree } = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
     );
     const findRemovedWorktree = yield* makeFindRemovedWorktree();
@@ -1573,11 +1580,14 @@ export const layer: Layer.Layer<
       }
       const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
       if (recreateResult._tag === "Failure") {
-        if (input.willRetry === true) return yield* recreateResult.failure;
+        if (input.willRetry === true && !isWorktreeRecoveryConflict(recreateResult.failure))
+          return yield* recreateResult.failure;
         const { worktreePath } = projection.thread;
         // Git can refuse the checkout, e.g. while the branch is checked out in the project folder.
         // A folder still missing gets the same recovery as one the provider finds missing.
+        // A recovery conflict instead says how to get the thread's saved commit back.
         const stillMissing =
+          !isWorktreeRecoveryConflict(recreateResult.failure) &&
           worktreePath !== null &&
           !(yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true)));
         yield* settleStartFailure({
@@ -3107,7 +3117,15 @@ export const layer: Layer.Layer<
           (yield* serverSettings.getSettings.pipe(
             Effect.map((s) => s.nativeContextRollover),
             Effect.orElseSucceed(() => false),
-          ));
+          )) &&
+          // Turning rollover on leaves an open session with its provider's limit until it restarts.
+          !(
+            providerThread.nativeThreadRef?.nativeId != null &&
+            (yield* (
+              session.hasProviderContextLimit?.(providerThread.nativeThreadRef.nativeId) ??
+              Effect.succeed(false)
+            ))
+          );
         const rolloverUsage = rolloverEnabled
           ? latestNativeContextUsage(projection, providerThread)
           : undefined;
@@ -4195,6 +4213,8 @@ export const layer: Layer.Layer<
           const admissionValid = admission?.valid;
           let policyPaths: ReadonlyArray<string> = [];
           const withLease = Effect.gen(function* () {
+            // One that fails keeps its record, which the restore below refuses.
+            yield* Effect.ignore(worktreeRestore.retireLeft(thread), { log: true });
             const project =
               thread.worktreePath === null
                 ? yield* projects

@@ -1,3 +1,4 @@
+import { resolveContextLimit } from "@t3tools/contracts/contextRollover";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -15,6 +16,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
+import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -55,7 +57,10 @@ import {
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
-import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import {
+  readAntigravityCompactionStep,
+  watchAntigravityPromptOutcome,
+} from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
@@ -87,7 +92,11 @@ import {
   type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 
-import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
+import {
+  ANTIGRAVITY_AUTO_COMPACT_OVERRIDE,
+  antigravityHonorsAutoCompactOverride,
+  AntigravityProviderCapabilities,
+} from "../../provider/acp/AntigravityConfig.ts";
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
@@ -132,6 +141,12 @@ function subagentModelSelection(
   if (!thinking) return;
   return { instanceId, model: family, options: [{ id: thinking.id, value: level }] };
 }
+
+// Between replies agy's context otherwise only grows.
+const COMPACTED_USAGE_RATIO = 0.7;
+// Windows reads environment names in any case.
+const isAutoCompactOverrideName = (name: string) =>
+  name.toUpperCase() === ANTIGRAVITY_AUTO_COMPACT_OVERRIDE;
 
 export interface AntigravityAdapterOptions {
   readonly instanceId: ProviderInstanceId;
@@ -228,16 +243,30 @@ export function makeAntigravityAcpAdapterFlavor(
         Effect.provideService(FileSystem.FileSystem, options.fileSystem),
         Effect.provideService(Path.Path, options.path),
       );
+      const contextLimit =
+        input.providerContextLimit === true &&
+        [options.environment, input.processEnvironment].every(
+          (environment) => !Object.keys(environment ?? {}).some(isAutoCompactOverrideName),
+        )
+          ? resolveContextLimit(ANTIGRAVITY_PROVIDER)
+          : undefined;
+      let honorsContextLimit = false;
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
           options.makeRuntime({
             ...input,
             // The Interrogate guard blocks edits without it, and a thread may have no T3 MCP session.
-            ...(threadId === undefined
+            ...(threadId === undefined && contextLimit === undefined
               ? {}
               : {
-                  processEnvironment: { ...input.processEnvironment, T3CODE_THREAD_ID: threadId },
+                  processEnvironment: {
+                    ...input.processEnvironment,
+                    ...(threadId === undefined ? {} : { T3CODE_THREAD_ID: threadId }),
+                    ...(contextLimit === undefined
+                      ? {}
+                      : { [ANTIGRAVITY_AUTO_COMPACT_OVERRIDE]: String(contextLimit) }),
+                  },
                 }),
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
@@ -261,6 +290,32 @@ export function makeAntigravityAcpAdapterFlavor(
       const reads = makeAntigravityReadRepair();
       const plans = makeAntigravityUpdateStepsPlans();
       const interrogateTracker = makeAntigravityInterrogateTracker();
+      // agy compacts without saying so. A drop in usage only prompts the check of its own log.
+      const contextBySession = new Map<string, { used: number; compactionStep: number }>();
+      const confirmCompaction = Effect.fn("AntigravityAdapter.confirmCompaction")(function* ({
+        sessionId,
+        update,
+      }: EffectAcpSchema.SessionNotification) {
+        if (update.sessionUpdate !== "usage_update" || profileDirectory === undefined) return;
+        const previous = contextBySession.get(sessionId);
+        if (previous !== undefined && update.used >= previous.used * COMPACTED_USAGE_RATIO) {
+          previous.used = update.used;
+          return;
+        }
+        const compactionStep = yield* readAntigravityCompactionStep(profileDirectory, sessionId);
+        // A new session reports usage before it has a log, so the next report reads again.
+        if (compactionStep === undefined) return;
+        contextBySession.set(sessionId, { used: update.used, compactionStep });
+        if (previous === undefined || compactionStep <= previous.compactionStep) return;
+        return {
+          sessionId,
+          update: {
+            sessionUpdate: "compaction_update",
+            compactionId: `step-${compactionStep}`,
+            status: "completed",
+          },
+        } satisfies EffectAcpSchema.SessionNotification;
+      });
       // Served reads are reported from the read handler, so they take turns with agent updates.
       const updates = yield* Semaphore.make(1);
       const startOrder = yield* Semaphore.make(1);
@@ -276,6 +331,7 @@ export function makeAntigravityAcpAdapterFlavor(
       }).pipe(Effect.andThen(runtime.cancel));
       return {
         ...runtime,
+        autoCompactThreshold: () => (honorsContextLimit ? contextLimit : undefined),
         handleReadTextFile: (handler) =>
           runtime.handleReadTextFile((request, context) =>
             handler(request, context).pipe(
@@ -409,7 +465,17 @@ export function makeAntigravityAcpAdapterFlavor(
             return started.pipe(
               Effect.andThen(enforce),
               Effect.andThen(
-                update === undefined ? Effect.void : updates.withPermit(handler(update)),
+                update === undefined
+                  ? Effect.void
+                  : confirmCompaction(update).pipe(
+                      Effect.flatMap((compaction) =>
+                        updates.withPermit(
+                          compaction === undefined
+                            ? handler(update)
+                            : Effect.andThen(handler(compaction), handler(update)),
+                        ),
+                      ),
+                    ),
               ),
             );
           });
@@ -436,7 +502,11 @@ export function makeAntigravityAcpAdapterFlavor(
                 errorMessage: "The Antigravity session belongs to another workspace.",
               });
             }
-            return yield* runtime.start();
+            const started = yield* runtime.start();
+            honorsContextLimit = antigravityHonorsAutoCompactOverride(
+              started.initializeResult.agentInfo?.version,
+            );
+            return started;
           },
           Effect.tap(
             (started) =>

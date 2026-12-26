@@ -1,7 +1,7 @@
 import { ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
-import type { TerminalCwdNotFoundError } from "@t3tools/contracts/terminal";
+import { type TerminalCwdNotFoundError, TerminalCwdStatError } from "@t3tools/contracts/terminal";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
@@ -15,6 +15,13 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import {
+  isWorktreeRecoveryConflict,
+  makeWorktreeRecovery,
+  type WorktreeRecoveryConflict,
+  WorktreeRecoveryOccupiedError,
+  WorktreeRecoveryUnverifiedError,
+} from "../jeongu/worktreeRecovery.ts";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
@@ -140,6 +147,23 @@ export const makeFindRemovedWorktree = Effect.fn("makeFindRemovedWorktree")(func
   });
 });
 
+// What storage cleanup saved for the thread, whatever is at its path now.
+const makeFindSavedWorktree = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const projects = yield* ProjectService.ProjectService;
+  const recovery = yield* makeWorktreeRecovery;
+  return Effect.fn("restoreMissingWorktree.findSaved")(function* (thread: WorktreeThread) {
+    const project = yield* projects.getById(thread.projectId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const root = project?.workspaceRoot ?? "";
+    const hasRoot = yield* fileSystem.exists(root).pipe(Effect.orElseSucceed(() => root !== ""));
+    const saved = yield* recovery.findSaved(thread, hasRoot ? root : undefined);
+    return saved === null || project === undefined ? null : { project, saved };
+  });
+});
+
 export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree")(function* (
   markSetupPending: (worktreePath: string) => Effect.Effect<void>,
 ) {
@@ -147,6 +171,8 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   const path = yield* Path.Path;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const projects = yield* ProjectService.ProjectService;
+  const recovery = yield* makeWorktreeRecovery;
+  const findSavedWorktree = yield* makeFindSavedWorktree;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const serverConfig = yield* ServerConfig.ServerConfig;
 
@@ -260,15 +286,23 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   });
 
   const addCheckout = Effect.fn("restoreMissingWorktree.addCheckout")(function* (
-    input: { readonly cwd: string; readonly worktreePath: string; readonly branch: string },
+    input: Readonly<Record<"cwd" | "worktreePath" | "branch", string> & { commit?: string }>,
     createWorktreeOptions: GitVcsDriver.CreateWorktreeOptions,
   ) {
-    const { cwd, worktreePath, branch } = input;
-    yield* gitWorkflow.pruneWorktrees({ cwd, path: worktreePath, branch });
+    const { cwd, worktreePath, branch, commit } = input;
+    yield* gitWorkflow.pruneWorktrees({ cwd, path: worktreePath, ...(commit ? {} : { branch }) });
     const localBranchNames = yield* gitWorkflow.listLocalBranchNames(cwd);
     if (localBranchNames.includes(branch)) {
       yield* gitWorkflow.createWorktree(
         { cwd, refName: branch, path: worktreePath },
+        createWorktreeOptions,
+      );
+      return;
+    }
+    // A saved commit is the only one its missing branch may start from.
+    if (commit !== undefined) {
+      yield* gitWorkflow.createWorktree(
+        { cwd, refName: commit, newRefName: branch, path: worktreePath },
         createWorktreeOptions,
       );
       return;
@@ -302,9 +336,11 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   });
   const recreateMissingWorktree = Effect.fn("restoreMissingWorktree.recreate")(function* (
     input: Parameters<typeof addCheckout>[0],
+    options?: Pick<GitVcsDriver.CreateWorktreeOptions, "refreshIndexBeforeReturning">,
   ) {
     let mark: string | null = null;
     yield* addCheckout(input, {
+      ...options,
       progress: {
         onWorktreeClaimed: (worktreePath) =>
           recordPendingSubmodules(worktreePath).pipe(
@@ -325,8 +361,65 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     if (mark !== null) yield* fileSystem.remove(mark, { force: true });
   });
 
-  return Effect.fn("restoreMissingWorktree")(function* (thread: WorktreeThread) {
+  type Found = NonNullable<Effect.Success<ReturnType<typeof findSavedWorktree>>>;
+  // Each step can be repeated, so a restore that was stopped halfway finishes on the next one.
+  const restoreSaved = Effect.fn("restoreMissingWorktree.restoreSaved")(
+    function* ({ project, saved }: Found, rollback: { readonly keepLeftovers: boolean } | null) {
+      const { threadId, ref, cwd, worktreePath, branch, commit } = saved;
+      const occupied = new WorktreeRecoveryOccupiedError({ worktreePath, branch, commit });
+      if (yield* recovery.isRestored(saved)) {
+        yield* finishPendingSubmodules({ cwd, worktreePath });
+        return yield* recovery.retire(saved);
+      }
+      if (!saved.hasRef) return yield* new WorktreeRecoveryUnverifiedError({ threadId, ref });
+      const exists = yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
+      const reusable = rollback?.keepLeftovers
+        ? fileSystem.readDirectory(worktreePath).pipe(
+            Effect.map((entries) => entries.length === 0),
+            Effect.orElseSucceed(() => false),
+          )
+        : isLeftoverFolder(worktreePath);
+      if (
+        (exists && !(yield* reusable)) ||
+        !(yield* isManagedWorktreePath(worktreePath)) ||
+        (yield* recovery.isClaimed(saved))
+      )
+        return yield* occupied;
+      // Marked first: a checkout found restored later still gets its setup, while one that cleanup
+      // never got to remove does not get it again.
+      yield* markSetupPending(worktreePath);
+      if (exists) yield* clearLeftovers(worktreePath);
+      yield* recreateMissingWorktree(
+        { cwd, worktreePath, branch, commit },
+        // The checkpoint restore that follows a rollback's needs index.lock.
+        { refreshIndexBeforeReturning: rollback !== null },
+      );
+      if (!(yield* recovery.isRestored(saved))) return yield* occupied;
+      yield* recovery.retire(saved);
+      return { project, worktreePath };
+    },
+    (effect, { saved: { worktreePath, branch } }) =>
+      Effect.mapError(effect, (cause) =>
+        isWorktreeRecoveryConflict(cause)
+          ? cause
+          : new WorktreeRecreateError({ worktreePath, branch, cause }),
+      ),
+  );
+
+  const findSavedRestore = Effect.fn("restoreMissingWorktree.findSavedRestore")(function* (
+    thread: WorktreeThread,
+    options: { readonly keepLeftovers: boolean },
+  ) {
+    const found = yield* findSavedWorktree(thread);
+    return found === null
+      ? null
+      : restoreSaved(found, options).pipe(Effect.asVoid, Effect.uninterruptible);
+  });
+
+  const restore = Effect.fn("restoreMissingWorktree")(function* (thread: WorktreeThread) {
     const { worktreePath, branch } = thread;
+    const found = yield* findSavedWorktree(thread);
+    if (found !== null) return yield* restoreSaved(found, null);
     if (worktreePath === null) return;
     if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
     // A task folder can miss one repository's worktree while the thread's own folder is there.
@@ -439,12 +532,14 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     }
     return { project, worktreePath };
   });
+  return { restore, findSavedRestore };
 });
 
 type RestoreError =
   | WorktreeRecreateError
   | WorktreeRecreateNoBaseError
-  | TaskFolders.TaskFolderCheckoutBlockedError;
+  | TaskFolders.TaskFolderCheckoutBlockedError
+  | WorktreeRecoveryConflict;
 
 export class ThreadWorktreeRestore extends Context.Service<
   ThreadWorktreeRestore,
@@ -452,6 +547,21 @@ export class ThreadWorktreeRestore extends Context.Service<
     readonly restore: (thread: WorktreeThread) => Effect.Effect<void, RestoreError>;
     /** `restore` for a caller already holding the worktree's workspace lease. */
     readonly restoreLeased: (thread: WorktreeThread) => Effect.Effect<void, RestoreError>;
+    /** `restore`, only when storage cleanup saved a commit the thread has not reopened on yet. */
+    readonly restoreSaved: (thread: WorktreeThread) => Effect.Effect<void, RestoreError>;
+    /**
+     * The restore of a commit storage cleanup saved, for a rollback to run under its own lease once
+     * its other checks pass. Null when nothing was saved. `keepLeftovers` refuses a folder that
+     * still holds anything, even only dependencies.
+     */
+    readonly findSavedRestore: (
+      thread: WorktreeThread,
+      options: { readonly keepLeftovers: boolean },
+    ) => Effect.Effect<Effect.Effect<void, RestoreError> | null, WorktreeRecoveryConflict>;
+    /** Drops what cleanup saved for a workspace a thread left. Must precede the caller's lease. */
+    readonly retireLeft: (
+      thread: Pick<WorktreeThread, "id" | "worktreePath">,
+    ) => Effect.Effect<void, WorktreeRecoveryConflict>;
     /** Records that a recreated checkout still needs its setup. */
     readonly markSetupPending: (worktreePath: string) => Effect.Effect<void>;
     /** A checkout this service recreated whose setup has not succeeded yet. */
@@ -516,7 +626,7 @@ export const layerThreadWorktreeRestore = Layer.effect(
         }),
       );
     });
-    const restore = yield* makeRestoreMissingWorktree(markSetupPending);
+    const { restore, findSavedRestore } = yield* makeRestoreMissingWorktree(markSetupPending);
     const restoreLeased = Effect.fn("ThreadWorktreeRestore.restoreLeased")(
       function* (thread: WorktreeThread) {
         const result = yield* restore(thread);
@@ -525,13 +635,27 @@ export const layerThreadWorktreeRestore = Layer.effect(
       // A cancelled request must not leave a recreated checkout without its pending setup.
       Effect.uninterruptible,
     );
+    const findSavedWorktree = yield* makeFindSavedWorktree;
+    const { retireLeft } = yield* makeWorktreeRecovery;
     return {
-      restore: Effect.fn("ThreadWorktreeRestore.restore")((thread: WorktreeThread) =>
-        thread.worktreePath === null
+      restore: Effect.fn("ThreadWorktreeRestore.restore")(function* (thread: WorktreeThread) {
+        yield* retireLeft(thread);
+        yield* thread.worktreePath === null
           ? restoreLeased(thread)
-          : withWorkspaceLease(path.resolve(thread.worktreePath), restoreLeased(thread)),
-      ),
+          : withWorkspaceLease(path.resolve(thread.worktreePath), restoreLeased(thread));
+      }),
       restoreLeased,
+      findSavedRestore,
+      restoreSaved: Effect.fn("ThreadWorktreeRestore.restoreSaved")(function* (
+        thread: WorktreeThread,
+      ) {
+        yield* retireLeft(thread);
+        // Only a hint: it can catch cleanup halfway, and leasing every launch would wait for a push.
+        const found = yield* findSavedWorktree(thread).pipe(Effect.orElseSucceed(() => undefined));
+        if (found === null || thread.worktreePath === null) return;
+        yield* withWorkspaceLease(path.resolve(thread.worktreePath), restoreLeased(thread));
+      }),
+      retireLeft,
       markSetupPending,
       pendingSetup: Effect.fn("ThreadWorktreeRestore.pendingSetup")(function* ({
         projectId,
@@ -611,15 +735,20 @@ export const makePrepareTerminalLaunch = Effect.fn(
     ) {
       return { input, recover: TerminalCwdRecovery.defaultValue() };
     }
+    const statError = (cause: RestoreError) =>
+      new TerminalCwdStatError({ cwd: input.cwd ?? worktreePath, detail: cause.message, cause });
+    // `recover` runs only for a missing folder, and another checkout may be in this one.
+    yield* worktreeRestore.restoreSaved(thread).pipe(Effect.mapError(statError));
     const recover = (error: TerminalCwdNotFoundError) =>
       worktreeRestore.restoreLeased(thread).pipe(
-        Effect.catch((cause) =>
+        Effect.tapError((cause) =>
           Effect.logWarning("failed to recreate missing worktree", {
             threadId: thread.id,
             worktreePath,
             cause,
-          }).pipe(Effect.andThen(Effect.fail(error))),
+          }),
         ),
+        Effect.mapError((cause) => (isWorktreeRecoveryConflict(cause) ? statError(cause) : error)),
       );
     // The lease must cover the worktree root, even when the terminal opens in a subdirectory.
     return { input: { ...input, worktreePath }, recover };
