@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- the escapee poll runs outside the Effect runtime.
+// oxlint-disable effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- the escapee poll runs outside the Effect runtime.
 import * as NodeModule from "node:module";
 
 import { PROCESS_LIST_FALLBACK_WARNING, readWindowsProcessParents } from "./windowsProcessTable.ts";
@@ -376,6 +376,7 @@ export interface WindowsJobManager {
 export interface WindowsJobManagerOptions {
   readonly native?: WindowsJobNative;
   readonly pollIntervalMs?: number;
+  /** Prints to stderr when omitted, so no manager drops a warning. */
   readonly onWarning?: (warning: WindowsJobWarning) => void;
   readonly onStop?: (details: WindowsJobStopDetails) => void;
 }
@@ -400,6 +401,9 @@ interface CappedSession {
   readonly parentImage?: string | undefined;
   ended: boolean;
 }
+
+const printWarning = ({ message, details }: WindowsJobWarning) =>
+  console.warn(`[server] ${message}`, details);
 
 const describeError = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -427,6 +431,7 @@ const failureDetails = (failure: Failure, codeKey = "win32Error") =>
  */
 export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): WindowsJobManager {
   const native = options.native ?? windowsJobNative();
+  const onWarning = options.onWarning ?? printWarning;
   const pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
   const sessions = new Set<CappedSession>();
   const owner = new Map<number, CappedSession>();
@@ -442,7 +447,7 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
       lastWarning.set(key, now);
     }
     try {
-      options.onWarning?.({ message, details });
+      onWarning({ message, details });
     } catch {}
   };
 

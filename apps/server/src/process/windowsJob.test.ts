@@ -13,7 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
 import * as TestClock from "effect/testing/TestClock";
 import * as FfiRs from "ffi-rs";
-import { afterAll, beforeAll, describe, expect, onTestFinished } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, onTestFinished, vi } from "vite-plus/test";
 
 import {
   ANTIGRAVITY_JOB_LIMITS,
@@ -613,6 +613,18 @@ describe("Windows job limits (modelled Win32)", () => {
     expect(warnings.map((warning) => warning.details)).toEqual([{ reason: "NTSTATUS 0xc0000003" }]);
     expect(trackedPids(session)).toContain(alias.pid);
     session.end();
+  });
+
+  it("prints warnings, rate-limited, for a manager given no sink, as windowsKillJob's is", () => {
+    using warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fake = new FakeWindows();
+    fake.listFallback = "NTSTATUS 0xc0000003";
+    const manager = makeWindowsJobManager({ native: fake });
+    const servers = [fake.spawn(1), fake.spawn(1)].map((server) => manager.hold(server.pid)!);
+    expect(warn.mock.calls).toEqual([
+      [expect.stringContaining("Toolhelp"), { reason: "NTSTATUS 0xc0000003" }],
+    ]);
+    for (const server of servers) server.end();
   });
 
   it("warns when an escapee cannot be put in a job and retries it next tick", () => {
@@ -1345,8 +1357,15 @@ const LISTED = processList([{ pid: 0, ppid: 0, name: "" }, ...PROCESS_ROWS]);
 /** The first record with a parent and a name, after the idle process and System. */
 const PWSH = 48 + 64;
 
+interface ListResponse {
+  readonly status?: number;
+  readonly list?: Buffer;
+  /** The size reported back; the list's own by default. */
+  readonly needed?: number;
+}
+
 /** An ffi-rs whose class 252 answers with `respond` and whose Toolhelp snapshot has one process. */
-const fakeProcessBinding = (respond: () => { status?: number; list?: Buffer }) => {
+const fakeProcessBinding = (respond: (size: number) => ListResponse) => {
   const calls: Array<string> = [];
   function load<
     T extends FfiRs.FieldType,
@@ -1362,12 +1381,11 @@ const fakeProcessBinding = (respond: () => { status?: number; list?: Buffer }) =
       expect(infoClass).toBe(252);
       if (!Buffer.isBuffer(buffer) || !Buffer.isBuffer(returned)) throw new Error("bad arguments");
       expect(size).toBe(buffer.length);
-      const { status = 0, list = Buffer.alloc(0) } = respond();
-      returned.writeUInt32LE(list.length);
-      if (status !== 0) return status;
-      if (list.length > buffer.length) return 0xc0000004;
-      list.copy(buffer);
-      return 0;
+      const response = respond(buffer.length);
+      const { status = 0, list = Buffer.alloc(0) } = response;
+      returned.writeUInt32LE(response.needed ?? list.length);
+      if (status === 0) list.copy(buffer);
+      return status;
     }
     if (call.funcName === "CreateToolhelp32Snapshot") return 1n;
     if (call.funcName === "CloseHandle") return 1;
@@ -1396,30 +1414,20 @@ const fakeProcessBinding = (respond: () => { status?: number; list?: Buffer }) =
 };
 
 describe("Windows process list (modelled Win32)", () => {
-  it.effect("walks class 252 records into names and parents, growing one buffer to fit", () =>
+  it.effect("grows its buffer when the list does not fit, then reuses it", () =>
     Effect.gen(function* () {
-      // Larger than any starting buffer, so the first call answers STATUS_INFO_LENGTH_MISMATCH.
-      const many = Array.from({ length: 20_000 }, (_, index) => ({
-        pid: 10_000 + index * 4,
-        ppid: 9000,
-        name: "node.exe",
-      }));
-      let list = processList([...PROCESS_ROWS, ...many]);
-      const fake = fakeProcessBinding(() => ({ list }));
-      expect(yield* fake.table).toEqual([...PROCESS_ROWS, ...many]);
-      const grown = fake.count("NtQuerySystemInformation");
-      expect(grown).toBeGreaterThan(1);
-
-      // The grown buffer still holds the longer list; only what this call returned is read.
-      list = LISTED;
+      let tooSmall: number | undefined;
+      const fake = fakeProcessBinding((size) => {
+        tooSmall ??= size;
+        return size === tooSmall ? { status: 0xc0000004, needed: size + 8 } : { list: LISTED };
+      });
       expect(yield* fake.table).toEqual(PROCESS_ROWS);
-      const reasons: Array<string> = [];
-      expect(readWindowsProcessParents((reason) => reasons.push(reason), fake.binding)).toEqual(
+      expect(fake.count("NtQuerySystemInformation")).toBe(2);
+      expect(readWindowsProcessParents(undefined, fake.binding)).toEqual(
         new Map(PROCESS_ROWS.map(({ pid, ppid }) => [pid, ppid])),
       );
-      expect(fake.count("NtQuerySystemInformation")).toBe(grown + 2);
+      expect(fake.count("NtQuerySystemInformation")).toBe(3);
       expect(fake.count("CreateToolhelp32Snapshot")).toBe(0);
-      expect(reasons).toEqual([]);
       expect(fake.warnings).toEqual([]);
     }),
   );
@@ -1429,8 +1437,7 @@ describe("Windows process list (modelled Win32)", () => {
     change(list);
     return list;
   };
-  it.effect.each<[string, { status?: number; list?: Buffer }]>([
-    ["a failed status", { status: 0xc0000022 }],
+  it.effect.each<[string, ListResponse]>([
     ["a size that never fits", { status: 0xc0000004 }],
     ["an empty list", {}],
     ["only the idle process", { list: processList([{ pid: 0, ppid: 0, name: "" }]) }],
@@ -1453,11 +1460,17 @@ describe("Windows process list (modelled Win32)", () => {
       "a name stored elsewhere",
       { list: corrupt((l) => l.writeBigUInt64LE(LIST_ADDRESS, PWSH + 40)) },
     ],
-  ])("uses the Toolhelp snapshot and warns once a minute on %s", ([, response]) =>
+  ])("uses the Toolhelp snapshot on %s", ([, response]) =>
     Effect.gen(function* () {
-      const fake = fakeProcessBinding(() => response);
-      expect(yield* fake.table).toEqual([SNAPSHOT_ROW]);
-      expect(yield* fake.table).toEqual([SNAPSHOT_ROW]);
+      expect(yield* fakeProcessBinding(() => response).table).toEqual([SNAPSHOT_ROW]);
+    }),
+  );
+
+  it.effect("warns once a minute while the Toolhelp snapshot is in use", () =>
+    Effect.gen(function* () {
+      const fake = fakeProcessBinding(() => ({ status: 0xc0000022 }));
+      yield* fake.table;
+      yield* fake.table;
       expect(fake.warnings).toHaveLength(1);
       yield* TestClock.adjust("1 minute");
       yield* fake.table;
@@ -1466,7 +1479,7 @@ describe("Windows process list (modelled Win32)", () => {
       expect(readWindowsProcessParents((reason) => reasons.push(reason), fake.binding)).toEqual(
         new Map([[SNAPSHOT_ROW.pid, SNAPSHOT_ROW.ppid]]),
       );
-      expect(reasons).toHaveLength(1);
+      expect(reasons).toEqual(["NTSTATUS 0xc0000022"]);
     }),
   );
 
