@@ -52,6 +52,13 @@ import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination"
 import { BotTeamStatus } from "./JeonGuBotTeamStatus";
 import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
+import {
+  JeonGuDetailsAnchor,
+  JeonGuDetailsButton,
+  JeonGuDetailsDock,
+  JeonGuWorkspaceDetailsCard,
+  useJeonGuDetails,
+} from "./JeonGuWorkspaceDetailsCard";
 import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
 import { assignedBot, ReadyCard, RunCard, TeamHeading } from "./JeonGuTeamRoomCards";
 import * as Room from "./jeonguTeamRoom.logic";
@@ -295,6 +302,7 @@ const runAction = (run: WorkflowRun, env: EnvironmentId, open?: OpenLens) =>
 function TeamRoomBody({
   projectKey,
   panel,
+  details,
   header,
   member,
   lens,
@@ -303,7 +311,8 @@ function TeamRoomBody({
 }: {
   projectKey: string;
   panel: ReturnType<typeof useJeonGuPanel>;
-  header: (bots: Bot[]) => ReactNode;
+  details: ReturnType<typeof useJeonGuDetails>;
+  header: (bots: Bot[], card: ReactNode) => ReactNode;
   member: Member;
   lens: Room.ProjectBotLens;
   initialRun: string | undefined;
@@ -480,11 +489,24 @@ function TeamRoomBody({
   const { measure, open, activeTab, onTabChange, onClose, containerWidth } = panel;
   const inbox = lens === "needs-you";
   const measureStage = (el: HTMLDivElement | null) => (el ? measure(el) : undefined);
+  const card = (
+    <JeonGuWorkspaceDetailsCard
+      status="resolved"
+      environmentId={environmentId}
+      project={{ id: projectId, root: workspaceRoot }}
+      cwd={workspaceRoot}
+      preferred={[bots.find((b) => b.primary)?.model ?? null]}
+    />
+  );
   const stage = (body: ReactNode) => (
     <>
-      {header(bots)}
+      {header(bots, card)}
       <div ref={inbox ? undefined : measureStage} className="flex min-h-0 min-w-0 flex-1">
-        {body}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <JeonGuDetailsAnchor onChange={details.setAnchor} />
+          {body}
+        </div>
+        {details.docked && <JeonGuDetailsDock>{card}</JeonGuDetailsDock>}
         {!inbox && (
           <JeonGuRightPanel
             open={open}
@@ -722,13 +744,14 @@ export function JeonGuTeamRoomView(p: {
   const { member } = checkout;
   const { name, place } = p.label;
   const panel = useJeonGuPanel(false);
+  const details = useJeonGuDetails(panel, p.lens !== "needs-you");
   const restore = () => {
     clearSidebarAutoTuck();
     sidebar.setOpen(true);
   };
   const toggle = () => (panel.open ? panel.onClose() : panel.onTabChange(panel.activeTab));
   const title = p.lens === "room" ? "Team Room" : p.lens === "board" ? "Board" : "Needs You";
-  const header = (bots: Bot[]) => (
+  const header = (bots: Bot[], card: ReactNode) => (
     <>
       <WorkspacePageHeader
         electron={isElectron}
@@ -742,6 +765,9 @@ export function JeonGuTeamRoomView(p: {
         )}
         <TeamHeading bots={bots} title={`${name} ${title}`} place={place} />
         <span className="flex-1" />
+        <JeonGuDetailsButton {...details} fits={details.fits && member !== undefined}>
+          {card}
+        </JeonGuDetailsButton>
         {member && p.lens !== "needs-you" && (
           <Button size="xs" variant="outline" aria-pressed={panel.open} onClick={toggle}>
             Panel: {panel.open ? "ON" : "OFF"}
@@ -788,12 +814,15 @@ export function JeonGuTeamRoomView(p: {
   );
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
-      {!member && header([])}
+      {!member &&
+        header([], <JeonGuWorkspaceDetailsCard status={checkout.status} environmentId={null} />)}
+      {!member && <JeonGuDetailsAnchor onChange={details.setAnchor} />}
       {member ? (
         <TeamRoomBody
           key={`${checkoutKey(member)}:${member.id}`}
           header={header}
           panel={panel}
+          details={details}
           projectKey={p.projectKey}
           member={member}
           lens={p.lens}

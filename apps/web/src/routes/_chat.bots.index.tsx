@@ -8,6 +8,12 @@ import { useState } from "react";
 import { JeonGuAllHomeViews } from "../components/jeongu/JeonGuAllHomeViews";
 import * as Home from "../components/jeongu/jeonguBotsHome.logic";
 import { clearSidebarAutoTuck, useJeonGuPanel } from "../components/jeongu/jeonguPanelCoordination";
+import {
+  JeonGuDetailsAnchor,
+  JeonGuDetailsButton,
+  JeonGuWorkspaceDetailsCard,
+  useJeonGuDetails,
+} from "../components/jeongu/JeonGuWorkspaceDetailsCard";
 import { useBotProjects } from "../components/jeongu/useBotProjects";
 import { useBotComputers } from "../components/jeongu/useBotsEnabled";
 import { Badge } from "../components/ui/badge";
@@ -55,6 +61,7 @@ function BotsIndexPage() {
   const activeTab = requested ?? (showBoard ? "board" : "needs");
   const inbox = activeTab === "needs";
   const { measure, ...panel } = useJeonGuPanel();
+  const details = useJeonGuDetails(panel, false);
   const [filter, setFilter] = useState<EnvironmentId | null>(null);
   const scope = filter && envIds.includes(filter) ? filter : null;
   const defaultEnv =
@@ -76,6 +83,10 @@ function BotsIndexPage() {
   const setV = (p: Partial<View>) =>
     setView((v) => ({ ...(v.envId === envId ? v : EMPTY), ...p, envId }));
   const activeEnv = inbox ? selectedEnv : scope;
+  const detailsEnv =
+    [activeEnv, primaryEnvId, ...presentationById.keys()].find(
+      (id) => id && presentationById.get(id)?.connection.phase === "connected",
+    ) ?? null;
   const showEnvPicker = envIds.length > 1 || (inbox && awayEnv && envIds.length > 0);
   const restoreSidebar = () => {
     clearSidebarAutoTuck();
@@ -118,6 +129,12 @@ function BotsIndexPage() {
             </SelectPopup>
           </Select>
         )}
+        <JeonGuDetailsButton {...details}>
+          <JeonGuWorkspaceDetailsCard
+            status={detailsEnv ? "resolved" : "disconnected"}
+            environmentId={detailsEnv}
+          />
+        </JeonGuDetailsButton>
         {!inbox && (
           <Button
             size="xs"
@@ -132,6 +149,7 @@ function BotsIndexPage() {
           Setup
         </Button>
       </WorkspacePageHeader>
+      <JeonGuDetailsAnchor onChange={details.setAnchor} />
 
       {!inbox && envIds.length > 0 ? (
         <JeonGuAllHomeViews
