@@ -56,7 +56,6 @@ export function LabsSettingsPanel() {
         <WorkflowSkippedRunsRow />
         <BotsRow />
         <BackgroundCompactionRow />
-        <NativeContextRolloverRow />
         <FastWorktreeCheckoutRow />
         <DeleteOldToolCallsRow />
       </SettingsSection>
@@ -417,29 +416,6 @@ function BackgroundCompactionRow() {
             updateSettings({ backgroundCompactionEnabled: Boolean(checked) })
           }
           aria-label={gt`Background compaction`}
-        />
-      }
-    />
-  );
-}
-
-function NativeContextRolloverRow() {
-  const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  const gt = useGT();
-  return (
-    <SettingsRow
-      serverScoped
-      {...searchableSetting("native-context-rollover-beta")}
-      settingKeys={["nativeContextRollover"]}
-      description={gt`Start a fresh provider session cleanly at turn boundaries once context reaches the rollover threshold (180K Codex, 200K Antigravity, 300K Claude; capped at 75% of the model window), instead of compacting in place.`}
-      control={
-        <ScopedSwitch
-          settingKeys={["nativeContextRollover"]}
-          checked={settings.nativeContextRollover}
-          onCheckedChange={(checked) => updateSettings({ nativeContextRollover: Boolean(checked) })}
-          aria-label={gt`Native context rollover`}
         />
       }
     />

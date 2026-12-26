@@ -666,7 +666,7 @@ export interface ProviderAdapterOpenSessionInput {
   readonly backgroundCompaction?: Effect.Effect<boolean>;
   /**
    * Read live: have the provider compact at `resolveContextLimit`, where it takes a limit and the
-   * user set none. False while T3's own rollover is on.
+   * user set none. False while T3 cannot read its settings.
    */
   readonly providerContextLimit?: Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;

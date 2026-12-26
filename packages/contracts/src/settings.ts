@@ -1758,8 +1758,6 @@ export const ServerSettings = Schema.Struct({
   backgroundCompactionEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
-  /** Opt-in: fence background and idle compaction so native context rollover owns thread boundaries. */
-  nativeContextRollover: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** T3 Code's command servers that start with every session; the others start on first use. */
   eagerMcpServers: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** MCP servers whose sign-in notice the user turned off; new threads no longer show it. */
@@ -2333,13 +2331,9 @@ export const idleCompactionPatch = (settings: IdleCompactionSettings, mode: Idle
       : { compactIdleThreads: mode === "beforeCacheExpires" };
 
 export const resolveIdleCompaction = (
-  settings: Pick<
-    ServerSettings,
-    "providerInstances" | "compactIdleThreads" | "idleCompaction" | "nativeContextRollover"
-  >,
+  settings: Pick<ServerSettings, "providerInstances" | "compactIdleThreads" | "idleCompaction">,
   instanceId: ProviderInstanceId,
 ): IdleCompactionMode => {
-  if (settings.nativeContextRollover) return "off";
   const instance = Object.hasOwn(settings.providerInstances, instanceId)
     ? settings.providerInstances[instanceId]
     : undefined;
@@ -2551,7 +2545,6 @@ export const ServerSettingsPatch = Schema.Struct({
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
-  nativeContextRollover: Schema.optionalKey(Schema.Boolean),
   eagerMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
   setMcpServerEager: Schema.optionalKey(
     Schema.Struct({ name: Schema.String, eager: Schema.Boolean }),

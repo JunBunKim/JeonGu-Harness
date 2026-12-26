@@ -543,7 +543,7 @@ describe("BackgroundCompactionService", () => {
   );
 
   it.effect(
-    "fences preparation and drops prepared compactions when nativeContextRollover is enabled",
+    "never prepares while turned off, and drops a prepared compaction once turned off",
     () =>
       Effect.gen(function* () {
         const activeRun = run(2, { status: "running" });
@@ -568,7 +568,6 @@ describe("BackgroundCompactionService", () => {
             getThreadRecords: () => Effect.succeed({ providerThreads: [providerThread] }),
           }) as never;
 
-        // When nativeContextRollover is enabled up front, background compaction never prepares.
         let fencedPrepares = 0;
         const fencedDone = yield* Deferred.make<void>();
         const fencedService = yield* BackgroundCompactionService.make.pipe(
@@ -585,10 +584,7 @@ describe("BackgroundCompactionService", () => {
           } as never),
           Effect.provideService(ServerSettingsService, {
             streamChanges: Stream.never,
-            getSettings: Effect.succeed({
-              backgroundCompactionEnabled: true,
-              nativeContextRollover: true,
-            }),
+            getSettings: Effect.succeed({ backgroundCompactionEnabled: false }),
           } as never),
         );
         yield* fencedService.start(
@@ -603,15 +599,10 @@ describe("BackgroundCompactionService", () => {
         expect(fencedPrepares).toBe(0);
         expect(yield* compactions.has(providerThreadId)).toBe(false);
 
-        // When nativeContextRollover starts false, preparation succeeds; turning it on drops and discards it.
         const settingsChanges = yield* Queue.unbounded<{
           readonly backgroundCompactionEnabled: boolean;
-          readonly nativeContextRollover: boolean;
         }>();
-        let currentSettings = {
-          backgroundCompactionEnabled: true,
-          nativeContextRollover: false,
-        };
+        let currentSettings = { backgroundCompactionEnabled: true };
         const preparedStarted = yield* Deferred.make<void>();
         const discarded = yield* Deferred.make<void>();
         const liveService = yield* BackgroundCompactionService.make.pipe(
@@ -636,7 +627,7 @@ describe("BackgroundCompactionService", () => {
         yield* compactions.settled(providerThreadId);
         expect(yield* compactions.ready(providerThreadId)).toBeDefined();
 
-        currentSettings = { backgroundCompactionEnabled: true, nativeContextRollover: true };
+        currentSettings = { backgroundCompactionEnabled: false };
         yield* Queue.offer(settingsChanges, currentSettings);
         yield* Deferred.await(discarded);
         expect(yield* compactions.has(providerThreadId)).toBe(false);

@@ -82,7 +82,6 @@ import * as ServerSettings from "../serverSettings.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
-import { isBackgroundCompactionAllowed } from "./BackgroundCompaction.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -630,14 +629,14 @@ export const layerWithOptions = (
       const backgroundCompactionEnabled = Option.isNone(serverSettings)
         ? Effect.succeed(false)
         : serverSettings.value.getSettings.pipe(
-            Effect.map(isBackgroundCompactionAllowed),
+            Effect.map((settings) => settings.backgroundCompactionEnabled),
             Effect.orElseSucceed(() => false),
           );
-      // Unreadable settings could hide an enabled rollover, so they leave the provider's own limit.
+      // Unreadable settings could hide a user's own choices, so they leave the provider's own limit.
       const providerContextLimit = Option.isNone(serverSettings)
         ? Effect.succeed(false)
         : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => !settings.nativeContextRollover),
+            Effect.as(true),
             Effect.orElseSucceed(() => false),
           );
       // Read per turn, so the feedback instruction follows the setting without a restart.

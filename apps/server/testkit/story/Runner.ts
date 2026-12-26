@@ -61,7 +61,6 @@ export interface StoryOptions extends Pick<
   readonly defaultModel?: ModelSelection;
   readonly settings?: {
     readonly backgroundCompactionEnabled?: boolean;
-    readonly nativeContextRollover?: boolean;
   };
 }
 

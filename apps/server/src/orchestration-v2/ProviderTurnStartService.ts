@@ -981,7 +981,7 @@ export const layer: Layer.Layer<
         providerThreadId: providerThread.id,
       };
       const enabled = serverSettings.getSettings.pipe(
-        Effect.map(BackgroundCompactionService.isBackgroundCompactionAllowed),
+        Effect.map((settings) => settings.backgroundCompactionEnabled),
         Effect.orElseSucceed(() => false),
       );
       // A delivery still pending on the source is settled by a turn on the source; moving now

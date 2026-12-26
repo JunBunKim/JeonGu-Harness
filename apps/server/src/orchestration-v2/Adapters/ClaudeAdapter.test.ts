@@ -2475,41 +2475,21 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       }).pipe(Effect.provide(Layer.merge(layerAdapterTest, ServerSettings.layerTest()))),
   );
 
-  it.effect(
-    "skips resume_return compaction dialog when nativeContextRollover is enabled or settings are unavailable",
-    () =>
-      Effect.gen(function* () {
-        for (const provideSettings of [true, false] as const) {
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              const h = yield* makeClaudeHarness();
-              yield* h.startTurn("continue");
-              const decision = yield* h.claude.requestUserDialog(
-                {
-                  dialogKind: "resume_return",
-                  payload: { sessionAgeMinutes: 90, estimatedTokens: 250000 },
-                },
-                { requestId: `dialog-resume-fence-${provideSettings ? "rollover" : "missing"}` },
-              );
-              assert.deepEqual(decision, { behavior: "completed", result: "continue" });
-              assert.isEmpty(h.harness.eventsOf("runtime_request.updated"));
-              yield* h.finishTurn();
-            }),
-          ).pipe(
-            Effect.provide(
-              provideSettings
-                ? Layer.merge(
-                    layerAdapterTest,
-                    ServerSettings.layerTest({
-                      idleCompaction: "onReturn",
-                      nativeContextRollover: true,
-                    }),
-                  )
-                : layerAdapterTest,
-            ),
-          );
-        }
-      }),
+  it.effect("skips resume_return compaction dialog when settings are unavailable", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("continue");
+      const decision = yield* h.claude.requestUserDialog(
+        {
+          dialogKind: "resume_return",
+          payload: { sessionAgeMinutes: 90, estimatedTokens: 250000 },
+        },
+        { requestId: "dialog-resume-settings-missing" },
+      );
+      assert.deepEqual(decision, { behavior: "completed", result: "continue" });
+      assert.isEmpty(h.harness.eventsOf("runtime_request.updated"));
+      yield* h.finishTurn();
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("resolves cached managed policy from the configured home through the real SDK", () =>

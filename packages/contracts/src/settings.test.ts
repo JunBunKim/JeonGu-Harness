@@ -179,18 +179,6 @@ describe("resolveIdleCompaction", () => {
     expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claudeAgent"))).toBe("off");
   });
 
-  it("forces off whenever nativeContextRollover is enabled, overriding global and instance modes", () => {
-    const settings = decodeServerSettings({
-      nativeContextRollover: true,
-      idleCompaction: "beforeCacheExpires",
-      providerInstances: {
-        claude_work: { driver: "claudeAgent", config: { idleCompaction: "onReturn" } },
-      },
-    });
-    expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claude_work"))).toBe("off");
-    expect(resolveIdleCompaction(settings, ProviderInstanceId.make("claudeAgent"))).toBe("off");
-  });
-
   it("keeps the legacy switch a boolean, as shipped clients decode it", () => {
     const encode = Schema.encodeSync(Schema.toCodecJson(ServerSettings));
     for (const mode of ["onReturn", "beforeCacheExpires", "off"] as const) {
@@ -428,13 +416,6 @@ it("starts with agent feedback off and never reads an unknown telemetry level as
     expect(decode({ telemetryTier: "everything" }).telemetryTier).toBe("off");
     expect(decode({ telemetryTier: null }).telemetryTier).toBe("off");
   }
-});
-
-describe("nativeContextRollover", () => {
-  it("defaults to false and preserves explicit boolean values", () => {
-    expect(decodeServerSettings({}).nativeContextRollover).toBe(false);
-    expect(decodeServerSettings({ nativeContextRollover: true }).nativeContextRollover).toBe(true);
-  });
 });
 
 describe("sqliteRetentionEnabled", () => {
