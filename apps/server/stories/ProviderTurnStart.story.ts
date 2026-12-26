@@ -502,9 +502,10 @@ describe("Spec: Turns wait for a setup the agent waits for", () => {
           Story.turnStarts(first, /Refreshed$/),
           [check(0), Story.emit(Provider.turnCompleted(first))],
           [starts, starts, ends(3, fail), ends(2, ok), starts, ends(4, { status: "succeeded" })],
-          [sends(first, "Fixed"), exits(0, 0)],
-          Story.turnStarts(first, /Fixed$/),
-          check(1),
+          [sends(first, "During"), starts, ends(5, fail), exits(0, 0)],
+          [failsWith(first, "Install failed."), sends(first, "After"), exits(1, 0)],
+          Story.turnStarts(first, /After$/),
+          check(2),
         ];
       },
     ],

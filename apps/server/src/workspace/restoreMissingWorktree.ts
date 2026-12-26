@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -610,9 +611,10 @@ export const layerThreadWorktreeRestore = Layer.effect(
     // wait for the setup the first one runs instead of starting it again.
     const setupRunning = new Map<
       string,
-      { readonly project: Project; readonly ended: Deferred.Deferred<void> }
+      { readonly project: Project; readonly ended: Deferred.Deferred<void>; readonly seq: number }
     >();
     const setupPendingInMemory = new Map<string, ThreadId | undefined>();
+    const markerLock = yield* Semaphore.make(1);
     let markSeq = 0;
     const pendingSeq = new Map<string, number>();
     const completedSeq = new Map<string, number>();
@@ -654,13 +656,12 @@ export const layerThreadWorktreeRestore = Layer.effect(
           );
     const markPending = Effect.fnUntraced(function* (
       worktreePath: string,
-      seq = ++markSeq,
+      seq: number,
       askingThreadId?: ThreadId,
     ) {
       const key = path.resolve(worktreePath);
       if (seq <= (completedSeq.get(key) ?? 0) || seq < (pendingSeq.get(key) ?? 0)) return;
       const cur = askingThreadId ? yield* readPending(worktreePath) : undefined;
-      if (seq <= (completedSeq.get(key) ?? 0) || seq < (pendingSeq.get(key) ?? 0)) return;
       pendingSeq.set(key, seq);
       if (cur && cur.askingThreadId === undefined) return;
       yield* fileSystem.makeDirectory(pendingSetupDir, { recursive: true }).pipe(
@@ -675,22 +676,22 @@ export const layerThreadWorktreeRestore = Layer.effect(
           });
         }),
       );
-      if ((completedSeq.get(key) ?? 0) >= (pendingSeq.get(key) ?? 0))
-        yield* clearMarker(worktreePath);
+    }, markerLock.withPermits(1));
+    const markSetupPending = Effect.fn("ThreadWorktreeRestore.markSetupPending")(function* (
+      worktreePath: string,
+      askingThreadId?: ThreadId,
+    ) {
+      const seq = ++markSeq;
+      const { busy } = yield* Quiescence.Quiescence;
+      yield* busy(markPending(worktreePath, seq, askingThreadId));
     });
-    const markSetupPending = Effect.fn("ThreadWorktreeRestore.markSetupPending")(
-      (worktreePath: string, askingThreadId?: ThreadId) =>
-        Effect.flatMap(Quiescence.Quiescence, ({ busy }) =>
-          busy(markPending(worktreePath, undefined, askingThreadId)),
-        ),
-    );
     const retirePending = Effect.fnUntraced(function* (worktreePath: string, seq: number) {
       const key = path.resolve(worktreePath);
       completedSeq.set(key, Math.max(completedSeq.get(key) ?? 0, seq));
       if ((pendingSeq.get(key) ?? 0) > seq) return;
       pendingSeq.delete(key);
       yield* clearMarker(worktreePath);
-    });
+    }, markerLock.withPermits(1));
     yield* setupTracker.onWaitingSetupSettled({
       nextSeq: () => ++markSeq,
       failed: markPending,
@@ -745,6 +746,12 @@ export const layerThreadWorktreeRestore = Layer.effect(
       }),
       // A marker left behind would rerun setup on the retried start, so this fails instead.
       setupDone: Effect.fn("ThreadWorktreeRestore.setupDone")(function* (worktreePath: string) {
+        const key = path.resolve(worktreePath);
+        const seq = setupRunning.get(key)?.seq;
+        if (seq !== undefined) {
+          completedSeq.set(key, Math.max(completedSeq.get(key) ?? 0, seq));
+          if ((pendingSeq.get(key) ?? 0) > seq) return;
+        }
         const marker = yield* pendingSetupMarker(worktreePath);
         yield* fileSystem.remove(marker, { force: true }).pipe(
           // A regular file in place of the setup directory means the marker cannot exist.
@@ -756,10 +763,9 @@ export const layerThreadWorktreeRestore = Layer.effect(
             () => Effect.void,
           ),
         );
-        const key = path.resolve(worktreePath);
         setupPendingInMemory.delete(key);
         pendingSeq.delete(key);
-      }),
+      }, markerLock.withPermits(1)),
       runSetupOnce: Effect.fn("ThreadWorktreeRestore.runSetupOnce")(function* <A, E, R>(
         worktreePath: string,
         setup: Effect.Effect<A, E, R>,
@@ -776,7 +782,7 @@ export const layerThreadWorktreeRestore = Layer.effect(
               // It cleared the marker if it succeeded. Otherwise this setup runs.
               runs = false;
             }
-            setupRunning.set(key, { project, ended });
+            setupRunning.set(key, { project, ended, seq: ++markSeq });
             return yield* restore(
               // Another thread may have read the marker before this one's setup finished.
               Effect.flatMap(
