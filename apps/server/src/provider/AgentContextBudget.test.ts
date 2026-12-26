@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolverCore from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -28,6 +29,7 @@ import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
+import * as TeamSetupProposals from "../jeongu/TeamSetupProposals.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as IssueService from "../issue/IssueService.ts";
@@ -311,6 +313,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
+  Layer.provide(Layer.succeed(TeamSetupProposals.TeamSetupProposals, {} as never)),
   Layer.provide(layerPeersAndHandoff),
 );
 
@@ -340,21 +343,36 @@ const codexAdditionalContext = () =>
     .map((entry) => entry.value)
     .join("");
 
-// Leaves out tools no agent in a thread is offered, which cost no agent any context.
-const toolsOfferedToThreads = (mcp: McpServer.McpServer["Service"]) =>
-  mcp.tools
-    .filter(({ annotations }) => {
-      const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-      return (
-        enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-        enabledWhen !== McpInvocationContext.linkedCallersOnly
-      );
-    })
-    .map(({ tool }) => ({
-      name: tool.name,
-      description: tool.description ?? "",
-      inputSchema: tool.inputSchema,
-    }));
+const ordinaryThread: McpInvocationContext.McpInvocationScope = {
+  environmentId: EnvironmentId.make("environment:budget"),
+  capabilities: new Set(["preview", "orchestration", "worktree", "device", "background-wait"]),
+  issuedAt: 0,
+  requestNamespace: "budget",
+  thread: {
+    threadId: ThreadId.make("thread:budget"),
+    providerSessionId: "budget",
+    providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+  },
+  client: undefined,
+  agentFeedback: "auto",
+  workflows: true,
+  threadGroups: true,
+};
+
+/** What a thread is really offered: each tool's own rule runs as the caller, every setting on. */
+const toolsOfferedTo = (scope: McpInvocationContext.McpInvocationScope) =>
+  Effect.map(McpServer.McpServer, (mcp) =>
+    mcp.tools
+      .filter(
+        ({ annotations }) =>
+          Context.getOrUndefined(annotations, McpSchema.EnabledWhen)?.({} as never) ?? true,
+      )
+      .map(({ tool }) => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.inputSchema,
+      })),
+  ).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
 
 /** What an agent asks tool_search for, and the tools its first page must include. */
 const TOOL_SEARCHES: ReadonlyArray<readonly [query: string, ...tools: ReadonlyArray<string>]> = [
@@ -386,7 +404,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     "tool_search finds the tool an agent means in %s mode",
     (mode) =>
       Effect.gen(function* () {
-        const tools = toolsOfferedToThreads(yield* McpServer.McpServer);
+        const tools = yield* toolsOfferedTo(ordinaryThread);
         const exposure = McpToolExposure.make(
           () => tools,
           () => Effect.void,
@@ -432,12 +450,15 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // needs the agent-context-increase label. Lower the values when the text shrinks.
   it.effect("agent context matches the committed budget", () =>
     Effect.gen(function* () {
-      const mcp = yield* McpServer.McpServer;
+      const ordinary = yield* toolsOfferedTo(ordinaryThread);
+      const setup = yield* toolsOfferedTo({ ...ordinaryThread, setupConsultation: true });
+      const added = setup.filter(({ name }) => !ordinary.some((tool) => tool.name === name));
+      expect(added.map(({ name }) => name)).toEqual(["t3_propose_team_settings"]);
       const measured = {
         claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
         codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
         // The model sees these fields. outputSchema and annotations are protocol metadata.
-        mcpToolListJsonBytes: utf8Bytes(JSON.stringify(toolsOfferedToThreads(mcp))),
+        mcpToolListJsonBytes: utf8Bytes(JSON.stringify(ordinary)),
       };
 
       expect(

@@ -544,6 +544,15 @@ export function isProposalCardActivityGroup(entry: ThreadFeedActivityGroup): boo
   );
 }
 
+export function isTeamSetupProposalActivityGroup(entry: ThreadFeedActivityGroup): boolean {
+  const item = entry.activities[0]?.projectedItem.item;
+  return (
+    entry.activities.length === 1 &&
+    item?.type === "system_notice" &&
+    item.teamSetupProposal !== undefined
+  );
+}
+
 export function isHandoffRequestActivityGroup(entry: ThreadFeedActivityGroup): boolean {
   return (
     entry.activities.length === 1 &&

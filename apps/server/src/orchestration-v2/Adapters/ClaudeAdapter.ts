@@ -118,6 +118,7 @@ import { evaluateClaudeSafetyFloor } from "../../jeongu/claudeSafetyFloor.mjs";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { withoutTeamSettingsSecrets } from "@t3tools/shared/sensitiveContent";
 import { routineSpan } from "@t3tools/shared/observability";
 import { applyClaudePromptEffortPrefix, SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
@@ -8418,6 +8419,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         };
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterEvent) => {
+          if (event.type === "turn_item.updated") {
+            event = { ...event, turnItem: withoutTeamSettingsSecrets(event.turnItem) };
+          }
           if (event.type === "provider_thread.updated") {
             const nativeThreadId = event.providerThread.nativeThreadRef?.nativeId ?? "";
             const nativeSessionId = clearedNativeSessions.get(nativeThreadId);

@@ -59,6 +59,13 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
         const threadId = ThreadId.make("thread-shared-close");
 
         yield* native.write({ id: "before-close" }, threadId);
+        // Plain words, so only the flag or key beside one says that it is a secret.
+        const named = {
+          args: ["--token", "my-plain-secret", "--password=a b"],
+          apiKey: "plain-secret-value",
+        };
+        const call = { tool: "t3_propose_team_settings", ...named, text: JSON.stringify(named) };
+        yield* native.write(call, threadId);
         yield* native.close();
         yield* canonical.write({ type: "item.completed", id: "after-close" }, threadId);
         yield* store.close();
@@ -72,6 +79,11 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
           lines.map(({ stream, payload }) => ({ stream, payload })),
           [
             { stream: "NTIVE", payload: '{"id":"before-close"}' },
+            {
+              stream: "NTIVE",
+              payload:
+                '{"tool":"t3_propose_team_settings","args":["--token","[redacted]","--password=[redacted]"],"apiKey":"[redacted]","text":"{\\"args\\":[\\"--token\\",\\"[redacted]\\",\\"--password=[redacted]\\"],\\"apiKey\\":\\"[redacted]\\"}"}',
+            },
             {
               stream: "CANON",
               payload: '{"type":"item.completed","id":"after-close"}',

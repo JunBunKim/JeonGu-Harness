@@ -56,6 +56,7 @@ import {
 import { looksLikeInterimNarration } from "@t3tools/shared/orchestrationV2Timeline";
 import { isSubstantiveReply } from "@t3tools/shared/turnFoldReplies";
 import { type SelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
+import { withoutTeamSettingsSecrets } from "@t3tools/shared/sensitiveContent";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import {
   compactDynamicToolOutput,
@@ -3828,7 +3829,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     // The settled run must keep reading until the goal's clear arrives.
                     ...(event.providerThread.goal != null ? { pendingBackgroundWork: true } : {}),
                   }
-                : event,
+                : event.type === "turn_item.updated"
+                  ? { ...event, turnItem: withoutTeamSettingsSecrets(event.turnItem) }
+                  : event,
             ),
           ).pipe(Effect.asVoid);
         const acpTurnTokenUsage = (

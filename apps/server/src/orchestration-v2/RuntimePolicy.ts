@@ -52,9 +52,20 @@ export class RuntimePolicyAboveCeilingError extends Schema.TaggedError<RuntimePo
 
 export const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
+/** A setup consultation would run where nothing stops it from writing, and nobody agreed to that. */
+export class RuntimePolicyConsultationError extends Schema.TaggedError<RuntimePolicyConsultationError>()(
+  "RuntimePolicyConsultationError",
+  { threadId: ThreadId, providerInstanceId: ProviderInstanceId },
+) {
+  override get message(): string {
+    return `This setup chat is read-only, and JeonGu can't fully enforce that on "${this.providerInstanceId}". Switch back to Claude, or confirm the weaker protection for this chat.`;
+  }
+}
+
 export const RuntimePolicyV2Error = Schema.Union([
   RuntimePolicyResolveError,
   RuntimePolicyAboveCeilingError,
+  RuntimePolicyConsultationError,
 ]);
 export type RuntimePolicyV2Error = typeof RuntimePolicyV2Error.Type;
 
@@ -169,6 +180,17 @@ export const layerFromProjectStore: Layer.Layer<
           return yield* resolveErr(
             "rolePolicy.writeRoots and disallowedTools require claudeAgent (fail-closed).",
           );
+        }
+        // Every turn and every selection change resolves here, so no start path skips the check.
+        if (rolePolicy?.readOnly && Option.isSome(rolePolicies)) {
+          const refused = yield* rolePolicies.value
+            .needsAdvisoryConsent(input.thread.id, snapshot?.driver)
+            .pipe(Effect.mapError(resolveErr));
+          if (refused)
+            return yield* new RuntimePolicyConsultationError({
+              threadId: input.thread.id,
+              providerInstanceId: input.modelSelection.instanceId,
+            });
         }
         const supportedRuntimeModes = snapshot?.supportedRuntimeModes;
         const cwd =

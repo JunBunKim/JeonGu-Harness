@@ -1191,7 +1191,7 @@ function isRetainedDependency(
   return (
     item.type === "run_interrupt_request" ||
     (item.type === "system_notice" &&
-      item.proposalCard?.decision === "pending" &&
+      (item.proposalCard?.decision ?? item.teamSetupProposal?.status) === "pending" &&
       !runs.some((run) => run.id === item.runId && run.status === "rolled_back")) ||
     ((item.type === "user_input_request" || item.type === "approval_request") &&
       pendingRequestIds.has(String(item.requestId)))

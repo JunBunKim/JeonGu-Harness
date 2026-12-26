@@ -121,6 +121,8 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.workflowsStart,
       WS_METHODS.workflowsAppendRoomNote,
       WS_METHODS.workflowsSetBotPaused,
+      WS_METHODS.workflowsStartSetupConsultation,
+      WS_METHODS.workflowsAllowSetupAdvisory,
       WS_METHODS.workflowsResume,
       WS_METHODS.workflowsCancel,
     ]) {
@@ -135,6 +137,7 @@ describe("RPC authorization scopes", () => {
     for (const method of [
       WS_METHODS.workflowsApplyTeamBlueprint,
       WS_METHODS.workflowsAcceptBotTeam,
+      WS_METHODS.workflowsAnswerTeamSetupProposal,
       WS_METHODS.workflowsRetireBot,
       WS_METHODS.workflowsRestoreRetiredBot,
     ]) {
@@ -203,6 +206,7 @@ it.effect("refuses to accept, retire or restore bots with an agent session's wid
   Effect.gen(function* () {
     const tested = [
       WS_METHODS.workflowsAcceptBotTeam,
+      WS_METHODS.workflowsAnswerTeamSetupProposal,
       WS_METHODS.workflowsRetireBot,
       WS_METHODS.workflowsRestoreRetiredBot,
     ] as const;
@@ -217,6 +221,7 @@ it.effect("refuses to accept, retire or restore bots with an agent session's wid
       Effect.provide(
         Layer.mergeAll(
           group.toLayerHandler(WS_METHODS.workflowsAcceptBotTeam, handled),
+          group.toLayerHandler(WS_METHODS.workflowsAnswerTeamSetupProposal, handled),
           group.toLayerHandler(WS_METHODS.workflowsRetireBot, handled),
           group.toLayerHandler(WS_METHODS.workflowsRestoreRetiredBot, handled),
           RpcAuthorization.layer(mcpClientScopes("full-access")),
@@ -225,7 +230,10 @@ it.effect("refuses to accept, retire or restore bots with an agent session's wid
     );
     const projectId = ProjectId.make("web");
     const accept = { projectId, settings: {}, expectedRevision: "", reviewedCheckFiles: [] };
+    const card = { projectId, originatingThreadId: ThreadId.make("t"), proposalId: "p" };
+    const answer = { ...card, action: "accept", expectedRevision: "" } as const;
     const refusals = yield* Effect.all([
+      Effect.flip(client[WS_METHODS.workflowsAnswerTeamSetupProposal](answer)),
       Effect.flip(client[WS_METHODS.workflowsAcceptBotTeam](accept)),
       Effect.flip(client[WS_METHODS.workflowsRetireBot]({ projectId, botId: "writer" })),
       Effect.flip(client[WS_METHODS.workflowsRestoreRetiredBot]({ projectId, archiveId: "a" })),

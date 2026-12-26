@@ -305,6 +305,7 @@ import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalW
 import * as HumanWorkflowApprovals from "./workflows/HumanWorkflowApprovals.ts";
 import * as WorkflowTeamRoom from "./jeongu/WorkflowTeamRoom.ts";
 import * as BotTeamAcceptance from "./jeongu/BotTeamAcceptance.ts";
+import * as SetupConsultations from "./jeongu/SetupConsultations.ts";
 import * as WorkflowTeamSetup from "./jeongu/WorkflowTeamSetup.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
@@ -3616,6 +3617,7 @@ const layerWsRpc = (
         const workflowTeamRoom = yield* WorkflowTeamRoom.WorkflowTeamRoom;
         const workflowTeamSetup = yield* WorkflowTeamSetup.WorkflowTeamSetup;
         const botTeams = yield* BotTeamAcceptance.BotTeamAcceptance;
+        const setupConsultations = yield* SetupConsultations.SetupConsultations;
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
@@ -4161,6 +4163,20 @@ const layerWsRpc = (
             botTeams.accept(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsSetBotPaused]: (input) =>
             botTeams.setBotPaused(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsStartSetupConsultation]: (input) =>
+            humanWorkflowApprovals
+              .startSetupConsultation(input, currentSessionId)
+              .pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsListSetupConsultations]: ({ projectId }) =>
+            setupConsultations.list(projectId).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsAllowSetupAdvisory]: ({ threadId }) =>
+            humanWorkflowApprovals
+              .allowSetupAdvisory(threadId, currentSessionId)
+              .pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsAnswerTeamSetupProposal]: (input) =>
+            humanWorkflowApprovals
+              .answerTeamSetupProposal(input, currentSessionId)
+              .pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsRetireBot]: (input) =>
             botTeams.retireBot(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsRestoreRetiredBot]: (input) =>
@@ -5424,6 +5440,7 @@ export const layer = Layer.unwrap(
     const workflowTeamRoom = yield* WorkflowTeamRoom.WorkflowTeamRoom;
     const workflowTeamSetup = yield* WorkflowTeamSetup.WorkflowTeamSetup;
     const botTeams = yield* BotTeamAcceptance.BotTeamAcceptance;
+    const setupConsultations = yield* SetupConsultations.SetupConsultations;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5484,6 +5501,7 @@ export const layer = Layer.unwrap(
                   Layer.succeed(WorkflowTeamRoom.WorkflowTeamRoom, workflowTeamRoom),
                   Layer.succeed(WorkflowTeamSetup.WorkflowTeamSetup, workflowTeamSetup),
                   Layer.succeed(BotTeamAcceptance.BotTeamAcceptance, botTeams),
+                  Layer.succeed(SetupConsultations.SetupConsultations, setupConsultations),
                 ),
               ),
               Layer.provide(

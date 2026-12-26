@@ -5765,6 +5765,34 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
     }
   });
 
+  it.effect("stores no secret an agent puts in a team settings proposal", () =>
+    Effect.gen(function* () {
+      const secret = `ghp_${"a1B2".repeat(9)}`;
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Set up my team");
+      const direct = {
+        summary: secret,
+        settings: { check: { args: ["--token", secret, "--password=a7~ z9", "--password=z9~"] } },
+      };
+      for (const [id, name, input] of [
+        ["direct", "mcp__t3-code__t3_propose_team_settings", direct],
+        [
+          "indirect",
+          "mcp__t3-code__tool_call",
+          { name: "t3_propose_team_settings", arguments: direct },
+        ],
+      ] as const) {
+        yield* h.claude.emitAndWait(F.assistantToolUse({ id, name, input }));
+        yield* h.claude.emitAndWait(F.toolResult({ toolUseId: id, content: `Refused ${secret}` }));
+      }
+      yield* h.finishTurn("Done");
+      const items = JSON.stringify(h.harness.eventsOf("turn_item.updated"));
+      assert.include(items, "[redacted]");
+      assert.notInclude(items, secret);
+      assert.notMatch(items, /a7~|z9/);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #15475 late MCP display metadata survives to completion alongside output images
   it.effect("keeps late MCP display metadata and tool output images through completion", () =>
     Effect.gen(function* () {

@@ -1835,6 +1835,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.workflowsInspectBotTeam,
       staleTimeMs: 0,
     }),
+    setupConsultations: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:setup-consultations",
+      tag: WS_METHODS.workflowsListSetupConsultations,
+      staleTimeMs: 0,
+    }),
     workflowSetupScan: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:scan-setup",
       tag: WS_METHODS.workflowsScanWorkspaceForSetup,
@@ -2313,6 +2318,23 @@ export function createServerEnvironmentAtoms<R, E>(
     acceptBotTeam: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:accept-bot-team",
       tag: WS_METHODS.workflowsAcceptBotTeam,
+      scheduler: workflowDefinitionScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
+      },
+    }),
+    startSetupConsultation: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:start-setup-consultation",
+      tag: WS_METHODS.workflowsStartSetupConsultation,
+    }),
+    allowSetupAdvisory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:allow-setup-advisory",
+      tag: WS_METHODS.workflowsAllowSetupAdvisory,
+    }),
+    answerTeamSetupProposal: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:answer-team-setup-proposal",
+      tag: WS_METHODS.workflowsAnswerTeamSetupProposal,
       scheduler: workflowDefinitionScheduler,
       concurrency: {
         mode: "serial",
