@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- the escapee poll runs outside the Effect runtime.
 import * as NodeModule from "node:module";
 
+import { PROCESS_LIST_FALLBACK_WARNING, readWindowsProcessParents } from "./windowsProcessTable.ts";
+
 // A single-executable server resolves packages on disk only through `require`.
 const requireForFfi = NodeModule.createRequire(import.meta.url);
 
@@ -14,9 +16,6 @@ const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 const SYNCHRONIZE = 0x0010_0000;
 const PROCESS_ACCESS =
   PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE;
-const TH32CS_SNAPPROCESS = 0x2;
-// PROCESSENTRY32W on 64-bit Windows: th32ProcessID at 8, th32ParentProcessID at 32.
-const PROCESS_ENTRY_SIZE = 568;
 const JOB_BASIC_ACCOUNTING = 1;
 // JOBOBJECT_EXTENDED_LIMIT_INFORMATION: LimitFlags at 16, ProcessMemoryLimit at 112,
 // JobMemoryLimit at 120, PeakProcessMemoryUsed at 128, PeakJobMemoryUsed at 136.
@@ -109,8 +108,13 @@ export interface WindowsJobNative {
   readonly hasExited: (process: bigint) => boolean;
   readonly terminateJob: (job: bigint) => void;
   readonly closeHandle: (handle: bigint) => void;
-  /** Every running process's parent pid, or undefined when the list cannot be read. */
-  readonly processParents: () => Map<number, number> | undefined;
+  /**
+   * Every running process's parent pid, or undefined when the list cannot be read. `onFallback`
+   * hears why whenever the fast list was unavailable and the slower snapshot was used.
+   */
+  readonly processParents: (
+    onFallback?: (reason: string) => void,
+  ) => Map<number, number> | undefined;
   readonly currentHandleCount: () => number | undefined;
 }
 
@@ -172,28 +176,6 @@ const callError = (funcName: string, args: ReadonlyArray<NativeArgument>) => {
 
 const validHandle = (handle: bigint) =>
   handle !== 0n && handle !== -1n && handle !== 0xffff_ffff_ffff_ffffn;
-
-/** Lists processes through one reused entry buffer. */
-const processParents = (): Map<number, number> | undefined => {
-  const snapshot = invoke(
-    KERNEL32,
-    "CreateToolhelp32Snapshot",
-    [TH32CS_SNAPPROCESS, 0],
-    "handle",
-  ) as bigint;
-  if (!validHandle(snapshot)) return undefined;
-  try {
-    const entry = Buffer.alloc(PROCESS_ENTRY_SIZE);
-    entry.writeUInt32LE(PROCESS_ENTRY_SIZE, 0);
-    const parents = new Map<number, number>();
-    if (!callOk(KERNEL32, "Process32FirstW", [snapshot, entry])) return undefined;
-    do parents.set(entry.readUInt32LE(8), entry.readUInt32LE(32));
-    while (callOk(KERNEL32, "Process32NextW", [snapshot, entry]));
-    return parents;
-  } finally {
-    invoke(KERNEL32, "CloseHandle", [snapshot], "i32");
-  }
-};
 
 let realNative: WindowsJobNative | undefined;
 
@@ -311,7 +293,7 @@ export function windowsJobNative(): WindowsJobNative {
     closeHandle: (handle) => {
       invoke(KERNEL32, "CloseHandle", [handle], "i32");
     },
-    processParents,
+    processParents: (onFallback) => readWindowsProcessParents(onFallback),
     currentHandleCount: () => {
       const count = Buffer.alloc(4);
       return callOk(KERNEL32, "GetProcessHandleCount", [CURRENT_PROCESS, count])
@@ -463,6 +445,11 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
       options.onWarning?.({ message, details });
     } catch {}
   };
+
+  const readParents = () =>
+    native.processParents((reason) =>
+      warn(PROCESS_LIST_FALLBACK_WARNING, { reason }, "process-list-fallback"),
+    );
 
   const closeQuietly = (handle: bigint) => {
     try {
@@ -691,7 +678,7 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     );
 
   const holdStockDescendants = (job: bigint, root: Tracked, rootPid: number, verify: boolean) => {
-    const listed = native.processParents();
+    const listed = readParents();
     if (listed === undefined && verify) missedStarted(rootPid, "could not read the process list");
     const parents = listed ?? new Map<number, number>();
     // With `verify`, the handles of held processes stay open until the pass ends, for parent checks.
@@ -871,7 +858,7 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
     tick += 1;
     let parents: Map<number, number> | undefined;
     try {
-      parents = native.processParents();
+      parents = readParents();
     } catch (error) {
       warn(
         "Could not read the process list to find escaped processes",
@@ -973,7 +960,7 @@ export function makeWindowsJobManager(options: WindowsJobManagerOptions = {}): W
       return;
     }
     try {
-      const parents = native.processParents();
+      const parents = readParents();
       if (parents === undefined)
         warn("Could not read the process list to find escaped processes", { pid }, "process-list");
       else discover(session, parents);

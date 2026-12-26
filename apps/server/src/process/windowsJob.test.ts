@@ -7,8 +7,13 @@ import * as NodePath from "node:path";
 import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeURL from "node:url";
 
+import { it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
+import * as TestClock from "effect/testing/TestClock";
+import * as FfiRs from "ffi-rs";
+import { afterAll, beforeAll, describe, expect, onTestFinished } from "vite-plus/test";
 
 import {
   ANTIGRAVITY_JOB_LIMITS,
@@ -23,6 +28,11 @@ import {
   windowsJobNative,
   windowsKillJob,
 } from "./windowsJob.ts";
+import {
+  NativeBinding,
+  readWindowsProcessParents,
+  readWindowsProcessTableNative,
+} from "./windowsProcessTable.ts";
 
 const MiB = 1024n * 1024n;
 const LIMITS = ANTIGRAVITY_JOB_LIMITS;
@@ -69,6 +79,8 @@ class FakeWindows implements WindowsJobNative {
   /** Snapshot rows that no longer name a live process (Toolhelp can list a pid that just exited). */
   readonly staleRows = new Map<number, number>();
   failSnapshot = false;
+  /** Why the fast process list was unavailable, when the slower snapshot answered instead. */
+  listFallback: string | undefined;
   setLimitsError = 0;
   assignError: ((process: FakeProcess, job: FakeJob) => number) | undefined;
   readonly throwOn = new Set<string>();
@@ -248,8 +260,9 @@ class FakeWindows implements WindowsJobNative {
     }
   }
 
-  processParents() {
+  processParents(onFallback?: (reason: string) => void) {
     this.hit("CreateToolhelp32Snapshot");
+    if (this.listFallback !== undefined) onFallback?.(this.listFallback);
     if (this.failSnapshot) return undefined;
     const parents = new Map<number, number>(this.staleRows);
     for (const process of this.processes.values()) {
@@ -583,6 +596,21 @@ describe("Windows job limits (modelled Win32)", () => {
     fake.failSnapshot = false;
     const alias = fake.spawn(root.pid, { foreign: true });
     manager.pollNow();
+    expect(trackedPids(session)).toContain(alias.pid);
+    session.end();
+  });
+
+  it("warns, rate-limited, when the slower process snapshot is in use, and still adopts", () => {
+    const fake = new FakeWindows();
+    const warnings: Array<WindowsJobWarning> = [];
+    const manager = fakeManager(fake, warnings);
+    const root = fake.spawn(1);
+    fake.listFallback = "NTSTATUS 0xc0000003";
+    const session = manager.hold(root.pid, { limits: LIMITS })!;
+    const alias = fake.spawn(root.pid, { foreign: true });
+    manager.pollNow();
+    manager.pollNow();
+    expect(warnings.map((warning) => warning.details)).toEqual([{ reason: "NTSTATUS 0xc0000003" }]);
     expect(trackedPids(session)).toContain(alias.pid);
     session.end();
   });
@@ -1276,6 +1304,187 @@ const killTree = (pid: number, handle: bigint) => {
     });
   } catch {}
 };
+
+interface ProcessRow {
+  readonly pid: number;
+  readonly ppid: number;
+  readonly name: string;
+}
+
+const LIST_ADDRESS = 0x2c6_d6f2_1000n;
+
+/** SYSTEM_BASICPROCESS_INFORMATION records as Windows 11 build 26200 writes them. */
+const processList = (rows: ReadonlyArray<ProcessRow>) => {
+  const sizes = rows.map(({ name }) => {
+    const capacity = name === "" ? 0 : Math.ceil((name.length * 2 + 2) / 8) * 8;
+    return { capacity, size: 48 + capacity };
+  });
+  const list = Buffer.alloc(sizes.reduce((total, { size }) => total + size, 0));
+  let offset = 0;
+  rows.forEach(({ pid, ppid, name }, index) => {
+    const { capacity, size } = sizes[index]!;
+    list.writeUInt32LE(index === rows.length - 1 ? 0 : size, offset);
+    list.writeBigUInt64LE(BigInt(pid), offset + 8);
+    list.writeBigUInt64LE(BigInt(ppid), offset + 16);
+    list.writeUInt16LE(name.length * 2, offset + 32);
+    list.writeUInt16LE(capacity, offset + 34);
+    if (name !== "") list.writeBigUInt64LE(LIST_ADDRESS + BigInt(offset + 48), offset + 40);
+    list.write(name, offset + 48, "utf16le");
+    offset += size;
+  });
+  return list;
+};
+
+const PROCESS_ROWS: ReadonlyArray<ProcessRow> = [
+  { pid: 4, ppid: 0, name: "System" },
+  { pid: 9000, ppid: 4, name: "pwsh.exe" },
+  { pid: 9001, ppid: 9000, name: "한글 node.exe" },
+];
+const SNAPSHOT_ROW: ProcessRow = { pid: 77, ppid: 4, name: "snapshot.exe" };
+const LISTED = processList([{ pid: 0, ppid: 0, name: "" }, ...PROCESS_ROWS]);
+/** The first record with a parent and a name, after the idle process and System. */
+const PWSH = 48 + 64;
+
+/** An ffi-rs whose class 252 answers with `respond` and whose Toolhelp snapshot has one process. */
+const fakeProcessBinding = (respond: () => { status?: number; list?: Buffer }) => {
+  const calls: Array<string> = [];
+  function load<
+    T extends FfiRs.FieldType,
+    E = undefined,
+    R extends boolean | undefined = undefined,
+  >(call: FfiRs.FFIParams<T, E, R>): ReturnType<typeof FfiRs.load<T, E, R>>;
+  function load(
+    call: FfiRs.FFIParams<FfiRs.FieldType, boolean | undefined, boolean | undefined>,
+  ): bigint | number | { value: number; errnoCode: number; errnoMessage: string } {
+    calls.push(call.funcName);
+    if (call.funcName === "NtQuerySystemInformation") {
+      const [infoClass, buffer, size, returned] = call.paramsValue;
+      expect(infoClass).toBe(252);
+      if (!Buffer.isBuffer(buffer) || !Buffer.isBuffer(returned)) throw new Error("bad arguments");
+      expect(size).toBe(buffer.length);
+      const { status = 0, list = Buffer.alloc(0) } = respond();
+      returned.writeUInt32LE(list.length);
+      if (status !== 0) return status;
+      if (list.length > buffer.length) return 0xc0000004;
+      list.copy(buffer);
+      return 0;
+    }
+    if (call.funcName === "CreateToolhelp32Snapshot") return 1n;
+    if (call.funcName === "CloseHandle") return 1;
+    const first = call.funcName === "Process32FirstW";
+    const entry = call.paramsValue[1];
+    if (first && Buffer.isBuffer(entry)) {
+      entry.writeUInt32LE(SNAPSHOT_ROW.pid, 8);
+      entry.writeUInt32LE(SNAPSHOT_ROW.ppid, 32);
+      entry.write(`${SNAPSHOT_ROW.name}\0`, 44, "utf16le");
+    }
+    return { value: first ? 1 : 0, errnoCode: first ? 0 : 18, errnoMessage: "" };
+  }
+  const binding: typeof FfiRs = { ...FfiRs, load };
+  const warnings: Array<unknown> = [];
+  return {
+    binding,
+    warnings,
+    count: (name: string) => calls.filter((call) => call === name).length,
+    table: readWindowsProcessTableNative().pipe(
+      Effect.provideService(NativeBinding, binding),
+      Effect.provideService(HostProcess.Platform, "win32"),
+      Effect.provideService(HostProcess.Architecture, "x64"),
+      Effect.provide(Logger.layer([Logger.make(({ message }) => warnings.push(message))])),
+    ),
+  };
+};
+
+describe("Windows process list (modelled Win32)", () => {
+  it.effect("walks class 252 records into names and parents, growing one buffer to fit", () =>
+    Effect.gen(function* () {
+      // Larger than any starting buffer, so the first call answers STATUS_INFO_LENGTH_MISMATCH.
+      const many = Array.from({ length: 20_000 }, (_, index) => ({
+        pid: 10_000 + index * 4,
+        ppid: 9000,
+        name: "node.exe",
+      }));
+      let list = processList([...PROCESS_ROWS, ...many]);
+      const fake = fakeProcessBinding(() => ({ list }));
+      expect(yield* fake.table).toEqual([...PROCESS_ROWS, ...many]);
+      const grown = fake.count("NtQuerySystemInformation");
+      expect(grown).toBeGreaterThan(1);
+
+      // The grown buffer still holds the longer list; only what this call returned is read.
+      list = LISTED;
+      expect(yield* fake.table).toEqual(PROCESS_ROWS);
+      const reasons: Array<string> = [];
+      expect(readWindowsProcessParents((reason) => reasons.push(reason), fake.binding)).toEqual(
+        new Map(PROCESS_ROWS.map(({ pid, ppid }) => [pid, ppid])),
+      );
+      expect(fake.count("NtQuerySystemInformation")).toBe(grown + 2);
+      expect(fake.count("CreateToolhelp32Snapshot")).toBe(0);
+      expect(reasons).toEqual([]);
+      expect(fake.warnings).toEqual([]);
+    }),
+  );
+
+  const corrupt = (change: (list: Buffer) => void) => {
+    const list = Buffer.from(LISTED);
+    change(list);
+    return list;
+  };
+  it.effect.each<[string, { status?: number; list?: Buffer }]>([
+    ["a failed status", { status: 0xc0000022 }],
+    ["a size that never fits", { status: 0xc0000004 }],
+    ["an empty list", {}],
+    ["only the idle process", { list: processList([{ pid: 0, ppid: 0, name: "" }]) }],
+    ["a truncated record", { list: LISTED.subarray(0, PWSH + 40) }],
+    ["a next offset inside its own record", { list: corrupt((l) => l.writeUInt32LE(8, PWSH)) }],
+    ["a next offset past the end", { list: corrupt((l) => l.writeUInt32LE(0xfffffff8, PWSH)) }],
+    ["a pid wider than 32 bits", { list: corrupt((l) => l.writeUInt32LE(1, PWSH + 12)) }],
+    ["an odd name length", { list: corrupt((l) => l.writeUInt16LE(15, PWSH + 32)) }],
+    ["a name longer than its capacity", { list: corrupt((l) => l.writeUInt16LE(26, PWSH + 32)) }],
+    [
+      "a name running past its record",
+      {
+        list: corrupt((l) => {
+          l.writeUInt16LE(400, PWSH + 32);
+          l.writeUInt16LE(400, PWSH + 34);
+        }),
+      },
+    ],
+    [
+      "a name stored elsewhere",
+      { list: corrupt((l) => l.writeBigUInt64LE(LIST_ADDRESS, PWSH + 40)) },
+    ],
+  ])("uses the Toolhelp snapshot and warns once a minute on %s", ([, response]) =>
+    Effect.gen(function* () {
+      const fake = fakeProcessBinding(() => response);
+      expect(yield* fake.table).toEqual([SNAPSHOT_ROW]);
+      expect(yield* fake.table).toEqual([SNAPSHOT_ROW]);
+      expect(fake.warnings).toHaveLength(1);
+      yield* TestClock.adjust("1 minute");
+      yield* fake.table;
+      expect(fake.warnings).toHaveLength(2);
+      const reasons: Array<string> = [];
+      expect(readWindowsProcessParents((reason) => reasons.push(reason), fake.binding)).toEqual(
+        new Map([[SNAPSHOT_ROW.pid, SNAPSHOT_ROW.ppid]]),
+      );
+      expect(reasons).toHaveLength(1);
+    }),
+  );
+
+  it.effect.each([
+    { status: 0xc0000002, queries: 1 },
+    { status: 0xc0000003, queries: 1 },
+    { status: 0xc0000022, queries: 3 },
+  ])(
+    "after status $status asks for class 252 $queries time(s) in three reads",
+    ({ status, queries }) =>
+      Effect.gen(function* () {
+        const fake = fakeProcessBinding(() => ({ status }));
+        for (let read = 0; read < 3; read++) expect(yield* fake.table).toEqual([SNAPSHOT_ROW]);
+        expect(fake.count("NtQuerySystemInformation")).toBe(queries);
+        expect(fake.count("CreateToolhelp32Snapshot")).toBe(3);
+      }),
+  );
+});
 
 describe("multi-GiB check guard", () => {
   it("needs room for the whole attempted commit plus a reserve, so only the job can refuse it", () => {
