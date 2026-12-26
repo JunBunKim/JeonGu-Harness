@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as Api from "../workflows/api.ts";
 import { RunContext, workflow } from "../workflows/workflow.ts";
 import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import * as WorkflowEngine from "../workflows/WorkflowEngine.ts";
@@ -63,12 +64,18 @@ it.effect("BU-6b2b: promoteStagedReviewOutputs verifies, backs up, rolls back, r
   const tmp = NodeFS.realpathSync(NodeFS.mkdtempSync(j(NodeOS.tmpdir(), "bu6b2b-promote-")));
   const [oLink, oRen, oStat, oRm] = [pfs.link, pfs.rename, pfs.stat, pfs.rm];
   let doneHit = false;
+  let before: unknown;
+  const tree = () =>
+    NodeFS.readdirSync(tmp, { recursive: true, withFileTypes: true }).map((x) => {
+      const p = j(x.parentPath, x.name);
+      return [p, NodeFS.lstatSync(p).mtimeMs, x.isFile() ? NodeFS.readFileSync(p, "utf8") : null];
+    });
   const def = workflow(
     "promote-suite",
     { version: 1, payload: Schema.Struct({ mode: Schema.String }), returns: Schema.Json },
     ({ mode }) =>
       Effect.gen(function* () {
-        const { runId } = yield* RunContext;
+        const { runId, store } = yield* RunContext;
         const [seed, st] = [`.seeded-${runId}`, `.jeongu/bot-staging/${runId}`];
         const walRel = `${st}/.promote-${sha("promote-staged").slice(0, 12)}.json`;
         const first = !ex(tmp, seed);
@@ -257,6 +264,54 @@ it.effect("BU-6b2b: promoteStagedReviewOutputs verifies, backs up, rolls back, r
             };
           return { promoted: (yield* promo(rev, rd(tmp, seed))).promoted };
         }
+        if (mode.startsWith("cutOff")) {
+          const fs3 = [1, 2, 3].map((n) => `${mode}-${n}.txt`);
+          const rev = mkRev(tmp, runId, fs3);
+          if (first) {
+            put(tmp, Object.fromEntries(fs3.map((f) => [`${st}/${f}`, `new ${f}`])));
+            const ap = yield* dig(rev);
+            // One file replaced, one whose original is only in the backup, and one new file placed.
+            const [bak, wal] = mkWal(
+              ap,
+              fs3.map((f, i) => ({
+                s: `${st}/${f}`,
+                d: `drafts/${f}`,
+                h: sha(`new ${f}`),
+                ...(mode === "cutOffNoHash" ? {} : { exp: i < 2 ? sha(`orig ${f}`) : null }),
+                st: i === 1 ? 1 : 2,
+              })),
+            );
+            if (mode === "cutOffBlocked") {
+              const { s, h } = wal.entries[1]!;
+              wal.entries[1] = { s, d: `drafts/${mode}-dir/2.txt`, h: h! };
+              put(tmp, { [`drafts/${mode}-dir`]: "owner file" });
+            }
+            for (const i of [0, 2])
+              wal.entries[i]!.own = snapOwn(".snap-cut", fs3[i]!, `new ${fs3[i]}`);
+            for (const f of fs3.slice(0, 2)) put(tmp, { [`${bak}/drafts/${f}`]: `orig ${f}` });
+            if (mode === "cutOffNoHash") put(tmp, { [`${bak}/drafts/${fs3[0]}`]: "" });
+            if (mode === "cutOffNoHash" || mode === "cutOffLost")
+              NodeFS.unlinkSync(j(tmp, `${bak}/drafts/${fs3[1]}`));
+            if (mode === "cutOffLost") NodeFS.unlinkSync(j(tmp, `${bak}/drafts/${fs3[0]}`));
+            if (mode === "cutOffEdited") put(tmp, { [`drafts/${fs3[0]}`]: "owner edit" });
+            put(tmp, { [seed]: ap, [walRel]: JSON.stringify(wal) });
+            if (mode !== "cutOffFreshRoots")
+              yield* store.stepStarted(runId, "promote-staged", "step");
+            if (mode === "cutOff")
+              pfs.rename = (async (a, b) =>
+                String(a).endsWith(fs3[0]!)
+                  ? Promise.reject(errOf("EBUSY"))
+                  : oRen(a, b)) as typeof oRen;
+          }
+          const other = j(tmp, "other-project");
+          put(other, { [`drafts/${fs3[0]}`]: "another project" });
+          before = tree();
+          return (yield* Api.promoteStagedReviewOutputs({
+            projectRoot: tmp,
+            review: mode.endsWith("Roots") ? { ...rev, projectRoot: other } : rev,
+            approvedRevisionHash: rd(tmp, seed),
+          })) as unknown as Schema.Json;
+        }
         if (mode === "holdSubj") {
           const rev = mkRev(tmp, runId, ["h1.txt"]);
           if (first) {
@@ -386,6 +441,55 @@ it.effect("BU-6b2b: promoteStagedReviewOutputs verifies, backs up, rolls back, r
       const rec = yield* go("recover");
       eq([rec.run.status, ...two("rec1.txt", "rec2.txt")], ["completed", "rec-new-1", "rec-new-2"]);
       eq((yield* go("unsafe")).run.result, { code: "UNSAFE_PATH" });
+
+      // What workflows get now: a delivery cut off by a restart is undone, never finished.
+      const cut = yield* go("cutOff");
+      eq([cut.run.status, r("cutOff-2.txt")], ["paused", "orig cutOff-2.txt"]);
+      pfs.rename = oRen;
+      yield* w.resume(cut.runId);
+      const undone = yield* w.waitFor(cut.runId, (x) => x.endedAt !== null);
+      eq(
+        [undone.status, ...two("cutOff-1.txt", "cutOff-2.txt"), e("cutOff-3.txt")],
+        ["stopped", "orig cutOff-1.txt", "orig cutOff-2.txt", false],
+      );
+      assert.include(undone.detail ?? "", "your files are as they were");
+      eq(rd(tmp, `.jeongu/bot-staging/${cut.runId}/cutOff-1.txt`), "new cutOff-1.txt");
+      const edited = yield* go("cutOffEdited");
+      const kept = `.jeongu/bot-backup/${edited.runId}-replaced`;
+      eq(
+        [edited.run.status, ...two("cutOffEdited-1.txt", "cutOffEdited-2.txt")],
+        ["stopped", "owner edit", "orig cutOffEdited-2.txt"],
+      );
+      eq(rd(tmp, `${kept}/drafts/cutOffEdited-1.txt`), "orig cutOffEdited-1.txt");
+      assert.include(edited.run.detail ?? "", `drafts/cutOffEdited-1.txt (copies are in ${kept}`);
+
+      // No hash to check a truncated or missing backup against, then a hash and no backup.
+      for (const mode of ["cutOffNoHash", "cutOffLost"]) {
+        const { run, runId } = yield* go(mode);
+        eq([run.status, r(`${mode}-1.txt`)], ["stopped", `new ${mode}-1.txt`]);
+        eq([e(`${mode}-2.txt`), e(`${mode}-3.txt`)], [false, mode === "cutOffNoHash"]);
+        assert.notInclude(run.detail ?? "", "as they were");
+        for (const f of [`${mode}-1.txt`, `${mode}-2.txt`]) {
+          const at = `.jeongu/bot-backup/${runId}-replaced/drafts/${f}`;
+          assert.include(run.detail ?? "", `could not undo all of it. Check`);
+          assert.include(run.detail ?? "", `drafts/${f} (any original is ${at})`);
+        }
+      }
+      // The next file's folder became a file: only that one is left, and the proven one goes back.
+      const { run: blocked, runId: blockedId } = yield* go("cutOffBlocked");
+      eq(
+        [blocked.status, ...two("cutOffBlocked-1.txt", "cutOffBlocked-dir")],
+        ["stopped", "orig cutOffBlocked-1.txt", "owner file"],
+      );
+      assert.include(blocked.detail ?? "", "Check drafts/cutOffBlocked-dir/2.txt (any original is");
+      const journal = `.promote-${sha("promote-staged").slice(0, 12)}.json`;
+      const { failed } = JSON.parse(rd(tmp, `.jeongu/bot-staging/${blockedId}/${journal}`));
+      eq(failed[0], "ROLLBACK_INCOMPLETE");
+      // A review of another project, before and during a delivery: neither folder changes.
+      for (const mode of ["cutOffFreshRoots", "cutOffRoots"]) {
+        const { run } = yield* go(mode);
+        eq([run.status, tree()], ["stopped", before]);
+      }
     }),
   ).pipe(
     Effect.ensuring(

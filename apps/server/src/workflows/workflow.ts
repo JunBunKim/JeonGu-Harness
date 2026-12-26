@@ -50,6 +50,7 @@ import {
   type WorkflowStepAuditRecord,
   WorkflowStepAuditStore,
 } from "../jeongu/workflowStepAudit.ts";
+import { deliveryEndReason } from "../jeongu/workflowDeliveryReason.ts";
 import { isReservedWorkflowTag } from "../jeongu/workflowReservedTags.ts";
 
 /** A step that could not be completed. Its run is paused until someone resumes it. */
@@ -1270,6 +1271,13 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
               value: null,
               reason: stopped.reason,
             }),
+        }),
+        // No retry can deliver a draft, so a refusal ends the run where another failure pauses it.
+        Effect.catchCause((cause) => {
+          const reason = deliveryEndReason(Cause.squash(cause), runId);
+          return reason === undefined
+            ? Effect.failCause(cause)
+            : Effect.succeed<typeof Outcome.Type>({ outcome: "stopped", value: null, reason });
         }),
         // A step like any other: a cleanup that fails pauses the run, and resuming tries it again.
         Effect.tap((ended) =>

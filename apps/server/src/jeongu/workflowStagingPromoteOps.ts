@@ -172,7 +172,10 @@ export const inspectActiveWal = async (r: string, stageAbs: string, prev: C.Prom
     } else if (t.st === 1 && !t.own && t.exp === undefined && dSt) {
       // An intent alone can resume promotion but cannot authorize moving the destination back.
       touched.push([t, t.h ?? "", null, false, t.exp]);
-    } else if (dSt !== undefined && !(await originalIntact(r, t).catch(() => false))) {
+    } else if (
+      dSt !== undefined &&
+      !(await originalIntact(r, t).catch((e) => (S.isTeamErr(e) ? false : Promise.reject(e))))
+    ) {
       partial.add(t.d);
     }
   }
@@ -253,6 +256,8 @@ export const rollbackPromotion = async (
   const { r, stageAbs, walAbs, id } = ctx;
   let rb: string | null = null;
   const inc: string[] = [];
+  // A locked or unreadable file, which a later try may still put back.
+  let io: unknown;
   const originals = new Map<string, string>();
   for (const [t, h, bRel, owned, exp] of [...pl].reverse()) {
     if (!owned) continue;
@@ -298,6 +303,7 @@ export const rollbackPromotion = async (
         } else if (bak) await restoreExcl(bak, dstAbs, bh);
       }
     } catch (re) {
+      if (!S.isTeamErr(re)) io = re;
       inc.push(
         S.isTeamErr(re) && (re.code === "ROLLBACK_INCOMPLETE" || re.code === "UNSAFE_PATH")
           ? re.subject
@@ -321,7 +327,8 @@ export const rollbackPromotion = async (
         if (bak && expected === undefined) expected = await hf(await S.walk(r, bRel, "fopt"));
         if (!(await originalIntact(r, t, expected))) inc.push(t.d);
       }
-    } catch {
+    } catch (re) {
+      if (!S.isTeamErr(re)) io = re;
       inc.push(t.d);
     }
   }
@@ -330,11 +337,13 @@ export const rollbackPromotion = async (
   const base = bad ? [...(isInc ? [te.subject] : []), ...inc].join(",") : (te?.subject ?? id);
   const baks = [rep, rb].filter(Boolean).join(",");
   const s = baks ? `${base} [backup:${baks}]` : base;
+  // The journal stays open, so running this again carries on from here.
+  if (io !== undefined) throw err("PROMOTE_FAILED", s, io);
   const verdict = C.TERMINAL_PROMOTE_CODES.has(code) ? { failed: [code, s] } : { rolledBack: true };
   try {
     await S.writePtr(walAbs, { ...wal, ...verdict });
   } catch (cause) {
-    throw err("ROLLBACK_INCOMPLETE", `${NodePath.basename(walAbs)},${s}`, cause);
+    throw err("PROMOTE_FAILED", `${NodePath.basename(walAbs)},${s}`, cause);
   }
   if (!bad) await cleanSnapsBestEffort(stageAbs, wal.entries);
   throw bad || rep || rb ? err(code, s, e) : e;

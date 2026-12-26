@@ -177,11 +177,19 @@ function runGeneratedWorkflow(wfFile: string, projectId: ProjectId, gitRoot: str
     yield* wf.answer(run.runId, "review-r1", { choice: "Approve" }, who, {
       revisionHash: req.revisionHash!,
     });
-    const done = yield* wf.waitFor(run.runId, (r) => r.status === "completed");
+    const done = yield* wf.waitFor(run.runId, (r) => r.endedAt !== null || r.status === "paused");
+    assert.include(done.detail ?? "", "JeonGu no longer places Bot drafts in your project.");
+    eq(
+      [
+        NodeFS.existsSync(path.join(gitRoot, "drafts/posts/post.md")),
+        NodeFS.readFileSync(path.join(gitRoot, `.jeongu/bot-staging/${run.runId}/post.md`), "utf8"),
+      ],
+      [false, "Published launch draft\n"],
+    );
     eq(
       [done.status, starts.map(([s, p, ro]) => `${s}:${p}:${ro}`), starts[1]?.[3]],
       [
-        "completed",
+        "stopped",
         [
           `coordinator:${projectId}:true`,
           `maker-r1:${projectId}:false`,
@@ -302,7 +310,6 @@ describe("WorkflowTeamSetup", () => {
       const wfFile = j(base, "alpha-app-team.ts");
       yield* wr(wfFile, savedDefs.get("alpha-app-team.ts") ?? "");
       yield* runGeneratedWorkflow(wfFile, pGit, gitRoot);
-      assert.equal(yield* rd(j(gitRoot, "drafts", "posts", "post.md")), "Published launch draft\n");
 
       const [badRoot, pBad] = [j(base, "Bad Target"), ProjectId.make("p:bad")];
       roots[pBad] = badRoot;
