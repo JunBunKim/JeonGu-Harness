@@ -77,6 +77,7 @@ import {
   codexRpcError,
   codexTransportError,
   makeFakeCodexClient,
+  type FakeCodexClientController,
   type FakeCodexClientOptions,
 } from "./CodexFakeClient.ts";
 
@@ -3642,6 +3643,106 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
         };
         assert.equal(unreadStart.config?.["features.async_compaction"], true);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  // Every thread's messages share one reader, so a wait for a turn that never comes stops them all.
+  it.effect.each([
+    {
+      late: "usage replayed on resume",
+      send: (controller: FakeCodexClientController, turn: { threadId: string; turnId: string }) => {
+        const usage = {
+          totalTokens: 1_000,
+          inputTokens: 900,
+          cachedInputTokens: 0,
+          outputTokens: 100,
+          reasoningOutputTokens: 0,
+        };
+        return controller.emitNotification("thread/tokenUsage/updated", {
+          ...turn,
+          tokenUsage: { total: usage, last: usage, modelContextWindow: 200_000 },
+        });
+      },
+    },
+    {
+      late: "reasoning",
+      send: (controller: FakeCodexClientController, turn: { threadId: string; turnId: string }) =>
+        controller.emitItem({
+          phase: "completed",
+          ...turn,
+          item: { type: "reasoning", id: "late-reasoning", summary: ["Late."], content: [] },
+        }),
+    },
+    {
+      late: "streamed text",
+      send: (controller: FakeCodexClientController, turn: { threadId: string; turnId: string }) =>
+        controller
+          .emitNotification("item/agentMessage/delta", { ...turn, itemId: "late", delta: "Late." })
+          .pipe(
+            Effect.andThen(TestClock.adjust("50 millis")),
+            Effect.andThen(
+              controller.emitNotification("item/agentMessage/delta", {
+                ...turn,
+                itemId: "late",
+                delta: " Later.",
+              }),
+            ),
+          ),
+    },
+  ])("handles the next message at once after a finished turn's late $late", ({ send }) =>
+    Effect.gen(function* () {
+      const finished = { threadId: "", turnId: "" };
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "late-message",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) => {
+            Object.assign(finished, { threadId, turnId });
+            return controller.completeTurn({ threadId, turnId, status: "completed" });
+          },
+        },
+      });
+      yield* thread.turn("Finish this turn.");
+
+      const handled = yield* send(controller, finished).pipe(
+        Effect.as("handled"),
+        Effect.raceFirst(
+          Effect.yieldNow.pipe(Effect.repeat({ times: 200 }), Effect.as("still waiting")),
+        ),
+      );
+      assert.equal(handled, "handled");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps an item that arrives together with the turn/start reply", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "item-with-start-reply",
+        client: {
+          onRequest: (method, _params, ctrl, fallback) =>
+            method === "turn/start"
+              ? fallback().pipe(
+                  Effect.tap(() =>
+                    ctrl
+                      .emitCommand({
+                        threadId: "fake-codex-thread-1",
+                        turnId: "fake-codex-turn-1",
+                        id: "first-command",
+                        command: "ls",
+                        status: "completed",
+                      })
+                      .pipe(Effect.forkDetach({ startImmediately: true })),
+                  ),
+                )
+              : fallback(),
+        },
+      });
+      yield* thread.turn("List the files.");
+
+      assert.isTrue(
+        harness
+          .eventsOf("turn_item.updated")
+          .some((event) => event.turnItem.nativeItemRef?.nativeId === "first-command"),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("compacts at T3's limit unless the user's config decides", () =>
