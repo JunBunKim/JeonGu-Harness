@@ -1,18 +1,27 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 defers gt-react translations until post-release
+import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BotQuickDmPin } from "@t3tools/contracts/settings";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 import * as Atom from "effect/reactivity/Atom";
 import { useState } from "react";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
-import { useEnvironmentQuery } from "../../state/query";
 import { isBotProfileProblem, parseBotProfile, sortTeam } from "../team/team.logic";
-import type { TeamPlace } from "../team/useProjectTeams";
+import {
+  LIVE_TEAM_FILES,
+  listTeamFolders,
+  TEAM_READ_FAILED,
+  type TeamPlace,
+} from "../team/useProjectTeams";
 import { Button } from "../ui/button";
 import {
   DialogAction,
@@ -25,14 +34,13 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import * as Home from "./jeonguBotsHome.logic";
-import {
-  projectTileMonogram,
-  scopeAccent,
-  type ScopeRailProjectSource,
-} from "./jeonguScopeRail.logic";
+import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
+import { SpecialistErrRow } from "./JeonGuSpecialistReadOnlyThread";
+import { useBotComputers } from "./useBotsEnabled";
 
 type Workspace = TeamPlace & { key: string; project: string; label: string };
 
+/** The profile, its path when it cannot be read, or null when the folder is not a bot's. */
 function readProfile({ environmentId, cwd }: TeamPlace, folder: string) {
   const relativePath = `${folder}/profile.json`;
   const query = projectEnvironment.readFile({
@@ -41,37 +49,34 @@ function readProfile({ environmentId, cwd }: TeamPlace, folder: string) {
   });
   return awaitAtomResult(appAtomRegistry, query, { refresh: true }).pipe(
     Effect.map((file) => {
-      if (file.exists === false || file.truncated) return null;
-      const profile = parseBotProfile(file.contents, relativePath);
-      return isBotProfileProblem(profile) ? null : profile;
+      if (file.exists === false) return null;
+      const profile = file.truncated ? null : parseBotProfile(file.contents, relativePath);
+      return profile === null || isBotProfileProblem(profile) ? relativePath : profile;
     }),
-    Effect.orElseSucceed(() => null),
+    Effect.orElseSucceed(() => relativePath),
   );
 }
 
 const readTeam = Effect.fn("QuickDmPinDialog.readTeam")(function* (workspace: Workspace) {
   const { environmentId, cwd } = workspace;
-  const query = projectEnvironment.listEntries({
-    environmentId,
-    input: { cwd, directoryPath: "team" },
-  });
-  const listing = yield* awaitAtomResult(appAtomRegistry, query, { refresh: true }).pipe(
-    Effect.orElseSucceed(() => null),
-  );
-  const folders = listing?.entries.filter((e) => e.kind === "directory" && !e.ignored) ?? [];
-  const profiles = yield* Effect.forEach(folders, (folder) => readProfile(workspace, folder.path), {
+  const folders = yield* listTeamFolders(LIVE_TEAM_FILES, workspace);
+  const profiles = yield* Effect.forEach(folders, (folder) => readProfile(workspace, folder), {
     concurrency: 2,
   });
-  const bots = sortTeam(profiles.filter((bot) => bot !== null)).map(({ id, name, job }) => ({
+  const unreadable = profiles.filter((bot) => typeof bot === "string");
+  const problem = unreadable.length > 0 ? `Profile unreadable: ${unreadable.join(", ")}` : null;
+  const found = profiles.filter((bot) => bot !== null && typeof bot !== "string");
+  const bots = sortTeam(found).map(({ id, name, job }) => ({
     pin: { environmentId, workspaceRoot: cwd, botId: id },
     name,
     job,
   }));
-  return { ...workspace, bots };
+  return { ...workspace, bots, problem };
 });
 
 function teamScan(
-  groups: readonly ScopeRailProjectSource[],
+  groups: readonly SidebarProjectSnapshot[],
+  labels: ReadonlyMap<string, ProjectLabel>,
   environments: ReturnType<typeof useEnvironments>["presentationById"],
 ) {
   const workspaces = new Map<string, Workspace>();
@@ -83,17 +88,29 @@ function teamScan(
       if (member.archivedAt != null || member.isScratch || env?.connection.phase !== "connected")
         continue;
       const key = JSON.stringify([environmentId, normalizeProjectPathForComparison(cwd)]);
+      const label = labels.get(group.projectKey);
+      const name = Home.checkoutName(label, environmentId, cwd, env.entry.target.label);
       workspaces.set(key, {
         key,
         project: group.displayName,
-        label: `${env.entry.target.label} · ${cwd}`,
+        label: `${name} · ${cwd}`,
         environmentId,
         cwd,
       });
     }
   }
-  return Atom.make(Effect.forEach([...workspaces.values()], readTeam, { concurrency: 4 })).pipe(
-    Atom.setIdleTTL(0),
+  // One read per project, so a project that failed is retried alone.
+  const permits = Semaphore.makeUnsafe(4);
+  const reads = [...workspaces.values()].map((workspace) => {
+    const read = readTeam(workspace).pipe(
+      Effect.catch(({ message }) =>
+        Effect.succeed({ ...workspace, bots: [], problem: `${TEAM_READ_FAILED} ${message}` }),
+      ),
+    );
+    return Atom.make(permits.withPermit(read)).pipe(Atom.setIdleTTL(0));
+  });
+  return Atom.make((get) =>
+    reads.map((read) => ({ result: get(read), retry: () => appAtomRegistry.refresh(read) })),
   );
 }
 
@@ -155,16 +172,28 @@ function PinRow({
   );
 }
 
-export function JeonGuQuickDmPinDialog({ groups }: { groups: readonly ScopeRailProjectSource[] }) {
+export function JeonGuQuickDmPinDialog({
+  groups,
+  labels,
+}: {
+  groups: readonly SidebarProjectSnapshot[];
+  labels: ReadonlyMap<string, ProjectLabel>;
+}) {
   const { presentationById } = useEnvironments();
   const pins = useClientSettings((s) => s.botQuickDmPins);
   // Snapshot connected workspaces once per opening so sidebar updates never restart the scan.
-  const [scan] = useState(() => teamScan(groups, presentationById));
-  const { data, error } = useEnvironmentQuery(scan);
-  const teams = data?.filter((team) => team.bots.length > 0) ?? [];
+  const [scan] = useState(() => teamScan(groups, labels, presentationById));
+  const reads = useAtomValue(scan);
+  const teams = reads.flatMap(({ result, retry }) =>
+    result._tag === "Success" && (result.value.bots.length > 0 || result.value.problem)
+      ? [{ ...result.value, retry }]
+      : [],
+  );
+  const computers = useBotComputers();
   const discovered = teams.flatMap((team) => team.bots.map((bot) => bot.pin));
   const unavailable = pins.filter((pin) => !Home.isBotQuickDmPinned(discovered, pin));
-  const loading = !data && !error;
+  const envLabel = (id: EnvironmentId) => presentationById.get(id)?.entry.target.label ?? id;
+  const loading = reads.some(({ result }) => result._tag === "Initial");
   return (
     <DialogPopup>
       <DialogHeader>
@@ -179,20 +208,23 @@ export function JeonGuQuickDmPinDialog({ groups }: { groups: readonly ScopeRailP
             Scanning active project teams…
           </p>
         )}
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        {data && teams.length === 0 && (
+        {!loading && teams.length === 0 && (
           <p className="text-sm text-muted-foreground">
-            No configured bot teams found. Open Setup to create a team.
+            {reads.length > 0
+              ? "No bot teams found on the connected computers. Open Setup to create a team."
+              : (Home.computersNotice(computers) ??
+                (computers.projects === "loading"
+                  ? "Loading your projects…"
+                  : "No projects were open when this list was made. Close it and open it again."))}
           </p>
         )}
         {teams.map((team) => (
           <section key={team.key} className="space-y-1.5">
             <h3 className="wrap-anywhere text-sm font-semibold">{team.project}</h3>
             <p className="wrap-anywhere text-xs text-muted-foreground">{team.label}</p>
+            {team.problem && (
+              <SpecialistErrRow msg={team.problem} onRetry={team.retry} cls="wrap-anywhere" />
+            )}
             {team.bots.map(({ pin, name, job }) => (
               <PinRow
                 key={pin.botId}
@@ -210,20 +242,16 @@ export function JeonGuQuickDmPinDialog({ groups }: { groups: readonly ScopeRailP
             <h3 className="text-sm font-semibold">
               {loading ? "Pinned" : "Offline or unavailable"}
             </h3>
-            {unavailable.map((pin) => {
-              const env = presentationById.get(pin.environmentId);
-              const detail = `${env?.entry.target.label ?? pin.environmentId} · ${pin.workspaceRoot}`;
-              return (
-                <PinRow
-                  key={JSON.stringify([pin.environmentId, pin.workspaceRoot, pin.botId])}
-                  pin={pin}
-                  name={pin.botId}
-                  detail={detail}
-                  context={detail}
-                  pinned
-                />
-              );
-            })}
+            {Home.describePins(unavailable, groups, labels, envLabel).map(({ pin, detail }) => (
+              <PinRow
+                key={JSON.stringify([pin.environmentId, pin.workspaceRoot, pin.botId])}
+                pin={pin}
+                name={pin.botId}
+                detail={detail}
+                context={detail}
+                pinned
+              />
+            ))}
           </section>
         )}
       </DialogPanel>

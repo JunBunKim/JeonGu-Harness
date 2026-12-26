@@ -13,6 +13,8 @@ import {
   derivePhysicalProjectKey,
   isRepositoryRootProject,
   isSubfolderOfRepositoryGroup,
+  describeCheckout,
+  labelProjects,
   resolveGroupDefaultProject,
   resolveScratchProjectScopeKey,
   type ProjectGroupingSettings,
@@ -451,5 +453,122 @@ describe("project pins and archives", () => {
     const partial = group({ ...local, pinnedAt: at, archivedAt: at }, other);
     expect(partial).toMatchObject({ pinned: true, archived: false });
     expect(group({ ...local, archivedAt: at }, { ...other, archivedAt: at }).archived).toBe(true);
+  });
+});
+
+describe("labelProjects", () => {
+  const at = (computer: string, workspaceRoot: string, id = computer) => ({
+    environmentId: EnvironmentId.make(id),
+    environmentLabel: computer,
+    workspaceRoot,
+  });
+  const named = (displayName: string, ...memberProjects: ReturnType<typeof at>[]) => ({
+    displayName,
+    archived: false,
+    memberProjects,
+  });
+
+  it.each([
+    [
+      "two computers",
+      [named("Site", at("Office", "C:\\Site")), named("site", at("Laptop", "C:\\Site"))],
+      ["Site (Office)", "site (Laptop)"],
+    ],
+    [
+      "folders on one computer",
+      [
+        named("Site", at("Office", "C:\\clients\\acme\\web\\Site")),
+        named("Site", at("Office", "C:\\clients\\beta\\web\\Site")),
+        named("Site", at("Office", "C:\\Site")),
+        named("Site", at("Office", "D:\\Site")),
+      ],
+      ["acme\\web", "beta\\web", "C:\\", "D:\\"].map((folder) => `Site (Office · ${folder})`),
+    ],
+    [
+      "different sets of three computers",
+      [
+        named("Site", at("A", "/Site"), at("B", "/Site"), at("C", "/Site")),
+        named("Site", at("D", "/Site"), at("E", "/Site"), at("F", "/Site")),
+      ],
+      ["Site (A + 2 more)", "Site (D + 2 more)"],
+    ],
+    [
+      "the same three computers",
+      ["one", "two"].map((dir) =>
+        named("Site", ...["A", "B", "C"].map((computer) => at(computer, `/${dir}/Site`))),
+      ),
+      ["Site (A + 2 more · one)", "Site (A + 2 more · two)"],
+    ],
+    [
+      "two computers with one name and one path",
+      [named("Site", at("PC", "/Site", "pc-1")), named("Site", at("PC", "/Site", "pc-2"))],
+      ["Site (PC · #1)", "Site (PC · #2)"],
+    ],
+    [
+      "a unique name that reads like a made label",
+      [named("Site", at("A", "/Site")), named("Site", at("B", "/Site")), named("Site (B)")],
+      ["Site (A)", "Site (B · #2)", "Site (B)"],
+    ],
+  ])("tells same-named projects apart: %s", (_case, input, expected) => {
+    const projects = input.map((project, index) => ({ ...project, projectKey: `key-${index}` }));
+    const labels = labelProjects(projects);
+    expect(projects.map(({ projectKey }) => labels.get(projectKey)?.text)).toEqual(expected);
+    // Activity reorders the list. Labels and numbers stay with their project.
+    expect(labelProjects(projects.toReversed())).toEqual(labels);
+  });
+
+  it("numbers the computers of one project that share a name and path, the same everywhere", () => {
+    const [first, second, third] = ["pc-1", "pc-2", "pc-3"].map((id) => at("PC", "/Site", id));
+    const elsewhere = at("PC", "/Other", "pc-2");
+    const projects = [
+      { ...named("Site", third!, second!), projectKey: "site" },
+      { ...named("Other", first!, second!, elsewhere, at("PC #1", "/x")), projectKey: "other" },
+      { ...named("Plain", at("PC", "/a", "pc-1"), at("PC", "/b", "pc-2")), projectKey: "plain" },
+    ];
+    const computers = (key: string, from = projects) =>
+      Object.fromEntries(labelProjects(from).get(key)!.computers);
+    // `PC #1` is a real computer's name, so the numbers start at 2.
+    expect(computers("site")).toEqual({ "pc-2:/Site": "PC #3", "pc-3:/Site": "PC #4" });
+    expect(computers("other")).toEqual({
+      "pc-1:/Site": "PC #2",
+      "pc-2:/Site": "PC #3",
+      "pc-2:/Other": "PC",
+      "PC #1:/x": "PC #1",
+    });
+    expect(computers("plain")).toEqual({ "pc-1:/a": "PC", "pc-2:/b": "PC" });
+    expect(computers("site", projects.toReversed())).toEqual(computers("site"));
+  });
+
+  it.each([
+    ["a unique name", "office", "c:\\blog", "Blog (Office)"],
+    ["one name on two computers", "office", "c:\\shop", "Shop (Office)"],
+    ["its twin", "laptop", "c:\\shop", "Shop (Laptop)"],
+    ["one name in two folders", "office", "c:\\acme\\site", "Site (Office · acme)"],
+    ["its twin", "office", "c:\\beta\\site", "Site (Office · beta)"],
+    ["one project in two folders", "office", "c:\\one\\docs", "Docs (Office · C:\\one\\docs)"],
+    ["its twin", "office", "c:\\two\\docs", "Docs (Office · C:\\two\\docs)"],
+    ["computers that share a name", "pc-1", "/kit", "Kit (PC #1)"],
+    ["its twin", "pc-2", "/kit", "Kit (PC #2)"],
+    ["an unknown folder", "pc-1", "/gone", "/gone (PC #1)"],
+    ["its twin", "pc-2", "/gone", "/gone (PC #2)"],
+    ["an archived project", "office", "/old", "/old (My PC)"],
+  ])("names one checkout alone: %s", (_case, computer, folder, expected) => {
+    const projects = [
+      named("Blog", at("Office", "C:\\Blog", "office")),
+      named("Shop", at("Office", "C:\\Shop", "office")),
+      named("Shop", at("Laptop", "C:\\Shop", "laptop")),
+      named("Site", at("Office", "C:\\acme\\Site", "office")),
+      named("Site", at("Office", "C:\\beta\\Site", "office")),
+      named(
+        "Docs",
+        at("Office", "C:\\one\\docs", "office"),
+        at("Office", "C:\\two\\docs", "office"),
+      ),
+      named("Kit", at("PC", "/kit", "pc-1"), at("PC", "/kit", "pc-2")),
+      { ...named("Old", at("Office", "/old", "office")), archived: true },
+    ].map((project, index) => ({ ...project, projectKey: `key-${index}` }));
+    expect(describeCheckout(projects, EnvironmentId.make(computer), folder, "My PC")).toBe(
+      expected,
+    );
   });
 });

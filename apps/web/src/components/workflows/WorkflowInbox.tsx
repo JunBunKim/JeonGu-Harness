@@ -106,7 +106,13 @@ import { DecisionCard } from "./DecisionCard";
 import { parseDecisionCardData } from "./decisionCard.logic";
 import { ReviewCard } from "./ReviewCard";
 import * as ReviewPanel from "./ReviewFilePanel";
-import { appendReviewItemTag, parseReviewCardData, pickDefaultTagItem } from "./reviewCard.logic";
+import {
+  appendReviewCheckReviseNote,
+  appendReviewItemTag,
+  parseReviewCardData,
+  pickDefaultTagItem,
+  reviewReviseRequestAtom,
+} from "./reviewCard.logic";
 import * as Sn from "./reviewItemPreview.logic";
 import { useCardSources } from "./workflowCardSources";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
@@ -117,6 +123,7 @@ import {
   isRevisionMismatchError,
   prepareInboxAnswer,
   retargetWorkflowDraft,
+  workflowInboxAsk,
   workflowInboxLinks,
   workflowInboxNext,
   workflowInboxPrimaryLink,
@@ -354,15 +361,30 @@ function SessionInbox({
   });
   const [workflow, setWorkflow] = useState(EVERY_WORKFLOW);
   const [showSkipped, setShowSkipped] = useState(false);
+  const registry = useContext(RegistryContext);
+  // Revise pressed in the Bots panel opens the review it was on, not the run's first question.
+  const [revise] = useState(() => {
+    const request = session ? registry.get(reviewReviseRequestAtom) : null;
+    if (request?.environmentId !== environmentId) return null;
+    return request.question.runId === selectedRunId ? request : null;
+  });
+  const reviseAsk = revise && workflowInboxAsk(revise.question);
   // The row itself, not its key: one closed elsewhere stays shown where it was.
-  const [picked, setPicked] = useState<WorkflowInboxRow | null>(null);
+  const [picked, setPicked] = useState<WorkflowInboxRow | null>(
+    reviseAsk && {
+      key: reviseAsk.key,
+      runId: reviseAsk.question.runId,
+      run: null,
+      ask: reviseAsk,
+      item: "other",
+    },
+  );
   // On narrow screens the list and the detail take turns; a link to a run opens on the run.
   const [reading, setReading] = useState(selectedRunId !== null || shownTab !== null);
   const [answers, setAnswers] = useState<ReadonlyMap<string, LocalAnswer>>(() => new Map());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [retargets, setRetargets] = useState<ReadonlyMap<string, string>>(() => new Map());
   // Read on demand: only the preview shows the draft, so typing re-renders it, not the list.
-  const registry = useContext(RegistryContext);
   const reasonFor = (askingKey: string) =>
     registry.get(reasonsAtom).get(askingKey)?.reason.trim() ?? "";
   const setReasons = useAtomSet(reasonsAtom);
@@ -1453,6 +1475,14 @@ function SessionInbox({
       document.removeEventListener("focusout", later);
     };
   }, []);
+  const addRevise = useEffectEvent(() => {
+    if (!revise || !reviseAsk) return;
+    registry.set(reviewReviseRequestAtom, null);
+    const note = reasonFor(reviseAsk.askingKey);
+    writeReason(reviseAsk, appendReviewCheckReviseNote(note, revise.check, revise.items));
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- takes the check picked in another screen's panel into this session's notes, which live outside React
+  useEffect(() => addRevise(), []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- times the answer guard from when an answered question leaves the screen, which only a commit can tell
   useLayoutEffect(() => {
     if (snapshot !== undefined)
@@ -1695,6 +1725,7 @@ function SessionInbox({
       belongs={(id) => id === selected.runId || rootOf(id) === selected.runId}
       open={new Set(open.flatMap(({ ask }) => (askOpen(ask) ? [ask.askingKey] : [])))}
       onRetry={canAnswer ? retry : null}
+      revised={reviseAsk?.askingKey ?? null}
     />
   );
 
@@ -2014,6 +2045,7 @@ function SessionInbox({
               key={ask.key}
               environmentId={environmentId}
               row={selected}
+              askingRun={nodeById.get(ask.question.runId)?.run ?? selected.run}
               ask={ask}
               kindLabel={kindLabel(ask.kind)}
               answered={answered.get(ask.askingKey)?.choice ?? null}
@@ -2260,9 +2292,11 @@ function RetainedNotes(props: {
   readonly belongs: (id: string) => boolean;
   readonly open: ReadonlySet<string>;
   readonly onRetry: ((attempt: InboxAttempt) => void) | null;
+  /** The review Revise was pressed on from the Bots panel. */
+  readonly revised: string | null;
 }) {
   const gt = useGT();
-  const { reasonsAtom, attempts, belongs, open, onRetry } = props;
+  const { reasonsAtom, attempts, belongs, open, onRetry, revised } = props;
   const drafts = useAtomValue(reasonsAtom);
   const held = [...attempts.values()].filter((a) => belongs(a.input.runId));
   const unsent = [...drafts].filter(
@@ -2314,6 +2348,9 @@ function RetainedNotes(props: {
       {unsent.map(([key, draft]) => (
         <div key={key}>
           <strong>{gt`Unsent note`}</strong>
+          {key === revised && (
+            <p>{gt`The review you chose Revise on has closed or changed, so this note wasn't added to any other review.`}</p>
+          )}
           <p dir="auto" className="select-text whitespace-pre-wrap">
             {draft.reason}
           </p>
@@ -2327,6 +2364,7 @@ function InboxPreview({
   notes,
   environmentId,
   row,
+  askingRun,
   ask,
   kindLabel,
   answered,
@@ -2360,6 +2398,8 @@ function InboxPreview({
 }: {
   readonly environmentId: EnvironmentId;
   readonly row: WorkflowInboxRow;
+  /** The run that asks, which under All runs can be a child of the row's. */
+  readonly askingRun: WorkflowRun | null;
   readonly ask: WorkflowInboxAsk;
   readonly kindLabel: string;
   readonly notes: ReactNode;
@@ -2507,6 +2547,7 @@ function InboxPreview({
                 return (
                   <ReviewCard
                     environmentId={environmentId}
+                    run={askingRun}
                     runId={ask.question.runId}
                     questionName={ask.question.name}
                     questionKey={ask.draftKey}

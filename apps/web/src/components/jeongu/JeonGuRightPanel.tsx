@@ -19,7 +19,6 @@ export type Context = PreviewContext & {
   botId?: string | null;
   projectId?: ProjectId | null;
   threadId?: ThreadId | null;
-  onRevise?: (note: string) => void;
   onOpenDecide?: () => void;
   onTogglePause?: () => void;
   pauseBusy?: boolean;

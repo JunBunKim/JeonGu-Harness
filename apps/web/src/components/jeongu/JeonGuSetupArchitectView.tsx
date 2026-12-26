@@ -4,7 +4,6 @@ import {
   WorkflowSetupTeamBlueprint,
   type WorkflowApplyTeamBlueprintResult,
 } from "@t3tools/contracts/workflow";
-import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import {
   computeUnifiedLineDiff,
   renderTeamBlueprint,
@@ -16,7 +15,6 @@ import { ChevronRightIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
 import { useRef, useState } from "react";
 import { isElectron } from "../../env";
-import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { randomUUID } from "../../lib/utils";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useEnvironmentQuery } from "../../state/query";
@@ -26,9 +24,13 @@ import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { checkoutName } from "./jeonguBotsHome.logic";
 import { JeonGuSetupApprovalCard, setupCommandError, sha256Hex } from "./JeonGuSetupApprovalCard";
 import { JeonGuSetupConfigCard, type SetupMakerRow } from "./JeonGuSetupConfigCard";
 import { JeonGuSetupScanCard } from "./JeonGuSetupScanCard";
+import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
+import { useBotProjects } from "./useBotProjects";
+import { useBotComputers } from "./useBotsEnabled";
 
 const commandOptions = { reportFailure: false };
 const isTeam = Schema.is(WorkflowSetupTeamBlueprint);
@@ -69,16 +71,14 @@ const EMPTY_DRAFT = {
 };
 const useDraft = () => useState(EMPTY_DRAFT);
 
-function Workspace({ target }: { target: Target | undefined }) {
+function Workspace({ target, empty }: { target: Target | undefined; empty: string }) {
   const state = useDraft();
   return target ? (
     <div className="min-h-0 flex-1 overflow-y-auto p-4">
       <SetupBody member={target.member} projectKey={target.projectKey} state={state} />
     </div>
   ) : (
-    <p className="p-4 text-xs text-muted-foreground">
-      The selected workspace is disconnected or unavailable.
-    </p>
+    <p className="p-4 text-xs text-muted-foreground">{empty}</p>
   );
 }
 
@@ -278,7 +278,9 @@ export function JeonGuSetupArchitectView(p: {
   readonly initialRoot?: string | undefined;
 }) {
   const sidebar = useSidebar();
-  const targets = useSidebarProjectGroups()
+  const { groups, labels } = useBotProjects();
+  const loading = useBotComputers().projects === "loading";
+  const targets = groups
     .filter((g) => !g.archived && !g.isScratch)
     .flatMap((g) =>
       g.memberProjects
@@ -286,23 +288,40 @@ export function JeonGuSetupArchitectView(p: {
         .map((member) => ({
           member,
           projectKey: g.projectKey,
-          key: `${member.environmentId}\0${normPath(member.workspaceRoot)}`,
-          label: `${g.displayName} · ${member.environmentLabel ?? member.environmentId} · ${member.workspaceRoot}`,
+          key: checkoutKey(member),
+          label: `${g.displayName} · ${checkoutName(
+            labels.get(g.projectKey),
+            member.environmentId,
+            member.workspaceRoot,
+            member.environmentId,
+          )} · ${member.workspaceRoot}`,
         })),
     );
-  const { initialEnv: env, initialRoot: root, initialProjectKey: project } = p;
-  const base = JSON.stringify([project, env, root]);
-  const first =
-    env && root
-      ? `${env}\0${normPath(root)}`
-      : targets.find((t) => !project || t.projectKey === project)?.key;
-  const [picked, setPicked] = useState({ base, key: first });
-  if (picked.base !== base || (!picked.key && first)) setPicked({ base, key: first });
-  const target = targets.find((t) => t.key === picked.key);
+  const { initialEnv, initialRoot, initialProjectKey: project } = p;
+  const base = JSON.stringify([project, initialEnv, initialRoot]);
+  const [picked, setPicked] = useState({ base, env: initialEnv, root: initialRoot });
+  if (picked.base !== base) setPicked({ base, env: initialEnv, root: initialRoot });
+  const { env, root } = picked;
+  const pool =
+    project && !(env && root) ? targets.filter((t) => t.projectKey === project) : targets;
+  const { status, member } = resolveSpecialistCheckout(
+    pool.map((t) => t.member),
+    env,
+    root,
+  );
+  const target = pool.find((t) => t.member === member);
+  // The draft stays with its checkout while that computer is away or waiting to be chosen.
+  const key = env && root ? checkoutKey({ environmentId: env, workspaceRoot: root }) : target?.key;
+  const [draftKey, setDraftKey] = useState(key);
+  if (key && key !== draftKey) setDraftKey(key);
+  const choose = project ? "Choose a computer" : "Choose a workspace";
 
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
-      <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
+      <WorkspacePageHeader
+        electron={isElectron}
+        className="h-auto! max-h-none! flex-wrap gap-2 border-b py-1.5"
+      >
         {!sidebar.open && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={() => sidebar.setOpen(true)}>
             <ChevronRightIcon className="size-3.5" />
@@ -316,12 +335,26 @@ export function JeonGuSetupArchitectView(p: {
           </p>
         </div>
         {targets.length > 0 && (
-          <Select value={target?.key ?? ""} onValueChange={(v) => v && setPicked({ base, key: v })}>
-            <SelectTrigger size="sm" className="w-auto max-w-1/3 min-w-0" aria-label="Workspace">
-              <SelectValue>{target?.label ?? "Workspace unavailable"}</SelectValue>
+          <Select
+            value={target?.key ?? ""}
+            onValueChange={(v) => {
+              const next = targets.find((t) => t.key === v)?.member;
+              if (next) setPicked({ base, env: next.environmentId, root: next.workspaceRoot });
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-auto max-w-full min-w-0 max-sm:order-last sm:max-w-1/2"
+              aria-label="Workspace"
+            >
+              <SelectValue>
+                <span className="block whitespace-normal wrap-anywhere">
+                  {target?.label ?? (status === "choose" ? choose : "Workspace unavailable")}
+                </span>
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup alignItemWithTrigger={false}>
-              {targets.map((t) => (
+              {(status === "choose" ? pool : targets).map((t) => (
                 <SelectItem key={t.key} value={t.key}>
                   <span className="block max-w-[80vw] wrap-anywhere">{t.label}</span>
                 </SelectItem>
@@ -333,11 +366,23 @@ export function JeonGuSetupArchitectView(p: {
           All Bots
         </Button>
       </WorkspacePageHeader>
-      {picked.key || project ? (
-        <Workspace key={picked.key} target={target} />
+      {draftKey || project || targets.length > 0 ? (
+        <Workspace
+          key={draftKey}
+          target={target}
+          empty={
+            status === "choose"
+              ? `${choose} to set up its bot team.`
+              : loading
+                ? "Loading your projects…"
+                : "The selected workspace is disconnected or unavailable."
+          }
+        />
       ) : (
         <p className="p-4 text-xs text-muted-foreground">
-          Add or connect a project workspace first to configure a bot team.
+          {loading
+            ? "Loading your projects…"
+            : "Add or connect a project workspace first to configure a bot team."}
         </p>
       )}
     </SidebarInset>

@@ -1,3 +1,8 @@
+import {
+  checkoutComputer,
+  checkoutPlace,
+  type ProjectLabel,
+} from "@t3tools/client-runtime/state/project-grouping";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -12,6 +17,25 @@ import type {
 } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import type { ScopeRailProjectSource } from "./jeonguScopeRail.logic";
+import type { BotComputers } from "./useBotsEnabled";
+
+// oxlint-disable t3code/no-untranslated-copy -- JeonGu-only notices defer gt-react translations until post-release
+/** Why nothing can be said about bots or runs yet. Undefined once a computer is connected. */
+export const computersNotice = ({ status }: Pick<BotComputers, "status">) =>
+  status === "starting"
+    ? "Connecting to your computers…"
+    : status === "none"
+      ? "No computer is connected. This page fills in when one connects."
+      : undefined;
+/** Why a project is not in the list. Undefined when no computer has it. */
+export const missingProjectNotice = (computers: BotComputers) => {
+  if (computers.status === "none") return computersNotice(computers);
+  if (computers.projects === "loading") return "Loading your projects…";
+  return computers.projects === "partial"
+    ? "No connected computer has this project. It may be on one that is offline."
+    : undefined;
+};
+// oxlint-enable t3code/no-untranslated-copy
 
 const tail = (p: string) => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p;
 const byPri = <T extends { needsYou: number; active: number; displayName: string }>(a: T, b: T) =>
@@ -129,14 +153,17 @@ export function homeStage(
 ) {
   const visible = sources.filter((s) => !filter || s.env === filter);
   const roots = new Map<string, { projectKey: string; displayName: string; root: string }>();
-  const idle = new Map<string, { env: EnvironmentId; root: string }>();
+  const idle = new Map<string, { env?: EnvironmentId; root?: string }>();
   for (const { archived, isScratch, projectKey, displayName, memberProjects } of groups) {
     if (archived || isScratch) continue;
-    for (const { environmentId, workspaceRoot, archivedAt, isScratch } of memberProjects) {
-      if (archivedAt || isScratch || !visible.some((s) => s.env === environmentId)) continue;
+    const live = memberProjects.filter(
+      (m) => !m.archivedAt && !m.isScratch && (!filter || m.environmentId === filter),
+    );
+    for (const { environmentId, workspaceRoot } of live) {
+      if (!visible.some((s) => s.env === environmentId)) continue;
       const root = normPath(workspaceRoot);
       roots.set(`${environmentId}\0${root}`, { projectKey, displayName, root });
-      idle.set(projectKey, { env: environmentId, root });
+      idle.set(projectKey, live.length > 1 ? {} : { env: environmentId, root });
     }
   }
   const rows = visible.flatMap(({ env, runs, questions }) => {
@@ -163,6 +190,12 @@ export function homeStage(
   });
   return { rows, idle: projects };
 }
+
+/** What to show beside a project's name for one checkout: `checkoutPlace`, else its computer. */
+export const checkoutName = (...checkout: Parameters<typeof checkoutComputer>) => {
+  const [label, env, root] = checkout;
+  return checkoutPlace(label, env, root) ?? checkoutComputer(...checkout);
+};
 
 const pinKey = (p: BotQuickDmPin) => `${p.environmentId}\0${normPath(p.workspaceRoot)}\0${p.botId}`;
 export const isBotQuickDmPinned = (pins: ReadonlyArray<BotQuickDmPin>, target: BotQuickDmPin) =>
@@ -199,14 +232,44 @@ export const resolvePinnedBotTarget = (
   }
   return null;
 };
-export const formatQuickDmPinLabel = (
+type PinNaming = readonly [
   pin: BotQuickDmPin,
   resolved: ReturnType<typeof resolvePinnedBotTarget>,
   envLabel: (id: EnvironmentId) => string,
+  label?: ProjectLabel | undefined,
+];
+/** Which checkout of its project a pin is on. Undefined when the project's name is enough. */
+export const quickDmPinPlace = (...[pin, resolved, envLabel, label]: PinNaming) => {
+  const { environmentId: env, workspaceRoot: root } = pin;
+  const place = checkoutPlace(label, env, root);
+  if (place || !resolved?.disambiguate) return place;
+  const computer = checkoutComputer(label, env, root, envLabel(env));
+  return resolved.sameEnvCount > 1 ? `${computer} · ${normPath(root)}` : computer;
+};
+export const formatQuickDmPinLabel = (...naming: PinNaming) => {
+  const [pin, resolved, envLabel] = naming;
+  if (!resolved)
+    return `${pin.botId} (${envLabel(pin.environmentId)} · ${tail(pin.workspaceRoot)})`;
+  const place = quickDmPinPlace(...naming);
+  return `${resolved.group.displayName}${place ? ` (${place})` : ""} · ${pin.botId}`;
+};
+/** Rows for pins shown without their project. It is added when two would otherwise read the same. */
+export const describePins = (
+  pins: ReadonlyArray<BotQuickDmPin>,
+  groups: ReadonlyArray<ScopeRailProjectSource>,
+  labels: ReadonlyMap<string, ProjectLabel>,
+  envLabel: (id: EnvironmentId) => string,
 ) => {
-  const env = envLabel(pin.environmentId);
-  if (!resolved) return `${pin.botId} (${env} · ${tail(pin.workspaceRoot)})`;
-  if (!resolved.disambiguate) return `${resolved.group.displayName} · ${pin.botId}`;
-  const q = resolved.sameEnvCount > 1 ? `${env} · ${normPath(pin.workspaceRoot)}` : env;
-  return `${resolved.group.displayName} (${q}) · ${pin.botId}`;
+  const rows = pins.map((pin) => {
+    const { environmentId: env, workspaceRoot: root, botId } = pin;
+    const group = resolvePinnedBotTarget(groups, pin)?.group;
+    const checkout = [group && labels.get(group.projectKey), env, root, envLabel(env)] as const;
+    const detail = `${checkoutComputer(...checkout)} · ${root}`;
+    const full = group ? `${group.displayName} · ${checkoutName(...checkout)} · ${root}` : detail;
+    return { pin, detail, full, key: `${botId}\0${detail}`.toLowerCase() };
+  });
+  return rows.map(({ pin, detail, full, key }) => {
+    const repeated = rows.filter((row) => row.key === key).length > 1;
+    return { pin, detail: repeated ? full : detail };
+  });
 };

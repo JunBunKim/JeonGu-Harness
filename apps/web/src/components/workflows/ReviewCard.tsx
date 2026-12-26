@@ -3,17 +3,22 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { describeCheckout } from "@t3tools/client-runtime/state/project-grouping";
+import { workflowRunProjectFolder } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowRun } from "@t3tools/contracts/workflow";
 import { useGT, useMessages } from "gt-react";
 import { RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 
+import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
 import { cn } from "~/lib/utils";
 import {
   makeBotsPanelRef,
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "~/rightPanelStore";
+import { useEnvironmentLabel } from "~/state/environments";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -68,8 +73,30 @@ function PathAction(p: { path: string; safe: boolean; onOpen: () => void }) {
 
 const HEADING = "text-xs font-semibold uppercase tracking-wide";
 
+/** Which project and computer a Bot review is for. An ordinary workflow's review shows nothing. */
+export function ReviewProject(props: {
+  readonly environmentId: EnvironmentId;
+  readonly run: WorkflowRun | null;
+}) {
+  const folder = workflowRunProjectFolder(props.run);
+  return folder && <ReviewProjectLine environmentId={props.environmentId} folder={folder} />;
+}
+
+function ReviewProjectLine(props: { environmentId: EnvironmentId; folder: string }) {
+  const gt = useGT();
+  const groups = useSidebarProjectGroups();
+  const computer = useEnvironmentLabel(props.environmentId);
+  const project = describeCheckout(groups, props.environmentId, props.folder, computer);
+  return (
+    <p data-review-project className="text-sm font-medium wrap-anywhere text-foreground">
+      {gt`Project: ${{ project }}`}
+    </p>
+  );
+}
+
 export function ReviewCard(props: {
   readonly environmentId: EnvironmentId;
+  readonly run: WorkflowRun | null;
   readonly runId: string;
   readonly questionName: string;
   readonly questionKey?: string;
@@ -138,6 +165,7 @@ export function ReviewCard(props: {
 
   return (
     <div className="mt-2 space-y-3" data-review-card="true">
+      <ReviewProject environmentId={environmentId} run={props.run} />
       <div className="flex flex-wrap items-start justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs">
         <p className="min-w-0 grow basis-48 break-words text-foreground">{review.summary}</p>
         <div className="flex flex-wrap items-center gap-1.5">

@@ -26,6 +26,7 @@ import {
   workflowAnswerInput,
   workflowAnswerOutcome,
   workflowChip,
+  workflowCoordinatorReply,
   workflowFlowFocus,
   workflowPausedBeat,
   workflowRunInvolves,
@@ -396,6 +397,24 @@ describe("workflowRunChildren", () => {
         (child) => `${child.runId}:${child.status}`,
       ),
     ).toEqual(["old:completed", "now:completed"]);
+  });
+});
+
+describe("workflowCoordinatorReply", () => {
+  it("returns the whole reply, and never a route the run did not end on", () => {
+    const ended = run("r", { status: "stopped", detail: "No work.", endedAt: at(2) });
+    const reply = (result: WorkflowStep["result"], over = ended) =>
+      workflowCoordinatorReply(over, [step("coordinator", "agent", at(0), at(1), { result })]);
+    const route = { action: "noop", brief: "Ask for a draft.", reason: "No work." };
+    expect(reply(route)).toBe("No work.\n\nAsk for a draft.");
+    expect(reply({ ...route, brief: "No work. Ask for a draft." })).toBe(
+      "No work. Ask for a draft.",
+    );
+    expect(reply({ ...route, action: "delegate" })).toBeNull();
+    // The owner never answered its question, so the run ended on that and not on its words.
+    expect(reply({ ...route, action: "ask_human" }, { ...ended, detail: "Unanswered" })).toBeNull();
+    // The server keeps a long result as cut text.
+    expect(reply(`${JSON.stringify(route).slice(0, -5)}…`)).toBeNull();
   });
 });
 

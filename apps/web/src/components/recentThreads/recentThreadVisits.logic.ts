@@ -1,4 +1,23 @@
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { movedThreadCopyKeys } from "@t3tools/client-runtime/state/threads";
+
 export const RECENT_THREAD_LIMIT = 10;
+
+/** Persisted, non-archived, non-moved threads among `visible` (includes subagents opened in main view). */
+export function openableThreadKeys(
+  visible: ReadonlyArray<EnvironmentThreadShell>,
+): ReadonlySet<string> {
+  const active = visible.filter((t) => t.archivedAt === null);
+  const moved = movedThreadCopyKeys(active);
+  return new Set(
+    active
+      .map((t) => scopeThreadRef(t.environmentId, t.id))
+      .filter((ref) => !moved.has(threadKey(ref)))
+      .map(scopedThreadKey),
+  );
+}
 
 interface RecentThreadFillCandidate {
   readonly key: string;

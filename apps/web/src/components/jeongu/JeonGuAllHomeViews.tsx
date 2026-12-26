@@ -1,6 +1,14 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu Bot UX translations are deferred until after release
 import { useAtomValue } from "@effect/atom-react";
-import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
+import {
+  checkoutComputer,
+  checkoutPlace,
+  type ProjectLabel,
+} from "@t3tools/client-runtime/state/project-grouping";
+import {
+  readWorkflowQuestion,
+  workflowRequestBeyondTitle,
+} from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -15,6 +23,7 @@ import { homeStage } from "./jeonguBotsHome.logic";
 import type { useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { ReviewCheckBadges } from "./JeonGuRightPanelTabs";
+import type { BotComputers } from "./useBotsEnabled";
 
 type Row = ReturnType<typeof homeStage>["rows"][number];
 type Ask = Row["open"][number];
@@ -34,6 +43,7 @@ const decision = ({ project, env, run }: Row) =>
     params: { projectKey: project.projectKey },
     search: { env, root: project.root, lens: "needs-you", run: run.runId },
   } as const);
+const waitsOnYou = ({ open, run }: Row) => open.length > 0 || run.status === "paused";
 const label = (s: string) => <span className="max-w-32 truncate">{s}</span>;
 
 function LiveReviews(p: {
@@ -68,7 +78,9 @@ export function JeonGuAllHomeViews(p: {
   panel: Omit<ReturnType<typeof useJeonGuPanel>, "measure">;
   checks: boolean;
   groups: readonly SidebarProjectSnapshot[];
+  labels: ReadonlyMap<string, ProjectLabel>;
   envIds: readonly EnvironmentId[];
+  computers: BotComputers;
   filter: EnvironmentId | null;
   envLabel: (env: EnvironmentId) => string;
   onInbox: (env: EnvironmentId, run: string) => void;
@@ -107,14 +119,24 @@ export function JeonGuAllHomeViews(p: {
     if (item || !p.panel.open) p.panel.onTabChange("preview");
   };
   const ended = rows.filter((r) => r.column === "Ended");
-  const title = ({ run, project, env }: Row) => (
-    <span className={line}>
-      <Badge variant="info">{label(project?.displayName ?? "Unassigned")}</Badge>
-      {p.envIds.length > 1 && <Badge variant="outline">{label(p.envLabel(env))}</Badge>}
-      {run.status === "paused" ? <Badge variant="warning">Paused</Badge> : run.status}
-      <strong>{run.title || run.workflow}</strong>
-    </span>
-  );
+  const title = ({ run, project, env }: Row) => {
+    const names = project && p.labels.get(project.projectKey);
+    const plainName = p.envLabel(env);
+    const computer = project ? checkoutComputer(names, env, project.root, plainName) : plainName;
+    const showComputer = p.envIds.length > 1;
+    // With several checkouts the computer must be readable in full, and a badge would cut it off.
+    const inFull = showComputer && (names?.computers.size ?? 0) > 1 ? computer : undefined;
+    const place = (project && checkoutPlace(names, env, project.root)) ?? inFull;
+    return (
+      <span className={line}>
+        <Badge variant="info">{label(project?.displayName ?? "Unassigned")}</Badge>
+        {place && <span className="text-muted-foreground">{place}</span>}
+        {!place && showComputer && <Badge variant="outline">{label(computer)}</Badge>}
+        {run.status === "paused" ? <Badge variant="warning">Paused</Badge> : run.status}
+        <strong>{run.title || run.workflow}</strong>
+      </span>
+    );
+  };
   const actions = (row: Row, check?: Ask) => {
     const q = check ?? firstReview(row);
     const items = Review.parseReviewCardData(q?.request)?.items;
@@ -152,9 +174,21 @@ export function JeonGuAllHomeViews(p: {
             ))}
           </div>
         ) : null}
-        <Button size="xs" render={decide}>
-          Review &amp; Decide
-        </Button>
+        {waitsOnYou(row) ? (
+          <Button size="xs" render={decide}>
+            Review &amp; Decide
+          </Button>
+        ) : (
+          !target && (
+            <Button
+              size="xs"
+              variant="outline"
+              render={<Link to="/workflows" search={{ env, run: runId }} />}
+            >
+              Open in Workflows
+            </Button>
+          )
+        )}
         {target && (
           <Button size="xs" variant="outline" render={<Link {...target} search={search} />}>
             Open Project
@@ -180,14 +214,15 @@ export function JeonGuAllHomeViews(p: {
       {selected === row.key && (
         <>
           <p>{`${row.run.workflow} · ${row.run.runId}`}</p>
-          <p>{row.run.detail ?? row.run.promptSummary}</p>
+          <p>{row.run.detail ?? workflowRequestBeyondTitle(row.run)}</p>
           {actions(row)}
         </>
       )}
     </article>
   );
   const visible = live.filter((s) => !p.filter || s.environmentId === p.filter);
-  const ready = visible.every((s) => s.result._tag === "Success");
+  const ready = visible.length > 0 && visible.every((s) => s.result._tag === "Success");
+  const away = p.filter ? [] : p.computers.away;
   const stage = (
     <div className="@container min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs wrap-anywhere">
       {visible.map(({ environmentId: id, result }) => {
@@ -195,6 +230,9 @@ export function JeonGuAllHomeViews(p: {
         const state = result._tag === "Failure" ? "Unavailable" : "Loading…";
         return <p key={id}>{`${p.envLabel(id)} · ${state}`}</p>;
       })}
+      {away.map((id) => (
+        <p key={id}>{`${p.envLabel(id)} is offline`}</p>
+      ))}
       {p.checks && <h2 className="font-semibold">Open review checks</h2>}
       <div className="space-y-2">
         {p.envIds.map((env) => {
@@ -225,18 +263,26 @@ export function JeonGuAllHomeViews(p: {
             {idle.map(({ displayName, search, ...params }) => (
               <Link key={params.projectKey} to={to} params={params} search={search}>
                 <span className="block rounded-lg border p-3 hover:bg-muted">
-                  {displayName} · Idle
+                  {p.labels.get(params.projectKey)?.text ?? displayName} · Idle
                 </span>
               </Link>
             ))}
           </div>
         </>
       )}
-      {!rows.length && !idle.length && ready && (
-        <Link to="/bots/setup" className="underline">
-          No projects or runs yet. Open Setup
-        </Link>
-      )}
+      {!rows.length &&
+        !idle.length &&
+        ready &&
+        (p.computers.projects === "loading" ? (
+          <p>Loading your projects…</p>
+        ) : (
+          <Link to="/bots/setup" className="underline">
+            {away.length
+              ? "No projects or runs on the connected computers."
+              : "No projects or runs yet."}{" "}
+            Open Setup
+          </Link>
+        ))}
     </div>
   );
   return (
@@ -248,7 +294,7 @@ export function JeonGuAllHomeViews(p: {
         workspaceRoot={member?.workspaceRoot ?? null}
         projectId={member?.id ?? null}
         botId={bot?.slice(4) ?? null}
-        onOpenDecide={openDecide}
+        {...(current && waitsOnYou(current) && { onOpenDecide: openDecide })}
         runId={current?.run.runId ?? null}
         question={question ?? null}
         itemRequest={target}

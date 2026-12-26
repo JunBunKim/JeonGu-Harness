@@ -2,7 +2,12 @@ import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 import { parseBotProfile, toggleBotProfilePausedJson } from "../team/team.logic";
-import { detectThreadHumanGates, formatDirectModeRoomNote } from "./jeonguSpecialistView.logic";
+import {
+  detectThreadHumanGates,
+  formatDirectModeRoomNote,
+  resolveActiveCheckout,
+  resolveSpecialistCheckout,
+} from "./jeonguSpecialistView.logic";
 
 const TID = ThreadId.make("thread-bot-1");
 const question = (runId: string, overrides: Partial<WorkflowQuestion> = {}): WorkflowQuestion => ({
@@ -31,6 +36,46 @@ const gate = (overrides: Partial<Parameters<typeof detectThreadHumanGates>[0]>) 
   });
 
 describe("jeonguSpecialistView.logic", () => {
+  it("never picks a computer silently and never swaps a disconnected one for another", () => {
+    const pc = { environmentId: EnvironmentId.make("env-pc"), workspaceRoot: "C:\\work\\site" };
+    const laptop = { environmentId: EnvironmentId.make("env-laptop"), workspaceRoot: "/work/site" };
+    const both = [pc, laptop];
+    const cases = [
+      [[pc], undefined, undefined, "resolved", pc, false],
+      [both, undefined, undefined, "choose", null, true],
+      [both, "env-laptop", undefined, "choose", null, true],
+      [both, "env-laptop", "/work/site/", "resolved", laptop, true],
+      [both, "env-pc", "c:/work/site", "resolved", pc, true],
+      [both, "env-gone", "/work/site", "disconnected", null, true],
+      [[pc], "env-laptop", "/work/site", "disconnected", null, true],
+      [[pc], "env-laptop", undefined, "disconnected", null, true],
+      [[], undefined, undefined, "disconnected", null, false],
+    ] as const;
+    for (const [members, env, root, status, member, showPicker] of cases)
+      expect(resolveSpecialistCheckout(members, env, root)).toEqual({ status, member, showPicker });
+  });
+
+  it("keeps Bot links on the open page's or code thread's computer, and on none until one is chosen", () => {
+    const pc = { id: "p1", environmentId: "env-pc", workspaceRoot: "/pc/site" };
+    const laptop = { id: "p1", environmentId: "env-laptop", workspaceRoot: "/laptop/site" };
+    const both = [pc, laptop];
+    const onLaptop = { env: "env-laptop", root: "/laptop/site" };
+    const gone = { env: "env-gone", root: "/gone/site" };
+    const thread = { environmentId: "env-laptop", projectId: "p1" };
+    const cases = [
+      [both, onLaptop, null, "resolved", laptop, onLaptop],
+      [both, undefined, thread, "resolved", laptop, onLaptop],
+      [both, {}, null, "choose", null, {}],
+      [both, { env: "env-laptop" }, null, "choose", null, {}],
+      [[pc], {}, null, "resolved", pc, { env: "env-pc", root: "/pc/site" }],
+      [both, gone, null, "disconnected", null, gone],
+      [[pc], undefined, thread, "disconnected", null, { env: "env-laptop" }],
+      [[pc, { ...laptop, archivedAt: "x" }], undefined, thread, "disconnected", null, onLaptop],
+    ] as const;
+    for (const [projects, page, at, status, member, search] of cases)
+      expect(resolveActiveCheckout(projects, page, at)).toEqual({ status, member, search });
+  });
+
   it("fails closed when thread or workflow gate state is unavailable or unlisted questions are incomplete", () => {
     const unbound = gate({ threadId: null, threadStatus: "empty", projection: null });
     expect(unbound.state).toBe("no_thread");

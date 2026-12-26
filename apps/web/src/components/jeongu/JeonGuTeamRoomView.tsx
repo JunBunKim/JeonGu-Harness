@@ -10,6 +10,8 @@ import {
   workflowReferenceThreadId,
   type WorkflowRunNode,
 } from "@t3tools/client-runtime/workflows";
+import { roomDraftKey } from "@t3tools/client-runtime/state/jeongu-drafts";
+import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type {
@@ -29,8 +31,7 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { isElectron } from "../../env";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { randomUUID } from "../../lib/utils";
-import { useEnvironments } from "../../state/environments";
+import { cn } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -39,7 +40,6 @@ import type { Bot } from "../team/team.logic";
 import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import * as Review from "../workflows/reviewCard.logic";
@@ -49,9 +49,12 @@ import type { WorkflowPaneTab } from "../workflows/workflowPane.logic";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
 import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination";
+import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
+import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
 import { assignedBot, ReadyCard, RunCard, TeamHeading } from "./JeonGuTeamRoomCards";
 import * as Room from "./jeonguTeamRoom.logic";
+import { roomDrafts, useJeonGuDraft } from "./useJeonGuDrafts";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
 type OpenLens = (next: Room.ProjectBotLens, runId?: string) => void;
@@ -59,7 +62,7 @@ const runLink = (env: EnvironmentId, run?: string) => (
   <Link to="/workflows" search={run ? { env, run } : { env }} />
 );
 const fmtTok = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
-const IDLE_COMP = { text: "", sending: false, err: null as string | null };
+const IDLE_COMP = { sending: false, err: null as string | null };
 // The shared workflowRun refresh trigger restarts unlisted reads on every live snapshot.
 const roomRun = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
   label: "team-room:run",
@@ -308,6 +311,8 @@ function TeamRoomBody({
   const { environmentId, id: projectId, workspaceRoot } = member;
   const tag = Room.roomTagForWorkspace(workspaceRoot);
   const registry = useContext(RegistryContext);
+  const draftKey = roomDraftKey({ environmentId, projectId, workspaceRoot });
+  const { text } = useJeonGuDraft(roomDrafts, draftKey);
   const [comp, setComp] = useState(IDLE_COMP);
   const [goal, setGoal] = useState<HistoryGoal>();
   const canStart = useAtomValue(serverEnvironment.startWorkflowRun.permissionAtom(environmentId));
@@ -422,29 +427,31 @@ function TeamRoomBody({
           </Button>
         );
   const sendingRef = useRef(false);
-  const keyRef = useRef("");
   const submit = async () => {
-    const prompt = comp.text.trim();
+    const prompt = text.trim();
     if (!prompt || sendingRef.current || !canStart) return;
     sendingRef.current = true;
-    if (!keyRef.current) keyRef.current = randomUUID();
-    setComp((c) => ({ ...c, sending: true, err: null }));
+    const idempotencyKey = roomDrafts.startSend(draftKey);
+    setComp({ sending: true, err: null });
     const res = await startCmd({
       environmentId,
-      input: { projectId, prompt, idempotencyKey: keyRef.current },
+      input: { projectId, prompt, idempotencyKey },
     });
     sendingRef.current = false;
     if (res._tag === "Failure") {
       const e = squashAtomCommandFailure(res);
       const err = e instanceof Error && e.message ? e.message : "Could not start room run.";
-      return setComp((c) => ({ ...c, sending: false, err }));
+      return setComp({ sending: false, err });
     }
-    keyRef.current = "";
+    roomDrafts.finishSend(draftKey, idempotencyKey);
     setComp(IDLE_COMP);
     refreshRoom();
   };
   const team = useProjectTeamQuery({ environmentId, cwd: workspaceRoot });
   const bots = team.members.flatMap((m) => (m.kind === "bot" ? [m.bot] : []));
+  const unreadable = team.members.flatMap((m) => (m.kind === "problem" ? [m.file] : []));
+  const teamError =
+    team.error ?? (unreadable.length ? `Profile unreadable: ${unreadable.join(", ")}` : null);
   const { isReviewCoverageInvalidated: stale } = useLiveReviewCoverage(environmentId);
   const [target, setTarget] = useState<Target>();
   const current = target && byId.get(target.runId);
@@ -460,10 +467,9 @@ function TeamRoomBody({
     if (preview || !panel.open) panel.onTabChange("preview");
   };
   const input = useRef<HTMLTextAreaElement>(null);
-  const append = (text: string) => {
+  const append = (added: string) => {
     if (sendingRef.current) return;
-    keyRef.current = "";
-    setComp((c) => ({ ...c, text: [c.text.trimEnd(), text].filter(Boolean).join(" ") }));
+    roomDrafts.edit(draftKey, [text.trimEnd(), added].filter(Boolean).join(" "));
     input.current?.focus();
   };
   const { measure, open, activeTab, onTabChange, onClose, containerWidth } = panel;
@@ -589,19 +595,21 @@ function TeamRoomBody({
     const action = runAction(run, environmentId, decide);
     const selected = current?.run.runId === run.runId;
     const onSelect = (q?: WorkflowOpenQuestion, id?: string) => select(run, q, id);
-    const props = { run, questions, stale, selected, onSelect, action };
+    const props = { environmentId, run, questions, stale, selected, onSelect, action };
     return <RunCard key={run.runId} {...props} />;
   };
   return stage(
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
         {pageError}
+        {teamError && <ErrBar err={teamError} onRetry={team.refresh} />}
         {items.length ? (
           <TimelineRows items={items} card={mission} />
         ) : isPending && !data ? (
           <p className="text-xs text-muted-foreground">Loading runs…</p>
         ) : (
           !pageError &&
+          (bots.length > 0 || !teamError) &&
           !(team.isPending && team.members.length === 0) && (
             <ReadyCard bots={bots} chip={chip} setup={<Link to="/bots/setup" search={search} />} />
           )
@@ -650,11 +658,8 @@ function TeamRoomBody({
             aria-label="Team Room prompt"
             placeholder="Start a Team Room mission run…"
             disabled={comp.sending}
-            value={comp.text}
-            onChange={(e) => {
-              keyRef.current = "";
-              setComp({ ...comp, text: e.target.value });
-            }}
+            value={text}
+            onChange={(e) => roomDrafts.edit(draftKey, e.target.value)}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
@@ -666,7 +671,7 @@ function TeamRoomBody({
           />
           <Button
             size="sm"
-            disabled={!canStart || comp.sending || !comp.text.trim()}
+            disabled={!canStart || comp.sending || !text.trim()}
             onClick={() => void submit()}
           >
             <SendIcon className="size-3.5" />
@@ -680,7 +685,7 @@ function TeamRoomBody({
 
 export function JeonGuTeamRoomView(p: {
   readonly projectKey: string;
-  readonly displayName: string;
+  readonly label: ProjectLabel;
   readonly members: ReadonlyArray<Member>;
   readonly lens: Room.ProjectBotLens;
   readonly onCheckout: (member: Member) => void;
@@ -689,15 +694,10 @@ export function JeonGuTeamRoomView(p: {
   readonly initialEnv?: string | undefined;
   readonly initialRoot?: string | undefined;
 }) {
-  const [sidebar, { presentationById }] = [useSidebar(), useEnvironments()];
-  const keyOf = (m: Member) => `${m.environmentId}\0${normPath(m.workspaceRoot)}`;
-  const pinnedKey =
-    p.initialEnv && p.initialRoot ? `${p.initialEnv}\0${normPath(p.initialRoot)}` : null;
-  const activeKey = pinnedKey ?? (p.members[0] ? keyOf(p.members[0]) : null);
-  const member = p.members.find((m) => keyOf(m) === activeKey) ?? null;
-  const labelOf = (m: Member) =>
-    `${presentationById.get(m.environmentId)?.entry.target.label ?? m.environmentId} · ${m.workspaceRoot}`;
-  const showPicker = p.members.length > 1 || (p.members.length > 0 && !member);
+  const sidebar = useSidebar();
+  const checkout = resolveSpecialistCheckout(p.members, p.initialEnv, p.initialRoot);
+  const { member } = checkout;
+  const { name, place } = p.label;
   const panel = useJeonGuPanel(false);
   const restore = () => {
     clearSidebarAutoTuck();
@@ -707,14 +707,17 @@ export function JeonGuTeamRoomView(p: {
   const title = p.lens === "room" ? "Team Room" : p.lens === "board" ? "Board" : "Needs You";
   const header = (bots: Bot[]) => (
     <>
-      <WorkspacePageHeader electron={isElectron} className="gap-2 border-b">
+      <WorkspacePageHeader
+        electron={isElectron}
+        className={cn("gap-2 border-b", place && "h-auto! max-h-none! py-1.5")}
+      >
         {(!sidebar.open || panel.tucked) && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={restore}>
             <ChevronRightIcon className="size-3.5" />
             Sidebar
           </Button>
         )}
-        <TeamHeading bots={bots} title={`${p.displayName} ${title}`} />
+        <TeamHeading bots={bots} title={`${name} ${title}`} place={place} />
         <span className="flex-1" />
         {member && p.lens !== "needs-you" && (
           <Button size="xs" variant="outline" aria-pressed={panel.open} onClick={toggle}>
@@ -728,11 +731,11 @@ export function JeonGuTeamRoomView(p: {
           render={
             <Link
               to="/bots/setup"
-              search={
-                member
-                  ? { project: p.projectKey, env: member.environmentId, root: member.workspaceRoot }
-                  : { project: p.projectKey }
-              }
+              search={{
+                project: p.projectKey,
+                env: member?.environmentId ?? p.initialEnv,
+                root: member?.workspaceRoot ?? p.initialRoot,
+              }}
             />
           }
         >
@@ -752,32 +755,12 @@ export function JeonGuTeamRoomView(p: {
           </Button>
         ))}
       </div>
-      {showPicker && activeKey && (
-        <div className="border-b px-4 py-1">
-          <Select
-            value={activeKey}
-            onValueChange={(v) => {
-              const next = p.members.find((m) => keyOf(m) === v);
-              if (next) p.onCheckout(next);
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-auto max-w-44 min-w-0 sm:max-w-60"
-              aria-label="Checkout"
-            >
-              <SelectValue>{member ? labelOf(member) : "Disconnected checkout"}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup alignItemWithTrigger={false}>
-              {p.members.map((m) => (
-                <SelectItem key={keyOf(m)} value={keyOf(m)}>
-                  {labelOf(m)}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-      )}
+      <JeonGuCheckoutPicker
+        label={p.label}
+        members={p.members}
+        checkout={checkout}
+        onCheckout={p.onCheckout}
+      />
     </>
   );
   return (
@@ -785,7 +768,7 @@ export function JeonGuTeamRoomView(p: {
       {!member && header([])}
       {member ? (
         <TeamRoomBody
-          key={`${keyOf(member)}:${member.id}`}
+          key={`${checkoutKey(member)}:${member.id}`}
           header={header}
           panel={panel}
           projectKey={p.projectKey}
@@ -796,7 +779,9 @@ export function JeonGuTeamRoomView(p: {
         />
       ) : (
         <p className="p-4 text-xs text-muted-foreground">
-          The selected workspace checkout is not currently active.
+          {checkout.status === "choose"
+            ? "This project is open in more than one place. Choose a computer to see its team."
+            : "The selected workspace checkout is not currently active."}
         </p>
       )}
     </SidebarInset>

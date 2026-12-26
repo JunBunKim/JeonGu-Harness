@@ -2,6 +2,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { JeonGuBotRouteShell } from "../components/jeongu/JeonGuBotRouteShell";
+import { missingProjectNotice } from "../components/jeongu/jeonguBotsHome.logic";
 import { parseScopeSearchParam } from "../components/jeongu/jeonguScopeRail.logic";
 import { JeonGuSpecialistView } from "../components/jeongu/JeonGuSpecialistView";
 import {
@@ -9,43 +10,56 @@ import {
   type ProjectBotLens,
 } from "../components/jeongu/jeonguTeamRoom.logic";
 import { JeonGuTeamRoomView } from "../components/jeongu/JeonGuTeamRoomView";
-import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
+import { useBotProjects } from "../components/jeongu/useBotProjects";
+import { useBotComputers } from "../components/jeongu/useBotsEnabled";
 
 function BotProjectPage() {
   const { projectKey } = Route.useParams();
   const { bot, env, root, lens, thread, run } = Route.useSearch();
   const navigate = Route.useNavigate();
-  const project = useSidebarProjectGroups().find(
+  const { groups, labels } = useBotProjects();
+  const project = groups.find(
     (group) => !group.archived && !group.isScratch && group.projectKey === projectKey,
   );
-  if (!project)
+  const label = labels.get(projectKey);
+  const computers = useBotComputers();
+  // The project can be known from one computer before the one this page names has answered.
+  const waiting =
+    env !== undefined &&
+    computers.projects === "loading" &&
+    !project?.memberProjects.some((m) => m.environmentId === env);
+  if (!project || !label || waiting)
     return (
       <JeonGuBotRouteShell
         parentLink
         title={projectKey}
-        description="This project key does not match an active workspace project."
+        description={
+          missingProjectNotice(computers) ??
+          "This project key does not match an active workspace project."
+        }
       />
     );
   const live = project.memberProjects.filter((m) => m.archivedAt == null && !m.isScratch);
+  const onCheckout = (member: { environmentId: string; workspaceRoot: string }) =>
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        env: member.environmentId,
+        root: member.workspaceRoot,
+        run: undefined,
+        thread: undefined,
+      }),
+    });
   if (!bot)
     return (
       <JeonGuTeamRoomView
         key={project.projectKey}
         projectKey={project.projectKey}
-        displayName={project.displayName}
+        label={label}
         members={live}
         lens={lens ?? "room"}
         initialRun={run}
-        onCheckout={(member) =>
-          void navigate({
-            search: (prev) => ({
-              ...prev,
-              env: member.environmentId,
-              root: member.workspaceRoot,
-              run: undefined,
-            }),
-          })
-        }
+        onCheckout={onCheckout}
         onLens={(next, runId) =>
           void navigate({
             search: (prev) => ({
@@ -61,11 +75,12 @@ function BotProjectPage() {
     );
   return (
     <JeonGuSpecialistView
-      key={JSON.stringify([project.projectKey, bot, env ?? null, root ?? null, thread ?? null])}
+      key={JSON.stringify([project.projectKey, bot])}
       projectKey={project.projectKey}
-      displayName={project.displayName}
+      label={label}
       botId={bot}
       members={live}
+      onCheckout={onCheckout}
       initialEnv={env}
       initialRoot={root}
       initialThread={thread}
