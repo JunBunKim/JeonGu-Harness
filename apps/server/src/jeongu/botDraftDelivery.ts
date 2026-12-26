@@ -79,7 +79,9 @@ const seal = async (input: SealBotDraftInput): Promise<BotDraftCandidate> => {
       !names.some((n) => n === ".git" || n === ".jeongu" || WINDOWS_UNUSABLE_NAME.test(n)) &&
       !checkFiles.has(names.join("/")) &&
       !nested.some((path) => isInside(path, abs(target))) &&
-      writeRoots.some((dir) => dir !== target && isInside(abs(dir), abs(target)))
+      writeRoots.some(
+        (dir) => normCmp(abs(dir)) !== normCmp(abs(target)) && isInside(abs(dir), abs(target)),
+      )
     );
   };
 

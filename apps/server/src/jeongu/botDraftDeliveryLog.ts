@@ -33,6 +33,8 @@ const ProblemFile = Schema.Struct({
   ]),
   /** Where the original is, or should be. Null when JeonGu never moved one. */
   backupPath: NullableString,
+  /** A file JeonGu was moving out of the target when it was interrupted. */
+  heldPath: Schema.optionalKey(Schema.String),
 });
 export type ProblemFile = typeof ProblemFile.Type;
 
@@ -108,7 +110,9 @@ export class Delivery {
   /** Resumes the round's log, or starts `fresh`. Null when the log is for another candidate. */
   static async open(root: string, fresh: DeliveryLog) {
     const delivery = new Delivery(root, fresh);
-    if ((await Ops.lstatIn(root, delivery.logRel)) === null) return delivery;
+    const stat = await Ops.lstatIn(root, delivery.logRel);
+    if (stat === null) return delivery;
+    if (!C.isReg(stat)) throw S.teamErr("UNSAFE_PATH", delivery.logRel);
     try {
       delivery.log = decodeLog(
         await NodeFS.promises.readFile(NodePath.join(root, delivery.logRel), "utf8"),
@@ -156,14 +160,19 @@ export class Delivery {
       backupPath,
     });
     const rolledBack = undoing ? this.rolledBackPath(target) : null;
-    for (const rel of [backupRelPath, rolledBack]) {
-      const stuck = rel === null ? null : await this.finishMove(rel, targetPath);
-      if (stuck !== null)
-        return { state: target.state, files: [problem("changed_after_delivery_began", stuck)] };
-    }
+    const heldBackup = backupRelPath && (await this.finishMove(backupRelPath, targetPath));
+    // The original has left its place, so delivery has begun even if the log still says pending.
+    if (heldBackup)
+      return { state: "backed_up", files: [problem("changed_after_delivery_began", heldBackup)] };
+    const heldPath = rolledBack && (await this.finishMove(rolledBack, targetPath));
     const live = await shaOrUnsafe(root, targetPath);
     const backup = backupRelPath === null ? null : await shaOrUnsafe(root, backupRelPath);
     const backupOk = prior === null || backup === prior;
+    if (heldPath) {
+      const files = [{ ...problem("changed_after_delivery_began"), heldPath }];
+      if (!backupOk) files.push({ ...problem("backup_missing_or_damaged"), heldPath });
+      return { state: target.state, files };
+    }
 
     let state = target.state;
     if (!undoing && target.own !== null && live !== null) state = "placed";
@@ -196,18 +205,26 @@ export class Delivery {
     return C.ownsPromotedDst(this.root, NodePath.join(this.root, this.runDir), placed);
   }
 
-  /** Completes a move that a crash cut short. Returns the held file's path when it can't be. */
+  /** Completes a move that a crash cut short. Returns the held file's path if the owner is in the way. */
   private async finishMove(rel: string, targetPath: string) {
-    const hold = C.backupHoldRel(rel);
+    const [hold, livePath] = [C.backupHoldRel(rel), NodePath.join(this.root, targetPath)];
     const held = await Ops.lstatIn(this.root, hold);
     if (held === null) return null;
-    const isMoved = C.inoKey(held) === C.inoKey(await Ops.lstatIn(this.root, rel));
-    if (!isMoved && (await shaOrUnsafe(this.root, targetPath)) !== null) return hold;
+    const file = C.inoKey(held);
+    const isMoved = file === C.inoKey(await Ops.lstatIn(this.root, rel));
+    if (!isMoved && (await shaOrUnsafe(this.root, targetPath)) !== null) {
+      if (file === null || file !== C.inoKey(await C.lstatBig(livePath))) return hold;
+      // The move was given up and the live file put back. Only its second name is left over.
+      await NodeFS.promises.unlink(NodePath.join(this.root, hold));
+      return null;
+    }
     try {
-      await C.mvInRoot(this.root, rel, NodePath.join(this.root, targetPath));
+      await C.mvInRoot(this.root, rel, livePath);
       return null;
     } catch (e) {
-      if (S.isTeamErr(e) || getFsErrorCode(e) === "EEXIST") return hold;
+      // A team error with another cause is a disk failure, which the next call can retry.
+      const cause = S.isTeamErr(e) ? e.cause : e;
+      if (cause === undefined || getFsErrorCode(cause) === "EEXIST") return hold;
       throw e;
     }
   }

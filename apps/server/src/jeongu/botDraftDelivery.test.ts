@@ -5,8 +5,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 import * as Bot from "./botDraftDelivery.ts";
+import { backupHoldRel } from "./workflowStagingPromoteCore.ts";
 
 const sha = (s: string) => NodeCrypto.createHash("sha256").update(s).digest("hex");
 const stage = ".jeongu/bot-staging/run-1/r1";
@@ -73,6 +75,7 @@ it.effect("sealing binds drafts, destinations and baselines, and refuses unsafe 
       ["UNSAFE_PATH", { items: [item("a", "team/a.md")], allowedWriteRoots: ["team"] }],
       ["UNSAFE_PATH", { items: [{ path: "../../../../docs/b.md", targetPath: "docs/a.md" }] }],
       ["UNSAFE_PATH", { items: [item("link/a", "docs/a.md")] }],
+      ["UNSAFE_PATH", { items: [item("a", "ABSENT")], allowedWriteRoots: ["absent"] }],
       ["UNSAFE_PATH", { stagingDir: ".jeongu/bot-staging/run-1" }],
       ["DUPLICATE_TARGET", { items: [item("a"), item("b", "docs/A.md")] }],
       ["MISSING_FILE", { items: [item("gone")] }],
@@ -106,20 +109,32 @@ const deliver = (
   });
 };
 
-/** From the `failAt`th change to the disk on, nothing more is written, as if the server were gone. */
-const withServerGone = <A, E>(failAt: number, run: Effect.Effect<A, E>) =>
+const allWrites = "rename link unlink writeFile copyFile mkdir rm rmdir open";
+/**
+ * From the `failAt`th change to the disk on, nothing more is written, as if the server were gone.
+ * A path stops it where a move into the backup area has taken the file but not yet put it there.
+ */
+const withServerGone = <A, E>(
+  failAt: number | string,
+  run: Effect.Effect<A, E>,
+  writes = allWrites,
+) =>
   Effect.suspend(() => {
-    const names = "rename link unlink writeFile copyFile mkdir rm rmdir open".split(" ");
+    const names = writes.split(" ");
     const disk = NodeFS.promises as unknown as Record<string, (...a: unknown[]) => unknown>;
     const real = Object.fromEntries(names.map((name) => [name, disk[name]!]));
-    let changes = 0;
+    let [changes, gone] = [0, false];
     for (const name of names)
-      disk[name] = (...args) =>
-        (name !== "open" || args[1] === "wx") && ++changes >= failAt
+      disk[name] = (...args) => {
+        if (name === "open" && args[1] !== "wx") return real[name]!(...args);
+        const path = String(args[1]).replaceAll("\\", "/");
+        gone ||= ++changes === failAt || (name === "link" && path.endsWith(`/${failAt}`));
+        return gone
           ? Promise.reject(Object.assign(new Error("gone"), { code: "EIO" }))
           : real[name]!(...args);
+      };
     return Effect.exit(run).pipe(
-      Effect.map(() => changes < failAt),
+      Effect.map((exit) => ({ exit, survived: !gone })),
       Effect.ensuring(Effect.sync(() => Object.assign(disk, real))),
     );
   });
@@ -139,7 +154,7 @@ it.effect.each([
         yield* Effect.exit(deliver(p, { candidate }, 3));
         p.put("docs/new/c.md", owner);
       }
-      survived = yield* withServerGone(failAt, deliver(p, { candidate }));
+      ({ survived } = yield* withServerGone(failAt, deliver(p, { candidate })));
       const result = yield* deliver(p, { candidate });
       assert.strictEqual(result.status, status, `stopped at ${failAt}`);
       const files = [backupOfA, `${backups}rolled-back/r1/docs/a.md`];
@@ -151,6 +166,62 @@ it.effect.each([
       assert.deepStrictEqual(yield* deliver(p, { candidate }), result);
       assert.strictEqual(p.read("docs/a.md"), "later owner edit");
     }
+  }),
+);
+
+it.effect("finishes a half-done backup, unless the owner has made a new file there", () =>
+  Effect.gen(function* () {
+    const held = backupHoldRel(backupOfA);
+    for (const next of ["retry", "already put back", "owner's new file"]) {
+      const p = yield* project;
+      const candidate = yield* seal(p);
+      // First the server stops. Then the log can be written, but the held file can't be linked.
+      for (const writes of [allWrites, "link"]) {
+        const { exit } = yield* withServerGone(backupOfA, deliver(p, { candidate }), writes);
+        assert.isTrue(Exit.isFailure(exit), JSON.stringify(exit));
+        assert.isNull(p.read("docs/a.md"));
+      }
+      if (next === "already put back") NodeFS.linkSync(p.at(held), p.at("docs/a.md"));
+      if (next === "owner's new file") p.put("docs/a.md", "owner");
+      const result: unknown = yield* deliver(p, { candidate });
+      if (next !== "owner's new file") {
+        assert.propertyVal(result, "status", "applied", next);
+        continue;
+      }
+      const [status, reason] = ["rollback_incomplete", "targets_changed"];
+      const issue = "changed_after_delivery_began";
+      const files = [{ targetPath: "docs/a.md", issue, backupPath: held }];
+      assert.deepStrictEqual(result, { status, reason, files });
+      assert.deepStrictEqual([p.read("docs/a.md"), p.read(held)], ["owner", "a original"]);
+      NodeFS.renameSync(p.at("docs/a.md"), p.at("mine.md"));
+      assert.deepStrictEqual(yield* deliver(p, { candidate }), result);
+      assert.deepStrictEqual([p.read("docs/a.md"), p.read("docs/b.md")], [null, "b original"]);
+    }
+  }),
+);
+
+it.effect("a half-done rollback names the original, the held draft and a damaged backup", () =>
+  Effect.gen(function* () {
+    const p = yield* project;
+    const candidate = yield* seal(p);
+    yield* Effect.exit(deliver(p, { candidate }, 3));
+    p.put("check.mjs", "changed");
+    const draft = `${backups}rolled-back/r1/docs/a.md`;
+    yield* withServerGone(draft, deliver(p, { candidate }));
+    p.put("docs/a.md", "owner");
+    p.put(backupOfA, "bad");
+    const heldPath = backupHoldRel(draft);
+    const at = { targetPath: "docs/a.md", backupPath: backupOfA, heldPath };
+    const result: unknown = yield* deliver(p, { candidate });
+    assert.deepStrictEqual(result, {
+      status: "rollback_incomplete",
+      reason: "check_files_changed",
+      files: [
+        { ...at, issue: "changed_after_delivery_began" },
+        { ...at, issue: "backup_missing_or_damaged" },
+      ],
+    });
+    assert.strictEqual(p.read("docs/a.md"), "owner");
   }),
 );
 
