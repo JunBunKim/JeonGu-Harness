@@ -252,13 +252,8 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   return (
     <>
       <SidebarHeader>
-        <div className="px-1">
-          <div
-            className={cn(
-              "flex items-center justify-between gap-2",
-              !isMobile && "pl-(--workspace-titlebar-content-left)",
-            )}
-          >
+        <div className={cn("mx-1", !isMobile && "pl-(--workspace-titlebar-content-left)")}>
+          <div className="flex items-center justify-between gap-2">
             <span className="truncate text-sm font-semibold text-sidebar-foreground">
               {project.displayName}
             </span>
