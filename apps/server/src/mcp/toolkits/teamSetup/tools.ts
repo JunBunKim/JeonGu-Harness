@@ -30,6 +30,8 @@ const ProposeTeamSettingsTool = Tool.make("t3_propose_team_settings", {
   ],
 })
   .annotate(Tool.Title, "Propose a bot team")
+  // Posts a pending card without touching disk, so read-only consultation modes can call it.
+  .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false)

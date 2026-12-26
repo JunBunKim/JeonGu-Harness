@@ -3532,6 +3532,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__html_render",
   "mcp__t3-code__send_to_user",
   "mcp__t3-code__t3_submit_output",
+  "mcp__t3-code__t3_propose_team_settings",
 ];
 
 // The name this adapter registers T3's MCP server under, and so the one Claude gives for it.
@@ -16166,6 +16167,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             return {
               behavior: "deny",
               message: safety.reason,
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
+
+          if (
+            toolName === "mcp__t3-code__t3_propose_team_settings" &&
+            context.input.runtimePolicy.rolePolicy?.readOnly === true
+          ) {
+            return {
+              behavior: "allow",
+              updatedInput: toolInput,
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }
