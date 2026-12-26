@@ -260,6 +260,8 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       ProviderSwitchService.layer,
       layerRunExecutionServiceProvided,
       ThreadForkService.layer,
+      // Optional to the orchestrator, so a build without it would skip a setup chat's consent.
+      WorkflowRolePolicyStore.layer,
     ),
   ),
 );

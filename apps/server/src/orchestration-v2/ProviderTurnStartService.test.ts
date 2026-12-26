@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -26,6 +27,10 @@ const rollovers = (count: number) =>
       assert.isNull(p.runs.at(-1)?.startedAt);
     }
   });
+const layerRolePolicies = WorkflowRolePolicyStore.layer.pipe(
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provideMerge(NodeServices.layer),
+);
 const story = (sql: SqlClient.SqlClient, name: string) =>
   Story.make({
     name,
@@ -142,7 +147,7 @@ it.effect("briefs a setup consultation's agent and adds nothing to an ordinary t
     yield* (yield* WorkflowRolePolicyStore).bindConsultation(setup, {
       projectId: ProjectId.make("project"),
       canonicalRoot: root,
-      allowAdvisoryReadOnly: false,
+      allowAdvisoryReadOnly: true,
     });
     const started = (thread: typeof setup, text: RegExp) => [
       Story.when(Thread.create(thread)),
@@ -165,13 +170,51 @@ it.effect("briefs a setup consultation's agent and adds nothing to an ordinary t
       ),
       ...started(Thread.ref("ordinary"), /^Plan my team$/),
     );
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(
-      WorkflowRolePolicyStore.layer.pipe(
-        Layer.provideMerge(SqlitePersistence.layerMemory),
-        Layer.provideMerge(NodeServices.layer),
-      ),
-    ),
-  ),
+  }).pipe(Effect.scoped, Effect.provide(layerRolePolicies)),
+);
+
+it.effect("refuses to move a setup chat to a weaker provider before anything is saved", () =>
+  Effect.gen(function* () {
+    const store = yield* WorkflowRolePolicyStore;
+    const sql = yield* SqlClient.SqlClient;
+    const claude = { instanceId: ProviderInstanceId.make("claude"), model: "claude-opus-5-6" };
+    const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+    const chats = (name: string) =>
+      Story.make({
+        name,
+        databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+        defaultModel: claude,
+        providers: { claude: { driver: "claudeAgent" }, codex: { driver: "codex" } },
+      });
+    const setup = Thread.ref("setup-switch");
+    const consultation = { projectId: ProjectId.make("project"), canonicalRoot: "." };
+    yield* store.bindConsultation(setup, { ...consultation, allowAdvisoryReadOnly: false });
+    const runsOn = (thread: typeof setup, instanceId: string, runs: number) =>
+      Story.projection(thread, (p) =>
+        assert.deepEqual(
+          [p.thread.providerInstanceId, p.thread.modelSelection.instanceId, p.runs.length],
+          [instanceId, instanceId, runs],
+        ),
+      );
+    const refused = Story.rejected("OrchestratorDispatchError", /read-only/);
+    const ordinary = Thread.ref("ordinary-switch");
+    yield* chats("consent-missing")(
+      Story.when(Thread.create(setup)),
+      Story.when(Thread.setModel(setup, codex)),
+      refused,
+      Story.when(Thread.switchProvider(setup, codex)),
+      refused,
+      Story.when(Thread.send(setup, "Plan my team", { modelSelection: codex })),
+      refused,
+      runsOn(setup, "claude", 0),
+      Story.when(Thread.create(ordinary)),
+      Story.when(Thread.setModel(ordinary, codex)),
+      runsOn(ordinary, "codex", 0),
+    );
+    yield* store.allowAdvisory(setup);
+    yield* chats("consent-given")(
+      Story.when(Thread.setModel(setup, codex)),
+      runsOn(setup, "codex", 0),
+    );
+  }).pipe(Effect.provide(layerRolePolicies)),
 );

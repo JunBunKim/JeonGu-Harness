@@ -182,18 +182,11 @@ export const layerFromProjectStore: Layer.Layer<
           );
         }
         // Every turn and every selection change resolves here, so no start path skips the check.
-        if (
-          rolePolicy?.readOnly &&
-          Option.isSome(rolePolicies) &&
-          WorkflowRolePolicy.computeRolePolicyEnforcementTier({
-            driver: snapshot?.driver,
-            rolePolicy,
-          }).tier !== "host_enforced"
-        ) {
-          const consultation = yield* rolePolicies.value
-            .getConsultation(input.thread.id)
+        if (rolePolicy?.readOnly && Option.isSome(rolePolicies)) {
+          const refused = yield* rolePolicies.value
+            .needsAdvisoryConsent(input.thread.id, snapshot?.driver)
             .pipe(Effect.mapError(resolveErr));
-          if (consultation && !consultation.allowAdvisoryReadOnly)
+          if (refused)
             return yield* new RuntimePolicyConsultationError({
               threadId: input.thread.id,
               providerInstanceId: input.modelSelection.instanceId,

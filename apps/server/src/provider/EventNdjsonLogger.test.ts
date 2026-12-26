@@ -59,8 +59,10 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
         const threadId = ThreadId.make("thread-shared-close");
 
         yield* native.write({ id: "before-close" }, threadId);
-        const args = ["--token", `ghp_${"a1B2".repeat(9)}`];
-        yield* native.write({ tool: "t3_propose_team_settings", args }, threadId);
+        // Plain words, so only the flag or key beside one says that it is a secret.
+        const named = { args: ["--token", "my-plain-secret"], apiKey: "plain-secret-value" };
+        const call = { tool: "t3_propose_team_settings", ...named, text: JSON.stringify(named) };
+        yield* native.write(call, threadId);
         yield* native.close();
         yield* canonical.write({ type: "item.completed", id: "after-close" }, threadId);
         yield* store.close();
@@ -76,7 +78,8 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
             { stream: "NTIVE", payload: '{"id":"before-close"}' },
             {
               stream: "NTIVE",
-              payload: '{"tool":"t3_propose_team_settings","args":["--token","[redacted]"]}',
+              payload:
+                '{"tool":"t3_propose_team_settings","args":["--token","[redacted]"],"apiKey":"[redacted]","text":"{\\"args\\":[\\"--token\\",\\"[redacted]\\"],\\"apiKey\\":\\"[redacted]\\"}"}',
             },
             {
               stream: "CANON",

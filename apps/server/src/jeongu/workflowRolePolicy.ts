@@ -197,7 +197,25 @@ const makeStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const read = (t: ThreadId) =>
     sql<Row>`SELECT policy_json FROM jeongu_workflow_role_policies WHERE thread_id = ${t}`;
+  const getConsultation = Effect.fn("WorkflowRolePolicyStore.getConsultation")(
+    function* (t: ThreadId) {
+      const [row] = yield* read(t);
+      return row && (yield* decodeConsultation(row.policy_json)).setupConsultation;
+    },
+    Effect.mapError(storeError(READ_POLICY_ERROR)),
+  );
   return {
+    getConsultation,
+    /** Whether `t` is a setup consultation that a person hasn't let run on `driver`. */
+    needsAdvisoryConsent: Effect.fn("WorkflowRolePolicyStore.needsAdvisoryConsent")(function* (
+      t: ThreadId,
+      driver: string | undefined,
+    ) {
+      const rolePolicy = SETUP_CONSULTATION_POLICY;
+      const { tier } = computeRolePolicyEnforcementTier({ driver, rolePolicy });
+      if (tier === "host_enforced") return false;
+      return (yield* getConsultation(t))?.allowAdvisoryReadOnly === false;
+    }),
     /** Binds the read-only policy and its consultation in one row. Call it before the first turn. */
     bindConsultation: Effect.fn("WorkflowRolePolicyStore.bindConsultation")(
       function* (t: ThreadId, setupConsultation: SetupConsultation) {
@@ -208,13 +226,6 @@ const makeStore = Effect.gen(function* () {
         yield* sql`INSERT INTO jeongu_workflow_role_policies (thread_id, policy_json, created_at) VALUES (${t}, ${json}, ${now})`;
       },
       Effect.mapError(storeError(SAVE_POLICY_ERROR)),
-    ),
-    getConsultation: Effect.fn("WorkflowRolePolicyStore.getConsultation")(
-      function* (t: ThreadId) {
-        const [row] = yield* read(t);
-        return row && (yield* decodeConsultation(row.policy_json)).setupConsultation;
-      },
-      Effect.mapError(storeError(READ_POLICY_ERROR)),
     ),
     /** Records a person's consent. Reports whether `t` is a consultation at all. */
     allowAdvisory: Effect.fn("WorkflowRolePolicyStore.allowAdvisory")(

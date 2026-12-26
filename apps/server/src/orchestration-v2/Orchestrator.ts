@@ -261,6 +261,7 @@ import {
   decideGuestShareCommand,
   type GuestShareCommand,
 } from "./GuestShareDecider.ts";
+import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as ListeningProposalCards from "./ListeningProposalCards.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
@@ -312,7 +313,11 @@ import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
-import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
+import {
+  isRuntimePolicyAboveCeilingError,
+  RuntimePolicyConsultationError,
+  RuntimePolicyV2,
+} from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -483,6 +488,14 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
 }
 
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
+
+const isConsultationError = Schema.is(RuntimePolicyConsultationError);
+/** Whether a person's consent, which can still come, is all that `error` waits for. */
+function needsConsultationConsent(error: unknown) {
+  let current = error;
+  while (isOrchestratorDispatchError(current)) current = current.cause;
+  return isConsultationError(current);
+}
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
 function runtimePolicyCeilingCause(error: unknown) {
@@ -2162,6 +2175,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Effect.provideService(SqlClient.SqlClient, sqlClient.value),
         )
       : Effect.succeed(null);
+  const rolePolicies = yield* Effect.serviceOption(WorkflowRolePolicyStore);
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -7791,6 +7805,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...runtimeModeCeiling,
     });
   });
+
+  /**
+   * Judged on the planned events, so no command that picks a thread's or a run's model skips it.
+   * Turn start checks again, for runs planned before.
+   */
+  const refuseWeakerConsultation = Effect.fn("orchestrationV2.dispatch.refuseWeakerConsultation")(
+    function* (
+      command: OrchestrationV2ServerCommand,
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+    ) {
+      if (Option.isNone(rolePolicies)) return;
+      for (const event of events) {
+        if (
+          event.type !== "thread.created" &&
+          event.type !== "thread.provider-switched" &&
+          event.type !== "thread.model-selection-updated" &&
+          event.type !== "run.created"
+        )
+          continue;
+        const { threadId } = event;
+        const { instanceId: providerInstanceId } = event.payload.modelSelection;
+        const driver = yield* providerAdapters.get(providerInstanceId).pipe(
+          Effect.map((adapter) => adapter.driver),
+          Effect.orElseSucceed(() => undefined),
+        );
+        const refused = yield* rolePolicies.value
+          .needsAdvisoryConsent(threadId, driver)
+          .pipe(mapDispatchError(command));
+        if (refused)
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: new RuntimePolicyConsultationError({ threadId, providerInstanceId }),
+          });
+      }
+    },
+  );
 
   const refuseOutdatedModel = Effect.fn("orchestrationV2.dispatch.refuseOutdatedModel")(function* (
     command: OrchestrationV2ServerCommand,
@@ -20923,6 +20974,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
+      Effect.tap((planned) => refuseWeakerConsultation(command, planned.events)),
       Effect.tap((planned) => refuseOutdatedModel(command, planned)),
       Effect.filterOrFail(
         (planned) =>
@@ -20962,6 +21014,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
+            needsConsultationConsent(cause) ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
             cause._tag === "OrchestratorOutdatedModelError"
           ) {

@@ -4,7 +4,7 @@ import type {
   WorkflowAnswerTeamSetupProposalInput,
 } from "@t3tools/contracts/workflow";
 import { type BotTeamSettings, validateBotTeamSettings } from "@t3tools/shared/botTeamSettings";
-import { hasSecrets } from "@t3tools/shared/sensitiveContent";
+import { hasSecrets, scrubSecrets } from "@t3tools/shared/sensitiveContent";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -144,7 +144,8 @@ const make = Effect.gen(function* () {
           originatingThreadId: threadId,
           projectId,
           summary,
-          beforeSettings: checked.liveSettings ?? null,
+          // Nobody checked the live file for secrets, and a card is stored and sent to every client.
+          beforeSettings: scrubSecrets(checked.liveSettings ?? null),
           proposedSettings,
           enforcementBadges: yield* enforcementBadges(proposedSettings),
           directDraftWarning:
@@ -166,8 +167,8 @@ const make = Effect.gen(function* () {
       action,
       expectedRevision,
     }: WorkflowAnswerTeamSetupProposalInput) {
-      const { turnItems } = yield* threads
-        .getThreadRecords(threadId, ["turnItems"], {
+      const { runs, turnItems } = yield* threads
+        .getThreadRecords(threadId, ["runs", "turnItems"], {
           turnItemTypes: ["system_notice"],
           messageRoles: [],
         })
@@ -183,6 +184,9 @@ const make = Effect.gen(function* () {
         proposal.projectId !== projectId
       )
         return yield* fail("This proposal can only be answered in the chat that made it.");
+      const shownBy = runs.find(({ id }) => id === item.runId);
+      if (!shownBy || shownBy.status === "rolled_back")
+        return yield* fail("This proposal was removed when the chat was rewound.");
       if (proposal.status !== "pending")
         return yield* fail(`This proposal was already ${proposal.status}.`);
       if (proposal.expectedRevision !== expectedRevision)

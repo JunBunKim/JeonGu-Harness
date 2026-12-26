@@ -27,6 +27,11 @@ const SECRETS: ReadonlyArray<readonly [pattern: RegExp, replacement: string]> = 
     new RegExp(String.raw`(--?[\w-]{0,40}${KEY}\s+["']?)[^\s"'-][^\s"']{7,}`, "gi"),
     `$1${REDACTED}`,
   ],
+  // `["--token", "value"]` inside a string, as in arguments sent as JSON text.
+  [
+    new RegExp(String.raw`(\\?["']--?[\w-]{0,40}${KEY}\\?["']\s*,\s*\\?["'])[^"'\\]+`, "gi"),
+    `$1${REDACTED}`,
+  ],
 ];
 const SECRET_NAME = new RegExp(String.raw`^-{0,2}[\w-]{0,40}${KEY}$`, "i");
 

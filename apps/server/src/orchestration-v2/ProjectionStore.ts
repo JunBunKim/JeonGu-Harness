@@ -3730,6 +3730,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ),
                 )}
             `);
+              // Its cards are gone from the chat, so nothing could answer them and free the thread.
+              if (event.payload.status === "rolled_back") {
+                writes.push(sql`
+                  DELETE FROM jeongu_settlement_holds
+                  WHERE thread_id = ${event.payload.threadId} AND hold_kind = 'proposal_card'
+                    AND hold_key IN (
+                      SELECT COALESCE(json_extract(payload_json, '$.proposalCard.cardId'),
+                        json_extract(payload_json, '$.teamSetupProposal.proposalId'))
+                      FROM orchestration_v2_projection_turn_items
+                      WHERE run_id = ${event.payload.id} AND type = 'system_notice'
+                    )
+                `);
+              }
               break;
             }
             case "run.background-work-cancelled": {
