@@ -8,7 +8,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
-import { ProviderOptionSelections } from "./model.ts";
+import { ProviderOptionSelection } from "./model.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
 export const WorkflowRunStatus = Schema.Literals([
@@ -550,9 +550,10 @@ export const WorkflowSetupTeamBlueprint = Schema.Struct({
 export type WorkflowSetupTeamBlueprint = typeof WorkflowSetupTeamBlueprint.Type;
 
 const BotTeamModel = Schema.Struct({
-  instanceId: Schema.String,
-  model: Schema.String,
-  options: Schema.optional(ProviderOptionSelections),
+  instanceId: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+  // Not `ProviderOptionSelections`: its legacy object form drops values it can't use in silence.
+  options: Schema.optional(Schema.Array(ProviderOptionSelection)),
 });
 
 /** The contents of `team/settings.json`. */

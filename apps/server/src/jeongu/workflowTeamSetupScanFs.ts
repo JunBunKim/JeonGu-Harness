@@ -88,6 +88,8 @@ export const walkPath = async (realRoot: string, rel: string, createDirs: boolea
     if (!isLast && !st.isDirectory()) throw setupFsFail(`Non-directory ancestor in "${rel}".`);
     const real = contained(await fsP.realpath(cur));
     if (isLast) return { abs: real, exists: true as const, stat: st };
+    // A missing leaf then keeps its parents' true names, not a Windows short one.
+    cur = real;
   }
   return { abs: cur, exists: false as const, stat: null };
 };

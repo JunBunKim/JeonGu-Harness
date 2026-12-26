@@ -179,11 +179,15 @@ export async function readTeamPaths(
       nested.push(real);
   }
   const inNested = (abs: string) => nested.some((other) => isSameOrInsideProjectPath(other, abs));
+  // The true path, so a Windows short name can't stand in for a folder the rules exclude.
+  const isOffLimits = (abs: string) =>
+    normalizeTeamPath(NodePath.relative(root, abs)) === null || inNested(abs);
   const problems: string[] = [];
   const checkFiles: BotTeamCheckFile[] = [];
   const hash = async (path: string) => {
     const bytes = await readFullBytesStrict(root, path);
     if (bytes) checkFiles.push({ path, sha256: sha256(bytes) });
+    else problems.push(`Check file "${path}" is missing.`);
   };
   for (const [label, paths, read] of [
     ["Check file", settings.check.files, hash],
@@ -192,10 +196,8 @@ export async function readTeamPaths(
     for (const path of paths) {
       try {
         const found = await walkPath(root, path, false);
-        // The true path, so a Windows short name can't stand in for a folder the rules exclude.
-        const real = NodePath.relative(root, found.abs);
         if (!found.exists) problems.push(`${label} "${path}" is missing.`);
-        else if (normalizeTeamPath(real) === null || inNested(found.abs))
+        else if (isOffLimits(found.abs))
           problems.push(`${label} "${path}" belongs to another project or a protected folder.`);
         else await read?.(path);
       } catch (error) {
@@ -204,9 +206,18 @@ export async function readTeamPaths(
     }
   }
   for (const { id, writeRoots } of settings.makers) {
-    const path = writeRoots.find((writeRoot) => inNested(NodePath.join(root, writeRoot)));
-    if (path !== undefined)
-      problems.push(`Maker "${id}" would write to another project: "${path}".`);
+    for (const path of writeRoots) {
+      const label = `Maker "${id}" write folder "${path}"`;
+      try {
+        // It may not exist yet. What does exist on the way there must be the project's own folders.
+        const found = await walkPath(root, path, false);
+        if (found.exists && !found.stat.isDirectory()) problems.push(`${label} is not a folder.`);
+        else if (isOffLimits(found.abs))
+          problems.push(`${label} belongs to another project or a protected folder.`);
+      } catch (error) {
+        problems.push(`${label}: ${problemOf(error)}`);
+      }
+    }
   }
   return { checkFiles, problems };
 }

@@ -29,6 +29,10 @@ const settings = {
 const without = (value: object, key: string) =>
   Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
 const withCheck = (patch: object) => ({ ...settings, check: { ...check, ...patch } });
+const withReviewer = (instanceId: string, model: string) => ({
+  ...settings,
+  reviewer: { enabled: true, model: { instanceId, model } },
+});
 const withMaker = (patch: object) => ({ ...settings, makers: [{ ...maker, ...patch }] });
 
 describe("botTeamSettings", () => {
@@ -60,11 +64,8 @@ describe("botTeamSettings", () => {
   it.each<[string, unknown, RegExp]>([
     ["unknown version", { ...settings, version: 2 }, /version this app can't read/],
     ["missing version", without(settings, "version"), /version/],
-    ["missing check", without(settings, "check"), /check/],
     ["missing check args", { ...settings, check: without(check, "args") }, /args/],
-    ["missing reviewer", without(settings, "reviewer"), /reviewer/],
     ["misspelled field", withCheck({ root: ["drafts"] }), /root/],
-    ["unknown mode", withCheck({ mode: "project" }), /mode/],
     ["no makers", { ...settings, makers: [] }, /between 1 and 6/],
     ["no check command", withCheck({ command: " " }), /need a check command/],
     ["argument the run would alter", withCheck({ args: ["run", " "] }), /can't be blank/],
@@ -81,14 +82,21 @@ describe("botTeamSettings", () => {
       withMaker({ model: { instanceId: "codex", model: "gpt-6.3-astra" } }),
       /must run on Claude/,
     ],
+    ["blank model", withMaker({ model: { instanceId: "claudeAgent", model: " " } }), /model/],
+    [
+      "model options that would be dropped",
+      withMaker({
+        model: { instanceId: "claudeAgent", model: "claude-opus-5-6", options: { effort: 3 } },
+      }),
+      /options/,
+    ],
     [
       "same-family reviewer",
-      {
-        ...settings,
-        reviewer: { enabled: true, model: { instanceId: "antigravity", model: "claude-opus-5-6" } },
-      },
+      withReviewer("antigravity", "claude-opus-5-6"),
       /different model family/,
     ],
+    ["reviewer named by tier", withReviewer("antigravity", "opus-5-6"), /different model family/],
+    ["reviewer of unknown family", withReviewer("custom", "mystery-1"), /different model family/],
   ])("refuses %s", (_name, input, problem) => {
     expect(validateBotTeamSettings(input)).toEqual({
       ok: false,

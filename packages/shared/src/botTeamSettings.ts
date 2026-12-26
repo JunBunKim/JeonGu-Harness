@@ -8,6 +8,8 @@ export { BotTeamSettings };
 
 export const BOT_TEAM_SETTINGS_PATH = "team/settings.json";
 const MAX_CHECK_PATHS = 50;
+export const REVIEWER_FAMILY_PROBLEM =
+  "The reviewer must use a known, different model family from the Claude makers.";
 
 export type BotTeamSettingsResult =
   | { readonly ok: true; readonly value: BotTeamSettings }
@@ -16,6 +18,14 @@ export type BotTeamSettingsResult =
 const refuse = (problem: string): BotTeamSettingsResult => ({ ok: false, problem });
 // An unknown field is refused, so a typo never becomes a silent default.
 const decode = Schema.decodeUnknownResult(BotTeamSettings, { onExcessProperty: "error" });
+// The server repeats this against the provider that `instanceId` is configured to run.
+const isKnownNonClaude = ({ instanceId, model }: { instanceId: string; model: string }) => {
+  const name = `${instanceId}/${model}`;
+  return (
+    !/claude|anthropic|opus|sonnet|haiku/i.test(name) &&
+    /codex|openai|gemini|google|antigravity|\/(?:gpt-|o[134](?:$|[-._]))/i.test(name)
+  );
+};
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -70,8 +80,7 @@ export function validateBotTeamSettings(input: unknown): BotTeamSettingsResult {
         `Maker "${maker.id}" must run on Claude (claudeAgent), where its write limits are enforced.`,
       );
   }
-  if (reviewer.model && /claude|anthropic/i.test(JSON.stringify(reviewer.model)))
-    return refuse("The reviewer must use a different model family from the Claude makers.");
+  if (reviewer.model && !isKnownNonClaude(reviewer.model)) return refuse(REVIEWER_FAMILY_PROBLEM);
 
   if (check.files.length === 0) return refuse("List at least one check file.");
   const files = normalizeCheckPaths("Check file", check.files);

@@ -304,6 +304,9 @@ export async function prepareRestoreWorkspaceRetiredBot(workspaceRoot: string, a
   if (!man || typeof man.botId !== "string" || !isSafeBotId(man.botId)) {
     throw setupFsFail(`Archive "${archiveId}" has an invalid manifest.`);
   }
+  // Loose JSON from inside the project: its settings entry must be for the bot being restored.
+  if (man.maker != null && (man.maker as { id?: unknown }).id !== man.botId)
+    throw setupFsFail(`Archive "${archiveId}" has an invalid manifest.`);
   if (man.restoredAt !== null) throw setupFsFail(`Archive "${archiveId}" was already restored.`);
   const botId = man.botId;
   const srcBot = await walkPath(realRoot, `${archRel}/bot`, false);

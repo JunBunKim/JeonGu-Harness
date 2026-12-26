@@ -15,6 +15,7 @@ import type {
 import {
   type BotTeamSettings,
   botTeamSettingsFile,
+  REVIEWER_FAMILY_PROBLEM,
   renderBotTeamProfiles,
   validateBotTeamSettings,
 } from "@t3tools/shared/botTeamSettings";
@@ -25,6 +26,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { modelFamilyOf } from "../workflows/WorkflowAgents.ts";
 import * as AcceptanceStore from "./botTeamAcceptanceStore.ts";
 import { makeRequireBotsOn } from "./botsGate.ts";
 import { RoomDomainError } from "./workflowRoomLog.ts";
@@ -83,7 +86,9 @@ const requireMakerId = (raw: string) => {
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const byPath = (files: ReadonlyArray<BotTeamCheckFile>) =>
-  files.map((file) => [file.path, file.sha256]).toSorted(([a = ""], [b = ""]) => (a < b ? -1 : 1));
+  files
+    .map((file) => [file.path, file.sha256])
+    .toSorted(([a = ""], [b = ""]) => (a < b ? -1 : a > b ? 1 : 0));
 const withoutMaker = (settings: BotTeamSettings, botId: string): BotTeamSettings => ({
   ...settings,
   makers: settings.makers.filter((maker) => maker.id !== botId),
@@ -100,6 +105,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const store = yield* AcceptanceStore.makeAcceptanceStore;
   const requireBotsOn = yield* makeRequireBotsOn;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
 
   const readPaths = Effect.fn("BotTeamAcceptance.readPaths")(function* (
     { id, root }: Workspace,
@@ -113,12 +119,25 @@ const make = Effect.gen(function* () {
         ),
       );
     const roots = rows.map((row) => row.workspaceRoot);
-    return yield* WorkflowTeamSetup.trySetupOp(
+    const paths = yield* WorkflowTeamSetup.trySetupOp(
       "readTeamPaths",
       id,
       () => AcceptanceStore.readTeamPaths(root, settings, roots),
       "Could not read the team's check files.",
     );
+    const reviewer = settings.reviewer.model;
+    if (!reviewer) return paths;
+    const { providerInstances } = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(
+        (cause) => new RoomDomainError({ problem: "Could not read the providers.", cause }),
+      ),
+    );
+    const { instanceId, model } = reviewer;
+    // Any provider can be saved under any name, so the name alone doesn't show what it runs.
+    const driver = Object.entries(providerInstances).find(([id]) => id === instanceId)?.[1].driver;
+    const family = modelFamilyOf(driver, instanceId, model);
+    if (driver !== "claudeAgent" && family !== null && family !== "claude") return paths;
+    return { ...paths, problems: [...paths.problems, REVIEWER_FAMILY_PROBLEM] };
   });
 
   const inspect = Effect.fn("BotTeamAcceptance.inspect")(function* (workspace: Workspace) {
@@ -153,9 +172,12 @@ const make = Effect.gen(function* () {
         reasons.push(`team/${id}/profile.json changed or is missing.`);
     for (const id of Object.keys(live.bots))
       if (!roster.includes(id)) reasons.push(`team/${id} is not part of the accepted team.`);
-    for (const { path, sha256 } of checkFiles)
-      if (accepted.checkFiles.find((file) => file.path === path)?.sha256 !== sha256)
-        reasons.push(`Check file "${path}" changed.`);
+    if (!same(byPath(checkFiles), byPath(accepted.checkFiles))) {
+      const hashes = new Map(checkFiles.map((file) => [file.path, file.sha256]));
+      const drifted = accepted.checkFiles.filter((file) => hashes.get(file.path) !== file.sha256);
+      for (const { path } of drifted) reasons.push(`Check file "${path}" changed or is missing.`);
+      if (drifted.length === 0) reasons.push("The check files are not the ones accepted.");
+    }
     return result(
       reasons.length > 0
         ? { status: "changed", reasons, revision }
@@ -240,9 +262,10 @@ const make = Effect.gen(function* () {
             botId,
             rel,
             // Accepting never resumes a bot that a person paused.
-            contents: live.bots[botId]?.paused
-              ? `${JSON.stringify({ ...JSON.parse(contents), paused: true }, null, 2)}\n`
-              : contents,
+            contents:
+              botId !== "coordinator" && live.bots[botId]?.paused
+                ? `${JSON.stringify({ ...JSON.parse(contents), paused: true }, null, 2)}\n`
+                : contents,
           }));
           const at = DateTime.formatIso(yield* DateTime.now);
           yield* WorkflowTeamSetup.trySetupOp(
@@ -319,6 +342,8 @@ const make = Effect.gen(function* () {
             () => prepareRestoreWorkspaceRetiredBot(workspace.root, archiveId),
             "Could not validate retired bot archive.",
           );
+          if (prep.botId === "coordinator")
+            return yield* fail("An archive can't replace the team's coordinator.");
           const { settings, withdraw } = yield* openTeam(workspace);
           const files: Array<ReturnType<typeof botTeamSettingsFile>> = [];
           if (settings && prep.man.maker && !settings.makers.some(({ id }) => id === prep.botId)) {

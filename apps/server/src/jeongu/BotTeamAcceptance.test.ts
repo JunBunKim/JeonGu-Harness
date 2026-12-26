@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { BotTeamSettings } from "@t3tools/shared/botTeamSettings";
 import * as Context from "effect/Context";
@@ -80,9 +80,7 @@ const makeFixture = Effect.gen(function* () {
   );
   const teams = Context.get(services, BotTeamAcceptance.BotTeamAcceptance);
   const { stateDir } = Context.get(services, ServerConfig.ServerConfig);
-  const turnBotsOff = Context.get(services, ServerSettings.ServerSettingsService)
-    .updateSettings({ botsEnabled: false })
-    .pipe(Effect.orDie);
+  const { updateSettings } = Context.get(services, ServerSettings.ServerSettingsService);
   const reviewed = (settings: BotTeamSettings) =>
     settings.check.files.map((path) => ({
       path,
@@ -119,12 +117,14 @@ const makeFixture = Effect.gen(function* () {
     editJson,
     problem,
     recordFile,
+    recordRel: () => NodePath.relative(roots[PROJECT]!, recordFile()),
     records,
     reviewed,
     roots,
     status,
     teams,
-    turnBotsOff,
+    updateSettings: (patch: Parameters<typeof updateSettings>[0]) =>
+      updateSettings(patch).pipe(Effect.orDie),
   };
 });
 
@@ -256,6 +256,84 @@ describe("BotTeamAcceptance", () => {
     }),
   );
 
+  live("refuses write folders that lead somewhere the owner did not name", (f) =>
+    Effect.gen(function* () {
+      const writer = (writeRoot: string) => ({
+        ...TEAM,
+        makers: [{ ...maker("writer"), writeRoots: [writeRoot] }],
+      });
+      const refused = (writeRoot: string) => f.problem(f.accept(writer(writeRoot)));
+      NodeFS.symlinkSync(f.at("checks"), f.at("linked"), "junction");
+      assert.include(yield* refused("linked/posts"), "Symlink");
+      assert.include(yield* refused("checks/run.mjs"), "not a folder");
+      NodeFS.mkdirSync(f.at(".jeongu"));
+      // Only a Windows disk that keeps short names has this second name for `.jeongu`.
+      if (NodeFS.existsSync(f.at("JEONGU~1")))
+        assert.include(yield* refused("JEONGU~1/new"), "protected folder");
+      f.roots["p:nested"] = f.at("nested");
+      assert.include(yield* refused("nested/posts"), "another project");
+      assert.strictEqual((yield* f.accept(writer("drafts/new/posts"))).status, "accepted");
+    }),
+  );
+
+  live("never accepts a check file it could not hash or that the record alone names", (f) =>
+    Effect.gen(function* () {
+      yield* f.accept();
+      f.editJson(f.recordRel(), (r) => r.checkFiles.push({ path: "checks/x", sha256: "0" }));
+      assert.strictEqual(yield* f.status, "changed");
+
+      yield* f.accept();
+      const realpath = NodeFS.promises.realpath;
+      const target = f.at("checks/run.mjs");
+      // Deletes the file between finding it and reading it.
+      using _race = vi.spyOn(NodeFS.promises, "realpath").mockImplementation((async (
+        path: string,
+      ) => {
+        const real = await realpath(path);
+        if (real === target) NodeFS.rmSync(target, { force: true });
+        return real;
+      }) as never);
+      const result = yield* f.teams.verify(PROJECT);
+      assert.isFalse(NodeFS.existsSync(target));
+      assert.deepInclude(result, { status: "changed" });
+      assert.match(JSON.stringify(result), /run\.mjs\\" is missing/);
+    }),
+  );
+
+  live("refuses a reviewer whose configured provider is Claude, also after accepting it", (f) =>
+    Effect.gen(function* () {
+      const model = { instanceId: "codex-work", model: "gpt-6.3-astra" };
+      const team = { ...TEAM, reviewer: { enabled: true, model } };
+      const drive = (driver: string) =>
+        f.updateSettings({ providerInstances: { "codex-work": { driver } } } as never);
+      yield* drive("codex");
+      yield* f.accept(team);
+      yield* drive("claudeAgent");
+      assert.strictEqual(yield* f.status, "changed");
+      assert.include(yield* f.problem(f.accept(team)), "different model family");
+    }),
+  );
+
+  live("refuses to restore an archive whose bot is not the one it was made for", (f) =>
+    Effect.gen(function* () {
+      yield* f.accept();
+      const { archiveId, archivePath } = yield* f.teams.retireBot({
+        projectId: PROJECT,
+        botId: "artist",
+      });
+      const restore = f.teams.restoreRetiredBot({ projectId: PROJECT, archiveId });
+      f.editJson(`${archivePath}/manifest.json`, (man) => (man.maker.id = "other"));
+      assert.include(yield* f.problem(restore), "invalid manifest");
+      f.editJson(`${archivePath}/manifest.json`, (man) =>
+        Object.assign(man, { botId: "coordinator", maker: null }),
+      );
+      NodeFS.renameSync(f.at("team/coordinator"), f.at("coordinator"));
+      assert.include(yield* f.problem(restore), "coordinator");
+      NodeFS.renameSync(f.at("coordinator"), f.at("team/coordinator"));
+      assert.strictEqual(yield* f.status, "accepted");
+    }),
+  );
+
   live("retires and restores a bot, accepting only what a person already accepted", (f) =>
     Effect.gen(function* () {
       yield* f.accept();
@@ -326,7 +404,7 @@ describe("BotTeamAcceptance", () => {
       assert.include(yield* f.problem(retire("artist")), "only maker");
       assert.strictEqual(yield* f.status, "accepted");
 
-      yield* f.turnBotsOff;
+      yield* f.updateSettings({ botsEnabled: false });
       const restoring = f.teams.restoreRetiredBot({ projectId: PROJECT, archiveId });
       const pausing = f.teams.setBotPaused({ projectId: PROJECT, botId: "artist", paused: true });
       for (const change of [f.accept(), retire("artist"), restoring, pausing] as const)
