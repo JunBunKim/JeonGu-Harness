@@ -79,7 +79,7 @@ import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
-import type * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EventSink from "./EventSink.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
@@ -164,15 +164,6 @@ export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStart
     rootNodeId: Schema.optional(NodeId),
   },
 ) {}
-
-class WorktreeSetupScriptFailedError extends Schema.TaggedError<WorktreeSetupScriptFailedError>()(
-  "WorktreeSetupScriptFailedError",
-  { worktreePath: Schema.String, exitCode: Schema.NullOr(Schema.Number) },
-) {
-  override get message(): string {
-    return `Setup script exited with ${this.exitCode ?? "no exit code"} in '${this.worktreePath}'.`;
-  }
-}
 
 /** Runs that ended without completing: their provider turn may still project as running. */
 const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
@@ -1150,6 +1141,7 @@ export const layer: Layer.Layer<
         readonly threadId: ThreadId;
         readonly runId: RunId;
         readonly willRetry?: boolean;
+        readonly skipPendingSetup?: boolean;
       },
       captureStartingRun: (run: OrchestrationV2Run) => void,
       admissionValid: Effect.Effect<boolean> | undefined,
@@ -1613,8 +1605,9 @@ export const layer: Layer.Layer<
             const outcome = yield* waitingSetup;
             if (outcome.status === "succeeded") return true;
             // The next start in this worktree runs the setup again, as after a failed restore.
-            yield* worktreeRestore.markSetupPending(checkout);
-            yield* setupTracker.clearWaitingSetup(checkout);
+            if (outcome.status === "cancelled")
+              yield* worktreeRestore.markSetupPending(checkout, outcome.askingThreadId);
+            yield* setupTracker.clearWaitingSetup(checkout, waitingSetup);
             if (outcome.status !== "failed") return true;
             yield* settleStartFailure({
               signal: "worktree-setup-failure",
@@ -1627,9 +1620,27 @@ export const layer: Layer.Layer<
         };
       }
       const recreated =
-        recreateResult.success ?? (yield* worktreeRestore.pendingSetup(projection.thread));
+        recreateResult.success ??
+        (input.skipPendingSetup
+          ? undefined
+          : yield* worktreeRestore.pendingSetup(projection.thread));
       if (recreated !== undefined) {
         const { project, worktreePath } = recreated;
+        const askingThreadId = "askingThreadId" in recreated ? recreated.askingThreadId : undefined;
+        const max = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+        const canRunAgentSetup =
+          askingThreadId === undefined
+            ? undefined
+            : askingThreadId === null
+              ? Effect.succeed(false)
+              : projectionStore.getThreadRecords(askingThreadId, []).pipe(
+                  Effect.map(
+                    ({ thread: t }) =>
+                      t.deletedAt === null &&
+                      TaskFolders.projectCommandsForAgent(t.linkOrigin, t, max) === "permitted",
+                  ),
+                  Effect.orElseSucceed(() => false),
+                );
         // Opening the setup terminal takes its own workspace lease.
         return {
           worktreeSetup: Effect.gen(function* () {
@@ -1637,6 +1648,7 @@ export const layer: Layer.Layer<
               worktreeRestore.runSetupOnce(
                 worktreePath,
                 Effect.gen(function* () {
+                  if (canRunAgentSetup && !(yield* canRunAgentSetup)) return "skipped" as const;
                   const setup = yield* setupScripts.runForThread({
                     threadId: projection.thread.id,
                     projectId: project.id,
@@ -1644,31 +1656,41 @@ export const layer: Layer.Layer<
                     worktreePath,
                     project,
                     observeCompletion: {},
+                    ...(canRunAgentSetup ? { canWriteCommand: canRunAgentSetup } : {}),
                   });
+                  if (setup.status === "skipped-for-link") return "skipped" as const;
                   if (setup.status === "started" && setup.completion) {
                     if (setup.async) {
+                      yield* worktreeRestore.setupDone(worktreePath);
                       // A composer may have scanned the worktree before the script linked its skills.
                       yield* setup.completion.pipe(
-                        Effect.andThen(() =>
-                          Option.isSome(providerRegistry)
-                            ? providerRegistry.value.rescanWorkspace(worktreePath)
-                            : Effect.void,
+                        Effect.andThen(({ skipped }) =>
+                          skipped
+                            ? askingThreadId
+                              ? worktreeRestore.markSetupPending(worktreePath, askingThreadId)
+                              : Effect.void
+                            : Option.isSome(providerRegistry)
+                              ? providerRegistry.value.rescanWorkspace(worktreePath)
+                              : Effect.void,
                         ),
                         Effect.forkDetach,
                       );
+                      return true;
                     } else {
-                      const { exitCode } = yield* setup.completion;
+                      const { exitCode, skipped } = yield* setup.completion;
+                      if (skipped) return "skipped" as const;
                       if (Option.isSome(providerRegistry)) {
                         yield* providerRegistry.value.rescanWorkspace(worktreePath);
                       }
                       if (exitCode !== 0)
-                        return yield* new WorktreeSetupScriptFailedError({
+                        return yield* new ProjectSetupScriptRunner.WorktreeSetupScriptFailedError({
                           worktreePath,
                           exitCode,
                         });
                     }
                   }
                   yield* worktreeRestore.setupDone(worktreePath);
+                  return true;
                 }),
                 { recreated: recreateResult.success !== undefined, project },
               ),
@@ -1682,7 +1704,7 @@ export const layer: Layer.Layer<
               });
               return false;
             }
-            return true;
+            return setupResult.success === "skipped" ? ("skipped" as const) : true;
           }),
         };
       }
@@ -4236,6 +4258,7 @@ export const layer: Layer.Layer<
           }
           const admissionValid = admission?.valid;
           let policyPaths: ReadonlyArray<string> = [];
+          let skipSetup = false;
           const withLease = Effect.gen(function* () {
             // One that fails keeps its record, which the restore below refuses.
             yield* Effect.ignore(worktreeRestore.retireLeft(thread), { log: true });
@@ -4249,7 +4272,8 @@ export const layer: Layer.Layer<
             const shared = project ? yield* sharedCheckoutRoots(project, policyPaths) : undefined;
             // Settling a turn a restart cut off, or moving to a compacted session, changes what a
             // start reads, so it starts again; each can happen once.
-            const startAttempt = start(input, captureStartingRun, admissionValid, shared?.paths);
+            const req = skipSetup ? { ...input, skipPendingSetup: true } : input;
+            const startAttempt = start(req, captureStartingRun, admissionValid, shared?.paths);
             const startSettled = startAttempt.pipe(
               Effect.filterOrElse(
                 (started) => started !== CUT_TURN_SETTLED,
@@ -4284,7 +4308,11 @@ export const layer: Layer.Layer<
               // A policy override can name a cwd outside the project. Lease it on retry, but
               // resolve grants again under the new leases in case a folder was removed.
               policyPaths = providerTurn.retryCheckout.policyPaths;
-            } else if (!(yield* providerTurn.worktreeSetup)) return;
+            } else {
+              const outcome = yield* providerTurn.worktreeSetup;
+              if (outcome === "skipped") skipSetup = true;
+              else if (!outcome) return;
+            }
             providerTurn = yield* withLease;
           }
           if (providerTurn !== undefined) {

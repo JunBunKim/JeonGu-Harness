@@ -17,12 +17,14 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
@@ -70,6 +72,9 @@ const asOperationFailed = (prefix: string) =>
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const serviceScope = yield* Effect.scope;
+  const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -434,7 +439,16 @@ const make = Effect.gen(function* () {
           ),
         );
 
-        const bound = yield* recheckAndBind;
+        const setupPermission = input.runSetupScript === false ? null : yield* projectCommandsNow;
+        // Binding schedules the continuation, so its turn must already find the setup to wait for.
+        const resolved = path.resolve(worktreePath);
+        const settleSetup =
+          setupPermission === "permitted"
+            ? yield* setupTracker.beginWaitingSetup(resolved, scope.thread.threadId)
+            : null;
+        const bound = yield* recheckAndBind.pipe(
+          Effect.onError(() => settleSetup?.({ status: "cancelled" }) ?? Effect.void),
+        );
         const continuationRun = bound.storedEvents.find(
           ({ event }) =>
             event.type === "run.created" &&
@@ -453,8 +467,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach);
 
         let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
-        const setupPermission = input.runSetupScript === false ? null : yield* projectCommandsNow;
-        if (setupPermission === "permitted") {
+        if (settleSetup !== null) {
           setupScript = yield* setupScriptRunner
             .runForThread({
               threadId: scope.thread.threadId,
@@ -464,6 +477,7 @@ const make = Effect.gen(function* () {
               canWriteCommand: projectCommandsNow.pipe(
                 Effect.map((policy) => policy === "permitted"),
               ),
+              observeCompletion: { waitingOnly: true },
               project: {
                 id: project.id,
                 workspaceRoot: project.workspaceRoot,
@@ -471,6 +485,10 @@ const make = Effect.gen(function* () {
               },
             })
             .pipe(
+              ProjectSetupScriptRunner.settleWaitingSetup(
+                Effect.succeed(settleSetup),
+                serviceScope,
+              ),
               Effect.map((result): WorktreeMcpSetupScriptStatus =>
                 result.status === "started"
                   ? {
@@ -593,6 +611,7 @@ export const layer: Layer.Layer<
   never,
   | SecureRandom.SecureRandom
   | FileSystem.FileSystem
+  | Path.Path
   | ThreadManagementService.ThreadManagementService
   | ProjectService.ProjectService
   | ServerSettings.ServerSettingsService
@@ -600,4 +619,4 @@ export const layer: Layer.Layer<
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
   | VcsStatusBroadcaster.VcsStatusBroadcaster
   | TaskFolders.TaskFolders
-> = Layer.effect(WorktreeMcpService, make);
+> = Layer.effect(WorktreeMcpService, make).pipe(Layer.provide(WorktreeSetupTracker.layer));

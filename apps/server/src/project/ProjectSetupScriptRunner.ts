@@ -10,6 +10,7 @@ import {
   setupProjectScript,
 } from "@t3tools/shared/projectScripts";
 
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -20,11 +21,13 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
+import type { WaitingSetupOutcome } from "./WorktreeSetupTracker.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
@@ -96,6 +99,7 @@ export class ProjectSetupScriptOperationError extends Schema.TaggedError<Project
     projectCwd: Schema.optional(Schema.String),
     worktreePath: Schema.String,
     operation: Schema.Literals(["readThread", "resolveProject", "readSettings", "openTerminal"]),
+    async: Schema.optional(Schema.Boolean),
     cause: Schema.Defect(),
   },
 ) {
@@ -127,12 +131,23 @@ export class ProjectSetupScriptUnsupportedShellError extends Schema.TaggedError<
   }
 }
 
+export class WorktreeSetupScriptFailedError extends Schema.TaggedError<WorktreeSetupScriptFailedError>()(
+  "WorktreeSetupScriptFailedError",
+  { worktreePath: Schema.String, exitCode: Schema.NullOr(Schema.Number) },
+) {
+  override get message(): string {
+    return `Setup script exited with ${this.exitCode ?? "no exit code"} in '${this.worktreePath}'.`;
+  }
+}
+
 export const ProjectSetupScriptRunnerError = Schema.Union([
   ProjectSetupScriptOperationError,
   ProjectSetupScriptProjectNotFoundError,
   ProjectSetupScriptUnsupportedShellError,
 ]);
 export type ProjectSetupScriptRunnerError = typeof ProjectSetupScriptRunnerError.Type;
+const isSetupOperationError = Schema.is(ProjectSetupScriptOperationError);
+const isProjectNotFoundError = Schema.is(ProjectSetupScriptProjectNotFoundError);
 
 export class ProjectSetupScriptRunner extends Context.Service<
   ProjectSetupScriptRunner,
@@ -142,6 +157,38 @@ export class ProjectSetupScriptRunner extends Context.Service<
     ) => Effect.Effect<ProjectSetupScriptRunnerResult, ProjectSetupScriptRunnerError>;
   }
 >()("t3/project/ProjectSetupScriptRunner") {}
+
+export const settleWaitingSetup =
+  (begin: Effect.Effect<(o: WaitingSetupOutcome) => Effect.Effect<void>>, scope: Scope.Scope) =>
+  (run: Effect.Effect<ProjectSetupScriptRunnerResult, ProjectSetupScriptRunnerError>) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.flatMap(begin, (settle) => {
+        const fail = (error: Error) => settle({ status: "failed", error });
+        const onCause = <E>(cause: Cause.Cause<E>) => {
+          if (Cause.hasInterruptsOnly(cause)) return settle({ status: "cancelled" });
+          const e = Cause.squash(cause);
+          if ((isSetupOperationError(e) && e.async) || isProjectNotFoundError(e))
+            return settle({ status: "succeeded" });
+          return fail(e instanceof Error ? e : new Error(String(e)));
+        };
+        return restore(run).pipe(
+          Effect.tap((r) =>
+            r.status !== "started" || r.async || !r.completion
+              ? settle({ status: "succeeded" })
+              : r.completion.pipe(
+                  Effect.flatMap(({ exitCode, skipped }) =>
+                    skipped || exitCode === 0
+                      ? settle({ status: "succeeded", ...(skipped ? {} : { completed: true }) })
+                      : fail(new WorktreeSetupScriptFailedError({ worktreePath: r.cwd, exitCode })),
+                  ),
+                  Effect.onError(onCause),
+                  Effect.forkIn(scope, { startImmediately: true }),
+                ),
+          ),
+          Effect.onError(onCause),
+        );
+      }),
+    );
 
 /** @public */
 // Random per-run tokens prevent script output from spoofing completion.
@@ -557,6 +604,7 @@ export const make = Effect.gen(function* () {
             new ProjectSetupScriptOperationError({
               ...errorContext,
               operation: "openTerminal",
+              async: script.async !== false,
               cause,
             }),
         ),
@@ -621,6 +669,7 @@ export const make = Effect.gen(function* () {
               new ProjectSetupScriptOperationError({
                 ...errorContext,
                 operation: "openTerminal",
+                async: script.async !== false,
                 cause,
               }),
           ),
