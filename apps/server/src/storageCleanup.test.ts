@@ -562,14 +562,19 @@ const cleanupFixture = (
       ),
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
-        branchPullRequest: (input: { cwd: string; branch: string }) =>
+        // A lookup that skips push-disabled remotes could hide what keeps a worktree.
+        branchPullRequest: (
+          input: { cwd: string; branch: string },
+          options?: { includeReadOnlyRemotes?: boolean },
+        ) =>
           Effect.andThen(
             duringPullRequestLookup(input.cwd),
-            Effect.sync(
-              () =>
-                branchPullRequests[`${input.cwd}#${input.branch}`] ??
-                branchPullRequests[input.branch] ??
-                null,
+            Effect.sync(() =>
+              options?.includeReadOnlyRemotes === true
+                ? (branchPullRequests[`${input.cwd}#${input.branch}`] ??
+                  branchPullRequests[input.branch] ??
+                  null)
+                : null,
             ),
           ),
         commitPullRequest: (input: { commit: string }) =>

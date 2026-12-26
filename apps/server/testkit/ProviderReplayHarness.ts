@@ -2,6 +2,7 @@ import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import type { Project } from "@t3tools/contracts/project";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type { ProviderReplayTranscript } from "@t3tools/contracts/orchestrationV2";
@@ -28,6 +29,7 @@ import * as McpSessionRegistryTestkit from "../src/mcp/McpSessionRegistry.testki
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
 import * as PreviewAgentActivity from "../src/preview/PreviewAgentActivity.ts";
+import * as ProjectService from "../src/project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../src/project/ProjectSetupScriptRunner.ts";
 import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
 import * as ProviderInstallationGate from "../src/provider/ProviderInstallationGate.ts";
@@ -40,10 +42,7 @@ import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
-import {
-  layerThreadWorktreeRestore,
-  ThreadWorktreeRestore,
-} from "../src/workspace/restoreMissingWorktree.ts";
+import { layerThreadWorktreeRestore } from "../src/workspace/restoreMissingWorktree.ts";
 import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../src/orchestration-v2/EffectWorker.ts";
 import type * as EventSink from "../src/orchestration-v2/EventSink.ts";
@@ -211,8 +210,9 @@ export interface ProviderReplayLayerOptions {
     store: ProjectionStore.ProjectionStoreV2Shape,
   ) => ProjectionStore.ProjectionStoreV2Shape;
   readonly managedPolicy?: ManagedPolicyDocument;
+  /** The project every thread's worktree belongs to, and what running its setup script does. */
   readonly worktreeSetup?: {
-    readonly pending: ThreadWorktreeRestore["Service"]["pendingSetup"];
+    readonly project: Project;
     readonly run: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   };
   /** The instances the ingestor reads snapshots from, such as an endpoint behind a hub. */
@@ -404,18 +404,19 @@ export function layerWithRegistry<Error>(
         ),
       ),
     ),
-    options.worktreeSetup?.pending === undefined
+    options.worktreeSetup === undefined
       ? layerThreadWorktreeRestore
-      : Layer.effect(
-          ThreadWorktreeRestore,
-          Effect.map(ThreadWorktreeRestore, (real) =>
-            ThreadWorktreeRestore.of({
-              ...real,
-              pendingSetup: options.worktreeSetup!.pending,
-              runSetupOnce: (_worktreePath, setup) => setup,
-            }),
+      : layerThreadWorktreeRestore.pipe(
+          Layer.provide(
+            Layer.effect(
+              ProjectService.ProjectService,
+              Effect.map(ProjectService.ProjectService, (real) => ({
+                ...real,
+                getById: () => Effect.succeedSome(options.worktreeSetup!.project),
+              })),
+            ),
           ),
-        ).pipe(Layer.provide(layerThreadWorktreeRestore)),
+        ),
   );
   const layerCore = RuntimeLayer.layerCore.pipe(Layer.provide(WorkflowRolePolicyStore.layer));
   const layerRuntimeCore =

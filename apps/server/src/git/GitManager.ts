@@ -92,11 +92,16 @@ import {
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import type { ProviderChangeRequestActivity } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { createdPullRequestKey } from "./linkCreatedPullRequest.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
-import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
+import {
+  extractBranchNameFromRemoteRef,
+  parseReadOnlyRemoteNames,
+  READ_PUSH_URLS_ARGS,
+} from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
@@ -241,6 +246,8 @@ export class GitManager extends Context.Service<
         readonly confirmTerminal?: boolean;
         /** Also accept a pull request merged inside a fork when the host searched upstream. */
         readonly includeHeadRepository?: boolean;
+        /** Also match the branch by name to remotes that never accept a push. */
+        readonly includeReadOnlyRemotes?: boolean;
       },
     ) => Effect.Effect<GitBranchPullRequest | null, GitManagerServiceError>;
     /**
@@ -378,6 +385,7 @@ interface SharedPrLookupGitReads {
   readonly cwd: string;
   readonly epoch: number;
   remotes: ReadonlyArray<string> | undefined;
+  readOnlyRemotes: ReadonlySet<string> | undefined;
   readonly configValues: Map<string, RememberedPrLookupValue>;
   readonly remoteUrls: Map<string, RememberedPrLookupValue>;
 }
@@ -919,7 +927,9 @@ export const make = Effect.gen(function* () {
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const serviceScope = yield* Effect.scope;
   const projectSetupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
+  const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1723,6 +1733,7 @@ export const make = Effect.gen(function* () {
         cwd,
         epoch: prLookupEpoch(cwd),
         remotes: undefined,
+        readOnlyRemotes: undefined,
         configValues: handoff?.configValues ?? new Map(),
         remoteUrls: handoff?.remoteUrls ?? new Map(),
       };
@@ -1733,6 +1744,7 @@ export const make = Effect.gen(function* () {
             shared.open = false;
             shared.queriedProvider = false;
             shared.remotes = undefined;
+            shared.readOnlyRemotes = undefined;
             shared.configValues.clear();
             shared.remoteUrls.clear();
           }),
@@ -1757,6 +1769,7 @@ export const make = Effect.gen(function* () {
       defaultBranch: string | null;
       localBranchExists?: boolean;
       remoteName?: string | null;
+      includeReadOnlyRemotes?: boolean | undefined;
     },
   ) =>
     [
@@ -1766,6 +1779,7 @@ export const make = Effect.gen(function* () {
       details.defaultBranch ?? "",
       details.localBranchExists === false ? "0" : "1",
       details.remoteName ?? "",
+      details.includeReadOnlyRemotes === true ? "1" : "0",
       String(prLookupEpoch(cwd)),
     ].join("\u0000");
   const prLookupFailureStreakByKey = new Map<string, number>();
@@ -1815,6 +1829,7 @@ export const make = Effect.gen(function* () {
         defaultBranch = "",
         branchExists = "1",
         remoteName = "",
+        includeReadOnly = "0",
       ] = key.split("\u0000");
       const details = {
         branch,
@@ -1822,6 +1837,7 @@ export const make = Effect.gen(function* () {
         defaultBranch: defaultBranch.length > 0 ? defaultBranch : null,
         localBranchExists: branchExists !== "0",
         ...(remoteName.length > 0 ? { remoteName } : {}),
+        includeReadOnlyRemotes: includeReadOnly === "1",
       };
       return withActivePrLookupGitReads(
         cwd,
@@ -1833,7 +1849,7 @@ export const make = Effect.gen(function* () {
           if (
             details.localBranchExists &&
             (details.upstreamRef === null || headContext.remoteName === null) &&
-            (yield* isUnpublishedBranch(cwd, headContext))
+            (yield* isUnpublishedBranch(cwd, headContext, details.includeReadOnlyRemotes))
           ) {
             return { latest: null, headContext };
           }
@@ -2176,6 +2192,7 @@ export const make = Effect.gen(function* () {
         cwd,
         epoch: prLookupEpoch(cwd),
         remotes: undefined,
+        readOnlyRemotes: undefined,
         configValues: new Map(),
         remoteUrls: new Map(),
       };
@@ -2410,10 +2427,33 @@ export const make = Effect.gen(function* () {
     return remoteNames.filter((name) => refs.has(`refs/remotes/${name}/${branch}`));
   });
 
+  const withoutReadOnlyRemotes = Effect.fn("GitManager.withoutReadOnlyRemotes")(function* (
+    cwd: string,
+    remoteNames: ReadonlyArray<string>,
+    includeReadOnlyRemotes = false,
+  ) {
+    if (includeReadOnlyRemotes || remoteNames.length === 0) return remoteNames;
+    const reads = yield* prLookupGitReads;
+    const readOnly =
+      (isActivePrLookupGitReads(reads, cwd) ? reads.readOnlyRemotes : undefined) ??
+      parseReadOnlyRemoteNames(
+        (yield* gitCore.execute({
+          operation: "GitManager.withoutReadOnlyRemotes",
+          cwd,
+          args: READ_PUSH_URLS_ARGS,
+          allowNonZeroExit: true,
+          timeoutMs: 5_000,
+        })).stdout,
+      );
+    if (isActivePrLookupGitReads(reads, cwd)) reads.readOnlyRemotes = readOnly;
+    return remoteNames.filter((name) => !readOnly.has(name));
+  });
+
   const findRemoteTrackingRemote = Effect.fn("findRemoteTrackingRemote")(function* (
     cwd: string,
     branch: string,
     preferredRemoteName: string | null,
+    includeReadOnlyRemotes?: boolean,
   ) {
     if (branch.length === 0) return null;
     const remoteNames = yield* readLookupRemotes(
@@ -2424,7 +2464,7 @@ export const make = Effect.gen(function* () {
     const matching = yield* trackingRemotesForBranch(cwd, remoteNames, branch, {
       operation: "GitManager.findRemoteTrackingRemote.refs",
       timeoutMs: 5_000,
-    });
+    }).pipe(Effect.flatMap((names) => withoutReadOnlyRemotes(cwd, names, includeReadOnlyRemotes)));
     if (preferredRemoteName !== null && matching.includes(preferredRemoteName)) {
       return preferredRemoteName;
     }
@@ -2435,6 +2475,7 @@ export const make = Effect.gen(function* () {
   const findPublishedBranchRemote = Effect.fn("findPublishedBranchRemote")(function* (
     cwd: string,
     branch: string,
+    includeReadOnlyRemotes?: boolean,
   ) {
     const localRef = `refs/heads/${branch}`;
     const remoteNames = yield* readLookupRemotes(
@@ -2463,7 +2504,12 @@ export const make = Effect.gen(function* () {
     const localOid = oidByRef.get(localRef);
     if (!localOid) return null;
 
-    const remoteRefs = remoteNames.flatMap((name) => {
+    const matching = yield* withoutReadOnlyRemotes(
+      cwd,
+      remoteNames.filter((name) => oidByRef.has(`refs/remotes/${name}/${branch}`)),
+      includeReadOnlyRemotes,
+    );
+    const remoteRefs = matching.flatMap((name) => {
       const oid = oidByRef.get(`refs/remotes/${name}/${branch}`);
       return oid ? [{ name, oid }] : [];
     });
@@ -2515,13 +2561,16 @@ export const make = Effect.gen(function* () {
       upstreamRef: string | null;
       defaultBranch: string | null;
       remoteName?: string;
+      includeReadOnlyRemotes?: boolean;
     },
   ) {
     const headContext = yield* resolveBranchHeadContext(cwd, details);
     if (details.upstreamRef === null || headContext.remoteName === null) {
-      const remoteName = yield* findPublishedBranchRemote(cwd, details.branch).pipe(
-        Effect.orElseSucceed(() => null),
-      );
+      const remoteName = yield* findPublishedBranchRemote(
+        cwd,
+        details.branch,
+        details.includeReadOnlyRemotes,
+      ).pipe(Effect.orElseSucceed(() => null));
       if (remoteName !== null && remoteName !== headContext.remoteName) {
         return {
           headContext: yield* resolveBranchHeadContext(cwd, {
@@ -2560,6 +2609,7 @@ export const make = Effect.gen(function* () {
       cwd,
       details.branch,
       headContext.remoteName,
+      details.includeReadOnlyRemotes,
     ).pipe(Effect.orElseSucceed(() => null));
     if (remoteName === null) {
       return { headContext, lookup: false };
@@ -2575,6 +2625,7 @@ export const make = Effect.gen(function* () {
   const isUnpublishedBranch = Effect.fn("isUnpublishedBranch")(function* (
     cwd: string,
     headContext: Pick<BranchHeadContext, "headBranch" | "localBranch">,
+    includeReadOnlyRemotes: boolean,
   ) {
     if (headContext.headBranch.length === 0) {
       return false;
@@ -2602,10 +2653,18 @@ export const make = Effect.gen(function* () {
       }
 
       const [tracksAnyRemote, trackedRemote] = yield* Effect.all(
-        [matchesRef("refs/remotes"), findRemoteTrackingRemote(cwd, headContext.headBranch, null)],
+        [
+          matchesRef("refs/remotes"),
+          findRemoteTrackingRemote(cwd, headContext.headBranch, null, includeReadOnlyRemotes),
+        ],
         { concurrency: "unbounded" },
       );
-      return tracksAnyRemote && trackedRemote === null;
+      if (trackedRemote !== null) return false;
+      if (tracksAnyRemote) return true;
+      // Nothing fetched yet, but a branch cannot be on a remote that never accepts a push.
+      const remoteNames = yield* readLookupRemotes(cwd, "GitManager.isUnpublishedBranch.remotes");
+      const pushable = yield* withoutReadOnlyRemotes(cwd, remoteNames, includeReadOnlyRemotes);
+      return remoteNames.length > 0 && pushable.length === 0;
     }).pipe(Effect.orElseSucceed(() => false));
   });
 
@@ -4032,7 +4091,7 @@ export const make = Effect.gen(function* () {
           .execute({
             operation: "GitManager.branchPullRequest.remoteUrls",
             cwd: cacheCwd,
-            args: ["config", "--get-regexp", "^remote\\..*\\.url$"],
+            args: ["config", "--get-regexp", "^remote\\..*\\.(push)?url$"],
             allowNonZeroExit: true,
           })
           .pipe(Effect.map((result) => result.stdout)),
@@ -4057,6 +4116,7 @@ export const make = Effect.gen(function* () {
       readonly retryFailure?: boolean | undefined;
       readonly freshGitState: boolean;
       readonly includeHeadRepository?: boolean | undefined;
+      readonly includeReadOnlyRemotes?: boolean | undefined;
     },
   ) {
     const remember = <E>(key: string, read: Effect.Effect<string | null, E>) =>
@@ -4096,12 +4156,22 @@ export const make = Effect.gen(function* () {
       }
     } else if (!localBranchExists) {
       const trackingRemotes = yield* remember(
-        `trackingRemotes\u0000${branch}`,
+        `trackingRemotes\u0000${branch}\u0000${options.includeReadOnlyRemotes === true}`,
         trackingRemotesForBranch(cacheCwd, remoteNames, branch, {
           operation: "GitManager.branchPullRequest.remoteTrackingRefs",
-        }).pipe(Effect.map((names) => names.join("\n"))),
+        }).pipe(
+          Effect.flatMap((names) =>
+            withoutReadOnlyRemotes(cacheCwd, names, options.includeReadOnlyRemotes).pipe(
+              Effect.map((matching) =>
+                names.length > 0 && matching.length === 0 ? null : matching.join("\n"),
+              ),
+            ),
+          ),
+        ),
       );
-      const matchingRemoteNames = (trackingRemotes ?? "")
+      // Only a read-only copy has a branch of this name.
+      if (trackingRemotes === null) return null;
+      const matchingRemoteNames = trackingRemotes
         .split("\n")
         .filter((candidate) => candidate.length > 0);
       if (matchingRemoteNames.length > 1) {
@@ -4127,6 +4197,7 @@ export const make = Effect.gen(function* () {
       defaultBranch,
       localBranchExists,
       ...(localBranchExists ? {} : { remoteName }),
+      includeReadOnlyRemotes: options.includeReadOnlyRemotes,
     });
     if (options.refresh) {
       const cached = yield* Effect.exit(Cache.getOption(prLookupCache, cacheKey));
@@ -4257,6 +4328,7 @@ export const make = Effect.gen(function* () {
       retryFailure: options?.retryFailure,
       freshGitState,
       includeHeadRepository: options?.includeHeadRepository,
+      includeReadOnlyRemotes: options?.includeReadOnlyRemotes,
     });
     if (
       pullRequest === null ||
@@ -4285,6 +4357,7 @@ export const make = Effect.gen(function* () {
       refresh: false,
       freshGitState: true,
       includeHeadRepository: options?.includeHeadRepository,
+      includeReadOnlyRemotes: options?.includeReadOnlyRemotes,
     });
     settledPrLookupByBranchKey.delete(settledKey);
     if (confirmed !== null && confirmed.state !== "open") {
@@ -4455,8 +4528,13 @@ export const make = Effect.gen(function* () {
           threadId: input.threadId,
           projectCwd: input.cwd,
           worktreePath,
+          observeCompletion: { waitingOnly: true },
         })
         .pipe(
+          ProjectSetupScriptRunner.settleWaitingSetup(
+            setupTracker.beginWaitingSetup(path.resolve(worktreePath)),
+            serviceScope,
+          ),
           Effect.catch((error) =>
             Effect.logWarning("GitManager.preparePullRequestThread setup script failed", {
               threadId: input.threadId,
@@ -5331,4 +5409,4 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(GitManager, make);
+export const layer = Layer.effect(GitManager, make).pipe(Layer.provide(WorktreeSetupTracker.layer));

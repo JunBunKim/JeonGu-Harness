@@ -1194,7 +1194,7 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
   );
 
   it.live(
-    "emits non-blocking REVIEW_CALLOUTS for added non-docs markdown, added suppressions, and added deferral comments (omitted on clean diffs)",
+    "emits non-blocking REVIEW_CALLOUTS for added non-docs markdown, added suppressions, added deferral comments, and test bloat (omitted on clean diffs)",
     () =>
       Effect.gen(function* () {
         const fx = makeFixtureRepo();
@@ -1231,6 +1231,21 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
           assert.notInclude(flaggedBrief, "docs/guide.md");
           assert.include(flaggedBrief, "added_suppressions=2 (app.ts)");
           assert.include(flaggedBrief, "added_deferral_comments=1 (app.ts)");
+          assert.notInclude(flaggedBrief, "added_test_files=");
+          assert.notInclude(flaggedBrief, "test_loc_heavy=");
+
+          NodeFS.writeFileSync(
+            NodePath.join(fx.repoDir, "app.test.ts"),
+            "export const filler = 1;\n".repeat(80),
+            "utf8",
+          );
+          runGit(fx.repoDir, ["add", "app.test.ts"]);
+          runGit(fx.repoDir, ["commit", "-m", "add bloated test file"]);
+          const bloatedBrief = yield* assembleGitReviewBrief(input, [fx.root]);
+          assert.include(
+            bloatedBrief,
+            "; added_test_files=app.test.ts; test_loc_heavy=+80 test vs +3 prod",
+          );
         } finally {
           setGuardEnv(prevGuardEnv);
           fx.cleanup();
@@ -1342,7 +1357,10 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
           );
           NodeFS.renameSync(blobPath, `${blobPath}.hidden`);
           const unavailableBrief = yield* assembleGitReviewBrief(weakenedInput, [fx.root]);
-          assert.include(unavailableBrief, "REVIEW_CALLOUTS: diff_scan=unavailable");
+          assert.include(
+            unavailableBrief,
+            "REVIEW_CALLOUTS: diff_scan=unavailable; added_test_files=my spec.test.ts",
+          );
         } finally {
           setGuardEnv(prevGuardEnv);
           fx.cleanup();

@@ -3,6 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   analyzePostMergeOutcomes,
   checkNonWeakeningTestDiff,
+  findTestBloat,
   type PostMergeCommitRecord,
 } from "./testDiffGuard.ts";
 
@@ -107,6 +108,36 @@ describe("checkNonWeakeningTestDiff", () => {
       additiveOnly: false,
       auditedFiles: ["src/guard_test.py"],
     });
+  });
+});
+
+describe("findTestBloat", () => {
+  const added = (count: number) => Array.from({ length: count }, (_, i) => `+line ${i}`);
+  const bloatFor = (testAdded: number, prodAdded: number) =>
+    findTestBloat(
+      "",
+      [
+        diffFor("src/foo.test.ts", ["-old", ...added(testAdded)]),
+        diffFor("src/foo.ts", added(prodAdded)),
+        diffFor("docs/foo.md", added(500)),
+      ].join("\n"),
+    ).testLocHeavy;
+
+  it("lists only brand-new test files", () => {
+    const nameStatusZ =
+      "A\0src/new.test.ts\0A\0src/new.ts\0M\0src/edited.test.ts\0" +
+      "R100\0src/old.ts\0src/moved.test.ts\0D\0src/gone.test.ts\0";
+    expect(findTestBloat(nameStatusZ, "").addedTestFiles).toEqual(["src/new.test.ts"]);
+  });
+
+  it("flags test LOC only at 80+ lines and above twice the non-docs production LOC", () => {
+    expect(bloatFor(81, 40)).toEqual({ testAdded: 81, prodAdded: 40 });
+    expect(bloatFor(80, 39)).toEqual({ testAdded: 80, prodAdded: 39 });
+    expect([bloatFor(80, 40), bloatFor(79, 1), bloatFor(200, 0)]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 });
 

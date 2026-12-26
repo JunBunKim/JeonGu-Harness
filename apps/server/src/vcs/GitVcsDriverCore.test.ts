@@ -6425,6 +6425,65 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("compares with the local branch when the remote's pushes are all switched off", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const linked = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* git(cwd, ["branch", "-M", "main"]);
+        yield* git(cwd, ["remote", "add", "upstream", "https://example.test/original.git"]);
+        yield* git(cwd, ["update-ref", "refs/remotes/upstream/main", "HEAD"]);
+        yield* writeTextFile(cwd, "own.txt", "own\nwork\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "own work"]);
+        yield* git(cwd, ["worktree", "add", "-b", "feature", linked]);
+        yield* writeTextFile(linked, "feature.txt", "feature\n");
+        yield* git(linked, ["add", "."]);
+        yield* git(linked, ["commit", "-m", "feature"]);
+        yield* writeTextFile(cwd, "own.txt", "own\nwork\nuncommitted\n");
+        const read = Effect.fnUntraced(function* (dir: string, branch: string) {
+          const local = yield* driver.statusDetailsLocal(dir, { includeBranchChanges: true });
+          const poll = yield* driver.readStatusPoll(dir, branch, false);
+          return {
+            baseRef: local.branchChanges?.baseRef,
+            insertions: local.branchChanges?.insertions,
+            ahead: [local.aheadOfDefaultCount, poll?.details.aheadOfDefaultCount],
+          };
+        });
+        const ofUpstream = { baseRef: "upstream/main", insertions: 3, ahead: [2, 2] };
+        const ofLocal = { baseRef: "main", insertions: 1, ahead: [1, 1] };
+        const onUpstreamMain = { baseRef: "upstream/main", insertions: 3, ahead: [0, 0] };
+        const onMain = { baseRef: null, insertions: 1, ahead: [0, 0] };
+
+        for (const { pushUrls, feature, main } of [
+          { pushUrls: ["DISABLED", "No_Push"], feature: ofLocal, main: onMain },
+          {
+            pushUrls: ["DISABLED", "git@example.test:me/fork.git"],
+            feature: ofUpstream,
+            main: onUpstreamMain,
+          },
+        ]) {
+          yield* driver.execute({
+            operation: "GitVcsDriver.test.unsetPushUrls",
+            cwd,
+            args: ["config", "--unset-all", "remote.upstream.pushurl"],
+            allowNonZeroExit: true,
+          });
+          for (const url of pushUrls) {
+            yield* git(cwd, ["config", "--add", "remote.upstream.pushurl", url]);
+          }
+          assert.deepStrictEqual(yield* read(cwd, "main"), main);
+          assert.deepStrictEqual(yield* read(linked, "feature"), feature);
+          yield* git(cwd, ["config", "branch.feature.t3-merge-base", "main"]);
+          assert.deepStrictEqual(yield* read(linked, "feature"), feature);
+          yield* git(cwd, ["config", "branch.feature.t3-merge-base", "upstream/main"]);
+          assert.deepStrictEqual(yield* read(linked, "feature"), ofUpstream);
+          yield* git(cwd, ["config", "--unset", "branch.feature.t3-merge-base"]);
+        }
+      }),
+    );
+
     it.effect("Changes does not show newer base commits as deletions", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

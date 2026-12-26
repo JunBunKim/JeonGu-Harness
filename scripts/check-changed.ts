@@ -12,6 +12,7 @@
 //   vp run check:changed <ref>            compare against the merge base with <ref>
 //   vp run check:changed --compact        only print failing/timed-out step output plus summary
 //   vp run check:changed --format         format changed files before running checks (opt-in)
+//   vp run check:changed --no-tests       skip the sibling test files, keep every static check
 //   vp run check:changed --concurrency 1  run the steps one at a time
 //
 // Uncommitted and untracked files count. Affected packages come from
@@ -121,6 +122,12 @@ export const compactStepOutput = (output: string, maxLines = 40): string => {
     `... (${lines.length - maxLines} lines omitted; rerun without --compact for full output)`,
     ...lines.slice(lines.length - tail),
   ].join("\n");
+};
+
+// Vitest exits 0 when -t matches nothing and every case is skipped.
+const ranNoTests = (output: string) => {
+  const totals = /^\s*Tests\s+(.*)$/m.exec(output.replace(ANSI_ESCAPE, ""))?.[1] ?? "";
+  return /\d+ skipped/.test(totals) && !/\d+ passed/.test(totals);
 };
 
 export interface Step<R> {
@@ -375,6 +382,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly timeout: Option.Option<number>;
   readonly compact: boolean;
   readonly format: boolean;
+  readonly noTests: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -486,7 +494,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const keyHash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
     keyHash.update(
-      `${process.version}\0${base}\0${ci}\0${allowUpstreamAllowlistRefresh ? "1" : ""}\0`,
+      `${process.version}\0${base}\0${ci}\0${allowUpstreamAllowlistRefresh ? "1" : ""}\0${input.noTests ? "no-tests" : ""}\0`,
     );
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
       keyHash.update(`${category}:${categories[category]}\0`);
@@ -604,7 +612,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // React Compiler coverage compiles every client source file, so run only the
   // changed files' cases, in one extra step: a -t filter in the main test step
   // would drop every other test. An app is skipped when the main step already
-  // runs its coverage file unfiltered. File filters mirror each coverage test.
+  // runs its coverage file unfiltered (never under --no-tests). File filters mirror each coverage test.
   const compilerApps = [
     {
       test: "apps/web/src/reactCompilerCoverage.test.ts",
@@ -626,7 +634,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     },
   ].flatMap(({ test, root: appRoot, name, compiled, always }) => {
     const changed = files.filter((file) => file.startsWith(appRoot) && compiled(file));
-    if (changed.length === 0 || tests.has(test)) return [];
+    if (changed.length === 0 || (!input.noTests && tests.has(test))) return [];
     const names = changed
       .filter((file) => present.includes(file))
       .map((file) => `compiles ${escapeRegExp(name(file))}$`);
@@ -869,7 +877,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       ? [command("astro check", ["run", "--filter", "@t3tools/marketing", "typecheck"])]
       : []),
     // From the repo root, the root vite.config.ts hands each file to its package's config.
-    ...(vitestTests.length > 0
+    ...(!input.noTests && vitestTests.length > 0
       ? [
           {
             ...command(`test (${vitestTests.length} files)`, [
@@ -882,7 +890,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           },
         ]
       : []),
-    ...(nodeTests.length > 0
+    ...(!input.noTests && nodeTests.length > 0
       ? [
           command(`node --test (${nodeTests.length} files)`, [
             "exec",
@@ -896,13 +904,25 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(compilerApps.length > 0
       ? [
           {
-            ...command(`react compiler (${compilerFiles} files)`, [
+            name: `react compiler (${compilerFiles} files)`,
+            run: vp([
               "test",
               "run",
               ...compilerApps.map((app) => app.test),
               "-t",
               compilerApps.flatMap((app) => app.pattern).join("|"),
-            ]),
+            ]).pipe(
+              Effect.map((result) =>
+                result.ok && compilerFiles > 0 && ranNoTests(result.output)
+                  ? {
+                      ok: false,
+                      output:
+                        `${result.output.trimEnd()}\nFAIL react compiler: the -t filter matched 0 tests, so none of the ${compilerFiles} changed files was compiled. ` +
+                        'Test titles must use "/" path separators: normalize readdirSync paths with .split(NodePath.sep).join("/") in the coverage test.',
+                    }
+                  : result,
+              ),
+            ),
             serial: true,
           },
         ]
@@ -932,6 +952,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     "release smoke": outputs.release_smoke,
   }).flatMap(([job, runs]) => (runs ? [job] : []));
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
+  if (input.noTests) {
+    summary.push('  tests skipped (--no-tests): run focused vp test run <file> -t "<name>"');
+  }
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
   if (platform === "win32") {
@@ -992,6 +1015,12 @@ export const checkChangedCommand = Command.make(
     format: Flag.Boolean("format").pipe(
       Flag.withDescription(
         "Format changed files before running checks (opt-in; default is read-only).",
+      ),
+      Flag.withDefault(false),
+    ),
+    noTests: Flag.Boolean("no-tests").pipe(
+      Flag.withDescription(
+        "Skip the changed files' sibling tests and run every static check, React Compiler coverage included.",
       ),
       Flag.withDefault(false),
     ),

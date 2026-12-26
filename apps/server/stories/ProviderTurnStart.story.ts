@@ -3,11 +3,14 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ServerSettings } from "@t3tools/contracts/settings";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Quiescence from "@t3tools/shared/Quiescence";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -21,9 +24,12 @@ import * as InterrogateHook from "../src/jeongu/antigravityInterrogateHook.ts";
 import { INTERROGATE_DENY_MESSAGE } from "../src/jeongu/interrogatePolicy.ts";
 import * as JeonGuModeStore from "../src/jeongu/JeonGuModeStore.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
+import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
+import { ThreadWorktreeRestore } from "../src/workspace/restoreMissingWorktree.ts";
 import { readLatestRolloverEpoch } from "../testkit/RolloverEpoch.ts";
 import {
   Provider,
+  type Steps,
   Story,
   type StoryOptions,
   type StoryProviderConfig,
@@ -341,6 +347,183 @@ const assertStartupFailure = (thread: ThreadId, title: string) =>
     assert.equal(nodes.find((node) => node.id === runs.at(-1)?.rootNodeId)?.status, "failed");
     assert.equal(turnItems.findLast((item) => item.type === "error")?.title, title);
   });
+
+describe("Spec: Turns wait for a setup the agent waits for", () => {
+  const first = Thread.ref("first");
+  const second = Thread.ref("second");
+  type Outcome = WorktreeSetupTracker.WaitingSetupOutcome;
+  const makeSetup = (cwd: string, initialAsync: boolean) => {
+    const exits: Array<Deferred.Deferred<number>> = [];
+    const handles: Array<(outcome: Outcome) => Effect.Effect<void>> = [];
+    let settle: (outcome: Outcome) => Effect.Effect<void> = () => Effect.void;
+    let skipLink = false;
+    let async = initialAsync;
+    const skip = { exitCode: null, durationMs: 0, skipped: true as const };
+    const run = Effect.fnUntraced(function* (input: { canWriteCommand?: Effect.Effect<boolean> }) {
+      if (skipLink) return { status: "skipped-for-link" } as const;
+      const exit = Deferred.makeUnsafe<number>();
+      exits.push(exit);
+      const { waiting } = yield* Quiescence.Quiescence;
+      const completion = (async ? Deferred.await(exit) : waiting(Deferred.await(exit))).pipe(
+        Effect.zipWith(input.canWriteCommand ?? Effect.succeed(true), (exitCode, ok) =>
+          ok ? { exitCode, durationMs: 0 } : skip,
+        ),
+      );
+      const script = { scriptId: "setup", scriptName: "Setup", scriptCommand: "setup" };
+      return { status: "started", ...script, terminalId: "setup", cwd, async, completion } as const;
+    });
+    const project = { id: ProjectId.make("project"), workspaceRoot: cwd } as Project;
+    const target = { projectId: project.id, worktreePath: cwd };
+    return {
+      worktreeSetup: { project, run },
+      /** Turn start runs the setup of a worktree recreated earlier. */
+      recreated: Story.act(ThreadWorktreeRestore.use((restore) => restore.markSetupPending(cwd))),
+      exits: (index: number, exitCode: number) =>
+        Story.act(Effect.suspend(() => Deferred.succeed(exits[index]!, exitCode))),
+      /** Something other than a turn runs the setup. */
+      begins: Story.act(
+        WorktreeSetupTracker.WorktreeSetupTracker.use((tracker) =>
+          tracker.beginWaitingSetup(cwd),
+        ).pipe(Effect.tap((end) => Effect.sync(() => (settle = end)))),
+      ),
+      beginsAgent: (id: ThreadId) =>
+        Story.act(
+          WorktreeSetupTracker.WorktreeSetupTracker.use((t) => t.beginWaitingSetup(cwd, id)).pipe(
+            Effect.map((end) => void (settle = end)),
+          ),
+        ),
+      settles: (outcome: Outcome) => Story.act(Effect.suspend(() => settle(outcome))),
+      starts: Story.act(
+        WorktreeSetupTracker.WorktreeSetupTracker.use((t) => t.beginWaitingSetup(cwd)).pipe(
+          Effect.map((end) => void handles.push(end)),
+        ),
+      ),
+      ends: (i: number, outcome: Outcome) => Story.act(Effect.suspend(() => handles[i]!(outcome))),
+      skipLink: (v: boolean) => Story.act(Effect.sync(() => void (skipLink = v))),
+      setAsync: (v: boolean) => Story.act(Effect.sync(() => void (async = v))),
+      check: (n: number, id?: ThreadId) =>
+        Story.act(
+          ThreadWorktreeRestore.use((r) => r.pendingSetup(target)).pipe(
+            Effect.map((p) => {
+              assert.equal(exits.length, n);
+              if (id) assert.equal(p?.askingThreadId, id);
+            }),
+          ),
+        ),
+    };
+  };
+  const sends = (thread: ThreadId, text: string) => Story.when(Thread.send(thread, text));
+  const bothSend = [sends(first, "First"), sends(second, "Second")];
+  const failsWith = (thread: ThreadId, message: string) =>
+    Story.projection(thread, ({ runs, turnItems }) => {
+      assert.equal(runs.at(-1)?.status, "failed");
+      const error = turnItems.findLast((item) => item.type === "error");
+      assert.include(error?.failure.message, message);
+    });
+  const cases: ReadonlyArray<
+    readonly [string, (setup: ReturnType<typeof makeSetup>) => ReadonlyArray<Steps>, true?]
+  > = [
+    [
+      "another thread's setup succeeds, after Stop ended an earlier wait for it",
+      ({ recreated, exits }) => [
+        [recreated, ...bothSend, Story.when(Thread.stop(second)), sends(second, "Again")],
+        [Story.runs(second, ["interrupted", "starting"]), exits(0, 0)],
+        Story.turnStarts(first, "First"),
+        Story.turnStarts(second, /Again$/),
+      ],
+    ],
+    [
+      "another thread's setup fails, then so does its own",
+      ({ recreated, exits }) => [
+        [recreated, ...bothSend, exits(0, 1), failsWith(first, "exited with 1")],
+        [Story.runs(second, ["starting"]), exits(1, 1), failsWith(second, "exited with 1")],
+      ],
+    ],
+    [
+      "a background setup does not hold turns",
+      ({ recreated }) => [
+        [recreated, ...bothSend],
+        Story.turnStarts(first, "First"),
+        Story.turnStarts(second, "Second"),
+      ],
+      true,
+    ],
+    [
+      "a setup outside turns succeeds, or Stop ends the wait",
+      ({ begins, settles }) => [
+        [begins, ...bothSend, Story.when(Thread.stop(second))],
+        [Story.runs(first, ["starting"]), Story.runs(second, ["interrupted"])],
+        settles({ status: "succeeded" }),
+        Story.turnStarts(first, "First"),
+      ],
+    ],
+    [
+      "a setup outside turns fails, then runs again for the next message",
+      ({ begins, settles, exits }) => [
+        [begins, settles({ status: "failed", error: new Error("Install failed.") })],
+        [sends(first, "First"), failsWith(first, "Install failed.")],
+        [sends(first, "Again"), Story.runs(first, ["failed", "starting"]), exits(0, 0)],
+        Story.turnStarts(first, /Again$/),
+      ],
+    ],
+    [
+      "an agent-requested setup retry checks the asking thread's permission",
+      ({ beginsAgent, settles, exits, check, skipLink, setAsync }) => {
+        const low = Story.when(Thread.setRuntimeMode(first, "approval-required"));
+        const full = Story.when(Thread.setRuntimeMode(first, "full-access"));
+        const end = (t: ThreadId) => Story.emit(Provider.turnCompleted(t));
+        return [
+          [beginsAgent(first), settles({ status: "failed", error: new Error("Install failed.") })],
+          [check(0, first), sends(first, "First"), failsWith(first, "Install failed.")],
+          [low, sends(first, "Low")],
+          Story.turnStarts(first, /Low$/),
+          [end(first), sends(second, "Other")],
+          Story.turnStarts(second, /Other$/),
+          [check(0, first), end(second), full, skipLink(true), sends(second, "Fenced")],
+          Story.turnStarts(second, /Fenced$/),
+          [skipLink(false), sends(first, "MidWrite"), low, exits(0, 0)],
+          Story.turnStarts(first, /MidWrite$/),
+          [end(first), full, setAsync(true), sends(first, "BgMid")],
+          Story.turnStarts(first, /BgMid$/),
+          [low, exits(1, 0), check(2, first), end(first), full, setAsync(false)],
+          [sends(first, "Ok"), exits(2, 0)],
+          Story.turnStarts(first, /Ok$/),
+          check(3),
+        ];
+      },
+    ],
+    [
+      "a completed replacement setup retires only earlier failures",
+      ({ starts, ends, exits, check }) => {
+        const fail = { status: "failed", error: new Error("Install failed.") } as const;
+        const ok = { status: "succeeded", completed: true } as const;
+        return [
+          [starts, ends(0, fail), starts, ends(1, ok), sends(first, "Refreshed")],
+          Story.turnStarts(first, /Refreshed$/),
+          [check(0), Story.emit(Provider.turnCompleted(first))],
+          [starts, starts, ends(3, fail), ends(2, ok), starts, ends(4, { status: "succeeded" })],
+          [sends(first, "During"), starts, ends(5, fail), exits(0, 0)],
+          [failsWith(first, "Install failed."), sends(first, "After"), exits(1, 0)],
+          Story.turnStarts(first, /After$/),
+          check(2),
+        ];
+      },
+    ],
+  ];
+
+  it.effect.each(cases)("%s", ([, steps, async = false]) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-setup-gate-" });
+      const setup = makeSetup(cwd, async);
+      yield* Story.make({ name: "setup-gate", worktreeSetup: setup.worktreeSetup })(
+        Story.when(Thread.create(first, { worktreePath: cwd })),
+        Story.when(Thread.create(second, { worktreePath: cwd })),
+        ...steps(setup),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
 
 describe("Regressions: Provider turn startup", () => {
   it.effect(

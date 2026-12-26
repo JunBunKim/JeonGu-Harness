@@ -55,6 +55,7 @@ export interface StoryOptions extends Pick<
   | "wrapProjectionStore"
   | "jeonguModeStore"
   | "readOnlyRoleThreads"
+  | "worktreeSetup"
 > {
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
@@ -290,6 +291,10 @@ const run = Effect.fn("Story.run")(function* (
           yield* emitEvent(step.beforeEffects);
           yield* idle;
         }
+        return yield* settle;
+      }
+      case "Act": {
+        yield* step.effect.pipe(Effect.provideContext(runtime));
         return yield* settle;
       }
       case "Rejected": {

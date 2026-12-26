@@ -262,6 +262,7 @@ function launcherFixture() {
       console.log('fixture stdout: ' + args[0]);
       console.error('fixture stderr: ' + args[0]);
     }
+    if (process.env.COMPILER_TOTALS && args.includes('-t')) console.log(process.env.COMPILER_TOTALS);
     process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
   `,
   );
@@ -482,6 +483,58 @@ it("--compact omits passing step output, shows failing diagnostics, preserves ex
   expect(cached.status, cached.stdout + cached.stderr).toBe(0);
   expect(cached.stdout).toContain("Nothing changed since the last passing run.");
   expect(cached.stdout).toContain("  cache: hit");
+});
+
+it("fails React Compiler coverage when the -t filter ran no test", () => {
+  using project = launcherFixture();
+  project.write("apps/web/src/nested/value.ts", "export const value = 2;\n");
+  const run = (totals: string) => project.run("", ["--compact"], { COMPILER_TOTALS: totals });
+
+  for (const totals of [
+    " Test Files  1 skipped (1)\n      Tests  1718 skipped (1718)",
+    "\u001b[2m      Tests \u001b[22m \u001b[33m1718 skipped\u001b[39m\u001b[90m (1718)\u001b[39m",
+  ]) {
+    const skipped = run(totals);
+    expect(skipped.status, skipped.stdout + skipped.stderr).toBe(1);
+    expect(skipped.stdout).toContain("FAIL  react compiler (1 files)");
+    expect(skipped.stdout).toContain("the -t filter matched 0 tests");
+    expect(skipped.stdout).toContain('must use "/" path separators');
+  }
+
+  const ran = run("      Tests  1 passed | 1717 skipped (1718)");
+  expect(ran.status, ran.stdout + ran.stderr).toBe(0);
+  expect(ran.stdout).toContain("pass  react compiler (1 files)");
+});
+
+it("--no-tests skips sibling tests, keeps static checks, and never satisfies a default run", () => {
+  using project = launcherFixture();
+  const coverage = "apps/web/src/reactCompilerCoverage.test.ts";
+  project.write("apps/web/src/value.ts", "export const value = 2;\n");
+  project.write("apps/web/src/value.test.ts", "export {};\n");
+  project.write(coverage, "export {};\n");
+  project.write(".github/scripts/value.test.cjs", "");
+  const calls = () => project.calls().map(({ args }) => args);
+  const siblingRuns = () =>
+    calls().filter((args) => args.includes("--passWithNoTests") || args.includes("--test"));
+
+  const quick = project.run("", ["--no-tests"]);
+  expect(quick.status, quick.stdout + quick.stderr).toBe(0);
+  expect(siblingRuns()).toEqual([]);
+  expect(quick.stdout).toContain("pass  format");
+  expect(quick.stdout).toContain("pass  check");
+  // The default run compiles through the changed coverage file; without it the filtered step must run.
+  expect(calls().some((args) => args.includes(coverage) && args.includes("-t"))).toBe(true);
+  expect(quick.stdout).toContain(
+    '  tests skipped (--no-tests): run focused vp test run <file> -t "<name>"',
+  );
+  expect(quick.stdout).toContain("  cache: updated");
+  expect(project.run("", ["--no-tests"]).stdout).toContain("  cache: hit");
+
+  const full = project.run();
+  expect(full.status, full.stdout + full.stderr).toBe(0);
+  expect(full.stdout).not.toContain("  cache: hit");
+  expect(full.stdout).not.toContain("tests skipped");
+  expect(siblingRuns()).toHaveLength(2);
 });
 
 it("--format formats changed files before running checks and caches the post-format state", () => {

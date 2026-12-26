@@ -82,6 +82,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { pullRequestServiceTestLayer } from "../../testkit/PullRequestFixtures.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitManager from "./GitManager.ts";
@@ -853,11 +854,13 @@ function makeManager(input?: {
     if (input?.seed !== undefined) {
       yield* input.seed.pipe(Effect.provideContext(stores), Effect.orDie);
     }
+    const setupTracker = yield* WorktreeSetupTracker.make;
     const manager = yield* GitManager.make.pipe(
       Effect.provide(layerManager),
       Effect.provideContext(stores),
+      Effect.provideService(WorktreeSetupTracker.WorktreeSetupTracker, setupTracker),
     );
-    return { manager, providerCalls };
+    return { manager, providerCalls, setupTracker };
   });
 }
 
@@ -1274,6 +1277,37 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         "for-each-ref --format=%(refname) refs/remotes/origin/feature/deleted-local-branch refs/remotes/team/fork/feature/deleted-local-branch",
       );
       expect(listedSelectors(providerCalls).includes("feature/deleted-local-branch")).toBe(true);
+    }),
+  );
+
+  it.effect("does not look up a branch only a push-disabled remote has by name", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const url = "https://github.com/pingdotgg/t3code.git";
+      yield* runGit(repoDir, ["remote", "add", "upstream", url]);
+      yield* runGit(repoDir, ["update-ref", "refs/remotes/upstream/main", "HEAD"]);
+      yield* runGit(repoDir, ["update-ref", "refs/remotes/upstream/deleted", "HEAD"]);
+      const askedAbout = Effect.gen(function* () {
+        const { manager, providerCalls } = yield* makeManager();
+        const main = { cwd: repoDir, branch: "main" };
+        const deleted = { cwd: repoDir, branch: "deleted" };
+        yield* manager.status({ cwd: repoDir });
+        yield* manager.branchPullRequest(main);
+        yield* manager.branchPullRequest(deleted);
+        const byDefault = [...new Set(listedSelectors(providerCalls))];
+        // Storage cleanup decides what to delete from this answer, so it sees every remote.
+        providerCalls.length = 0;
+        yield* manager.branchPullRequest(main, { refresh: true, includeReadOnlyRemotes: true });
+        yield* manager.branchPullRequest(deleted, { refresh: true, includeReadOnlyRemotes: true });
+        return { byDefault, forCleanup: [...new Set(listedSelectors(providerCalls))] };
+      });
+      const both = ["main", "deleted"];
+
+      yield* runGit(repoDir, ["config", "remote.upstream.pushurl", "git@github.com:me/fork.git"]);
+      expect(yield* askedAbout).toEqual({ byDefault: both, forCleanup: both });
+      yield* runGit(repoDir, ["config", "remote.upstream.pushurl", "DISABLED"]);
+      expect(yield* askedAbout).toEqual({ byDefault: [], forCleanup: both });
     }),
   );
 
@@ -6036,6 +6070,41 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         "uncommitted edit\n",
       );
       expect(setupCalls).toHaveLength(0);
+    }),
+  );
+
+  const ok = { status: "succeeded", completed: true };
+  it.effect.each([
+    { name: "a setup that succeeds", async: false, exitCode: 0, outcome: ok },
+    { name: "a setup that fails", async: false, exitCode: 1, outcome: { status: "failed" } },
+    { name: "no background setup", async: true, exitCode: 0, outcome: null },
+  ])("turns in a new PR worktree wait for $name", ({ async, exitCode, outcome }) =>
+    Effect.gen(function* () {
+      const cwd = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(cwd);
+      const remote = yield* createBareRemote();
+      yield* runGit(cwd, ["remote", "add", "origin", remote]);
+      yield* runGit(cwd, ["push", "-u", "origin", "main"]);
+      yield* runGit(cwd, ["branch", "pr"]);
+      yield* runGit(cwd, ["push", "origin", "pr:refs/pull/79/head"]);
+      const exited = Deferred.makeUnsafe<void>();
+      const completion = Effect.as(Deferred.await(exited), { exitCode, durationMs: 0 });
+      const pr = { number: 79, title: "P", url: "https://github.com/a/b/pull/79" };
+      const s = { status: "started", scriptId: "s", scriptName: "S", scriptCommand: "i" } as const;
+      const extra = (o: unknown) => (async || !o ? {} : { completion });
+      const { manager, setupTracker } = yield* makeManager({
+        providerScenario: { pullRequest: { ...pr, baseRefName: "main", headRefName: "pr" } },
+        setupScriptRunner: {
+          runForThread: ({ worktreePath: w, observeCompletion: o }) =>
+            Effect.succeed({ ...s, terminalId: "t", cwd: w, async, ...extra(o) }),
+        },
+      });
+      const input = { cwd, reference: "79", mode: "worktree" as const, threadId: asThreadId("pr") };
+      const res = yield* preparePullRequestThread(manager, input);
+      const waiting = yield* setupTracker.waitingSetup(NodePath.resolve(res.worktreePath!));
+      yield* Deferred.succeed(exited, undefined);
+      if (outcome === null) expect(waiting).toBeNull();
+      else expect(yield* waiting!).toMatchObject(outcome);
     }),
   );
 
