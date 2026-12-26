@@ -59,6 +59,8 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
         const threadId = ThreadId.make("thread-shared-close");
 
         yield* native.write({ id: "before-close" }, threadId);
+        const args = ["--token", `ghp_${"a1B2".repeat(9)}`];
+        yield* native.write({ tool: "t3_propose_team_settings", args }, threadId);
         yield* native.close();
         yield* canonical.write({ type: "item.completed", id: "after-close" }, threadId);
         yield* store.close();
@@ -72,6 +74,10 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
           lines.map(({ stream, payload }) => ({ stream, payload })),
           [
             { stream: "NTIVE", payload: '{"id":"before-close"}' },
+            {
+              stream: "NTIVE",
+              payload: '{"tool":"t3_propose_team_settings","args":["--token","[redacted]"]}',
+            },
             {
               stream: "CANON",
               payload: '{"type":"item.completed","id":"after-close"}',

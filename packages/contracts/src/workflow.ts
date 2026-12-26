@@ -704,6 +704,37 @@ export const WorkflowSetBotPausedResult = Schema.Struct({
 });
 export type WorkflowSetBotPausedResult = typeof WorkflowSetBotPausedResult.Type;
 
+/**
+ * A team an agent proposed in a setup chat, as shown there. It rides on a `system_notice`, so a
+ * build without it shows the notice's text. Only a person's session answers it.
+ */
+export const TeamSetupProposal = Schema.Struct({
+  proposalId: Schema.String,
+  /** A fork shows this card too, but only this thread can answer it. */
+  originatingThreadId: ThreadId,
+  projectId: ProjectId,
+  summary: Schema.String,
+  /** The settings in the project now. `null` when it has none, or none that can be read. */
+  beforeSettings: Schema.NullOr(BotTeamSettings),
+  proposedSettings: BotTeamSettings,
+  enforcementBadges: Schema.Array(
+    Schema.Struct({
+      botId: Schema.String,
+      name: Schema.String,
+      tier: WorkflowEnforcementTier,
+      label: Schema.String,
+      detail: Schema.String,
+    }),
+  ),
+  /** Set when the check may never look at the draft. Show it prominently. */
+  directDraftWarning: Schema.NullOr(Schema.String),
+  checkFiles: Schema.Array(BotTeamCheckFile),
+  expectedRevision: Schema.String,
+  status: Schema.Literals(["pending", "accepted", "declined", "superseded"]),
+  supersededByProposalId: Schema.optional(Schema.String),
+});
+export type TeamSetupProposal = typeof TeamSetupProposal.Type;
+
 export const WorkflowRetireBotInput = Schema.Struct({
   projectId: ProjectId,
   botId: Schema.String,

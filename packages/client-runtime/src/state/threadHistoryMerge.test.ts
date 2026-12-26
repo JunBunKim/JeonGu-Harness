@@ -5,6 +5,7 @@ import type {
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import type { TeamSetupProposal } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
@@ -368,13 +369,16 @@ describe("threadHistoryMerge", () => {
     expect(next?.visibleTurnItems[3]?.item).toEqual(liveItem);
   });
 
-  it("shows a retained proposal once at its original position when paged in", () => {
+  it.each([
+    { proposalCard: { decision: "pending" } as OrchestrationV2ProposalCard },
+    { teamSetupProposal: { status: "pending" } as TeamSetupProposal },
+  ])("shows a retained proposal once at its original position when paged in", (card) => {
     const old = row(1);
     const item = {
       ...old.item,
       type: "system_notice" as const,
       message: "Review",
-      proposalCard: { decision: "pending" } as OrchestrationV2ProposalCard,
+      ...card,
     };
     const held = { ...v2Projection, turnItems: [item, row(2).item], visibleTurnItems: [row(2)] };
     const page = [row(0), { ...old, item }];

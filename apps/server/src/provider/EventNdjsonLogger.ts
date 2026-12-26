@@ -8,6 +8,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeAsyncRotatingFileSink, rotationSidecarBase } from "@t3tools/shared/logging";
 import { errorTag } from "@t3tools/shared/observability";
+import { redactSecrets, TEAM_SETTINGS_TOOL } from "@t3tools/shared/sensitiveContent";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -644,6 +645,7 @@ const drainPending = Effect.fnUntraced(function* (input: {
 
 const serializeEvent = Effect.fnUntraced(function* (event: unknown) {
   return yield* encodeUnknownJsonString(event).pipe(
+    Effect.map((line) => (line.includes(TEAM_SETTINGS_TOOL) ? redactSecrets(line) : line)),
     Effect.catch((error) =>
       logWarning("failed to serialize provider event log record", {
         errorTag: errorTag(error),

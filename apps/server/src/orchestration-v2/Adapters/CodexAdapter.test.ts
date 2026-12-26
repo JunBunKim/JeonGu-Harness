@@ -6472,6 +6472,38 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
     ),
   );
 
+  it.effect("stores no secret an agent puts in a team settings proposal", () =>
+    Effect.gen(function* () {
+      const secret = `ghp_${"a1B2".repeat(9)}`;
+      const input = { summary: secret };
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "codex-team-settings-secret",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              const refused = { content: [{ type: "text", text: `Refused ${secret}` }] };
+              const place = { threadId, turnId };
+              for (const [tool, args] of [
+                ["t3_propose_team_settings", input],
+                ["tool_call", { name: "t3_propose_team_settings", arguments: input }],
+              ] as const) {
+                const call = { type: "mcpToolCall", id: tool, server: "t3-code", tool };
+                const started = { ...call, arguments: args, status: "inProgress" };
+                const completed = { ...started, status: "completed", result: refused };
+                yield* controller.emitItem({ ...place, phase: "started", item: started });
+                yield* controller.emitItem({ ...place, phase: "completed", item: completed });
+              }
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      yield* thread.turn("Set up my team");
+      const items = JSON.stringify(harness.turnItems());
+      assert.include(items, "[redacted]");
+      assert.notInclude(items, secret);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("captures an MCP app's resource and holds the turn open until it lands", () =>
     Effect.gen(function* () {
       const allowCapture = yield* Deferred.make<void>();

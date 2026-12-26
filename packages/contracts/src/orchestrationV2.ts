@@ -67,6 +67,7 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { TeamSetupProposal } from "./workflow.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -2559,6 +2560,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
 
       proposalCard: Schema.optional(OrchestrationV2ProposalCard),
+      teamSetupProposal: Schema.optional(TeamSetupProposal),
     }),
     Schema.Struct({
       ...base,

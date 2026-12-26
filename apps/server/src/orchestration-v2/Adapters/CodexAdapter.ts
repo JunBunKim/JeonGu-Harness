@@ -119,6 +119,7 @@ import {
   appendGeneratedImageEmbeds,
   generatedMediaEmbed,
 } from "@t3tools/shared/generatedImageMarkdown";
+import { withoutTeamSettingsSecrets } from "@t3tools/shared/sensitiveContent";
 import { parseSemver } from "@t3tools/shared/semver";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -3458,7 +3459,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           );
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterEvent) =>
-          Queue.offer(events, event).pipe(Effect.asVoid);
+          Queue.offer(
+            events,
+            event.type === "turn_item.updated"
+              ? { ...event, turnItem: withoutTeamSettingsSecrets(event.turnItem) }
+              : event,
+          ).pipe(Effect.asVoid);
 
         const markSteerRecorded = (
           context: ActiveCodexTurnContext,
@@ -3890,7 +3896,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // A run checks pending work as soon as its final event arrives, but the process
         // must stay alive through delivery. Late results can reuse a settled item's id.
         const undeliveredResults = new Set<OrchestrationV2TurnItem>();
-        const queueToolCompletion = ({ node, turnItem, sessionScoped }: ToolCompletion) => {
+        const queueToolCompletion = ({ node, sessionScoped, ...completion }: ToolCompletion) => {
+          const turnItem = withoutTeamSettingsSecrets(completion.turnItem);
           const rejected = Queue.offerAllUnsafe(events, [
             { type: "node.updated", driver: CODEX_PROVIDER, node },
             {

@@ -1896,17 +1896,24 @@ describe("threadHistoryPaging", () => {
       } as OrchestrationV2TurnItem;
       return { ...row, item };
     };
+    const team = card(4, "approved");
+    const pendingTeam = {
+      ...team.item,
+      proposalCard: undefined,
+      teamSetupProposal: { status: "pending" },
+    } as OrchestrationV2TurnItem;
     const full = makeProjection([card(0, "pending"), card(1, "approved"), makeRow(2)]);
     const { projection } = buildBoundedThreadProjection({
       projection: {
         ...full,
         runs: [{ ...full.runs[0]!, id: RUN, status: "rolled_back" }],
-        turnItems: [...full.turnItems, card(3, "pending", RUN).item],
+        turnItems: [...full.turnItems, card(3, "pending", RUN).item, pendingTeam],
       },
       snapshotSequence: 9,
       policy: { ...THREAD_HISTORY_PAGE_POLICY, maxItems: 1 },
     });
     expect(projection.visibleTurnItems.map((r) => r.sourceItemId)).toEqual(["item-2"]);
-    expect(projection.turnItems.map((item) => item.id).toSorted()).toEqual(["item-0", "item-2"]);
+    const kept = projection.turnItems.map((item) => item.id).toSorted();
+    expect(kept).toEqual(["item-0", "item-2", "item-4"]);
   });
 });

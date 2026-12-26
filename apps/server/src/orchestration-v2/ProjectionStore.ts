@@ -4371,11 +4371,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               }
               if (
                 event.payload.type === "system_notice" &&
-                event.payload.proposalCard !== undefined
+                (event.payload.proposalCard ?? event.payload.teamSetupProposal) !== undefined
               ) {
-                const card = event.payload.proposalCard;
+                const { proposalCard, teamSetupProposal: team } = event.payload;
+                const card = {
+                  cardId: proposalCard?.cardId ?? team?.proposalId,
+                  title: proposalCard?.title ?? "Bot team setup",
+                };
                 writes.push(
-                  card.decision === "pending"
+                  (proposalCard?.decision ?? team?.status) === "pending"
                     ? sql`INSERT INTO jeongu_settlement_holds (thread_id, hold_kind, hold_key, reason, created_at, expires_at)
                         SELECT ${event.payload.threadId}, 'proposal_card', ${card.cardId}, ${`Pending proposal card: ${card.title}`}, ${updatedAt}, NULL
                         WHERE NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_threads AS t WHERE t.thread_id = ${event.payload.threadId}
@@ -13041,7 +13045,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               WHERE item.thread_id = ${threadId}
                 AND item.type NOT IN ${CONVERSATION_INDEX_EXCLUDED_TYPES}
                 AND item.type = 'system_notice'
-                AND json_extract(item.payload_json, '$.proposalCard.decision') = 'pending'
+                AND (json_extract(item.payload_json, '$.proposalCard.decision') = 'pending'
+                  OR json_extract(item.payload_json, '$.teamSetupProposal.status') = 'pending')
                 AND NOT EXISTS (
                   SELECT 1 FROM orchestration_v2_projection_runs AS run
                   WHERE run.thread_id = item.thread_id AND run.run_id = item.run_id
