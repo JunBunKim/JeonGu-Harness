@@ -72,14 +72,17 @@ const makeFixture = Effect.gen(function* () {
           stub(ServerEnvironment.ServerEnvironmentIdentity, {
             getEnvironmentId: Effect.succeed("env" as never),
           }),
-          ServerSettings.layerTest({ botsEnabled: true }),
         ),
       ),
+      Layer.provideMerge(ServerSettings.layerTest({ botsEnabled: true })),
       Layer.provideMerge(ServerConfig.layerTest(base, NodePath.join(base, "server"))),
     ),
   );
   const teams = Context.get(services, BotTeamAcceptance.BotTeamAcceptance);
   const { stateDir } = Context.get(services, ServerConfig.ServerConfig);
+  const turnBotsOff = Context.get(services, ServerSettings.ServerSettingsService)
+    .updateSettings({ botsEnabled: false })
+    .pipe(Effect.orDie);
   const reviewed = (settings: BotTeamSettings) =>
     settings.check.files.map((path) => ({
       path,
@@ -110,7 +113,19 @@ const makeFixture = Effect.gen(function* () {
   const records = NodePath.join(stateDir, "bot-team-acceptance");
   const recordFile = () => NodePath.join(records, NodeFS.readdirSync(records)[0]!);
   const status = Effect.map(teams.verify(PROJECT), (result) => result.status);
-  return { accept, at, editJson, problem, recordFile, records, reviewed, roots, status, teams };
+  return {
+    accept,
+    at,
+    editJson,
+    problem,
+    recordFile,
+    records,
+    reviewed,
+    roots,
+    status,
+    teams,
+    turnBotsOff,
+  };
 });
 
 type FixtureTest = (
@@ -264,6 +279,58 @@ describe("BotTeamAcceptance", () => {
       assert.strictEqual(yield* f.status, "changed");
       assert.include(yield* f.problem(restore), "already restored");
       yield* f.accept(saved);
+      assert.strictEqual(yield* f.status, "accepted");
+    }),
+  );
+
+  live("pauses and resumes a bot without touching the acceptance", (f) =>
+    Effect.gen(function* () {
+      const accepted = yield* f.accept();
+      const original = NodeFS.readFileSync(f.at("team/writer/profile.json"), "utf8");
+      const read = () => JSON.parse(NodeFS.readFileSync(f.at("team/writer/profile.json"), "utf8"));
+      const pause = (botId: string, paused: boolean) =>
+        f.teams.setBotPaused({ projectId: PROJECT, botId, paused });
+      yield* pause("writer", true);
+      assert.isTrue(read().paused);
+      assert.deepStrictEqual(yield* f.teams.verify(PROJECT), accepted);
+      yield* pause("writer", false);
+      assert.strictEqual(NodeFS.readFileSync(f.at("team/writer/profile.json"), "utf8"), original);
+      assert.include(yield* f.problem(pause("coordinator", true)), "without its coordinator");
+      assert.include(yield* f.problem(pause("ghost", true)), "no readable profile");
+
+      f.editJson("team/writer/profile.json", (p) => (p.job = "Anything"));
+      yield* pause("writer", true);
+      assert.strictEqual(yield* f.status, "changed");
+    }),
+  );
+
+  live("shows what to review, and refuses changes that can't leave a working team", (f) =>
+    Effect.gen(function* () {
+      const inspect = (settings?: unknown) => f.teams.inspect({ projectId: PROJECT, settings });
+      const { verification, checkFiles, problems } = yield* inspect(TEAM);
+      assert.deepStrictEqual([checkFiles, problems], [f.reviewed(TEAM), []]);
+      const typo = { ...TEAM, check: { ...TEAM.check, root: ["drafts"] } };
+      assert.match((yield* inspect(typo)).problems.join(), /root/);
+      const review = { projectId: PROJECT, expectedRevision: verification.revision };
+      const input = { ...review, reviewedCheckFiles: checkFiles };
+      assert.match(yield* f.problem(f.teams.accept({ ...input, settings: typo })), /root/);
+      yield* f.teams.accept({ ...input, settings: TEAM });
+
+      const retire = (botId: string) => f.teams.retireBot({ projectId: PROJECT, botId });
+      assert.include(yield* f.problem(retire("../outside")), "Invalid botId");
+      assert.include(yield* f.problem(retire("coordinator")), "without its coordinator");
+      NodeFS.symlinkSync(f.at("checks"), f.at("team/evil"), "junction");
+      assert.include(yield* f.problem(retire("evil")), "Symlink");
+      NodeFS.unlinkSync(f.at("team/evil"));
+      const { archiveId } = yield* retire("writer");
+      assert.include(yield* f.problem(retire("artist")), "only maker");
+      assert.strictEqual(yield* f.status, "accepted");
+
+      yield* f.turnBotsOff;
+      const restoring = f.teams.restoreRetiredBot({ projectId: PROJECT, archiveId });
+      const pausing = f.teams.setBotPaused({ projectId: PROJECT, botId: "artist", paused: true });
+      for (const change of [f.accept(), retire("artist"), restoring, pausing] as const)
+        assert.include(yield* f.problem<unknown, RoomDomainError>(change), "Bots are off");
       assert.strictEqual(yield* f.status, "accepted");
     }),
   );

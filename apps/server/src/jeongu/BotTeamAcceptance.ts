@@ -1,5 +1,12 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
+  BotTeamCheckFile,
+  BotTeamVerification,
+  WorkflowAcceptBotTeamInput,
+  WorkflowInspectBotTeamInput,
+  WorkflowInspectBotTeamResult,
+  WorkflowSetBotPausedInput,
+  WorkflowSetBotPausedResult,
   WorkflowRestoreRetiredBotInput,
   WorkflowRestoreRetiredBotResult,
   WorkflowRetireBotInput,
@@ -28,30 +35,25 @@ import {
   commitWithTeamFiles,
   prepareRestoreWorkspaceRetiredBot,
   retireWorkspaceBot,
+  setWorkspaceBotPaused,
   writeWorkspaceTeamFiles,
 } from "./workflowTeamSetupWriteFs.ts";
-
-export type BotTeamVerification = { readonly revision: string } & (
-  | { readonly status: "none" }
-  | { readonly status: "changed"; readonly reasons: ReadonlyArray<string> }
-  | {
-      readonly status: "accepted";
-      readonly settings: BotTeamSettings;
-      readonly checkFiles: ReadonlyArray<AcceptanceStore.CheckFile>;
-    }
-);
 
 export class BotTeamAcceptance extends Context.Service<
   BotTeamAcceptance,
   {
     /** Saves the settings a person just reviewed and trusts them on this computer only. */
-    readonly accept: (input: {
-      readonly projectId: ProjectId;
-      readonly settings: unknown;
-      /** The revision that was on screen. */
-      readonly expectedRevision: string;
-      readonly reviewedCheckFiles: ReadonlyArray<AcceptanceStore.CheckFile>;
-    }) => Effect.Effect<BotTeamVerification, RoomDomainError>;
+    readonly accept: (
+      input: WorkflowAcceptBotTeamInput,
+    ) => Effect.Effect<BotTeamVerification, RoomDomainError>;
+    /** {@link verify}, and what a person must review before accepting `settings`. */
+    readonly inspect: (
+      input: WorkflowInspectBotTeamInput,
+    ) => Effect.Effect<WorkflowInspectBotTeamResult, RoomDomainError>;
+    /** Stops or resumes new work for one maker, leaving the team accepted. */
+    readonly setBotPaused: (
+      input: WorkflowSetBotPausedInput,
+    ) => Effect.Effect<WorkflowSetBotPausedResult, RoomDomainError>;
     /** Whether the project's live team is still exactly what was accepted, paused bots aside. */
     readonly verify: (projectId: ProjectId) => Effect.Effect<BotTeamVerification, RoomDomainError>;
     /**
@@ -71,8 +73,16 @@ export class BotTeamAcceptance extends Context.Service<
 type Workspace = { readonly id: ProjectId; readonly root: string };
 
 const fail = (problem: string) => Effect.fail(new RoomDomainError({ problem }));
+const requireMakerId = (raw: string) => {
+  const botId = raw.trim();
+  if (!isSafeBotId(botId)) return fail("Invalid botId.");
+  // Nothing routes work without it, so pausing or retiring it could only break the team.
+  return botId === "coordinator"
+    ? fail("A team can't run without its coordinator.")
+    : Effect.succeed(botId);
+};
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const byPath = (files: ReadonlyArray<AcceptanceStore.CheckFile>) =>
+const byPath = (files: ReadonlyArray<BotTeamCheckFile>) =>
   files.map((file) => [file.path, file.sha256]).toSorted(([a = ""], [b = ""]) => (a < b ? -1 : 1));
 const withoutMaker = (settings: BotTeamSettings, botId: string): BotTeamSettings => ({
   ...settings,
@@ -172,6 +182,34 @@ const make = Effect.gen(function* () {
       return (yield* teamSetup.withWorkspace(projectId, inspect)).verification;
     }),
 
+    inspect: Effect.fn("BotTeamAcceptance.inspectTeam")(function* ({ projectId, settings }) {
+      const proposal = settings === undefined ? null : validateBotTeamSettings(settings);
+      return yield* teamSetup.withWorkspace(
+        projectId,
+        Effect.fnUntraced(function* (workspace) {
+          const { verification } = yield* inspect(workspace);
+          if (proposal?.ok)
+            return { verification, ...(yield* readPaths(workspace, proposal.value)) };
+          return { verification, checkFiles: [], problems: proposal ? [proposal.problem] : [] };
+        }),
+      );
+    }),
+
+    setBotPaused: Effect.fn("BotTeamAcceptance.setBotPaused")(function* (input) {
+      yield* requireBotsOn;
+      const { projectId, paused } = input;
+      const botId = yield* requireMakerId(input.botId);
+      yield* teamSetup.withWorkspace(projectId, ({ id, root }) =>
+        WorkflowTeamSetup.trySetupOp(
+          "setBotPaused",
+          id,
+          () => setWorkspaceBotPaused(root, botId, paused),
+          "Could not save the bot's profile.",
+        ),
+      );
+      return { botId, paused };
+    }),
+
     accept: Effect.fn("BotTeamAcceptance.accept")(function* (input) {
       yield* requireBotsOn;
       const parsed = validateBotTeamSettings(input.settings);
@@ -237,9 +275,7 @@ const make = Effect.gen(function* () {
 
     retireBot: Effect.fn("BotTeamAcceptance.retireBot")(function* (input) {
       yield* requireBotsOn;
-      const botId = input.botId.trim();
-      if (!isSafeBotId(botId)) return yield* fail("Invalid botId.");
-      if (botId === "coordinator") return yield* fail("A team can't run without its coordinator.");
+      const botId = yield* requireMakerId(input.botId);
       return yield* teamSetup.withWorkspace(
         input.projectId,
         Effect.fnUntraced(function* (workspace) {
@@ -248,8 +284,6 @@ const make = Effect.gen(function* () {
           const next = settings && maker && withoutMaker(settings, botId);
           if (next?.makers.length === 0)
             return yield* fail(`"${botId}" is the team's only maker. Pause it instead.`);
-          if (!accepted)
-            yield* withdraw(`"${botId}" was retired while the team had other changes.`);
           const at = DateTime.formatIso(yield* DateTime.now);
           const files = next ? [botTeamSettingsFile(next)] : [];
           const retired = yield* WorkflowTeamSetup.trySetupOp(
@@ -266,7 +300,7 @@ const make = Effect.gen(function* () {
             const { [botId]: _retired, ...profiles } = accepted.profiles;
             const narrowed = { ...accepted, settings: withoutMaker(accepted.settings, botId) };
             yield* store.write(workspace, { ...narrowed, profiles });
-          }
+          } else yield* withdraw(`"${botId}" was retired while the team had other changes.`);
           return retired;
         }),
       );
@@ -293,6 +327,7 @@ const make = Effect.gen(function* () {
             if (!next.ok) return yield* fail(`Can't restore "${prep.botId}": ${next.problem}`);
             files.push(botTeamSettingsFile(next.value));
           }
+          // First, so stopping midway never leaves a restored bot accepted.
           yield* withdraw(`"${prep.botId}" was restored. Review and accept the team.`);
           const at = DateTime.formatIso(yield* DateTime.now);
           return yield* WorkflowTeamSetup.trySetupOp(

@@ -4155,6 +4155,12 @@ const layerWsRpc = (
             workflowTeamSetup
               .applyTeamBlueprint(input)
               .pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsInspectBotTeam]: (input) =>
+            botTeams.inspect(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsAcceptBotTeam]: (input) =>
+            botTeams.accept(input).pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsSetBotPaused]: (input) =>
+            botTeams.setBotPaused(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsRetireBot]: (input) =>
             botTeams.retireBot(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsRestoreRetiredBot]: (input) =>

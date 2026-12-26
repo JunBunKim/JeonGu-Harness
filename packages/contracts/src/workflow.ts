@@ -641,9 +641,72 @@ export const WorkflowApplyTeamBlueprintResult = Schema.Struct({
 });
 export type WorkflowApplyTeamBlueprintResult = typeof WorkflowApplyTeamBlueprintResult.Type;
 
+export const BotTeamCheckFile = Schema.Struct({ path: Schema.String, sha256: Schema.String });
+export type BotTeamCheckFile = typeof BotTeamCheckFile.Type;
+
+/** Whether a project's live team is what a person accepted on this computer, paused bots aside. */
+export const BotTeamVerification = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("none"), revision: Schema.String }),
+  Schema.Struct({
+    status: Schema.Literal("changed"),
+    reasons: Schema.Array(Schema.String),
+    revision: Schema.String,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("accepted"),
+    settings: BotTeamSettings,
+    checkFiles: Schema.Array(BotTeamCheckFile),
+    revision: Schema.String,
+  }),
+]);
+export type BotTeamVerification = typeof BotTeamVerification.Type;
+
+export const WorkflowInspectBotTeamInput = Schema.Struct({
+  projectId: ProjectId,
+  /** Settings a person may accept next. Raw, like the ones to accept below. */
+  settings: Schema.optional(Schema.Unknown),
+});
+export type WorkflowInspectBotTeamInput = typeof WorkflowInspectBotTeamInput.Type;
+
+export const WorkflowInspectBotTeamResult = Schema.Struct({
+  verification: BotTeamVerification,
+  /** The proposed settings' check files, to show and send back when accepting. */
+  checkFiles: Schema.Array(BotTeamCheckFile),
+  /** Why the proposed settings can't be accepted. */
+  problems: Schema.Array(Schema.String),
+});
+export type WorkflowInspectBotTeamResult = typeof WorkflowInspectBotTeamResult.Type;
+
+export const WorkflowAcceptBotTeamInput = Schema.Struct({
+  projectId: ProjectId,
+  /**
+   * `BotTeamSettings`, sent raw: decoding here would drop an unknown field in silence, and the
+   * server refuses one by name.
+   */
+  settings: Schema.Unknown,
+  /** The verification revision that was on screen. */
+  expectedRevision: Schema.String,
+  reviewedCheckFiles: Schema.Array(BotTeamCheckFile),
+});
+export type WorkflowAcceptBotTeamInput = typeof WorkflowAcceptBotTeamInput.Type;
+
+export const WorkflowSetBotPausedInput = Schema.Struct({
+  projectId: ProjectId,
+  botId: Schema.String,
+  paused: Schema.Boolean,
+});
+export type WorkflowSetBotPausedInput = typeof WorkflowSetBotPausedInput.Type;
+
+export const WorkflowSetBotPausedResult = Schema.Struct({
+  botId: Schema.String,
+  paused: Schema.Boolean,
+});
+export type WorkflowSetBotPausedResult = typeof WorkflowSetBotPausedResult.Type;
+
 export const WorkflowRetireBotInput = Schema.Struct({
   projectId: ProjectId,
   botId: Schema.String,
+  /** Ignored: workflow files stay as they are. The legacy Setup form still sends it. */
   archiveWorkflow: Schema.optional(Schema.Boolean),
 });
 export type WorkflowRetireBotInput = typeof WorkflowRetireBotInput.Type;
@@ -659,6 +722,7 @@ export type WorkflowRetireBotResult = typeof WorkflowRetireBotResult.Type;
 export const WorkflowRestoreRetiredBotInput = Schema.Struct({
   projectId: ProjectId,
   archiveId: Schema.String,
+  /** Ignored, like `archiveWorkflow`. */
   restoreWorkflow: Schema.optional(Schema.Boolean),
 });
 export type WorkflowRestoreRetiredBotInput = typeof WorkflowRestoreRetiredBotInput.Type;

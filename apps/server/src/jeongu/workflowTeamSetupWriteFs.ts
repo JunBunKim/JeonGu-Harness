@@ -17,6 +17,7 @@ import {
   planGitignoreAppend,
   readBoundedText,
   readFullBytesStrict,
+  readFullTextStrict,
   RETIRED_REL,
   setupFsFail,
   walkPath,
@@ -235,6 +236,19 @@ export async function commitWithTeamFiles<A>(
     const recovery = backup ? ` Backups are in "${backup.rel}".` : "";
     return rollback(undo, e, `Team setup failed and rollback was incomplete.${recovery}`);
   }
+}
+
+/** Edits only `paused`, so the rest of the profile still matches what was accepted. */
+export async function setWorkspaceBotPaused(realRoot: string, botId: string, paused: boolean) {
+  const rel = `team/${botId}/profile.json`;
+  const { abs, stat } = await walkPath(realRoot, rel, false);
+  const profile = parseJsonObject(await readFullTextStrict(realRoot, rel));
+  if (profile?.id !== botId) throw setupFsFail(`Bot "${botId}" has no readable profile in team/.`);
+  if (profile.paused === paused || (!paused && profile.paused === undefined)) return;
+  const { paused: _previous, ...rest } = profile;
+  const next = paused ? { ...rest, paused } : rest;
+  const contents = `${JSON.stringify(next, null, 2)}\n`;
+  await writeFileAtomic(abs, contents, { undo: [], previous: stat, backup: undefined });
 }
 
 export async function retireWorkspaceBot(

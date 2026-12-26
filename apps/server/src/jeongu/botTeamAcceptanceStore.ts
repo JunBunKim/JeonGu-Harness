@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- root-contained reads and hashes of live team files.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
+import { BotTeamCheckFile } from "@t3tools/contracts/workflow";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import {
   BOT_TEAM_SETTINGS_PATH,
@@ -31,9 +32,6 @@ import {
 export const sha256 = (data: string | Buffer) =>
   NodeCrypto.createHash("sha256").update(data).digest("hex");
 
-const CheckFile = Schema.Struct({ path: Schema.String, sha256: Schema.String });
-export type CheckFile = typeof CheckFile.Type;
-
 const Binding = Schema.Struct({
   environmentId: Schema.String,
   projectId: Schema.String,
@@ -48,7 +46,7 @@ const AcceptanceRecord = Schema.Struct({
   binding: Binding,
   settings: Schema.Unknown,
   profiles: Schema.Record(Schema.String, Schema.String),
-  checkFiles: Schema.Array(CheckFile),
+  checkFiles: Schema.Array(BotTeamCheckFile),
   pending: Schema.NullOr(Schema.String),
 });
 const RecordFile = Schema.fromJsonString(AcceptanceRecord);
@@ -59,7 +57,7 @@ export interface Acceptance {
   readonly settings: BotTeamSettings;
   /** Each accepted bot's {@link profileDigest}. */
   readonly profiles: Readonly<Record<string, string>>;
-  readonly checkFiles: ReadonlyArray<CheckFile>;
+  readonly checkFiles: ReadonlyArray<BotTeamCheckFile>;
   /** Why a person must accept again, even if the files come to match this record once more. */
   readonly pending: string | null;
 }
@@ -182,7 +180,7 @@ export async function readTeamPaths(
   }
   const inNested = (abs: string) => nested.some((other) => isSameOrInsideProjectPath(other, abs));
   const problems: string[] = [];
-  const checkFiles: CheckFile[] = [];
+  const checkFiles: BotTeamCheckFile[] = [];
   const hash = async (path: string) => {
     const bytes = await readFullBytesStrict(root, path);
     if (bytes) checkFiles.push({ path, sha256: sha256(bytes) });
