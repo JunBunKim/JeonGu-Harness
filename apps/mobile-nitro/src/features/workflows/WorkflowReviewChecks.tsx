@@ -3,6 +3,7 @@ import type { ParsedWorkflowReviewCheck } from "@t3tools/client-runtime/workflow
 import { Text, View } from "nitro-ui-renderer";
 
 import { useTheme } from "../../ui/theme.ts";
+import { reviewCoverageNote } from "./reviewChecks.logic.ts";
 
 const STATUS_WORD = { pass: "PASS", warn: "WARN", fail: "FAIL" } as const;
 const PROVENANCE = {
@@ -29,18 +30,15 @@ export function WorkflowReviewChecks(props: {
       <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
         Checks
       </Text>
-      {props.checks.map((check) => {
-        const { checkedRevisionHash: checked } = check;
-        const earlier =
-          check.coverage === "earlier_version" ||
-          (checked !== undefined && props.revisionHash !== null && checked !== props.revisionHash);
+      {props.checks.map((check, index) => {
         const notes = [
           PROVENANCE[check.provenance],
-          earlier ? "Checked an earlier version of this draft" : null,
+          reviewCoverageNote(check, props.revisionHash),
         ].filter((note) => note !== null);
         return (
           <View
-            key={`${check.stepName ?? ""}:${check.provenance}:${check.label}`}
+            // oxlint-disable-next-line react/no-array-index-key -- two checks can share every other field
+            key={`${check.stepName ?? ""}:${check.provenance}:${check.label}:${index}`}
             layout={{ gap: 4, padding: 10 }}
             style={{ background: theme.card, cornerRadius: 10 }}
           >

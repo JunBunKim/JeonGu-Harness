@@ -18,7 +18,11 @@ import { GroupedSection } from "../../ui/Grouped.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { FieldRow, Note, SettingsPage, ValueRow } from "../settings/controls.tsx";
 import { startBotMission } from "./botMission.logic.ts";
-import { type BotMissionProject, botMissionProjectsAtom } from "./botMission.ts";
+import {
+  type BotMissionProject,
+  botMissionProjectsAtom,
+  canStartBotMissionAtom,
+} from "./botMission.ts";
 import { workflowQueryError } from "./WorkflowStepCard.tsx";
 
 // Kept in memory only, which is enough to outlive the sheet.
@@ -29,6 +33,7 @@ const missionDrafts = makeRoomDrafts(() => memoryOnly, randomUUID);
 export function BotMissionScreen() {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const projects = useAtomValue(botMissionProjectsAtom);
+  const canStart = useAtomValue(canStartBotMissionAtom);
   const [picked, setPicked] = useState<string | null>(null);
   const [startingKey, setStartingKey] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
@@ -49,9 +54,10 @@ export function BotMissionScreen() {
         { environmentId, input: { projectId, ...input } },
         { reportFailure: false },
       ),
-    );
-    starting.current = false;
-    setStartingKey(null);
+    ).finally(() => {
+      starting.current = false;
+      setStartingKey(null);
+    });
     if (result === null) return;
     if (result._tag === "Success") {
       // Closed while it was starting: the run is in the list.
@@ -73,8 +79,9 @@ export function BotMissionScreen() {
     <SettingsPage lazy>
       {projects.length === 0 ? (
         <Note key="none">
-          No connected computer can start a Bot mission. Bots must be on there, in Settings → Labs →
-          Bots.
+          {canStart
+            ? "There is no project to start a mission in. Add one on a computer with Bots on first."
+            : "No connected computer can start a Bot mission. Bots must be on there, in Settings → Labs → Bots."}
         </Note>
       ) : (
         <GroupedSection key="project">
@@ -124,7 +131,7 @@ function MissionForm(props: {
   const teamResult = useAtomValue(teamAtom);
   const team = AsyncResult.getOrElse(teamResult, () => null)?.verification;
   const failed = teamResult._tag === "Failure" ? workflowQueryError(teamResult.cause, m) : null;
-  const accepted = team?.status === "accepted";
+  const accepted = failed === null && team?.status === "accepted";
   return (
     <View layout={{ gap: 16 }}>
       <View layout={{ gap: 6 }}>

@@ -154,8 +154,9 @@ function ProposalContent(props: {
         </Section>
         {view.enforcementBadges.length === 0 ? null : (
           <Section title="How write limits are enforced">
-            {view.enforcementBadges.map((badge) => (
-              <View key={badge.botId} layout={{ gap: 4 }}>
+            {view.enforcementBadges.map((badge, index) => (
+              // oxlint-disable-next-line react/no-array-index-key -- a maker can be named "reviewer" too
+              <View key={`${badge.botId}:${index}`} layout={{ gap: 4 }}>
                 <View
                   layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}
                 >
