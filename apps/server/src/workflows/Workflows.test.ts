@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   WorkflowAnswerResult,
   type WorkflowAnswerSubmission,
@@ -80,6 +80,7 @@ import {
   type HumanWaitInterval,
 } from "./humanWaitBudget.ts";
 import { agent, ask, settleTurn, type TurnEnd } from "./workflowAgent.ts";
+import * as SetupConsultations from "../jeongu/SetupConsultations.ts";
 import * as HumanWorkflowApprovals from "./HumanWorkflowApprovals.ts";
 import { runJeonGuMigrations } from "../jeongu/JeonGuMigrations.ts";
 import * as Workflows from "./Workflows.ts";
@@ -4088,6 +4089,10 @@ it.effect("an answer to one asking of a question is not recorded for the next", 
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+const layerHumanApprovals = HumanWorkflowApprovals.layer.pipe(
+  Layer.provide(Layer.succeed(SetupConsultations.SetupConsultations, {} as never)),
+);
+
 it.effect("a client is told which asking it answers, and never that a loss counted", () =>
   Effect.gen(function* () {
     const { boot, started, asked } = yield* answering();
@@ -4134,7 +4139,7 @@ it.effect("a client is told which asking it answers, and never that a loss count
         const done = yield* workflows.waitFor(runId, status("completed"));
         assert.deepStrictEqual(done.result, { choice: "Hold", reason: "for this one" });
         assert.include((yield* older).message, "is not open");
-      }).pipe(Effect.provide(HumanWorkflowApprovals.layer)),
+      }).pipe(Effect.provide(layerHumanApprovals)),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
@@ -5245,6 +5250,13 @@ it.effect("humanOnly ask gates require HumanWorkflowApprovals and reject bypasse
       Effect.gen(function* () {
         const w = yield* Workflows.Workflows;
         const app = yield* HumanWorkflowApprovals.HumanWorkflowApprovals;
+        const [projectId, thread] = [ProjectId.make("p1"), ThreadId.make("t1")];
+        const weaker = { projectId, allowAdvisoryReadOnly: true };
+        for (const act of [
+          app.startSetupConsultation(weaker, ""),
+          app.allowSetupAdvisory(thread, " "),
+        ])
+          assert.include((yield* Effect.flip(act)).message, "Only a person");
         const run = (m: typeof modes.Type) => w.start("gates", { m }, { idempotencyKey: m });
         const done = (id: string) =>
           Effect.map(w.waitFor(id, status("completed")), (r) => r.result);
@@ -5301,7 +5313,7 @@ it.effect("humanOnly ask gates require HumanWorkflowApprovals and reject bypasse
         const { answeredAt: pAt, ...pAns } = (yield* done(plainId)) as Record<string, unknown>;
         assert.isString(pAt);
         assert.deepStrictEqual(pAns, { choice: "Yes", answeredBy: "cli" });
-      }).pipe(Effect.provide(HumanWorkflowApprovals.layer)),
+      }).pipe(Effect.provide(layerHumanApprovals)),
       [wf],
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

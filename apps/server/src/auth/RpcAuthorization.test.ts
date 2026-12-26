@@ -121,6 +121,8 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.workflowsStart,
       WS_METHODS.workflowsAppendRoomNote,
       WS_METHODS.workflowsSetBotPaused,
+      WS_METHODS.workflowsStartSetupConsultation,
+      WS_METHODS.workflowsAllowSetupAdvisory,
       WS_METHODS.workflowsResume,
       WS_METHODS.workflowsCancel,
     ]) {

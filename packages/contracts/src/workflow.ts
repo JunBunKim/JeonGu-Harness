@@ -9,6 +9,7 @@ import {
 } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
 import { ProviderOptionSelection } from "./model.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
 export const WorkflowRunStatus = Schema.Literals([
@@ -704,6 +705,27 @@ export const WorkflowSetBotPausedResult = Schema.Struct({
 });
 export type WorkflowSetBotPausedResult = typeof WorkflowSetBotPausedResult.Type;
 
+/** Starts a read-only chat that designs a project's bot team. */
+export const WorkflowStartSetupConsultationInput = Schema.Struct({
+  projectId: ProjectId,
+  prompt: Schema.optional(Schema.String),
+  /** Left out, the server picks a Claude account, where it enforces read-only itself. */
+  modelSelection: Schema.optional(ModelSelection),
+  /** The person agreed to a provider that can't fully enforce read-only. */
+  allowAdvisoryReadOnly: Schema.optional(Schema.Boolean),
+});
+export type WorkflowStartSetupConsultationInput = typeof WorkflowStartSetupConsultationInput.Type;
+
+export const WorkflowSetupConsultationThread = Schema.Struct({ threadId: ThreadId });
+
+export const SetupConsultationSummary = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  createdAt: Schema.String,
+  allowAdvisoryReadOnly: Schema.Boolean,
+});
+export type SetupConsultationSummary = typeof SetupConsultationSummary.Type;
+
 /**
  * A team an agent proposed in a setup chat, as shown there. It rides on a `system_notice`, so a
  * build without it shows the notice's text. Only a person's session answers it.
@@ -734,6 +756,8 @@ export const TeamSetupProposal = Schema.Struct({
   supersededByProposalId: Schema.optional(Schema.String),
 });
 export type TeamSetupProposal = typeof TeamSetupProposal.Type;
+
+export const WorkflowListSetupConsultationsInput = Schema.Struct({ projectId: ProjectId });
 
 export const WorkflowRetireBotInput = Schema.Struct({
   projectId: ProjectId,

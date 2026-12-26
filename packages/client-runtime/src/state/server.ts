@@ -1835,6 +1835,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.workflowsInspectBotTeam,
       staleTimeMs: 0,
     }),
+    setupConsultations: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:setup-consultations",
+      tag: WS_METHODS.workflowsListSetupConsultations,
+      staleTimeMs: 0,
+    }),
     workflowSetupScan: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:scan-setup",
       tag: WS_METHODS.workflowsScanWorkspaceForSetup,
@@ -2318,6 +2323,14 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "serial",
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
       },
+    }),
+    startSetupConsultation: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:start-setup-consultation",
+      tag: WS_METHODS.workflowsStartSetupConsultation,
+    }),
+    allowSetupAdvisory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:allow-setup-advisory",
+      tag: WS_METHODS.workflowsAllowSetupAdvisory,
     }),
     setWorkflowBotPaused: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:set-bot-paused",

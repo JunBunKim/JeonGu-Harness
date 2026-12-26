@@ -183,6 +183,7 @@ import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalW
 import * as HumanWorkflowApprovals from "./workflows/HumanWorkflowApprovals.ts";
 import * as WorkflowTeamRoom from "./jeongu/WorkflowTeamRoom.ts";
 import * as BotTeamAcceptance from "./jeongu/BotTeamAcceptance.ts";
+import * as SetupConsultations from "./jeongu/SetupConsultations.ts";
 import * as WorkflowTeamSetup from "./jeongu/WorkflowTeamSetup.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
@@ -1040,6 +1041,11 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+const layerSetupConsultationNeeds = Layer.merge(
+  WorkflowTeamSetup.layer,
+  WorkflowRolePolicyStore.layer,
+);
+
 /** The /mcp server, whose OrchestratorMcpService holds a local delegate_task to the policy. */
 export const layerMcpHttpServer = McpHttpServer.layer.pipe(
   Layer.provide(CheckCapacity.layer),
@@ -1085,6 +1091,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer.pipe(
       Layer.provide(HumanWorkflowApprovals.layer),
+      Layer.provide(SetupConsultations.layer.pipe(Layer.provide(layerSetupConsultationNeeds))),
       Layer.provide(WorkflowTeamRoom.layer.pipe(Layer.provide(WorkflowRolePolicyStore.layer))),
       Layer.provide(BotTeamAcceptance.layer.pipe(Layer.provideMerge(WorkflowTeamSetup.layer))),
     ),

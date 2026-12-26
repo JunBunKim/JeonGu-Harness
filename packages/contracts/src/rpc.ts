@@ -485,8 +485,12 @@ import {
   WorkflowRetireBotResult,
   WorkflowScanWorkspaceForSetupInput,
   WorkflowScanWorkspaceForSetupResult,
+  SetupConsultationSummary,
+  WorkflowListSetupConsultationsInput,
   WorkflowSetBotPausedInput,
   WorkflowSetBotPausedResult,
+  WorkflowSetupConsultationThread,
+  WorkflowStartSetupConsultationInput,
   WorkflowStartInput,
   WorkflowStartResult,
   WorkflowDefinitionChangeResult,
@@ -772,6 +776,9 @@ export const WS_METHODS = {
   workflowsInspectBotTeam: "workflows.inspectBotTeam",
   workflowsAcceptBotTeam: "workflows.acceptBotTeam",
   workflowsSetBotPaused: "workflows.setBotPaused",
+  workflowsStartSetupConsultation: "workflows.startSetupConsultation",
+  workflowsListSetupConsultations: "workflows.listSetupConsultations",
+  workflowsAllowSetupAdvisory: "workflows.allowSetupAdvisory",
   workflowsRetireBot: "workflows.retireBot",
   workflowsRestoreRetiredBot: "workflows.restoreRetiredBot",
 
@@ -2801,6 +2808,23 @@ const WsWorkflowsSetBotPausedRpc = Rpc.make(WS_METHODS.workflowsSetBotPaused, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsStartSetupConsultationRpc = Rpc.make(WS_METHODS.workflowsStartSetupConsultation, {
+  payload: WorkflowStartSetupConsultationInput,
+  success: WorkflowSetupConsultationThread,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsListSetupConsultationsRpc = Rpc.make(WS_METHODS.workflowsListSetupConsultations, {
+  payload: WorkflowListSetupConsultationsInput,
+  success: Schema.Array(SetupConsultationSummary),
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsAllowSetupAdvisoryRpc = Rpc.make(WS_METHODS.workflowsAllowSetupAdvisory, {
+  payload: WorkflowSetupConsultationThread,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsRetireBotRpc = Rpc.make(WS_METHODS.workflowsRetireBot, {
   payload: WorkflowRetireBotInput,
   success: WorkflowRetireBotResult,
@@ -3078,6 +3102,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsInspectBotTeamRpc,
   WsWorkflowsAcceptBotTeamRpc,
   WsWorkflowsSetBotPausedRpc,
+  WsWorkflowsStartSetupConsultationRpc,
+  WsWorkflowsListSetupConsultationsRpc,
+  WsWorkflowsAllowSetupAdvisoryRpc,
   WsWorkflowsRetireBotRpc,
   WsWorkflowsRestoreRetiredBotRpc,
   WsScheduledTasksSubscribeRpc,
