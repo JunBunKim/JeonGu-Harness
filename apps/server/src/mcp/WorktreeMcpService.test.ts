@@ -7,6 +7,7 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  ProviderThreadId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -156,18 +157,21 @@ const makeHarness = (options: HarnessOptions = {}) => {
     }),
   );
   const refreshAfterCheckout = vi.fn((_: string) => Effect.void);
-  const runForThread = vi.fn((input: { readonly worktreePath: string }) =>
-    Effect.as(options.setup?.opens ?? Effect.void, {
+  const runForThread = vi.fn((input: ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput) => {
+    const isAsync = options.setup?.async ?? false;
+    const observed =
+      input.observeCompletion !== undefined && !(input.observeCompletion.waitingOnly && isAsync);
+    return Effect.as(options.setup?.opens ?? Effect.void, {
       status: "started",
-      async: options.setup?.async ?? false,
-      ...(options.setup?.completion === undefined ? {} : { completion: options.setup.completion }),
+      async: isAsync,
+      ...(observed && options.setup?.completion ? { completion: options.setup.completion } : {}),
       scriptId: "setup",
       scriptName: "Setup",
       scriptCommand: "vp install",
       terminalId: "setup-terminal",
       cwd: input.worktreePath,
-    } as const),
-  );
+    } as const);
+  });
 
   const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
   const layerConfig = ServerConfig.layerTest(process.cwd(), {
@@ -582,9 +586,9 @@ describe("t3_worktree_handoff", () => {
     { ends: "exits 0", completion: { exitCode: 0, durationMs: 0 }, failure: null },
     { ends: "exits 1", completion: { exitCode: 1, durationMs: 0 }, failure: "exited with 1" },
     {
-      ends: "is skipped",
-      completion: { exitCode: 0, durationMs: 0, skipped: true as const },
-      failure: "exited with",
+      ends: "is skipped by permissions",
+      completion: { exitCode: null, durationMs: 0, skipped: true as const },
+      failure: null,
     },
   ])(
     "holds turns from before the continuation until a waiting setup $ends",
@@ -601,53 +605,79 @@ describe("t3_worktree_handoff", () => {
           setup: { completion: Deferred.await(exited) },
         });
         yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
           const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
           const service = yield* WorktreeMcpService.WorktreeMcpService;
           const path = yield* Path.Path;
+          const caller = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make("seed:run:running"),
+                threadId,
+                occurredAt: caller.requestedAt,
+                type: "run.updated",
+                payload: {
+                  ...caller,
+                  status: "running",
+                  providerThreadId: ProviderThreadId.make("provider-thread:caller"),
+                },
+              },
+            ],
+          });
           const waitingSetup = tracker.waitingSetup(
             path.resolve("/worktrees/project/feature/wait"),
           );
           const handoff = yield* service
-            .handoff(harness.scope, { branch: "feature/wait" }, null)
+            .handoff(harness.scope, { branch: "feature/wait" }, caller.id)
             .pipe(Effect.forkChild);
           yield* Deferred.await(reached);
           const waiting = yield* waitingSetup;
           expect(waiting, "a turn started by the binding must find the setup").not.toBeNull();
+          let settled = false;
+          const waiter = yield* Effect.forkChild(
+            Effect.tap(waiting!, () => Effect.sync(() => void (settled = true))),
+          );
           yield* Deferred.succeed(gate, undefined);
           const result = yield* Fiber.join(handoff);
+          expect(result.continuation.status).toBe("scheduled");
           expect(result.setupScript).toMatchObject({ status: "started", scriptName: "Setup" });
-          expect(yield* waitingSetup).toBe(waiting);
+          yield* Effect.yieldNow;
+          expect(settled).toBe(false);
 
           yield* Deferred.succeed(exited, completion);
-          const outcome = yield* waiting!;
-          if (failure === null) {
-            expect(outcome.status).toBe("succeeded");
-            expect(yield* waitingSetup).toBeNull();
-          } else {
-            expect(outcome).toMatchObject({
-              status: "failed",
-              error: { message: expect.stringContaining(failure) },
-            });
-          }
+          const outcome = yield* Fiber.join(waiter);
+          expect(outcome).toMatchObject(
+            failure === null
+              ? { status: "succeeded" }
+              : { status: "failed", error: { message: expect.stringContaining(failure) } },
+          );
+          if (failure === null) expect(yield* waitingSetup).toBeNull();
         }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined)), Effect.provide(harness.layer));
       }),
   );
 
+  const bgOpenError = new ProjectSetupScriptRunner.ProjectSetupScriptOperationError({
+    threadId,
+    worktreePath: "/worktrees/project/feature/settled",
+    operation: "openTerminal",
+    async: true,
+    cause: new Error("pty failed"),
+  });
+  const waitOpenError = new ProjectSetupScriptRunner.ProjectSetupScriptUnsupportedShellError({
+    shell: "cmd.exe",
+  });
   it.effect.each([
     { name: "a background setup", setup: { async: true }, held: null },
+    {
+      name: "a background open error",
+      setup: { async: true, opens: Effect.fail(bgOpenError) },
+      held: null,
+    },
     { name: "no setup", runSetupScript: false, held: null },
     { name: "a rolled back handoff", dispatchDies: true, held: "cancelled" },
-    {
-      name: "a setup that cannot open",
-      setup: {
-        opens: Effect.fail(
-          new ProjectSetupScriptRunner.ProjectSetupScriptUnsupportedShellError({
-            shell: "cmd.exe",
-          }),
-        ),
-      },
-      held: "failed",
-    },
+    { name: "a waiting open error", setup: { opens: Effect.fail(waitOpenError) }, held: "failed" },
   ])("never leaves turns waiting after $name", ({ held, runSetupScript, ...options }) => {
     const harness = makeHarness(options);
     return Effect.gen(function* () {

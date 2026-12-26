@@ -6082,11 +6082,15 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
       yield* initRepo(repoDir);
       const remoteDir = yield* createBareRemote();
-      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
-      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
-      yield* runGit(repoDir, ["branch", "pr-setup"]);
-      yield* runGit(repoDir, ["push", "origin", "pr-setup:refs/pull/79/head"]);
+      for (const args of [
+        ["remote", "add", "origin", remoteDir],
+        ["push", "-u", "origin", "main"],
+        ["branch", "pr-setup"],
+        ["push", "origin", "pr-setup:refs/pull/79/head"],
+      ])
+        yield* runGit(repoDir, args);
       const exited = yield* Deferred.make<void>();
+      const completion = Effect.as(Deferred.await(exited), { exitCode, durationMs: 0 });
       const { manager, setupTracker } = yield* makeManager({
         providerScenario: {
           pullRequest: {
@@ -6107,22 +6111,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
               terminalId: "setup-setup",
               cwd: worktreePath,
               async,
-              ...(async || observeCompletion === undefined
-                ? {}
-                : {
-                    completion: Effect.as(Deferred.await(exited), { exitCode, durationMs: 0 }),
-                  }),
+              ...(async || observeCompletion === undefined ? {} : { completion }),
             }),
         },
       });
-
       const { worktreePath } = yield* preparePullRequestThread(manager, {
         cwd: repoDir,
         reference: "79",
         mode: "worktree",
         threadId: asThreadId("thread-pr-setup"),
       });
-
       const waiting = yield* setupTracker.waitingSetup(NodePath.resolve(worktreePath!));
       yield* Deferred.succeed(exited, undefined);
       expect(waiting === null ? null : (yield* waiting).status).toBe(outcome);

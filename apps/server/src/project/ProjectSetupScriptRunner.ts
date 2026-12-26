@@ -99,6 +99,7 @@ export class ProjectSetupScriptOperationError extends Schema.TaggedError<Project
     projectCwd: Schema.optional(Schema.String),
     worktreePath: Schema.String,
     operation: Schema.Literals(["readThread", "resolveProject", "readSettings", "openTerminal"]),
+    async: Schema.optional(Schema.Boolean),
     cause: Schema.Defect(),
   },
 ) {
@@ -145,6 +146,8 @@ export const ProjectSetupScriptRunnerError = Schema.Union([
   ProjectSetupScriptUnsupportedShellError,
 ]);
 export type ProjectSetupScriptRunnerError = typeof ProjectSetupScriptRunnerError.Type;
+const isSetupOperationError = Schema.is(ProjectSetupScriptOperationError);
+const isProjectNotFoundError = Schema.is(ProjectSetupScriptProjectNotFoundError);
 
 export class ProjectSetupScriptRunner extends Context.Service<
   ProjectSetupScriptRunner,
@@ -170,6 +173,12 @@ export const settleWaitingSetup =
         const settleCause = (cause: Cause.Cause<unknown>) => {
           if (Cause.hasInterruptsOnly(cause)) return settle({ status: "cancelled" });
           const error = Cause.squash(cause);
+          if (
+            (isSetupOperationError(error) && error.async === true) ||
+            isProjectNotFoundError(error)
+          ) {
+            return settle({ status: "succeeded" });
+          }
           return settle({
             status: "failed",
             error: error instanceof Error ? error : new Error(String(error)),
@@ -182,10 +191,11 @@ export const settleWaitingSetup =
             const { completion, cwd: worktreePath } = result;
             return completion.pipe(
               Effect.flatMap(({ exitCode, skipped }) => {
-                if (exitCode === 0 && !skipped) return settle({ status: "succeeded" });
+                // Permission-denied writes stay skipped rather than triggering an unguarded retry.
+                if (skipped || exitCode === 0) return settle({ status: "succeeded" });
                 const error = new WorktreeSetupScriptFailedError({
                   worktreePath,
-                  exitCode: skipped ? null : exitCode,
+                  exitCode,
                 });
                 return settle({ status: "failed", error });
               }),
@@ -613,6 +623,7 @@ export const make = Effect.gen(function* () {
             new ProjectSetupScriptOperationError({
               ...errorContext,
               operation: "openTerminal",
+              async: script.async !== false,
               cause,
             }),
         ),
@@ -677,6 +688,7 @@ export const make = Effect.gen(function* () {
               new ProjectSetupScriptOperationError({
                 ...errorContext,
                 operation: "openTerminal",
+                async: script.async !== false,
                 cause,
               }),
           ),
