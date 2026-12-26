@@ -6,6 +6,7 @@ import {
   workflowReferenceLabel,
   workflowReferencePullRequest,
   workflowReferenceThreadId,
+  type WorkflowQuestionChoice,
   type WorkflowQuestionView,
 } from "@t3tools/client-runtime/workflows";
 import {
@@ -35,6 +36,9 @@ export interface WorkflowInboxAsk {
   readonly kind: string;
 }
 
+/** What to call a choice on screen. The answer still sends its value. */
+export const workflowChoiceLabel = ({ label, value }: WorkflowQuestionChoice) => label ?? value;
+
 /** For a choice's button, which the browser clicks again and again while Enter is held on it. */
 export const ignoreHeldEnter = (event: {
   readonly key: string;
@@ -58,6 +62,8 @@ export interface InboxAttempt {
   readonly key: string;
   readonly askingKey: string;
   readonly input: WorkflowAnswerInput;
+  /** The choice as it was shown. */
+  readonly label: string;
   readonly status:
     | "sending"
     | "checking"
@@ -69,7 +75,7 @@ export interface InboxAttempt {
 
 export function prepareInboxAnswer(
   ask: WorkflowInboxAsk,
-  choice: string,
+  choice: WorkflowQuestionChoice,
   reason: string,
   attempts: ReadonlyMap<string, InboxAttempt>,
   newId: () => string,
@@ -78,14 +84,16 @@ export function prepareInboxAnswer(
   const previous = [...attempts.values()].find(
     (a) =>
       a.askingKey === askingKey &&
-      a.input.choice === choice &&
+      a.input.choice === choice.value &&
       (a.input.reason ?? "") === reason.trim(),
   );
-  const input = workflowAnswerInput(question, { choice, reason }, previous?.input ?? null, newId);
+  const answer = { choice: choice.value, reason };
+  const input = workflowAnswerInput(question, answer, previous?.input ?? null, newId);
   return {
     key: previous?.key ?? input.submission?.submissionId ?? newId(),
     askingKey,
     input,
+    label: workflowChoiceLabel(choice),
     status: "sending",
   };
 }

@@ -49,6 +49,7 @@ import type { WorkflowPaneTab } from "../workflows/workflowPane.logic";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
 import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination";
+import { BotTeamStatus } from "./JeonGuBotTeamStatus";
 import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
@@ -315,6 +316,9 @@ function TeamRoomBody({
   const { text } = useJeonGuDraft(roomDrafts, draftKey);
   const [comp, setComp] = useState(IDLE_COMP);
   const [goal, setGoal] = useState<HistoryGoal>();
+  const accepted = useEnvironmentQuery(
+    lens === "room" ? serverEnvironment.botTeam({ environmentId, input: { projectId } }) : null,
+  );
   const canStart = useAtomValue(serverEnvironment.startWorkflowRun.permissionAtom(environmentId));
   const startCmd = useAtomCommand(serverEnvironment.startWorkflowRun, { reportFailure: false });
   const live = serverEnvironment.workflowsLive({ environmentId, input: {} });
@@ -441,6 +445,7 @@ function TeamRoomBody({
     if (res._tag === "Failure") {
       const e = squashAtomCommandFailure(res);
       const err = e instanceof Error && e.message ? e.message : "Could not start room run.";
+      accepted.refresh();
       return setComp({ sending: false, err });
     }
     roomDrafts.finishSend(draftKey, idempotencyKey);
@@ -584,6 +589,9 @@ function TeamRoomBody({
   const items = Room.buildRoomTimeline(room.runs, room.rollovers);
   const search = { project: projectKey, env: environmentId, root: workspaceRoot };
   const { sending } = comp;
+  // Unknown while it loads: the server decides when a mission starts.
+  const acceptance = accepted.data?.verification.status;
+  const setupLink = <Link to="/bots/setup" search={search} />;
   const chip = (text: string) => (
     <Button key={text} size="xs" variant="outline" disabled={sending} onClick={() => append(text)}>
       {text.trim()}
@@ -611,7 +619,12 @@ function TeamRoomBody({
           !pageError &&
           (bots.length > 0 || !teamError) &&
           !(team.isPending && team.members.length === 0) && (
-            <ReadyCard bots={bots} chip={chip} setup={<Link to="/bots/setup" search={search} />} />
+            <ReadyCard
+              bots={bots}
+              chip={chip}
+              setup={setupLink}
+              unaccepted={acceptance === "none" || acceptance === "changed"}
+            />
           )
         )}
         {olderFooter}
@@ -634,17 +647,27 @@ function TeamRoomBody({
             </ComposerBanner.Row>
           </ComposerBanner.Root>
         )}
-        {comp.err && (
-          <p role="alert" className="mb-2 text-xs text-destructive">
-            {comp.err}{" "}
-            <Link
-              to="/bots/setup"
-              search={{ project: projectKey, env: environmentId, root: workspaceRoot }}
-              className="underline"
-            >
+        {comp.err ? (
+          <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+            <span className="min-w-0 text-destructive wrap-anywhere">{comp.err}</span>
+            <Button size="xs" variant="outline" render={setupLink}>
               Open Setup
-            </Link>
-          </p>
+            </Button>
+          </div>
+        ) : (
+          bots.length > 0 &&
+          (acceptance === "none" || acceptance === "changed") && (
+            <div className="mb-2">
+              <BotTeamStatus
+                team={accepted}
+                action={
+                  <Button size="xs" variant="outline" render={setupLink}>
+                    Review in Setup
+                  </Button>
+                }
+              />
+            </div>
+          )
         )}
         {bots.length > 0 && (
           <div className="mb-2 flex items-center gap-1 overflow-x-auto text-xs">
