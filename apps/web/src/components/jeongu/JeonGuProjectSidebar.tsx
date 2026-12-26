@@ -1,7 +1,10 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 sidebar defers gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  groupIconFallbacks,
+  selectGroupDefaultProject,
+} from "@t3tools/client-runtime/state/project-grouping";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { ChevronRightIcon, LayoutGridIcon } from "lucide-react";
@@ -14,8 +17,12 @@ import { useProjectGroupUpdate, useProjectPin } from "../../hooks/useProjectGrou
 import { readNewThreadProjectRef } from "../../lib/newThreadProject";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
-import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+import type {
+  SidebarProjectGroupMember,
+  SidebarProjectSnapshot,
+} from "../../sidebarProjectGrouping";
 import { jeonguWorkflowCountsAcross } from "../../state/jeonguWorkflowCounts";
+import { environmentSummaries } from "../../state/presentation";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { ProjectFavicon } from "../ProjectFavicon";
 import ThreadSidebar from "../Sidebar";
@@ -147,12 +154,14 @@ function ProjectLenses({
 /** The project's name, its menu and its views. */
 function ProjectHeader({
   project,
+  liveMember,
   place,
   checkout,
   children,
   close,
 }: {
   readonly project: SidebarProjectSnapshot;
+  readonly liveMember: SidebarProjectGroupMember;
   readonly place: string | undefined;
   readonly checkout: ReturnType<typeof useActiveCheckout>;
   readonly children: ReactNode;
@@ -197,7 +206,7 @@ function ProjectHeader({
         contextMenuSourceOf(event),
       )
       .catch(() => null);
-    const target = checkout.member ?? project;
+    const target = checkout.member ?? liveMember;
     switch (clicked) {
       case "new-thread":
         close();
@@ -346,18 +355,31 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   const { groups, labels } = useBotProjects();
   const project = groups.find((g) => !g.archived && !g.isScratch && g.projectKey === projectKey);
   const checkout = useActiveCheckout(project);
-  const missing = H.missingProjectNotice(useBotComputers()) ?? "Project not found.";
+  const computers = useBotComputers();
+  const connectedIds = useAtomValue(environmentSummaries.connectedEnvironmentIdsAtom);
+  // A computer that is away keeps its projects cached, so a listed project may not be reachable.
+  const connectedMembers =
+    project?.memberProjects.filter(
+      (m) => !m.archivedAt && !m.isScratch && connectedIds.includes(m.environmentId),
+    ) ?? [];
+  const liveMember =
+    connectedMembers.find(
+      (m) => m.environmentId === project?.environmentId && m.id === project.id,
+    ) ?? selectGroupDefaultProject(connectedMembers);
   const [routeReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
     pendingKey: null,
   }));
   const close = () => isMobile && setOpenMobile(false);
-  if (!project)
+  if (!project || !liveMember)
     return (
       <>
         <SidebarChromeHeader isElectron={isElectron} />
         <div className="flex-1 p-3 text-xs text-sidebar-muted-foreground">
-          {missing}{" "}
+          {project
+            ? (H.computersNotice(computers) ??
+              "This project is offline. Reconnect its computer to view or start threads.")
+            : (H.missingProjectNotice(computers) ?? "Project not found.")}{" "}
           <Link to="/bots" onClick={close} className="text-sidebar-foreground underline">
             Back to All Bots
           </Link>
@@ -374,6 +396,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
         headerSlot: (
           <ProjectHeader
             project={project}
+            liveMember={liveMember}
             place={labels.get(projectKey)?.place}
             checkout={checkout}
             close={close}
