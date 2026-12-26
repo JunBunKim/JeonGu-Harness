@@ -181,6 +181,8 @@ it("refuses New thread and Copy path once the menu's checkout is gone, without u
   const disconnect = (app: App) => app.setConnected([PC]);
   const remove = (app: App) => app.setProjects([pc]);
   const archive = (app: App) => app.setProjects([pc, { ...laptop, archivedAt: "x" }]);
+  const moveTo = (workspaceRoot: string) => (app: App) =>
+    app.setProjects([pc, { ...laptop, workspaceRoot }]);
 
   expect({
     newThread: await pick("New thread"),
@@ -199,6 +201,10 @@ it("refuses New thread and Copy path once the menu's checkout is gone, without u
     copyPathDisconnected: await pick("Copy path", disconnect),
     copyPathRemoved: await pick("Copy path", remove),
     newThreadArchived: await pick("New thread", archive),
+    // The same project now points at another folder.
+    newThreadMoved: await pick("New thread", moveTo("/replacement/site")),
+    copyPathMoved: await pick("Copy path", moveTo("/replacement/site")),
+    copyPathSameFolder: await pick("Copy path", moveTo("/laptop/site/")),
     // Offered on the PC, so it must not move to the laptop.
     otherProject: await pick("Copy path", (app) => app.setConnected([LAPTOP]), { open: false }),
   }).toEqual({
@@ -206,6 +212,9 @@ it("refuses New thread and Copy path once the menu's checkout is gone, without u
     copyPathDisconnected: "stayed",
     copyPathRemoved: "stayed",
     newThreadArchived: "stayed",
+    newThreadMoved: "stayed",
+    copyPathMoved: "stayed",
+    copyPathSameFolder: "/laptop/site",
     otherProject: "stayed",
   });
 });

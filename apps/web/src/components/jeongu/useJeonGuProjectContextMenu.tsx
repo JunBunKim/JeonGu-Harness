@@ -1,9 +1,9 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { useRouter } from "@tanstack/react-router";
 import { lazy, type MouseEvent, Suspense, useContext, useState } from "react";
@@ -18,10 +18,9 @@ import {
   buildSidebarProjectPickerEntries,
   type SidebarProjectSnapshot,
 } from "../../sidebarProjectGrouping";
-import { environmentSummaries } from "../../state/presentation";
-import { environmentProjects } from "../../state/projects";
 import { readEnvironmentScope } from "../../state/session";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { readUsableCheckout } from "./botCheckout";
 import {
   parseScopeSearchParam,
   resolveActiveScope,
@@ -82,28 +81,25 @@ export function useJeonGuProjectContextMenu({
     },
   });
 
-  /** Whether the checkout can be used right now: connected, and not removed, archived or scratch. */
-  const isUsable = ({ environmentId, projectId }: ScopedProjectRef) =>
-    registry.get(environmentSummaries.connectedEnvironmentIdsAtom).includes(environmentId) &&
-    registry
-      .get(environmentProjects.projectsAtom)
-      .some(
-        (p) =>
-          p.environmentId === environmentId &&
-          p.id === projectId &&
-          p.archivedAt == null &&
-          !p.isScratch,
-      );
+  /** Whether the checkout can be used right now, in the folder the menu was opened for. */
+  const isUsable = ({
+    environmentId,
+    id,
+    workspaceRoot,
+  }: Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot">) =>
+    readUsableCheckout(registry, scopeProjectRef(environmentId, id), workspaceRoot) !== null;
 
   const resolvePlace = (group: SidebarProjectSnapshot, checkout: ActiveCheckout | undefined) => {
-    const memberProjects = group.memberProjects.filter((m) =>
-      isUsable(scopeProjectRef(m.environmentId, m.id)),
-    );
+    const memberProjects = group.memberProjects.filter(isUsable);
     const [entry] = buildSidebarProjectPickerEntries({
       groups: [{ ...group, memberProjects }],
       preferredProjectRef: null,
     });
-    return resolveMenuCheckout(checkout, entry ? readNewThreadProject(entry.targetProject) : null);
+    const place = resolveMenuCheckout(
+      checkout,
+      entry ? readNewThreadProject(entry.targetProject) : null,
+    );
+    return place && isUsable(place) ? place : null;
   };
 
   const openProjectMenu = async (
@@ -118,7 +114,6 @@ export function useJeonGuProjectContextMenu({
     const api = readLocalApi();
     if (!api) return;
     const place = resolvePlace(group, checkout);
-    const placeRef = place && scopeProjectRef(place.environmentId, place.id);
     const canEdit = group.memberProjects.every((m) =>
       readEnvironmentScope(m.environmentId, AuthOrchestrationOperateScope),
     );
@@ -143,15 +138,17 @@ export function useJeonGuProjectContextMenu({
       ),
     );
     if (clicked._tag === "Failure") return;
-    // The computer can disconnect, or the project go away, while the menu is open.
+    // The computer can disconnect, or the project go away or move, while the menu is open.
     switch (clicked.value) {
       case "new-thread":
-        if (!placeRef || !isUsable(placeRef)) return;
+        if (!place || !isUsable(place)) return;
         onNavigate?.();
-        await newThread(placeRef, { scope: group.projectKey });
+        await newThread(scopeProjectRef(place.environmentId, place.id), {
+          scope: group.projectKey,
+        });
         return;
       case "copy-path":
-        if (place && placeRef && isUsable(placeRef)) copyPathToClipboard(place.workspaceRoot);
+        if (place && isUsable(place)) copyPathToClipboard(place.workspaceRoot);
         return;
       case "pin":
       case "unpin":
@@ -168,6 +165,7 @@ export function useJeonGuProjectContextMenu({
         });
         return;
       case "hide":
+        onNavigate?.();
         setHidden(group.projectKey, true);
         return;
     }
