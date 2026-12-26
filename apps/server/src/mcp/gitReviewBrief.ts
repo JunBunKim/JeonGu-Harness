@@ -18,7 +18,12 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { isSamePath, type ReviewTarget } from "../jeongu/reviewTransfer.ts";
-import { checkNonWeakeningTestDiff, type TestDiffViolation } from "../jeongu/testDiffGuard.ts";
+import {
+  checkNonWeakeningTestDiff,
+  findTestBloat,
+  listAddedPaths,
+  type TestDiffViolation,
+} from "../jeongu/testDiffGuard.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
 
 export const DEFAULT_GIT_DIFF_GUARD_PATH =
@@ -161,22 +166,10 @@ function findProtectedDiffPaths(nameStatusZ: string): Array<string> {
 }
 
 function findAddedNonDocsMarkdown(nameStatusZ: string): Array<string> {
-  const tokens = nameStatusZ.split("\0");
-  const added = new Set<string>();
-  for (let i = 0; i < tokens.length;) {
-    const status = tokens[i++] ?? "";
-    if (!status) continue;
-    const first = tokens[i++] ?? "";
-    const second =
-      status.startsWith("R") || status.startsWith("C") ? (tokens[i++] ?? "") : undefined;
-    if (status !== "A") continue;
-    const norm = (second ?? first).replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
-    const lower = norm.toLowerCase();
-    if (lower.endsWith(".md") && !lower.startsWith("docs/")) {
-      added.add(norm);
-    }
-  }
-  return [...added].sort();
+  return listAddedPaths(nameStatusZ).filter((path) => {
+    const lower = path.toLowerCase();
+    return lower.endsWith(".md") && !lower.startsWith("docs/");
+  });
 }
 
 function extractCommentText(line: string): string | undefined {
@@ -209,8 +202,15 @@ function buildReviewCalloutsHeader(
   if (addedNonDocsMd.length > 0) {
     parts.push(`added_non_docs_md=${formatCalloutFileList(new Set(addedNonDocsMd))}`);
   }
+  if (unifiedDiff === undefined) parts.push("diff_scan=unavailable");
+  const { addedTestFiles, testLocHeavy } = findTestBloat(nameStatusZ, unifiedDiff ?? "");
+  if (addedTestFiles.length > 0) {
+    parts.push(`added_test_files=${formatCalloutFileList(new Set(addedTestFiles))}`);
+  }
+  if (testLocHeavy !== undefined) {
+    parts.push(`test_loc_heavy=+${testLocHeavy.testAdded} test vs +${testLocHeavy.prodAdded} prod`);
+  }
   if (unifiedDiff === undefined) {
-    parts.push("diff_scan=unavailable");
     return `REVIEW_CALLOUTS: ${parts.join("; ")}`;
   }
 

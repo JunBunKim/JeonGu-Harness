@@ -37,6 +37,7 @@ export interface PostMergeOutcomeSummary {
 }
 
 const MS_PER_DAY = 86_400_000;
+const MIN_HEAVY_TEST_LOC = 80;
 const TEST_FILE_RE =
   /(?:(?:\.(?:test|spec)\.[^/]+|\.(?:story|e2e)\.ts|^test_[^/]+\.py|_test\.py))$/i;
 const COMMENT_LINE_RE = /^\s*(?:\/\/|#|\/\*|\*)/;
@@ -173,6 +174,42 @@ export function checkNonWeakeningTestDiff(unifiedDiff: string): TestDiffGuardRes
     violations,
     additiveOnly: violations.length === 0 && totalDeletedTestLines === 0,
     auditedFiles: [...auditedFileSet],
+  };
+}
+
+/** Paths git reports as brand new (`A`) in `git diff --name-status -z` output. */
+export function listAddedPaths(nameStatusZ: string): Array<string> {
+  const tokens = nameStatusZ.split("\0");
+  const added: Array<string> = [];
+  for (let i = 0; i < tokens.length;) {
+    const status = tokens[i++] ?? "";
+    if (!status) continue;
+    const path = tokens[i++] ?? "";
+    if (status.startsWith("R") || status.startsWith("C")) i += 1;
+    if (status === "A") added.push(normalizePath(path));
+  }
+  return added;
+}
+
+/** Mechanical signals for the test keep bar in docs/internals/15_testing.md. */
+export function findTestBloat(nameStatusZ: string, unifiedDiff: string) {
+  let testAdded = 0;
+  let prodAdded = 0;
+  let file = "";
+  let inHunk = false;
+  for (const line of unifiedDiff.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) inHunk = false;
+    else if (line.startsWith("@@ ")) inHunk = true;
+    else if (!inHunk && line.startsWith("+++ ")) file = parseHeaderPath(line, "b/");
+    else if (inHunk && line.startsWith("+")) {
+      if (isTestFilePath(file)) testAdded += 1;
+      else if (!file.toLowerCase().endsWith(".md")) prodAdded += 1;
+    }
+  }
+  const isHeavy = testAdded >= MIN_HEAVY_TEST_LOC && prodAdded > 0 && testAdded > prodAdded * 2;
+  return {
+    addedTestFiles: listAddedPaths(nameStatusZ).filter(isTestFilePath),
+    testLocHeavy: isHeavy ? { testAdded, prodAdded } : undefined,
   };
 }
 
