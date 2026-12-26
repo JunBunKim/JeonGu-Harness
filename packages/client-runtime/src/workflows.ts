@@ -37,6 +37,10 @@ import { type AtomCommandResult, isAtomCommandOutcomeUnknown } from "./state/run
 
 export interface WorkflowQuestionChoice {
   readonly value: string;
+  /** What to show in place of `value`. The answer still sends `value`. */
+  readonly label?: string | null;
+  /** Why it can't be picked now. Show the choice disabled with these words. */
+  readonly disabledReason?: string | null;
   /** What picking it does. */
   readonly description: string | null;
   /** The server refuses it without a reason. */
@@ -68,31 +72,47 @@ const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() !== "" ? value : null;
 
 /**
+ * Every choice to show. The server lists one that can't be picked only in `details`, so an older
+ * client never offers it. It goes back before the described choice it was asked ahead of. Only
+ * the first detail for a value counts, as in `readWorkflowQuestion`.
+ */
+function listedChoices(choices: unknown, details: ReadonlyArray<unknown>): ReadonlyArray<string> {
+  const listed = Array.isArray(choices)
+    ? choices.filter((choice): choice is string => typeof choice === "string")
+    : [];
+  const values = details.map((detail) => field(detail, "value"));
+  for (const [index, value] of values.entries()) {
+    if (typeof value !== "string" || values.indexOf(value) !== index || listed.includes(value))
+      continue;
+    if (text(field(details[index], "disabledReason")) === null) continue;
+    const next = listed.findIndex((choice) => values.indexOf(choice) > index);
+    listed.splice(next === -1 ? listed.length : next, 0, value);
+  }
+  return listed;
+}
+
+/**
  * What a question shows. `request` is whatever the workflow handed `ask`, so a part that is
  * missing or of another shape is left out instead of failing the whole list.
  */
 export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuestionView {
-  const choices = field(question.request, "choices");
-  const details = field(question.request, "choiceDetails");
+  const rawDetails = field(question.request, "choiceDetails");
+  const details: ReadonlyArray<unknown> = Array.isArray(rawDetails) ? rawDetails : [];
   const links = field(question.request, "links");
-  const detailOf = (value: string) =>
-    Array.isArray(details) ? details.find((detail) => field(detail, "value") === value) : undefined;
   return {
     title: text(field(question.request, "title")) ?? question.name,
-    choices: Array.isArray(choices)
-      ? choices
-          .filter((choice): choice is string => typeof choice === "string")
-          .map((value) => {
-            const detail = detailOf(value);
-            const approves = field(detail, "approves");
-            return {
-              value,
-              description: text(field(detail, "description")),
-              requireReason: field(detail, "requireReason") === true,
-              ...(typeof approves === "boolean" ? { approves } : {}),
-            };
-          })
-      : [],
+    choices: listedChoices(field(question.request, "choices"), details).map((value) => {
+      const detail = details.find((entry) => field(entry, "value") === value);
+      const approves = field(detail, "approves");
+      return {
+        value,
+        label: text(field(detail, "label")),
+        disabledReason: text(field(detail, "disabledReason")),
+        description: text(field(detail, "description")),
+        requireReason: field(detail, "requireReason") === true,
+        ...(typeof approves === "boolean" ? { approves } : {}),
+      };
+    }),
     body: text(field(field(question.request, "data"), "body")),
     links: Array.isArray(links)
       ? links.flatMap((link) => {
