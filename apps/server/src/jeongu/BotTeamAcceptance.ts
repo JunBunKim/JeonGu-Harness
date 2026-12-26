@@ -1,13 +1,21 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { BotTeamSettings } from "@t3tools/shared/botTeamSettings";
+import {
+  type BotTeamSettings,
+  botTeamSettingsFile,
+  renderBotTeamProfiles,
+  validateBotTeamSettings,
+} from "@t3tools/shared/botTeamSettings";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as AcceptanceStore from "./botTeamAcceptanceStore.ts";
+import { makeRequireBotsOn } from "./botsGate.ts";
 import { RoomDomainError } from "./workflowRoomLog.ts";
 import * as WorkflowTeamSetup from "./WorkflowTeamSetup.ts";
+import { writeWorkspaceTeamFiles } from "./workflowTeamSetupWriteFs.ts";
 
 export type BotTeamVerification = { readonly revision: string } & (
   | { readonly status: "none" }
@@ -22,6 +30,14 @@ export type BotTeamVerification = { readonly revision: string } & (
 export class BotTeamAcceptance extends Context.Service<
   BotTeamAcceptance,
   {
+    /** Saves the settings a person just reviewed and trusts them on this computer only. */
+    readonly accept: (input: {
+      readonly projectId: ProjectId;
+      readonly settings: unknown;
+      /** The revision that was on screen. */
+      readonly expectedRevision: string;
+      readonly reviewedCheckFiles: ReadonlyArray<AcceptanceStore.CheckFile>;
+    }) => Effect.Effect<BotTeamVerification, RoomDomainError>;
     /** Whether the project's live team is still exactly what was accepted, paused bots aside. */
     readonly verify: (projectId: ProjectId) => Effect.Effect<BotTeamVerification, RoomDomainError>;
   }
@@ -29,7 +45,10 @@ export class BotTeamAcceptance extends Context.Service<
 
 type Workspace = { readonly id: ProjectId; readonly root: string };
 
+const fail = (problem: string) => Effect.fail(new RoomDomainError({ problem }));
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const byPath = (files: ReadonlyArray<AcceptanceStore.CheckFile>) =>
+  files.map((file) => [file.path, file.sha256]).toSorted(([a = ""], [b = ""]) => (a < b ? -1 : 1));
 const SETTINGS_PARTS = {
   coordinator: "The coordinator",
   makers: "The makers",
@@ -41,6 +60,7 @@ const make = Effect.gen(function* () {
   const teamSetup = yield* WorkflowTeamSetup.WorkflowTeamSetup;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const store = yield* AcceptanceStore.makeAcceptanceStore;
+  const requireBotsOn = yield* makeRequireBotsOn;
 
   const readPaths = Effect.fn("BotTeamAcceptance.readPaths")(function* (
     { id, root }: Workspace,
@@ -106,6 +126,68 @@ const make = Effect.gen(function* () {
   return BotTeamAcceptance.of({
     verify: Effect.fn("BotTeamAcceptance.verify")(function* (projectId) {
       return (yield* teamSetup.withWorkspace(projectId, inspect)).verification;
+    }),
+
+    accept: Effect.fn("BotTeamAcceptance.accept")(function* (input) {
+      yield* requireBotsOn;
+      const parsed = validateBotTeamSettings(input.settings);
+      if (!parsed.ok) return yield* fail(parsed.problem);
+      const settings = parsed.value;
+      return yield* teamSetup.withWorkspace(
+        input.projectId,
+        Effect.fnUntraced(function* (workspace) {
+          const { live, verification } = yield* inspect(workspace);
+          if (verification.revision !== input.expectedRevision)
+            return yield* fail("The team changed since you reviewed it. Review it again.");
+          const rendered = renderBotTeamProfiles(settings);
+          const unlisted = Object.keys(live.bots).find(
+            (id) => !rendered.some((profile) => profile.botId === id),
+          );
+          if (unlisted !== undefined)
+            return yield* fail(
+              `"${unlisted}" is in team/ but not in these settings. Retire it first.`,
+            );
+          const { checkFiles, problems } = yield* readPaths(workspace, settings);
+          if (problems.length > 0) return yield* fail(problems.join(" "));
+          if (!same(byPath(checkFiles), byPath(input.reviewedCheckFiles)))
+            return yield* fail(
+              "The check files changed since you reviewed them. Review them again.",
+            );
+
+          const profiles = rendered.map(({ botId, rel, contents }) => ({
+            botId,
+            rel,
+            // Accepting never resumes a bot that a person paused.
+            contents: live.bots[botId]?.paused
+              ? `${JSON.stringify({ ...JSON.parse(contents), paused: true }, null, 2)}\n`
+              : contents,
+          }));
+          const at = DateTime.formatIso(yield* DateTime.now);
+          yield* WorkflowTeamSetup.trySetupOp(
+            "acceptTeam",
+            workspace.id,
+            () =>
+              writeWorkspaceTeamFiles(
+                workspace.root,
+                [
+                  ...profiles.map(({ rel, contents }) => ({ rel, contents })),
+                  botTeamSettingsFile(settings),
+                ],
+                at,
+              ),
+            "Could not save the team files.",
+          );
+          // Recorded last: stopping before this line leaves the team unaccepted.
+          yield* store.write(workspace, {
+            settings,
+            checkFiles,
+            profiles: Object.fromEntries(
+              profiles.map((p) => [p.botId, AcceptanceStore.profileDigest(p.contents)]),
+            ),
+          });
+          return (yield* inspect(workspace)).verification;
+        }),
+      );
     }),
   });
 });
