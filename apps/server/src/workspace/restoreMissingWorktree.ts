@@ -613,6 +613,17 @@ export const layerThreadWorktreeRestore = Layer.effect(
       { readonly project: Project; readonly ended: Deferred.Deferred<void> }
     >();
     const setupPendingInMemory = new Map<string, ThreadId | undefined>();
+    let markSeq = 0;
+    const pendingSeq = new Map<string, number>();
+    const completedSeq = new Map<string, number>();
+    const clearMarker = (worktreePath: string) =>
+      pendingSetupMarker(worktreePath).pipe(
+        Effect.flatMap((m) => fileSystem.remove(m, { force: true })),
+        Effect.ignore({ log: true }),
+        Effect.andThen(
+          Effect.sync(() => void setupPendingInMemory.delete(path.resolve(worktreePath))),
+        ),
+      );
     const readPending = (worktreePath: string) => {
       const key = path.resolve(worktreePath);
       if (setupPendingInMemory.has(key))
@@ -641,12 +652,16 @@ export const layerThreadWorktreeRestore = Layer.effect(
               Effect.flatMap((tmp) => fileSystem.rename(tmp, marker)),
             ),
           );
-    const markSetupPending = Effect.fn("ThreadWorktreeRestore.markSetupPending")(function* (
+    const markPending = Effect.fnUntraced(function* (
       worktreePath: string,
+      seq = ++markSeq,
       askingThreadId?: ThreadId,
     ) {
       const key = path.resolve(worktreePath);
+      if (seq <= (completedSeq.get(key) ?? 0) || seq < (pendingSeq.get(key) ?? 0)) return;
       const cur = askingThreadId ? yield* readPending(worktreePath) : undefined;
+      if (seq <= (completedSeq.get(key) ?? 0) || seq < (pendingSeq.get(key) ?? 0)) return;
+      pendingSeq.set(key, seq);
       if (cur && cur.askingThreadId === undefined) return;
       yield* fileSystem.makeDirectory(pendingSetupDir, { recursive: true }).pipe(
         Effect.andThen(pendingSetupMarker(worktreePath)),
@@ -660,8 +675,27 @@ export const layerThreadWorktreeRestore = Layer.effect(
           });
         }),
       );
+      if ((completedSeq.get(key) ?? 0) >= (pendingSeq.get(key) ?? 0))
+        yield* clearMarker(worktreePath);
     });
-    yield* setupTracker.onWaitingSetupFailed(markSetupPending);
+    const markSetupPending = Effect.fn("ThreadWorktreeRestore.markSetupPending")(
+      (worktreePath: string, askingThreadId?: ThreadId) =>
+        Effect.flatMap(Quiescence.Quiescence, ({ busy }) =>
+          busy(markPending(worktreePath, undefined, askingThreadId)),
+        ),
+    );
+    const retirePending = Effect.fnUntraced(function* (worktreePath: string, seq: number) {
+      const key = path.resolve(worktreePath);
+      completedSeq.set(key, Math.max(completedSeq.get(key) ?? 0, seq));
+      if ((pendingSeq.get(key) ?? 0) > seq) return;
+      pendingSeq.delete(key);
+      yield* clearMarker(worktreePath);
+    });
+    yield* setupTracker.onWaitingSetupSettled({
+      nextSeq: () => ++markSeq,
+      failed: markPending,
+      completed: retirePending,
+    });
     const { restore, findSavedRestore } = yield* makeRestoreMissingWorktree(markSetupPending);
     const restoreLeased = Effect.fn("ThreadWorktreeRestore.restoreLeased")(
       function* (thread: WorktreeThread) {
@@ -722,7 +756,9 @@ export const layerThreadWorktreeRestore = Layer.effect(
             () => Effect.void,
           ),
         );
-        setupPendingInMemory.delete(path.resolve(worktreePath));
+        const key = path.resolve(worktreePath);
+        setupPendingInMemory.delete(key);
+        pendingSeq.delete(key);
       }),
       runSetupOnce: Effect.fn("ThreadWorktreeRestore.runSetupOnce")(function* <A, E, R>(
         worktreePath: string,

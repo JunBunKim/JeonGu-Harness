@@ -39,9 +39,16 @@ interface WorkspaceFailure {
 
 /** How a setup the agent waits for ended. A cancelled one stopped before it finished. */
 export type WaitingSetupOutcome = (
-  | { readonly status: "succeeded" | "cancelled" }
+  | { readonly status: "succeeded"; readonly completed?: boolean }
+  | { readonly status: "cancelled" }
   | { readonly status: "failed"; readonly error: Error }
 ) & { readonly askingThreadId?: ThreadId };
+
+export interface WaitingSetupHooks {
+  readonly nextSeq: () => number;
+  readonly failed: (cwd: string, seq: number, id?: ThreadId) => Effect.Effect<void>;
+  readonly completed: (cwd: string, seq: number) => Effect.Effect<void>;
+}
 
 export class WorktreeSetupTracker extends Context.Service<
   WorktreeSetupTracker,
@@ -106,9 +113,7 @@ export class WorktreeSetupTracker extends Context.Service<
       cwd: string,
       waited: Effect.Effect<WaitingSetupOutcome>,
     ) => Effect.Effect<void>;
-    readonly onWaitingSetupFailed: (
-      persist: (cwd: string, id?: ThreadId) => Effect.Effect<void>,
-    ) => Effect.Effect<void>;
+    readonly onWaitingSetupSettled: (hooks: WaitingSetupHooks) => Effect.Effect<void>;
     readonly trackWorkspaceRetry: (
       threadId: ThreadId,
     ) => Effect.Effect<
@@ -157,7 +162,11 @@ export const make = Effect.gen(function* () {
   const workspaceRetries = new Map<ThreadId, Set<Deferred.Deferred<void>>>();
   const workspaceFailures = new Map<ThreadId, WorkspaceFailure>();
   const waitingSetups = new Map<string, WaitingSetup>();
-  let persistFailed = (_cwd: string, _id?: ThreadId): Effect.Effect<void> => Effect.void;
+  let setupHooks: WaitingSetupHooks = {
+    nextSeq: () => 0,
+    failed: () => Effect.void,
+    completed: () => Effect.void,
+  };
   const changes = yield* PubSub.unbounded<{
     readonly threadId: ThreadId;
     readonly snapshot: WorktreeSetupSnapshot | null;
@@ -419,6 +428,7 @@ export const make = Effect.gen(function* () {
 
   const beginWaitingSetup = (worktreePath: string, askingThreadId?: ThreadId) =>
     Effect.sync(() => {
+      const seq = setupHooks.nextSeq();
       const outcome = Deferred.makeUnsafe<WaitingSetupOutcome>();
       const wait = Effect.flatMap(Quiescence.Quiescence, ({ waiting }) =>
         waiting(Deferred.await(outcome)),
@@ -431,11 +441,14 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             if (done) return;
             done = true;
-            if (ended.status === "failed") yield* persistFailed(worktreePath, askingThreadId);
+            if (ended.status === "failed")
+              yield* setupHooks.failed(worktreePath, seq, askingThreadId);
+            else if (ended.status === "succeeded" && ended.completed)
+              yield* setupHooks.completed(worktreePath, seq);
             const settled = askingThreadId ? { ...ended, askingThreadId } : ended;
-            Deferred.doneUnsafe(outcome, Effect.succeed(settled));
             if (ended.status === "succeeded" && waitingSetups.get(worktreePath) === setup)
               dropWaitingSetup(worktreePath, setup);
+            Deferred.doneUnsafe(outcome, Effect.succeed(settled));
           }),
         );
     });
@@ -450,8 +463,8 @@ export const make = Effect.gen(function* () {
         dropWaitingSetup(worktreePath, setup);
     });
 
-  const onWaitingSetupFailed = (persist: typeof persistFailed) =>
-    Effect.sync(() => void (persistFailed = persist));
+  const onWaitingSetupSettled = (hooks: WaitingSetupHooks) =>
+    Effect.sync(() => void (setupHooks = hooks));
 
   const trackWorkspaceRetry = Effect.fn("WorktreeSetupTracker.trackWorkspaceRetry")(function* (
     threadId: ThreadId,
@@ -536,7 +549,7 @@ export const make = Effect.gen(function* () {
     beginWaitingSetup,
     waitingSetup,
     clearWaitingSetup,
-    onWaitingSetupFailed,
+    onWaitingSetupSettled,
     trackWorkspaceRetry,
     stopWorkspaceRetries,
     get,

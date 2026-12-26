@@ -1605,7 +1605,8 @@ export const layer: Layer.Layer<
             const outcome = yield* waitingSetup;
             if (outcome.status === "succeeded") return true;
             // The next start in this worktree runs the setup again, as after a failed restore.
-            yield* worktreeRestore.markSetupPending(checkout, outcome.askingThreadId);
+            if (outcome.status === "cancelled")
+              yield* worktreeRestore.markSetupPending(checkout, outcome.askingThreadId);
             yield* setupTracker.clearWaitingSetup(checkout, waitingSetup);
             if (outcome.status !== "failed") return true;
             yield* settleStartFailure({
@@ -1660,15 +1661,21 @@ export const layer: Layer.Layer<
                   if (setup.status === "skipped-for-link") return "skipped" as const;
                   if (setup.status === "started" && setup.completion) {
                     if (setup.async) {
+                      yield* worktreeRestore.setupDone(worktreePath);
                       // A composer may have scanned the worktree before the script linked its skills.
                       yield* setup.completion.pipe(
                         Effect.andThen(({ skipped }) =>
-                          Option.isSome(providerRegistry) && !skipped
-                            ? providerRegistry.value.rescanWorkspace(worktreePath)
-                            : Effect.void,
+                          skipped
+                            ? askingThreadId
+                              ? worktreeRestore.markSetupPending(worktreePath, askingThreadId)
+                              : Effect.void
+                            : Option.isSome(providerRegistry)
+                              ? providerRegistry.value.rescanWorkspace(worktreePath)
+                              : Effect.void,
                         ),
                         Effect.forkDetach,
                       );
+                      return true;
                     } else {
                       const { exitCode, skipped } = yield* setup.completion;
                       if (skipped) return "skipped" as const;

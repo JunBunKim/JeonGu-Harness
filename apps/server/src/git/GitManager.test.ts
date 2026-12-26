@@ -6073,9 +6073,10 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  const ok = { status: "succeeded", completed: true };
   it.effect.each([
-    { name: "a setup that succeeds", async: false, exitCode: 0, outcome: "succeeded" },
-    { name: "a setup that fails", async: false, exitCode: 1, outcome: "failed" },
+    { name: "a setup that succeeds", async: false, exitCode: 0, outcome: ok },
+    { name: "a setup that fails", async: false, exitCode: 1, outcome: { status: "failed" } },
     { name: "no background setup", async: true, exitCode: 0, outcome: null },
   ])("turns in a new PR worktree wait for $name", ({ async, exitCode, outcome }) =>
     Effect.gen(function* () {
@@ -6102,7 +6103,8 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       const res = yield* preparePullRequestThread(manager, input);
       const waiting = yield* setupTracker.waitingSetup(NodePath.resolve(res.worktreePath!));
       yield* Deferred.succeed(exited, undefined);
-      expect(waiting === null ? null : (yield* waiting).status).toBe(outcome);
+      if (outcome === null) expect(waiting).toBeNull();
+      else expect(yield* waiting!).toMatchObject(outcome);
     }),
   );
 

@@ -178,7 +178,7 @@ export const settleWaitingSetup =
               : r.completion.pipe(
                   Effect.flatMap(({ exitCode, skipped }) =>
                     skipped || exitCode === 0
-                      ? settle({ status: "succeeded" })
+                      ? settle({ status: "succeeded", ...(skipped ? {} : { completed: true }) })
                       : fail(new WorktreeSetupScriptFailedError({ worktreePath: r.cwd, exitCode })),
                   ),
                   Effect.onError(onCause),
