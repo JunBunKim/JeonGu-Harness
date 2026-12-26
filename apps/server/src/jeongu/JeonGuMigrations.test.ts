@@ -20,6 +20,7 @@ import {
   JeonGuMigrationError,
   hasPendingJeonGuMigrations,
   runJeonGuMigrations,
+  workflowAgentMessageId,
 } from "./JeonGuMigrations.ts";
 import { resolveReviewCheckProvenance, WorkflowStepAuditStore } from "./workflowStepAudit.ts";
 
@@ -291,7 +292,12 @@ describe("JeonGuMigrations", () => {
       yield* runMigrations({ toMigrationInclusive: 110 });
       assert.deepStrictEqual(yield* jeonGuSchemaNames("table"), []);
       assert.deepStrictEqual(yield* jeonGuSchemaNames("index"), []);
-      yield* sql`INSERT INTO workflow_steps (run_id, name, kind, status, attempts, thread_id, turn_id, started_at) VALUES ('r-v5', 'coord', 'agent', 'failed', 1, 'th-v5', 't-v5', '2026-12-20T00:00:00Z'), ('r-stale', 'coord', 'agent', 'failed', 2, 'th-stale', 't-old', '2026-12-20T00:05:00Z'), ('r-ok2', 'coord', 'agent', 'completed', 2, 'th-ok2', 't-ok2', '2026-12-20T00:06:00Z')`;
+      yield* sql`INSERT INTO workflow_steps (run_id, name, kind, status, attempts, thread_id, turn_id, started_at) VALUES ('r-v5', 'coord', 'agent', 'failed', 1, 'th-v5', 't-v5', '2026-12-20T00:00:00Z'), ('r-stale', 'coord', 'agent', 'failed', 2, 'th-stale', 't-old', '2026-12-20T00:05:00Z'), ('r-ok2', 'coord', 'agent', 'completed', 2, 'th-ok2', 't-ok2', '2026-12-20T00:06:00Z'), ('r-retry', 'coord', 'agent', 'completed', 2, 'th-new', 't-new', '2026-12-20T00:07:00Z')`;
+      // The step row keeps only its last thread; the message id a workflow sent finds the first one.
+      const sent = JSON.stringify({
+        userMessageId: yield* workflowAgentMessageId("r-retry/coord/0"),
+      });
+      yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, payload_json) VALUES ('t-first', 'th-first', 1, 'codex', 'failed', '2026-12-20T00:07:00Z', ${sent}), ('t-direct', 'th-first', 2, 'codex', 'completed', '2026-12-20T00:08:00Z', '{"userMessageId":"human"}')`;
       yield* sql`PRAGMA reverse_unordered_selects = ON`;
       yield* runJeonGuMigrations();
       const rows = yield* sql<{
@@ -302,7 +308,12 @@ describe("JeonGuMigrations", () => {
       }>`SELECT run_id AS r, attempt AS a, thread_id AS t, turn_id AS u FROM jeongu_workflow_step_threads ORDER BY run_id, attempt`;
       assert.deepStrictEqual(
         rows.map((x) => `${x.r}:${x.a}:${x.t}:${x.u}`),
-        ["r-ok2:2:th-ok2:t-ok2", "r-v5:1:th-v5:t-v5"],
+        [
+          "r-ok2:2:th-ok2:t-ok2",
+          "r-retry:1:th-first:t-first",
+          "r-retry:2:th-new:t-new",
+          "r-v5:1:th-v5:t-v5",
+        ],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

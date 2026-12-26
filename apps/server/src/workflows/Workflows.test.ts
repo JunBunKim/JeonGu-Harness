@@ -7,7 +7,6 @@ import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   WorkflowAnswerResult,
   type WorkflowAnswerSubmission,
-  WorkflowListByTagResult,
   WorkflowRunDetail,
   WorkflowRunsUpdate,
 } from "@t3tools/contracts/workflow";
@@ -83,7 +82,6 @@ import { agent, ask, settleTurn, type TurnEnd } from "./workflowAgent.ts";
 import * as SetupConsultations from "../jeongu/SetupConsultations.ts";
 import * as TeamSetupProposals from "../jeongu/TeamSetupProposals.ts";
 import * as HumanWorkflowApprovals from "./HumanWorkflowApprovals.ts";
-import { runJeonGuMigrations } from "../jeongu/JeonGuMigrations.ts";
 import * as Workflows from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import type { WorkflowRun, WorkflowRunStatus } from "./WorkflowStore.ts";
@@ -5322,7 +5320,7 @@ it.effect("humanOnly ask gates require HumanWorkflowApprovals and reject bypasse
 );
 
 it.effect(
-  "reserved tags stamp atomically, reject spoofing, inherit across invoke/start, summarize prompts, count byProject, and page listByTag with rollover attribution",
+  "reserved tags stamp atomically, reject spoofing, inherit across invoke/start, summarize prompts, count byProject, and page listByTag",
   () =>
     Effect.gen(function* () {
       assert.throws(() => tags(["project:/spoof"]), /reserved/i);
@@ -5362,13 +5360,10 @@ it.effect(
             return inv.outcome === "completed" ? inv.value : "bad";
           }),
       );
-      const exposed = exposedStore();
-      const { boot, database } = yield* harness(exposed.layer);
-      yield* runJeonGuMigrations().pipe(Effect.provide(database));
+      const { boot } = yield* harness();
       yield* boot(
         Effect.gen(function* () {
           const w = yield* Workflows.Workflows;
-          const st = yield* exposed.store;
           const tagsA = ["project:/repo-a", "room:/repo-a"];
           const p1 = yield* w.start(
             "bu3-parent",
@@ -5411,112 +5406,6 @@ it.effect(
             page1.questions.map((q) => q.runId),
             [p2.runId],
           );
-          const db = <A, E>(fn: (s: SqlClient.SqlClient, at: string) => Effect.Effect<A, E>) =>
-            Effect.flatMap(SqlClient.SqlClient, (s) =>
-              Effect.flatMap(DateTime.now, (n) => fn(s, DateTime.formatIso(n))),
-            ).pipe(Effect.provide(database));
-          const tick = (ep: number, tid: string, turn: string | null = null) =>
-            Effect.all([
-              TestClock.adjust("1 second"),
-              db(
-                (s, at) =>
-                  s`INSERT INTO jeongu_rollover_epochs (thread_id, epoch, provider_thread_id, previous_native_thread_id, new_native_thread_id, trigger_tokens, threshold_tokens, handoff_verified, created_at, thread_run_id) VALUES (${tid}, ${ep}, 'p', 'n0', 'n1', 280000, 250000, 1, ${at}, ${turn})`,
-              ),
-              TestClock.adjust("1 second"),
-            ]);
-          const bind = (
-            id: string,
-            nm: string,
-            tid: string,
-            turn: string,
-            env: string | null = null,
-          ) =>
-            Effect.andThen(st.stepStarted(id, nm, "agent"), st.stepThread(id, nm, tid, env, turn));
-          const rolls = (tag: string, limit = 10) =>
-            Effect.map(w.listByTag({ tag, limit }), (r) => ({
-              keys: (r.rollovers ?? []).map((m) => `${m.runId}:${m.threadId}:${m.epoch}`),
-              truncated: r.rolloversTruncated,
-            }));
-          // Shared-thread retries, inter-attempt gap, linked-env exclusion, and per-page truncation.
-          yield* bind(p2.runId, "coord", "th-s", "t1");
-          yield* tick(1, "th-s");
-          yield* st.stepEnded(p2.runId, "coord", "failed", "retry");
-          yield* tick(99, "th-s");
-          yield* bind(p2.runId, "coord", "th-s", "t2");
-          yield* bind(p3.runId, "remote", "th-s", "t3", "env-remote");
-          for (const ep of [2, 3, 4, 5, 6]) yield* tick(ep, "th-s");
-          yield* st.stepEnded(p2.runId, "coord", "completed", null);
-          yield* st.stepEnded(p3.runId, "remote", "completed", null);
-          // Multi-mission shared thread + queued/cancelled turn exclusion via projection_runs.
-          const tReq = DateTime.formatIso(yield* DateTime.now);
-          yield* bind(p2.runId, "shared", "th-q", "pr-a");
-          yield* TestClock.adjust("1 second");
-          const tB = DateTime.formatIso(yield* DateTime.now);
-          yield* bind(p3.runId, "shared", "th-q", "pr-b");
-          yield* tick(1, "th-q");
-          yield* st.stepEnded(p2.runId, "shared", "failed", "cancelled");
-          yield* st.stepEnded(p3.runId, "shared", "completed", null);
-          // Time alone picks p2. Both exact sources must select p3 and exclude direct turns.
-          yield* bind(p2.runId, "overlap", "th-x", "x-a");
-          yield* tick(1, "th-x");
-          yield* bind(p3.runId, "overlap", "th-x", "x-b");
-          yield* tick(2, "th-x", "x-dm");
-          yield* tick(3, "th-x", "x-b");
-          const ho = (at: string, tok = 280000) =>
-            JSON.stringify({
-              startedAt: at,
-              rollover: { triggerTokens: tok, thresholdTokens: 250000 },
-            });
-          yield* db((s, tNow) =>
-            Effect.all([
-              s`CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, provider TEXT NOT NULL, provider_thread_id TEXT, status TEXT NOT NULL, requested_at TEXT NOT NULL, completed_at TEXT, payload_json TEXT NOT NULL)`,
-              s`CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT, ordinal INTEGER NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL)`,
-              s`INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json) VALUES ('pr-a', 'th-q', 1, 'codex', 'pt', 'cancelled', ${tReq}, ${tNow}, '{"startedAt":null}'), ('pr-b', 'th-q', 2, 'codex', 'pt', 'completed', ${tB}, ${tNow}, ${JSON.stringify({ startedAt: tB })})`,
-              s`INSERT INTO jeongu_rollover_epochs (thread_id, epoch, provider_thread_id, trigger_tokens, threshold_tokens, created_at) VALUES ('th-x', 4, 'p', 280004, 250000, ${tNow}), ('th-x', 5, 'p', 280005, 250000, ${tNow})`,
-              s`INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json) VALUES ('ti-x-dm', 'th-x', 'x-dm', 1, 'handoff', 'completed', ${tNow}, ${ho(tNow, 280004)}), ('ti-x-b', 'th-x', 'x-b', 2, 'handoff', 'completed', ${tNow}, ${ho(tNow, 280005)})`,
-            ]),
-          );
-          const limited = yield* rolls("room:/repo-a", 1);
-          assert.deepStrictEqual(limited.truncated, true);
-          assert.lengthOf(limited.keys, 5);
-          assert.deepStrictEqual((yield* rolls("room:/repo-a")).keys, [
-            `${p2.runId}:th-x:1`,
-            ...[6, 5, 4, 3, 2, 1].map((e) => `${p2.runId}:th-s:${e}`),
-          ]);
-          assert.deepStrictEqual((yield* rolls("room:/repo-b")).keys, [
-            `${p3.runId}:th-x:5`,
-            `${p3.runId}:th-x:3`,
-            `${p3.runId}:th-q:1`,
-          ]);
-          // Upgrade backfill: recover historical retry turn via workflow userMessageId, excluding direct turns.
-          const histId = (attempt: number) =>
-            Effect.promise(async () => {
-              const key = new TextEncoder().encode(`${p2.runId}/hist/${attempt}`);
-              const digest = await crypto.subtle.digest("SHA-256", key);
-              return `workflow:${Buffer.from(digest).toString("hex")}`;
-            });
-          const [mH0, mH1] = yield* Effect.all([histId(0), histId(1)]);
-          yield* db((s, tNow) =>
-            Effect.all([
-              s`DELETE FROM jeongu_migrations WHERE id >= 6`,
-              s`ALTER TABLE jeongu_workflow_step_audit DROP COLUMN executed_driver`,
-              s`ALTER TABLE jeongu_workflow_step_audit DROP COLUMN enforcement_tier`,
-              s`ALTER TABLE jeongu_workflow_step_audit DROP COLUMN checked_revision_hash`,
-              s`ALTER TABLE jeongu_workflow_step_audit DROP COLUMN mutated_during_check`,
-              s`DROP TABLE jeongu_workflow_step_threads`,
-              s`ALTER TABLE jeongu_rollover_epochs DROP COLUMN thread_run_id`,
-              s`INSERT INTO workflow_steps (run_id, name, kind, status, attempts, thread_id, turn_id, started_at, ended_at) VALUES (${p2.runId}, 'hist', 'agent', 'completed', 2, 'th-h1', 'h-1', ${tReq}, ${tNow})`,
-              s`INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json) VALUES ('h-0', 'th-h0', 1, 'codex', 'ph', 'failed', ${tReq}, ${tB}, ${JSON.stringify({ startedAt: tReq, userMessageId: mH0 })}), ('h-1', 'th-h1', 1, 'codex', 'ph', 'completed', ${tB}, ${tNow}, ${JSON.stringify({ startedAt: tB, userMessageId: mH1 })}), ('h-dm', 'th-h0', 2, 'codex', 'ph', 'completed', ${tB}, ${tNow}, ${JSON.stringify({ startedAt: tB, userMessageId: "human-dm" })})`,
-              s`INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json) VALUES ('ti-h0', 'th-h0', 'h-0', 1, 'handoff', 'completed', ${tB}, ${ho(tB)}), ('ti-dm', 'th-h0', 'h-dm', 2, 'handoff', 'completed', ${tNow}, ${ho(tNow, 280001)})`,
-              s`INSERT INTO jeongu_rollover_epochs (thread_id, epoch, provider_thread_id, trigger_tokens, threshold_tokens, created_at) VALUES ('th-h0', 1, 'ph', 280000, 250000, ${tB}), ('th-h0', 2, 'ph', 280001, 250000, ${tNow})`,
-              runJeonGuMigrations().pipe(Effect.provideService(SqlClient.SqlClient, s)),
-            ]),
-          );
-          const up = (yield* rolls("room:/repo-a")).keys;
-          assert.deepStrictEqual(
-            [up.includes(`${p2.runId}:th-h0:1`), up.some((k) => k.endsWith(":th-h0:2"))],
-            [true, false],
-          );
           const page2 = yield* w.listByTag({
             tag: "room:/repo-a",
             cursor: page1.nextCursor!,
@@ -5532,91 +5421,6 @@ it.effect(
           );
         }),
         [parent, child],
-      );
-    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
-);
-
-const encodeRoomPage = Schema.encodeEffect(WorkflowListByTagResult);
-
-it.effect(
-  "room pages report missing rollover epochs only for their own turns without backfilling",
-  () =>
-    Effect.gen(function* () {
-      const exposed = exposedStore();
-      const { boot, database } = yield* harness(exposed.layer);
-      yield* runJeonGuMigrations().pipe(Effect.provide(database));
-      yield* boot(
-        Effect.gen(function* () {
-          const w = yield* Workflows.Workflows;
-          const store = yield* exposed.store;
-          const sql = yield* SqlClient.SqlClient;
-          for (const turn of ["a", "b"]) {
-            const { runId } = yield* w.start(
-              "kid",
-              { mode: "hold" },
-              {
-                idempotencyKey: turn,
-                reservedTags: [`room:/${turn}`],
-              },
-            );
-            yield* w.waitFor(runId, status("waiting"));
-            yield* store.stepStarted(runId, "agent", "agent");
-            yield* store.stepThread(runId, "agent", "shared", null, turn);
-          }
-          const page = (turn: string) => w.listByTag({ tag: `room:/${turn}` });
-          assert.isUndefined((yield* page("a")).rolloverGaps);
-          yield* sql`CREATE TABLE orchestration_v2_projection_turn_items (
-            turn_item_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, type TEXT, status TEXT,
-            updated_at TEXT, payload_json TEXT)`;
-          const at = DateTime.formatIso(yield* DateTime.now);
-          const handoff = (id: string, turn: string, payload: string) =>
-            sql`INSERT INTO orchestration_v2_projection_turn_items
-              VALUES (${id}, 'shared', ${turn}, 'handoff', 'completed', ${at}, ${payload})`;
-          const rollover = JSON.stringify({
-            rollover: { triggerTokens: 280000, thresholdTokens: 250000 },
-          });
-          yield* handoff("resume", "a", "{}");
-          yield* handoff("invalid", "a", "{");
-          yield* handoff("partial", "a", '{"rollover":{"triggerTokens":280000}}');
-          yield* handoff(
-            "direct",
-            "dm",
-            '{"rollover":{"triggerTokens":290000,"thresholdTokens":250000}}',
-          );
-          assert.notProperty(yield* page("a"), "rolloverGaps");
-          yield* handoff("first", "a", rollover);
-          const missing = yield* page("a");
-          assert.strictEqual(missing.rolloverGaps, 1);
-          assert.strictEqual((yield* encodeRoomPage(missing)).rolloverGaps, 1);
-          assert.isUndefined(missing.rollovers);
-          assert.notProperty(yield* page("b"), "rolloverGaps");
-          assert.isEmpty(yield* sql`SELECT * FROM jeongu_rollover_epochs`);
-
-          yield* sql`INSERT INTO jeongu_rollover_epochs
-            (thread_id, epoch, provider_thread_id, trigger_tokens, threshold_tokens, created_at)
-            VALUES ('shared', 1, 'p', 280000, 250000, datetime(${at}, '+2 seconds'))`;
-          const legacy = yield* page("a");
-          assert.notProperty(legacy, "rolloverGaps");
-          assert.deepStrictEqual(
-            legacy.rollovers?.map((m) => m.epoch),
-            [1],
-          );
-          yield* handoff("second", "a", rollover);
-          assert.strictEqual((yield* page("a")).rolloverGaps, 1);
-          yield* sql`ALTER TABLE jeongu_rollover_epochs DROP COLUMN thread_run_id`;
-          assert.strictEqual((yield* page("a")).rolloverGaps, 1);
-          // A closer handoff on b owns the lone legacy epoch, leaving both a handoffs uncovered.
-          yield* sql`INSERT INTO orchestration_v2_projection_turn_items
-            VALUES ('closest', 'shared', 'b', 'handoff', 'completed', ${at},
-              json_set(${rollover}, '$.startedAt', datetime(${at}, '+2 seconds')))`;
-          const closest = yield* page("b");
-          assert.notProperty(closest, "rolloverGaps");
-          assert.strictEqual(closest.rollovers?.[0]?.epoch, 1);
-          assert.strictEqual((yield* page("a")).rolloverGaps, 2);
-          yield* sql`ALTER TABLE jeongu_rollover_epochs RENAME TO saved_epochs`;
-          assert.strictEqual((yield* page("b")).rolloverGaps, 1);
-        }).pipe(Effect.provide(database)),
-        [kid],
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

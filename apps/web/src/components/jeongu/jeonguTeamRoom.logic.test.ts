@@ -1,7 +1,6 @@
 import type {
   WorkflowListByTagResult,
   WorkflowQuestion,
-  WorkflowRolloverMarker,
   WorkflowRun,
   WorkflowRunDetail,
   WorkflowRunsSnapshot,
@@ -140,7 +139,7 @@ describe("jeonguTeamRoom.logic", () => {
     });
   });
 
-  it("reconciles freshness, authoritative status, unlisted holds, and timeline rollovers", () => {
+  it("reconciles freshness, authoritative status, and unlisted holds", () => {
     const tag = Room.roomTagForWorkspace("C:\\Work\\IG\\");
     const page = {
       runs: [op("r1", "01:00", "waiting"), op("r0", "00:30", "paused"), mkRun("r-done", "00:10")],
@@ -220,32 +219,5 @@ describe("jeonguTeamRoom.logic", () => {
       "c:/work/ig",
     );
     expect([mEmpty.staleRunIds, mEmpty.questions.length]).toEqual([["r0"], 0]);
-    const mkM = (runId: string, epoch: number, h: string): WorkflowRolloverMarker => ({
-      runId,
-      threadId: "t1",
-      epoch,
-      triggerTokens: 280_000,
-      thresholdTokens: 250_000,
-      createdAt: T(h),
-    });
-    const p1 = Room.buildRoomTimeline(
-      [mkRun("r2", "03:00")],
-      [mkM("r2", 2, "02:00"), mkM("r1", 2, "02:00")],
-    );
-    const p2 = Room.buildRoomTimeline(
-      [mkRun("r1", "01:00")],
-      [mkM("r1", 2, "02:00"), mkM("r1", 1, "00:30")],
-      new Set(p1.map((i) => i.key)),
-    );
-    const shape = (xs: ReadonlyArray<Room.RoomTimelineItem>) =>
-      xs.map((i) => (i.kind === "run" ? [i.kind, i.run.runId] : [i.kind, i.marker.epoch]));
-    expect(shape(p1)).toEqual([
-      ["run", "r2"],
-      ["rollover", 2],
-    ]);
-    expect(shape(p2)).toEqual([
-      ["run", "r1"],
-      ["rollover", 1],
-    ]);
   });
 });
