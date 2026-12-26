@@ -227,3 +227,25 @@ it("collapses only the closed snapshot and reveals new or edited notes", () => {
   expect(closed(both).collapsed).toBe(false);
   expect(closed().closed.map(Answers.unsentText)).toEqual(["edited", "new"]);
 });
+
+it("never sends a choice the server closed, and still sends the ones it left open", async () => {
+  using s = setup();
+  const disabledReason = "Only a draft that passed the check can be applied.";
+  const review: WorkflowOpenQuestion = {
+    ...q,
+    request: {
+      choices: ["revise", "reject"],
+      choiceDetails: [
+        { value: "approve", label: "Approve & Apply", approves: true, disabledReason },
+        { value: "revise", label: "Revise", requireReason: true },
+        { value: "reject", label: "Reject" },
+      ],
+    },
+  };
+  s.read().writeDraft(review, { for: "revise", text: "Shorter" });
+  expect(await s.read().sendAnswer(review, "approve")).toEqual({ outcome: "blocked" });
+  expect(s.sent).toEqual([]);
+  s.io.reply = { disposition: "recorded" };
+  await s.read().sendAnswer(review, "revise");
+  expect(s.sent).toMatchObject([{ choice: "revise", reason: "Shorter" }]);
+});
