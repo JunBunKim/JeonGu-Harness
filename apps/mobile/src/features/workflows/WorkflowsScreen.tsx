@@ -24,6 +24,7 @@ import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RelativeTime } from "../../components/RelativeTime";
+import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -355,5 +356,22 @@ export function WorkflowsScreen() {
         </>
       )}
     </ScreenScrollView>
+  );
+}
+
+/** Standalone Workflows page pushed from the shared header menu or a deep link. */
+export function WorkflowsRouteScreen() {
+  const gt = useGT();
+  const navigation = useNavigation();
+  return (
+    <View className="flex-1 bg-screen">
+      <AppBar
+        title={gt({ context: "navigation tab, durable workflow runs" })`Workflows`}
+        onBack={() => {
+          if (navigation.canGoBack()) navigation.goBack();
+        }}
+      />
+      <WorkflowsScreen />
+    </View>
   );
 }

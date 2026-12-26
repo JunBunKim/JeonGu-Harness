@@ -168,7 +168,7 @@ import { SettingsProjectOverviewRouteScreen } from "./features/settings/Settings
 import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
 import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
 import { BotMissionStartSheet } from "./features/workflows/BotMissionStartSheet";
-import { WorkflowsScreen } from "./features/workflows/WorkflowsScreen";
+import { WorkflowsRouteScreen } from "./features/workflows/WorkflowsScreen";
 import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScreen";
 import { WorkflowStepSheet } from "./features/workflows/WorkflowStepSheet";
 import { SettingsAboutRouteScreen } from "./features/settings/SettingsAboutRouteScreen";
@@ -901,7 +901,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
       options: sheetRoute({ detent: 0.65, androidMaxDetent: 0.95 }),
     }),
     Workflows: createNativeStackScreen({
-      screen: WorkflowsScreen,
+      screen: WorkflowsRouteScreen,
       linking: { path: "workflows" },
       options: pageRoute(),
     }),
