@@ -118,7 +118,7 @@ describe("thread workflows", () => {
   it.each([
     ["Interrogate, turn started in Guarded", { saved: "plan", started: "default" }, false],
     ["Interrogate, turn's mode not recorded", { saved: "plan" }, false],
-    ["Interrogate, turn still starting", { saved: "plan", status: "starting" }, true],
+    ["Interrogate, turn still starting", { saved: "plan", status: "starting" }, false],
     ["Interrogate, turn started in it", { saved: "plan", started: "plan" }, true],
     [
       "Interrogate shown, not saved",

@@ -181,9 +181,7 @@ function interrogateHoldsMessages(
 ): boolean {
   if (interactionMode !== "plan") return false;
   const run = projection.runs.find((candidate) => candidate.id === runId);
-  // The server keeps a message sent to a starting turn until that turn's mode is recorded.
-  if (run?.status === "preparing" || run?.status === "starting") return false;
-  // A turn keeps the mode it started in. One that recorded none is taken as able to edit.
+  // A turn keeps the mode it started in. One still starting has recorded none, so it holds too.
   const attempt = projection.attempts.find((candidate) => candidate.id === run?.activeAttemptId);
   return attempt?.startedModes?.interactionMode !== "plan";
 }

@@ -1582,12 +1582,15 @@ function ThreadDetailBody(
     props.activePendingApprovals,
     props.selectedThread.interactionMode,
   );
-  const currentPendingApprovals = () =>
+  const currentApprovalsTextAnswers = () =>
     props.selectedThreadDetailRef === null
       ? []
-      : (appAtomRegistry.get(
-          environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
-        )?.approvals ?? []);
+      : approvalsAnsweredByText(
+          appAtomRegistry.get(
+            environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
+          )?.approvals ?? [],
+          props.selectedThread.interactionMode,
+        );
   const handleSendMessage = async (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
@@ -1636,7 +1639,7 @@ function ThreadDetailBody(
               stillSendable?.() !== false &&
               // An approval that arrived during the decline would block the redirect; the draft
               // stays so the next send declines it too.
-              !currentPendingApprovals().some(
+              !currentApprovalsTextAnswers().some(
                 (approval) =>
                   !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
               )
