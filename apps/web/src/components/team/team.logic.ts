@@ -107,7 +107,7 @@ export interface ThreadPointer {
 
 const textOrNull = (value: unknown): string | null => (isText(value) ? value : null);
 
-/** Reads `thread.json`; a missing or unreadable file means the bot has no thread yet. */
+/** Reads `thread.json` for display; `readThreadPointer` tells an unreadable file from no thread. */
 export function parseThreadPointer(text: string | null): ThreadPointer {
   const pointer = text === null ? undefined : readJson(text);
   if (!isRecord(pointer)) return { current: null, history: [] };
@@ -127,6 +127,29 @@ export function parseThreadPointer(text: string | null): ThreadPointer {
         : [],
     ),
   };
+}
+
+/** What reading one of a bot's files found. */
+export type FileRead =
+  | { readonly state: "missing" }
+  | { readonly state: "unreadable" }
+  | { readonly state: "read"; readonly contents: string };
+
+/** `unreadable` when the bot may have a thread that `thread` does not show. */
+export interface ThreadPointerRead {
+  readonly thread: ThreadPointer;
+  readonly threadState: "known" | "unreadable";
+}
+
+export function readThreadPointer(file: FileRead): ThreadPointerRead {
+  const text = file.state === "read" ? file.contents : null;
+  const pointer = text === null ? undefined : readJson(text);
+  const known =
+    file.state === "missing" ||
+    (isRecord(pointer) &&
+      (isText(pointer.current) ||
+        (pointer.current == null && Array.isArray(pointer.history ?? []))));
+  return { thread: parseThreadPointer(text), threadState: known ? "known" : "unreadable" };
 }
 
 export type TeamStateName = "waiting" | "working" | "idle";

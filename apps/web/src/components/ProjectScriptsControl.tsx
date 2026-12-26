@@ -65,7 +65,10 @@ interface ProjectScriptsControlProps {
   fileScripts?: ReadonlyArray<T3ProjectFileScript>;
   onActionsMenuOpen?: () => void;
   preferredScriptId?: string | null;
+  /** Without it, choosing a script edits it. */
   onRunScript?: ((script: ProjectScript) => void) | undefined;
+  /** Why scripts cannot run here, when that is not a missing permission. */
+  runDisabledLabel?: string;
   onAddScript: (
     input: NewProjectScriptInput,
     onActionCreated?: (scriptId: string) => void,
@@ -86,6 +89,7 @@ export default function ProjectScriptsControl({
   onActionsMenuOpen,
   preferredScriptId = null,
   onRunScript,
+  runDisabledLabel,
   onAddScript,
   onUpdateScript,
   onDeleteScript,
@@ -216,8 +220,7 @@ export default function ProjectScriptsControl({
           <MenuItem
             key={script.id}
             className="group"
-            disabled={!onRunScript}
-            onClick={() => onRunScript?.(script)}
+            onClick={() => (onRunScript ?? openEditDialog)(script)}
           >
             <ScriptIcon icon={script.icon} className="size-4" />
             <MenuItemLabel>
@@ -232,12 +235,18 @@ export default function ProjectScriptsControl({
               )}
             </MenuItemLabel>
             <span className="relative ms-auto flex h-6 min-w-6 items-center justify-end">
-              {shortcutLabel && (
+              {onRunScript && shortcutLabel && (
                 <span className="transition-opacity group-hover:opacity-0 group-focus-visible:opacity-0">
                   <MenuShortcut className="ms-0">{shortcutLabel}</MenuShortcut>
                 </span>
               )}
-              <span className="absolute right-0 top-1/2 flex -translate-y-1/2 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-visible:opacity-100 group-focus-visible:pointer-events-auto">
+              <span
+                className={cn(
+                  "absolute right-0 top-1/2 flex -translate-y-1/2",
+                  onRunScript &&
+                    "opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-visible:opacity-100 group-focus-visible:pointer-events-auto",
+                )}
+              >
                 <Button
                   type="button"
                   variant="ghost"
@@ -297,7 +306,8 @@ export default function ProjectScriptsControl({
             label={
               onRunScript
                 ? gt`Run ${{ name: primaryScript.name }}`
-                : gt`Pair this client again with permission to run terminal commands.`
+                : (runDisabledLabel ??
+                  gt`Pair this client again with permission to run terminal commands.`)
             }
           >
             <ScriptIcon

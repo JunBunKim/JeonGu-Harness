@@ -55,12 +55,20 @@ type CheckoutThread = Pick<
  * else leaves it unknown and locked, since the project folder may not be where that thread worked.
  */
 export function resolveBotCheckout<P extends { readonly thread: CheckoutThread }>(p: {
+  /** The bot may have a thread that `threadId` does not show. */
+  readonly threadPointerUnreadable: boolean;
   readonly threadId: ThreadId | null;
   readonly status: EnvironmentThreadStatus;
   readonly projection: P | null;
   readonly project: { readonly id: ProjectId; readonly root: string };
 }): { readonly projection: P | null; readonly cwd: string | null; readonly lock: string | null } {
   const { projection, project } = p;
+  if (p.threadPointerUnreadable)
+    return {
+      projection: null,
+      cwd: null,
+      lock: "Could not read this bot's thread pointer, so its checkout is locked.",
+    };
   if (p.threadId === null) return { projection: null, cwd: project.root, lock: null };
   const thread = projection?.thread;
   const lock =

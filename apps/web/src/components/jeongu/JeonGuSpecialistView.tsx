@@ -104,6 +104,7 @@ function SpecialistSummary(p: {
 function SpecialistDetails(p: {
   member: Member;
   bot: Team.Bot;
+  threadPointerUnreadable: boolean;
   threadId: ThreadId | null;
   isEarlier: boolean;
 }) {
@@ -111,6 +112,7 @@ function SpecialistDetails(p: {
   const project = { id, root };
   const state = useEnvironmentThread(environmentId, p.threadId);
   const { projection, cwd, lock } = resolveBotCheckout({
+    threadPointerUnreadable: p.threadPointerUnreadable,
     threadId: p.threadId,
     status: state.status,
     projection: Option.getOrNull(state.data),
@@ -160,7 +162,7 @@ function SpecialistBody(
   const entry = team.members.find((m) =>
     m.kind === "bot" ? m.bot.id === p.botId : m.file === profile,
   );
-  const { bot, thread } = entry?.kind === "bot" ? entry : {};
+  const { bot, thread, threadState } = entry?.kind === "bot" ? entry : {};
   const [pickedTid, setPickedTid] = useState(p.initialThread ?? null);
   const history = new Map(thread?.history.map((h) => [h.threadId, h]));
   const currentTid = thread?.current ?? null;
@@ -312,7 +314,14 @@ function SpecialistBody(
     </div>
   );
   const card = (
-    <SpecialistDetails member={p.member} bot={bot} threadId={inspectedTid} isEarlier={isEarlier} />
+    <SpecialistDetails
+      member={p.member}
+      bot={bot}
+      // A failed refresh keeps the last team, whose pointer may have moved since.
+      threadPointerUnreadable={threadState === "unreadable" || team.error !== null}
+      threadId={inspectedTid}
+      isEarlier={isEarlier}
+    />
   );
   return (
     <>

@@ -5,6 +5,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
+import { readThreadPointer, type FileRead } from "../team/team.logic";
 import {
   resolveBotCheckout,
   resolveQuotaAccount,
@@ -97,18 +98,16 @@ describe("resolveBotCheckout", () => {
     overrides: Partial<typeof thread> | null = {},
   ) =>
     resolveBotCheckout({
+      threadPointerUnreadable: false,
       threadId,
       status,
       projection: overrides && { thread: { ...thread, ...overrides } },
       project,
     });
 
-  it("opens only a live thread's own checkout, and the project folder only without a thread", () => {
+  it("opens only a live thread's own checkout", () => {
     expect(resolve("live")).toMatchObject({ cwd: "/repo-worktree", lock: null });
     expect(resolve("live", { worktreePath: null })).toMatchObject({ cwd: "/repo", lock: null });
-    expect(
-      resolveBotCheckout({ threadId: null, status: "empty", projection: null, project }),
-    ).toEqual({ projection: null, cwd: "/repo", lock: null });
     const unknown = {
       deleted: resolve("deleted", null),
       "deleted in its projection": resolve("live", { deletedAt: at }),
@@ -124,6 +123,37 @@ describe("resolveBotCheckout", () => {
         cwd: null,
         lock: expect.stringMatching(/thread/i),
       });
+  });
+
+  it("opens the project folder only when the bot's pointer surely names no thread", () => {
+    const read = (contents: string): FileRead => ({ state: "read", contents });
+    const cases: ReadonlyArray<readonly [string, FileRead, string | null]> = [
+      ["no pointer file", { state: "missing" }, "/repo"],
+      ["empty pointer", read('{"current":null,"history":[]}'), "/repo"],
+      ["failed or cut-off read", { state: "unreadable" }, null],
+      ["cut-off JSON", read('{"current":"mcp:li'), null],
+      ["not an object", read("[]"), null],
+      ["current is not a thread id", read('{"current":7,"history":[]}'), null],
+      ["history is not a list", read('{"current":null,"history":"bad"}'), null],
+    ];
+    for (const [name, file, cwd] of cases) {
+      const { thread: pointer, threadState } = readThreadPointer(file);
+      expect(pointer.current, name).toBeNull();
+      expect(
+        resolveBotCheckout({
+          threadPointerUnreadable: threadState === "unreadable",
+          threadId: null,
+          status: "empty",
+          projection: null,
+          project,
+        }),
+        name,
+      ).toEqual({
+        projection: null,
+        cwd,
+        lock: cwd === null ? expect.stringMatching(/thread pointer/i) : null,
+      });
+    }
   });
 });
 

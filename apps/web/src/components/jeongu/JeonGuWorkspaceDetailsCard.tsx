@@ -251,6 +251,7 @@ function WorkspaceScripts(p: {
         scripts={resolveProjectScripts(settings, project)}
         fileScripts={file.scripts}
         onActionsMenuOpen={file.refresh}
+        runDisabledLabel="Open a Code thread to run scripts."
         onAddScript={unlessLocked(editing.saveProjectScript)}
         onUpdateScript={unlessLocked(editing.updateProjectScript)}
         onDeleteScript={unlessLocked(editing.deleteProjectScript)}

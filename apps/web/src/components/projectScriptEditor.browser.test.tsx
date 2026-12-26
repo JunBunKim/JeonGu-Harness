@@ -1,9 +1,12 @@
+import "~/index.css";
+
 import { act, render, type Screen } from "../../test/render";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { isMacPlatform } from "~/lib/utils";
 
 vi.mock(import("~/state/session"), async (original) => ({
@@ -12,6 +15,7 @@ vi.mock(import("~/state/session"), async (original) => ({
   useEnvironmentScope: () => true,
 }));
 
+import ProjectScriptsControl from "./ProjectScriptsControl";
 import {
   EMPTY_PROJECT_SCRIPT_INPUT,
   ProjectScriptEditorDialog,
@@ -190,5 +194,50 @@ describe("project action editor removed elsewhere", () => {
 
     await expect.element(page.getByRole("alert").getByText("Script not found.")).toBeVisible();
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe("project actions where they cannot run", () => {
+  it("edits an action from its row and deletes it from its Edit button by mouse", async () => {
+    const onUpdate = vi.fn(async () => AsyncResult.success(undefined));
+    const onRemove = vi.fn(async () => AsyncResult.success(undefined));
+    const build: ProjectScript = {
+      id: "build",
+      name: "Build",
+      command: "bun run build",
+      icon: "build",
+      runOnWorktreeCreate: false,
+    };
+    await using _screen = await render(
+      <ProjectScriptsControl
+        environmentId={EnvironmentId.make("test")}
+        displayMode="panel"
+        scripts={[build]}
+        onAddScript={async () => AsyncResult.success(undefined)}
+        onUpdateScript={onUpdate}
+        onDeleteScript={onRemove}
+      />,
+    );
+    const menu = page.getByRole("button", { name: "Script actions" });
+    const command = page.getByLabelText("Command");
+
+    await menu.click();
+    await page.getByRole("menuitem", { name: /Build/ }).click();
+    await command.fill("bun run build:prod");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await vi.waitFor(() =>
+      expect(onUpdate).toHaveBeenCalledExactlyOnceWith(
+        "build",
+        expect.objectContaining({ name: "Build", command: "bun run build:prod" }),
+        false,
+      ),
+    );
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+
+    await menu.click();
+    await page.getByRole("button", { name: "Edit Build" }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("button", { name: "Delete action" }).click();
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith("build");
   });
 });
