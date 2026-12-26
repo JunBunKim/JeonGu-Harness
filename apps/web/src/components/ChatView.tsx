@@ -1731,13 +1731,15 @@ export default function ChatView(props: ChatViewProps) {
     selectedProvider,
   );
   // A clicked switch stays in the browser until a command that gives the agent the user's words
-  // saves it, so each of those calls this first.
+  // saves it, so each of those calls this first. Without a click there is nothing to save: the
+  // provider may only be hiding the saved mode.
   const saveInteractionMode = async (
     submitted?: ProviderInteractionMode,
     createdAt?: string,
   ): Promise<AtomCommandResult<void, unknown>> => {
-    const interactionMode = submitted ?? shownInteractionMode;
-    if (!serverThread || interactionMode === serverThread.interactionMode) {
+    const clicked = composerInteractionMode === shownInteractionMode ? shownInteractionMode : null;
+    const interactionMode = submitted ?? clicked;
+    if (!serverThread || !interactionMode || interactionMode === serverThread.interactionMode) {
       return AsyncResult.success(undefined);
     }
     const result = await setThreadInteractionMode({

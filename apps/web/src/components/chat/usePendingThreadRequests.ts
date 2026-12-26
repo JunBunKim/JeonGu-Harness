@@ -386,19 +386,15 @@ export function usePendingThreadRequests(input: {
     setRespondingRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],
     );
-    const saved = feedback === undefined ? null : await saveInteractionMode();
-    const result =
-      saved?._tag === "Failure"
-        ? saved
-        : await respondToThreadApproval({
-            environmentId,
-            input: {
-              threadId: activeThreadId,
-              requestId,
-              decision,
-              ...(feedback === undefined ? {} : { feedback }),
-            },
-          });
+    const result = await respondToThreadApproval({
+      environmentId,
+      input: {
+        threadId: activeThreadId,
+        requestId,
+        decision,
+        ...(feedback === undefined ? {} : { feedback }),
+      },
+    });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       setThreadError(

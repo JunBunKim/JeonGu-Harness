@@ -339,7 +339,9 @@ interface ComposerSendInput {
     runtimeMode: RuntimeMode;
     interactionMode: ProviderInteractionMode;
   }) => Promise<AtomCommandResult<void, unknown>>;
-  readonly saveInteractionMode: () => Promise<AtomCommandResult<void, unknown>>;
+  readonly saveInteractionMode: (
+    submitted?: ProviderInteractionMode,
+  ) => Promise<AtomCommandResult<void, unknown>>;
   /** Links a checked-out pull request to its thread; best effort, failures only logged. */
   readonly linkCheckoutPullRequest: (threadRef: ScopedThreadRef, url: string) => void;
 }
@@ -1457,6 +1459,18 @@ export function useComposerSend(input: ComposerSendInput) {
       const approvalResponding = approvalsToDecline.some((approval) =>
         respondingRequestIdsRef.current.includes(approval.requestId),
       );
+      // A refused save must leave every approval open.
+      const saveModeBeforeDecline = async (submitted?: ProviderInteractionMode) => {
+        const saved = await saveInteractionMode(submitted);
+        if (saved._tag === "Failure" && !isAtomCommandInterrupted(saved)) {
+          setThreadError(
+            threadIdForSend,
+            thrownErrorMessage(squashAtomCommandFailure(saved), m) ??
+              m(msg("Failed to send message.")),
+          );
+        }
+        return saved._tag !== "Failure";
+      };
       if (approvalFeedbackTarget !== undefined) {
         if (composerAttachmentsSnapshot.length > 0 || outgoingMessageContext !== undefined) {
           setThreadError(
@@ -1474,11 +1488,13 @@ export function useComposerSend(input: ComposerSendInput) {
           sendInFlightRef.current = false;
           return;
         }
-        const sent = await sendApprovalFeedback(
-          approvalFeedbackTarget,
-          messageTextForSend,
-          onRespondToApprovalStable,
-        ).catch(() => false);
+        const sent =
+          (await saveModeBeforeDecline()) &&
+          (await sendApprovalFeedback(
+            approvalFeedbackTarget,
+            messageTextForSend,
+            onRespondToApprovalStable,
+          ).catch(() => false));
         sendInFlightRef.current = false;
         if (
           sent &&
@@ -1496,6 +1512,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const declined =
         !changedBeforeDecline &&
         !approvalResponding &&
+        (await saveModeBeforeDecline(jeonguMode.interactionMode)) &&
         (await declinePendingApprovals(approvalsToDecline, onRespondToApprovalStable).catch(
           () => false,
         ));
