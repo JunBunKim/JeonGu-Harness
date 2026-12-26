@@ -53,6 +53,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -122,6 +123,7 @@ import {
   ignoreHeldEnter,
   isRevisionMismatchError,
   prepareInboxAnswer,
+  workflowChoiceLabel,
   retargetWorkflowDraft,
   workflowInboxAsk,
   workflowInboxLinks,
@@ -673,7 +675,11 @@ function SessionInbox({
     if (armed !== null) setArmed(null);
   }
   const armedChoice =
-    askRev === seenAskRev && armed !== null && ask !== null && armed.key === ask.key
+    askRev === seenAskRev &&
+    armed !== null &&
+    ask !== null &&
+    armed.key === ask.key &&
+    ask.view.choices.some((choice) => choice.value === armed.choice && !choice.disabledReason)
       ? armed.choice
       : null;
   // The run shows as the detail of a row that asks nothing, or in place of the question.
@@ -1018,6 +1024,7 @@ function SessionInbox({
   ) => {
     const question = row.ask;
     if (!askOpen(question) || pending.has(question.askingKey) || !canAnswer) return;
+    if (choice.disabledReason) return;
     if (!answerGuard.accepts(question.askingKey, press)) return;
     if (choice.approves !== false && reviewSavePending(question.question.request)) return;
     const { askingKey, draftKey, retargetKey } = question;
@@ -1039,9 +1046,10 @@ function SessionInbox({
     setErrors((current) => setIn(current, askingKey, undefined));
     setRetargets((current) => setIn(current, retargetKey, undefined));
     const listed = openByKey.get(question.key) ?? row;
-    const sending: LocalAnswer = { row: listed, choice: choice.value, status: "pending" };
+    const label = workflowChoiceLabel(choice);
+    const sending: LocalAnswer = { row: listed, choice: label, status: "pending" };
     setAnswers((current) => setIn(current, askingKey, sending));
-    const attempt = prepareInboxAnswer(question, choice.value, reason, saved, randomUUID);
+    const attempt = prepareInboxAnswer(question, choice, reason, saved, randomUUID);
     settle(attempt, "sending");
     answerGuard.sent(askingKey);
     const result = await answer({ environmentId, input: attempt.input });
@@ -1296,7 +1304,7 @@ function SessionInbox({
     const arm = (toList: boolean) => {
       if (!/^[1-9]$/.test(event.key) || !deciding) return false;
       const choice = ask.view.choices[Number(event.key) - 1];
-      if (choice === undefined || pending.has(ask.askingKey)) return false;
+      if (choice === undefined || choice.disabledReason || pending.has(ask.askingKey)) return false;
       if (choice.approves !== false && reviewSavePending(ask.question.request)) return false;
       event.preventDefault();
       setArmed({ key: ask.key, choice: choice.value });
@@ -2321,7 +2329,7 @@ function RetainedNotes(props: {
         <div key={a.key}>
           <div className="flex flex-wrap items-center gap-2">
             <strong>{notice(a.status)}</strong>
-            <span>{a.input.choice}</span>
+            <span>{a.label}</span>
             {a.input.submission &&
               a.status !== "not_open" &&
               a.status !== "sending" &&
@@ -2438,6 +2446,7 @@ function InboxPreview({
   const gt = useGT();
   const reason = useAtomValue(reasonsAtom).get(ask.askingKey)?.reason ?? "";
   const [reasonFocused, setReasonFocused] = useState(false);
+  const choicesId = useId();
   const sources = useCardSources(environmentId);
   const { view } = ask;
   const { run } = row;
@@ -2611,36 +2620,46 @@ function InboxPreview({
             <div className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]">
               {view.choices.map((choice, index) => {
                 const isArmed = choice.value === armed;
-                const isPending = choice.value === pending;
-                const choiceLocked = locked || (savePending && choice.approves !== false);
+                const label = workflowChoiceLabel(choice);
+                const isPending = label === pending;
+                const choiceLocked =
+                  locked || !!choice.disabledReason || (savePending && choice.approves !== false);
+                const reasonId = `${choicesId}-${index}`;
                 return (
-                  <button
-                    key={choice.value}
-                    type="button"
-                    disabled={choiceLocked}
-                    aria-pressed={isArmed}
-                    onKeyDown={ignoreHeldEnter}
-                    onClick={(event) => onSubmit(choice, event)}
-                    className={cn(
-                      "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none disabled:cursor-default disabled:opacity-60",
-                      isArmed
-                        ? "border-primary bg-primary/8 ring-1 ring-primary"
-                        : "hover:border-foreground/25 hover:bg-accent/50",
-                    )}
-                  >
-                    <span className="flex w-full items-center gap-2 text-sm font-medium">
-                      <Kbd variant="outline">{index + 1}</Kbd>
-                      <span dir="auto" className="min-w-0 flex-1 truncate">
-                        {choice.value}
+                  <div key={choice.value} className="flex min-w-0 flex-col gap-1">
+                    <button
+                      type="button"
+                      disabled={choiceLocked}
+                      aria-pressed={isArmed}
+                      aria-describedby={choice.disabledReason ? reasonId : undefined}
+                      onKeyDown={ignoreHeldEnter}
+                      onClick={(event) => onSubmit(choice, event)}
+                      className={cn(
+                        "flex grow cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none disabled:cursor-default disabled:opacity-60",
+                        isArmed
+                          ? "border-primary bg-primary/8 ring-1 ring-primary"
+                          : "hover:border-foreground/25 hover:bg-accent/50",
+                      )}
+                    >
+                      <span className="flex w-full items-center gap-2 text-sm font-medium">
+                        <Kbd variant="outline">{index + 1}</Kbd>
+                        <span dir="auto" className="min-w-0 flex-1 truncate">
+                          {label}
+                        </span>
+                        {isPending ? <Spinner className="size-3.5" /> : null}
                       </span>
-                      {isPending ? <Spinner className="size-3.5" /> : null}
-                    </span>
-                    {choice.description === null ? null : (
-                      <span dir="auto" className="line-clamp-2 text-xs text-muted-foreground">
-                        {choice.description}
-                      </span>
-                    )}
-                  </button>
+                      {choice.description === null ? null : (
+                        <span dir="auto" className="line-clamp-2 text-xs text-muted-foreground">
+                          {choice.description}
+                        </span>
+                      )}
+                    </button>
+                    {choice.disabledReason ? (
+                      <p id={reasonId} dir="auto" className="px-1 text-xs text-muted-foreground">
+                        {choice.disabledReason}
+                      </p>
+                    ) : null}
+                  </div>
                 );
               })}
             </div>
@@ -2698,11 +2717,12 @@ function InboxPreview({
                   <span>
                     {needsReason ? (
                       <T>
-                        <Var>{armedChoice.value}</Var> needs a reason. Write it, then press
+                        <Var>{workflowChoiceLabel(armedChoice)}</Var> needs a reason. Write it, then
+                        press
                       </T>
                     ) : (
                       <T>
-                        Answer <Var>{armedChoice.value}</Var>? Press
+                        Answer <Var>{workflowChoiceLabel(armedChoice)}</Var>? Press
                       </T>
                     )}
                   </span>

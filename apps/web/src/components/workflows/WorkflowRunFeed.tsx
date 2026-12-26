@@ -98,7 +98,7 @@ import {
 } from "@t3tools/client-runtime/workflows";
 import { ReviewProject } from "./ReviewCard";
 import { parseReviewCardData } from "./reviewCard.logic";
-import { ignoreHeldEnter, workflowInboxAsk } from "./workflowInbox.logic";
+import { ignoreHeldEnter, workflowChoiceLabel, workflowInboxAsk } from "./workflowInbox.logic";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
 import { WorkflowReferenceChip } from "./WorkflowReferences";
 import { useWorkflowThreadOpen } from "./useWorkflowThreadOpen";
@@ -2038,11 +2038,11 @@ function WorkflowQuestionCard({
     useWorkflowThreadOpen(environmentId, threadEnvironmentId).open !== "unavailable";
   const [reasonFor, setReasonFor] = useState<string | null>(null);
   const choose = async (choice: WorkflowQuestionChoice, press: WorkflowAnswerPress) => {
-    if (busy || !answerGuard.accepts(askingKey, press)) return;
+    if (busy || choice.disabledReason || !answerGuard.accepts(askingKey, press)) return;
     const given = reason?.trim() ?? "";
     // The server refuses it without a reason, so the field opens and says so instead.
     if (choice.requireReason && given === "") {
-      setReasonFor(choice.value);
+      setReasonFor(workflowChoiceLabel(choice));
       if (reason === null) setReason("");
       return;
     }
@@ -2106,15 +2106,20 @@ function WorkflowQuestionCard({
             <Button
               size="sm"
               variant={index === 0 ? "default" : "outline"}
-              disabled={busy || !canAnswer}
+              disabled={busy || !canAnswer || !!choice.disabledReason}
               onKeyDown={ignoreHeldEnter}
               onClick={(event) => void choose(choice, event)}
             >
-              {choice.value}
+              {workflowChoiceLabel(choice)}
             </Button>
             {choice.description === null ? null : (
               <span className="max-w-60 text-xs text-muted-foreground">{choice.description}</span>
             )}
+            {choice.disabledReason ? (
+              <span className="max-w-60 text-xs text-muted-foreground">
+                {choice.disabledReason}
+              </span>
+            ) : null}
           </div>
         ))}
       </div>
