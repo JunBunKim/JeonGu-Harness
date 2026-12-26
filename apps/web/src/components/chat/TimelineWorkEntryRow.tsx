@@ -48,6 +48,7 @@ import { McpSignInAction } from "./McpSignInAction";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 import { McpSignInCard } from "./McpSignInCard";
 import { ProposalCard } from "./ProposalCard";
+import { TeamSetupProposalCard } from "../jeongu/TeamSetupProposalCard";
 import * as DateTime from "effect/DateTime";
 import {
   ChevronRightIcon,
@@ -516,6 +517,16 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         visibility={workEntry.projectedItem?.visibility ?? "local"}
         replyMissed={ctx.lastOwnReplyAt !== null && ctx.lastOwnReplyAt > workEntry.createdAt}
         timestampFormat={timestampFormat}
+      />
+    );
+  }
+  // A bot team proposed in a setup chat. A fork shows it too, but can't answer it.
+  if (notice?.type === "system_notice" && notice.teamSetupProposal !== undefined) {
+    return (
+      <TeamSetupProposalCard
+        environmentId={ctx.activeThreadEnvironmentId}
+        currentThreadId={ctx.threadRef?.threadId ?? notice.threadId}
+        proposal={notice.teamSetupProposal}
       />
     );
   }
