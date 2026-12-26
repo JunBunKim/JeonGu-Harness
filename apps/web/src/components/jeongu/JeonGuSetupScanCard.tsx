@@ -72,7 +72,7 @@ export function SetupBotsDrawer({
                         to="/bots/$projectKey"
                         params={{ projectKey }}
                         search={{ ...place, bot: bot.id }}
-                        className="truncate font-medium hover:underline"
+                        className="shrink-0 font-medium hover:underline"
                       >
                         {bot.name}
                       </Link>

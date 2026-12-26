@@ -1,14 +1,16 @@
+import { useNavigation } from "@react-navigation/native";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { Platform, Pressable } from "react-native";
 import { useAtomValue } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { useEnvironments } from "../../../state/environments";
 import { mobilePreferencesAtom } from "../../../state/preferences";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Menu } from "../../../components/ui/Menu";
 import { useAndroidControlSizing } from "../../../components/ui/useAndroidControlSizing";
-import { isSharedSlotTab, type SharedSlotTab } from "./navigation-tab-order";
+import { isSharedSlotTab, NAVIGATION_TAB_LABELS, type SharedSlotTab } from "./navigation-tab-order";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 
 const TITLES = {
@@ -20,7 +22,12 @@ const TITLES = {
 export function SharedSlotTitle(props: { readonly tab: SharedSlotTab }) {
   const gt = useGT();
   const messages = useMessages();
+  const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
+  const { environments } = useEnvironments();
+  const workflowsAvailable = environments.some(
+    ({ serverConfig }) => serverConfig?.settings.workflowsEnabled === true,
+  );
   const { scale } = useAndroidControlSizing();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const hidden = AsyncResult.isSuccess(preferences)
@@ -37,18 +44,34 @@ export function SharedSlotTitle(props: { readonly tab: SharedSlotTab }) {
       {messages(TITLES[props.tab])}
     </Text>
   );
-  if (hidden.includes(props.tab === "issues" ? "pullRequests" : "issues")) return title;
+  const actions = [
+    ...Object.entries(TITLES)
+      .filter(([id]) => !hidden.includes(id))
+      .map(([id, label]) => ({
+        id,
+        title: messages(label),
+        state: id === props.tab ? ("on" as const) : ("off" as const),
+      })),
+    ...(workflowsAvailable
+      ? [
+          {
+            id: "workflows",
+            title: messages(NAVIGATION_TAB_LABELS.workflows),
+            state: "off" as const,
+          },
+        ]
+      : []),
+  ];
+  if (actions.length <= 1) return title;
   return (
     <Menu
-      actions={Object.entries(TITLES)
-        .filter(([id]) => !hidden.includes(id))
-        .map(([id, title]) => ({
-          id,
-          title: messages(title),
-          state: id === props.tab ? ("on" as const) : ("off" as const),
-        }))}
+      actions={actions}
       onPressAction={({ nativeEvent }) => {
         const id = nativeEvent.event;
+        if (id === "workflows") {
+          navigation.navigate("Workflows");
+          return;
+        }
         if (isSharedSlotTab(id) && id !== props.tab) selectTab(id);
       }}
     >

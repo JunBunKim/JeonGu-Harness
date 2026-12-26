@@ -59,17 +59,21 @@ function BotTab(p: Live & { workspaceRoot: string; botId: string }) {
   if (!bot && team.error) return <SpecialistErrRow msg={team.error} onRetry={team.refresh} />;
   if (!bot) return <p>{team.isPending ? "Loading bot…" : "Bot profile unavailable."}</p>;
 
+  const mismatch = Boolean(owner && projectId && owner !== projectId);
+
   return (
     <>
       <div className="flex items-center justify-between gap-2">
         <strong>{bot.name}</strong>
         <div className="flex flex-wrap items-center gap-1.5">
-          {tid && !unavailable && <BotThreadLink environmentId={environmentId} threadId={tid} />}
+          {tid && !unavailable && !mismatch && (
+            <BotThreadLink environmentId={environmentId} threadId={tid} />
+          )}
           <BotLifecycleButtons bot={bot} lifecycle={lifecycle} />
         </div>
       </div>
       <BotLifecycleNotice lifecycle={lifecycle} />
-      {owner && projectId && owner !== projectId ? (
+      {mismatch ? (
         <SpecialistErrRow msg="Guardrails unavailable for another project's thread." />
       ) : unavailable ? (
         <SpecialistErrRow msg="Guardrails unavailable. Cannot verify thread." />
