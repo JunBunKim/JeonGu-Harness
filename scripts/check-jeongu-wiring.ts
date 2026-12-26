@@ -20,6 +20,11 @@ const DEFERRED_OR_SIBLING_OWNED = [
   "settlementHolds.ts:upsertSettlementHold",
   "settlementHolds.ts:releaseSettlementHold",
   "StandingRulesService.ts:layer",
+  "botDraftDelivery.ts:BotDraftCandidate",
+  "botDraftDelivery.ts:sealBotDraftCandidate",
+  "botDraftDeliveryLog.ts:BotDraftDeliveryResult",
+  "botDraftDeliveryLog.ts:shaOrUnsafe",
+  "botDraftDeliveryLog.ts:Delivery",
 ];
 
 export function checkJeonGuWiring() {

@@ -115,7 +115,7 @@ const isOwnedRejectDest = (destDir: string, id: string) => {
 };
 const writePtr = async (ptrAbs: string, rec: unknown) => {
   const tmp = `${ptrAbs}.${NodeCrypto.randomUUID().slice(0, 8)}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(rec), "utf8");
+  await fs.writeFile(tmp, JSON.stringify(rec), { encoding: "utf8", flush: true });
   await fs.rename(tmp, ptrAbs);
 };
 const readPtr = async (ptrAbs: string, exp: Omit<RejectPtr, "version" | "destDir">) => {
@@ -196,6 +196,7 @@ export const archiveRejectedStagingRun = Effect.fn("team.archiveRejectedStaging"
 
 export const stagingFsInternals = {
   BACKUP,
+  SAFE_RUN,
   STAGING,
   freeDir,
   isTeamErr,
