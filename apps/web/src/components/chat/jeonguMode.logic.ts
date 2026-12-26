@@ -1,6 +1,7 @@
 import type { JeonguModeState } from "@t3tools/contracts/jeonguMode";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import { msg } from "gt-react";
 
 export type JeonGuModeStop = "interrogate" | "guarded" | "direct";
 export type JeonGuGovernanceSelection = Pick<
@@ -17,8 +18,9 @@ export const DEFAULT_JEONGU_COMPOSER_MODE: JeonGuComposerMode = {
   oneShotGovernance: null,
 };
 
-export const UNVERIFIED_PROVIDER_INTERROGATE_DISABLED_REASON =
-  "Interrogate is currently enabled only on verified providers (Claude, Codex, and Antigravity).";
+export const UNVERIFIED_PROVIDER_INTERROGATE_DISABLED_REASON = msg(
+  "Interrogate is currently enabled only on verified providers (Claude, Codex, and Antigravity).",
+);
 
 export const isInterrogateSupportedForProvider = (
   provider: ProviderDriverKind | null | undefined,

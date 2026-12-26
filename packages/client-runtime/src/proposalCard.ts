@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import type { CommandId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProposalCard } from "@t3tools/contracts/orchestrationV2";
 import type {
@@ -10,7 +9,7 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import type { M } from "gt-i18n";
+import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 import { thrownErrorMessage } from "./errors/index.ts";
 import {
@@ -30,55 +29,70 @@ const FAMILY_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex",
 export const familyList = (families: ReadonlyArray<string>): string =>
   families.map((family) => FAMILY_NAMES[family] ?? family).join(", ");
 
-const UNREVIEWED: GateStatus = { label: "Unreviewed", tone: "outline" };
+const UNREVIEWED: GateStatus = { label: msg("Unreviewed"), tone: "outline" };
 
 const GATE: ReadonlyMap<string, GateStatus> = new Map([
-  ["READY", { label: "Reviewed & accepted", tone: "success" }],
-  ["SPLIT", { label: "Disputed (2 rounds)", tone: "warning" }],
+  ["READY", { label: msg("Reviewed & accepted"), tone: "success" }],
+  ["SPLIT", { label: msg("Disputed (2 rounds)"), tone: "warning" }],
   ["NO_REVIEW", UNREVIEWED],
-  ["SAME_FAMILY", { label: "Same-family only", tone: "warning" }],
-  ["REVIEW_RUNNING", { label: "Review running", tone: "info" }],
-  ["CHANGES_NEED_CONFIRMATION", { label: "Changes pending", tone: "warning" }],
-  ["REVIEW_REJECTED", { label: "Rejected", tone: "error" }],
-  ["MISSING_VERDICT_LINE", { label: "Review failed / missing verdict", tone: "warning" }],
-  ["DB_UNAVAILABLE", { label: "Unreviewed: review database unavailable", tone: "error" }],
+  ["SAME_FAMILY", { label: msg("Same-family only"), tone: "warning" }],
+  ["REVIEW_RUNNING", { label: msg("Review running"), tone: "info" }],
+  ["CHANGES_NEED_CONFIRMATION", { label: msg("Changes pending"), tone: "warning" }],
+  ["REVIEW_REJECTED", { label: msg("Rejected"), tone: "error" }],
+  ["MISSING_VERDICT_LINE", { label: msg("Review failed / missing verdict"), tone: "warning" }],
+  ["DB_UNAVAILABLE", { label: msg("Unreviewed: review database unavailable"), tone: "error" }],
 ]);
 
 /** The review badge for a card's exact text. A code this build does not know reads as unreviewed. */
-export function proposalGateStatus(gate: ProposalGate): GateStatus {
+export function proposalGateStatus(gate: ProposalGate, resolve: M = mSource): GateStatus {
   const status = GATE.get(gate.code) ?? UNREVIEWED;
   const freshContext = gate.reviewMode === "fresh-context";
   if (gate.code === "SPLIT" && freshContext) {
-    return { ...status, label: "Disputed (2 rounds · fresh-context, same family)" };
+    return {
+      ...status,
+      label: resolve(msg("Disputed (2 rounds · fresh-context, same family)")),
+    };
   }
-  if (gate.code !== "READY") return status;
+  if (gate.code !== "READY") return { label: resolve(status.label), tone: status.tone };
   const families = familyList(gate.families);
   if (freshContext) {
-    const detail = families === "" ? "same family" : `same family · ${families}`;
-    return { label: `Fresh-context review (${detail})`, tone: "info" };
+    const label =
+      families === ""
+        ? resolve(msg("Fresh-context review (same family)"))
+        : resolve(msg`Fresh-context review (same family · ${{ families }})`);
+    return { label, tone: "info" };
   }
-  return families === "" ? status : { ...status, label: `${status.label} by ${families}` };
+  return {
+    label:
+      families === ""
+        ? resolve(status.label)
+        : resolve(msg`Reviewed & accepted by ${{ families }}`),
+    tone: status.tone,
+  };
 }
 
 const WHERE_IT_WORKS = {
-  built_in: "Built in",
-  only_where_set_up: "Only where set up",
-  nothing_automatic: "Nothing automatic",
+  built_in: msg("Where it works: Built in"),
+  only_where_set_up: msg("Where it works: Only where set up"),
+  nothing_automatic: msg("Where it works: Nothing automatic"),
 } as const;
 
 /** The accepted reviewer's reading of where the change works. For the user to weigh, never a lock. */
-export function proposalWhereItWorks(gate: ProposalGate) {
+export function proposalWhereItWorks(gate: ProposalGate, resolve: M = mSource) {
   const answer = gate.whereItWorks;
   // A split passes the gate without an accepted review.
   if (!gate.ok || gate.code === "SPLIT" || answer === undefined) return null;
   if (answer.status === "missing") {
-    return { status: "missing" as const, label: "The reviewer didn't say where this works." };
+    return {
+      status: "missing" as const,
+      label: resolve(msg("The reviewer didn't say where this works.")),
+    };
   }
   return {
     status: "reported" as const,
-    label: `Where it works: ${WHERE_IT_WORKS[answer.scope]}`,
+    label: resolve(WHERE_IT_WORKS[answer.scope]),
     summary: answer.summary,
-    reviewer: `Reviewer: ${answer.reviewerModel}`,
+    reviewer: resolve(msg`Reviewer: ${{ model: answer.reviewerModel }}`),
   };
 }
 
@@ -101,32 +115,35 @@ const typedWords = (text: string) =>
     kind === "response" ? "" : label,
   ).trim();
 
-function decisionLabel({ card, formatTime }: ProposalCardDisplayInput): string {
+function decisionLabel({ card, formatTime }: ProposalCardDisplayInput, resolve: M): string {
   if (card.decision === "closed") {
     const closedAt = card.decidedAt && formatTime(card.decidedAt);
-    return closedAt ? `Closed · ${closedAt}` : "Closed";
+    return closedAt ? resolve(msg`Closed · ${{ time: closedAt }}`) : resolve(msg("Closed"));
   }
-  if (card.decision === "changes_requested") return "Changes requested";
-  if (card.decision !== "approved") return "Answered";
-  return card.approvedWithoutAcceptedReview ? "Approved without accepted review" : "Approved";
+  if (card.decision === "changes_requested") return resolve(msg("Changes requested"));
+  if (card.decision !== "approved") return resolve(msg("Answered"));
+  return card.approvedWithoutAcceptedReview
+    ? resolve(msg("Approved without accepted review"))
+    : resolve(msg("Approved"));
 }
 
-export function resolveProposalCardDisplay(input: ProposalCardDisplayInput) {
+export function resolveProposalCardDisplay(input: ProposalCardDisplayInput, resolve: M = mSource) {
   const { card, isInherited } = input;
   const isPending = card.decision === "pending";
   const words = isPending ? "" : typedWords(input.typedText ?? "");
-  const typed = words && `You typed: ${words}`;
+  const typed = words ? resolve(msg`You typed: ${{ words }}`) : "";
   const showActions = isPending && !isInherited;
   // Permission is unknown while disconnected, so the connection is named first.
   const blockedReason = isInherited
-    ? "Waiting in the original thread"
+    ? resolve(msg("Waiting in the original thread"))
     : !input.isConnected
-      ? "Reconnect to answer"
+      ? resolve(msg("Reconnect to answer"))
       : !input.canOperate
-        ? "Only someone who can run agents on this machine can answer it."
+        ? resolve(msg("Only someone who can run agents on this machine can answer it."))
         : null;
   const canAnswer = showActions && blockedReason === null;
   const showClose = showActions && input.serverSupportsTypedReplies;
+  const decision = isPending ? null : decisionLabel(input, resolve);
   return {
     showActions,
     canApprove: canAnswer && card.gate.ok,
@@ -138,12 +155,19 @@ export function resolveProposalCardDisplay(input: ProposalCardDisplayInput) {
     /** Why Approve alone is locked. The gate's own line is written for agents, so it is not shown. */
     approveLockReason:
       canAnswer && !card.gate.ok
-        ? "T3 found no accepted cross-family review for this exact text, so plain Approve is locked."
+        ? resolve(
+            msg(
+              "T3 found no accepted cross-family review for this exact text, so plain Approve is locked.",
+            ),
+          )
         : null,
     /** The answer an answered card collapses to, on one line. */
-    answered: isPending
-      ? null
-      : `${decisionLabel(input)}${typed && `. ${typed.replace(/\s+/g, " ")}`}`,
+    answered:
+      decision === null
+        ? null
+        : words
+          ? resolve(msg`${{ decision }}. You typed: ${{ words: words.replace(/\s+/g, " ") }}`)
+          : decision,
     /** The typed words in full, for the opened card. */
     typed: typed || null,
     shouldPollRefresh: canAnswer && card.gate.code === "REVIEW_RUNNING",
@@ -161,30 +185,36 @@ export async function submitProposalAnswer(input: {
   readonly sendNote: (text: string) => Promise<unknown>;
   readonly resolve?: M;
 }): Promise<string | null> {
+  const resolve = input.resolve ?? mSource;
   const result = await input.answer?.();
   if (result?._tag === "Failure") {
     if (isAtomCommandOutcomeUnknown(result)) {
-      return "Couldn't confirm before the connection dropped. Check this card once reconnected.";
+      return resolve(
+        msg("Couldn't confirm before the connection dropped. Check this card once reconnected."),
+      );
     }
     const error = squashAtomCommandFailure(result);
-    return thrownErrorMessage(error, input.resolve) ?? "Could not record your answer.";
+    return (
+      thrownErrorMessage(error, input.resolve) ?? resolve(msg("Could not record your answer."))
+    );
   }
   const text = input.note?.trim();
   if (!text) return null;
   return input.sendNote(text).then(
     () => null,
-    () => "Your note was not sent. Try again.",
+    () => resolve(msg("Your note was not sent. Try again.")),
   );
 }
 
 export const STALE_PROPOSAL_CARDS_COPY = {
-  title: "Stale proposal cards",
-  description:
+  title: msg("Stale proposal cards"),
+  description: msg(
     "Pending proposal cards in open threads that had a later human reply. Uncheck any card that is still live before closing.",
-  loading: "Checking stale proposal cards…",
-  empty: "No stale proposal cards.",
-  refresh: "Refresh",
-  readOnly: "Only someone who can run agents on this machine can close proposal cards.",
+  ),
+  loading: msg("Checking stale proposal cards…"),
+  empty: msg("No stale proposal cards."),
+  refresh: msg("Refresh"),
+  readOnly: msg("Only someone who can run agents on this machine can close proposal cards."),
 } as const;
 
 export function supportsStaleProposalCards(
@@ -210,20 +240,26 @@ export function toggleStaleProposalCardExclusion(
   return next;
 }
 
-export function staleProposalCardTitles(item: StaleProposalCard) {
+export function staleProposalCardTitles(item: StaleProposalCard, resolve: M = mSource) {
   return {
-    cardTitle: item.cardTitle.trim() || "Untitled proposal",
-    threadTitle: item.threadTitle.trim() || "Untitled thread",
+    cardTitle: item.cardTitle.trim() || resolve(msg("Untitled proposal")),
+    threadTitle: item.threadTitle.trim() || resolve(msg("Untitled thread")),
   };
 }
 
-export function staleProposalCloseButtonLabel(selectedCount: number, closing: boolean): string {
-  return closing ? "Closing…" : `Close selected (${selectedCount})`;
+export function staleProposalCloseButtonLabel(
+  selectedCount: number,
+  closing: boolean,
+  resolve: M = mSource,
+): string {
+  return closing
+    ? resolve(msg("Closing…"))
+    : resolve(msg`Close selected (${{ count: selectedCount }})`);
 }
 
 export function readStaleProposalCardsQuery(
   result: AsyncResult.AsyncResult<ProposalCardListStaleResult, unknown>,
-  resolve?: M,
+  resolve: M = mSource,
 ): {
   readonly items: ReadonlyArray<StaleProposalCard> | null;
   readonly loading: boolean;
@@ -233,7 +269,7 @@ export function readStaleProposalCardsQuery(
   const error =
     result._tag === "Failure" && !isAtomCommandInterrupted(result)
       ? (thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
-        "Could not load stale proposal cards.")
+        resolve(msg("Could not load stale proposal cards.")))
       : null;
   return { items, loading: result.waiting || result._tag === "Initial", error };
 }
@@ -252,8 +288,6 @@ function isAlreadyAnsweredError(error: unknown): boolean {
   return record._tag === "ProposalCardAnswerError" && record.reason === "already_answered";
 }
 
-const pluralCards = (count: number) => (count === 1 ? "proposal card" : "proposal cards");
-
 /** Closes only the checked stale cards via the existing per-card Close path. */
 export async function closeStaleProposalCards(input: {
   readonly items: ReadonlyArray<StaleProposalCard>;
@@ -264,6 +298,7 @@ export async function closeStaleProposalCards(input: {
   readonly createCommandId: () => CommandId;
   readonly resolve?: M;
 }): Promise<StaleProposalCloseOutcome> {
+  const resolve = input.resolve ?? mSource;
   const selected = selectedStaleProposalCards(input.items, input.excludedIds);
   if (selected.length === 0) {
     return {
@@ -271,7 +306,7 @@ export async function closeStaleProposalCards(input: {
       alreadyClosed: 0,
       failed: 0,
       tone: "success",
-      message: "No stale proposal cards selected.",
+      message: resolve(msg("No stale proposal cards selected.")),
     };
   }
   let closed = 0;
@@ -291,7 +326,9 @@ export async function closeStaleProposalCards(input: {
     }
     if (isAtomCommandOutcomeUnknown(result)) {
       failed += 1;
-      firstError ??= "Couldn't confirm before the connection dropped. Refresh and check again.";
+      firstError ??= resolve(
+        msg("Couldn't confirm before the connection dropped. Refresh and check again."),
+      );
       continue;
     }
     const error = squashAtomCommandFailure(result);
@@ -301,22 +338,55 @@ export async function closeStaleProposalCards(input: {
     }
     failed += 1;
     firstError ??=
-      thrownErrorMessage(error, input.resolve) ?? "Could not close one or more proposal cards.";
+      thrownErrorMessage(error, input.resolve) ??
+      resolve(msg("Could not close one or more proposal cards."));
   }
   if (failed === 0) {
     const message =
       alreadyClosed === 0
-        ? `Closed ${closed} ${pluralCards(closed)}.`
+        ? resolve(
+            msg`${plural(
+              { count: closed },
+              {
+                one: part`Closed ${{ count: closed }} proposal card.`,
+                other: part`Closed ${{ count: closed }} proposal cards.`,
+              },
+            )}`,
+          )
         : closed === 0
-          ? `${alreadyClosed} ${alreadyClosed === 1 ? "proposal card was" : "proposal cards were"} already closed.`
-          : `Closed ${closed} ${pluralCards(closed)} (${alreadyClosed} already closed).`;
+          ? resolve(
+              msg`${plural(
+                { count: alreadyClosed },
+                {
+                  one: part`${{ count: alreadyClosed }} proposal card was already closed.`,
+                  other: part`${{ count: alreadyClosed }} proposal cards were already closed.`,
+                },
+              )}`,
+            )
+          : resolve(
+              msg`${plural(
+                { count: closed },
+                {
+                  one: part`Closed ${{ count: closed }} proposal card (${{ alreadyClosed }} already closed).`,
+                  other: part`Closed ${{ count: closed }} proposal cards (${{ alreadyClosed }} already closed).`,
+                },
+              )}`,
+            );
     return { closed, alreadyClosed, failed, tone: "success", message };
   }
   const resolved = closed + alreadyClosed;
   const prefix =
     resolved > 0
-      ? `Closed ${resolved}, failed ${failed}.`
-      : `Failed to close ${failed} ${pluralCards(failed)}.`;
+      ? resolve(msg`Closed ${{ resolved }}, failed ${{ failed }}.`)
+      : resolve(
+          msg`${plural(
+            { count: failed },
+            {
+              one: part`Failed to close ${{ count: failed }} proposal card.`,
+              other: part`Failed to close ${{ count: failed }} proposal cards.`,
+            },
+          )}`,
+        );
   return {
     closed,
     alreadyClosed,

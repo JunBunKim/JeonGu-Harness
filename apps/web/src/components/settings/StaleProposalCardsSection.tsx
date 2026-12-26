@@ -107,14 +107,14 @@ function EnvironmentStaleProposalCardsContent({
   };
 
   const title = showEnvironmentLabel
-    ? `${STALE_PROPOSAL_CARDS_COPY.title} · ${label}`
-    : STALE_PROPOSAL_CARDS_COPY.title;
+    ? `${m(STALE_PROPOSAL_CARDS_COPY.title)} · ${label}`
+    : m(STALE_PROPOSAL_CARDS_COPY.title);
 
   return (
     <SettingsSection
       id={showEnvironmentLabel ? `stale-proposal-cards-${environmentId}` : "stale-proposal-cards"}
       title={title}
-      description={STALE_PROPOSAL_CARDS_COPY.description}
+      description={m(STALE_PROPOSAL_CARDS_COPY.description)}
       headerAction={
         <div className="flex items-center gap-2">
           <Button
@@ -126,7 +126,7 @@ function EnvironmentStaleProposalCardsContent({
               refresh();
             }}
           >
-            {STALE_PROPOSAL_CARDS_COPY.refresh}
+            {m(STALE_PROPOSAL_CARDS_COPY.refresh)}
           </Button>
           {currentItems.length > 0 ? (
             <Button
@@ -134,7 +134,7 @@ function EnvironmentStaleProposalCardsContent({
               disabled={loading || closing || !canClose || selectedCount === 0}
               onClick={() => void closeSelected()}
             >
-              {staleProposalCloseButtonLabel(selectedCount, closing)}
+              {staleProposalCloseButtonLabel(selectedCount, closing, m)}
             </Button>
           ) : null}
         </div>
@@ -155,18 +155,18 @@ function EnvironmentStaleProposalCardsContent({
       ) : null}
       {!canClose && currentItems.length > 0 ? (
         <div className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-          {STALE_PROPOSAL_CARDS_COPY.readOnly}
+          {m(STALE_PROPOSAL_CARDS_COPY.readOnly)}
         </div>
       ) : null}
       {items === null ? (
         loading ? (
-          <SettingsRow title={STALE_PROPOSAL_CARDS_COPY.loading} />
+          <SettingsRow title={m(STALE_PROPOSAL_CARDS_COPY.loading)} />
         ) : null
       ) : items.length === 0 ? (
-        <SettingsRow title={STALE_PROPOSAL_CARDS_COPY.empty} />
+        <SettingsRow title={m(STALE_PROPOSAL_CARDS_COPY.empty)} />
       ) : (
         items.map((item) => {
-          const { cardTitle, threadTitle } = staleProposalCardTitles(item);
+          const { cardTitle, threadTitle } = staleProposalCardTitles(item, m);
           const checked = !excludedIds.has(item.turnItemId);
           return (
             <label

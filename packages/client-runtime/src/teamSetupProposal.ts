@@ -1,27 +1,33 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   BotTeamSettings,
   TeamSetupProposal,
   WorkflowAnswerTeamSetupProposalInput,
 } from "@t3tools/contracts/workflow";
+import { mSource, msg, type M } from "gt-i18n";
 
 type Maker = BotTeamSettings["makers"][number];
 
 const STATUS = {
-  pending: { label: "Pending review", closed: null },
-  accepted: { label: "Accepted & saved", closed: "This proposal was already accepted." },
-  declined: { label: "Declined", closed: "This proposal was already declined." },
-  superseded: { label: "Superseded by newer proposal", closed: "A newer proposal replaced it." },
+  pending: { label: msg("Pending review"), closed: null },
+  accepted: { label: msg("Accepted & saved"), closed: msg("This proposal was already accepted.") },
+  declined: { label: msg("Declined"), closed: msg("This proposal was already declined.") },
+  superseded: {
+    label: msg("Superseded by newer proposal"),
+    closed: msg("A newer proposal replaced it."),
+  },
 } as const;
 
 const CHECK_MODE_LABEL = {
-  scoped_copy: "In a temporary copy of the project",
-  git_worktree: "In a temporary Git worktree",
-  direct_draft: "In your project folder, only told where the draft is",
+  scoped_copy: msg("In a temporary copy of the project"),
+  git_worktree: msg("In a temporary Git worktree"),
+  direct_draft: msg("In your project folder, only told where the draft is"),
 } as const;
 
-const COORDINATOR_LABEL = { default: "Default (Claude)", "fast-gemini": "Fast (Gemini)" } as const;
+const COORDINATOR_LABEL = {
+  default: msg("Default (Claude)"),
+  "fast-gemini": msg("Fast (Gemini)"),
+} as const;
 
 const TIER_TONE = {
   host_enforced: "strong",
@@ -32,34 +38,50 @@ const TIER_TONE = {
 
 // Quoted where a join would hide a boundary, so different words never read the same.
 const word = (value: string) => (/^$|[\s,"]/u.test(value) ? JSON.stringify(value) : value);
-const list = (values: ReadonlyArray<string>) => values.map(word).join(", ") || "none";
+const list = (values: ReadonlyArray<string>, resolve: M) =>
+  values.map(word).join(", ") ||
+  resolve(msg({ context: "empty list of files or folders in team setup settings" })`none`);
 
-const modelText = (model: Maker["model"]) => {
-  if (model === undefined) return "the default model";
+const modelText = (model: Maker["model"], resolve: M) => {
+  if (model === undefined) return resolve(msg("the default model"));
   const options = (model.options ?? []).map(({ id, value }) => `${id}: ${value}`).join(", ");
   return `${model.instanceId}/${model.model}${options && ` (${options})`}`;
 };
 
-const BOTS_OFF = "Bots are off on this server. Turn them on in its Settings → Labs → Bots.";
+const BOTS_OFF = msg("Bots are off on this server. Turn them on in its Settings → Labs → Bots.");
 
 type Fields = ReadonlyArray<readonly [label: string, text: string]>;
 
 /** Every setting outside the makers, since accepting saves and trusts all of them. */
-const teamFields = ({ coordinator, check, reviewer }: BotTeamSettings): Fields => [
-  ["Coordinator", COORDINATOR_LABEL[coordinator.preset]],
-  ["Check runs", CHECK_MODE_LABEL[check.mode]],
-  ["Check command", [check.command, ...check.args].map(word).join(" ")],
-  ["Check files", list(check.files)],
-  ["Folders copied for the check", check.roots ? list(check.roots) : "not limited"],
-  ["Cross-family reviewer", reviewer.enabled ? "on" : "off"],
-  ["Reviewer runs on", modelText(reviewer.model)],
+const teamFields = ({ coordinator, check, reviewer }: BotTeamSettings, resolve: M): Fields => [
+  [resolve(msg("Coordinator")), resolve(COORDINATOR_LABEL[coordinator.preset])],
+  [resolve(msg("Check runs")), resolve(CHECK_MODE_LABEL[check.mode])],
+  [resolve(msg("Check command")), [check.command, ...check.args].map(word).join(" ")],
+  [resolve(msg("Check files")), list(check.files, resolve)],
+  [
+    resolve(msg("Folders copied for the check")),
+    check.roots ? list(check.roots, resolve) : resolve(msg("not limited")),
+  ],
+  [
+    resolve(msg("Cross-family reviewer")),
+    reviewer.enabled
+      ? resolve(msg({ context: "setting toggle state" })`on`)
+      : resolve(msg({ context: "setting toggle state" })`off`),
+  ],
+  [resolve(msg("Reviewer runs on")), modelText(reviewer.model, resolve)],
 ];
 
-const makerFields = ({ name, job, writeRoots, model }: Maker): Fields => [
-  ["name", name],
-  ["job", job],
-  ["writes in", list(writeRoots)],
-  ["runs on", modelText(model)],
+const makerFields = ({ name, job, writeRoots, model }: Maker, resolve: M): Fields => [
+  [resolve(msg({ context: "bot maker setting field" })`name`), name],
+  [resolve(msg({ context: "bot maker setting field" })`job`), job],
+  [
+    resolve(msg({ context: "bot maker setting field, followed by folder list" })`writes in`),
+    list(writeRoots, resolve),
+  ],
+  [
+    resolve(msg({ context: "bot maker setting field, followed by model name" })`runs on`),
+    modelText(model, resolve),
+  ],
 ];
 
 const changedFields = (before: Fields, after: Fields, prefix = "") =>
@@ -70,35 +92,46 @@ const changedFields = (before: Fields, after: Fields, prefix = "") =>
 
 const makerTitle = ({ id, name }: Maker) => `${name} (${id})`;
 const fieldLines = (fields: Fields) => fields.map(([label, text]) => `${label}: ${text}`);
-const addedMaker = (maker: Maker) =>
-  `Add ${makerTitle(maker)}: ${fieldLines(makerFields(maker).slice(1)).join("; ")}`;
+const addedMaker = (maker: Maker, resolve: M) =>
+  resolve(
+    msg`Add ${{ maker: makerTitle(maker) }}: ${{ details: fieldLines(makerFields(maker, resolve).slice(1)).join("; ") }}`,
+  );
 
-function changeLines(before: BotTeamSettings | null, after: BotTeamSettings) {
+function changeLines(before: BotTeamSettings | null, after: BotTeamSettings, resolve: M) {
   if (before === null) {
     return [
-      "No readable team settings to compare with, so this is the whole team.",
-      ...after.makers.map(addedMaker),
-      ...fieldLines(teamFields(after)),
+      resolve(msg("No readable team settings to compare with, so this is the whole team.")),
+      ...after.makers.map((maker) => addedMaker(maker, resolve)),
+      ...fieldLines(teamFields(after, resolve)),
     ];
   }
   const old = new Map(before.makers.map((maker) => [maker.id, maker]));
   const kept = new Set(after.makers.map(({ id }) => id).filter((id) => old.has(id)));
-  const oldOrder = list([...old.keys()].filter((id) => kept.has(id)));
-  const newOrder = list([...kept]);
+  const oldOrder = list(
+    [...old.keys()].filter((id) => kept.has(id)),
+    resolve,
+  );
+  const newOrder = list([...kept], resolve);
   const lines = [
     ...after.makers.flatMap((maker) => {
       const previous = old.get(maker.id);
       return previous === undefined
-        ? [addedMaker(maker)]
-        : changedFields(makerFields(previous), makerFields(maker), `${makerTitle(maker)} `);
+        ? [addedMaker(maker, resolve)]
+        : changedFields(
+            makerFields(previous, resolve),
+            makerFields(maker, resolve),
+            `${makerTitle(maker)} `,
+          );
     }),
     ...before.makers
       .filter(({ id }) => !kept.has(id))
-      .map((maker) => `Remove ${makerTitle(maker)}`),
-    ...(oldOrder === newOrder ? [] : [`Bot order: ${oldOrder} → ${newOrder}`]),
-    ...changedFields(teamFields(before), teamFields(after)),
+      .map((maker) => resolve(msg`Remove ${{ maker: makerTitle(maker) }}`)),
+    ...(oldOrder === newOrder
+      ? []
+      : [resolve(msg`Bot order: ${{ before: oldOrder }} → ${{ after: newOrder }}`)]),
+    ...changedFields(teamFields(before, resolve), teamFields(after, resolve)),
   ];
-  return lines.length === 0 ? ["No changes to the team settings."] : lines;
+  return lines.length === 0 ? [resolve(msg("No changes to the team settings."))] : lines;
 }
 
 /** What a team setup card shows and allows. The server checks every answer again. */
@@ -110,22 +143,26 @@ export function buildTeamSetupProposalView(
     /** Whether this session may operate the server, which declining needs as well. */
     readonly canAccept: boolean;
     readonly botsEnabled: boolean;
+    readonly resolve?: M;
   },
 ) {
+  const resolve = options.resolve ?? mSource;
   const isInherited = options.currentThreadId !== proposal.originatingThreadId;
+  const status = STATUS[proposal.status];
   const declineDisabledReason =
-    STATUS[proposal.status].closed ??
-    (isInherited ? "Only the original chat can answer this proposal." : null) ??
-    (options.canAccept ? null : "You don't have permission to answer this proposal.");
-  const acceptDisabledReason = declineDisabledReason ?? (options.botsEnabled ? null : BOTS_OFF);
+    (status.closed === null ? null : resolve(status.closed)) ??
+    (isInherited ? resolve(msg("Only the original chat can answer this proposal.")) : null) ??
+    (options.canAccept ? null : resolve(msg("You don't have permission to answer this proposal.")));
+  const acceptDisabledReason =
+    declineDisabledReason ?? (options.botsEnabled ? null : resolve(BOTS_OFF));
   return {
     canAnswer: declineDisabledReason === null,
     isInherited,
     acceptDisabledReason,
     declineDisabledReason,
-    statusLabel: STATUS[proposal.status].label,
-    checkModeLabel: CHECK_MODE_LABEL[proposal.proposedSettings.check.mode],
-    changes: changeLines(proposal.beforeSettings, proposal.proposedSettings),
+    statusLabel: resolve(status.label),
+    checkModeLabel: resolve(CHECK_MODE_LABEL[proposal.proposedSettings.check.mode]),
+    changes: changeLines(proposal.beforeSettings, proposal.proposedSettings, resolve),
     enforcementBadges: proposal.enforcementBadges.map((badge) => ({
       ...badge,
       tone: TIER_TONE[badge.tier],

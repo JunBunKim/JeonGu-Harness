@@ -55,7 +55,8 @@ export function ReviewStatusBadge(props: {
 
 /** The proposal gate's answer for one card's exact hash. */
 export function ProposalGateBadge(props: { readonly gate: OrchestrationV2ProposalGateStatus }) {
-  const { label, tone } = proposalGateStatus(props.gate);
+  const m = useMessages();
+  const { label, tone } = proposalGateStatus(props.gate, m);
   return (
     <Badge
       variant={tone}
