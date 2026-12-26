@@ -29,6 +29,7 @@ import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
+import * as TeamSetupProposals from "../jeongu/TeamSetupProposals.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as IssueService from "../issue/IssueService.ts";
@@ -312,6 +313,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
+  Layer.provide(Layer.succeed(TeamSetupProposals.TeamSetupProposals, {} as never)),
   Layer.provide(layerPeersAndHandoff),
 );
 
@@ -449,6 +451,9 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   it.effect("agent context matches the committed budget", () =>
     Effect.gen(function* () {
       const ordinary = yield* toolsOfferedTo(ordinaryThread);
+      const setup = yield* toolsOfferedTo({ ...ordinaryThread, setupConsultation: true });
+      const added = setup.filter(({ name }) => !ordinary.some((tool) => tool.name === name));
+      expect(added.map(({ name }) => name)).toEqual(["t3_propose_team_settings"]);
       const measured = {
         claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
         codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),

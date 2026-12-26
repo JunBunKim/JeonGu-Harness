@@ -134,6 +134,8 @@ import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { ProposalToolkit } from "./toolkits/proposal/tools.ts";
 import * as ProposalHandlers from "./toolkits/proposal/handlers.ts";
+import { TeamSetupToolkit } from "./toolkits/teamSetup/tools.ts";
+import * as TeamSetupHandlers from "./toolkits/teamSetup/handlers.ts";
 import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
@@ -1746,6 +1748,8 @@ export const layerProposalToolkit = servedToolkitRegistration(
   ProposalHandlers.layer,
 );
 
+const layerTeamSetupToolkit = servedToolkitRegistration(TeamSetupToolkit, TeamSetupHandlers.layer);
+
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -1869,6 +1873,7 @@ export const layerTools = Layer.mergeAll(
   layerHtmlToolkit,
   layerMessageToolkit,
   layerProposalToolkit,
+  layerTeamSetupToolkit,
 );
 
 const enabledWhenFallbackClient = {

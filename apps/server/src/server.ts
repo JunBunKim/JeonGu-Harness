@@ -184,6 +184,7 @@ import * as HumanWorkflowApprovals from "./workflows/HumanWorkflowApprovals.ts";
 import * as WorkflowTeamRoom from "./jeongu/WorkflowTeamRoom.ts";
 import * as BotTeamAcceptance from "./jeongu/BotTeamAcceptance.ts";
 import * as SetupConsultations from "./jeongu/SetupConsultations.ts";
+import * as TeamSetupProposals from "./jeongu/TeamSetupProposals.ts";
 import * as WorkflowTeamSetup from "./jeongu/WorkflowTeamSetup.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
@@ -1045,6 +1046,12 @@ const layerSetupConsultationNeeds = Layer.merge(
   WorkflowTeamSetup.layer,
   WorkflowRolePolicyStore.layer,
 );
+// Proposed from /mcp and answered over WebSocket. Layers memoize by reference, so one instance
+// orders both and shares the team folder's lock.
+const layerTeamSetupProposals = TeamSetupProposals.layer.pipe(
+  Layer.provide(BotTeamAcceptance.layer),
+  Layer.provide(layerSetupConsultationNeeds),
+);
 
 /** The /mcp server, whose OrchestratorMcpService holds a local delegate_task to the policy. */
 export const layerMcpHttpServer = McpHttpServer.layer.pipe(
@@ -1054,6 +1061,7 @@ export const layerMcpHttpServer = McpHttpServer.layer.pipe(
   Layer.provide(ProjectionStoreV2.layer),
   Layer.provide(layerDispatchPolicy),
   Layer.provide(WorkflowRolePolicyStore.layer),
+  Layer.provide(layerTeamSetupProposals),
 );
 
 /** delegate_task to a linked environment, with the policy reader. */
@@ -1090,7 +1098,7 @@ const layerMakeRoutes = Layer.mergeAll(
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer.pipe(
-      Layer.provide(HumanWorkflowApprovals.layer),
+      Layer.provide(HumanWorkflowApprovals.layer.pipe(Layer.provide(layerTeamSetupProposals))),
       Layer.provide(SetupConsultations.layer.pipe(Layer.provide(layerSetupConsultationNeeds))),
       Layer.provide(WorkflowTeamRoom.layer.pipe(Layer.provide(WorkflowRolePolicyStore.layer))),
       Layer.provide(BotTeamAcceptance.layer.pipe(Layer.provideMerge(WorkflowTeamSetup.layer))),

@@ -23,6 +23,8 @@ const PROPOSAL_MUTATION_PATTERNS = [
   /"proposal_card\.record"/u,
   /proposalDecisions/u,
   /proposalReply/u,
+  /"team_setup_proposal\.record"/u,
+  /answerAsPerson/u,
 ] as const;
 
 const scanForProposalMutations = (root: string, label: string): Array<string> =>

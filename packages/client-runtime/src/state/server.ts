@@ -2332,6 +2332,15 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:workflows:allow-setup-advisory",
       tag: WS_METHODS.workflowsAllowSetupAdvisory,
     }),
+    answerTeamSetupProposal: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:answer-team-setup-proposal",
+      tag: WS_METHODS.workflowsAnswerTeamSetupProposal,
+      scheduler: workflowDefinitionScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
+      },
+    }),
     setWorkflowBotPaused: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:set-bot-paused",
       tag: WS_METHODS.workflowsSetBotPaused,

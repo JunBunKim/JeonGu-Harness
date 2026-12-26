@@ -4173,6 +4173,10 @@ const layerWsRpc = (
             humanWorkflowApprovals
               .allowSetupAdvisory(threadId, currentSessionId)
               .pipe(Effect.mapError(toWorkflowRequestError)),
+          [WS_METHODS.workflowsAnswerTeamSetupProposal]: (input) =>
+            humanWorkflowApprovals
+              .answerTeamSetupProposal(input, currentSessionId)
+              .pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsRetireBot]: (input) =>
             botTeams.retireBot(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsRestoreRetiredBot]: (input) =>

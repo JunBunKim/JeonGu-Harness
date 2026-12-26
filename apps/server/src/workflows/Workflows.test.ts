@@ -81,6 +81,7 @@ import {
 } from "./humanWaitBudget.ts";
 import { agent, ask, settleTurn, type TurnEnd } from "./workflowAgent.ts";
 import * as SetupConsultations from "../jeongu/SetupConsultations.ts";
+import * as TeamSetupProposals from "../jeongu/TeamSetupProposals.ts";
 import * as HumanWorkflowApprovals from "./HumanWorkflowApprovals.ts";
 import { runJeonGuMigrations } from "../jeongu/JeonGuMigrations.ts";
 import * as Workflows from "./Workflows.ts";
@@ -4091,6 +4092,7 @@ it.effect("an answer to one asking of a question is not recorded for the next", 
 
 const layerHumanApprovals = HumanWorkflowApprovals.layer.pipe(
   Layer.provide(Layer.succeed(SetupConsultations.SetupConsultations, {} as never)),
+  Layer.provide(Layer.succeed(TeamSetupProposals.TeamSetupProposals, {} as never)),
 );
 
 it.effect("a client is told which asking it answers, and never that a loss counted", () =>

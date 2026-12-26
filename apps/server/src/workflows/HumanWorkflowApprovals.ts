@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as SetupConsultations from "../jeongu/SetupConsultations.ts";
+import * as TeamSetupProposals from "../jeongu/TeamSetupProposals.ts";
 import * as Workflows from "./Workflows.ts";
 
 /** `Act`, refused without a person's session. */
@@ -36,6 +37,10 @@ export class HumanWorkflowApprovals extends Context.Service<
     readonly allowSetupAdvisory: ForPerson<
       SetupConsultations.SetupConsultations["Service"]["allowAdvisory"]
     >;
+    /** Accepting saves the proposed team and trusts its check command on this computer. */
+    readonly answerTeamSetupProposal: ForPerson<
+      TeamSetupProposals.TeamSetupProposals["Service"]["answerAsPerson"]
+    >;
   }
 >()("t3/workflows/HumanWorkflowApprovals") {}
 
@@ -51,9 +56,11 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const workflows = yield* Workflows.Workflows;
     const consultations = yield* SetupConsultations.SetupConsultations;
+    const proposals = yield* TeamSetupProposals.TeamSetupProposals;
     return HumanWorkflowApprovals.of({
       startSetupConsultation: forPerson("startSetupConsultation", consultations.start),
       allowSetupAdvisory: forPerson("allowSetupAdvisory", consultations.allowAdvisory),
+      answerTeamSetupProposal: forPerson("answerTeamSetupProposal", proposals.answerAsPerson),
       answer: Effect.fn("HumanWorkflowApprovals.answer")(function* (input) {
         const sessionId = input.answeredBy.sessionId.trim();
         if (!sessionId) {

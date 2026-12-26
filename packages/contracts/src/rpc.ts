@@ -486,6 +486,8 @@ import {
   WorkflowScanWorkspaceForSetupInput,
   WorkflowScanWorkspaceForSetupResult,
   SetupConsultationSummary,
+  WorkflowAnswerTeamSetupProposalInput,
+  WorkflowAnswerTeamSetupProposalResult,
   WorkflowListSetupConsultationsInput,
   WorkflowSetBotPausedInput,
   WorkflowSetBotPausedResult,
@@ -779,6 +781,7 @@ export const WS_METHODS = {
   workflowsStartSetupConsultation: "workflows.startSetupConsultation",
   workflowsListSetupConsultations: "workflows.listSetupConsultations",
   workflowsAllowSetupAdvisory: "workflows.allowSetupAdvisory",
+  workflowsAnswerTeamSetupProposal: "workflows.answerTeamSetupProposal",
   workflowsRetireBot: "workflows.retireBot",
   workflowsRestoreRetiredBot: "workflows.restoreRetiredBot",
 
@@ -2825,6 +2828,15 @@ const WsWorkflowsAllowSetupAdvisoryRpc = Rpc.make(WS_METHODS.workflowsAllowSetup
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsAnswerTeamSetupProposalRpc = Rpc.make(
+  WS_METHODS.workflowsAnswerTeamSetupProposal,
+  {
+    payload: WorkflowAnswerTeamSetupProposalInput,
+    success: WorkflowAnswerTeamSetupProposalResult,
+    error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsWorkflowsRetireBotRpc = Rpc.make(WS_METHODS.workflowsRetireBot, {
   payload: WorkflowRetireBotInput,
   success: WorkflowRetireBotResult,
@@ -3105,6 +3117,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsStartSetupConsultationRpc,
   WsWorkflowsListSetupConsultationsRpc,
   WsWorkflowsAllowSetupAdvisoryRpc,
+  WsWorkflowsAnswerTeamSetupProposalRpc,
   WsWorkflowsRetireBotRpc,
   WsWorkflowsRestoreRetiredBotRpc,
   WsScheduledTasksSubscribeRpc,

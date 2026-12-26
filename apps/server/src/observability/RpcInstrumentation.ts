@@ -144,6 +144,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.workflowsStartSetupConsultation]: "workflows",
   [WS_METHODS.workflowsListSetupConsultations]: "workflows",
   [WS_METHODS.workflowsAllowSetupAdvisory]: "workflows",
+  [WS_METHODS.workflowsAnswerTeamSetupProposal]: "workflows",
   [WS_METHODS.workflowsRetireBot]: "workflows",
   [WS_METHODS.workflowsRestoreRetiredBot]: "workflows",
   [WS_METHODS.scheduledTasksSubscribe]: "scheduledTasks",
