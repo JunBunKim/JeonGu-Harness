@@ -28,6 +28,11 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
+import {
+  botCheckoutPage,
+  planBotCheckoutReturn,
+  readAddressBotScope,
+} from "../components/jeongu/botCheckout";
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
@@ -464,7 +469,11 @@ export function useThreadActions() {
     return resolveThreadRouteRef(currentRouteParams);
   };
 
-  const unarchiveThread = async (target: ScopedThreadRef, opts: { navigate?: boolean } = {}) => {
+  const unarchiveThread = async (
+    target: ScopedThreadRef,
+    /** `scope` is the Bot project whose sidebar the thread reopens in. */
+    opts: { navigate?: boolean; scope?: string | undefined } = {},
+  ) => {
     ThreadUndo.invalidate("archive", scopedThreadKey(target));
     const requestingRouteHref = router.state.location.href;
     const result = await unarchiveThreadMutation({
@@ -483,6 +492,7 @@ export function useThreadActions() {
         router.navigate({
           to: "/$environmentId/$threadId",
           params: buildThreadRouteParams(target),
+          search: { scope: opts.scope },
         }),
       );
     }
@@ -508,6 +518,12 @@ export function useThreadActions() {
     const shouldNavigateToDraft =
       currentRouteThreadRef?.threadId === threadRef.threadId &&
       currentRouteThreadRef.environmentId === threadRef.environmentId;
+    const projectRef = scopeProjectRef(thread.environmentId, thread.projectId);
+    // Read first: the missing-thread redirect can replace the address before the reply.
+    const scope = readAddressBotScope(router);
+    const openNewThread = scope
+      ? planBotCheckoutReturn(router, scope, projectRef, (ref) => handleNewThread(ref, { scope }))
+      : () => handleNewThread(readNewThreadProjectRef(projectRef));
     let navigatedDuringArchive = false;
     // The missing-thread redirect can replace this entry before the reply arrives; any other
     // history action while the archive is pending is the user's own choice, which must win.
@@ -533,16 +549,12 @@ export function useThreadActions() {
     showThreadUndoNotice({
       action: "Archived",
       claim: action,
-      undo: () => unarchiveThread(threadRef, { navigate: shouldNavigateToDraft }),
+      undo: () => unarchiveThread(threadRef, { navigate: shouldNavigateToDraft, scope }),
       failureTitle: msg("Failed to undo archive"),
     });
 
     if (shouldNavigateToDraft && !navigatedDuringArchive) {
-      const navigationResult = await settlePromise(() =>
-        handleNewThread(
-          readNewThreadProjectRef(scopeProjectRef(thread.environmentId, thread.projectId)),
-        ),
-      );
+      const navigationResult = await settlePromise(openNewThread);
       if (navigationResult._tag === "Failure") {
         return navigationResult;
       }
@@ -778,6 +790,10 @@ export function useThreadActions() {
     const shouldNavigateToFallback =
       currentRouteThreadRef?.threadId === threadRef.threadId &&
       currentRouteThreadRef.environmentId === threadRef.environmentId;
+    const scope = readAddressBotScope(router);
+    const botPage = scope
+      ? botCheckoutPage(scope, scopeProjectRef(threadRef.environmentId, thread.projectId))
+      : null;
     const fallbackThreadId = getFallbackThreadIdAfterDelete({
       threads,
       deletedThreadId: threadRef.threadId,
@@ -837,9 +853,10 @@ export function useThreadActions() {
               params: buildThreadRouteParams(
                 scopeThreadRef(fallbackThread.environmentId, fallbackThread.id),
               ),
+              search: { scope },
               replace: true,
             })
-          : router.navigate({ to: "/", replace: true }),
+          : router.navigate({ ...(botPage ?? { to: "/" }), replace: true }),
       );
     }
 

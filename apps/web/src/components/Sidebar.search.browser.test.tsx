@@ -3,7 +3,9 @@ import {
   BearerConnectionTarget,
 } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import type * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -12,14 +14,18 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
+import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { environmentCatalog } from "~/connection/catalog";
 import * as primaryAuth from "~/environments/primary/auth";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useSearchQueryHistoryStore } from "~/searchQueryHistoryStore";
 import { serverEnvironment } from "~/state/server";
+import { environmentSession } from "~/state/session";
 import { environmentShell, environmentSnapshotAtom } from "~/state/shell";
 import { useUiStateStore } from "~/uiStateStore";
 import {
+  answerRpc,
+  CODEX_PROVIDER,
   ENVIRONMENT_ID,
   installFakeEnvironment,
   threadWithHistory,
@@ -182,11 +188,26 @@ it("widens the header icon buttons' touch targets without covering each other", 
   expect(hit(edge.right - 2, edge.top + edge.height / 2)).toBe(projects);
 });
 
-it("never moves a Bot project to another computer while its own is away", async () => {
-  using stack = new DisposableStack();
+const projectKey = "github.com/acme/render";
+const laptop = EnvironmentId.make("laptop");
+
+/** Opens the first of `threads` in its Bot project, with a second computer connected. */
+async function openBotProject(
+  stack: AsyncDisposableStack,
+  {
+    threads = [first],
+    laptopThreads = true,
+    laptopProviders,
+    ...server
+  }: Parameters<typeof installFakeEnvironment>[1] & {
+    readonly threads?: ReadonlyArray<typeof first>;
+    readonly laptopThreads?: boolean;
+    readonly laptopProviders?: ReadonlyArray<unknown>;
+  } = {},
+) {
   const ui = useUiStateStore.getState();
   stack.defer(() => useUiStateStore.setState(ui, true));
-  stack.use(installFakeEnvironment([first], { settings: { botsEnabled: true } }));
+  stack.use(installFakeEnvironment(threads, { settings: { botsEnabled: true }, ...server }));
   stack.use(
     vi
       .spyOn(primaryAuth, "resolveInitialServerAuthGateState")
@@ -194,10 +215,8 @@ it("never moves a Bot project to another computer while its own is away", async 
   );
 
   // The fake server is the project's computer. A laptop with a project of its own stays connected.
-  const laptop = EnvironmentId.make("laptop");
   const studioOnline = Atom.make(true).pipe(Atom.keepAlive);
   const laptopHasCheckout = Atom.make(false).pipe(Atom.keepAlive);
-  const projectKey = "github.com/acme/render";
   const repositoryIdentity = {
     canonicalKey: projectKey,
     locator: {
@@ -239,8 +258,14 @@ it("never moves a Bot project to another computer while its own is away", async 
   replaceRead(environmentCatalog.stateAtom(laptop), () =>
     AsyncResult.success({ ...AVAILABLE_CONNECTION_STATE, phase: "connected" as const }),
   );
-  replaceRead(serverEnvironment.configValueAtom(laptop), (get) =>
-    get(serverEnvironment.configValueAtom(ENVIRONMENT_ID)),
+  replaceRead(serverEnvironment.configValueAtom(laptop), (get) => {
+    const config = get(serverEnvironment.configValueAtom(ENVIRONMENT_ID));
+    return config && laptopProviders
+      ? { ...config, providers: laptopProviders as typeof config.providers }
+      : config;
+  });
+  replaceRead(environmentSession.sessionStateAtom(laptop), (get) =>
+    get(environmentSession.sessionStateAtom(ENVIRONMENT_ID)),
   );
   replaceRead(environmentSnapshotAtom(ENVIRONMENT_ID), (get, original) => {
     const snapshot = original(get);
@@ -263,7 +288,7 @@ it("never moves a Bot project to another computer while its own is away", async 
           workspaceRoot: "/workspace/laptop-project",
           repositoryIdentity: get(laptopHasCheckout) ? repositoryIdentity : null,
         })),
-        threads: snapshot.threads.map((thread) => ({
+        threads: (laptopThreads ? snapshot.threads : []).map((thread) => ({
           ...thread,
           id: ThreadId.make("laptop-thread"),
           projectId: ProjectId.make("laptop-project"),
@@ -277,8 +302,15 @@ it("never moves a Bot project to another computer while its own is away", async 
 
   await page.viewport(1400, 900);
   const scope = encodeURIComponent(projectKey);
-  await using app = await openApp(`/${ENVIRONMENT_ID}/${first.id}?scope=${scope}`);
+  const app = stack.use(await openApp(`/${ENVIRONMENT_ID}/${threads[0]!.id}?scope=${scope}`));
   const sidebar = app.getByRole("navigation", { name: "Threads", exact: true });
+  return { app, sidebar, studioOnline, studioShell, laptopHasCheckout, classicScope };
+}
+
+it("never moves a Bot project to another computer while its own is away", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { app, sidebar, studioOnline, studioShell, laptopHasCheckout, classicScope } =
+    await openBotProject(stack);
   const thread = sidebar.getByText(first.title);
   const newThread = sidebar.getByRole("button", { name: "New thread", exact: true });
   const offline = sidebar.getByText(/^This project is offline\./);
@@ -341,6 +373,116 @@ it("never moves a Bot project to another computer while its own is away", async 
       search: { scope: projectKey },
     }),
   );
-  await expect.element(sidebar.getByText("Choose a computer to see its bots")).toBeVisible();
+  await expect.element(sidebar.getByText("This checkout is disconnected.")).toBeVisible();
   await expectMenu(false);
+});
+
+/** Waits for the address to show `expected`. A draft counts as the computer it starts on. */
+const expectPlace = (
+  router: Awaited<ReturnType<typeof openApp>>["router"],
+  expected: { readonly at: string; readonly search: object },
+) =>
+  vi.waitFor(() => {
+    const { pathname, search } = router.state.location;
+    const draftId = /^\/draft\/(.+)$/.exec(pathname)?.[1];
+    const draft =
+      draftId && useComposerDraftStore.getState().getDraftSession(DraftId.make(draftId));
+    expect({ at: draft ? `draft on ${draft.environmentId}` : pathname, search }).toEqual(expected);
+  });
+
+const botProjectPage = {
+  at: `/bots/${encodeURIComponent(projectKey)}`,
+  search: { env: ENVIRONMENT_ID, root: "/workspace/render" },
+};
+
+// The laptop has the same project and the only ready provider, which an ordinary thread moves to.
+async function openTwoCheckouts(stack: AsyncDisposableStack, threads: ReadonlyArray<typeof first>) {
+  let disconnectOn: string | null = null;
+  const opened = await openBotProject(stack, {
+    threads,
+    laptopThreads: false,
+    providers: [],
+    laptopProviders: [CODEX_PROVIDER],
+    acceptCommands: true,
+    holdCommand: ({ type }) => {
+      if (type === disconnectOn) appAtomRegistry.set(opened.studioOnline, false);
+      return false;
+    },
+  });
+  await act(() => appAtomRegistry.set(opened.laptopHasCheckout, true));
+  return {
+    ...opened,
+    /** Picks `item` on the open thread; with `disconnects`, its computer drops while it answers. */
+    pick: async (item: RegExp, disconnects?: string) => {
+      disconnectOn = disconnects ?? null;
+      await opened.sidebar.getByText(threads[0]!.title).click({ button: "right" });
+      await page.getByRole("menuitem", { name: item }).click();
+    },
+  };
+}
+
+const botDraft = { at: `draft on ${ENVIRONMENT_ID}`, search: { scope: projectKey } };
+
+// Settled, archived and deleted rows stay that way for the rest of the file, so each case has its own thread.
+it.each([
+  { ends: "in a new thread there", name: "settle-connected", expected: botDraft },
+  {
+    ends: "on the project page once that computer is away",
+    name: "settle-away",
+    disconnects: "thread.settle",
+    expected: botProjectPage,
+  },
+])("settling a Bot project's last thread ends $ends", async ({ name, disconnects, expected }) => {
+  await using stack = new AsyncDisposableStack();
+  const { app, pick } = await openTwoCheckouts(stack, [threadWithHistory(name, 1)]);
+  await pick(/^Settle/, disconnects);
+  await expectPlace(app.router, expected);
+});
+
+it.each([
+  { from: "a new thread there", name: "archive-connected", expected: botDraft },
+  {
+    from: "the project page once that computer is away",
+    name: "archive-away",
+    disconnects: "thread.archive",
+    expected: botProjectPage,
+  },
+])("Undo of an archive in a Bot project returns from $from", async (scenario) => {
+  await using stack = new AsyncDisposableStack();
+  const thread = threadWithHistory(scenario.name, 1);
+  const { app, sidebar, studioOnline, pick } = await openTwoCheckouts(stack, [thread]);
+  await pick(/^Archive/, scenario.disconnects);
+  await expectPlace(app.router, scenario.expected);
+
+  await act(() => appAtomRegistry.set(studioOnline, true));
+  await sidebar.getByRole("button", { name: /undo$/i }).click();
+  await expectPlace(app.router, {
+    at: `/${ENVIRONMENT_ID}/${thread.id}`,
+    search: { scope: projectKey },
+  });
+});
+
+it.each([
+  {
+    name: "another thread",
+    threads: [threadWithHistory("delete-first", 1), second],
+    expected: { at: `/${ENVIRONMENT_ID}/${second.id}`, search: { scope: projectKey } },
+  },
+  {
+    name: "the project page",
+    threads: [threadWithHistory("delete-only", 1)],
+    expected: botProjectPage,
+  },
+])("deleting in a Bot project falls back to $name in its scope", async ({ threads, expected }) => {
+  await using stack = new AsyncDisposableStack();
+  // A delete first asks which agent sessions to stop.
+  stack.use(
+    answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, () =>
+      Effect.succeed({ providerSessions: [] }),
+    ),
+  );
+  const { app, pick } = await openTwoCheckouts(stack, threads);
+  await pick(/^Delete/);
+  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+  await expectPlace(app.router, expected);
 });
