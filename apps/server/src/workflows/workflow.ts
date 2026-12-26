@@ -990,6 +990,8 @@ export interface WorkflowDefinition<P = never, A = unknown> {
   readonly "~types"?: { readonly payload: (payload: P) => void; readonly returns: A };
   readonly name: string;
   readonly version: number;
+  /** It ships inside the app. Set as it loads: no file can define one. */
+  readonly builtIn?: true;
   readonly payload: Schema.Codec<unknown, unknown>;
   readonly returns: Schema.Codec<unknown, unknown>;
   /** How long a paused run rests before it is resumed by itself, per pause in a row. */
@@ -1088,6 +1090,7 @@ const invokeAs = Effect.fn("workflow.invoke")(function* <P, A>(
 const PLACE_PREFIX = "@pool:";
 /** The step `onEnd` runs as. */
 export const END_STEP = "onEnd";
+export const END_TRIES = 5;
 const END_RETRY: StepRetry = { times: 3, schedule: Schedule.exponential("2 seconds") };
 
 const DEFAULT_RESUME_AFTER: ReadonlyArray<Duration.Input> = [
@@ -1185,8 +1188,10 @@ const definitionOf = <P, PI, A, AI, EndError>(
   body,
 });
 
-export const engineTag = (definition: Pick<WorkflowDefinition, "name" | "version">) =>
-  `${definition.name}@${definition.version}`;
+/** Ends the tag of a built-in's runs. A file's tag ends in its version, so no run of a file has it. */
+export const BUILT_IN_TAG = "/built-in";
+export const engineTag = (definition: Pick<WorkflowDefinition, "name" | "version" | "builtIn">) =>
+  `${definition.name}@${definition.version}${definition.builtIn === true ? BUILT_IN_TAG : ""}`;
 
 const Outcome = Schema.Struct({
   outcome: Schema.Literals(["completed", "stopped", "skipped"]),

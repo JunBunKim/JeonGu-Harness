@@ -32,8 +32,11 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerConfig from "../config.ts";
+import { refuseProjectTeam } from "../jeongu/botsGate.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
+import * as BuiltIn from "./builtIn.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
@@ -340,7 +343,24 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   >,
   where: string,
   kept: Effect.Effect<boolean>,
+  builtIns: ReadonlyArray<BuiltIn.BuiltInWorkflow> = [],
 ) {
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const builtInNames = new Set(builtIns.map((workflow) => workflow.name));
+  const mayStart: typeof BuiltIn.MayStart.Service = (name, options) =>
+    builtInNames.has(name)
+      ? BuiltIn.isStartedByApp(options)
+        ? Effect.void
+        : new Workflows.WorkflowInputError({
+            problem: `${name} is built into JeonGu, and only JeonGu itself starts it.`,
+          })
+      : refuseProjectTeam(name).pipe(
+          Effect.provideService(ProjectStore.ProjectStoreV2, projects),
+          Effect.provideService(SqlClient.SafeIntegers, false),
+          Effect.mapError(
+            ({ problem, cause }) => new Workflows.WorkflowInputError({ problem, cause }),
+          ),
+        );
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const target = path.resolve(where);
@@ -348,7 +368,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   const directory = single ? path.dirname(target) : target;
   yield* Effect.ignore(fileSystem.makeDirectory(directory, { recursive: true }));
   const outer = yield* Scope.Scope;
-  const services = yield* Effect.context<R | Path.Path>();
+  const services = Context.add(yield* Effect.context<R | Path.Path>(), BuiltIn.MayStart, mayStart);
 
   // One reload at a time, and callers during one wait for the engine that comes out of it.
   const lock = yield* Semaphore.make(1);
@@ -369,6 +389,8 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
   /** The last version of each file that loaded, which runs while a newer one does not. */
   const good = new Map<string, ReadonlyArray<WorkflowDefinition>>();
+  /** What a built-in is kept under among them once it is needed. No file can have such a name. */
+  const builtInKey = (workflow: string) => `${workflow}/built-in`;
   /** Files that loaded or went away since, kept apart until the change as a whole is taken. */
   const pending = new Map<string, ReadonlyArray<WorkflowDefinition> | null>();
   const broken = new Map<string, WorkflowDefinitionProblem>();
@@ -430,7 +452,8 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     function* (definitions: ReadonlyArray<WorkflowDefinition>) {
       const next = Deferred.makeUnsafe<Workflows.Workflows["Service"]>();
       ready = next;
-      const previous = running;
+      // At startup nothing ran, and a file the engine cannot start must not keep a built-in down.
+      const previous = running.length > 0 ? running : [...good.values()].flat();
       if (engineScope !== undefined) yield* Scope.close(engineScope, Exit.void);
       engineScope = undefined;
       running = [];
@@ -471,6 +494,10 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     running.length === 0
       ? Effect.succeed(lastUnfinished)
       : Effect.flatMap(Deferred.await(ready), (service) => service.unfinished).pipe(
+          // No file can bring back a version of a built-in, nor one of a name a built-in took.
+          Effect.map((runs) =>
+            runs.filter((run) => run.builtIn !== true && !builtInNames.has(run.workflow)),
+          ),
           Effect.tap((runs) =>
             Effect.sync(() => {
               lastUnfinished = runs;
@@ -489,6 +516,11 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     const helpers = [...imports].toSorted();
     if (definitions._tag === "Failure") {
       return { problem: loadProblem(definitions.failure, from, name), helpers } as const;
+    }
+    const taken = definitions.success.find((one) => one.builtIn || builtInNames.has(one.name));
+    if (taken !== undefined) {
+      const message = `${taken.name} is built into JeonGu, so no file can define it. Give this workflow another name.`;
+      return { problem: { message, file: name }, helpers } as const;
     }
     // Alone and with no runs to keep, a file can only be wrong by defining a version twice.
     const twice = definitionProblems([{ name, definitions: definitions.success }], [])[0];
@@ -636,9 +668,16 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
   });
 
+  for (const workflow of builtIns) {
+    if (!(yield* BuiltIn.isStillNeeded(workflow))) continue;
+    yield* BuiltIn.loadBuiltIn(workflow).pipe(
+      Effect.map((versions) => good.set(builtInKey(workflow.name), versions)),
+      Effect.catch((error) => Effect.logWarning("A built-in workflow was not loaded", error)),
+    );
+  }
   yield* lock.withPermits(1)(reload());
   // No file defines anything yet, though runs kept from before may still be read.
-  if (!(yield* Deferred.isDone(ready))) yield* boot([]);
+  if (!(yield* Deferred.isDone(ready))) yield* boot([...good.values()].flat());
 
   // The folder, not a file: an editor that saves by renaming replaces the file it was watching.
   // Its subfolders too, where shared helpers live, so a helper edit alone reaches the rescan.
@@ -693,6 +732,21 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     Effect.forkIn(outer),
   );
 
+  /** Runs `workflow` beside what the files define, from its first start on. */
+  const bringUp = Effect.fn("WorkflowRuntime.bringUp")(
+    function* (workflow: BuiltIn.BuiltInWorkflow) {
+      if (good.has(builtInKey(workflow.name))) return;
+      const versions = yield* BuiltIn.loadBuiltIn(workflow);
+      const failed = yield* boot([...versions, ...[...good.values()].flat()]);
+      yield* report;
+      if (failed !== null) return yield* new Workflows.WorkflowInputError({ problem: failed });
+      good.set(builtInKey(workflow.name), versions);
+    },
+    // Cut off between the two, the engine would run what this runtime does not know of.
+    Effect.uninterruptible,
+    lock.withPermits(1),
+  );
+
   const current = Effect.suspend(() => Deferred.await(ready));
   // A watcher outlives the engine it began on: each reload hands it the next one's stream.
   const followed = <A>(pick: (service: Workflows.Workflows["Service"]) => Stream.Stream<A>) =>
@@ -703,6 +757,12 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
   const service = Workflows.Workflows.of({
     start: Effect.fn("Workflows.start")(function* (...input) {
+      const [name, , options] = input;
+      const workflow = builtIns.find((candidate) => candidate.name === name);
+      if (workflow !== undefined && !good.has(builtInKey(name))) {
+        // The engine asks this too, but there may be none up yet.
+        yield* Effect.andThen(mayStart(name, options), bringUp(workflow));
+      }
       return yield* (yield* current).start(...input);
     }),
     signal: Effect.fn("Workflows.signal")(function* (...input) {
@@ -1096,6 +1156,7 @@ export const layer = Layer.effectContext(
           Effect.map((rows) => rows.length > 0),
           Effect.orElseSucceed(() => true),
         ),
+        BuiltIn.builtInWorkflows,
       ),
       where,
     );

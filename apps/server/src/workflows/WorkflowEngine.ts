@@ -60,12 +60,15 @@ import {
   nextScheduledRunAt,
   rezonedFixedTimeSlot,
 } from "../scheduledTasks/Schedule.ts";
+import { MayStart } from "./builtIn.ts";
 import { currentScheduleId } from "./triggers.ts";
 import { constantTimeEquals } from "../scheduledTasks/webhookVerification.ts";
 import {
   answerStamped,
   askRequestMeta,
+  BUILT_IN_TAG,
   END_STEP,
+  END_TRIES,
   type EngineWorkflow,
   engineTag,
   engineWorkflow,
@@ -123,7 +126,6 @@ interface Sent {
   readonly runs: Map<string, string>;
   readonly questions: Map<string, { runId: string; name: string; text: string }>;
 }
-const END_TRIES = 5;
 // How long a cancelled run's cleanup rests after each failed try before the sweep tries again.
 const END_AFTER = ["5 minutes", "20 minutes", "80 minutes", "5 hours"] as const;
 // An ended run's engine journal only answers replays that will not come; the run's own rows stay.
@@ -163,6 +165,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const scope = yield* Scope.Scope;
   const agents = yield* WorkflowAgents;
+  const mayStart = yield* MayStart;
   const stopTurn = plain(agents.interrupt);
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
@@ -236,6 +239,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     startedAt: row.started_at,
     updatedAt: row.updated_at,
     endedAt: row.ended_at,
+    ...(row.ended_at === null &&
+      row.status !== "paused" &&
+      !byTag.has(row.engine_tag) &&
+      row.engine_tag.endsWith(BUILT_IN_TAG) && {
+        status: "waiting",
+        detail: `version ${row.version} of ${row.workflow}, which this JeonGu does not have`,
+      }),
   });
   const requireRun = Effect.fn("WorkflowEngine.requireRun")(function* (runId: string) {
     const row = yield* store.run(runId);
@@ -263,7 +273,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   // The engine would replay a paused run for the wake and run its failed step again unasked. The
   // claim keeps the value, and the resume sends it.
   const wake = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) {
-    if (resuming.has(wait.run_id) || (yield* store.run(wait.run_id))?.status === "paused") return;
+    if (resuming.has(wait.run_id)) return;
+    const run = yield* store.run(wait.run_id);
+    // Sent while its version is missing, a wake fails for good. The sweep sends it once that is back.
+    if (run?.status === "paused" || (run !== undefined && !byTag.has(run.engine_tag))) return;
     // Resumed, but held back until it has its places again: the resume sends the wake.
     if (yield* store.placesReturning(wait.run_id)) return;
     yield* send(wait, value);
@@ -363,6 +376,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
 
   const start: Workflows["Service"]["start"] = Effect.fn("Workflows.start")(
     function* (name, input, options) {
+      // A schedule starts runs on the engine's fiber, which reads BigInts; this check must not.
+      yield* mayStart(name, options).pipe(Effect.provideService(SqlClient.SafeIntegers, false));
       // A parent written against one version of a child must not get another one's payload.
       const found =
         options.version === undefined
@@ -380,6 +395,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // A key is one run of the workflow: the engine's own id also counts the version, so a
       // start after a new version would otherwise begin the same work again.
       const other = Effect.fnUntraced(function* (earlier: WorkflowStore.RunRow) {
+        const ofBuiltIn = earlier.engine_tag.endsWith(BUILT_IN_TAG);
+        if ((definition.builtIn === true) !== ofBuiltIn) {
+          const other = ofBuiltIn ? "built-in workflow" : "workflow file";
+          const problem = `Run ${earlier.run_id} of a ${other} named ${name} has this key already.`;
+          return yield* new WorkflowInputError({ problem });
+        }
         if (
           options.parent !== undefined &&
           (earlier.parent_run_id !== options.parent.runId ||
@@ -1806,10 +1827,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     // A cancelled run whose cleanup has not worked yet still needs its version to run it.
     unfinished: Effect.map(
       Effect.all([store.unfinished, store.runsToEnd(END_STEP, END_TRIES, endTags)]),
-      ([open, ending]) => [
-        ...open,
-        ...ending.map((row) => ({ workflow: row.workflow, version: Number(row.version) })),
-      ],
+      ([open, ending]) =>
+        [...open, ...ending].map((row) => ({
+          workflow: row.workflow,
+          version: Number(row.version),
+          ...(row.engine_tag.endsWith(BUILT_IN_TAG) && { builtIn: true as const }),
+        })),
     ),
     deliver,
     signal,
@@ -2010,7 +2033,13 @@ export const layer = (
             // Merged so the sweep can prune ended runs' journals from the same storage. Shard locks
             // stay in memory: the server ownership lock already keeps other processes off this
             // database, and a slow SQL lock refresh would otherwise interrupt every running step.
-            Layer.provideMerge(SingleRunner.layer({ runnerStorage: "memory" })),
+            Layer.provideMerge(
+              SingleRunner.layer({
+                runnerStorage: "memory",
+                // With a limit, a run whose version is missing for longer never goes on again.
+                shardingConfig: { entityRegistrationTimeout: Duration.infinity },
+              }),
+            ),
           ),
     ),
     Layer.provide(Layer.succeed(SqlClient.SafeIntegers, true)),
