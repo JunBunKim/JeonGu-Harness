@@ -148,10 +148,12 @@ it("lets text sent in Interrogate answer only the approvals of a turn that start
       { runId: "run", rootNodeId: "root-interrogate", startedModes: { interactionMode: "plan" } },
     ],
   } as never);
-  const answered = (mode: "default" | "plan") =>
-    approvalsAnsweredByText(approvals, mode).map(({ requestId }) => requestId);
+  const answered = (mode: "default" | "plan", shown = approvals) =>
+    approvalsAnsweredByText(shown, mode).map(({ requestId }) => requestId);
   expect(answered("default")).toEqual(asked);
-  expect(answered("plan")).toEqual(["interrogate"]);
+  // The card shows the Guarded approval, so text must not decline the one behind it.
+  expect(answered("plan")).toEqual([]);
+  expect(answered("plan", approvals.slice(1))).toEqual(["interrogate"]);
 });
 
 describe("pruning resolved user input drafts", () => {

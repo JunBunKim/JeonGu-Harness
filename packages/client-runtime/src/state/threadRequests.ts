@@ -47,8 +47,9 @@ export async function sendApprovalFeedback(
 }
 
 /**
- * The open approvals that typed text declines. A message sent in Interrogate waits for a turn that
- * can still edit files, so text leaves that turn's approvals open.
+ * The open approvals that typed text declines, given the list whose first entry the card shows. A
+ * message sent in Interrogate waits for a turn that can still edit files, so text leaves that turn's
+ * approvals open, and it never skips one on the card to decline another behind it.
  */
 export function approvalsAnsweredByText<
   Approval extends Pick<ThreadPendingApproval, "askedInInterrogate">,
@@ -56,9 +57,10 @@ export function approvalsAnsweredByText<
   approvals: ReadonlyArray<Approval>,
   interactionMode: ProviderInteractionMode | undefined,
 ): ReadonlyArray<Approval> {
-  return interactionMode === "plan"
+  if (interactionMode !== "plan") return approvals;
+  return approvals[0]?.askedInInterrogate
     ? approvals.filter((approval) => approval.askedInInterrogate)
-    : approvals;
+    : [];
 }
 
 /** Declines every approval a redirect replaces; any one still pending would block the agent. */
