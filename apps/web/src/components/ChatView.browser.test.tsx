@@ -73,6 +73,7 @@ import {
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
 import { act, stubGlobal } from "../../test/render";
@@ -832,17 +833,65 @@ const pickInterrogate = async () => {
   await expect.element(page.getByText("Interrogate", { exact: true }).first()).toBeVisible();
 };
 const userCommands = () => dispatchedCommands().filter(({ type }) => type !== "thread.visit");
+const heldRun = (thread: FakeThread) => ({
+  ...thread.runs[0]!,
+  id: RunId.make("queued-run"),
+  ordinal: 2,
+  userMessageId: MessageId.make("queued-user"),
+  status: "queued" as const,
+  queueHeld: true,
+  startedAt: null,
+  completedAt: null,
+});
+let pushedEvents = 0;
+const pushTo = (thread: FakeThread, type: string, payload: object) =>
+  pushThreadEvent({
+    id: EventId.make(`pushed-event-${++pushedEvents}`),
+    type,
+    threadId: thread.id,
+    occurredAt: thread.items[0]!.updatedAt,
+    payload,
+  } as never);
+/** Node "read" belongs to a turn that started in Interrogate; any other node counts as Guarded. */
+const pushInterrogateNode = (thread: FakeThread) => {
+  const runId = thread.runs[0]!.id;
+  const startedModes = { interactionMode: "plan" };
+  pushTo(thread, "run-attempt.created", { id: "a", runId, rootNodeId: "root", startedModes });
+  pushTo(thread, "node.updated", { id: "read", runId, rootNodeId: "root" });
+};
+const pushApproval = (thread: FakeThread, node: string, ordinal: number, takesReason = true) => {
+  const requestId = RuntimeRequestId.make(`${node}-approval`);
+  pushTo(thread, "turn-item.updated", {
+    ...thread.items[0],
+    id: TurnItemId.make(`${node}-item`),
+    ordinal,
+    type: "approval_request",
+    status: "running",
+    requestId,
+    requestKind: "file-change",
+    prompt: `May I ${node}?`,
+  });
+  pushTo(thread, "runtime-request.updated", {
+    id: requestId,
+    nodeId: node,
+    providerTurnId: null,
+    nativeRequestRef: null,
+    kind: "file-change",
+    status: "pending",
+    responseCapability: {
+      type: "live",
+      providerSessionId: "session",
+      supportsFeedback: takesReason,
+    },
+    createdAt: thread.items[0]!.updatedAt,
+    resolvedAt: null,
+  });
+};
 
 it("a message sent in Interrogate waits behind a Guarded turn and leaves every approval open", async () => {
   const history = threadWithHistory("interrogate-approval", 1);
   const run = { ...history.runs[0]!, status: "starting" as const, completedAt: null };
-  const queued = {
-    ...run,
-    id: RunId.make("queued-run"),
-    ordinal: 2,
-    userMessageId: MessageId.make("queued-user"),
-    status: "queued" as const,
-  };
+  const queued = { ...heldRun(history), queueHeld: false };
   const thread = { ...history, runs: [run, queued] };
   using _environment = installFakeEnvironment([thread], { acceptCommands: true });
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
@@ -851,53 +900,11 @@ it("a message sent in Interrogate waits behind a Guarded turn and leaves every a
   await pickInterrogate();
   await expect.element(sendNow).not.toBeInTheDocument();
 
-  const [item] = thread.items;
-  let events = 0;
-  const push = (type: string, payload: object) =>
-    pushThreadEvent({
-      id: EventId.make(`event-${++events}`),
-      type,
-      threadId: thread.id,
-      occurredAt: item!.updatedAt,
-      payload,
-    } as never);
-  push("run.updated", { ...run, status: "running" });
-  // Only the second approval comes from a turn that started in Interrogate.
-  push("run-attempt.created", {
-    id: "read-attempt",
-    runId: run.id,
-    rootNodeId: "read-root",
-    startedModes: { interactionMode: "plan" },
-  });
-  push("node.updated", { id: "read", runId: run.id, rootNodeId: "read-root" });
-  for (const [ordinal, name, prompt] of [
-    [2, "write", "Write notes.md?"],
-    [3, "read", "Read notes.md?"],
-  ] as const) {
-    const requestId = RuntimeRequestId.make(`${name}-approval`);
-    push("turn-item.updated", {
-      ...item,
-      id: TurnItemId.make(`${name}-item`),
-      ordinal,
-      type: "approval_request",
-      status: "running",
-      requestId,
-      requestKind: "file-change",
-      prompt,
-    });
-    push("runtime-request.updated", {
-      id: requestId,
-      nodeId: name,
-      providerTurnId: null,
-      nativeRequestRef: null,
-      kind: "file-change",
-      status: "pending",
-      responseCapability: { type: "live", providerSessionId: "session", supportsFeedback: true },
-      createdAt: item!.updatedAt,
-      resolvedAt: null,
-    });
-  }
-  await expect.element(page.getByText("Write notes.md?").first()).toBeVisible();
+  pushTo(thread, "run.updated", { ...run, status: "running" });
+  pushInterrogateNode(thread);
+  pushApproval(thread, "write", 2);
+  pushApproval(thread, "read", 3);
+  await expect.element(page.getByText("May I write?").first()).toBeVisible();
   await userEvent.click(page.getByTestId("composer-editor"));
   await insertText("What does this change?");
   await expect.element(page.getByRole("button", { name: "Queue message" })).toBeVisible();
@@ -919,17 +926,7 @@ it.each([
   ["Update queued message", "queued-run.edit"],
 ] as const)("%s saves the mode shown first, and does nothing if that fails", async (name, sent) => {
   const history = threadWithHistory("save-mode-first", 1);
-  const queued = {
-    ...history.runs[0]!,
-    id: RunId.make("queued-run"),
-    ordinal: 2,
-    userMessageId: MessageId.make("queued-user"),
-    status: "queued" as const,
-    queueHeld: true,
-    startedAt: null,
-    completedAt: null,
-  };
-  const thread = { ...history, runs: [...history.runs, queued] };
+  const thread = { ...history, runs: [...history.runs, heldRun(history)] };
   let refuse = true;
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
@@ -967,6 +964,49 @@ it.each([
     ]),
   );
   expect(userCommands()[1]).toMatchObject({ interactionMode: "plan" });
+});
+
+it.each([true, false])(
+  "a typed decline (as its reason: %s) saves the mode shown first, and does nothing if that fails",
+  async (takesReason) => {
+    const history = threadWithHistory("typed-decline", 1);
+    const run = { ...history.runs[0]!, status: "running" as const, completedAt: null };
+    const thread = { ...history, runs: [run] };
+    using _environment = installFakeEnvironment([thread], {
+      acceptCommands: true,
+      holdCommand: (command) => command.type === "thread.interaction-mode.set",
+    });
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    await pickInterrogate();
+    pushInterrogateNode(thread);
+    pushApproval(thread, "read", 2, takesReason);
+    await expect.element(page.getByText("May I read?").first()).toBeVisible();
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await insertText("Read the other file.");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(userCommands()).not.toHaveLength(0));
+    await rejectPendingCommand("The mode was not saved.");
+    await expect.element(page.getByText("The mode was not saved.")).toBeVisible();
+    expect(userCommands().map(({ type }) => type)).toEqual(["thread.interaction-mode.set"]);
+  },
+);
+
+it("Send now keeps a saved Interrogate that the chat's provider cannot show", async () => {
+  const history = threadWithHistory("unshown-interrogate", 1);
+  const thread = {
+    ...history,
+    interactionMode: "plan" as const,
+    runs: [...history.runs, heldRun(history)],
+  };
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    providers: [{ ...CODEX_PROVIDER, driver: "cursor" }],
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await page.getByRole("button", { name: "Send now" }).click();
+  const types = () => userCommands().map(({ type }) => type);
+  await vi.waitFor(() => expect(types()).toContain("queued-run.start"));
+  expect(types()).toEqual(["queued-run.start"]);
 });
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {
