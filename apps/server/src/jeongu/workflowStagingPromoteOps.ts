@@ -123,7 +123,13 @@ const originalIntact = async (r: string, t: C.PromoteTarget, expected = t.exp) =
   }
 };
 
-export const inspectActiveWal = async (r: string, stageAbs: string, prev: C.PromoteWal) => {
+/** `readOnly` reports a half-made backup where it is, for a caller that has proven nothing yet. */
+export const inspectActiveWal = async (
+  r: string,
+  stageAbs: string,
+  prev: C.PromoteWal,
+  { readOnly = false }: { readonly readOnly?: boolean } = {},
+) => {
   const touched: PlacedTarget[] = [];
   const partial = new Set<string>();
   // Only null means absent. An unsafe path must never be used as an empty restore slot.
@@ -132,14 +138,21 @@ export const inspectActiveWal = async (r: string, stageAbs: string, prev: C.Prom
       const st = await lstatIn(r, rel);
       if (!st || C.isReg(st)) return st;
     } catch (e) {
-      if (!S.isTeamErr(e) || e.code !== "UNSAFE_PATH") throw e;
+      if (C.canRetry(e)) throw e;
     }
     partial.add(rel);
     return undefined;
   };
+  const owns = (t: C.PromoteTarget, st: C.AnyStat) =>
+    C.ownsPromotedDst(r, stageAbs, t, st).catch((e) => {
+      if (C.canRetry(e)) throw e;
+      partial.add(t.d);
+      return false;
+    });
   const finishHold = async (rel: string, dst: string) => {
     const hold = C.backupHoldRel(rel);
     if (!(await safeStat(hold))) return;
+    if (readOnly) return void partial.add(hold);
     if ((await safeStat(dst)) === undefined) return void partial.add(hold);
     try {
       await C.mvInRoot(r, rel, j(r, dst));
@@ -156,7 +169,7 @@ export const inspectActiveWal = async (r: string, stageAbs: string, prev: C.Prom
     await finishHold(rr, t.d);
     const [bSt, rSt, dSt] = await Promise.all([safeStat(bRel), safeStat(rr), safeStat(t.d)]);
     if (rSt) {
-      if (bSt) {
+      if (bSt && !readOnly) {
         const [rrAbs, bAbs] = await Promise.all([S.walk(r, rr, "fopt"), S.walk(r, bRel, "fopt")]);
         const bh = await hf(bAbs);
         if (!C.eqH(await hf(rrAbs), bh)) partial.add(rr);
@@ -167,12 +180,15 @@ export const inspectActiveWal = async (r: string, stageAbs: string, prev: C.Prom
         }
       } else partial.add(rr);
     }
-    if (bSt || (dSt && (await C.ownsPromotedDst(r, stageAbs, t, dSt)))) {
+    if (bSt || (dSt && (await owns(t, dSt)))) {
       touched.push([t, t.h ?? "", bSt === null ? null : bRel, true, t.exp]);
     } else if (t.st === 1 && !t.own && t.exp === undefined && dSt) {
       // An intent alone can resume promotion but cannot authorize moving the destination back.
       touched.push([t, t.h ?? "", null, false, t.exp]);
-    } else if (dSt !== undefined && !(await originalIntact(r, t).catch(() => false))) {
+    } else if (
+      dSt !== undefined &&
+      !(await originalIntact(r, t).catch((e) => (C.canRetry(e) ? Promise.reject(e) : false)))
+    ) {
       partial.add(t.d);
     }
   }
@@ -253,6 +269,8 @@ export const rollbackPromotion = async (
   const { r, stageAbs, walAbs, id } = ctx;
   let rb: string | null = null;
   const inc: string[] = [];
+  // A locked or unreadable file, which a later try may still put back.
+  let io: unknown;
   const originals = new Map<string, string>();
   for (const [t, h, bRel, owned, exp] of [...pl].reverse()) {
     if (!owned) continue;
@@ -298,6 +316,7 @@ export const rollbackPromotion = async (
         } else if (bak) await restoreExcl(bak, dstAbs, bh);
       }
     } catch (re) {
+      if (C.canRetry(re)) io = re;
       inc.push(
         S.isTeamErr(re) && (re.code === "ROLLBACK_INCOMPLETE" || re.code === "UNSAFE_PATH")
           ? re.subject
@@ -321,7 +340,8 @@ export const rollbackPromotion = async (
         if (bak && expected === undefined) expected = await hf(await S.walk(r, bRel, "fopt"));
         if (!(await originalIntact(r, t, expected))) inc.push(t.d);
       }
-    } catch {
+    } catch (re) {
+      if (C.canRetry(re)) io = re;
       inc.push(t.d);
     }
   }
@@ -330,11 +350,14 @@ export const rollbackPromotion = async (
   const base = bad ? [...(isInc ? [te.subject] : []), ...inc].join(",") : (te?.subject ?? id);
   const baks = [rep, rb].filter(Boolean).join(",");
   const s = baks ? `${base} [backup:${baks}]` : base;
+  // The journal stays open, so running this again carries on from here.
+  if (io !== undefined) throw err("PROMOTE_FAILED", s, io);
   const verdict = C.TERMINAL_PROMOTE_CODES.has(code) ? { failed: [code, s] } : { rolledBack: true };
   try {
     await S.writePtr(walAbs, { ...wal, ...verdict });
   } catch (cause) {
-    throw err("ROLLBACK_INCOMPLETE", `${NodePath.basename(walAbs)},${s}`, cause);
+    const failure = C.canRetry(cause) ? "PROMOTE_FAILED" : "ROLLBACK_INCOMPLETE";
+    throw err(failure, `${NodePath.basename(walAbs)},${s}`, cause);
   }
   if (!bad) await cleanSnapsBestEffort(stageAbs, wal.entries);
   throw bad || rep || rb ? err(code, s, e) : e;

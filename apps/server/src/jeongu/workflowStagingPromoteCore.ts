@@ -13,6 +13,9 @@ const NO_LINK = /^(EXDEV|EPERM|ENOTSUP|ENOSYS)$/;
 const SNAP_RE = /^\.snap-[A-Za-z0-9._-]+$/;
 const RO_NF = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0);
 export const TERMINAL_PROMOTE_CODES = new Set(["REVISION_MISMATCH", "ROLLBACK_INCOMPLETE"]);
+const TRY_LATER = /^(EBUSY|EAGAIN|EACCES|EPERM|EMFILE|ENFILE|EIO|ENOSPC|ETIMEDOUT)$/;
+/** A lock or a busy disk, which a later try can get past. A path that is wrong stays wrong. */
+export const canRetry = (e: unknown) => TRY_LATER.test(fsCode(e) ?? "");
 export type PromoteTarget = {
   s: string;
   d: string;

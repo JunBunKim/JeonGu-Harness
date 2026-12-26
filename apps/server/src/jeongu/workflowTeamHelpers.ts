@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import { RunContext } from "../workflows/workflow.ts";
 import * as WorkflowAgents from "../workflows/WorkflowAgents.ts";
 import type * as WorkflowAgent from "../workflows/workflowAgent.ts";
+import { DELIVERY_OFF } from "./workflowDeliveryReason.ts";
 import type { ReviewCoverage } from "./workflowReview.ts";
 
 const READ_ONLY: WorkflowRolePolicy = {
@@ -31,7 +32,9 @@ export class WorkflowTeamError extends Schema.TaggedError<WorkflowTeamError>()(
   { code: Schema.String, subject: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message() {
-    return `Workflow team helper failed (${this.code}): ${this.subject}`;
+    return this.code === DELIVERY_OFF
+      ? this.subject
+      : `Workflow team helper failed (${this.code}): ${this.subject}`;
   }
 }
 const teamError = (code: string, subject: string) => new WorkflowTeamError({ code, subject });
