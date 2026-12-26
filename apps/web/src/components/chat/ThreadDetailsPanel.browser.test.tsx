@@ -2,11 +2,13 @@ import "~/index.css";
 
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { beginVcsActionState, type VcsActionState } from "@t3tools/client-runtime/state/vcs";
 import { AuthSourceControlWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
 import { ThreadIssueLink } from "@t3tools/contracts/issue";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -29,6 +31,8 @@ const state = vi.hoisted(() => ({
   statusAtom: null as unknown,
   refsAtom: null as unknown,
   commitHook: Promise.withResolvers<{ createdBranch?: string }>(),
+  statusReads: [] as { includeRemote?: boolean }[],
+  statusRefreshes: [] as { localOnly?: boolean }[],
 }));
 
 // The read of t3.json is a cache: a re-read is the only way to see what is on disk now.
@@ -172,11 +176,22 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
       pr: null,
     }),
   );
+  // Changed in place, because the refresh on window focus holds this same command.
+  Object.assign(actual.vcsEnvironment.refreshStatus, {
+    run: (_registry: unknown, target: { input: { localOnly?: boolean } }) =>
+      Effect.sync(() => {
+        state.statusRefreshes.push(target.input);
+        return { omitted: true };
+      }),
+  });
   return {
     ...actual,
     vcsEnvironment: {
       ...actual.vcsEnvironment,
-      status: (() => state.statusAtom ?? notARepo) as never,
+      status: ((target: { input: { includeRemote?: boolean } }) => {
+        state.statusReads.push(target.input);
+        return state.statusAtom ?? notARepo;
+      }) as never,
       listRefs: (() => state.refsAtom) as never,
       refreshLocalStatusForPicker: {
         ...actual.vcsEnvironment.refreshLocalStatusForPicker,
@@ -217,9 +232,12 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
 
 import { render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { GitActionsControl } from "../GitActionsControl";
+import { vcsActionManager } from "../../state/vcs";
+import ThreadGitActionsControl, { GitActionsControl } from "../GitActionsControl";
+import { JeonGuWorkspaceDetailsCard } from "../jeongu/JeonGuWorkspaceDetailsCard";
 import { PopoverCreateHandle } from "../ui/popover";
 import { toastManager } from "../ui/toast";
 import { ChatCanvasContext } from "./ChatCanvasContext";
@@ -527,6 +545,105 @@ it("keeps the message and left-out files of a commit that fails after you left t
   await expect.element(message).not.toBeInTheDocument();
   await openCommitDialog();
   await expect.element(message).toHaveValue("");
+});
+
+it("lets only a writable view cancel the push its folder shares with other threads", async () => {
+  const folder = "/work/shared-push";
+  using _fixture = setup({
+    workspaceRoot: folder,
+    folder,
+    repo: { currentBranch: "feature", refs: [] },
+  });
+  const cancel = vi.fn();
+  const push = vcsActionManager.stateAtom({ environmentId: threadRef.environmentId, cwd: folder });
+  appAtomRegistry.set(push as Atom.Writable<VcsActionState>, {
+    ...beginVcsActionState({ operation: "run_change_request", label: "Pushing" }),
+    cancel,
+  });
+  const gitActions = (readOnlyReason: string | null) => (
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <GitActionsControl
+        target={{ key: folder, cwd: folder, name: "repo" }}
+        threadRef={threadRef}
+        readOnlyReason={readOnlyReason}
+      />
+    </RegistryContext.Provider>
+  );
+  const button = page.getByRole("button", { name: "Cancel", exact: true });
+
+  await using screen = await render(gitActions("Read-only while you view an earlier thread."));
+  await expect.element(page.getByText("Pushing")).toBeInTheDocument();
+  await expect.element(button).not.toBeInTheDocument();
+
+  await screen.rerender(gitActions(null));
+  await button.click();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
+// The server may pull a clean checkout that is behind whenever a client asks about its remote.
+it("never asks about the remote of a folder it shows read-only", async () => {
+  const folder = "/work/read-only";
+  using _fixture = setup({
+    workspaceRoot: folder,
+    folder,
+    repo: { currentBranch: "feature", refs: [] },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    threadDetailsItems: { gitActions: true },
+  });
+  const status = state.statusAtom as Atom.Writable<AsyncResult.Success<object>>;
+  const releaseStatus = appAtomRegistry.mount(status);
+  using _cleanup = {
+    [Symbol.dispose]: () => {
+      releaseStatus();
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    },
+  };
+  const refreshesAfter = async (act: () => unknown) => {
+    state.statusRefreshes.length = 0;
+    await act();
+    await vi.waitFor(() => expect(state.statusRefreshes).not.toEqual([]));
+    return new Set(state.statusRefreshes.map((input) => input.localOnly === true));
+  };
+  const remoteReads = () =>
+    new Set(state.statusReads.map((input) => input.includeRemote !== false));
+  const openMenu = () => page.getByRole("button", { name: "Git action options" }).click();
+  const returnToWindow = () => window.dispatchEvent(new Event("focus"));
+
+  state.statusReads.length = 0;
+  {
+    await using _card = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <JeonGuWorkspaceDetailsCard
+          status="resolved"
+          environmentId={threadRef.environmentId}
+          project={{ id: ProjectId.make("project"), root: folder }}
+          cwd={folder}
+          threadRef={threadRef}
+          historical
+        />
+      </RegistryContext.Provider>,
+    );
+    const group = page.getByRole("group", { name: /^Git actions/ });
+    expect(await refreshesAfter(() => group.hover())).toEqual(new Set([true]));
+
+    const { value } = appAtomRegistry.get(status);
+    appAtomRegistry.set(status, AsyncResult.success({ ...value, behindCount: 1 }));
+    expect(await refreshesAfter(openMenu)).toEqual(new Set([true]));
+    expect(await refreshesAfter(returnToWindow)).toEqual(new Set([true]));
+    expect(remoteReads()).toEqual(new Set([false]));
+  }
+
+  state.statusReads.length = 0;
+  await using _writable = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <ThreadGitActionsControl gitCwd={folder} name="repo" activeThreadRef={threadRef} />
+    </RegistryContext.Provider>,
+  );
+  expect(await refreshesAfter(openMenu)).toEqual(new Set([false]));
+  expect(await refreshesAfter(returnToWindow)).toEqual(new Set([false]));
+  expect(remoteReads()).toEqual(new Set([true]));
 });
 
 it("lists a linked issue when the project root is not a repository", async () => {

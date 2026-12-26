@@ -23,6 +23,7 @@ import { homeStage } from "./jeonguBotsHome.logic";
 import type { useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { ReviewCheckBadges } from "./JeonGuRightPanelTabs";
+import { JeonGuDetailsAnchor } from "./JeonGuWorkspaceDetailsCard";
 import type { BotComputers } from "./useBotsEnabled";
 
 type Row = ReturnType<typeof homeStage>["rows"][number];
@@ -84,6 +85,8 @@ export function JeonGuAllHomeViews(p: {
   filter: EnvironmentId | null;
   envLabel: (env: EnvironmentId) => string;
   onInbox: (env: EnvironmentId, run: string) => void;
+  /** Hangs the details popover from the stage, so it never covers the panel beside it. */
+  onDetailsAnchor: (anchor: HTMLDivElement | null) => void;
 }) {
   const navigate = useNavigate();
   const live = useAtomValue(
@@ -287,7 +290,10 @@ export function JeonGuAllHomeViews(p: {
   );
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
-      {stage}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <JeonGuDetailsAnchor onChange={p.onDetailsAnchor} />
+        {stage}
+      </div>
       <JeonGuRightPanel
         {...p.panel}
         environmentId={current?.env ?? null}

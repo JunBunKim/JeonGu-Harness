@@ -10,7 +10,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
 } from "@t3tools/contracts/auth";
-import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { GitStackedAction, VcsStatusResult } from "@t3tools/contracts/git";
 import {
@@ -120,7 +120,12 @@ import { serverEnvironment } from "~/state/server";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { vcsActionManager, vcsEnvironment, vcsStatusRevalidation } from "~/state/vcs";
+import {
+  vcsActionManager,
+  vcsEnvironment,
+  vcsLocalStatusRevalidation,
+  vcsStatusRevalidation,
+} from "~/state/vcs";
 import { randomUUID } from "~/lib/utils";
 import { joinDiffFilePath } from "~/diffFileActions";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -163,6 +168,10 @@ interface GitActionsViewProps {
   showChanges?: boolean;
   onOpenChanges?: () => void;
   workspaceMutationId?: string | null;
+  /** Picks the environment when no thread does. */
+  environmentId?: EnvironmentId;
+  /** Why the folder is read-only here; blocks every source control change. */
+  readOnlyReason?: string | null;
 }
 
 interface GitActionsControlProps extends GitActionsViewProps {
@@ -217,19 +226,40 @@ const inlineSuccessExpiresAt = () => Date.now() + GIT_ACTION_SUCCESS_VISIBLE_MS;
 
 type RefreshVcsStatus = (target: {
   readonly environmentId: ScopedThreadRef["environmentId"];
-  readonly input: { readonly cwd: string; readonly omitResult?: boolean };
+  readonly input: {
+    readonly cwd: string;
+    readonly localOnly?: boolean;
+    readonly omitResult?: boolean;
+  };
 }) => Promise<unknown>;
 
 function requestVcsStatusRefresh(
   refresh: RefreshVcsStatus,
   environmentId: ScopedThreadRef["environmentId"] | null,
   cwd: string | null,
+  localOnly: boolean,
 ): void {
   if (environmentId === null || cwd === null) {
     return;
   }
-  void refresh({ environmentId, input: { cwd, omitResult: true } });
+  void refresh({
+    environmentId,
+    input: { cwd, omitResult: true, ...(localOnly ? { localOnly } : {}) },
+  });
 }
+
+/**
+ * Whether this view may change the folder. The server may pull a checkout whose remote it reads,
+ * so a view that may not must read and refresh local status only.
+ */
+function useCanWriteSourceControl(
+  environmentId: EnvironmentId | null,
+  readOnlyReason: string | null = null,
+): boolean {
+  const hasWriteScope = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
+  return hasWriteScope && readOnlyReason === null;
+}
+
 const RUNNING_SOURCE_CONTROL_ACTIONS = ["runStackedAction", "pull", "publishRepository"] as const;
 
 const PUBLISH_PROVIDER_OPTIONS = sourceControlClients.definitions.map((definition) => ({
@@ -1012,7 +1042,7 @@ const failedCommits = new Map<string, FailedCommit>();
 // Local state belongs to one checkout; a new key drops it when the target changes.
 export const GitActionsControl = memo(function GitActionsControl(props: GitActionsControlProps) {
   const checkoutKey = JSON.stringify([
-    props.threadRef?.environmentId ?? null,
+    props.threadRef?.environmentId ?? props.environmentId ?? null,
     props.target?.key ?? null,
     props.target?.cwd ?? null,
   ]);
@@ -1031,6 +1061,8 @@ function CheckoutGitActionsControl({
   showChanges = true,
   onOpenChanges,
   workspaceMutationId = null,
+  environmentId,
+  readOnlyReason = null,
 }: GitActionsControlProps) {
   const gt = useGT();
   const formatDiffCount = new Intl.NumberFormat(useFormattingLocale()).format;
@@ -1039,11 +1071,8 @@ function CheckoutGitActionsControl({
   const progressLabelId = useId();
   const gitCwd = target?.cwd ?? null;
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
-  const activeEnvironmentId = activeThreadRef?.environmentId ?? null;
-  const canWriteSourceControl = useEnvironmentScope(
-    activeEnvironmentId,
-    AuthSourceControlWriteScope,
-  );
+  const activeEnvironmentId = activeThreadRef?.environmentId ?? environmentId ?? null;
+  const canWriteSourceControl = useCanWriteSourceControl(activeEnvironmentId, readOnlyReason);
   const canOperateThread = useEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope);
   const configAtom = serverEnvironment.configValueAtom(activeEnvironmentId);
   const availableEditors = useAtomValue(configAtom, (config) => config?.availableEditors);
@@ -1071,6 +1100,8 @@ function CheckoutGitActionsControl({
     useState<PendingDefaultBranchAction | null>(null);
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   const vcsActionState = useAtomValue(vcsActionManager.stateAtom(sourceControlScope));
+  // Every view of the folder shares this action, so a read-only one must not stop it.
+  const cancelAction = canWriteSourceControl ? vcsActionState.cancel : undefined;
   const inlineSuccessExpired = useDeadlinePassed(inlineSuccess?.expiresAtMs ?? null);
   const visibleInlineSuccess = inlineSuccessExpired ? null : inlineSuccess;
 
@@ -1078,7 +1109,7 @@ function CheckoutGitActionsControl({
     activeEnvironmentId !== null && gitCwd !== null
       ? vcsEnvironment.status({
           environmentId: activeEnvironmentId,
-          input: { cwd: gitCwd },
+          input: { cwd: gitCwd, includeRemote: canWriteSourceControl },
         })
       : null,
   );
@@ -1138,7 +1169,11 @@ function CheckoutGitActionsControl({
     isCommitDialogOpen && activeEnvironmentId !== null && gitCwd !== null
       ? vcsEnvironment.status({
           environmentId: activeEnvironmentId,
-          input: { cwd: gitCwd, omitWorkingTreeFiles: false },
+          input: {
+            cwd: gitCwd,
+            includeRemote: canWriteSourceControl,
+            omitWorkingTreeFiles: false,
+          },
         })
       : null,
   );
@@ -1212,11 +1247,13 @@ function CheckoutGitActionsControl({
     hasPrimaryRemote,
     messages,
   );
-  const quickActionDisabledReason = !canWriteSourceControl
-    ? gt`This connection cannot change source control.`
-    : quickAction.disabled
-      ? (quickAction.hint ?? gt`This action is currently unavailable.`)
-      : null;
+  const quickActionDisabledReason =
+    readOnlyReason ??
+    (!canWriteSourceControl
+      ? gt`This connection cannot change source control.`
+      : quickAction.disabled
+        ? (quickAction.hint ?? gt`This action is currently unavailable.`)
+        : null);
   const gitActionProgress = resolveGitActionProgressPresentation(vcsActionState, messages);
   // A fresh draft or a thread with no turns hides commit, push, and diff rows until there is work.
   const quietEmptyDraft =
@@ -1250,7 +1287,7 @@ function CheckoutGitActionsControl({
     : null;
 
   useAtomMount(
-    vcsStatusRevalidation(
+    (canWriteSourceControl ? vcsStatusRevalidation : vcsLocalStatusRevalidation)(
       activeEnvironmentId !== null && gitCwd !== null
         ? { environmentId: activeEnvironmentId, cwd: gitCwd }
         : null,
@@ -1270,6 +1307,7 @@ function CheckoutGitActionsControl({
   }: RunGitActionWithToastInput) {
     if (
       activeEnvironmentId === null ||
+      readOnlyReason !== null ||
       !readEnvironmentScope(activeEnvironmentId, AuthSourceControlWriteScope) ||
       (featureBranch && branchFollower !== undefined && !branchFollower.canFollow())
     )
@@ -1580,9 +1618,10 @@ function CheckoutGitActionsControl({
     hasNotice: isDetachedHead || isCleanAndBehind || Boolean(gitStatusError),
   });
 
+  const refreshShownStatus = () =>
+    requestVcsStatusRefresh(refreshVcsStatus, activeEnvironmentId, gitCwd, !canWriteSourceControl);
   // A disabled menu cannot refresh on open, and terminal edits or commits publish no status.
-  const refreshStatusForEmptyMenu = () =>
-    requestVcsStatusRefresh(refreshVcsStatus, activeEnvironmentId, gitCwd);
+  const refreshStatusForEmptyMenu = hasGitMenuContent ? undefined : refreshShownStatus;
 
   const initializeGit = () => {
     void (async () => {
@@ -1703,8 +1742,8 @@ function CheckoutGitActionsControl({
           role="group"
           aria-label={target ? gt`Git actions for ${{ name: target.name }}` : gt`Git actions`}
           ref={panelAnchorRef}
-          onPointerEnter={hasGitMenuContent ? undefined : refreshStatusForEmptyMenu}
-          onFocus={hasGitMenuContent ? undefined : refreshStatusForEmptyMenu}
+          onPointerEnter={refreshStatusForEmptyMenu}
+          onFocus={refreshStatusForEmptyMenu}
           className={cn(
             "shrink-0",
             THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
@@ -1724,7 +1763,7 @@ function CheckoutGitActionsControl({
               <GitActionProgressButtonContent
                 id={progressLabelId}
                 progress={gitActionProgress}
-                showElapsed={!vcsActionState.cancel}
+                showElapsed={!cancelAction}
               />
             </ThreadDetailsControl>
           ) : visibleInlineSuccess ? (
@@ -1793,13 +1832,13 @@ function CheckoutGitActionsControl({
               </span>
             </SharedTooltipTrigger>
           )}
-          {gitActionProgress && vcsActionState.cancel ? (
+          {gitActionProgress && cancelAction ? (
             <div className="flex h-8 shrink-0 items-center self-start overflow-clip pe-2">
               <Button
                 size="xs"
                 variant="ghost-destructive"
                 aria-describedby={progressLabelId}
-                onClick={vcsActionState.cancel}
+                onClick={cancelAction}
               >
                 <T>Cancel</T>
               </Button>
@@ -1810,9 +1849,7 @@ function CheckoutGitActionsControl({
               <span aria-hidden="true" className={THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS} />
               <Menu
                 onOpenChange={(open) => {
-                  if (open) {
-                    requestVcsStatusRefresh(refreshVcsStatus, activeEnvironmentId, gitCwd);
-                  }
+                  if (open) refreshShownStatus();
                 }}
               >
                 <SharedTooltipTrigger
@@ -2172,7 +2209,7 @@ function CheckoutGitActionsControl({
       {/* Its discovery query should stop when the Git actions row that opens it is hidden. */}
       {showActions ? (
         <PublishRepositoryDialog
-          open={isPublishDialogOpen}
+          open={isPublishDialogOpen && readOnlyReason === null}
           onOpenChange={setIsPublishDialogOpen}
           environmentId={activeEnvironmentId}
           threadRef={activeThreadRef}
@@ -2242,7 +2279,7 @@ export default function ThreadGitActionsControl({
     threadEnvironment.updateMetadata,
     "thread branch metadata update",
   );
-  const activeEnvironmentId = activeThreadRef?.environmentId ?? null;
+  const activeEnvironmentId = activeThreadRef?.environmentId ?? view.environmentId ?? null;
   // Subscribed so a granted or revoked scope re-renders the control that reads it on demand.
   useEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope);
   const activeServerThreadShell = useQuietThreadShell(activeThreadRef);
@@ -2260,10 +2297,14 @@ export default function ThreadGitActionsControl({
     selectThreadBranchBaseRef(state, activeThreadRef),
   );
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
+  const canWriteSourceControl = useCanWriteSourceControl(activeEnvironmentId, view.readOnlyReason);
   // The same subscription the control below holds, so this adds no read of its own.
   const { data: gitStatus } = useEnvironmentQuery(
     activeEnvironmentId !== null && gitCwd !== null
-      ? vcsEnvironment.status({ environmentId: activeEnvironmentId, input: { cwd: gitCwd } })
+      ? vcsEnvironment.status({
+          environmentId: activeEnvironmentId,
+          input: { cwd: gitCwd, includeRemote: canWriteSourceControl },
+        })
       : null,
   );
   const isGitActionRunning = useSourceControlActionRunning(
@@ -2370,13 +2411,17 @@ export default function ThreadGitActionsControl({
         ...(activeServerThread ? { threadId: activeServerThread.id } : {}),
         ...(activeDraftThread ? { projectId: activeDraftThread.projectId } : {}),
       }}
-      branchFollower={{
-        canFollow: () =>
-          isLocalDraftThread ||
-          (activeEnvironmentId !== null &&
-            readEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope)),
-        follow: (branch) => persistThreadBranchSync(branch, true),
-      }}
+      {...(draftTarget
+        ? {
+            branchFollower: {
+              canFollow: () =>
+                isLocalDraftThread ||
+                (activeEnvironmentId !== null &&
+                  readEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope)),
+              follow: (branch: string) => persistThreadBranchSync(branch, true),
+            },
+          }
+        : {})}
       quietUntilWork={draftId !== undefined || activeServerThreadShell?.latestRun === null}
       changesBaseRef={changesBaseRef}
     />

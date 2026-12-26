@@ -1,4 +1,9 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
+import {
+  deriveLatestContextWindowSnapshot,
+  keptProviderTurns,
+  latestProviderTurnTokenUsage,
+} from "@t3tools/client-runtime/state/context-window";
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -28,6 +33,14 @@ import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
 import { JeonGuSpecialistDirectPanel } from "./JeonGuSpecialistDirectPanel";
 import * as Preview from "./JeonGuSpecialistReadOnlyThread";
 import * as Spec from "./jeonguSpecialistView.logic";
+import {
+  JeonGuDetailsAnchor,
+  JeonGuDetailsButton,
+  JeonGuDetailsDock,
+  JeonGuWorkspaceDetailsCard,
+  useJeonGuDetails,
+} from "./JeonGuWorkspaceDetailsCard";
+import { resolveBotCheckout } from "./jeonguWorkspaceDetails.logic";
 import { useBotLifecycle } from "./useBotLifecycle";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
@@ -88,14 +101,59 @@ function SpecialistSummary(p: {
   );
 }
 
+function SpecialistDetails(p: {
+  member: Member;
+  bot: Team.Bot;
+  threadPointerUnreadable: boolean;
+  threadId: ThreadId | null;
+  isEarlier: boolean;
+}) {
+  const { environmentId, id, workspaceRoot: root } = p.member;
+  const project = { id, root };
+  const state = useEnvironmentThread(environmentId, p.threadId);
+  const { projection, cwd, lock } = resolveBotCheckout({
+    threadPointerUnreadable: p.threadPointerUnreadable,
+    threadId: p.threadId,
+    status: state.status,
+    projection: Option.getOrNull(state.data),
+    project,
+  });
+  const thread = projection?.thread;
+  const providerThread = projection?.providerThreads.find(
+    (each) => each.id === projection.thread.activeProviderThreadId,
+  );
+  const usage =
+    projection && !p.isEarlier
+      ? deriveLatestContextWindowSnapshot(
+          projection.visibleTurnItems,
+          latestProviderTurnTokenUsage(keptProviderTurns(projection), projection, providerThread),
+          providerThread,
+        )
+      : null;
+  return (
+    <JeonGuWorkspaceDetailsCard
+      status="resolved"
+      environmentId={environmentId}
+      project={project}
+      cwd={cwd}
+      checkoutLock={lock}
+      threadRef={thread && !p.isEarlier ? { environmentId, threadId: thread.id } : null}
+      historical={p.isEarlier}
+      preferred={[thread?.modelSelection ?? null, p.bot.model]}
+      context={thread && usage && { usage, providerInstanceId: thread.modelSelection.instanceId }}
+    />
+  );
+}
+
 function SpecialistBody(
   p: SpecialistProps & {
     member: Member;
     panel: ReturnType<typeof useJeonGuPanel>;
-    header: (content?: ReactNode) => ReactNode;
+    details: ReturnType<typeof useJeonGuDetails>;
+    header: (content?: ReactNode, card?: ReactNode) => ReactNode;
   },
 ) {
-  const { panel, header } = p;
+  const { panel, details, header } = p;
   const navigate = useNavigate();
   const { environmentId, id: projectId, workspaceRoot: cwd } = p.member;
   const scope = { environmentId, projectId };
@@ -104,7 +162,7 @@ function SpecialistBody(
   const entry = team.members.find((m) =>
     m.kind === "bot" ? m.bot.id === p.botId : m.file === profile,
   );
-  const { bot, thread } = entry?.kind === "bot" ? entry : {};
+  const { bot, thread, threadState } = entry?.kind === "bot" ? entry : {};
   const [pickedTid, setPickedTid] = useState(p.initialThread ?? null);
   const history = new Map(thread?.history.map((h) => [h.threadId, h]));
   const currentTid = thread?.current ?? null;
@@ -123,6 +181,7 @@ function SpecialistBody(
     return (
       <>
         {header()}
+        <JeonGuDetailsAnchor onChange={details.setAnchor} />
         {team.isPending && team.members.length === 0 ? (
           <Preview.SpecialistMsg text="Loading bot profile…" pad />
         ) : team.error && !entry ? (
@@ -254,11 +313,25 @@ function SpecialistBody(
       )}
     </div>
   );
+  const card = (
+    <SpecialistDetails
+      member={p.member}
+      bot={bot}
+      // A failed refresh keeps the last team, whose pointer may have moved since.
+      threadPointerUnreadable={threadState === "unreadable" || team.error !== null}
+      threadId={inspectedTid}
+      isEarlier={isEarlier}
+    />
+  );
   return (
     <>
-      {header(heading)}
+      {header(heading, card)}
       <div ref={measureStage} className="flex min-h-0 min-w-0 flex-1">
-        <div className="min-w-0 flex-1 overflow-y-auto">{conversation}</div>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <JeonGuDetailsAnchor onChange={details.setAnchor} />
+          <div className="min-h-0 flex-1 overflow-y-auto">{conversation}</div>
+        </div>
+        {details.docked && <JeonGuDetailsDock>{card}</JeonGuDetailsDock>}
         <JeonGuRightPanel
           {...panel}
           {...scope}
@@ -288,6 +361,7 @@ type SpecialistProps = {
 export function JeonGuSpecialistView(p: SpecialistProps) {
   const sidebar = useSidebar();
   const panel = useJeonGuPanel(false);
+  const details = useJeonGuDetails(panel, true);
   const checkout = Spec.resolveSpecialistCheckout(p.members, p.initialEnv, p.initialRoot);
   const { member } = checkout;
   const params = { projectKey: p.projectKey };
@@ -302,7 +376,13 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
     clearSidebarAutoTuck();
     sidebar.setOpen(true);
   };
-  const header = (content?: ReactNode) => (
+  const checkoutCard = (
+    <JeonGuWorkspaceDetailsCard
+      status={checkout.status}
+      environmentId={member?.environmentId ?? null}
+    />
+  );
+  const header = (content?: ReactNode, card: ReactNode = checkoutCard) => (
     <>
       <WorkspacePageHeader
         electron={isElectron}
@@ -320,6 +400,9 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
             <JeonGuProjectPlace place={p.label.place} />
           </h1>
         )}
+        <JeonGuDetailsButton {...details} fits={details.fits && content !== undefined}>
+          {card}
+        </JeonGuDetailsButton>
         <Button size="xs" variant="ghost" render={backLink}>
           <ArrowLeftIcon className="size-3.5" />
           <span className="@max-md:sr-only">Back to Team Room</span>
@@ -336,8 +419,16 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
       {!member && header()}
+      {!member && <JeonGuDetailsAnchor onChange={details.setAnchor} />}
       {member ? (
-        <SpecialistBody key={bodyKey} {...p} member={member} panel={panel} header={header} />
+        <SpecialistBody
+          key={bodyKey}
+          {...p}
+          member={member}
+          panel={panel}
+          details={details}
+          header={header}
+        />
       ) : (
         <Preview.SpecialistMsg
           text={

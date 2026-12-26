@@ -107,7 +107,7 @@ export interface ThreadPointer {
 
 const textOrNull = (value: unknown): string | null => (isText(value) ? value : null);
 
-/** Reads `thread.json`; a missing or unreadable file means the bot has no thread yet. */
+/** Reads `thread.json` for display; `readThreadPointer` tells an unreadable file from no thread. */
 export function parseThreadPointer(text: string | null): ThreadPointer {
   const pointer = text === null ? undefined : readJson(text);
   if (!isRecord(pointer)) return { current: null, history: [] };
@@ -127,6 +127,37 @@ export function parseThreadPointer(text: string | null): ThreadPointer {
         : [],
     ),
   };
+}
+
+/** What reading one of a bot's files found. */
+export type FileRead =
+  | { readonly state: "missing" }
+  | { readonly state: "unreadable" }
+  | { readonly state: "read"; readonly contents: string };
+
+/** `unreadable` when the bot may have a thread that `thread` does not show. */
+export interface ThreadPointerRead {
+  readonly thread: ThreadPointer;
+  readonly threadState: "known" | "unreadable";
+}
+
+const isOptionalString = (value: unknown): boolean => value == null || typeof value === "string";
+const isPointerEntry = (entry: unknown): boolean =>
+  isRecord(entry) &&
+  isText(entry.threadId) &&
+  [entry.from, entry.to, entry.reason].every(isOptionalString);
+
+/** Only an explicit `current: null` says the bot has no thread; leaving it out says nothing. */
+const isThreadPointer = (value: unknown): boolean =>
+  isRecord(value) &&
+  (value.current === null || isText(value.current)) &&
+  (value.history === undefined ||
+    (Array.isArray(value.history) && value.history.every(isPointerEntry)));
+
+export function readThreadPointer(file: FileRead): ThreadPointerRead {
+  const text = file.state === "read" ? file.contents : null;
+  const known = file.state === "missing" || (text !== null && isThreadPointer(readJson(text)));
+  return { thread: parseThreadPointer(text), threadState: known ? "known" : "unreadable" };
 }
 
 export type TeamStateName = "waiting" | "working" | "idle";
