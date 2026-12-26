@@ -4644,6 +4644,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     turnItemId: TurnItemId,
     card: OrchestrationV2ProposalCard,
   }),
+  /** Internal for the same reason. A new pending proposal replaces the thread's earlier one. */
+  Schema.Struct({
+    type: Schema.Literal("team_setup_proposal.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId,
+    turnItemId: TurnItemId,
+    proposal: TeamSetupProposal,
+  }),
   /** Internal so no client can mark a move accepted without the move starting. */
   Schema.Struct({
     type: Schema.Literal("handoff_request.record"),

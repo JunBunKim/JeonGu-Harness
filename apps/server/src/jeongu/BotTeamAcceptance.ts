@@ -209,10 +209,13 @@ const make = Effect.gen(function* () {
       return yield* teamSetup.withWorkspace(
         projectId,
         Effect.fnUntraced(function* (workspace) {
-          const { verification } = yield* inspect(workspace);
-          if (proposal?.ok)
-            return { verification, ...(yield* readPaths(workspace, proposal.value)) };
-          return { verification, checkFiles: [], problems: proposal ? [proposal.problem] : [] };
+          const { live, verification } = yield* inspect(workspace);
+          const team = {
+            verification,
+            ...(live.settings?.ok ? { liveSettings: live.settings.value } : {}),
+          };
+          if (proposal?.ok) return { ...team, ...(yield* readPaths(workspace, proposal.value)) };
+          return { ...team, checkFiles: [], problems: proposal ? [proposal.problem] : [] };
         }),
       );
     }),

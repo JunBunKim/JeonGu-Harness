@@ -80,6 +80,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { orchestratorMcpQuestionBlocksSend } from "@t3tools/contracts/orchestratorMcp";
 import { ProposalCardAnswerError } from "@t3tools/contracts/proposalCard";
+import type { TeamSetupProposal } from "@t3tools/contracts/workflow";
 import { ProviderInstanceId, type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   ProviderInteractionMode,
@@ -966,6 +967,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "feedback_request.record":
     case "handoff_request.record":
     case "proposal_card.record":
+    case "team_setup_proposal.record":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -1606,6 +1608,11 @@ function withoutSection({ section: _, ...stamp }: MonitorPullRequestStamp) {
 /** What a build without proposal cards shows in place of the card. */
 const proposalCardNotice = (card: OrchestrationV2ProposalCard) =>
   `Proposal for approval: ${card.title} (sha256=${card.sha256.slice(0, 12)}, review ${card.gate.code}, ${card.decision}).`;
+
+const teamSetupProposalNotice = (proposal: TeamSetupProposal) => ({
+  message: `Bot team proposal (${proposal.status}): ${proposal.summary}`,
+  teamSetupProposal: proposal,
+});
 
 function queuedRunCancellationEvents(
   projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
@@ -13920,12 +13927,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   /**
-   * Records or updates a proposal card. It is a `system_notice` carrying `proposalCard`, so a build
-   * without proposal cards still decodes and shows it. A decided card is refused.
+   * Records or updates a proposal card, or a bot team proposal. Each is a `system_notice` carrying
+   * the card, so a build without it still decodes and shows it. A decided card is refused.
    */
   const dispatchProposalCardRecord = Effect.fn("orchestrationV2.dispatch.proposalCardRecord")(
     function* (
-      command: Extract<OrchestrationV2InternalCommand, { readonly type: "proposal_card.record" }>,
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "proposal_card.record" | "team_setup_proposal.record" }
+      >,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     ) {
       const projection = yield* projectionStore
@@ -13947,21 +13957,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       const run = projection.runs.find((candidate) => candidate.id === command.runId);
       const existing = projection.turnItems.find((item) => item.id === command.turnItemId);
-      if (
-        existing !== undefined &&
-        (existing.type !== "system_notice" ||
-          existing.proposalCard === undefined ||
-          existing.runId !== command.runId)
-      ) {
+      const notice = existing?.type === "system_notice" ? existing : undefined;
+      const decision =
+        command.type === "proposal_card.record"
+          ? notice?.proposalCard?.decision
+          : notice?.teamSetupProposal?.status;
+      if (existing !== undefined && (decision === undefined || existing.runId !== command.runId)) {
         return yield* fail(
           `Turn item ${command.turnItemId} is not a proposal card of run ${command.runId}.`,
         );
       }
-      if (
-        existing?.type === "system_notice" &&
-        existing.proposalCard !== undefined &&
-        existing.proposalCard.decision !== "pending"
-      ) {
+      if (decision !== undefined && decision !== "pending") {
         return yield* fail(`Proposal card ${command.turnItemId} is already decided.`);
       }
       if (run === undefined) return yield* fail(`Run ${command.runId} does not exist.`);
@@ -13970,7 +13976,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const nodeId = existing?.nodeId ?? command.nodeId;
       const now = yield* DateTime.now;
-      const card = command.card;
+      if (command.type === "team_setup_proposal.record" && existing === undefined) {
+        for (const item of projection.turnItems) {
+          const earlier = item.type === "system_notice" ? item.teamSetupProposal : undefined;
+          // An inherited card belongs to the thread that was forked.
+          if (earlier?.status !== "pending" || item.threadId !== command.threadId) continue;
+          const superseded: TeamSetupProposal = {
+            ...earlier,
+            status: "superseded",
+            supersededByProposalId: command.proposal.proposalId,
+          };
+          yield* emit(
+            events,
+            command,
+          )({
+            type: "turn-item.updated",
+            threadId: item.threadId,
+            ...(item.runId === null ? {} : { runId: item.runId }),
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            occurredAt: now,
+            payload: { ...item, updatedAt: now, ...teamSetupProposalNotice(superseded) },
+          });
+        }
+      }
       yield* emit(
         events,
         command,
@@ -13995,13 +14023,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           parentItemId: null,
           ordinal: existing?.ordinal ?? (yield* nextTurnItemOrdinal(projection)),
           status: "completed",
-          title: "Proposal for approval",
+          title:
+            command.type === "proposal_card.record" ? "Proposal for approval" : "Bot team proposal",
           startedAt: existing?.startedAt ?? now,
           completedAt: now,
           updatedAt: now,
           type: "system_notice",
-          message: proposalCardNotice(card),
-          proposalCard: card,
+          ...(command.type === "proposal_card.record"
+            ? { message: proposalCardNotice(command.card), proposalCard: command.card }
+            : teamSetupProposalNotice(command.proposal)),
         },
       });
     },
@@ -20699,6 +20729,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchFeedbackRequestRecord(command, events);
         break;
       case "proposal_card.record":
+      case "team_setup_proposal.record":
         yield* dispatchProposalCardRecord(command, events);
         break;
       case "handoff_request.record":

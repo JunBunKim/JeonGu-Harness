@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import {
   EnvironmentId,
@@ -676,6 +677,8 @@ export const WorkflowInspectBotTeamResult = Schema.Struct({
   checkFiles: Schema.Array(BotTeamCheckFile),
   /** Why the proposed settings can't be accepted. */
   problems: Schema.Array(Schema.String),
+  /** The project's settings at that revision, accepted or not, when they can be read. */
+  liveSettings: Schema.optional(BotTeamSettings),
 });
 export type WorkflowInspectBotTeamResult = typeof WorkflowInspectBotTeamResult.Type;
 
@@ -756,6 +759,20 @@ export const TeamSetupProposal = Schema.Struct({
   supersededByProposalId: Schema.optional(Schema.String),
 });
 export type TeamSetupProposal = typeof TeamSetupProposal.Type;
+
+export const WorkflowAnswerTeamSetupProposalInput = Schema.Struct({
+  originatingThreadId: ThreadId,
+  projectId: ProjectId,
+  proposalId: Schema.String,
+  action: Schema.Literals(["accept", "decline"]),
+  /** The card's own `expectedRevision`, as it was on screen. */
+  expectedRevision: Schema.String,
+});
+export type WorkflowAnswerTeamSetupProposalInput = typeof WorkflowAnswerTeamSetupProposalInput.Type;
+
+export const WorkflowAnswerTeamSetupProposalResult = TeamSetupProposal.mapFields(
+  Struct.pick(["status"]),
+);
 
 export const WorkflowListSetupConsultationsInput = Schema.Struct({ projectId: ProjectId });
 
