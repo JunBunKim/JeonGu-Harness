@@ -2,7 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { ARCHIVE_ID_PATTERN, type RenderedTeamBlueprint } from "@t3tools/shared/teamBlueprint";
+import { ARCHIVE_ID_PATTERN } from "@t3tools/shared/teamBlueprint";
 
 import { isPathWithinRoot } from "./claudeSafetyFloor.mjs";
 import { getFsErrorCode } from "./workflowRoomLog.ts";
@@ -159,12 +159,11 @@ const checkAndCopyTree = async (
   }
 };
 
-const planWorkspaceTeamWrites = async (realRoot: string, rendered: RenderedTeamBlueprint) => {
+type TeamFiles = ReadonlyArray<{ readonly rel: string; readonly contents: string }>;
+
+const planWorkspaceTeamWrites = async (realRoot: string, files: TeamFiles) => {
   const isGitRepo = await isInsideGitWorktree(realRoot);
-  const toWrite: Array<{ rel: string; contents: string | Buffer }> = rendered.profiles.map((p) => ({
-    rel: p.relativePath,
-    contents: p.contents,
-  }));
+  const toWrite: Array<{ rel: string; contents: string | Buffer }> = [...files];
   let gitignoreAdded: ReadonlyArray<string> = [];
   if (isGitRepo) {
     const next = planGitignoreAppend(await readFullBytesStrict(realRoot, ".gitignore"));
@@ -173,7 +172,6 @@ const planWorkspaceTeamWrites = async (realRoot: string, rendered: RenderedTeamB
       toWrite.push({ rel: ".gitignore", contents: next.contents });
     }
   }
-  toWrite.push({ rel: "team/team.json", contents: rendered.teamJson });
   const resolved = [];
   for (const file of toWrite) {
     const cur = await walkPath(realRoot, file.rel, false);
@@ -184,21 +182,18 @@ const planWorkspaceTeamWrites = async (realRoot: string, rendered: RenderedTeamB
   return { resolved, gitignoreAdded };
 };
 
-export async function validateWorkspaceTeamWriteTargets(
-  workspaceRoot: string,
-  rendered: RenderedTeamBlueprint,
-) {
+export async function validateWorkspaceTeamWriteTargets(workspaceRoot: string, files: TeamFiles) {
   const realRoot = await ensureRealRoot(workspaceRoot);
-  await planWorkspaceTeamWrites(realRoot, rendered);
+  await planWorkspaceTeamWrites(realRoot, files);
 }
 
 export async function writeWorkspaceTeamFiles(
   workspaceRoot: string,
-  rendered: RenderedTeamBlueprint,
+  files: TeamFiles,
   nowIso: string,
 ) {
   const realRoot = await ensureRealRoot(workspaceRoot);
-  const { resolved, gitignoreAdded } = await planWorkspaceTeamWrites(realRoot, rendered);
+  const { resolved, gitignoreAdded } = await planWorkspaceTeamWrites(realRoot, files);
   const stamp = nowIso.replace(/[:.]/g, "-");
   let backup: { rel: string; abs: string } | null = null;
   const backups = new Map<string, string>();

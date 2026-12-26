@@ -217,6 +217,7 @@
     "./turnFoldReplies": "./src/turnFoldReplies.ts",
     "./safeRelativePath": "./src/safeRelativePath.ts",
     "./teamBlueprint": "./src/teamBlueprint.ts",
+    "./botTeamSettings": "./src/botTeamSettings.ts",
     "./jeonguBrand": "./src/jeonguBrand.ts",
     "./proposalReply": "./src/proposalReply.ts",
     "./carriageReturn": "./src/carriageReturn.ts"

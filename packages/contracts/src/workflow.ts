@@ -8,6 +8,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
+import { ProviderOptionSelections } from "./model.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
 export const WorkflowRunStatus = Schema.Literals([
@@ -547,6 +548,33 @@ export const WorkflowSetupTeamBlueprint = Schema.Struct({
   cliCheckArgs: Schema.optional(Schema.Array(Schema.String)),
 });
 export type WorkflowSetupTeamBlueprint = typeof WorkflowSetupTeamBlueprint.Type;
+
+const BotTeamModel = Schema.Struct({
+  instanceId: Schema.String,
+  model: Schema.String,
+  options: Schema.optional(ProviderOptionSelections),
+});
+
+/** The contents of `team/settings.json`. */
+export const BotTeamSettings = Schema.Struct({
+  version: Schema.Literal(1),
+  coordinator: Schema.Struct({ preset: WorkflowSetupCoordinatorPreset }),
+  makers: Schema.Array(
+    Schema.Struct({
+      ...WorkflowSetupMakerBlueprint.fields,
+      model: Schema.optional(BotTeamModel),
+    }),
+  ),
+  check: Schema.Struct({
+    mode: Schema.Literals(["scoped_copy", "git_worktree", "direct_draft"]),
+    command: Schema.String,
+    args: Schema.Array(Schema.String),
+    files: Schema.Array(Schema.String),
+    roots: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  reviewer: Schema.Struct({ enabled: Schema.Boolean, model: Schema.optional(BotTeamModel) }),
+});
+export type BotTeamSettings = typeof BotTeamSettings.Type;
 
 export const WorkflowScanWorkspaceForSetupInput = Schema.Struct({
   projectId: ProjectId,

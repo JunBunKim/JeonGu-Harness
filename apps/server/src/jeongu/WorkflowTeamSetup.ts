@@ -72,9 +72,23 @@ const trySetupOp = <A>(op: string, projectId: string, fn: () => Promise<A>, fall
     ),
   );
 
+/** `root` is the project's canonical folder: links resolved, true case. */
+interface TeamWorkspace {
+  readonly id: ProjectId;
+  readonly root: string;
+}
+
 export class WorkflowTeamSetup extends Context.Service<
   WorkflowTeamSetup,
   {
+    /**
+     * Runs one change to a project's `team/` folder under the lock every other team change takes.
+     * Not reentrant: `use` must not call this service.
+     */
+    readonly withWorkspace: <A, E, R>(
+      projectId: ProjectId,
+      use: (workspace: TeamWorkspace) => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | WorkflowTeamSetupError, R>;
     readonly scanWorkspaceForSetup: (
       input: WorkflowScanWorkspaceForSetupInput,
     ) => Effect.Effect<WorkflowScanWorkspaceForSetupResult, WorkflowTeamSetupError>;
@@ -119,7 +133,7 @@ const make = Effect.gen(function* () {
     return { id, root, workspaceRoot, workflowName, workflowFileName: `${workflowName}.ts` };
   });
 
-  const mutate = <A>(root: string, operation: Effect.Effect<A, RoomDomainError>) =>
+  const mutate = <A, E, R>(root: string, operation: Effect.Effect<A, E, R>) =>
     setupLocks.withLock(normalizeProjectPathForComparison(root), Effect.uninterruptible(operation));
 
   const readSource = Effect.fn("WorkflowTeamSetup.readSource")(function* (fileName: string) {
@@ -156,6 +170,11 @@ const make = Effect.gen(function* () {
   );
 
   return WorkflowTeamSetup.of({
+    withWorkspace: Effect.fn("WorkflowTeamSetup.withWorkspace")(function* (projectId, use) {
+      const { id, root } = yield* requireProject(projectId);
+      return yield* mutate(root, use({ id, root }));
+    }),
+
     scanWorkspaceForSetup: Effect.fn("WorkflowTeamSetup.scanWorkspaceForSetup")(function* (input) {
       const { id, root, workspaceRoot, workflowName, workflowFileName } = yield* requireProject(
         input.projectId,
@@ -188,6 +207,10 @@ const make = Effect.gen(function* () {
       }
       const { id, root, workflowName, workflowFileName } = yield* requireProject(input.projectId);
       const rendered = TeamBlueprint.renderTeamBlueprint(workflowName, validated.value);
+      const teamFiles = [
+        ...rendered.profiles.map((p) => ({ rel: p.relativePath, contents: p.contents })),
+        { rel: "team/team.json", contents: rendered.teamJson },
+      ];
       const scriptSha256 = yield* sha256Hex(rendered.workflowSource);
       if (scriptSha256 !== expectedHash) {
         return yield* failInput(
@@ -200,7 +223,7 @@ const make = Effect.gen(function* () {
           yield* trySetupOp(
             "validateTeamTargets",
             id,
-            () => validateWorkspaceTeamWriteTargets(root, rendered),
+            () => validateWorkspaceTeamWriteTargets(root, teamFiles),
             "Workspace team targets are not writable.",
           );
           const at = yield* nowIso;
@@ -210,7 +233,7 @@ const make = Effect.gen(function* () {
             trySetupOp(
               "writeTeamFiles",
               id,
-              () => writeWorkspaceTeamFiles(root, rendered, at),
+              () => writeWorkspaceTeamFiles(root, teamFiles, at),
               "Could not write workspace team files.",
             ),
           );
