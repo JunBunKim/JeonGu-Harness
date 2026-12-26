@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { WorkflowEnforcementStatus } from "@t3tools/contracts/workflow";
 import { WorkflowRolePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -22,10 +22,30 @@ export class WorkflowRolePolicyError extends Schema.TaggedError<WorkflowRolePoli
   }
 }
 
+/**
+ * Marks a thread as a chat about one project's bot team. Kept in the thread's role policy row, so
+ * neither can exist without the other. A person may turn on `allowAdvisoryReadOnly` later.
+ */
+export const SetupConsultation = Schema.Struct({
+  projectId: ProjectId,
+  canonicalRoot: Schema.String,
+  allowAdvisoryReadOnly: Schema.Boolean,
+});
+export type SetupConsultation = typeof SetupConsultation.Type;
+export const SETUP_CONSULTATION_POLICY = { readOnly: true, allowWorkflowControl: false } as const;
+
 type Row = { readonly policy_json: string };
 const READ_POLICY_ERROR = "Could not read workflow role policy.";
 const SAVE_POLICY_ERROR = "Could not save workflow role policy.";
 const PolicyJson = Schema.fromJsonString(WorkflowRolePolicy);
+const ConsultationJson = Schema.fromJsonString(
+  Schema.Struct({ setupConsultation: Schema.optional(SetupConsultation) }),
+);
+const ConsultationRow = Schema.fromJsonString(
+  Schema.Struct({ ...WorkflowRolePolicy.fields, setupConsultation: SetupConsultation }),
+);
+const encodeConsultationRow = Schema.encodeEffect(ConsultationRow);
+const decodeConsultation = Schema.decodeUnknownEffect(ConsultationJson);
 const decodePolicy = Schema.decodeUnknownEffect(WorkflowRolePolicy);
 const encodeJson = Schema.encodeEffect(PolicyJson);
 const decodeJson = Schema.decodeUnknownEffect(PolicyJson);
@@ -170,11 +190,66 @@ export const intersectRolePolicies = (parent: WorkflowRolePolicy, child?: Workfl
   });
 };
 
+const storeError = (reason: string) => (cause: unknown) =>
+  new WorkflowRolePolicyError({ reason, cause });
+
 const makeStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const read = (t: ThreadId) =>
     sql<Row>`SELECT policy_json FROM jeongu_workflow_role_policies WHERE thread_id = ${t}`;
   return {
+    /** Binds the read-only policy and its consultation in one row. Call it before the first turn. */
+    bindConsultation: Effect.fn("WorkflowRolePolicyStore.bindConsultation")(
+      function* (t: ThreadId, setupConsultation: SetupConsultation) {
+        const row = { ...SETUP_CONSULTATION_POLICY, setupConsultation };
+        const json = yield* encodeConsultationRow(row);
+        const now = DateTime.formatIso(yield* DateTime.now);
+        // A plain insert: a thread that already has a policy can't become a consultation.
+        yield* sql`INSERT INTO jeongu_workflow_role_policies (thread_id, policy_json, created_at) VALUES (${t}, ${json}, ${now})`;
+      },
+      Effect.mapError(storeError(SAVE_POLICY_ERROR)),
+    ),
+    getConsultation: Effect.fn("WorkflowRolePolicyStore.getConsultation")(
+      function* (t: ThreadId) {
+        const [row] = yield* read(t);
+        return row && (yield* decodeConsultation(row.policy_json)).setupConsultation;
+      },
+      Effect.mapError(storeError(READ_POLICY_ERROR)),
+    ),
+    /** Records a person's consent. Reports whether `t` is a consultation at all. */
+    allowAdvisory: Effect.fn("WorkflowRolePolicyStore.allowAdvisory")(
+      function* (t: ThreadId) {
+        const changed = yield* sql`UPDATE jeongu_workflow_role_policies
+        SET policy_json = json_set(policy_json, '$.setupConsultation.allowAdvisoryReadOnly', json('true'))
+        WHERE thread_id = ${t} AND json_type(policy_json, '$.setupConsultation') = 'object'
+        RETURNING thread_id`;
+        return changed.length > 0;
+      },
+      Effect.mapError(storeError(SAVE_POLICY_ERROR)),
+    ),
+    /** A project's newest consultations whose threads still exist. */
+    listConsultations: Effect.fn("WorkflowRolePolicyStore.listConsultations")(
+      function* (projectId: ProjectId) {
+        const rows = yield* sql<{
+          readonly thread_id: string;
+          readonly created_at: string;
+          readonly advisory: number;
+        }>`SELECT p.thread_id, p.created_at,
+          json_extract(p.policy_json, '$.setupConsultation.allowAdvisoryReadOnly') AS advisory
+        FROM jeongu_workflow_role_policies AS p
+        JOIN orchestration_v2_projection_threads AS t
+          ON t.thread_id = p.thread_id AND t.deleted_at IS NULL
+        WHERE json_extract(p.policy_json, '$.setupConsultation.projectId') = ${projectId}
+        ORDER BY p.created_at DESC, p.thread_id DESC LIMIT 20`;
+        return rows.map((row) => ({
+          threadId: ThreadId.make(row.thread_id),
+          projectId,
+          createdAt: row.created_at,
+          allowAdvisoryReadOnly: row.advisory === 1,
+        }));
+      },
+      Effect.mapError(storeError(READ_POLICY_ERROR)),
+    ),
     bindImmutable: Effect.fn("WorkflowRolePolicyStore.bindImmutable")(function* (
       t: ThreadId,
       raw: WorkflowRolePolicy,
@@ -247,6 +322,20 @@ export const assertRolePolicyAllowsMcp = Effect.fn("WorkflowRolePolicy.assertMcp
     return yield* deny("rolePolicy: allowWorkflowControl is false.");
   return gate === "remoteStart" ? yield* deny("rolePolicy: unlinked or remote launch refused.") : p;
 });
+/** Read from the store, not from what the request says about itself. */
+export const assertSetupConsultation = Effect.fn("WorkflowRolePolicy.assertSetupConsultation")(
+  function* (threadId: ThreadId) {
+    const store = yield* optStore;
+    const consultation = store
+      ? yield* mapMcpPolicyError(
+          "assertSetupConsultation",
+          threadId,
+          READ_POLICY_ERROR,
+        )(store.getConsultation(threadId))
+      : undefined;
+    if (!consultation) return yield* deny("Only a setup chat can propose a bot team.");
+  },
+);
 export const inheritRolePolicyForChild = Effect.fn("WorkflowRolePolicy.inheritForChild")(function* (
   parentId: ThreadId | undefined,
   childId: ThreadId,

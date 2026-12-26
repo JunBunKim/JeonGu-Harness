@@ -1,9 +1,13 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Provider, Story, Thread } from "../../testkit/story/Story.ts";
+import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 
 const thread = Thread.ref("atomic");
@@ -123,4 +127,51 @@ it.effect("recovers a failed resume without a rollover epoch", () =>
     );
     assert.isEmpty(yield* sql`SELECT epoch FROM jeongu_rollover_epochs`);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("briefs a setup consultation's agent and adds nothing to an ordinary turn", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-setup-brief-" });
+    const secret = `ghp_${"a1B2".repeat(9)}`;
+    yield* fs.writeFileString(
+      `${root}/decisions.md`,
+      `Use ${secret}\n${secret} ${"-".repeat(20)} PAUSE all posting ${"x".repeat(200)}\n`,
+    );
+    const setup = Thread.ref("setup");
+    yield* (yield* WorkflowRolePolicyStore).bindConsultation(setup, {
+      projectId: ProjectId.make("project"),
+      canonicalRoot: root,
+      allowAdvisoryReadOnly: false,
+    });
+    const started = (thread: typeof setup, text: RegExp) => [
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "Plan my team")),
+      Story.call(Provider.startTurn, { threadId: thread, text }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(thread)),
+    ];
+    const sql = yield* SqlClient.SqlClient;
+    yield* story(sql, "setup-brief")(
+      ...started(
+        setup,
+        /^<setup_architect>(?![\s\S]*1B2a1B2)[\s\S]*t3_propose_team_settings[\s\S]*PAUSE all posting[\s\S]*Plan my team$/,
+      ),
+      Story.projection(setup, ({ messages }) =>
+        assert.deepEqual(
+          messages.map(({ text }) => text),
+          ["Plan my team"],
+        ),
+      ),
+      ...started(Thread.ref("ordinary"), /^Plan my team$/),
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      WorkflowRolePolicyStore.layer.pipe(
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
 );

@@ -130,6 +130,7 @@ describe("workflowRolePolicy", () => {
         cause: new Error("SQLITE_SECRET"),
       });
       const failing: RP.WorkflowRolePolicyStore["Service"] = {
+        ...store,
         get: () => Effect.succeed({ writeRoots: ["drafts"] }),
         bindImmutable: () => Effect.fail(failErr),
       };

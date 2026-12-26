@@ -67,6 +67,8 @@ import {
   type RecordRolloverEpochInput,
 } from "../jeongu/ContextRolloverService.ts";
 import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
+import { buildSetupConsultationBrief } from "../jeongu/setupConsultationBrief.ts";
+import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import { isWorktreeRecoveryConflict } from "../jeongu/worktreeRecovery.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -543,6 +545,7 @@ export const layer: Layer.Layer<
     const outdatedModelCheck = yield* makeOutdatedModelCheck;
     const dispatchPolicyReader = yield* DispatchPolicyReader;
     const jeonguModeStore = yield* Effect.serviceOption(JeonGuModeStore.JeonGuModeStore);
+    const rolePolicies = yield* Effect.serviceOption(WorkflowRolePolicyStore);
     const builtWithRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
 
     const turnStartRefusal = Effect.fn("orchestrationV2.providerTurnStart.turnStartRefusal")(
@@ -1694,10 +1697,13 @@ export const layer: Layer.Layer<
       const resolvedPolicy = sharedPolicy ?? (yield* resolvePolicy);
       if (resolvedPolicy._tag === "Failure") {
         const error = resolvedPolicy.failure;
-        if (error._tag !== "RuntimePolicyAboveCeilingError") return yield* error;
+        if (error._tag === "RuntimePolicyResolveError") return yield* error;
+        const consultation = error._tag === "RuntimePolicyConsultationError";
         yield* settleStartFailure({
-          signal: "runtime-mode-above-ceiling",
-          title: "Thread mode is above the policy limit",
+          signal: consultation ? "consultation-not-read-only" : "runtime-mode-above-ceiling",
+          title: consultation
+            ? "This setup chat can't run read-only here"
+            : "Thread mode is above the policy limit",
           error,
           message: error.message,
         });
@@ -2349,8 +2355,13 @@ export const layer: Layer.Layer<
               ),
             )).directive
         : "";
+      const consultation =
+        Option.isSome(rolePolicies) && !skipJeonguModeDirective
+          ? yield* rolePolicies.value.getConsultation(run.threadId)
+          : undefined;
       const turnContext = [
         jeonguModeDirective,
+        consultation === undefined ? "" : yield* buildSetupConsultationBrief(consultation),
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE

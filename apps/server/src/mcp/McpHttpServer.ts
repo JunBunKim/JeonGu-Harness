@@ -134,6 +134,7 @@ import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { ProposalToolkit } from "./toolkits/proposal/tools.ts";
 import * as ProposalHandlers from "./toolkits/proposal/handlers.ts";
+import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -399,6 +400,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const rolePolicies = yield* Effect.serviceOption(WorkflowRolePolicyStore);
+  // A failed read only hides the proposal tool. Its handler reads the store again.
+  const isSetupConsultation = (threadId: ThreadId | undefined) =>
+    threadId === undefined || Option.isNone(rolePolicies)
+      ? Effect.succeed(false)
+      : rolePolicies.value.getConsultation(threadId).pipe(
+          Effect.map((consultation) => consultation !== undefined),
+          Effect.orElseSucceed(() => false),
+        );
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -536,6 +546,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       threadGroups,
+      setupConsultation: yield* isSetupConsultation(limited.thread?.threadId),
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
