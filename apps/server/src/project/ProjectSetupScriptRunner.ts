@@ -158,53 +158,41 @@ export class ProjectSetupScriptRunner extends Context.Service<
   }
 >()("t3/project/ProjectSetupScriptRunner") {}
 
-/**
- * Makes turns wait for the setup from before it runs, and settles their wait however it ends. A
- * script the agent waits for is observed in `scope`, so callers continue once it has started.
- */
 export const settleWaitingSetup =
-  (
-    begin: Effect.Effect<(outcome: WaitingSetupOutcome) => Effect.Effect<void>>,
-    scope: Scope.Scope,
-  ) =>
+  (begin: Effect.Effect<(o: WaitingSetupOutcome) => Effect.Effect<void>>, scope: Scope.Scope) =>
   (run: Effect.Effect<ProjectSetupScriptRunnerResult, ProjectSetupScriptRunnerError>) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.flatMap(begin, (settle) => {
-        const settleCause = (cause: Cause.Cause<unknown>) => {
+        const onCause = <E>(cause: Cause.Cause<E>) => {
           if (Cause.hasInterruptsOnly(cause)) return settle({ status: "cancelled" });
-          const error = Cause.squash(cause);
-          if (
-            (isSetupOperationError(error) && error.async === true) ||
-            isProjectNotFoundError(error)
-          ) {
-            return settle({ status: "succeeded" });
-          }
-          return settle({
-            status: "failed",
-            error: error instanceof Error ? error : new Error(String(error)),
-          });
+          const e = Cause.squash(cause);
+          const ok = (isSetupOperationError(e) && e.async) || isProjectNotFoundError(e);
+          const error = e instanceof Error ? e : new Error(String(e));
+          return settle(ok ? { status: "succeeded" } : { status: "failed", error });
         };
         return restore(run).pipe(
-          Effect.tap((result) => {
-            if (result.status !== "started" || result.async || !result.completion)
-              return settle({ status: "succeeded" });
-            const { completion, cwd: worktreePath } = result;
-            return completion.pipe(
-              Effect.flatMap(({ exitCode, skipped }) => {
-                // Permission-denied writes stay skipped rather than triggering an unguarded retry.
-                if (skipped || exitCode === 0) return settle({ status: "succeeded" });
-                const error = new WorktreeSetupScriptFailedError({
-                  worktreePath,
-                  exitCode,
-                });
-                return settle({ status: "failed", error });
-              }),
-              Effect.onError((cause) => settleCause(cause)),
-              // Started now, so closing the scope cannot skip the settling above.
-              Effect.forkIn(scope, { startImmediately: true }),
-            );
-          }),
-          Effect.onError((cause) => settleCause(cause)),
+          Effect.tap((r) =>
+            r.status !== "started" || r.async || !r.completion
+              ? settle({ status: "succeeded" })
+              : r.completion.pipe(
+                  Effect.flatMap(({ exitCode, skipped }) =>
+                    settle(
+                      skipped || exitCode === 0
+                        ? { status: "succeeded" }
+                        : {
+                            status: "failed",
+                            error: new WorktreeSetupScriptFailedError({
+                              worktreePath: r.cwd,
+                              exitCode,
+                            }),
+                          },
+                    ),
+                  ),
+                  Effect.onError(onCause),
+                  Effect.forkIn(scope, { startImmediately: true }),
+                ),
+          ),
+          Effect.onError(onCause),
         );
       }),
     );

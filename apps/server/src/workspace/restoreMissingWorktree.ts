@@ -66,6 +66,8 @@ const PENDING_SUBMODULES_MARK = "t3-submodules-pending";
 export interface RecreatedWorktree {
   readonly project: Project;
   readonly worktreePath: string;
+  /** Asking thread for an agent-handoff pending setup; null means an unreadable marker (fail closed). */
+  readonly askingThreadId?: ThreadId | null | undefined;
 }
 
 interface WorktreeThread {
@@ -565,7 +567,7 @@ export class ThreadWorktreeRestore extends Context.Service<
       thread: Pick<WorktreeThread, "id" | "worktreePath">,
     ) => Effect.Effect<void, WorktreeRecoveryConflict>;
     /** Records that a recreated checkout still needs its setup. */
-    readonly markSetupPending: (worktreePath: string) => Effect.Effect<void>;
+    readonly markSetupPending: (worktreePath: string, owner?: ThreadId) => Effect.Effect<void>;
     /** A checkout this service recreated whose setup is running or has not succeeded yet. */
     readonly pendingSetup: (
       thread: Pick<WorktreeThread, "projectId" | "worktreePath">,
@@ -608,22 +610,40 @@ export const layerThreadWorktreeRestore = Layer.effect(
       string,
       { readonly project: Project; readonly ended: Deferred.Deferred<void> }
     >();
-    const setupPendingInMemory = new Set<string>();
-    const hasPendingSetup = (worktreePath: string) =>
-      setupPendingInMemory.has(path.resolve(worktreePath))
-        ? Effect.succeed(true)
-        : pendingSetupMarker(worktreePath).pipe(
-            Effect.flatMap((marker) => fileSystem.exists(marker)),
-            Effect.orElseSucceed(() => false),
+    const setupPendingInMemory = new Map<string, ThreadId | undefined>();
+    const readPending = (worktreePath: string) => {
+      const key = path.resolve(worktreePath);
+      if (setupPendingInMemory.has(key))
+        return Effect.succeed({ askingThreadId: setupPendingInMemory.get(key) });
+      return pendingSetupMarker(worktreePath).pipe(
+        Effect.flatMap((m) => fileSystem.readFileString(m)),
+        Effect.map((s) => {
+          if (s === "") return {};
+          const id = s.startsWith("agent:") ? s.slice(6).trim() : "";
+          return { askingThreadId: id ? ThreadId.make(id) : null };
+        }),
+        Effect.catch((e) => {
+          const notDir = (e.cause as NodeJS.ErrnoException | undefined)?.code === "ENOTDIR";
+          return Effect.succeed(
+            e.reason._tag === "NotFound" || notDir ? undefined : { askingThreadId: null },
           );
+        }),
+      );
+    };
     const markSetupPending = Effect.fn("ThreadWorktreeRestore.markSetupPending")(function* (
       worktreePath: string,
+      askingThreadId?: ThreadId,
     ) {
+      const key = path.resolve(worktreePath);
+      const cur = askingThreadId ? yield* readPending(worktreePath) : undefined;
+      if (cur && cur.askingThreadId === undefined) return;
+      const body = askingThreadId ? `agent:${askingThreadId}` : "";
       yield* fileSystem.makeDirectory(pendingSetupDir, { recursive: true }).pipe(
         Effect.andThen(pendingSetupMarker(worktreePath)),
-        Effect.flatMap((marker) => fileSystem.writeFileString(marker, "")),
+        Effect.flatMap((marker) => fileSystem.writeFileString(marker, body)),
+        Effect.tap(() => Effect.sync(() => void setupPendingInMemory.delete(key))),
         Effect.catch((cause) => {
-          setupPendingInMemory.add(path.resolve(worktreePath));
+          setupPendingInMemory.set(key, askingThreadId);
           return Effect.logWarning("failed to record pending worktree setup", {
             worktreePath,
             cause,
@@ -668,14 +688,15 @@ export const layerThreadWorktreeRestore = Layer.effect(
       }: Pick<WorktreeThread, "projectId" | "worktreePath">) {
         if (worktreePath === null) return undefined;
         const running = setupRunning.get(path.resolve(worktreePath));
-        if (running !== undefined) return { project: running.project, worktreePath };
-        if (!(yield* hasPendingSetup(worktreePath))) return undefined;
+        const pending = yield* readPending(worktreePath);
+        if (running !== undefined) return { project: running.project, worktreePath, ...pending };
+        if (pending === undefined) return undefined;
         // A failed lookup leaves the marker, so setup runs on the next turn.
         const project = yield* projects.getById(projectId).pipe(
           Effect.map(Option.getOrUndefined),
           Effect.orElseSucceed(() => undefined),
         );
-        return project === undefined ? undefined : { project, worktreePath };
+        return project === undefined ? undefined : { project, worktreePath, ...pending };
       }),
       // A marker left behind would rerun setup on the retried start, so this fails instead.
       setupDone: Effect.fn("ThreadWorktreeRestore.setupDone")(function* (worktreePath: string) {
@@ -712,7 +733,7 @@ export const layerThreadWorktreeRestore = Layer.effect(
             return yield* restore(
               // Another thread may have read the marker before this one's setup finished.
               Effect.flatMap(
-                runs ? Effect.succeed(true) : hasPendingSetup(worktreePath),
+                runs ? Effect.succeed(true) : Effect.map(readPending(worktreePath), Boolean),
                 (pending) => (pending ? setup : Effect.undefined),
               ),
             ).pipe(

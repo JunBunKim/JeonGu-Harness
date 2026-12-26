@@ -38,9 +38,10 @@ interface WorkspaceFailure {
 }
 
 /** How a setup the agent waits for ended. A cancelled one stopped before it finished. */
-export type WaitingSetupOutcome =
+export type WaitingSetupOutcome = (
   | { readonly status: "succeeded" | "cancelled" }
-  | { readonly status: "failed"; readonly error: Error };
+  | { readonly status: "failed"; readonly error: Error }
+) & { readonly askingThreadId?: ThreadId };
 
 export class WorktreeSetupTracker extends Context.Service<
   WorktreeSetupTracker,
@@ -95,14 +96,14 @@ export class WorktreeSetupTracker extends Context.Service<
      */
     readonly beginWaitingSetup: (
       worktreePath: string,
+      askingThreadId?: ThreadId,
     ) => Effect.Effect<(outcome: WaitingSetupOutcome) => Effect.Effect<void>>;
     /** Awaits the setup a turn must wait for. One that did not succeed stays until cleared. */
     readonly waitingSetup: (
       worktreePath: string,
     ) => Effect.Effect<Effect.Effect<WaitingSetupOutcome> | null>;
-    /** Drops the setup a turn waited for. Turns still wait for an earlier one that has not ended. */
     readonly clearWaitingSetup: (
-      worktreePath: string,
+      cwd: string,
       waited: Effect.Effect<WaitingSetupOutcome>,
     ) => Effect.Effect<void>;
     readonly trackWorkspaceRetry: (
@@ -136,7 +137,6 @@ const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 interface WaitingSetup {
   readonly outcome: Deferred.Deferred<WaitingSetupOutcome>;
   readonly wait: Effect.Effect<WaitingSetupOutcome>;
-  /** The setup this one overlapped in the same worktree. */
   readonly earlier: WaitingSetup | undefined;
 }
 
@@ -413,20 +413,18 @@ export const make = Effect.gen(function* () {
     else waitingSetups.delete(worktreePath);
   };
 
-  const beginWaitingSetup = (worktreePath: string) =>
+  const beginWaitingSetup = (worktreePath: string, askingThreadId?: ThreadId) =>
     Effect.sync(() => {
       const outcome = Deferred.makeUnsafe<WaitingSetupOutcome>();
-      const setup: WaitingSetup = {
-        outcome,
-        wait: Effect.flatMap(Quiescence.Quiescence, ({ waiting }) =>
-          waiting(Deferred.await(outcome)),
-        ),
-        earlier: waitingSetups.get(worktreePath),
-      };
+      const wait = Effect.flatMap(Quiescence.Quiescence, ({ waiting }) =>
+        waiting(Deferred.await(outcome)),
+      );
+      const setup: WaitingSetup = { outcome, wait, earlier: waitingSetups.get(worktreePath) };
       waitingSetups.set(worktreePath, setup);
       return (ended: WaitingSetupOutcome) =>
         Effect.sync(() => {
-          if (!Deferred.doneUnsafe(outcome, Effect.succeed(ended))) return;
+          const settled = askingThreadId ? { ...ended, askingThreadId } : ended;
+          if (!Deferred.doneUnsafe(outcome, Effect.succeed(settled))) return;
           if (ended.status === "succeeded" && waitingSetups.get(worktreePath) === setup)
             dropWaitingSetup(worktreePath, setup);
         });

@@ -441,9 +441,10 @@ const make = Effect.gen(function* () {
 
         const setupPermission = input.runSetupScript === false ? null : yield* projectCommandsNow;
         // Binding schedules the continuation, so its turn must already find the setup to wait for.
+        const resolved = path.resolve(worktreePath);
         const settleSetup =
           setupPermission === "permitted"
-            ? yield* setupTracker.beginWaitingSetup(path.resolve(worktreePath))
+            ? yield* setupTracker.beginWaitingSetup(resolved, scope.thread.threadId)
             : null;
         const bound = yield* recheckAndBind.pipe(
           Effect.onError(() => settleSetup?.({ status: "cancelled" }) ?? Effect.void),
