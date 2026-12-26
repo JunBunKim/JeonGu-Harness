@@ -18,6 +18,7 @@ import {
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
+  type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { useRef, useState, type RefObject, type SetStateAction } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -289,6 +290,7 @@ export function usePendingThreadRequests(input: {
   readonly promptRef: { current: string };
   readonly composerRef: RefObject<ChatComposerHandle | null>;
   readonly setThreadError: (threadId: ThreadId, error: string | null) => void;
+  readonly saveInteractionMode: () => Promise<AtomCommandResult<void, unknown>>;
 }) {
   const m = useMessages();
   const {
@@ -302,6 +304,7 @@ export function usePendingThreadRequests(input: {
     promptRef,
     composerRef,
     setThreadError,
+    saveInteractionMode,
   } = input;
   const respondToThreadApproval = useOrchestrationCommand(threadEnvironment.respondToApproval, {
     reportFailure: false,
@@ -383,15 +386,19 @@ export function usePendingThreadRequests(input: {
     setRespondingRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],
     );
-    const result = await respondToThreadApproval({
-      environmentId,
-      input: {
-        threadId: activeThreadId,
-        requestId,
-        decision,
-        ...(feedback === undefined ? {} : { feedback }),
-      },
-    });
+    const saved = feedback === undefined ? null : await saveInteractionMode();
+    const result =
+      saved?._tag === "Failure"
+        ? saved
+        : await respondToThreadApproval({
+            environmentId,
+            input: {
+              threadId: activeThreadId,
+              requestId,
+              decision,
+              ...(feedback === undefined ? {} : { feedback }),
+            },
+          });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       setThreadError(
@@ -478,6 +485,8 @@ export function usePendingThreadRequests(input: {
         }
         attachmentsByQuestionId.set(question.id, uploaded as UserInputAttachments[string]);
       }
+      // This answer reaches the agent as a message; one the turn stopped to ask for does not.
+      const saved = pendingInput.responseMode === "message" ? await saveInteractionMode() : null;
       if (
         usePendingUserInputAnswers.getState()[answerDraftKey] !== answerDraftBeforePreparation ||
         questionDrafts.some(
@@ -496,18 +505,21 @@ export function usePendingThreadRequests(input: {
         return;
       }
       if (questionDrafts.some(({ target }) => notifyIfDraftWorkPending(target, m))) return;
-      const result = await respondToThreadUserInput({
-        environmentId,
-        input: {
-          threadId: activeThreadId,
-          requestId,
-          answers: providerAnswers,
-          ...questionAnswerModel(pendingInput, serverProjection?.thread.modelSelection, pick),
-          ...(attachmentsByQuestionId.size > 0
-            ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
-            : {}),
-        },
-      });
+      const result =
+        saved?._tag === "Failure"
+          ? saved
+          : await respondToThreadUserInput({
+              environmentId,
+              input: {
+                threadId: activeThreadId,
+                requestId,
+                answers: providerAnswers,
+                ...questionAnswerModel(pendingInput, serverProjection?.thread.modelSelection, pick),
+                ...(attachmentsByQuestionId.size > 0
+                  ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
+                  : {}),
+              },
+            });
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         setThreadError(
