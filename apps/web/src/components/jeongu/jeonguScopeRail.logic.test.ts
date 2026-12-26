@@ -97,8 +97,11 @@ describe("jeonguScopeRail.logic", () => {
     const pc = { id: "p1", environmentId: "env-pc", workspaceRoot: "/pc/site" };
     const laptop = { id: "p1", environmentId: "env-laptop", workspaceRoot: "/laptop/site" };
     const gone = { env: "env-gone", root: "/gone/site" };
-    expect(resolveMenuCheckout(resolveActiveCheckout([pc], gone, null), pc)).toBeNull();
-    expect(resolveMenuCheckout(resolveActiveCheckout([pc, laptop], {}, null), pc)).toBeNull();
+    const online = ["env-pc", "env-laptop"];
+    expect(resolveMenuCheckout(resolveActiveCheckout([pc], gone, null, online), pc)).toBeNull();
+    expect(
+      resolveMenuCheckout(resolveActiveCheckout([pc, laptop], {}, null, online), pc),
+    ).toBeNull();
     expect(resolveMenuCheckout(undefined, pc)).toBe(pc);
   });
 

@@ -61,6 +61,8 @@ describe("jeonguSpecialistView.logic", () => {
     const onLaptop = { env: "env-laptop", root: "/laptop/site" };
     const gone = { env: "env-gone", root: "/gone/site" };
     const thread = { environmentId: "env-laptop", projectId: "p1" };
+    const otherFolder = { environmentId: "env-pc", projectId: "p2" };
+    const online = ["env-pc", "env-laptop"];
     const cases = [
       [both, onLaptop, null, "resolved", laptop, onLaptop],
       [both, undefined, thread, "resolved", laptop, onLaptop],
@@ -70,9 +72,14 @@ describe("jeonguSpecialistView.logic", () => {
       [both, gone, null, "disconnected", null, gone],
       [[pc], undefined, thread, "disconnected", null, { env: "env-laptop" }],
       [[pc, { ...laptop, archivedAt: "x" }], undefined, thread, "disconnected", null, onLaptop],
+      [[pc], undefined, otherFolder, "disconnected", null, { env: "env-pc" }],
     ] as const;
     for (const [projects, page, at, status, member, search] of cases)
-      expect(resolveActiveCheckout(projects, page, at)).toEqual({ status, member, search });
+      expect(resolveActiveCheckout(projects, page, at, online)).toEqual({ status, member, search });
+    const offline = { status: "disconnected", member: null, search: onLaptop };
+    expect(resolveActiveCheckout(both, onLaptop, null, ["env-pc"])).toEqual(offline);
+    expect(resolveActiveCheckout(both, undefined, thread, ["env-pc"])).toEqual(offline);
+    expect(resolveActiveCheckout(both, {}, null, ["env-pc"]).status).toBe("choose");
   });
 
   it("fails closed when thread or workflow gate state is unavailable or unlisted questions are incomplete", () => {
