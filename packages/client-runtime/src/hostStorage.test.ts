@@ -116,6 +116,22 @@ describe("createHostResourcesReadingAtom", () => {
 
     host.succeed(sample(0.5));
     expect(host.read()).toEqual({ snapshot: sample(0.5), stale: false });
+
+    // The clock can pass the limit between any two reads of it while the reading is worked out.
+    for (const readsBeforeLimit of [0, 1, 2, 3]) {
+      host.succeed(sample(0.5));
+      host.advance(60_000);
+      const atLimit = vi.getMockedSystemTime()!.getTime();
+      let reads = 0;
+      {
+        using _now = vi
+          .spyOn(Date, "now")
+          .mockImplementation(() => (reads++ < readsBeforeLimit ? atLimit : atLimit + 1));
+        host.fail(cause);
+      }
+      host.advance(1);
+      expect(host.read(), `limit passed after ${readsBeforeLimit} clock reads`).toBeNull();
+    }
   });
 
   it("drops the reading on a refusal, and a later timeout does not bring it back", () => {

@@ -123,8 +123,8 @@ interface HostResourcesReadingState {
   readonly reading: HostResourcesReading | null;
   /** The latest sample once it was hidden. Only a newer sample shows a reading again. */
   readonly retired: HostResourcesSample | null;
-  /** When a stale reading has to be hidden, in client epoch ms. */
-  readonly expiresAt: number | null;
+  /** When a stale reading has to be hidden, in client epoch ms, and the sample it shows. */
+  readonly expiry: { readonly at: number; readonly sample: HostResourcesSample } | null;
 }
 
 const STALE_READING_MAX_AGE_MS = 60_000;
@@ -141,11 +141,16 @@ const isTransientCause = (cause: Cause.Cause<unknown>) =>
         (Cause.isTimeoutError(reason.error) || isEnvironmentRpcUnavailable(reason.error))),
   );
 
+const hideHostResourcesSample = (sample: HostResourcesSample): HostResourcesReadingState => ({
+  reading: null,
+  retired: sample,
+  expiry: null,
+});
+
 function nextHostResourcesReading(
   retired: HostResourcesSample | null,
   result: HostResourcesResult,
   connected: boolean,
-  nowMs: number,
 ): HostResourcesReadingState {
   const latest =
     result._tag === "Success"
@@ -153,18 +158,18 @@ function nextHostResourcesReading(
       : result._tag === "Failure"
         ? Option.getOrNull(result.previousSuccess)
         : null;
-  if (latest === null) return { reading: null, retired, expiresAt: null };
-  const hidden = { reading: null, retired: latest, expiresAt: null };
+  if (latest === null) return { reading: null, retired, expiry: null };
+  const hidden = hideHostResourcesSample(latest);
   // Compared by content: a refetch copies the result, and an equal answer reuses the old snapshot.
   const isRetired = latest.timestamp === retired?.timestamp && latest.value === retired.value;
   if (!connected || isRetired) return hidden;
   if (result._tag !== "Failure") {
-    return { reading: { snapshot: latest.value, stale: false }, retired: null, expiresAt: null };
+    return { reading: { snapshot: latest.value, stale: false }, retired: null, expiry: null };
   }
   // `timestamp` is this client's clock; the snapshot's `sampledAt` is the host's, which can be off.
-  const expiresAt = latest.timestamp + STALE_READING_MAX_AGE_MS + 1;
-  if (!isTransientCause(result.cause) || nowMs >= expiresAt) return hidden;
-  return { reading: { snapshot: latest.value, stale: true }, retired: null, expiresAt };
+  const expiry = { at: latest.timestamp + STALE_READING_MAX_AGE_MS + 1, sample: latest };
+  if (!isTransientCause(result.cause)) return hidden;
+  return { reading: { snapshot: latest.value, stale: true }, retired: null, expiry };
 }
 
 /**
@@ -183,12 +188,16 @@ export function createHostResourcesReadingAtom(options: {
       previous?.retired ?? null,
       get(options.resultAtom),
       connected,
-      // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
-      Date.now(),
     );
-    if (state.expiresAt !== null) {
-      get.addFinalizer(deadlineStore(state.expiresAt).subscribe(() => get.refreshSelf()));
+    if (state.expiry === null) return state;
+    const deadline = deadlineStore(state.expiry.at);
+    const unsubscribe = deadline.subscribe(() => get.refreshSelf());
+    // Asked after subscribing: a deadline that passed on the way here never notifies.
+    if (deadline.getSnapshot()) {
+      unsubscribe();
+      return hideHostResourcesSample(state.expiry.sample);
     }
+    get.addFinalizer(unsubscribe);
     return state;
   }).pipe(Atom.setIdleTTL(0));
   return Atom.make((get) => get(stateAtom).reading).pipe(Atom.setIdleTTL(0));
