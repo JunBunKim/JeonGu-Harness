@@ -1018,6 +1018,8 @@ interface EmbeddedProjectScope {
   readonly projectKey: string;
   readonly headerSlot?: ReactNode;
   readonly beforeThreadsSlot?: ReactNode;
+  /** Exact checkout for the embedded "+ New thread" button, or null to disable it. */
+  readonly newThreadTarget?: ScopedProjectRef | null;
 }
 
 export default function Sidebar({
@@ -3788,6 +3790,13 @@ export default function Sidebar({
       projectGroups.length,
     );
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
+    const embeddedNewThreadTarget = embeddedProjectScope?.newThreadTarget;
+    if (isEmbedded && embeddedNewThreadTarget !== undefined) {
+      if (embeddedNewThreadTarget === null) return;
+      if (isMobile) setOpenMobile(false);
+      void handleNewThread(embeddedNewThreadTarget);
+      return;
+    }
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: !isEmbedded && (event?.shiftKey ?? false),
       scopedProjectGroups:
@@ -3800,7 +3809,9 @@ export default function Sidebar({
     });
     if (scopedProjectRef) {
       if (isMobile) setOpenMobile(false);
-      void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
+      void handleNewThread(
+        isEmbedded ? scopedProjectRef : readNewThreadProjectRef(scopedProjectRef),
+      );
       return;
     }
     if (isEmbedded) return;
@@ -3882,7 +3893,11 @@ export default function Sidebar({
               }
               onNewThread={handleNewThreadClick}
               newThreadDisabled={
-                isEmbedded ? scopedProjectGroups.length === 0 : projects.length === 0
+                isEmbedded
+                  ? embeddedProjectScope?.newThreadTarget !== undefined
+                    ? embeddedProjectScope.newThreadTarget === null
+                    : scopedProjectGroups.length === 0
+                  : projects.length === 0
               }
               newThreadShortcutLabel={newThreadShortcutLabel}
               newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}

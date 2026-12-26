@@ -305,8 +305,11 @@ it("never moves a Bot project to another computer while its own is away", async 
   await expectOpen();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).toBe(classicScope);
 
-  // With a checkout on the laptop too, the sidebar stays open but its menu keeps to the studio's.
+  // With a checkout on the laptop too, the sidebar stays open but its menu and button keep to studio's.
   const expectMenu = async (enabled: boolean) => {
+    await (enabled
+      ? expect.element(newThread).toBeEnabled()
+      : expect.element(newThread).toBeDisabled());
     await sidebar.getByText("render", { exact: true }).first().click({ button: "right" });
     for (const name of ["New thread", "Copy path"]) {
       const item = expect.element(page.getByRole("menuitem", { name, exact: true }));
@@ -318,7 +321,14 @@ it("never moves a Bot project to another computer while its own is away", async 
   await act(() => appAtomRegistry.set(laptopHasCheckout, true));
   await expect.element(sidebar.getByText("Laptop thread")).toBeVisible();
   await expectMenu(true);
+  // Disconnecting while the header context menu is open must still block stale actions.
+  await sidebar.getByText("render", { exact: true }).first().click({ button: "right" });
+  const staleNewThread = page.getByRole("menuitem", { name: "New thread", exact: true });
+  await expect.element(staleNewThread).toBeEnabled();
   await act(() => appAtomRegistry.set(studioOnline, false));
+  await staleNewThread.click();
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
   await expect.element(offline).not.toBeInTheDocument();
   await expectMenu(false);
   await act(() => appAtomRegistry.set(studioOnline, true));

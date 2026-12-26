@@ -11,13 +11,14 @@ import { isElectron } from "../../env";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useProjectGroupUpdate, useProjectPin } from "../../hooks/useProjectGroupUpdate";
-import { readNewThreadProjectRef } from "../../lib/newThreadProject";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import type {
   SidebarProjectGroupMember,
   SidebarProjectSnapshot,
 } from "../../sidebarProjectGrouping";
+import { readProject } from "../../state/entities";
 import { jeonguWorkflowCountsAcross } from "../../state/jeonguWorkflowCounts";
 import { environmentSummaries } from "../../state/presentation";
 import { useEnvironmentsWithScope } from "../../state/session";
@@ -204,18 +205,29 @@ function ProjectHeader({
         contextMenuSourceOf(event),
       )
       .catch(() => null);
+    const liveCheckout = () => {
+      if (!target) return null;
+      const connected = appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom);
+      if (!connected.includes(target.environmentId)) return null;
+      const current = readProject(scopeProjectRef(target.environmentId, target.id));
+      return current && current.archivedAt == null && !current.isScratch ? current : null;
+    };
     switch (clicked) {
-      case "new-thread":
-        if (!target) return;
+      case "new-thread": {
+        const current = liveCheckout();
+        if (!current) return;
         close();
-        void newThread(readNewThreadProjectRef(scopeProjectRef(target.environmentId, target.id)), {
+        void newThread(scopeProjectRef(current.environmentId, current.id), {
           scope: projectKey,
         });
         return;
-      case "copy-path":
-        if (!target) return;
-        copyToClipboard(target.workspaceRoot);
+      }
+      case "copy-path": {
+        const current = liveCheckout();
+        if (!current) return;
+        copyToClipboard(current.workspaceRoot);
         return;
+      }
       case "pin":
         toggleProjectGroupPin(project);
         return;
@@ -391,6 +403,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
       routeReveal={routeReveal}
       embeddedProjectScope={{
         projectKey,
+        newThreadTarget: target ? scopeProjectRef(target.environmentId, target.id) : null,
         headerSlot: (
           <ProjectHeader
             project={project}

@@ -32,7 +32,6 @@ import { startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import {
   pickableProjectGroups,
-  selectGroupDefaultProject,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
@@ -170,26 +169,23 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         !member.isScratch &&
         connectedIds.includes(member.environmentId),
     );
+    const routeTarget = readRouteTarget();
     const { activeThread, activeDraftThread } = readViewedThread();
     const viewed = activeThread ?? activeDraftThread;
-    const routeThreadRef = readRouteThreadRef();
-    const inGroup = group.memberProjects.some(
-      (member) => member.environmentId === viewed?.environmentId && member.id === viewed.projectId,
-    );
-    // A thread that has not loaded names only its computer, which may not settle the checkout.
-    const unloaded = !viewed && routeThreadRef !== null;
-    if (page || inGroup || unloaded) {
-      const thread = viewed ?? (routeThreadRef && { ...routeThreadRef, projectId: null });
-      const { member } = resolveActiveCheckout(group.memberProjects, page, thread);
-      return connected.find((candidate) => candidate === member) ?? null;
+    if (!page && routeTarget !== null) {
+      // Fail closed when the open thread or draft is unloaded or belongs to another project.
+      if (!viewed) return null;
+      const inGroup = group.memberProjects.some(
+        (member) => member.environmentId === viewed.environmentId && member.id === viewed.projectId,
+      );
+      if (!inGroup) return null;
     }
-    return (
-      connected.find(
-        (member) => member.environmentId === group.environmentId && member.id === group.id,
-      ) ??
-      selectGroupDefaultProject(connected) ??
-      null
+    const { member } = resolveActiveCheckout(
+      group.memberProjects,
+      page,
+      !page && viewed ? { environmentId: viewed.environmentId, projectId: viewed.projectId } : null,
     );
+    return connected.find((candidate) => candidate === member) ?? null;
   };
   /** Runs `command` in the ordinary app. In a Bot project, starts the thread there or nowhere. */
   const keepInBotProject =
@@ -200,8 +196,9 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       claim(event);
       const target = readBotProjectTarget(scope);
       if (!target) return;
-      const ref = scopeProjectRef(target.environmentId, target.id);
-      void handleNewThread(readNewThreadProjectRef(ref), { scope: scope.projectKey });
+      void handleNewThread(scopeProjectRef(target.environmentId, target.id), {
+        scope: scope.projectKey,
+      });
     };
 
   const startNewLocal: CommandHandler = (event) => {
