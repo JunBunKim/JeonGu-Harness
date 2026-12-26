@@ -2032,6 +2032,13 @@ function hasEnabledDottedName(entries: unknown): boolean {
   );
 }
 
+// Codex's `unelevated` Windows sandbox still lets a read-only shell delete files.
+function hasLeakyWindowsSandbox(windows: unknown): boolean {
+  const sandbox =
+    windows !== null && typeof windows === "object" ? Reflect.get(windows, "sandbox") : undefined;
+  return sandbox != null && sandbox !== "elevated";
+}
+
 const codexConfiguredLimit = (config: Readonly<Record<string, Schema.Json>>) => {
   const limit = config.model_auto_compact_token_limit;
   return typeof limit === "number" ? limit : undefined;
@@ -3051,6 +3058,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ? Effect.fail(
                     toProtocolError(
                       "Interrogate cannot disable a Codex MCP server or plugin with a dot in its name.",
+                    ),
+                  )
+                : Effect.void,
+            ),
+            Effect.tap((config) =>
+              interrogate && hasLeakyWindowsSandbox(config?.["windows"])
+                ? Effect.fail(
+                    toProtocolError(
+                      'Codex cannot guarantee read-only with its current Windows sandbox setting. Set sandbox = "elevated" under [windows] in Codex\'s config.toml, then try again',
                     ),
                   )
                 : Effect.void,

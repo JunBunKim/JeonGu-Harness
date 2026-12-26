@@ -2231,8 +2231,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each(["unavailable", "dotted"] as const)(
-    "refuses Interrogate when tool overrides cannot be applied (%s)",
+  it.effect.each(["unavailable", "dotted", "unelevated"] as const)(
+    "refuses Interrogate when Codex cannot be restricted (%s)",
     (scenario) =>
       Effect.gen(function* () {
         const { controller, harness } = yield* openCodexHarness({
@@ -2243,7 +2243,10 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
               return scenario === "unavailable"
                 ? Effect.fail(codexRpcError(method, -32603, "unavailable"))
                 : Effect.succeed({
-                    config: { mcp_servers: { "dotted.name": { command: "node" } } },
+                    config:
+                      scenario === "dotted"
+                        ? { mcp_servers: { "dotted.name": { command: "node" } } }
+                        : { windows: { sandbox: "unelevated" } },
                     origins: {},
                   });
             },

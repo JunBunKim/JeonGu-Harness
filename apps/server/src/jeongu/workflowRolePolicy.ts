@@ -68,7 +68,7 @@ const uniq = (xs: ReadonlyArray<string>) => [...new Set(xs)].toSorted();
 export const requiresClaudeRolePolicyEnforcement = (p: WorkflowRolePolicy): boolean =>
   p.writeRoots !== undefined || (p.disallowedTools?.length ?? 0) > 0;
 
-// Flip only after the post-21 Dec Codex read-only sandbox probe passes.
+// Codex's read-only strength follows each PC's Codex sandbox setting, so one PC's probe cannot flip this.
 export const CODEX_READ_ONLY_VERIFIED = false;
 
 export const computeRolePolicyEnforcementTier = (input: {
@@ -133,7 +133,8 @@ export const computeRolePolicyEnforcementTier = (input: {
           ...base,
           tier: "advisory",
           label: "Advisory",
-          detail: "Codex read-only sandbox awaits post-21 Dec verification; treated as advisory.",
+          detail:
+            "Codex read-only depends on this PC's Codex sandbox setting; treated as advisory.",
         };
   }
   if (driver === "antigravity" && readOnly) {
