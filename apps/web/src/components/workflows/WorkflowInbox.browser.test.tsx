@@ -57,7 +57,6 @@ const question = (runId: string, minute: number): WorkflowQuestion => ({
 
 const state = vi.hoisted(() => ({
   session: "session-1" as string | null,
-  refreshSession: vi.fn<() => void>(),
   lost: false,
   read: null as Promise<void> | null,
   live: { query: "live" },
@@ -128,11 +127,16 @@ vi.mock(import("../../hooks/useSettings"), async (o) => {
     },
   };
 });
+const refreshSessionAtoms = new Set<() => void>();
 const session = Atom.make((get) => {
-  state.refreshSession.mockImplementation(() => get.refreshSelf());
+  const fn = () => get.refreshSelf();
+  refreshSessionAtoms.add(fn);
+  get.addFinalizer(() => refreshSessionAtoms.delete(fn));
   const sessionId = state.session;
   return AsyncResult.success({ authenticated: true, sessionId, scopes: ["orchestration:operate"] });
 });
+/** Every registry a test rendered in keeps its own copy of the session. */
+const refreshSession = () => [...refreshSessionAtoms].forEach((fn) => fn());
 const transport = Atom.make(AsyncResult.success(Option.some({})));
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
@@ -1023,11 +1027,11 @@ describe("WorkflowInbox", () => {
     const box = screen.getByRole("textbox", { name: /Reason/ });
     await box.fill("Private note");
     state.session = null;
-    state.refreshSession();
+    refreshSession();
     await screen.rerender(<Harness id={null} tick={1} />);
     await expect.element(box).toHaveValue("");
     state.session = "session-2";
-    state.refreshSession();
+    refreshSession();
     await screen.rerender(<Harness id={null} tick={2} />);
     await expect.element(box).toHaveValue("");
     await screen.getByRole("button", { name: /Bug/ }).click();
@@ -1035,7 +1039,7 @@ describe("WorkflowInbox", () => {
     // An older peer's empty reply cannot confirm this session's answer.
     await expect.element(box).toBeEnabled();
     state.session = "session-1";
-    state.refreshSession();
+    refreshSession();
     await screen.rerender(<Harness id={null} tick={3} />);
     await expect.element(box).toHaveValue("Private note");
   });
@@ -1065,13 +1069,13 @@ describe("WorkflowInbox", () => {
     await retry.click();
     await expect.element(retry).toBeDisabled();
     state.session = "session-2";
-    state.refreshSession();
+    refreshSession();
     await screen.rerender(view(2));
     expect(screen.getByText("Original").query()).toBeNull();
     read.resolve();
     await read.promise;
     state.session = "session-1";
-    state.refreshSession();
+    refreshSession();
     state.lost = false;
     await screen.rerender(view(3));
     await expect.element(retry).toBeEnabled();
