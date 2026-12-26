@@ -212,6 +212,35 @@ describe("SidebarTeamSection", () => {
     );
   });
 
+  it("offers Retry for a team it cannot read and stays empty only without a team folder", async () => {
+    let team: "unreadable" | "missing" | "readable" = "unreadable";
+    const sources = (): TeamSources => {
+      const { files, workflowsLive } = fixtureSources();
+      const listEntries: typeof files.listEntries = (target) => {
+        if (team === "readable") return files.listEntries(target);
+        if (target.input.directoryPath === "team")
+          return Atom.make(AsyncResult.fail(new Error("Access denied.")));
+        const entries = team === "missing" ? [] : [{ path: "team", kind: "directory" as const }];
+        return Atom.make(AsyncResult.success({ entries, truncated: false }));
+      };
+      return { files: { ...files, listEntries }, workflowsLive };
+    };
+    const rows = () => (
+      <SidebarTeams project={pilot} workflowEnvironmentIds={[]} sources={sources()} />
+    );
+    {
+      await using screen = await render(rows());
+      await expect.element(screen.getByText(/Access denied/)).toBeVisible();
+      team = "readable";
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await expect.element(screen.getByText("Shot reviewer")).toBeVisible();
+      expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+    }
+    team = "missing";
+    await using screen = await render(rows());
+    await vi.waitFor(() => expect(screen.container.textContent).toBe(""));
+  });
+
   it("still shows the Workflows link when zero Needs you pills are open", async () => {
     const savedQuestions = fixture.snapshot.questions;
     fixture.snapshot.questions = [];

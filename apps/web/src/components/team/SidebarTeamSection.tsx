@@ -15,13 +15,14 @@ import {
   scopeWorkflowsToWorkspace,
   toggleBotQuickDmPin,
 } from "../jeongu/jeonguBotsHome.logic";
+import { SpecialistErrRow } from "../jeongu/JeonGuSpecialistReadOnlyThread";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { teamState, type TeamState } from "./team.logic";
 import {
   LIVE_TEAM_FILES,
-  useProjectTeam,
+  useProjectTeamQuery,
   type TeamBot,
   type TeamFiles,
   type TeamPlace,
@@ -103,13 +104,27 @@ function ProjectTeam(props: {
   readonly activeBotId: string | undefined;
 }) {
   const navigate = useNavigate();
-  const members = useProjectTeam(props.place, props.sources.files);
+  const team = useProjectTeamQuery(props.place, props.sources.files);
+  const { members } = team;
   const live = useEnvironmentQuery(
     members.length > 0 && props.workflowEnvironmentIds.includes(props.place.environmentId)
       ? props.sources.workflowsLive({ environmentId: props.place.environmentId, input: {} })
       : null,
   );
-  if (members.length === 0) return null;
+  const notice = team.error ? (
+    <SpecialistErrRow msg={team.error} onRetry={team.refresh} />
+  ) : team.isPending ? (
+    "Loading bots…"
+  ) : null;
+  const status = notice && (
+    <li
+      data-team-unknown={members.length === 0 || undefined}
+      className="list-none px-2 text-xs wrap-anywhere text-sidebar-muted-foreground"
+    >
+      {notice}
+    </li>
+  );
+  if (members.length === 0) return status;
   const scoped = scopeWorkflowsToWorkspace(
     live.data?.runs ?? [],
     live.data?.questions ?? [],
@@ -135,6 +150,7 @@ function ProjectTeam(props: {
           </button>
         </li>
       )}
+      {status}
       {members.map((member) =>
         member.kind === "bot" ? (
           <TeamBotRow

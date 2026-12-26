@@ -1,4 +1,4 @@
-import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import { awaitAtomResult, executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   ProjectListEntriesInput,
@@ -59,7 +59,7 @@ export interface TeamFiles {
   readonly listEntries: (target: {
     readonly environmentId: EnvironmentId;
     readonly input: ProjectListEntriesInput;
-  }) => Atom.Atom<AsyncResult.AsyncResult<ProjectListEntriesResult, unknown>>;
+  }) => Atom.Atom<AsyncResult.AsyncResult<ProjectListEntriesResult, Error>>;
 }
 
 export const LIVE_TEAM_FILES: TeamFiles = {
@@ -68,6 +68,7 @@ export const LIVE_TEAM_FILES: TeamFiles = {
   listEntries: projectEnvironment.listEntries,
 };
 
+export const TEAM_READ_FAILED = "Could not read this project’s bot team.";
 /** How often an open sidebar reads the team folders again, besides on window focus. */
 const TEAM_REFRESH_MS = 15_000;
 /** A picture is an SVG file in the bot's own folder: `readFile` returns text only. */
@@ -125,25 +126,38 @@ async function loadMember(
 }
 
 /**
+ * The folders in `team/`. The server fails alike for a missing and an unreadable folder, so none
+ * is the answer only when the project's own listing loads and has no `team` folder.
+ */
+export const listTeamFolders = Effect.fn("team.listTeamFolders")(function* (
+  files: TeamFiles,
+  { environmentId, cwd }: TeamPlace,
+) {
+  const list = (directoryPath: string) =>
+    awaitAtomResult(
+      files.registry,
+      files.listEntries({ environmentId, input: { cwd, directoryPath } }),
+      { refresh: true },
+    ).pipe(Effect.map(({ entries }) => entries.filter((entry) => entry.kind === "directory")));
+  const folders = yield* list("team").pipe(
+    Effect.catch((failure) =>
+      Effect.flatMap(list(""), (roots) =>
+        roots.some((entry) => entry.path === "team") ? Effect.fail(failure) : Effect.succeed([]),
+      ),
+    ),
+  );
+  return folders.filter((entry) => entry.ignored !== true).map((entry) => entry.path);
+});
+
+/**
  * The project's bots from `team/<bot>/profile.json`, the primary bot first, then folders whose
- * profile cannot be shown. Empty when the project has no team folder.
+ * profile cannot be shown.
  */
 async function loadProjectTeam(
   files: TeamFiles,
   place: TeamPlace,
+  folders: ReadonlyArray<string>,
 ): Promise<ReadonlyArray<TeamMember>> {
-  const listed = await executeAtomQuery(
-    files.registry,
-    files.listEntries({
-      environmentId: place.environmentId,
-      input: { cwd: place.cwd, directoryPath: "team" },
-    }),
-    { label: "List a project's team", reportFailure: false, refresh: true },
-  );
-  if (listed._tag === "Failure") return [];
-  const folders = listed.value.entries
-    .filter((entry) => entry.kind === "directory" && entry.ignored !== true)
-    .map((entry) => entry.path);
   const members = await Promise.all(folders.map((folder) => loadMember(files, place, folder)));
   const bots = sortTeam(
     members.flatMap((member) =>
@@ -167,7 +181,11 @@ const makeProjectTeamAtoms = (files: TeamFiles) =>
       environmentId: EnvironmentId.make(key.slice(0, split)),
       cwd: key.slice(split + 1),
     };
-    return Atom.make(Effect.promise(() => loadProjectTeam(files, place)));
+    return Atom.make(
+      listTeamFolders(files, place).pipe(
+        Effect.flatMap((folders) => Effect.promise(() => loadProjectTeam(files, place, folders))),
+      ),
+    );
   });
 
 const projectTeamAtomsByFiles = new WeakMap<TeamFiles, ReturnType<typeof makeProjectTeamAtoms>>();
@@ -188,8 +206,9 @@ export function useProjectTeamQuery(place: TeamPlace, files: TeamFiles = LIVE_TE
   useLiveRefresh(() => query.refresh(), { key: `team:${key}`, intervalMs: TEAM_REFRESH_MS });
   return {
     members: query.data ?? [],
-    isPending: query.isPending,
-    error: query.error,
+    /** Only until the first answer, so a refresh never hides what it found. */
+    isPending: query.isPending && query.data === null,
+    error: query.error && `${TEAM_READ_FAILED} ${query.error}`,
     refresh: query.refresh,
   };
 }

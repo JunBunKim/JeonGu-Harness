@@ -30,6 +30,7 @@ import { JeonGuSetupConfigCard, type SetupMakerRow } from "./JeonGuSetupConfigCa
 import { JeonGuSetupScanCard } from "./JeonGuSetupScanCard";
 import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
 import { useBotProjects } from "./useBotProjects";
+import { useBotComputers } from "./useBotsEnabled";
 
 const commandOptions = { reportFailure: false };
 const isTeam = Schema.is(WorkflowSetupTeamBlueprint);
@@ -278,6 +279,7 @@ export function JeonGuSetupArchitectView(p: {
 }) {
   const sidebar = useSidebar();
   const { groups, labels } = useBotProjects();
+  const loading = useBotComputers().projects === "loading";
   const targets = groups
     .filter((g) => !g.archived && !g.isScratch)
     .flatMap((g) =>
@@ -371,12 +373,16 @@ export function JeonGuSetupArchitectView(p: {
           empty={
             status === "choose"
               ? `${choose} to set up its bot team.`
-              : "The selected workspace is disconnected or unavailable."
+              : loading
+                ? "Loading your projects…"
+                : "The selected workspace is disconnected or unavailable."
           }
         />
       ) : (
         <p className="p-4 text-xs text-muted-foreground">
-          Add or connect a project workspace first to configure a bot team.
+          {loading
+            ? "Loading your projects…"
+            : "Add or connect a project workspace first to configure a bot team."}
         </p>
       )}
     </SidebarInset>

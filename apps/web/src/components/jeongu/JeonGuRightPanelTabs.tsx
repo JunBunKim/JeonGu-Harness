@@ -58,8 +58,8 @@ function BotTab(p: Live & { workspaceRoot: string; botId: string }) {
   const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
   const lock = useRef(false);
   const [pause, setPause] = useState({ busy: false, error: null as string | null });
-  if (!bot)
-    return <p>{team.error ?? (team.isPending ? "Loading bot…" : "Bot profile unavailable.")}</p>;
+  if (!bot && team.error) return <SpecialistErrRow msg={team.error} onRetry={team.refresh} />;
+  if (!bot) return <p>{team.isPending ? "Loading bot…" : "Bot profile unavailable."}</p>;
 
   const toggle = async () => {
     if (lock.current || !canWrite || p.pauseBusy) return;
