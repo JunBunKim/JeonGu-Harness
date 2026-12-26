@@ -92,18 +92,18 @@ const annotateAcquired = (
 ) => {
   const span = Context.getOrUndefined(fiber.context, Tracer.ParentSpan);
   if (span?._tag !== "Span" || acquired === undefined) return;
+  // Many reservations can share one outer span, such as a reclaim pass. Keep its longest wait whole.
+  const recorded = span.attributes.get("db.lock_wait_ms");
+  if (typeof recorded === "number" && recorded > acquired.lockWaitMs) return;
   span.attribute("db.connection", acquired.connection);
   span.attribute("db.lock_wait_ms", acquired.lockWaitMs);
-  if (ownerAtWaitStart !== undefined) {
-    span.attribute("db.lock_owner_at_start.fiber_id", ownerAtWaitStart.fiberId);
-    span.attribute("db.lock_owner_at_start.name", ownerAtWaitStart.name);
-    if (ownerAtWaitStart.traceId !== undefined) {
-      span.attribute("db.lock_owner_at_start.trace_id", ownerAtWaitStart.traceId);
-    }
-    if (ownerAtWaitStart.spanId !== undefined) {
-      span.attribute("db.lock_owner_at_start.span_id", ownerAtWaitStart.spanId);
-    }
-  }
+  const annotateOwner = (key: string, value: string | number | undefined) => {
+    if (value !== undefined || span.attributes.has(key)) span.attribute(key, value);
+  };
+  annotateOwner("db.lock_owner_at_start.fiber_id", ownerAtWaitStart?.fiberId);
+  annotateOwner("db.lock_owner_at_start.name", ownerAtWaitStart?.name);
+  annotateOwner("db.lock_owner_at_start.trace_id", ownerAtWaitStart?.traceId);
+  annotateOwner("db.lock_owner_at_start.span_id", ownerAtWaitStart?.spanId);
 };
 
 const TransactionAcquire = Context.Reference<
@@ -1344,8 +1344,6 @@ const make = Effect.fn("makeWithDatabase")(function* (
     const at = clock.monotonicTimeNanosUnsafe();
     return { connection: target.name, at, lockWaitMs: elapsedMs(start, at) };
   };
-  const tracesSql = (fiber: Fiber.Fiber<unknown, unknown>) =>
-    fiber.getRef(References.TracerEnabled) && fiber.getRef(Statement.SpanPropagationEnabled);
 
   const borrower: SqlConnection.Borrower = (use) =>
     Effect.uninterruptibleMask((restore) => {
@@ -1374,7 +1372,12 @@ const make = Effect.fn("makeWithDatabase")(function* (
       const useConnection = Effect.suspend(() => {
         if (queued !== undefined) activeWriter = queued.owner;
         lease = acquired(target, clock, start);
-        if (tracesSql(fiber)) annotateAcquired(fiber, lease, queued?.ownerAtWaitStart);
+        if (
+          fiber.getRef(References.TracerEnabled) &&
+          fiber.getRef(Statement.SpanPropagationEnabled)
+        ) {
+          annotateAcquired(fiber, lease, queued?.ownerAtWaitStart);
+        }
         return use(target.connection);
       });
       if (queued === undefined) return target.lock.withPermits(1)(useConnection);
@@ -1409,7 +1412,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
           if (pending !== undefined) {
             pending.acquired = lease;
             pending.ownerAtWaitStart = queued?.ownerAtWaitStart;
-          } else if (tracesSql(fiber)) {
+          } else {
             annotateAcquired(fiber, lease, queued?.ownerAtWaitStart);
           }
           return Scope.addFinalizer(

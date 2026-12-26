@@ -14,7 +14,7 @@ import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
-import type * as Tracer from "effect/Tracer";
+import * as Tracer from "effect/Tracer";
 import { vi } from "vite-plus/test";
 
 import * as SqliteClient from "./nodeSqliteClient.ts";
@@ -649,7 +649,7 @@ const holdWriter = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, name: 
     Effect.andThen(Deferred.await(released)),
     Effect.scoped,
     Effect.withSpan(name),
-    Effect.provideService(Statement.SpanPropagationEnabled, true),
+    Effect.withTracerEnabled(true),
     (effect) => Effect.forkChild(effect, { startImmediately: true }),
   );
   return {
@@ -686,6 +686,54 @@ it.effect("records the lock wait on the span that reserves the writer", () =>
     assert.equal(span.attributes.get("db.connection"), "writer");
     assert.equal(span.attributes.get("db.lock_wait_ms"), 0);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps the longest reservation wait on a span that turns tracing off inside it", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const reserve = Effect.scoped(sql.reserve);
+    const lockAttributes = Effect.map(Effect.orDie(Effect.currentSpan), ({ attributes }) => ({
+      connection: attributes.get("db.connection"),
+      waitMs: attributes.get("db.lock_wait_ms"),
+      owner: attributes.get("db.lock_owner_at_start.name"),
+      ownerSpan: attributes.get("db.lock_owner_at_start.span_id"),
+    }));
+    yield* Effect.gen(function* () {
+      yield* reserve;
+      assert.include(yield* lockAttributes, { connection: "writer", waitMs: 0, owner: undefined });
+      const traced = yield* holdWriter(sql, "traced");
+      const behindTraced = yield* Effect.forkChild(reserve, { startImmediately: true });
+      yield* TestClock.adjust(250);
+      yield* traced.release;
+      yield* Fiber.join(behindTraced);
+      yield* reserve;
+      const longest = yield* lockAttributes;
+      assert.include(longest, { connection: "writer", waitMs: 250, owner: "traced" });
+      assert.isString(longest.ownerSpan);
+      // A longer wait replaces the whole record, including an owner span the new owner lacks.
+      const release = yield* Deferred.make<void>();
+      const untraced = yield* Effect.scoped(
+        Effect.andThen(sql.reserve, Deferred.await(release)),
+      ).pipe(
+        Effect.provideService(
+          Tracer.ParentSpan,
+          Tracer.externalSpan({ traceId: "t", spanId: "s" }),
+        ),
+        (effect) => Effect.forkChild(effect, { startImmediately: true }),
+      );
+      const behindUntraced = yield* Effect.forkChild(reserve, { startImmediately: true });
+      yield* TestClock.adjust(500);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(untraced);
+      yield* Fiber.join(behindUntraced);
+      assert.deepEqual(yield* lockAttributes, {
+        connection: "writer",
+        waitMs: 500,
+        owner: "untraced",
+        ownerSpan: undefined,
+      });
+    }).pipe(Effect.withTracerEnabled(false), Effect.withSpan("outer"));
+  }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
 );
 
 it.effect("warns about slow writer waits and holds without flooding the log", () =>
