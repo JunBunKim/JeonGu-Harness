@@ -3657,14 +3657,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           busySessionIds.add(session.id);
         }
       }
-      // Nobody waits on a queued start to refuse it. A handoff runs in its own session, so a
-      // busy one stays up; a restart resumes the busy session's native thread, so wait instead.
-      // A fresh run resumes nothing, so it never waits.
-      if (
-        busySessionIds.size > 0 &&
-        !freshContext &&
-        switchPlan?.transition.type === "restart_and_resume"
-      ) {
+      // Nobody waits on a queued start to refuse it, so hold the queue until background work
+      // finishes or the user presses Stop. A fresh run never waits.
+      if (busySessionIds.size > 0 && !freshContext) {
         yield* Effect.logInfo(
           "Holding the queue: the replaced provider session still runs background work",
           { threadId, runId: queuedRun.id, providerSessionIds: Array.from(busySessionIds) },
@@ -10730,10 +10725,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (yield* sessionHasBackgroundWork(detaching, projection.providerThreads)) {
         // A schedule has nobody to wait or press Stop; like a queued fresh start, leave it running.
         if (freshContext && command.scheduledTaskId !== undefined) continue;
-        // A handoff starts its own session, so the busy one stays up, as for a queued handoff.
-        if (!freshContext && providerSwitchPlan?.transition.type !== "restart_and_resume") {
-          continue;
-        }
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -20462,10 +20453,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         }
         const nextRun = selectedRun ?? queuedRunsInDeliveryOrder(projection)[0];
-        const nextInstanceId =
+        const nextModelSelection =
           nextRun === undefined
-            ? projection.thread.providerInstanceId
-            : queuedRunModelSelection(projection, nextRun).instanceId;
+            ? projection.thread.modelSelection
+            : queuedRunModelSelection(projection, nextRun);
+        const nextInstanceId = nextModelSelection.instanceId;
         // A manual start only honors a usage limit on the latest executed run.
         const latest = latestExecutedRun(runs);
         if (latest?.status === "failed" && latest.providerInstanceId === nextInstanceId) {
@@ -20514,6 +20506,81 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandType: command.type,
             cause: "Retry worktree setup or choose a workspace before resuming the queue.",
           });
+        }
+        if (
+          !projection.runs.some(isActiveRun) &&
+          nextRun !== undefined &&
+          nextRun.freshContext !== true
+        ) {
+          const { providerSessions } = yield* loadProjectionForCommand(
+            command,
+            ["providerSessions", "providerThreads"],
+            { omitSettledSubagentRecords: true },
+          );
+          const liveSessions = providerSessions.filter(
+            (session) => session.status !== "stopped" && session.status !== "error",
+          );
+          if (
+            liveSessions.length > 0 &&
+            (liveSessions.some((session) => session.providerInstanceId !== nextInstanceId) ||
+              !modelSelectionsEqual(projection.thread.modelSelection, nextModelSelection))
+          ) {
+            const fullProjection = yield* readCommandProjection(command.threadId);
+            const nextMessage = fullProjection.messages.find(
+              (message) => message.id === nextRun.userMessageId,
+            );
+            if (nextMessage !== undefined) {
+              const activeProviderThread = dispatchProviderThread(
+                fullProjection,
+                {
+                  ...nextMessage,
+                  manualContinuationOfRunId: nextRun.manualContinuationOfRunId,
+                  usageLimitContinuationOfRunId: nextRun.usageLimitContinuationOfRunId,
+                },
+                false,
+              );
+              const selectionChanged = !modelSelectionsEqual(
+                fullProjection.thread.modelSelection,
+                nextModelSelection,
+              );
+              const activeProviderDiffers =
+                activeProviderThread !== undefined &&
+                activeProviderThread.providerInstanceId !== nextInstanceId;
+              if (selectionChanged || activeProviderDiffers) {
+                const switchPlan = yield* providerSwitchService
+                  .plan({
+                    projection: activeProviderDiffers
+                      ? {
+                          ...fullProjection,
+                          thread: {
+                            ...fullProjection.thread,
+                            modelSelection: {
+                              ...fullProjection.thread.modelSelection,
+                              instanceId: activeProviderThread.providerInstanceId,
+                            },
+                          },
+                        }
+                      : fullProjection,
+                    targetModelSelection: nextModelSelection,
+                  })
+                  .pipe(mapDispatchError(command));
+                for (const session of fullProjection.providerSessions) {
+                  if (
+                    switchPlan.releaseProviderSessionIds.includes(session.id) &&
+                    session.status !== "stopped" &&
+                    session.status !== "error" &&
+                    (yield* sessionHasBackgroundWork(session, fullProjection.providerThreads))
+                  ) {
+                    return yield* new OrchestratorDispatchError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      cause: BACKGROUND_WORK_REFUSALS.providerSwitch,
+                    });
+                  }
+                }
+              }
+            }
+          }
         }
         const now = yield* DateTime.now;
         // A turn-end capture can defer the start; the selected message stays next in line.
