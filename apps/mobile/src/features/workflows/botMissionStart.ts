@@ -10,6 +10,7 @@ import type {
   WorkflowStartInput,
   WorkflowStartResult,
 } from "@t3tools/contracts/workflow";
+import * as Equal from "effect/Equal";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
@@ -39,8 +40,10 @@ export function editBotMission(
   change: Partial<Pick<BotMissionDraft, "project" | "prompt">>,
 ) {
   const draft = registry.get(botMissionDraftAtom);
-  if (draft.sending) return;
-  registry.set(botMissionDraftAtom, { ...draft, ...change, idempotencyKey: null, error: null });
+  const next = { ...draft, ...change };
+  // Tapping the picked project again changes nothing, so an unconfirmed send must keep its key.
+  if (draft.sending || Equal.equals(next, draft)) return;
+  registry.set(botMissionDraftAtom, { ...next, idempotencyKey: null, error: null });
 }
 
 /** Sends the draft. Returns the run it started, or null with the reason left on the draft. */

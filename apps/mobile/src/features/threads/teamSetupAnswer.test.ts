@@ -74,4 +74,7 @@ it("sends one answer per press, shows a refusal, and closes once an answer is re
   await answer(Promise.resolve(AsyncResult.success({ status: "accepted" })));
   // The card itself is still the pending one the server sent before.
   expect(view()).toMatchObject({ canAnswer: false, statusLabel: "Accepted & saved", error: null });
+  await answer(Promise.resolve(AsyncResult.success({ status: "accepted" })));
+  expect(sent).toHaveLength(2);
+  expect(view().statusLabel).toBe("Accepted & saved");
 });

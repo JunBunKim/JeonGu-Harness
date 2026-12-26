@@ -111,8 +111,9 @@ function TeamSetupProposalContent(
       </Section>
       {view.enforcementBadges.length === 0 ? null : (
         <Section title="How limits are enforced">
-          {view.enforcementBadges.map((badge) => (
-            <View key={badge.botId} className="gap-0.5">
+          {view.enforcementBadges.map((badge, index) => (
+            // oxlint-disable-next-line react/no-array-index-key -- A maker may also be called "reviewer", and a proposal's badges never change.
+            <View key={`${badge.botId}:${index}`} className="gap-0.5">
               <Text className="font-sans text-sm text-foreground">
                 {badge.name}:{" "}
                 <Text className={`font-t3-medium ${TONE_CLASS_NAMES[badge.tone]}`}>

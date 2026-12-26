@@ -66,7 +66,8 @@ export async function sendTeamSetupAnswer(
 ) {
   const atom = teamSetupAnswerAtom(environmentId, proposal);
   // Two taps can land before a render, so the guard reads the stored state.
-  if (registry.get(atom).sending !== null) return;
+  const { sending, recorded } = registry.get(atom);
+  if (sending !== null || recorded !== null || proposal.status !== "pending") return;
   registry.set(atom, { ...IDLE, sending: action });
   const result = await send(buildTeamSetupAnswerInput(proposal, action));
   registry.set(

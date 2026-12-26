@@ -49,3 +49,28 @@ it("starts one mission however often it is sent, and a new one once the draft ch
     { ...input, idempotencyKey: "key-2" },
   ]);
 });
+
+it("keeps an unconfirmed mission's key and error through an edit that changes nothing", async () => {
+  const registry = AtomRegistry.make();
+  const ref = (project: string) => ({
+    environmentId: EnvironmentId.make("env"),
+    projectId: ProjectId.make(project),
+  });
+  const draft = () => registry.get(botMissionDraftAtom);
+  const dropped = async (): Promise<Reply> => AsyncResult.failure(Cause.die(new Error("Dropped")));
+  editBotMission(registry, { project: ref("one"), prompt: "Write a post" });
+  for (const change of [{ project: ref("two") }, { prompt: "Write two posts" }]) {
+    await startBotMission(registry, () => "key", dropped);
+    const unconfirmed = draft();
+    expect(unconfirmed).toMatchObject({
+      idempotencyKey: "key",
+      error: expect.stringContaining("won't run twice"),
+    });
+    // The picked project's row can be tapped again.
+    editBotMission(registry, { project: ref(unconfirmed.project!.projectId) });
+    editBotMission(registry, { prompt: unconfirmed.prompt });
+    expect(draft()).toEqual(unconfirmed);
+    editBotMission(registry, change);
+    expect(draft()).toMatchObject({ ...change, idempotencyKey: null, error: null });
+  }
+});
