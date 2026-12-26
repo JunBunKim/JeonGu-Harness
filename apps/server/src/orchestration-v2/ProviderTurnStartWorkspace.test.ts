@@ -495,10 +495,11 @@ it.effect.each([
         assert.equal((yield* service.pendingSetup(thread))?.worktreePath, worktreePath);
         const setupFile = path.join(worktreePath, "setup-ready");
         const setup = fs.writeFileString(setupFile, "ready");
+        const { project } = (yield* service.pendingSetup(thread))!;
         yield* service.runSetupOnce(
           worktreePath,
           setup.pipe(Effect.andThen(service.setupDone(worktreePath))),
-          { recreated: false },
+          { recreated: false, project },
         );
         assert.equal(yield* fs.readFileString(setupFile), "ready");
         yield* service.restore(thread);

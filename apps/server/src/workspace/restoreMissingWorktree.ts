@@ -2,9 +2,11 @@ import { ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
 import { type TerminalCwdNotFoundError, TerminalCwdStatError } from "@t3tools/contracts/terminal";
+import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -564,19 +566,19 @@ export class ThreadWorktreeRestore extends Context.Service<
     ) => Effect.Effect<void, WorktreeRecoveryConflict>;
     /** Records that a recreated checkout still needs its setup. */
     readonly markSetupPending: (worktreePath: string) => Effect.Effect<void>;
-    /** A checkout this service recreated whose setup has not succeeded yet. */
+    /** A checkout this service recreated whose setup is running or has not succeeded yet. */
     readonly pendingSetup: (
       thread: Pick<WorktreeThread, "projectId" | "worktreePath">,
     ) => Effect.Effect<RecreatedWorktree | undefined>;
     readonly setupDone: (worktreePath: string) => Effect.Effect<void, PlatformError.PlatformError>;
     /**
-     * Runs `setup` only while no other setup for the checkout runs and it is still pending, so
+     * Waits for another setup running in the checkout, then runs `setup` if it is still pending, so
      * threads sharing it run it once. `recreated` runs it even when the marker write failed.
      */
     readonly runSetupOnce: <A, E, R>(
       worktreePath: string,
       setup: Effect.Effect<A, E, R>,
-      options: { readonly recreated: boolean },
+      options: { readonly recreated: boolean; readonly project: Project },
     ) => Effect.Effect<A | undefined, E, R>;
   }
 >()("t3/workspace/restoreMissingWorktree/ThreadWorktreeRestore") {}
@@ -600,9 +602,12 @@ export const layerThreadWorktreeRestore = Layer.effect(
           .digest(Digest.sha256, new TextEncoder().encode(path.resolve(worktreePath)))
           .pipe(Effect.map((hash) => path.join(pendingSetupDir, Hex.encode(hash)))),
     );
-    // The marker stays until setup succeeds, so this keeps a second thread sharing the checkout
-    // from starting the same setup while the first one runs.
-    const setupRunning = new Set<string>();
+    // The marker stays until setup succeeds, so this makes a second thread sharing the checkout
+    // wait for the setup the first one runs instead of starting it again.
+    const setupRunning = new Map<
+      string,
+      { readonly project: Project; readonly ended: Deferred.Deferred<void> }
+    >();
     const setupPendingInMemory = new Set<string>();
     const hasPendingSetup = (worktreePath: string) =>
       setupPendingInMemory.has(path.resolve(worktreePath))
@@ -661,7 +666,9 @@ export const layerThreadWorktreeRestore = Layer.effect(
         projectId,
         worktreePath,
       }: Pick<WorktreeThread, "projectId" | "worktreePath">) {
-        if (worktreePath === null || setupRunning.has(path.resolve(worktreePath))) return undefined;
+        if (worktreePath === null) return undefined;
+        const running = setupRunning.get(path.resolve(worktreePath));
+        if (running !== undefined) return { project: running.project, worktreePath };
         if (!(yield* hasPendingSetup(worktreePath))) return undefined;
         // A failed lookup leaves the marker, so setup runs on the next turn.
         const project = yield* projects.getById(projectId).pipe(
@@ -688,21 +695,35 @@ export const layerThreadWorktreeRestore = Layer.effect(
       runSetupOnce: Effect.fn("ThreadWorktreeRestore.runSetupOnce")(function* <A, E, R>(
         worktreePath: string,
         setup: Effect.Effect<A, E, R>,
-        { recreated }: { readonly recreated: boolean },
+        { recreated, project }: { readonly recreated: boolean; readonly project: Project },
       ) {
         const key = path.resolve(worktreePath);
-        return yield* Effect.acquireUseRelease(
-          Effect.sync(() => !setupRunning.has(key) && setupRunning.add(key).has(key)),
-          // Another thread may have read the marker before this one's setup finished.
-          (claimed): Effect.Effect<A | undefined, E, R> =>
-            !claimed
-              ? Effect.undefined
-              : recreated
-                ? setup
-                : Effect.flatMap(hasPendingSetup(worktreePath), (pending) =>
-                    pending ? setup : Effect.undefined,
-                  ),
-          (claimed) => Effect.sync(() => claimed && setupRunning.delete(key)),
+        const ended = Deferred.makeUnsafe<void>();
+        const { waiting } = yield* Quiescence.Quiescence;
+        return yield* Effect.uninterruptibleMask(
+          Effect.fnUntraced(function* (restore) {
+            let runs = recreated;
+            for (let other = setupRunning.get(key); other; other = setupRunning.get(key)) {
+              yield* restore(waiting(Deferred.await(other.ended)));
+              // It cleared the marker if it succeeded. Otherwise this setup runs.
+              runs = false;
+            }
+            setupRunning.set(key, { project, ended });
+            return yield* restore(
+              // Another thread may have read the marker before this one's setup finished.
+              Effect.flatMap(
+                runs ? Effect.succeed(true) : hasPendingSetup(worktreePath),
+                (pending) => (pending ? setup : Effect.undefined),
+              ),
+            ).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  setupRunning.delete(key);
+                  Deferred.doneUnsafe(ended, Effect.void);
+                }),
+              ),
+            );
+          }),
         );
       }),
     };

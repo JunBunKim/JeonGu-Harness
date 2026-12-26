@@ -11,6 +11,7 @@ export type { StoryProviderConfig } from "./StubAdapter.ts";
 export const Story = {
   make: Runner.make,
   when: Step.when,
+  act: Step.act,
   whenBeforeEffects: Step.whenBeforeEffects,
   rejected: Step.rejected,
   call: Step.call,

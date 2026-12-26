@@ -1579,9 +1579,9 @@ const make = Effect.gen(function* () {
     });
 
   /** Known before the script starts, so messages meet the hold as soon as the launch returns. */
-  const waitsForExistingSetup = Effect.fn("ThreadLaunchService.waitsForExistingSetup")(
+  const waitsForSetup = Effect.fn("ThreadLaunchService.waitsForSetup")(
     function* (input: PreparationInput, threadId: ThreadId) {
-      if (input.workspaceStrategy.type !== "existing_worktree") return false;
+      if (input.workspaceStrategy.type === "root") return false;
       const project = Option.getOrUndefined(yield* projects.getById(input.projectId));
       if (project === undefined) return false;
       const scripts = resolveProjectScripts(yield* serverSettings.getSettings, project);
@@ -1590,9 +1590,30 @@ const make = Effect.gen(function* () {
         (yield* projectCommandsFor(input, threadId)) === "permitted"
       );
     },
-    // The preparation repeats these reads and reports their failure.
-    Effect.orElseSucceed(() => false),
+    // Hold until the preparation repeats these reads and reports their failure.
+    Effect.orElseSucceed(() => true),
   );
+
+  /** Refuses the next message when it would start in a worktree whose setup did not succeed. */
+  const failHeldWorkspace = Effect.fn("ThreadLaunchService.failHeldWorkspace")(function* (
+    input: PreparationInput,
+    threadId: ThreadId,
+    runId: RunId | null,
+    cause: Cause.Cause<unknown>,
+  ) {
+    // A failed launch can keep the worktree it created and bound to the thread.
+    const worktreePath =
+      input.workspaceStrategy.type === "existing_worktree"
+        ? input.workspaceStrategy.worktreePath
+        : yield* threads.getThreadRecords(threadId, []).pipe(
+            Effect.map(({ thread }) => thread.worktreePath),
+            Effect.orElseSucceed(() => null),
+          );
+    // Without a worktree, a failed run already keeps the next message from starting.
+    if (worktreePath === null ? runId !== null : !(yield* waitsForSetup(input, threadId))) return;
+    const detail = failureDetail(Cause.squash(cause));
+    yield* setupTracker.failWorkspace(threadId, { detail, worktreePath });
+  });
 
   const schedulePreparation = Effect.fn("ThreadLaunchService.schedulePreparation")(function* (
     input: PreparationInput,
@@ -1604,10 +1625,11 @@ const make = Effect.gen(function* () {
     const holdsWorkspace =
       input.workspaceStrategy.type === "worktree" ||
       input.reusedWorktree !== undefined ||
-      (yield* waitsForExistingSetup(input, threadId));
+      (yield* waitsForSetup(input, threadId));
     const releaseWorkspace = holdsWorkspace
       ? yield* setupTracker.holdWorkspace(threadId)
       : Effect.void;
+    if (!holdsWorkspace) yield* setupTracker.clearWorkspaceFailure(threadId);
     const preparation = Effect.gen(function* () {
       const prepare = prepareInBackground(input, threadId, runId, releaseWorkspace);
       if (
@@ -1623,15 +1645,8 @@ const make = Effect.gen(function* () {
     yield* preparation.pipe(
       Effect.onError((cause) =>
         Effect.andThen(
-          // No run carries this failure, so the next message must not start in the checkout.
-          runId === null && holdsWorkspace && !Cause.hasInterruptsOnly(cause)
-            ? setupTracker.failWorkspace(threadId, {
-                detail: failureDetail(Cause.squash(cause)),
-                worktreePath:
-                  input.workspaceStrategy.type === "existing_worktree"
-                    ? input.workspaceStrategy.worktreePath
-                    : null,
-              })
+          holdsWorkspace && !Cause.hasInterruptsOnly(cause)
+            ? failHeldWorkspace(input, threadId, runId, cause)
             : Effect.void,
           failPreparedRun(
             input,

@@ -70,6 +70,7 @@ import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
 import { isWorktreeRecoveryConflict } from "../jeongu/worktreeRecovery.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -533,6 +534,7 @@ export const layer: Layer.Layer<
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const worktreeRestore = yield* ThreadWorktreeRestore;
+    const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
     const { restore: restoreMissingWorktree } = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
     );
@@ -1602,6 +1604,28 @@ export const layer: Layer.Layer<
       }
       if (recreateResult.success !== undefined)
         yield* worktreeRestore.markSetupPending(recreateResult.success.worktreePath);
+      const checkout =
+        projection.thread.worktreePath && path.resolve(projection.thread.worktreePath);
+      const waitingSetup = checkout && (yield* setupTracker.waitingSetup(checkout));
+      if (checkout && waitingSetup) {
+        return {
+          worktreeSetup: Effect.gen(function* () {
+            const outcome = yield* waitingSetup;
+            if (outcome.status === "succeeded") return true;
+            // The next start in this worktree runs the setup again, as after a failed restore.
+            yield* worktreeRestore.markSetupPending(checkout);
+            yield* setupTracker.clearWaitingSetup(checkout);
+            if (outcome.status !== "failed") return true;
+            yield* settleStartFailure({
+              signal: "worktree-setup-failure",
+              title: "Couldn't set up workspace",
+              error: outcome.error,
+              message: outcome.error.message,
+            });
+            return false;
+          }),
+        };
+      }
       const recreated =
         recreateResult.success ?? (yield* worktreeRestore.pendingSetup(projection.thread));
       if (recreated !== undefined) {
@@ -1646,7 +1670,7 @@ export const layer: Layer.Layer<
                   }
                   yield* worktreeRestore.setupDone(worktreePath);
                 }),
-                { recreated: recreateResult.success !== undefined },
+                { recreated: recreateResult.success !== undefined, project },
               ),
             );
             if (setupResult._tag === "Failure") {
@@ -4355,4 +4379,7 @@ export const layer: Layer.Layer<
       ),
     });
   }),
+).pipe(
+  // Layers memoize by reference, so this is the tracker every other setup registers with.
+  Layer.provide(WorktreeSetupTracker.layer),
 );

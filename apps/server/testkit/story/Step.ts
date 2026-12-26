@@ -11,6 +11,8 @@ import type * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
+import type * as WorktreeSetupTracker from "../../src/project/WorktreeSetupTracker.ts";
+import type { ThreadWorktreeRestore } from "../../src/workspace/restoreMissingWorktree.ts";
 import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
 import { summarize } from "./Match.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
@@ -29,12 +31,19 @@ export type RunStatusSpec = OrchestrationV2Run["status"] | `${OrchestrationV2Run
 
 export type RejectionTag = Orchestrator.OrchestratorV2Error["_tag"];
 
+type ServerEffect = Effect.Effect<
+  unknown,
+  never,
+  ThreadWorktreeRestore | WorktreeSetupTracker.WorktreeSetupTracker
+>;
+
 export type Step =
   | {
       readonly _tag: "When";
       readonly commands: ReadonlyArray<CommandBuilder>;
       readonly beforeEffects?: ProviderEventBuilder;
     }
+  | { readonly _tag: "Act"; readonly effect: ServerEffect }
   | { readonly _tag: "Rejected"; readonly errorTag: RejectionTag; readonly message?: RegExp }
   | { readonly _tag: "Call"; readonly op: ProviderOp; readonly args?: unknown }
   | {
@@ -88,6 +97,9 @@ export const when = (...commands: readonly [CommandBuilder, ...Array<CommandBuil
   _tag: "When",
   commands,
 });
+
+/** Something outside the thread's commands happens on the server, such as a setup script ending. */
+export const act = (effect: ServerEffect): Step => ({ _tag: "Act", effect });
 
 /** Emits `event` after `command` commits and before any effect it queued, such as a turn start, runs. */
 export const whenBeforeEffects = (command: CommandBuilder, event: ProviderEventBuilder): Step => ({
