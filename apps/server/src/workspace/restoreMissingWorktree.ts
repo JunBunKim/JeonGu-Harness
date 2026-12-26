@@ -28,6 +28,7 @@ import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
@@ -592,6 +593,7 @@ export const layerThreadWorktreeRestore = Layer.effect(
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const projects = yield* ProjectService.ProjectService;
+    const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
     const { stateDir } = yield* ServerConfig.ServerConfig;
     // Sends and terminals restore before dispatch, so turn start finds the checkout present and
     // runs setup from this marker. It lives on disk, is keyed by checkout and is cleared only
@@ -630,6 +632,15 @@ export const layerThreadWorktreeRestore = Layer.effect(
         }),
       );
     };
+    const writeMarker = (marker: string, id?: ThreadId) =>
+      id === undefined
+        ? fileSystem.writeFileString(marker, "")
+        : Effect.scoped(
+            fileSystem.makeTempFileScoped({ directory: pendingSetupDir, prefix: ".tmp-" }).pipe(
+              Effect.tap((tmp) => fileSystem.writeFileString(tmp, `agent:${id}`)),
+              Effect.flatMap((tmp) => fileSystem.rename(tmp, marker)),
+            ),
+          );
     const markSetupPending = Effect.fn("ThreadWorktreeRestore.markSetupPending")(function* (
       worktreePath: string,
       askingThreadId?: ThreadId,
@@ -637,10 +648,9 @@ export const layerThreadWorktreeRestore = Layer.effect(
       const key = path.resolve(worktreePath);
       const cur = askingThreadId ? yield* readPending(worktreePath) : undefined;
       if (cur && cur.askingThreadId === undefined) return;
-      const body = askingThreadId ? `agent:${askingThreadId}` : "";
       yield* fileSystem.makeDirectory(pendingSetupDir, { recursive: true }).pipe(
         Effect.andThen(pendingSetupMarker(worktreePath)),
-        Effect.flatMap((marker) => fileSystem.writeFileString(marker, body)),
+        Effect.flatMap((m) => writeMarker(m, askingThreadId)),
         Effect.tap(() => Effect.sync(() => void setupPendingInMemory.delete(key))),
         Effect.catch((cause) => {
           setupPendingInMemory.set(key, askingThreadId);
@@ -651,6 +661,7 @@ export const layerThreadWorktreeRestore = Layer.effect(
         }),
       );
     });
+    yield* setupTracker.onWaitingSetupFailed(markSetupPending);
     const { restore, findSavedRestore } = yield* makeRestoreMissingWorktree(markSetupPending);
     const restoreLeased = Effect.fn("ThreadWorktreeRestore.restoreLeased")(
       function* (thread: WorktreeThread) {
@@ -749,7 +760,7 @@ export const layerThreadWorktreeRestore = Layer.effect(
       }),
     };
   }),
-);
+).pipe(Layer.provide(WorktreeSetupTracker.layer));
 
 // Worktree setup uses terminals, so recovery must stay outside TerminalManager.
 export const makePrepareTerminalLaunch = Effect.fn(

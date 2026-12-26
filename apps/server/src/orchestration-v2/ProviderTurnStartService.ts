@@ -1141,7 +1141,7 @@ export const layer: Layer.Layer<
         readonly threadId: ThreadId;
         readonly runId: RunId;
         readonly willRetry?: boolean;
-        readonly skipAgentSetup?: boolean;
+        readonly skipPendingSetup?: boolean;
       },
       captureStartingRun: (run: OrchestrationV2Run) => void,
       admissionValid: Effect.Effect<boolean> | undefined,
@@ -1619,11 +1619,13 @@ export const layer: Layer.Layer<
         };
       }
       const recreated =
-        recreateResult.success ?? (yield* worktreeRestore.pendingSetup(projection.thread));
-      const askingThreadId =
-        recreated && "askingThreadId" in recreated ? recreated.askingThreadId : undefined;
-      if (recreated !== undefined && (!input.skipAgentSetup || askingThreadId === undefined)) {
+        recreateResult.success ??
+        (input.skipPendingSetup
+          ? undefined
+          : yield* worktreeRestore.pendingSetup(projection.thread));
+      if (recreated !== undefined) {
         const { project, worktreePath } = recreated;
+        const askingThreadId = "askingThreadId" in recreated ? recreated.askingThreadId : undefined;
         const max = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
         const canRunAgentSetup =
           askingThreadId === undefined
@@ -1655,6 +1657,7 @@ export const layer: Layer.Layer<
                     observeCompletion: {},
                     ...(canRunAgentSetup ? { canWriteCommand: canRunAgentSetup } : {}),
                   });
+                  if (setup.status === "skipped-for-link") return "skipped" as const;
                   if (setup.status === "started" && setup.completion) {
                     if (setup.async) {
                       // A composer may have scanned the worktree before the script linked its skills.
@@ -4262,7 +4265,7 @@ export const layer: Layer.Layer<
             const shared = project ? yield* sharedCheckoutRoots(project, policyPaths) : undefined;
             // Settling a turn a restart cut off, or moving to a compacted session, changes what a
             // start reads, so it starts again; each can happen once.
-            const req = skipSetup ? { ...input, skipAgentSetup: true } : input;
+            const req = skipSetup ? { ...input, skipPendingSetup: true } : input;
             const startAttempt = start(req, captureStartingRun, admissionValid, shared?.paths);
             const startSettled = startAttempt.pipe(
               Effect.filterOrElse(

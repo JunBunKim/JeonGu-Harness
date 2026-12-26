@@ -106,6 +106,9 @@ export class WorktreeSetupTracker extends Context.Service<
       cwd: string,
       waited: Effect.Effect<WaitingSetupOutcome>,
     ) => Effect.Effect<void>;
+    readonly onWaitingSetupFailed: (
+      persist: (cwd: string, id?: ThreadId) => Effect.Effect<void>,
+    ) => Effect.Effect<void>;
     readonly trackWorkspaceRetry: (
       threadId: ThreadId,
     ) => Effect.Effect<
@@ -154,6 +157,7 @@ export const make = Effect.gen(function* () {
   const workspaceRetries = new Map<ThreadId, Set<Deferred.Deferred<void>>>();
   const workspaceFailures = new Map<ThreadId, WorkspaceFailure>();
   const waitingSetups = new Map<string, WaitingSetup>();
+  let persistFailed = (_cwd: string, _id?: ThreadId): Effect.Effect<void> => Effect.void;
   const changes = yield* PubSub.unbounded<{
     readonly threadId: ThreadId;
     readonly snapshot: WorktreeSetupSnapshot | null;
@@ -421,13 +425,19 @@ export const make = Effect.gen(function* () {
       );
       const setup: WaitingSetup = { outcome, wait, earlier: waitingSetups.get(worktreePath) };
       waitingSetups.set(worktreePath, setup);
+      let done = false;
       return (ended: WaitingSetupOutcome) =>
-        Effect.sync(() => {
-          const settled = askingThreadId ? { ...ended, askingThreadId } : ended;
-          if (!Deferred.doneUnsafe(outcome, Effect.succeed(settled))) return;
-          if (ended.status === "succeeded" && waitingSetups.get(worktreePath) === setup)
-            dropWaitingSetup(worktreePath, setup);
-        });
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            if (done) return;
+            done = true;
+            if (ended.status === "failed") yield* persistFailed(worktreePath, askingThreadId);
+            const settled = askingThreadId ? { ...ended, askingThreadId } : ended;
+            Deferred.doneUnsafe(outcome, Effect.succeed(settled));
+            if (ended.status === "succeeded" && waitingSetups.get(worktreePath) === setup)
+              dropWaitingSetup(worktreePath, setup);
+          }),
+        );
     });
 
   const waitingSetup = (worktreePath: string) =>
@@ -439,6 +449,9 @@ export const make = Effect.gen(function* () {
       if (setup?.wait === waited && Deferred.isDoneUnsafe(setup.outcome))
         dropWaitingSetup(worktreePath, setup);
     });
+
+  const onWaitingSetupFailed = (persist: typeof persistFailed) =>
+    Effect.sync(() => void (persistFailed = persist));
 
   const trackWorkspaceRetry = Effect.fn("WorktreeSetupTracker.trackWorkspaceRetry")(function* (
     threadId: ThreadId,
@@ -523,6 +536,7 @@ export const make = Effect.gen(function* () {
     beginWaitingSetup,
     waitingSetup,
     clearWaitingSetup,
+    onWaitingSetupFailed,
     trackWorkspaceRetry,
     stopWorkspaceRetries,
     get,

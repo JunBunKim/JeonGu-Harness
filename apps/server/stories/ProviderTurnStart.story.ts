@@ -355,23 +355,23 @@ describe("Spec: Turns wait for a setup the agent waits for", () => {
   const makeSetup = (cwd: string, async: boolean) => {
     const exits: Array<Deferred.Deferred<number>> = [];
     let settle: (outcome: Outcome) => Effect.Effect<void> = () => Effect.void;
-    const run = Effect.fnUntraced(function* (input: {
-      readonly canWriteCommand?: Effect.Effect<boolean>;
-    }) {
+    let skipLink = false;
+    const skip = { exitCode: null, durationMs: 0, skipped: true as const };
+    const run = Effect.fnUntraced(function* (input: { canWriteCommand?: Effect.Effect<boolean> }) {
+      if (skipLink) return { status: "skipped-for-link" } as const;
       const exit = Deferred.makeUnsafe<number>();
       exits.push(exit);
       const { waiting } = yield* Quiescence.Quiescence;
       const completion = (async ? Deferred.await(exit) : waiting(Deferred.await(exit))).pipe(
         Effect.zipWith(input.canWriteCommand ?? Effect.succeed(true), (exitCode, ok) =>
-          ok
-            ? { exitCode, durationMs: 0 }
-            : { exitCode: null, durationMs: 0, skipped: true as const },
+          ok ? { exitCode, durationMs: 0 } : skip,
         ),
       );
       const script = { scriptId: "setup", scriptName: "Setup", scriptCommand: "setup" };
       return { status: "started", ...script, terminalId: "setup", cwd, async, completion } as const;
     });
     const project = { id: ProjectId.make("project"), workspaceRoot: cwd } as Project;
+    const target = { projectId: project.id, worktreePath: cwd };
     return {
       worktreeSetup: { project, run },
       /** Turn start runs the setup of a worktree recreated earlier. */
@@ -387,11 +387,20 @@ describe("Spec: Turns wait for a setup the agent waits for", () => {
       beginsAgent: (id: ThreadId) =>
         Story.act(
           WorktreeSetupTracker.WorktreeSetupTracker.use((t) => t.beginWaitingSetup(cwd, id)).pipe(
-            Effect.tap((end) => Effect.sync(() => (settle = end))),
+            Effect.map((end) => void (settle = end)),
           ),
         ),
       settles: (outcome: Outcome) => Story.act(Effect.suspend(() => settle(outcome))),
-      runs: (n: number) => Story.act(Effect.sync(() => assert.equal(exits.length, n))),
+      skipLink: (v: boolean) => Story.act(Effect.sync(() => void (skipLink = v))),
+      check: (n: number, id?: ThreadId) =>
+        Story.act(
+          ThreadWorktreeRestore.use((r) => r.pendingSetup(target)).pipe(
+            Effect.map((p) => {
+              assert.equal(exits.length, n);
+              if (id) assert.equal(p?.askingThreadId, id);
+            }),
+          ),
+        ),
     };
   };
   const sends = (thread: ThreadId, text: string) => Story.when(Thread.send(thread, text));
@@ -450,21 +459,24 @@ describe("Spec: Turns wait for a setup the agent waits for", () => {
     ],
     [
       "an agent-requested setup retry checks the asking thread's permission",
-      ({ beginsAgent, settles, exits, runs }) => {
+      ({ beginsAgent, settles, exits, check, skipLink }) => {
         const low = Story.when(Thread.setRuntimeMode(first, "approval-required"));
         const full = Story.when(Thread.setRuntimeMode(first, "full-access"));
-        const done = Story.emit(Provider.turnCompleted(first));
+        const end = (t: ThreadId) => Story.emit(Provider.turnCompleted(t));
         return [
           [beginsAgent(first), settles({ status: "failed", error: new Error("Install failed.") })],
-          [sends(first, "First"), failsWith(first, "Install failed."), low, sends(first, "Low")],
+          [check(0, first), sends(first, "First"), failsWith(first, "Install failed.")],
+          [low, sends(first, "Low")],
           Story.turnStarts(first, /Low$/),
-          [done, sends(second, "Other")],
+          [end(first), sends(second, "Other")],
           Story.turnStarts(second, /Other$/),
-          [runs(0), full, sends(first, "MidWrite"), low, exits(0, 0)],
+          [check(0, first), end(second), full, skipLink(true), sends(second, "Fenced")],
+          Story.turnStarts(second, /Fenced$/),
+          [skipLink(false), sends(first, "MidWrite"), low, exits(0, 0)],
           Story.turnStarts(first, /MidWrite$/),
-          [done, full, sends(first, "Ok"), exits(1, 0)],
+          [end(first), full, sends(first, "Ok"), exits(1, 0)],
           Story.turnStarts(first, /Ok$/),
-          runs(2),
+          check(2),
         ];
       },
     ],

@@ -6088,35 +6088,18 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(cwd, ["push", "origin", "pr:refs/pull/79/head"]);
       const exited = Deferred.makeUnsafe<void>();
       const completion = Effect.as(Deferred.await(exited), { exitCode, durationMs: 0 });
-      const pullRequest = {
-        number: 79,
-        title: "P",
-        url: "https://github.com/a/b/pull/79",
-        baseRefName: "main",
-        headRefName: "pr",
-      };
+      const pr = { number: 79, title: "P", url: "https://github.com/a/b/pull/79" };
+      const s = { status: "started", scriptId: "s", scriptName: "S", scriptCommand: "i" } as const;
+      const extra = (o: unknown) => (async || !o ? {} : { completion });
       const { manager, setupTracker } = yield* makeManager({
-        providerScenario: { pullRequest },
+        providerScenario: { pullRequest: { ...pr, baseRefName: "main", headRefName: "pr" } },
         setupScriptRunner: {
           runForThread: ({ worktreePath: w, observeCompletion: o }) =>
-            Effect.succeed({
-              status: "started",
-              scriptId: "s",
-              scriptName: "S",
-              scriptCommand: "i",
-              terminalId: "t",
-              cwd: w,
-              async,
-              ...(async || !o ? {} : { completion }),
-            }),
+            Effect.succeed({ ...s, terminalId: "t", cwd: w, async, ...extra(o) }),
         },
       });
-      const res = yield* preparePullRequestThread(manager, {
-        cwd,
-        reference: "79",
-        mode: "worktree",
-        threadId: asThreadId("pr-setup"),
-      });
+      const input = { cwd, reference: "79", mode: "worktree" as const, threadId: asThreadId("pr") };
+      const res = yield* preparePullRequestThread(manager, input);
       const waiting = yield* setupTracker.waitingSetup(NodePath.resolve(res.worktreePath!));
       yield* Deferred.succeed(exited, undefined);
       expect(waiting === null ? null : (yield* waiting).status).toBe(outcome);

@@ -581,12 +581,11 @@ describe("t3_worktree_handoff", () => {
     }),
   );
 
-  const skipDone = { exitCode: null, durationMs: 0, skipped: true as const };
   it.effect.each([
-    { ends: "exits 0", done: { exitCode: 0, durationMs: 0 }, err: null },
-    { ends: "exits 1", done: { exitCode: 1, durationMs: 0 }, err: "exited with 1" },
-    { ends: "is skipped", done: skipDone, err: null },
-  ])("holds turns from before the continuation until a waiting setup $ends", ({ done, err }) => {
+    { s: "exits 0", done: { exitCode: 0, durationMs: 0 }, err: null },
+    { s: "exits 1", done: { exitCode: 1, durationMs: 0 }, err: "exited with 1" },
+    { s: "is skipped", done: { exitCode: null, durationMs: 0, skipped: true as const }, err: null },
+  ])("holds turns from before the continuation until a waiting setup $s", ({ done, err }) => {
     const reached = Deferred.makeUnsafe<void>();
     const gate = Deferred.makeUnsafe<void>();
     const exited = Deferred.makeUnsafe<ProjectSetupScriptRunner.ProjectSetupScriptCompletion>();
@@ -597,31 +596,21 @@ describe("t3_worktree_handoff", () => {
     return Effect.gen(function* () {
       const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const svc = yield* WorktreeMcpService.WorktreeMcpService;
-      const run = (yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId))
-        .runs[0]!;
+      const [r0] = (yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId)).runs;
       const pid = ProviderThreadId.make("p");
+      const payload = { ...r0!, status: "running" as const, providerThreadId: pid };
+      const base = { id: EventId.make("r"), threadId, occurredAt: r0!.requestedAt };
       yield* (yield* EventSink.EventSinkV2).write({
-        events: [
-          {
-            id: EventId.make("r"),
-            threadId,
-            occurredAt: run.requestedAt,
-            type: "run.updated",
-            payload: { ...run, status: "running", providerThreadId: pid },
-          },
-        ],
+        events: [{ ...base, type: "run.updated", payload }],
       });
-      const p = (yield* Path.Path).resolve("/worktrees/project/feature/wait");
-      const handoff = yield* Effect.forkChild(
-        svc.handoff(h.scope, { branch: "feature/wait" }, run.id),
-      );
+      const p = (yield* Path.Path).resolve("/worktrees/project/b");
+      const handoff = yield* Effect.forkChild(svc.handoff(h.scope, { branch: "b" }, r0!.id));
       yield* Deferred.await(reached);
       const waiting = yield* tracker.waitingSetup(p);
       expect(waiting, "a turn started by the binding must find the setup").not.toBeNull();
       let settled = false;
-      const waiter = yield* Effect.forkChild(
-        Effect.tap(waiting!, () => Effect.sync(() => void (settled = true))),
-      );
+      const mark = Effect.sync(() => void (settled = true));
+      const waiter = yield* Effect.forkChild(Effect.tap(waiting!, () => mark));
       yield* Deferred.succeed(gate, undefined);
       const res = yield* Fiber.join(handoff);
       expect(res.continuation.status).toBe("scheduled");
@@ -636,16 +625,13 @@ describe("t3_worktree_handoff", () => {
     }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined)), Effect.provide(h.layer));
   });
 
-  const e1 = new ProjectSetupScriptRunner.ProjectSetupScriptOperationError({
-    threadId,
-    worktreePath: "/w",
-    operation: "openTerminal",
-    async: true,
-    cause: new Error("pty"),
-  });
-  const e2 = new ProjectSetupScriptRunner.ProjectSetupScriptUnsupportedShellError({
-    shell: "cmd.exe",
-  });
+  const {
+    ProjectSetupScriptOperationError: OpErr,
+    ProjectSetupScriptUnsupportedShellError: ShErr,
+  } = ProjectSetupScriptRunner;
+  const op = { threadId, worktreePath: "/w", operation: "openTerminal" as const, async: true };
+  const e1 = new OpErr({ ...op, cause: "pty" });
+  const e2 = new ShErr({ shell: "cmd.exe" });
   it.effect.each([
     { name: "a background setup", setup: { async: true }, held: null },
     { name: "a background open error", setup: { async: true, opens: Effect.fail(e1) }, held: null },
@@ -657,15 +643,12 @@ describe("t3_worktree_handoff", () => {
     return Effect.gen(function* () {
       const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const svc = yield* WorktreeMcpService.WorktreeMcpService;
-      const exit = yield* Effect.exit(
-        svc.handoff(h.scope, { branch: "feature/settled", runSetupScript }, null),
-      );
+      const exit = yield* Effect.exit(svc.handoff(h.scope, { branch: "b", runSetupScript }, null));
       if (runSetupScript === false) {
         expect(Exit.isSuccess(exit) ? exit.value.setupScript : exit).toEqual({ status: "skipped" });
         expect(h.runForThread).not.toHaveBeenCalled();
       }
-      const p = (yield* Path.Path).resolve("/worktrees/project/feature/settled");
-      const setup = yield* tracker.waitingSetup(p);
+      const setup = yield* tracker.waitingSetup((yield* Path.Path).resolve("/worktrees/project/b"));
       expect(setup === null ? null : (yield* setup).status).toBe(held);
     }).pipe(Effect.provide(h.layer));
   });

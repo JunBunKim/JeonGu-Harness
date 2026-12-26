@@ -163,12 +163,13 @@ export const settleWaitingSetup =
   (run: Effect.Effect<ProjectSetupScriptRunnerResult, ProjectSetupScriptRunnerError>) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.flatMap(begin, (settle) => {
+        const fail = (error: Error) => settle({ status: "failed", error });
         const onCause = <E>(cause: Cause.Cause<E>) => {
           if (Cause.hasInterruptsOnly(cause)) return settle({ status: "cancelled" });
           const e = Cause.squash(cause);
-          const ok = (isSetupOperationError(e) && e.async) || isProjectNotFoundError(e);
-          const error = e instanceof Error ? e : new Error(String(e));
-          return settle(ok ? { status: "succeeded" } : { status: "failed", error });
+          if ((isSetupOperationError(e) && e.async) || isProjectNotFoundError(e))
+            return settle({ status: "succeeded" });
+          return fail(e instanceof Error ? e : new Error(String(e)));
         };
         return restore(run).pipe(
           Effect.tap((r) =>
@@ -176,17 +177,9 @@ export const settleWaitingSetup =
               ? settle({ status: "succeeded" })
               : r.completion.pipe(
                   Effect.flatMap(({ exitCode, skipped }) =>
-                    settle(
-                      skipped || exitCode === 0
-                        ? { status: "succeeded" }
-                        : {
-                            status: "failed",
-                            error: new WorktreeSetupScriptFailedError({
-                              worktreePath: r.cwd,
-                              exitCode,
-                            }),
-                          },
-                    ),
+                    skipped || exitCode === 0
+                      ? settle({ status: "succeeded" })
+                      : fail(new WorktreeSetupScriptFailedError({ worktreePath: r.cwd, exitCode })),
                   ),
                   Effect.onError(onCause),
                   Effect.forkIn(scope, { startImmediately: true }),

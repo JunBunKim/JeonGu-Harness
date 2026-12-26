@@ -117,22 +117,20 @@ describe("WorktreeSetupTracker", () => {
 
   it.effect("clearing a failed setup keeps turns waiting for the others in its worktree", () =>
     Effect.gen(function* () {
-      const tracker = yield* WorktreeSetupTracker.make;
+      const t = yield* WorktreeSetupTracker.make;
       const fail = (m: string) => ({ status: "failed", error: new Error(m) }) as const;
-      const settleEarlier = yield* tracker.beginWaitingSetup("/worktree");
-      const settleLater = yield* tracker.beginWaitingSetup("/worktree");
-      yield* settleLater(fail("later"));
-      const later = (yield* tracker.waitingSetup("/worktree"))!;
+      const s1 = yield* t.beginWaitingSetup("/w");
+      const s2 = yield* t.beginWaitingSetup("/w");
+      yield* s2(fail("later"));
+      const later = (yield* t.waitingSetup("/w"))!;
       expect(yield* later).toMatchObject({ error: { message: "later" } });
-      yield* tracker.clearWaitingSetup("/worktree", later);
-      const earlier = yield* tracker.waitingSetup("/worktree");
+      yield* t.clearWaitingSetup("/w", later);
+      const earlier = (yield* t.waitingSetup("/w"))!;
       expect(earlier).not.toBeNull();
-      yield* settleEarlier(fail("earlier"));
-      yield* (yield* tracker.beginWaitingSetup("/worktree"))(fail("newest"));
-      yield* tracker.clearWaitingSetup("/worktree", earlier!);
-      expect(yield* (yield* tracker.waitingSetup("/worktree"))!).toMatchObject({
-        error: { message: "newest" },
-      });
+      yield* s1(fail("earlier"));
+      yield* (yield* t.beginWaitingSetup("/w"))(fail("newest"));
+      yield* t.clearWaitingSetup("/w", earlier);
+      expect(yield* (yield* t.waitingSetup("/w"))!).toMatchObject({ error: { message: "newest" } });
     }),
   );
 });
