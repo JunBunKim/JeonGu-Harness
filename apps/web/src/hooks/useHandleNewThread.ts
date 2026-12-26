@@ -21,6 +21,7 @@ import { hasPendingKeys } from "../components/chat/pendingKeys";
 import { countPreparingComposerImages } from "../components/chat/preparingComposerImages";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
+import { parseScopeSearchParam } from "../components/jeongu/jeonguScopeRail.logic";
 import {
   deriveLogicalProjectKeyFromSettings,
   getProjectOrderKey,
@@ -150,6 +151,11 @@ export function createNewThreadHandler(router: AnyRouter) {
       if (hasContent(draftId)) return;
       setPrompt(draftId, options.prompt);
     };
+    const requestedScope = parseScopeSearchParam(options?.scope);
+    const readCurrentScope = () =>
+      parseScopeSearchParam(
+        (router.state.location.search as Record<string, unknown> | undefined)?.scope,
+      );
     const currentRouteTarget = getCurrentRouteTarget();
     const carrySourceShell =
       currentRouteTarget?.kind === "server" ? readThreadShell(currentRouteTarget.threadRef) : null;
@@ -369,14 +375,15 @@ export function createNewThreadHandler(router: AnyRouter) {
         const routeTargetAfterWrites = getCurrentRouteTarget();
         if (
           routeTargetAfterWrites?.kind === "draft" &&
-          routeTargetAfterWrites.draftId === emptyStoredDraftThread.draftId
+          routeTargetAfterWrites.draftId === emptyStoredDraftThread.draftId &&
+          (requestedScope === undefined || readCurrentScope() === requestedScope)
         ) {
           return opened;
         }
         await router.navigate({
           to: "/draft/$draftId",
           params: { draftId: emptyStoredDraftThread.draftId },
-          search: { scope: options?.scope },
+          search: { scope: requestedScope },
           replace: options?.replace ?? false,
         });
         return opened;
@@ -408,10 +415,21 @@ export function createNewThreadHandler(router: AnyRouter) {
         ...pickExplicitWorkspaceOptions(options),
       });
       seedPrompt(currentRouteTarget.draftId);
-      return Promise.resolve({
+      const opened = {
         draftId: currentRouteTarget.draftId,
         threadId: latestActiveDraftThread.threadId,
-      });
+      };
+      if (requestedScope !== undefined && readCurrentScope() !== requestedScope) {
+        return router
+          .navigate({
+            to: "/draft/$draftId",
+            params: { draftId: currentRouteTarget.draftId },
+            search: { scope: requestedScope },
+            replace: options?.replace ?? false,
+          })
+          .then(() => opened);
+      }
+      return Promise.resolve(opened);
     }
 
     const draftId = newDraftId();
@@ -444,7 +462,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       await router.navigate({
         to: "/draft/$draftId",
         params: { draftId },
-        search: { scope: options?.scope },
+        search: { scope: requestedScope },
         replace: options?.replace ?? false,
       });
       return { draftId, threadId };

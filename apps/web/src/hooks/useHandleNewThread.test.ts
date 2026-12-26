@@ -32,12 +32,18 @@ const testState = vi.hoisted(() => {
   let draftHasExplicitModelPick = false;
   const router = {
     state: {
-      location: { href: "/" },
+      location: { href: "/", search: {} as Record<string, unknown> },
       matches: [{ params: {} }],
     },
-    navigate: vi.fn(async (request: { readonly params: { readonly draftId: string } }) => {
-      router.state.location.href = `/draft/${request.params.draftId}`;
-    }),
+    navigate: vi.fn(
+      async (request: {
+        readonly params: { readonly draftId: string };
+        readonly search?: { readonly scope?: string };
+      }) => {
+        router.state.location.href = `/draft/${request.params.draftId}`;
+        router.state.location.search = request.search ?? {};
+      },
+    ),
     buildLocation: (request: { readonly params: { readonly draftId: string } }) => ({
       href: `/draft/${request.params.draftId}`,
     }),
@@ -133,6 +139,7 @@ const testState = vi.hoisted(() => {
         defaultRuntimeMode: "full-access",
       };
       router.state.location.href = "/";
+      router.state.location.search = {};
       router.navigate.mockClear();
       draftStore.setDraftThreadContext.mockClear();
       draftStore.setLogicalProjectDraftThreadId.mockClear();
@@ -372,6 +379,41 @@ describe("useNewThreadHandler", () => {
       "Read the playbook. ",
     );
   });
+
+  it.each([
+    [
+      "stored empty draft",
+      {
+        draftId: "draft-open",
+        environmentId: "environment-ssh",
+        promotedTo: null,
+        threadId: "thread-open",
+      },
+    ],
+    ["active empty draft", null],
+  ])(
+    "updates the URL scope when reusing an already-open %s for a scoped Bot project",
+    async (_, storedDraft) => {
+      const projectRef = { environmentId: "environment-ssh", projectId: "project-remote" } as never;
+      testState.reset(storedDraft);
+      testState.openEmptyDraft("draft-open");
+
+      const opened = await useNewThreadHandler()(projectRef, { scope: "bot-project" });
+      expect(opened?.draftId).toBe("draft-open");
+      expect(testState.router.navigate).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          params: { draftId: "draft-open" },
+          search: { scope: "bot-project" },
+        }),
+      );
+
+      // Calling again with the same scope or with no scope leaves the scoped draft in place.
+      testState.router.navigate.mockClear();
+      await useNewThreadHandler()(projectRef, { scope: "bot-project" });
+      await useNewThreadHandler()(projectRef);
+      expect(testState.router.navigate).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("useNewThreadHandler with a thread group", () => {
