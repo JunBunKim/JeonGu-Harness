@@ -1095,6 +1095,20 @@ describe("Spec: Interrogate Messages & Turns That Can Edit", () => {
     Story.succeed(Provider.steerTurn),
   ];
 
+  const declinesOnlyWithoutAReason = [
+    Story.when(Thread.respond(chat, "approval", { decision: "decline", feedback: "question" })),
+    Story.rejected("OrchestratorDispatchError", /Decline without a reason/),
+    Story.projection(chat, (p) => {
+      assert.deepEqual(
+        p.runtimeRequests.map((request) => request.status),
+        ["pending"],
+      );
+    }),
+    Story.when(Thread.respond(chat, "approval", { decision: "decline" })),
+    Story.call(Provider.respondToRuntimeRequest, { threadId: chat }),
+    Story.succeed(Provider.respondToRuntimeRequest),
+  ];
+
   const askWhileWorking = (): ReturnType<typeof Provider.userInputRequest> => {
     const request = Provider.userInputRequest(chat, { id: "ask", responseMode: "message" });
     return {
@@ -1223,17 +1237,23 @@ describe("Spec: Interrogate Messages & Turns That Can Edit", () => {
       Story.runningTurn(chat, "implement it"),
       Story.emit(Provider.approvalRequest(chat, { id: "approval", supportsFeedback: true })),
       interrogate,
-      Story.when(Thread.respond(chat, "approval", { decision: "decline", feedback: "question" })),
-      Story.rejected("OrchestratorDispatchError", /Decline without a reason/),
-      Story.projection(chat, (p) => {
-        assert.deepEqual(
-          p.runtimeRequests.map((request) => request.status),
-          ["pending"],
-        );
-      }),
-      Story.when(Thread.respond(chat, "approval", { decision: "decline" })),
-      Story.call(Provider.respondToRuntimeRequest, { threadId: chat }),
-      Story.succeed(Provider.respondToRuntimeRequest),
+      ...declinesOnlyWithoutAReason,
+      Story.emit(Provider.turnCompleted(chat)),
+    ),
+  );
+
+  it.effect("refuses a typed decline of a Guarded turn's approval that outlived a restart", () =>
+    story(
+      Story.runningTurn(chat, "implement it"),
+      Story.emit(Provider.approvalRequest(chat, { id: "approval", supportsFeedback: true })),
+      interrogate,
+      Story.when(Thread.restart(chat, "question")),
+      Story.call(Provider.interruptTurn, { threadId: chat }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.turnInterrupted(chat, { retainRequests: ["approval"] })),
+      Story.turnStarts(chat, /question/),
+      startedIn("plan"),
+      ...declinesOnlyWithoutAReason,
       Story.emit(Provider.turnCompleted(chat)),
     ),
   );

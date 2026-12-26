@@ -7738,29 +7738,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // A turn keeps the modes it started with, so a thread lowered since can hold a broader one.
   // A turn that recorded none is taken as unrestricted.
-  const turnStartedModes = (
-    attempts: ReadonlyArray<OrchestrationV2RunAttempt>,
-    run: OrchestrationV2Run | undefined,
-  ) =>
-    attempts.find((attempt) => attempt.id === run?.activeAttemptId)?.startedModes ?? {
+  const attemptStartedModes = (attempt: OrchestrationV2RunAttempt | undefined) =>
+    attempt?.startedModes ?? {
       runtimeMode: "full-access" as const,
       interactionMode: "default" as const,
     };
+  const turnStartedModes = (
+    attempts: ReadonlyArray<OrchestrationV2RunAttempt>,
+    run: OrchestrationV2Run | undefined,
+  ) => attemptStartedModes(attempts.find((attempt) => attempt.id === run?.activeAttemptId));
 
   // No adapter can lower the mode of a turn already running, so text sent in Interrogate
   // must not reach one that may still edit.
-  const interrogateBarsTurn = (
-    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "attempts">,
-    run: OrchestrationV2Run | undefined,
-  ) =>
-    projection.thread.interactionMode === "plan" &&
-    turnStartedModes(projection.attempts, run).interactionMode !== "plan";
   const interrogateHoldsSteer = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread" | "attempts">,
     run: OrchestrationV2Run | undefined,
   ) =>
     (run?.status === "running" || run?.status === "waiting") &&
-    interrogateBarsTurn(projection, run);
+    projection.thread.interactionMode === "plan" &&
+    turnStartedModes(projection.attempts, run).interactionMode !== "plan";
 
   // A parked steer is delivered later by the server, without the caller's limit, into a turn
   // whose modes are not recorded yet. Only a caller allowed any turn may park or rewrite one.
@@ -14522,19 +14518,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         // The answer goes into the turn that asked, which keeps the modes it started with.
         const live = yield* projectionStore
-          .getThreadRecords(command.threadId, ["runs", "attempts"])
+          .getThreadRecords(command.threadId, ["attempts"])
           .pipe(
             Effect.mapError(
               (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
             ),
           );
-        const askingRun = live.runs.find((run) => run.id === context.node?.runId);
-        yield* refuseAboveDispatchModeLimit(
-          command,
-          command.threadId,
-          turnStartedModes(live.attempts, askingRun),
+        // A restart gives the run a new attempt and can leave the old one's approval open.
+        const askingModes = attemptStartedModes(
+          live.attempts.find(
+            (attempt) =>
+              attempt.runId === context.node?.runId &&
+              attempt.rootNodeId === context.node.rootNodeId,
+          ),
         );
-        if (command.feedback !== undefined && interrogateBarsTurn(live, askingRun)) {
+        yield* refuseAboveDispatchModeLimit(command, command.threadId, askingModes);
+        if (
+          command.feedback !== undefined &&
+          live.thread.interactionMode === "plan" &&
+          askingModes.interactionMode !== "plan"
+        ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
