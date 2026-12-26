@@ -2,11 +2,14 @@
 import { Link, Outlet, createFileRoute } from "@tanstack/react-router";
 
 import { JeonGuBotRouteShell } from "../components/jeongu/JeonGuBotRouteShell";
-import { useBotPagesOpen } from "../components/jeongu/useBotsEnabled";
+import { computersNotice } from "../components/jeongu/jeonguBotsHome.logic";
+import { useBotComputers, useBotPagesOpen } from "../components/jeongu/useBotsEnabled";
 
 /** Every bot page is a child of this route, so none can open while bots are off. */
 function BotsLayout() {
+  const notice = computersNotice(useBotComputers());
   if (useBotPagesOpen()) return <Outlet />;
+  if (notice) return <JeonGuBotRouteShell title="Bots" description={notice} />;
   return (
     <JeonGuBotRouteShell
       title="Bots"

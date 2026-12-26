@@ -2,6 +2,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { JeonGuBotRouteShell } from "../components/jeongu/JeonGuBotRouteShell";
+import { missingProjectNotice } from "../components/jeongu/jeonguBotsHome.logic";
 import { parseScopeSearchParam } from "../components/jeongu/jeonguScopeRail.logic";
 import { JeonGuSpecialistView } from "../components/jeongu/JeonGuSpecialistView";
 import {
@@ -10,6 +11,7 @@ import {
 } from "../components/jeongu/jeonguTeamRoom.logic";
 import { JeonGuTeamRoomView } from "../components/jeongu/JeonGuTeamRoomView";
 import { useBotProjects } from "../components/jeongu/useBotProjects";
+import { useBotComputers } from "../components/jeongu/useBotsEnabled";
 
 function BotProjectPage() {
   const { projectKey } = Route.useParams();
@@ -20,12 +22,21 @@ function BotProjectPage() {
     (group) => !group.archived && !group.isScratch && group.projectKey === projectKey,
   );
   const label = labels.get(projectKey);
-  if (!project || !label)
+  const computers = useBotComputers();
+  // The project can be known from one computer before the one this page names has answered.
+  const waiting =
+    env !== undefined &&
+    computers.projects === "loading" &&
+    !project?.memberProjects.some((m) => m.environmentId === env);
+  if (!project || !label || waiting)
     return (
       <JeonGuBotRouteShell
         parentLink
         title={projectKey}
-        description="This project key does not match an active workspace project."
+        description={
+          missingProjectNotice(computers) ??
+          "This project key does not match an active workspace project."
+        }
       />
     );
   const live = project.memberProjects.filter((m) => m.archivedAt == null && !m.isScratch);

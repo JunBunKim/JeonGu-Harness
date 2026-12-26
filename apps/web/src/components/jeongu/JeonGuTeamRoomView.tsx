@@ -446,6 +446,9 @@ function TeamRoomBody({
   };
   const team = useProjectTeamQuery({ environmentId, cwd: workspaceRoot });
   const bots = team.members.flatMap((m) => (m.kind === "bot" ? [m.bot] : []));
+  const unreadable = team.members.flatMap((m) => (m.kind === "problem" ? [m.file] : []));
+  const teamError =
+    team.error ?? (unreadable.length ? `Profile unreadable: ${unreadable.join(", ")}` : null);
   const { isReviewCoverageInvalidated: stale } = useLiveReviewCoverage(environmentId);
   const [target, setTarget] = useState<Target>();
   const current = target && byId.get(target.runId);
@@ -597,12 +600,14 @@ function TeamRoomBody({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
         {pageError}
+        {teamError && <ErrBar err={teamError} onRetry={team.refresh} />}
         {items.length ? (
           <TimelineRows items={items} card={mission} />
         ) : isPending && !data ? (
           <p className="text-xs text-muted-foreground">Loading runs…</p>
         ) : (
           !pageError &&
+          (bots.length > 0 || !teamError) &&
           !(team.isPending && team.members.length === 0) && (
             <ReadyCard bots={bots} chip={chip} setup={<Link to="/bots/setup" search={search} />} />
           )

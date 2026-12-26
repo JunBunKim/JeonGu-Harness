@@ -34,6 +34,7 @@ import {
 import { parseProjectBotLens } from "./jeonguTeamRoom.logic";
 import { useActiveCheckout } from "./useActiveCheckout";
 import { useBotProjects } from "./useBotProjects";
+import { useBotComputers } from "./useBotsEnabled";
 
 const ROW =
   "w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
@@ -146,6 +147,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   const { groups, labels } = useBotProjects();
   const project = groups.find((g) => !g.archived && !g.isScratch && g.projectKey === projectKey);
   const checkout = useActiveCheckout(project);
+  const missing = H.missingProjectNotice(useBotComputers()) ?? "Project not found.";
   const kb = useAtomValue(primaryServerKeybindingsAtom);
   const raw = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const del = useAtomValue(environmentThreadShells.delegatedUnderParentAtom);
@@ -217,7 +219,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
   if (!project)
     return (
       <div className="p-3 text-xs text-sidebar-muted-foreground">
-        Project not found.{" "}
+        {missing}{" "}
         <Link to="/bots" onClick={close} className="text-sidebar-foreground underline">
           Back to All Bots
         </Link>
@@ -288,7 +290,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
         data-slot="sidebar-content"
       >
         <div className="flex flex-col gap-3 px-2 pb-2">
-          <section className="flex flex-wrap items-center gap-1 [counter-reset:bots]">
+          <section className="group/bots flex flex-wrap items-center gap-1 [counter-reset:bots]">
             <h3 className={cn(SECTION_LABEL, "pr-0")}>Bots</h3>
             {checkout.member ? (
               <>
@@ -314,7 +316,7 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
                 </ul>
                 <span
                   aria-hidden
-                  className="text-2xs font-semibold tabular-nums text-sidebar-muted-foreground"
+                  className="text-2xs font-semibold tabular-nums text-sidebar-muted-foreground group-has-data-team-unknown/bots:hidden"
                 >
                   (<span className="before:content-[counter(bots)]" />)
                 </span>

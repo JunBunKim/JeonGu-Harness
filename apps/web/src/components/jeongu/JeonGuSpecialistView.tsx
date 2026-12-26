@@ -138,7 +138,11 @@ function SpecialistBody(
         ) : team.error && !entry ? (
           <Preview.SpecialistErrRow msg={team.error} onRetry={team.refresh} cls="p-4" />
         ) : entry?.kind === "problem" ? (
-          <Preview.SpecialistMsg text={`Profile unreadable: ${profile}`} alert pad />
+          <Preview.SpecialistErrRow
+            msg={`Profile unreadable: ${profile}`}
+            onRetry={team.refresh}
+            cls="p-4"
+          />
         ) : (
           <Preview.SpecialistMsg text={`Bot @${p.botId} not found in this workspace.`} pad />
         )}

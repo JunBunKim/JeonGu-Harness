@@ -9,6 +9,7 @@ import { JeonGuAllHomeViews } from "../components/jeongu/JeonGuAllHomeViews";
 import * as Home from "../components/jeongu/jeonguBotsHome.logic";
 import { clearSidebarAutoTuck, useJeonGuPanel } from "../components/jeongu/jeonguPanelCoordination";
 import { useBotProjects } from "../components/jeongu/useBotProjects";
+import { useBotComputers } from "../components/jeongu/useBotsEnabled";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import {
@@ -44,6 +45,7 @@ function BotsIndexPage() {
   const sidebar = useSidebar();
   const { view: requested } = Route.useSearch();
   const envIds = useWorkflowEnvironmentIds();
+  const computers = useBotComputers();
   const primaryEnvId = usePrimaryEnvironmentId();
   const { presentationById } = useEnvironments();
   const { groups, labels } = useBotProjects();
@@ -68,6 +70,7 @@ function BotsIndexPage() {
   );
   const pausedRuns = (live.data?.runs ?? []).filter((r) => r.status === "paused");
   const openQuestions = live.data?.questions.length ?? 0;
+  const awayOffline = awayEnv && presentationById.get(awayEnv)?.connection.phase !== "connected";
   const cur = view.envId === envId ? view : EMPTY;
   const envLabel = (id: EnvironmentId) => presentationById.get(id)?.entry.target.label ?? id;
   const setV = (p: Partial<View>) =>
@@ -130,13 +133,14 @@ function BotsIndexPage() {
         </Button>
       </WorkspacePageHeader>
 
-      {!inbox ? (
+      {!inbox && envIds.length > 0 ? (
         <JeonGuAllHomeViews
           panel={panel}
           checks={activeTab === "checks"}
           groups={groups}
           labels={labels}
           envIds={envIds}
+          computers={computers}
           filter={scope}
           envLabel={envLabel}
           onInbox={(envId, runId) => {
@@ -203,9 +207,19 @@ function BotsIndexPage() {
         </div>
       ) : (
         <p className="p-6 text-sm text-muted-foreground">
-          {awayEnv
-            ? `${envLabel(awayEnv)} is offline. Pick another connected environment above or wait for it to reconnect.`
-            : "No workflow-enabled environment connected. Use Setup to configure a team."}
+          {awayOffline
+            ? `${envLabel(awayEnv)} is offline. ${envIds.length > 0 ? "Pick another connected environment above or wait for it to reconnect." : "This page fills in when it reconnects."}`
+            : awayEnv && envIds.length > 0
+              ? `Workflows are off on ${envLabel(awayEnv)}. Pick another connected environment above.`
+              : (Home.computersNotice(computers) ?? (
+                  <>
+                    Workflows are off on every connected computer. Turn them on in{" "}
+                    <Link to="/settings/labs" hash="workflows-beta" className="underline">
+                      Settings → Labs → Workflows
+                    </Link>
+                    .
+                  </>
+                ))}
         </p>
       )}
     </SidebarInset>

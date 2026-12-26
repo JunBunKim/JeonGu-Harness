@@ -16,6 +16,7 @@ import { checkoutComputer, checkoutPlace, homeStage } from "./jeonguBotsHome.log
 import type { useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { ReviewCheckBadges } from "./JeonGuRightPanelTabs";
+import type { BotComputers } from "./useBotsEnabled";
 
 type Row = ReturnType<typeof homeStage>["rows"][number];
 type Ask = Row["open"][number];
@@ -71,6 +72,7 @@ export function JeonGuAllHomeViews(p: {
   groups: readonly SidebarProjectSnapshot[];
   labels: ReadonlyMap<string, ProjectLabel>;
   envIds: readonly EnvironmentId[];
+  computers: BotComputers;
   filter: EnvironmentId | null;
   envLabel: (env: EnvironmentId) => string;
   onInbox: (env: EnvironmentId, run: string) => void;
@@ -199,7 +201,8 @@ export function JeonGuAllHomeViews(p: {
     </article>
   );
   const visible = live.filter((s) => !p.filter || s.environmentId === p.filter);
-  const ready = visible.every((s) => s.result._tag === "Success");
+  const ready = visible.length > 0 && visible.every((s) => s.result._tag === "Success");
+  const away = p.filter ? [] : p.computers.away;
   const stage = (
     <div className="@container min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs wrap-anywhere">
       {visible.map(({ environmentId: id, result }) => {
@@ -207,6 +210,9 @@ export function JeonGuAllHomeViews(p: {
         const state = result._tag === "Failure" ? "Unavailable" : "Loading…";
         return <p key={id}>{`${p.envLabel(id)} · ${state}`}</p>;
       })}
+      {away.map((id) => (
+        <p key={id}>{`${p.envLabel(id)} is offline`}</p>
+      ))}
       {p.checks && <h2 className="font-semibold">Open review checks</h2>}
       <div className="space-y-2">
         {p.envIds.map((env) => {
@@ -244,11 +250,19 @@ export function JeonGuAllHomeViews(p: {
           </div>
         </>
       )}
-      {!rows.length && !idle.length && ready && (
-        <Link to="/bots/setup" className="underline">
-          No projects or runs yet. Open Setup
-        </Link>
-      )}
+      {!rows.length &&
+        !idle.length &&
+        ready &&
+        (p.computers.projects === "loading" ? (
+          <p>Loading your projects…</p>
+        ) : (
+          <Link to="/bots/setup" className="underline">
+            {away.length
+              ? "No projects or runs on the connected computers."
+              : "No projects or runs yet."}{" "}
+            Open Setup
+          </Link>
+        ))}
     </div>
   );
   return (
