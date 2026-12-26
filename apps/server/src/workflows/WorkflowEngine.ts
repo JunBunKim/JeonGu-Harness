@@ -376,7 +376,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
 
   const start: Workflows["Service"]["start"] = Effect.fn("Workflows.start")(
     function* (name, input, options) {
-      yield* mayStart(name, options);
+      // A schedule starts runs on the engine's fiber, which reads BigInts; this check must not.
+      yield* mayStart(name, options).pipe(Effect.provideService(SqlClient.SafeIntegers, false));
       // A parent written against one version of a child must not get another one's payload.
       const found =
         options.version === undefined
@@ -394,8 +395,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // A key is one run of the workflow: the engine's own id also counts the version, so a
       // start after a new version would otherwise begin the same work again.
       const other = Effect.fnUntraced(function* (earlier: WorkflowStore.RunRow) {
-        if (definition.builtIn === true && !earlier.engine_tag.endsWith(BUILT_IN_TAG)) {
-          const problem = `Run ${earlier.run_id} of a workflow file named ${name} has this key already.`;
+        const ofBuiltIn = earlier.engine_tag.endsWith(BUILT_IN_TAG);
+        if ((definition.builtIn === true) !== ofBuiltIn) {
+          const other = ofBuiltIn ? "built-in workflow" : "workflow file";
+          const problem = `Run ${earlier.run_id} of a ${other} named ${name} has this key already.`;
           return yield* new WorkflowInputError({ problem });
         }
         if (
@@ -1824,10 +1827,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     // A cancelled run whose cleanup has not worked yet still needs its version to run it.
     unfinished: Effect.map(
       Effect.all([store.unfinished, store.runsToEnd(END_STEP, END_TRIES, endTags)]),
-      ([open, ending]) => [
-        ...open,
-        ...ending.map((row) => ({ workflow: row.workflow, version: Number(row.version) })),
-      ],
+      ([open, ending]) =>
+        [...open, ...ending].map((row) => ({
+          workflow: row.workflow,
+          version: Number(row.version),
+          ...(row.engine_tag.endsWith(BUILT_IN_TAG) && { builtIn: true as const }),
+        })),
     ),
     deliver,
     signal,

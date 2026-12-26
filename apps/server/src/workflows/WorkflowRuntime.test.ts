@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -145,6 +146,9 @@ const setup = Effect.fn("setup")(function* (
         Layer.provide(Layer.succeed(WorkflowAgents, options.agents ?? makeInMemoryAgents())),
         Layer.provide(database),
         Layer.provide(NodeCrypto.layer),
+        // Replacing an engine takes time. One started at the instant the last one stopped mints
+        // message ids that one already stored, and a run started then never gets under way.
+        Layer.provide(Layer.effectDiscard(TestClock.adjust("1 second"))),
       ),
     ),
     directory,
@@ -152,7 +156,15 @@ const setup = Effect.fn("setup")(function* (
     options.builtIns,
   ).pipe(
     Effect.provideService(ProjectStore.ProjectStoreV2, {
-      list: () => Effect.succeed([{ workspaceRoot: "/work/site" }]),
+      // The real rows hold bits, which the engine's setting for reading integers would break.
+      list: () =>
+        Effect.flatMap(SqlClient.SafeIntegers, (leaked) =>
+          leaked
+            ? Effect.fail(
+                new ProjectStore.ProjectStoreV2Error({ operation: "list", cause: leaked }),
+              )
+            : Effect.succeed([{ workspaceRoot: "/work/site" }]),
+        ),
     } as never),
     Effect.provide(Layer.orDie(database)),
     Effect.provideService(
@@ -967,5 +979,77 @@ it.effect("a built-in's runs wait for their own version, finish, and are never a
     assert.equal(shipped.loads, 1);
     yield* Live.pipe(on([1, 2]));
     assert.equal(shipped.loads, 0);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a run of a built-in this server does not have holds back no file", () =>
+  Effect.gen(function* () {
+    const shipped = makeShipped();
+    const builtIns: Array<BuiltInWorkflow> = [shipped];
+    const { runtime } = yield* setup({ builtIns });
+    const { runId } = yield* Live.use((live) =>
+      startBuiltIn(live, shipped, {}, { idempotencyKey: "k" }),
+    ).pipe(waiting, Effect.provide(runtime), ticking);
+    // An app without it, such as an older one, is started on the same database.
+    builtIns.pop();
+    yield* Effect.gen(function* () {
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const taken = { changed: true, problems: [] };
+      assert.deepStrictEqual(yield* definitions.save("other.ts", defines("other", 1)), taken);
+      assert.deepStrictEqual(yield* definitions.remove("other.ts"), taken);
+      assert.isNull((yield* definitions.read).problem);
+      // Nor is it handed to a file that takes its name here and starts one under its key.
+      assert.deepStrictEqual(yield* definitions.save("shipped.ts", defines("shipped", 1)), taken);
+      const start = Live.use((live) => live.start("shipped", {}, { idempotencyKey: "k" }));
+      assert.include((yield* Effect.flip(start)).message, "a built-in workflow named shipped");
+      const { run } = yield* Live.use((live) => live.get(runId));
+      const why = "version 1 of shipped, which this JeonGu does not have";
+      assert.deepStrictEqual([run.status, run.detail, run.retired], ["waiting", why, true]);
+    }).pipe(Effect.provide(runtime), ticking);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a built-in that defines a workflow of another name is not loaded", () =>
+  Effect.gen(function* () {
+    // Listed as `mission`, so only that name is kept to the app, but what it loads is `shipped`.
+    const mission = { ...makeShipped(), name: "mission" };
+    const { runtime } = yield* setup({ builtIns: [mission] });
+    yield* Effect.gen(function* () {
+      const live = yield* Live;
+      const outcome = Effect.match({
+        onFailure: (error: Workflows.WorkflowError) => error.message,
+        onSuccess: () => "started",
+      });
+      const key = { idempotencyKey: "k" };
+      const byApp = yield* outcome(startBuiltIn(live, mission, {}, key));
+      const byAnyone = yield* outcome(live.start("shipped", {}, key));
+      assert.deepStrictEqual(
+        [byApp, byAnyone],
+        [
+          "mission could not be loaded: it defines shipped, a name not kept to the app.",
+          "No workflow named shipped is registered.",
+        ],
+      );
+    }).pipe(Effect.provide(runtime), ticking);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a schedule starts a workflow named like a bot team, unless it is a project's", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime } = yield* setup();
+    const ticks = (name: string) =>
+      `T3.workflow("${name}", { version: 1, payload: T3.Tick, triggers: [T3.every("1 minute")] }, () => Effect.void);\n`;
+    yield* fileSystem.writeFileString(at("ticks.ts"), ticks("site-team") + ticks("other-team"));
+    const started = yield* Live.use((live) =>
+      Stream.filter(live.watch, ({ runs }) => runs.length > 0).pipe(
+        Stream.runHead,
+        Effect.timeoutOption("1 hour"),
+      ),
+    ).pipe(Effect.provide(runtime), ticking);
+    const runs = Option.match(Option.flatten(started), {
+      onNone: () => [],
+      onSome: (update) => update.runs,
+    });
+    assert.deepStrictEqual([...new Set(runs.map((run) => run.workflow))], ["other-team"]);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

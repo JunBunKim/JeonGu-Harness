@@ -201,7 +201,12 @@ export class Workflows extends Context.Service<
     readonly questions: Effect.Effect<ReadonlyArray<WorkflowOpenQuestion>, WorkflowInputError>;
     /** What each run that has not ended is a run of, however many: no list limit applies. */
     readonly unfinished: Effect.Effect<
-      ReadonlyArray<{ readonly workflow: string; readonly version: number }>
+      ReadonlyArray<{
+        readonly workflow: string;
+        readonly version: number;
+        /** Kept with the run, so it also says so of a built-in this server does not have. */
+        readonly builtIn?: true;
+      }>
     >;
     /** The hook URLs of the registered workflows. */
     readonly hooks: Effect.Effect<ReadonlyArray<WorkflowHook>, WorkflowInputError>;

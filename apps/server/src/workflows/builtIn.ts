@@ -41,6 +41,10 @@ export const loadBuiltIn = ({ name, load, cleansUp }: BuiltInWorkflow) =>
   Effect.tryPromise({
     try: async () => {
       const versions = await load();
+      const other = versions.find((one) => one.name !== name);
+      if (other !== undefined) {
+        throw new Error(`it defines ${other.name}, a name not kept to the app.`);
+      }
       if (versions.some((one) => (one.onEnd !== undefined) !== cleansUp.includes(one.version))) {
         throw new Error("its `cleansUp` must list the versions that have an `onEnd`.");
       }

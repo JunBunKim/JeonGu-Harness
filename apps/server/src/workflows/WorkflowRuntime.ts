@@ -348,12 +348,15 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   const projects = yield* ProjectStore.ProjectStoreV2;
   const builtInNames = new Set(builtIns.map((workflow) => workflow.name));
   const mayStart: typeof BuiltIn.MayStart.Service = (name, options) =>
-    builtInNames.has(name) && !BuiltIn.isStartedByApp(options)
-      ? new Workflows.WorkflowInputError({
-          problem: `${name} is built into JeonGu, and only JeonGu itself starts it.`,
-        })
+    builtInNames.has(name)
+      ? BuiltIn.isStartedByApp(options)
+        ? Effect.void
+        : new Workflows.WorkflowInputError({
+            problem: `${name} is built into JeonGu, and only JeonGu itself starts it.`,
+          })
       : refuseProjectTeam(name).pipe(
           Effect.provideService(ProjectStore.ProjectStoreV2, projects),
+          Effect.provideService(SqlClient.SafeIntegers, false),
           Effect.mapError(
             ({ problem, cause }) => new Workflows.WorkflowInputError({ problem, cause }),
           ),
@@ -491,8 +494,10 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     running.length === 0
       ? Effect.succeed(lastUnfinished)
       : Effect.flatMap(Deferred.await(ready), (service) => service.unfinished).pipe(
-          // No file can bring back a missing version of a built-in, so none is held to it.
-          Effect.map((runs) => runs.filter((run) => !builtInNames.has(run.workflow))),
+          // No file can bring back a version of a built-in, nor one of a name a built-in took.
+          Effect.map((runs) =>
+            runs.filter((run) => run.builtIn !== true && !builtInNames.has(run.workflow)),
+          ),
           Effect.tap((runs) =>
             Effect.sync(() => {
               lastUnfinished = runs;
