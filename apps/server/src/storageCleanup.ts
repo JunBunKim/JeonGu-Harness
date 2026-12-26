@@ -2645,7 +2645,12 @@ const make = Effect.gen(function* () {
           ) {
             const pullRequest = yield* gitManager.branchPullRequest(
               { cwd: worktreePath, branch: thread.branch },
-              { refresh: true, retryFailure: trigger === "manual", includeHeadRepository: true },
+              {
+                refresh: true,
+                retryFailure: trigger === "manual",
+                includeHeadRepository: true,
+                includeReadOnlyRemotes: true,
+              },
             );
             const checkedOut =
               pullRequest?.state === "merged" &&
@@ -2687,7 +2692,12 @@ const make = Effect.gen(function* () {
               })).commitSha;
               const pullRequest = yield* gitManager.branchPullRequest(
                 { cwd: checkout.worktreePath, branch: thread.branch },
-                { refresh: true, retryFailure: trigger === "manual", includeHeadRepository: true },
+                {
+                  refresh: true,
+                  retryFailure: trigger === "manual",
+                  includeHeadRepository: true,
+                  includeReadOnlyRemotes: true,
+                },
               );
               if (pullRequest === null) continue;
               const checkoutDefault =
@@ -2727,7 +2737,12 @@ const make = Effect.gen(function* () {
               if (parent.branch === null || parent.branch === thread.branch) continue;
               const pullRequest = yield* gitManager.branchPullRequest(
                 { cwd: worktreePath, branch: parent.branch },
-                { refresh: true, retryFailure: trigger === "manual", includeHeadRepository: true },
+                {
+                  refresh: true,
+                  retryFailure: trigger === "manual",
+                  includeHeadRepository: true,
+                  includeReadOnlyRemotes: true,
+                },
               );
               const headSha = pullRequest?.headSha;
               if (

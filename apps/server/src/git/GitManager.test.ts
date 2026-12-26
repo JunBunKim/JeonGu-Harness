@@ -1277,6 +1277,37 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("does not look up a branch only a push-disabled remote has by name", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const url = "https://github.com/pingdotgg/t3code.git";
+      yield* runGit(repoDir, ["remote", "add", "upstream", url]);
+      yield* runGit(repoDir, ["update-ref", "refs/remotes/upstream/main", "HEAD"]);
+      yield* runGit(repoDir, ["update-ref", "refs/remotes/upstream/deleted", "HEAD"]);
+      const askedAbout = Effect.gen(function* () {
+        const { manager, providerCalls } = yield* makeManager();
+        const main = { cwd: repoDir, branch: "main" };
+        const deleted = { cwd: repoDir, branch: "deleted" };
+        yield* manager.status({ cwd: repoDir });
+        yield* manager.branchPullRequest(main);
+        yield* manager.branchPullRequest(deleted);
+        const byDefault = [...new Set(listedSelectors(providerCalls))];
+        // Storage cleanup decides what to delete from this answer, so it sees every remote.
+        providerCalls.length = 0;
+        yield* manager.branchPullRequest(main, { refresh: true, includeReadOnlyRemotes: true });
+        yield* manager.branchPullRequest(deleted, { refresh: true, includeReadOnlyRemotes: true });
+        return { byDefault, forCleanup: [...new Set(listedSelectors(providerCalls))] };
+      });
+      const both = ["main", "deleted"];
+
+      yield* runGit(repoDir, ["config", "remote.upstream.pushurl", "git@github.com:me/fork.git"]);
+      expect(yield* askedAbout).toEqual({ byDefault: both, forCleanup: both });
+      yield* runGit(repoDir, ["config", "remote.upstream.pushurl", "DISABLED"]);
+      expect(yield* askedAbout).toEqual({ byDefault: [], forCleanup: both });
+    }),
+  );
+
   it.effect("reads a pull request again when this checkout pushed past its cached head", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
