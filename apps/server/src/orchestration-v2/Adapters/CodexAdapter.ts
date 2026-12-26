@@ -642,6 +642,9 @@ function codexMcpToolOutput(
 const MCP_APP_CAPTURE_TIMEOUT = "20 seconds";
 // Session setup and turn start requests answer promptly; silence this long means a wedged app-server.
 const CODEX_APP_SERVER_REQUEST_DEADLINE = "2 minutes";
+// Event-loop passes for `startNativeTurn` to register the turn a reply just named. It needs one or
+// two, and on a busy PC each can take a quarter of a second.
+const CODEX_READER_TURN_ATTEMPTS = 10;
 
 export const CODEX_SYSTEM_PROMPT_MAX_BYTES = 16_384;
 
@@ -3173,6 +3176,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               readonly turnInput: ProviderAdapter.ProviderAdapterTurnInput;
               readonly hasPrompt?: boolean;
               readonly startSent?: boolean;
+              /** Our `turn/start` call was sent and has not returned. */
+              readonly startRunning?: boolean;
             }
           >(),
         );
@@ -3862,20 +3867,37 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           return yield* awaitRegisteredTurn(lookup, attemptsRemaining - 1);
         });
 
-        // Streaming updates repeatedly await this context; avoid a span for each update.
+        const findActiveTurn = (nativeTurnId: string) =>
+          Ref.get(activeTurns).pipe(Effect.map((turns) => turns.get(nativeTurnId)));
+
+        /** Only for server requests, which run off the reader. */
         const awaitActiveTurn = (nativeTurnId: string) =>
-          awaitRegisteredTurn(
-            Ref.get(activeTurns).pipe(Effect.map((turns) => turns.get(nativeTurnId))),
+          awaitRegisteredTurn(findActiveTurn(nativeTurnId));
+
+        // The reader serves every thread and registers turns in order. Only `startNativeTurn`
+        // registers one off the reader, so nothing else is worth holding other threads for.
+        const awaitTurnOnReader = Effect.fnUntraced(function* (event: {
+          readonly threadId: string;
+          readonly turnId: string;
+        }) {
+          const starting = (yield* Ref.get(pendingRootTurns)).get(event.threadId)?.startRunning;
+          return yield* awaitRegisteredTurn(
+            findActiveTurn(event.turnId),
+            starting === true ? CODEX_READER_TURN_ATTEMPTS : 0,
           );
+        });
 
         const resolveItemEventContext =
           /* Provider events include streaming deltas; avoid a span for each update. */
-          Effect.fnUntraced(function* (nativeTurnId: string) {
+          Effect.fnUntraced(function* (
+            nativeTurnId: string,
+            activeTurn: Effect.Effect<ActiveCodexTurnContext | undefined>,
+          ) {
             const settled = (yield* Ref.get(settledTurns)).get(nativeTurnId);
             if (settled !== undefined) {
               return { context: settled, settled: true } as const;
             }
-            const context = yield* awaitActiveTurn(nativeTurnId);
+            const context = yield* activeTurn;
             return context === undefined ? undefined : ({ context, settled: false } as const);
           });
 
@@ -5438,7 +5460,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             Effect.fnUntraced(function* (update) {
               const part = reasoningParts.get(update.itemId);
               if (part === undefined) return;
-              const context = yield* awaitActiveTurn(update.turnId);
+              const context = yield* findActiveTurn(update.turnId);
               if (context === undefined) return;
               const artifacts = yield* buildAgentMessageArtifacts(
                 context,
@@ -5483,11 +5505,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           return key;
         };
         const appendReasoning = Effect.fn("CodexAdapter.appendReasoning")(function* (
-          payload: { turnId: string; itemId: string; delta: string },
+          payload: { threadId: string; turnId: string; itemId: string; delta: string },
           stream: "summary" | "content",
           index: number,
         ) {
-          const context = yield* awaitActiveTurn(payload.turnId);
+          const context = yield* awaitTurnOnReader(payload);
           if (context === undefined || payload.delta.length === 0) return;
           yield* completeProviderRetry(context, yield* DateTime.now);
           const itemId = reasoningPartKey(payload.turnId, payload.itemId, stream, index);
@@ -5522,7 +5544,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           emit:
             /* Provider events include streaming deltas; avoid a span for each update. */
             Effect.fnUntraced(function* (update) {
-              const context = yield* awaitActiveTurn(update.turnId);
+              const context = yield* findActiveTurn(update.turnId);
               if (context === undefined) {
                 return;
               }
@@ -6239,7 +6261,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           emit:
             /* Provider events include streaming deltas; avoid a span for each update. */
             Effect.fnUntraced(function* (update) {
-              const resolved = yield* resolveItemEventContext(update.turnId);
+              const resolved = yield* resolveItemEventContext(
+                update.turnId,
+                findActiveTurn(update.turnId),
+              );
               if (resolved === undefined) return;
               const interrupted = (yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(
                 update.turnId,
@@ -6601,7 +6626,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         yield* client.handleServerNotification("item/plan/delta", (payload) =>
           Effect.gen(function* () {
             if (payload.delta.length === 0) return;
-            const context = yield* awaitActiveTurn(payload.turnId);
+            const context = yield* awaitTurnOnReader(payload);
             if (context === undefined) {
               return;
             }
@@ -6616,7 +6641,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         yield* client.handleServerNotification("turn/plan/updated", (payload) =>
           Effect.gen(function* () {
-            const context = yield* awaitActiveTurn(payload.turnId);
+            const context = yield* awaitTurnOnReader(payload);
             if (context === undefined) {
               return;
             }
@@ -6715,7 +6740,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               payload.turnId,
               payload.tokenUsage,
             );
-            const context = yield* awaitActiveTurn(payload.turnId);
+            const context = yield* awaitTurnOnReader(payload);
             if (context === undefined) {
               return;
             }
@@ -6978,7 +7003,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         yield* client.handleServerNotification("error", (payload) =>
           Effect.gen(function* () {
-            const context = yield* awaitActiveTurn(payload.turnId);
+            const context = yield* awaitTurnOnReader(payload);
             if (context === undefined) {
               return;
             }
@@ -7170,7 +7195,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           Effect.gen(function* () {
             const rationale = trimText(payload.review.rationale);
             if (payload.review.status !== "denied" || !payload.targetItemId || !rationale) return;
-            const resolved = yield* resolveItemEventContext(payload.turnId);
+            const resolved = yield* resolveItemEventContext(
+              payload.turnId,
+              awaitTurnOnReader(payload),
+            );
             if (resolved === undefined) return;
             (resolved.context.autoReviewDenials ??= new Map()).set(
               payload.targetItemId,
@@ -7181,7 +7209,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         yield* client.handleServerNotification("item/started", (payload) =>
           Effect.gen(function* () {
-            const context = yield* awaitActiveTurn(payload.turnId);
+            const context = yield* awaitTurnOnReader(payload);
             if (context === undefined) {
               return;
             }
@@ -7385,7 +7413,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               yield* updateSubagentStates({ item: payload.item });
               return;
             }
-            const resolved = yield* resolveItemEventContext(payload.turnId);
+            const resolved = yield* resolveItemEventContext(
+              payload.turnId,
+              awaitTurnOnReader(payload),
+            );
             if (resolved === undefined) {
               return;
             }
@@ -9857,7 +9888,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
-            const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
+            const pendingTurn = {
+              turnInput,
+              hasPrompt: codexInput.length > 0,
+              startSent: false,
+              startRunning: false,
+            };
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
               updated.set(threadId, pendingTurn);
@@ -9940,6 +9976,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
             pendingTurn.hasPrompt = input.length > 0;
             pendingTurn.startSent = true;
+            pendingTurn.startRunning = true;
             const turnTrigger = pendingTurn.hasPrompt ? codexTurnTrigger(turnInput) : undefined;
             const started = yield* client
               .request("turn/start", {
@@ -9985,10 +10022,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   Ref.update(pendingRootTurns, (current) => {
                     const pending = current.get(threadId);
                     if (pending?.turnInput !== turnInput) return current;
+                    const updated = new Map(current);
                     // Codex may have accepted an interrupted turn/start; its late turn/started
                     // must still register as this root turn so Stop can reach it.
-                    if (pending.startSent === true && Exit.hasInterrupts(exit)) return current;
-                    const updated = new Map(current);
+                    if (pending.startSent === true && Exit.hasInterrupts(exit))
+                      return updated.set(threadId, { ...pending, startRunning: false });
                     updated.delete(threadId);
                     return updated;
                   }),
