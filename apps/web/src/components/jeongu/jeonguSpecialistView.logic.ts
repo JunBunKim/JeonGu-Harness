@@ -196,10 +196,10 @@ export function resolveActiveCheckout<M extends ProjectCheckout>(
     (m) => m.environmentId === thread?.environmentId && m.id === thread.projectId,
   );
   const { env, root } = page ?? { env: thread?.environmentId, root: home?.workspaceRoot };
-  // A thread known to be in another folder must not match this project by computer alone.
-  const elsewhere = !page && thread?.projectId != null && !home;
-  const live = elsewhere ? [] : projects.filter((m) => m.archivedAt == null && !m.isScratch);
-  const { status, member: named } = resolveSpecialistCheckout(live, env, root);
+  const live = projects.filter((m) => m.archivedAt == null && !m.isScratch);
+  // A thread must be known to be in this project, never matched to it by computer alone.
+  const confirmed = page !== undefined || thread === null || (home && live.includes(home));
+  const { status, member: named } = resolveSpecialistCheckout(confirmed ? live : [], env, root);
   const search = { env: named?.environmentId ?? env, root: named?.workspaceRoot ?? root };
   // Checked after resolving, so an offline checkout is refused and never narrows the choice to another.
   if (named && !connectedIds.includes(named.environmentId))

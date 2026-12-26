@@ -1,21 +1,25 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
+import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { useRouter } from "@tanstack/react-router";
-import { lazy, type MouseEvent, Suspense, useState } from "react";
+import { lazy, type MouseEvent, Suspense, useContext, useState } from "react";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useProjectGroupUpdate, useProjectPin } from "../../hooks/useProjectGroupUpdate";
 import { persistClientSettingsUpdate } from "../../hooks/useSettings";
-import { readNewThreadProjectRef } from "../../lib/newThreadProject";
+import { readNewThreadProject } from "../../lib/newThreadProject";
 import { readLocalApi } from "../../localApi";
 import {
   buildSidebarProjectPickerEntries,
   type SidebarProjectSnapshot,
 } from "../../sidebarProjectGrouping";
+import { environmentSummaries } from "../../state/presentation";
+import { environmentProjects } from "../../state/projects";
 import { readEnvironmentScope } from "../../state/session";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
@@ -57,6 +61,7 @@ export function useSetBotRailProjectHidden() {
  */
 export function useJeonGuProjectContextMenu() {
   const router = useRouter();
+  const registry = useContext(RegistryContext);
   const newThread = useNewThreadHandler();
   const setHidden = useSetBotRailProjectHidden();
   const { canPinProjectGroup, setProjectGroupPinned } = useProjectPin();
@@ -74,18 +79,32 @@ export function useJeonGuProjectContextMenu() {
     },
   });
 
-  const startThread = async (
-    group: SidebarProjectSnapshot,
-    checkout: ActiveCheckout | undefined,
-  ) => {
+  /** Whether the checkout can be used right now: connected, and not removed, archived or scratch. */
+  const isUsable = ({ environmentId, projectId }: ScopedProjectRef) =>
+    registry.get(environmentSummaries.connectedEnvironmentIdsAtom).includes(environmentId) &&
+    registry
+      .get(environmentProjects.projectsAtom)
+      .some(
+        (p) =>
+          p.environmentId === environmentId &&
+          p.id === projectId &&
+          p.archivedAt == null &&
+          !p.isScratch,
+      );
+
+  const resolvePlace = (group: SidebarProjectSnapshot, checkout: ActiveCheckout | undefined) => {
+    const memberProjects = group.memberProjects.filter((m) =>
+      isUsable(scopeProjectRef(m.environmentId, m.id)),
+    );
     const [entry] = buildSidebarProjectPickerEntries({
-      groups: [group],
+      groups: [{ ...group, memberProjects }],
       preferredProjectRef: null,
     });
-    const target = resolveMenuCheckout(checkout, entry?.targetProject ?? group);
-    if (!target) return;
-    const ref = scopeProjectRef(target.environmentId, target.id);
-    const opened = await newThread(checkout ? ref : readNewThreadProjectRef(ref));
+    return resolveMenuCheckout(checkout, entry ? readNewThreadProject(entry.targetProject) : null);
+  };
+
+  const startThread = async (group: SidebarProjectSnapshot, ref: ScopedProjectRef) => {
+    const opened = await newThread(ref);
     if (!opened) return;
     await router.navigate({
       to: "/draft/$draftId",
@@ -106,7 +125,8 @@ export function useJeonGuProjectContextMenu() {
     const source = contextMenuSourceOf(event);
     const api = readLocalApi();
     if (!api) return;
-    const place = resolveMenuCheckout(checkout, group);
+    const place = resolvePlace(group, checkout);
+    const placeRef = place && scopeProjectRef(place.environmentId, place.id);
     const canEdit = group.memberProjects.every((m) =>
       readEnvironmentScope(m.environmentId, AuthOrchestrationOperateScope),
     );
@@ -131,12 +151,13 @@ export function useJeonGuProjectContextMenu() {
       ),
     );
     if (clicked._tag === "Failure") return;
+    // The computer can disconnect, or the project go away, while the menu is open.
     switch (clicked.value) {
       case "new-thread":
-        void startThread(group, checkout);
+        if (placeRef && isUsable(placeRef)) await startThread(group, placeRef);
         return;
       case "copy-path":
-        if (place) copyPathToClipboard(place.workspaceRoot);
+        if (place && placeRef && isUsable(placeRef)) copyPathToClipboard(place.workspaceRoot);
         return;
       case "pin":
       case "unpin":
