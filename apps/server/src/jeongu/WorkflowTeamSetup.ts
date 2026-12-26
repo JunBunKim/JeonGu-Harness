@@ -3,10 +3,6 @@ import type {
   WorkflowApplyTeamBlueprintInput,
   WorkflowApplyTeamBlueprintResult,
   WorkflowDefinitionChangeResult,
-  WorkflowRestoreRetiredBotInput,
-  WorkflowRestoreRetiredBotResult,
-  WorkflowRetireBotInput,
-  WorkflowRetireBotResult,
   WorkflowScanWorkspaceForSetupInput,
   WorkflowScanWorkspaceForSetupResult,
 } from "@t3tools/contracts/workflow";
@@ -28,14 +24,10 @@ import {
   expectedProjectTeamWorkflowName,
   getFsErrorCode,
   isRoomDomainError,
-  readTeamWorkflowName,
   RoomDomainError,
 } from "./workflowRoomLog.ts";
-import { ensureRealRoot, isSafeBotId, scanWorkspaceSetupFs } from "./workflowTeamSetupScanFs.ts";
+import { ensureRealRoot, scanWorkspaceSetupFs } from "./workflowTeamSetupScanFs.ts";
 import {
-  commitRestoreWorkspaceRetiredBot,
-  prepareRestoreWorkspaceRetiredBot,
-  retireWorkspaceBot,
   validateWorkspaceTeamWriteTargets,
   writeWorkspaceTeamFiles,
 } from "./workflowTeamSetupWriteFs.ts";
@@ -100,12 +92,6 @@ export class WorkflowTeamSetup extends Context.Service<
     readonly applyTeamBlueprint: (
       input: WorkflowApplyTeamBlueprintInput,
     ) => Effect.Effect<WorkflowApplyTeamBlueprintResult, WorkflowTeamSetupError>;
-    readonly retireBot: (
-      input: WorkflowRetireBotInput,
-    ) => Effect.Effect<WorkflowRetireBotResult, WorkflowTeamSetupError>;
-    readonly restoreRetiredBot: (
-      input: WorkflowRestoreRetiredBotInput,
-    ) => Effect.Effect<WorkflowRestoreRetiredBotResult, WorkflowTeamSetupError>;
   }
 >()("t3/jeongu/WorkflowTeamSetup") {}
 
@@ -243,76 +229,6 @@ const make = Effect.gen(function* () {
             ),
           );
           return { workflowName, workflowFileName, scriptSha256, ...written };
-        }),
-      );
-    }),
-
-    retireBot: Effect.fn("WorkflowTeamSetup.retireBot")(function* (input) {
-      yield* requireBotsOn;
-      const botId = input.botId.trim();
-      if (!isSafeBotId(botId)) return yield* failInput("Invalid botId.");
-      const { id, root, workflowName, workflowFileName } = yield* requireProject(input.projectId);
-      return yield* mutate(
-        root,
-        Effect.gen(function* () {
-          let source: string | null = null;
-          if (input.archiveWorkflow) {
-            const definition = yield* readSource(workflowFileName);
-            if (definition.workflowsOff) return yield* failInput(OFF);
-            source = definition.source;
-            const configured = yield* trySetupOp(
-              "readTeamWorkflowName",
-              id,
-              () => readTeamWorkflowName(root),
-              "Could not read team/team.json.",
-            );
-            if (configured !== null && configured !== workflowName) {
-              return yield* failInput(
-                `team/team.json teamWorkflow does not match expected "${workflowName}".`,
-              );
-            }
-          }
-          const snapshot = source === null ? null : { fileName: workflowFileName, source };
-          const at = yield* nowIso;
-          return yield* trySetupOp(
-            "retireBot",
-            id,
-            () => retireWorkspaceBot(root, botId, at, snapshot),
-            "Could not archive retired bot.",
-          );
-        }),
-      );
-    }),
-
-    restoreRetiredBot: Effect.fn("WorkflowTeamSetup.restoreRetiredBot")(function* (input) {
-      yield* requireBotsOn;
-      const archiveId = input.archiveId.trim();
-      if (!TeamBlueprint.ARCHIVE_ID_PATTERN.test(archiveId))
-        return yield* failInput("Invalid archiveId.");
-      const { id, root, workflowFileName } = yield* requireProject(input.projectId);
-      return yield* mutate(
-        root,
-        Effect.gen(function* () {
-          const prep = yield* trySetupOp(
-            "prepareRestore",
-            id,
-            () => prepareRestoreWorkspaceRetiredBot(root, archiveId),
-            "Could not validate retired bot archive.",
-          );
-          const at = yield* nowIso;
-          const commit = trySetupOp(
-            "commitRestore",
-            id,
-            () => commitRestoreWorkspaceRetiredBot(prep, at),
-            "Could not restore retired bot archive.",
-          );
-          const snapshot = input.restoreWorkflow && prep.workflowSnapshot;
-          if (!snapshot) return { ...(yield* commit), workflowRestored: false };
-          if (snapshot.fileName !== workflowFileName) {
-            return yield* failInput("Archived workflow does not match the project workflow.");
-          }
-          const committed = yield* withSavedWorkflow(workflowFileName, snapshot.source, commit);
-          return { ...committed, workflowRestored: true };
         }),
       );
     }),

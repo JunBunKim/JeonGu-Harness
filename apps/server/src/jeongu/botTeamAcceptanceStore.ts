@@ -49,6 +49,7 @@ const AcceptanceRecord = Schema.Struct({
   settings: Schema.Unknown,
   profiles: Schema.Record(Schema.String, Schema.String),
   checkFiles: Schema.Array(CheckFile),
+  pending: Schema.NullOr(Schema.String),
 });
 const RecordFile = Schema.fromJsonString(AcceptanceRecord);
 const decodeRecord = Schema.decodeEffect(RecordFile);
@@ -59,6 +60,8 @@ export interface Acceptance {
   /** Each accepted bot's {@link profileDigest}. */
   readonly profiles: Readonly<Record<string, string>>;
   readonly checkFiles: ReadonlyArray<CheckFile>;
+  /** Why a person must accept again, even if the files come to match this record once more. */
+  readonly pending: string | null;
 }
 
 type Workspace = { readonly id: string; readonly root: string };
@@ -93,8 +96,8 @@ export const makeAcceptanceStore = Effect.gen(function* () {
       const settings = record && validateBotTeamSettings(record.settings);
       if (!record || !settings?.ok || !isSameBinding(record.binding, binding))
         return { digest, accepted: "unreadable" as const };
-      const { profiles, checkFiles } = record;
-      const accepted: Acceptance = { settings: settings.value, profiles, checkFiles };
+      const { profiles, checkFiles, pending } = record;
+      const accepted: Acceptance = { settings: settings.value, profiles, checkFiles, pending };
       return { digest, accepted };
     }),
     write: Effect.fn("botTeamAcceptanceStore.write")(
@@ -130,7 +133,8 @@ const problemOf = (error: unknown) =>
   isRoomDomainError(error) ? error.problem : "could not be read.";
 
 export interface LiveTeam {
-  readonly settings: BotTeamSettingsResult;
+  /** `null` when the project has no `team/settings.json`. */
+  readonly settings: BotTeamSettingsResult | null;
   readonly bots: Readonly<Record<string, { readonly digest: string; readonly paused: boolean }>>;
   /** Changes with any edit to the settings text or to a profile, except pausing. */
   readonly digest: string;
@@ -138,7 +142,7 @@ export interface LiveTeam {
 
 export async function readLiveTeam(root: string): Promise<LiveTeam> {
   let settingsText: string | null = null;
-  let settings: BotTeamSettingsResult = { ok: false, problem: "the file is missing." };
+  let settings: BotTeamSettingsResult | null = null;
   try {
     settingsText = await readFullTextStrict(root, BOT_TEAM_SETTINGS_PATH);
     if (settingsText !== null) settings = parseBotTeamSettings(settingsText);
@@ -160,7 +164,7 @@ export async function readLiveTeam(root: string): Promise<LiveTeam> {
     }
   }
   const digests = Object.entries(bots).map(([id, bot]) => [id, bot.digest]);
-  const digest = sha256(JSON.stringify([settings.ok || settings.problem, settingsText, digests]));
+  const digest = sha256(JSON.stringify([settings?.ok || settings?.problem, settingsText, digests]));
   return { settings, bots, digest };
 }
 

@@ -182,6 +182,7 @@ import * as LayoutCommandApprovals from "./workspace/LayoutCommandApprovals.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as HumanWorkflowApprovals from "./workflows/HumanWorkflowApprovals.ts";
 import * as WorkflowTeamRoom from "./jeongu/WorkflowTeamRoom.ts";
+import * as BotTeamAcceptance from "./jeongu/BotTeamAcceptance.ts";
 import * as WorkflowTeamSetup from "./jeongu/WorkflowTeamSetup.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
@@ -1085,7 +1086,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Ws.layer.pipe(
       Layer.provide(HumanWorkflowApprovals.layer),
       Layer.provide(WorkflowTeamRoom.layer.pipe(Layer.provide(WorkflowRolePolicyStore.layer))),
-      Layer.provide(WorkflowTeamSetup.layer),
+      Layer.provide(BotTeamAcceptance.layer.pipe(Layer.provideMerge(WorkflowTeamSetup.layer))),
     ),
     speechStreamRouteLayer,
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,

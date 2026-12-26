@@ -1,10 +1,17 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  WorkflowRestoreRetiredBotInput,
+  WorkflowRestoreRetiredBotResult,
+  WorkflowRetireBotInput,
+  WorkflowRetireBotResult,
+} from "@t3tools/contracts/workflow";
 import {
   type BotTeamSettings,
   botTeamSettingsFile,
   renderBotTeamProfiles,
   validateBotTeamSettings,
 } from "@t3tools/shared/botTeamSettings";
+import { ARCHIVE_ID_PATTERN } from "@t3tools/shared/teamBlueprint";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -15,7 +22,14 @@ import * as AcceptanceStore from "./botTeamAcceptanceStore.ts";
 import { makeRequireBotsOn } from "./botsGate.ts";
 import { RoomDomainError } from "./workflowRoomLog.ts";
 import * as WorkflowTeamSetup from "./WorkflowTeamSetup.ts";
-import { writeWorkspaceTeamFiles } from "./workflowTeamSetupWriteFs.ts";
+import { isSafeBotId } from "./workflowTeamSetupScanFs.ts";
+import {
+  commitRestoreWorkspaceRetiredBot,
+  commitWithTeamFiles,
+  prepareRestoreWorkspaceRetiredBot,
+  retireWorkspaceBot,
+  writeWorkspaceTeamFiles,
+} from "./workflowTeamSetupWriteFs.ts";
 
 export type BotTeamVerification = { readonly revision: string } & (
   | { readonly status: "none" }
@@ -40,6 +54,17 @@ export class BotTeamAcceptance extends Context.Service<
     }) => Effect.Effect<BotTeamVerification, RoomDomainError>;
     /** Whether the project's live team is still exactly what was accepted, paused bots aside. */
     readonly verify: (projectId: ProjectId) => Effect.Effect<BotTeamVerification, RoomDomainError>;
+    /**
+     * Archives a bot and takes it out of the settings. The rest of the team stays accepted only if
+     * all of it was accepted just before.
+     */
+    readonly retireBot: (
+      input: WorkflowRetireBotInput,
+    ) => Effect.Effect<WorkflowRetireBotResult, RoomDomainError>;
+    /** Puts an archived bot and its settings back. The team then waits for a new acceptance. */
+    readonly restoreRetiredBot: (
+      input: WorkflowRestoreRetiredBotInput,
+    ) => Effect.Effect<WorkflowRestoreRetiredBotResult, RoomDomainError>;
   }
 >()("t3/jeongu/BotTeamAcceptance") {}
 
@@ -49,6 +74,10 @@ const fail = (problem: string) => Effect.fail(new RoomDomainError({ problem }));
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const byPath = (files: ReadonlyArray<AcceptanceStore.CheckFile>) =>
   files.map((file) => [file.path, file.sha256]).toSorted(([a = ""], [b = ""]) => (a < b ? -1 : 1));
+const withoutMaker = (settings: BotTeamSettings, botId: string): BotTeamSettings => ({
+  ...settings,
+  makers: settings.makers.filter((maker) => maker.id !== botId),
+});
 const SETTINGS_PARTS = {
   coordinator: "The coordinator",
   makers: "The makers",
@@ -99,8 +128,9 @@ const make = Effect.gen(function* () {
     }
     const { settings, profiles } = accepted;
     const { checkFiles, problems } = yield* readPaths(workspace, settings);
-    const reasons = [...problems];
-    if (!live.settings.ok) reasons.push(`team/settings.json: ${live.settings.problem}`);
+    const reasons = accepted.pending ? [accepted.pending, ...problems] : [...problems];
+    if (!live.settings) reasons.push("team/settings.json is missing.");
+    else if (!live.settings.ok) reasons.push(`team/settings.json: ${live.settings.problem}`);
     else
       for (const [part, label] of Object.entries(SETTINGS_PARTS)) {
         const key = part as keyof typeof SETTINGS_PARTS;
@@ -121,6 +151,20 @@ const make = Effect.gen(function* () {
         ? { status: "changed", reasons, revision }
         : { status: "accepted", settings, checkFiles, revision },
     );
+  });
+
+  /** The live settings a lifecycle change edits, and a way to withdraw this computer's acceptance. */
+  const openTeam = Effect.fn("BotTeamAcceptance.openTeam")(function* (workspace: Workspace) {
+    const { live, accepted, verification } = yield* inspect(workspace);
+    if (live.settings && !live.settings.ok)
+      return yield* fail(`Fix team/settings.json first: ${live.settings.problem}`);
+    const record = accepted === "unreadable" ? null : accepted;
+    return {
+      settings: live.settings?.value ?? null,
+      accepted: verification.status === "accepted" ? record : null,
+      withdraw: (pending: string) =>
+        record ? store.write(workspace, { ...record, pending }) : Effect.void,
+    };
   });
 
   return BotTeamAcceptance.of({
@@ -181,11 +225,85 @@ const make = Effect.gen(function* () {
           yield* store.write(workspace, {
             settings,
             checkFiles,
+            pending: null,
             profiles: Object.fromEntries(
               profiles.map((p) => [p.botId, AcceptanceStore.profileDigest(p.contents)]),
             ),
           });
           return (yield* inspect(workspace)).verification;
+        }),
+      );
+    }),
+
+    retireBot: Effect.fn("BotTeamAcceptance.retireBot")(function* (input) {
+      yield* requireBotsOn;
+      const botId = input.botId.trim();
+      if (!isSafeBotId(botId)) return yield* fail("Invalid botId.");
+      if (botId === "coordinator") return yield* fail("A team can't run without its coordinator.");
+      return yield* teamSetup.withWorkspace(
+        input.projectId,
+        Effect.fnUntraced(function* (workspace) {
+          const { settings, accepted, withdraw } = yield* openTeam(workspace);
+          const maker = settings?.makers.find(({ id }) => id === botId) ?? null;
+          const next = settings && maker && withoutMaker(settings, botId);
+          if (next?.makers.length === 0)
+            return yield* fail(`"${botId}" is the team's only maker. Pause it instead.`);
+          if (!accepted)
+            yield* withdraw(`"${botId}" was retired while the team had other changes.`);
+          const at = DateTime.formatIso(yield* DateTime.now);
+          const files = next ? [botTeamSettingsFile(next)] : [];
+          const retired = yield* WorkflowTeamSetup.trySetupOp(
+            "retireBot",
+            workspace.id,
+            () =>
+              commitWithTeamFiles(workspace.root, files, at, () =>
+                retireWorkspaceBot(workspace.root, botId, at, maker),
+              ),
+            "Could not archive retired bot.",
+          );
+          if (accepted) {
+            // Narrowed from what was accepted, never from the live files.
+            const { [botId]: _retired, ...profiles } = accepted.profiles;
+            const narrowed = { ...accepted, settings: withoutMaker(accepted.settings, botId) };
+            yield* store.write(workspace, { ...narrowed, profiles });
+          }
+          return retired;
+        }),
+      );
+    }),
+
+    restoreRetiredBot: Effect.fn("BotTeamAcceptance.restoreRetiredBot")(function* (input) {
+      yield* requireBotsOn;
+      const archiveId = input.archiveId.trim();
+      if (!ARCHIVE_ID_PATTERN.test(archiveId)) return yield* fail("Invalid archiveId.");
+      return yield* teamSetup.withWorkspace(
+        input.projectId,
+        Effect.fnUntraced(function* (workspace) {
+          const prep = yield* WorkflowTeamSetup.trySetupOp(
+            "prepareRestore",
+            workspace.id,
+            () => prepareRestoreWorkspaceRetiredBot(workspace.root, archiveId),
+            "Could not validate retired bot archive.",
+          );
+          const { settings, withdraw } = yield* openTeam(workspace);
+          const files: Array<ReturnType<typeof botTeamSettingsFile>> = [];
+          if (settings && prep.man.maker && !settings.makers.some(({ id }) => id === prep.botId)) {
+            const makers = [...settings.makers, prep.man.maker];
+            const next = validateBotTeamSettings({ ...settings, makers });
+            if (!next.ok) return yield* fail(`Can't restore "${prep.botId}": ${next.problem}`);
+            files.push(botTeamSettingsFile(next.value));
+          }
+          yield* withdraw(`"${prep.botId}" was restored. Review and accept the team.`);
+          const at = DateTime.formatIso(yield* DateTime.now);
+          return yield* WorkflowTeamSetup.trySetupOp(
+            "restoreBot",
+            workspace.id,
+            () =>
+              commitWithTeamFiles(workspace.root, files, at, () =>
+                commitRestoreWorkspaceRetiredBot(prep, at),
+              ),
+            "Could not restore retired bot archive.",
+          );
         }),
       );
     }),

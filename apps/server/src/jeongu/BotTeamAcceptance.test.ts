@@ -113,13 +113,12 @@ const makeFixture = Effect.gen(function* () {
   return { accept, at, editJson, problem, recordFile, records, reviewed, roots, status, teams };
 });
 
-const live = (
-  name: string,
-  test: (fixture: Effect.Success<typeof makeFixture>) => Effect.Effect<void, RoomDomainError>,
-) =>
-  it.live(name, () =>
-    makeFixture.pipe(Effect.flatMap(test), Effect.provide(NodeServices.layer), Effect.scoped),
-  );
+type FixtureTest = (
+  fixture: Effect.Success<typeof makeFixture>,
+) => Effect.Effect<void, RoomDomainError>;
+const runFixture = (test: FixtureTest) =>
+  makeFixture.pipe(Effect.flatMap(test), Effect.provide(NodeServices.layer), Effect.scoped);
+const live = (name: string, test: FixtureTest) => it.live(name, () => runFixture(test));
 
 describe("BotTeamAcceptance", () => {
   live(
@@ -240,6 +239,55 @@ describe("BotTeamAcceptance", () => {
       assert.include(yield* check({}), "another project");
       assert.strictEqual(yield* f.status, "none");
     }),
+  );
+
+  live("retires and restores a bot, accepting only what a person already accepted", (f) =>
+    Effect.gen(function* () {
+      yield* f.accept();
+      NodeFS.writeFileSync(f.at("team/writer/MEMORY.md"), "Keep hooks crisp.\n");
+      const { archiveId } = yield* f.teams.retireBot({ projectId: PROJECT, botId: "writer" });
+      const narrowed = yield* f.teams.verify(PROJECT);
+      assert.deepInclude(narrowed, {
+        status: "accepted",
+        settings: { ...TEAM, makers: [maker("artist")] },
+      });
+      assert.isFalse(NodeFS.existsSync(f.at("team/writer")));
+
+      const restore = f.teams.restoreRetiredBot({ projectId: PROJECT, archiveId });
+      yield* restore;
+      assert.strictEqual(
+        NodeFS.readFileSync(f.at("team/writer/MEMORY.md"), "utf8"),
+        "Keep hooks crisp.\n",
+      );
+      const saved = JSON.parse(NodeFS.readFileSync(f.at("team/settings.json"), "utf8"));
+      assert.deepStrictEqual(saved.makers, [maker("artist"), maker("writer")]);
+      assert.strictEqual(yield* f.status, "changed");
+      assert.include(yield* f.problem(restore), "already restored");
+      yield* f.accept(saved);
+      assert.strictEqual(yield* f.status, "accepted");
+    }),
+  );
+
+  // Undoing the drift, or restoring the bot, makes the files match the old record again.
+  it.live.each(["checks/run.mjs", "team/settings.json", "team/writer/profile.json"])(
+    "retiring a bot never accepts an earlier edit to %s",
+    (rel) =>
+      runFixture((f) =>
+        Effect.gen(function* () {
+          yield* f.accept();
+          const original = NodeFS.readFileSync(f.at(rel), "utf8");
+          NodeFS.writeFileSync(
+            f.at(rel),
+            original.replace("exit(0)", "exit(1)").replace("Drafts writer", "Anything"),
+          );
+          const { archiveId } = yield* f.teams.retireBot({ projectId: PROJECT, botId: "artist" });
+          assert.strictEqual(yield* f.status, "changed");
+          NodeFS.writeFileSync(f.at(rel), original);
+          assert.strictEqual(yield* f.status, "changed", "undone");
+          yield* f.teams.restoreRetiredBot({ projectId: PROJECT, archiveId });
+          assert.strictEqual(yield* f.status, "changed", "restored");
+        }),
+      ),
   );
 
   live("leaves the team unaccepted when it stops between saving and recording", (f) =>

@@ -304,6 +304,7 @@ import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as HumanWorkflowApprovals from "./workflows/HumanWorkflowApprovals.ts";
 import * as WorkflowTeamRoom from "./jeongu/WorkflowTeamRoom.ts";
+import * as BotTeamAcceptance from "./jeongu/BotTeamAcceptance.ts";
 import * as WorkflowTeamSetup from "./jeongu/WorkflowTeamSetup.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
@@ -3614,6 +3615,7 @@ const layerWsRpc = (
         const humanWorkflowApprovals = yield* HumanWorkflowApprovals.HumanWorkflowApprovals;
         const workflowTeamRoom = yield* WorkflowTeamRoom.WorkflowTeamRoom;
         const workflowTeamSetup = yield* WorkflowTeamSetup.WorkflowTeamSetup;
+        const botTeams = yield* BotTeamAcceptance.BotTeamAcceptance;
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
@@ -4154,11 +4156,9 @@ const layerWsRpc = (
               .applyTeamBlueprint(input)
               .pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsRetireBot]: (input) =>
-            workflowTeamSetup.retireBot(input).pipe(Effect.mapError(toWorkflowRequestError)),
+            botTeams.retireBot(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsRestoreRetiredBot]: (input) =>
-            workflowTeamSetup
-              .restoreRetiredBot(input)
-              .pipe(Effect.mapError(toWorkflowRequestError)),
+            botTeams.restoreRetiredBot(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
             scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
           [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
@@ -5417,6 +5417,7 @@ export const layer = Layer.unwrap(
     const humanWorkflowApprovals = yield* HumanWorkflowApprovals.HumanWorkflowApprovals;
     const workflowTeamRoom = yield* WorkflowTeamRoom.WorkflowTeamRoom;
     const workflowTeamSetup = yield* WorkflowTeamSetup.WorkflowTeamSetup;
+    const botTeams = yield* BotTeamAcceptance.BotTeamAcceptance;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5476,6 +5477,7 @@ export const layer = Layer.unwrap(
                   ),
                   Layer.succeed(WorkflowTeamRoom.WorkflowTeamRoom, workflowTeamRoom),
                   Layer.succeed(WorkflowTeamSetup.WorkflowTeamSetup, workflowTeamSetup),
+                  Layer.succeed(BotTeamAcceptance.BotTeamAcceptance, botTeams),
                 ),
               ),
               Layer.provide(

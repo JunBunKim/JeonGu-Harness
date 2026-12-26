@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import type { BotTeamSettings } from "@t3tools/shared/botTeamSettings";
 import { ARCHIVE_ID_PATTERN } from "@t3tools/shared/teamBlueprint";
 
 import { isPathWithinRoot } from "./claudeSafetyFloor.mjs";
@@ -16,19 +17,10 @@ import {
   planGitignoreAppend,
   readBoundedText,
   readFullBytesStrict,
-  readFullTextStrict,
   RETIRED_REL,
   setupFsFail,
   walkPath,
 } from "./workflowTeamSetupScanFs.ts";
-
-const SAFE_WF_FILE = /^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$))[A-Za-z0-9_][\w.-]*\.ts$/i;
-
-const workflowFileName = (name: unknown) => {
-  if (typeof name !== "string" || !SAFE_WF_FILE.test(name))
-    throw setupFsFail("Missing or invalid workflow snapshot filename.");
-  return name;
-};
 
 type Undo = () => Promise<void>;
 
@@ -187,11 +179,22 @@ export async function validateWorkspaceTeamWriteTargets(workspaceRoot: string, f
   await planWorkspaceTeamWrites(realRoot, files);
 }
 
-export async function writeWorkspaceTeamFiles(
+interface TeamFilesWritten {
+  readonly writtenFiles: string[];
+  readonly backupDir: string | null;
+  readonly gitignoreAdded: string[];
+}
+
+export const writeWorkspaceTeamFiles = (root: string, files: TeamFiles, nowIso: string) =>
+  commitWithTeamFiles(root, files, nowIso, async (written) => written);
+
+/** Saves `files`, then runs `commit`. If either fails, every file goes back to what it was. */
+export async function commitWithTeamFiles<A>(
   workspaceRoot: string,
   files: TeamFiles,
   nowIso: string,
-) {
+  commit: (written: TeamFilesWritten) => Promise<A>,
+): Promise<A> {
   const realRoot = await ensureRealRoot(workspaceRoot);
   const { resolved, gitignoreAdded } = await planWorkspaceTeamWrites(realRoot, files);
   const stamp = nowIso.replace(/[:.]/g, "-");
@@ -223,18 +226,22 @@ export async function writeWorkspaceTeamFiles(
       });
       writtenFiles.push(entry.rel);
     }
+    return await commit({
+      writtenFiles,
+      backupDir: backup?.rel ?? null,
+      gitignoreAdded: [...gitignoreAdded],
+    });
   } catch (e) {
     const recovery = backup ? ` Backups are in "${backup.rel}".` : "";
     return rollback(undo, e, `Team setup failed and rollback was incomplete.${recovery}`);
   }
-  return { writtenFiles, backupDir: backup?.rel ?? null, gitignoreAdded: [...gitignoreAdded] };
 }
 
 export async function retireWorkspaceBot(
   workspaceRoot: string,
   botId: string,
   nowIso: string,
-  workflowSnapshot: { readonly fileName: string; readonly source: string } | null,
+  maker: BotTeamSettings["makers"][number] | null,
 ) {
   if (!isSafeBotId(botId)) throw setupFsFail(`Invalid botId "${botId}".`);
   const realRoot = await ensureRealRoot(workspaceRoot);
@@ -242,23 +249,11 @@ export async function retireWorkspaceBot(
   if (!botDir.exists || !botDir.stat.isDirectory()) {
     throw setupFsFail(`Bot "${botId}" was not found under team/.`);
   }
-  const snapshot = workflowSnapshot && {
-    fileName: workflowFileName(workflowSnapshot.fileName),
-    source: workflowSnapshot.source,
-  };
-  if (snapshot && Buffer.byteLength(snapshot.source, "utf8") > 1_048_576)
-    throw setupFsFail("Workflow snapshot exceeds the 1,048,576-byte restore limit.");
   await checkAndCopyTree(realRoot, botDir.abs);
   const prof = parseJsonObject(await readBoundedText(realRoot, `team/${botId}/profile.json`));
   const stamp = nowIso.replace(/[:.]/g, "-");
   const archive = await allocateUniqueDir(realRoot, `${RETIRED_REL}/${stamp}-${botId}`);
   const archiveId = NodePath.basename(archive.abs);
-  const workflowArchived = snapshot !== null;
-  if (snapshot) {
-    const wfDir = NodePath.join(archive.abs, "workflow");
-    await fsP.mkdir(wfDir);
-    await writeFileAtomic(NodePath.join(wfDir, snapshot.fileName), snapshot.source);
-  }
   const botDest = NodePath.join(archive.abs, "bot");
   const manifest = {
     version: 1,
@@ -266,8 +261,8 @@ export async function retireWorkspaceBot(
     botId,
     name: typeof prof?.name === "string" ? prof.name : null,
     retiredAt: nowIso,
-    workflowFileName: snapshot?.fileName ?? null,
-    hasWorkflowSnapshot: workflowArchived,
+    // The bot's own entry in team/settings.json, which a restore puts back.
+    maker,
     restoredAt: null,
   };
   const manifestPath = NodePath.join(archive.abs, "manifest.json");
@@ -280,7 +275,7 @@ export async function retireWorkspaceBot(
       await fsP.unlink(manifestPath);
     throw e;
   }
-  return { archiveId, botId, archivePath: archive.rel, workflowArchived };
+  return { archiveId, botId, archivePath: archive.rel, workflowArchived: false };
 }
 
 export async function prepareRestoreWorkspaceRetiredBot(workspaceRoot: string, archiveId: string) {
@@ -306,14 +301,6 @@ export async function prepareRestoreWorkspaceRetiredBot(workspaceRoot: string, a
   if ((await walkPath(realRoot, dstRel, false)).exists) {
     throw setupFsFail(`Cannot restore "${botId}": "${dstRel}" already exists.`);
   }
-  let workflowSnapshot: { readonly fileName: string; readonly source: string } | null = null;
-  if (man.hasWorkflowSnapshot === true) {
-    const fileName = workflowFileName(man.workflowFileName);
-    const source = await readFullTextStrict(realRoot, `${archRel}/workflow/${fileName}`);
-    if (source === null)
-      throw setupFsFail(`Archive "${archiveId}" is missing its workflow snapshot.`);
-    workflowSnapshot = { fileName, source };
-  }
   return {
     realRoot,
     archDirAbs: archDir.abs,
@@ -322,7 +309,6 @@ export async function prepareRestoreWorkspaceRetiredBot(workspaceRoot: string, a
     archiveId,
     botId,
     dstRel,
-    workflowSnapshot,
   };
 }
 
@@ -362,5 +348,6 @@ export async function commitRestoreWorkspaceRetiredBot(
     }
     return rollback(undo, e, "Bot restore failed and staging rollback was incomplete.");
   }
-  return { archiveId: prep.archiveId, botId: prep.botId, restoredPath: prep.dstRel };
+  const { archiveId, botId, dstRel: restoredPath } = prep;
+  return { archiveId, botId, restoredPath, workflowRestored: false };
 }
