@@ -16,9 +16,12 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+/** `for` is the choice that needs it, as shown. */
 type QuestionReason = { readonly for: string; readonly text: string };
 interface Attempt {
   readonly key: string;
+  /** The choice as shown, which can read differently from the value sent. */
+  readonly label: string;
   readonly draft: QuestionReason | null;
   readonly notice?: "still_open" | "revision_changed" | undefined;
   readonly input: WorkflowAnswerInput;
@@ -42,7 +45,7 @@ export const workflowAnswerKey = (q: WorkflowOpenQuestion) =>
     Workflows.readWorkflowQuestion(q).revisionHash,
   ]);
 
-/** The answer was not sent: another is, the question is closed, or the last answer just landed. */
+/** Not sent: the choice or question is closed, another answer is out, or the last just landed. */
 const blocked = { outcome: "blocked" } as const;
 
 const emptyNotes: ReadonlyMap<string, WorkflowAnswerNote> = new Map();
@@ -153,13 +156,15 @@ export function workflowRunAnswers(
       if (!note.closed && current()?.canEdit) save(workflowAnswerKey(q), { ...note, draft });
     };
     const submit = async (q: WorkflowOpenQuestion, choice: Workflows.WorkflowQuestionChoice) => {
+      if (choice.disabledReason) return blocked;
       const note = read(q);
       const key = workflowAnswerKey(q);
       if (note.checking || note.sending !== null || note.closed) return blocked;
       if (!access?.canAnswer || !current()?.canAnswer || !guard.accepts(key)) return blocked;
       const reason = note.draft?.text.trim() ?? "";
+      const label = choice.label ?? choice.value;
       if (choice.requireReason && !reason) {
-        edit(q, { for: choice.value, text: note.draft?.text ?? "" });
+        edit(q, { for: label, text: note.draft?.text ?? "" });
         return;
       }
       const retry = note.attempts.find(
@@ -174,7 +179,7 @@ export function workflowRunAnswers(
       const told = Workflows.workflowAnswerOutcome(result);
       // A refused retry says nothing about whether the first send reached the server.
       const outcome = told === "failed" && retry?.outcome === "unconfirmed" ? "unconfirmed" : told;
-      settle(read(q), { key, input, draft: note.draft }, retry, outcome);
+      settle(read(q), { key, label, input, draft: note.draft }, retry, outcome);
       if (outcome !== "recorded") refresh?.(registry);
       if (outcome !== "recorded" && current()) return { result, outcome };
     };
