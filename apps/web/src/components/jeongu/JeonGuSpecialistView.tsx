@@ -115,6 +115,7 @@ function SpecialistDetails(p: {
     threadPointerUnreadable: p.threadPointerUnreadable,
     threadId: p.threadId,
     status: state.status,
+    confirmed: state.confirmed,
     projection: Option.getOrNull(state.data),
     project,
   });

@@ -96,11 +96,13 @@ describe("resolveBotCheckout", () => {
   const resolve = (
     status: Parameters<typeof resolveBotCheckout>[0]["status"],
     overrides: Partial<typeof thread> | null = {},
+    confirmed = status === "live",
   ) =>
     resolveBotCheckout({
       threadPointerUnreadable: false,
       threadId,
       status,
+      confirmed,
       projection: overrides && { thread: { ...thread, ...overrides } },
       project,
     });
@@ -116,6 +118,7 @@ describe("resolveBotCheckout", () => {
       "not loaded": resolve("empty", null),
       cached: resolve("cached"),
       synchronizing: resolve("synchronizing"),
+      "live from an earlier visit": resolve("live", {}, false),
     };
     for (const [name, checkout] of Object.entries(unknown))
       expect(checkout, name).toEqual({
@@ -151,6 +154,7 @@ describe("resolveBotCheckout", () => {
           threadPointerUnreadable: threadState === "unreadable",
           threadId: null,
           status: "empty",
+          confirmed: false,
           projection: null,
           project,
         }),

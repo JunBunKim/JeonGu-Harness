@@ -47,6 +47,11 @@ export function resolveThreadSyncPhase(input: {
 export interface EnvironmentThreadState {
   readonly data: Option.Option<OrchestrationV2ThreadProjection>;
   readonly status: EnvironmentThreadStatus;
+  /**
+   * Whether the server has answered on this subscription, which only a `live` thread can be. A
+   * reopened thread shows as `live` before that, so check this before acting on what it says.
+   */
+  readonly confirmed: boolean;
   readonly error: Option.Option<ThreadSyncError>;
   /**
    * Errors here are thread/history-local and must not be promoted into the environment
@@ -60,6 +65,7 @@ export interface EnvironmentThreadState {
 export const EMPTY_ENVIRONMENT_THREAD_STATE: EnvironmentThreadState = {
   data: Option.none(),
   status: "empty",
+  confirmed: false,
   error: Option.none(),
   history: EMPTY_THREAD_HISTORY_META,
   sequence: 0,

@@ -59,6 +59,8 @@ export function resolveBotCheckout<P extends { readonly thread: CheckoutThread }
   readonly threadPointerUnreadable: boolean;
   readonly threadId: ThreadId | null;
   readonly status: EnvironmentThreadStatus;
+  /** The server has answered for the thread since it was opened, not only on an earlier visit. */
+  readonly confirmed: boolean;
   readonly projection: P | null;
   readonly project: { readonly id: ProjectId; readonly root: string };
 }): { readonly projection: P | null; readonly cwd: string | null; readonly lock: string | null } {
@@ -78,7 +80,7 @@ export function resolveBotCheckout<P extends { readonly thread: CheckoutThread }
         ? "This thread belongs to another project, so its checkout is locked."
         : thread?.archivedAt
           ? "This thread is archived, so its checkout is locked."
-          : !thread || p.status !== "live"
+          : !thread || p.status !== "live" || !p.confirmed
             ? "Read-only until this bot's thread loads."
             : null;
   if (!thread || lock !== null) return { projection: null, cwd: null, lock };
