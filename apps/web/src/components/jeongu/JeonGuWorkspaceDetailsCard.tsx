@@ -350,7 +350,13 @@ function CheckoutBlocks(p: {
   const { environmentId, cwd, locks } = p;
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const project = useProject(scopeProjectRef(environmentId, p.project.id));
-  const status = useEnvironmentQuery(vcsEnvironment.status({ environmentId, input: { cwd } }));
+  // The server may pull a checkout whose remote it reads, so a locked one shows local status only.
+  const status = useEnvironmentQuery(
+    vcsEnvironment.status({
+      environmentId,
+      input: { cwd, includeRemote: locks.sourceControl === null },
+    }),
+  );
   const editors = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.availableEditors,

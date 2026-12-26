@@ -51,6 +51,14 @@ export const vcsStatusRevalidation = createVcsStatusRevalidationAtomFamily({
   wakeDebounceMs: 250,
 });
 
+/** `vcsStatusRevalidation` for a read-only view, whose refresh must not let the server pull. */
+export const vcsLocalStatusRevalidation = createVcsStatusRevalidationAtomFamily({
+  refreshStatus: vcsEnvironment.refreshStatus,
+  makeInput: (cwd) => ({ cwd, localOnly: true, omitResult: true }),
+  subscribeWake: subscribeDocumentReturn,
+  wakeDebounceMs: 250,
+});
+
 export const vcsBranchRevalidation = createVcsStatusRevalidationAtomFamily({
   refreshStatus: vcsEnvironment.refreshBranch,
   subscribeWake: subscribeDocumentReturn,

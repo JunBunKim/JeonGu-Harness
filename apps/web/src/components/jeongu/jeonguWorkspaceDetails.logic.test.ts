@@ -130,15 +130,22 @@ describe("resolveBotCheckout", () => {
     const cases: ReadonlyArray<readonly [string, FileRead, string | null]> = [
       ["no pointer file", { state: "missing" }, "/repo"],
       ["empty pointer", read('{"current":null,"history":[]}'), "/repo"],
+      ["earlier threads only", read('{"current":null,"history":[{"threadId":"t1"}]}'), "/repo"],
       ["failed or cut-off read", { state: "unreadable" }, null],
       ["cut-off JSON", read('{"current":"mcp:li'), null],
       ["not an object", read("[]"), null],
       ["current is not a thread id", read('{"current":7,"history":[]}'), null],
       ["history is not a list", read('{"current":null,"history":"bad"}'), null],
+      ["empty object", read("{}"), null],
+      ["current is missing", read('{"threadId":"mcp:live","history":[]}'), null],
+      ["current is blank", read('{"current":""}'), null],
+      ["history names no thread", read('{"current":null,"history":[{"threadId":7}]}'), null],
+      ["history holds nothing", read('{"current":null,"history":[null]}'), null],
     ];
     for (const [name, file, cwd] of cases) {
       const { thread: pointer, threadState } = readThreadPointer(file);
       expect(pointer.current, name).toBeNull();
+      expect(threadState, name).toBe(cwd === null ? "unreadable" : "known");
       expect(
         resolveBotCheckout({
           threadPointerUnreadable: threadState === "unreadable",

@@ -141,14 +141,22 @@ export interface ThreadPointerRead {
   readonly threadState: "known" | "unreadable";
 }
 
+const isOptionalString = (value: unknown): boolean => value == null || typeof value === "string";
+const isPointerEntry = (entry: unknown): boolean =>
+  isRecord(entry) &&
+  isText(entry.threadId) &&
+  [entry.from, entry.to, entry.reason].every(isOptionalString);
+
+/** Only an explicit `current: null` says the bot has no thread; leaving it out says nothing. */
+const isThreadPointer = (value: unknown): boolean =>
+  isRecord(value) &&
+  (value.current === null || isText(value.current)) &&
+  (value.history === undefined ||
+    (Array.isArray(value.history) && value.history.every(isPointerEntry)));
+
 export function readThreadPointer(file: FileRead): ThreadPointerRead {
   const text = file.state === "read" ? file.contents : null;
-  const pointer = text === null ? undefined : readJson(text);
-  const known =
-    file.state === "missing" ||
-    (isRecord(pointer) &&
-      (isText(pointer.current) ||
-        (pointer.current == null && Array.isArray(pointer.history ?? []))));
+  const known = file.state === "missing" || (text !== null && isThreadPointer(readJson(text)));
   return { thread: parseThreadPointer(text), threadState: known ? "known" : "unreadable" };
 }
 
