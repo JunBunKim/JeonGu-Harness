@@ -798,6 +798,7 @@ const withExistingWorktreeSetup = <E>(
       const scriptAwaited = yield* Deferred.make<void>();
       const scriptExited = yield* Deferred.make<number>();
       const scriptStopped = yield* Deferred.make<void>();
+      let retried = 0;
       const script = {
         id: "install",
         name: "Install",
@@ -824,7 +825,10 @@ const withExistingWorktreeSetup = <E>(
               : {
                   completion: Deferred.succeed(scriptAwaited, undefined).pipe(
                     Effect.andThen(Deferred.await(scriptExited)),
-                    Effect.map((exitCode) => ({ exitCode, durationMs: 0 })),
+                    Effect.map((exitCode) => ({
+                      exitCode: retried++ ? 0 : exitCode,
+                      durationMs: 0,
+                    })),
                     Effect.onInterrupt(() => Deferred.succeed(scriptStopped, undefined)),
                   ),
                 }),
@@ -984,6 +988,50 @@ it.live.each([
         if (refusal !== null) {
           assert.include(String(Option.getOrThrow(Result.getFailure(sent)).cause), refusal);
         }
+      }),
+    ),
+);
+
+it.live.each(["existing_worktree", "worktree"] as const)(
+  "a message after a launch into its %s fails setup is refused until the setup is retried",
+  (type) =>
+    withExistingWorktreeSetup(false, (setup) =>
+      Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const { threadId, projection } = yield* launches.launch(
+          launchInput({
+            command: "command:launch:failed-setup",
+            message: "Start",
+            workspace: type === "worktree" ? { type, baseRef: "main" } : setup.workspace,
+          }),
+        );
+        const runId = projection.runs[0]!.id;
+        yield* Deferred.await(setup.scriptAwaited);
+        yield* Deferred.succeed(setup.scriptExited, 1);
+        const failed = yield* preparationSettled(threadId);
+        assert.isNotNull(failed.thread.worktreePath);
+        const send = (id: string) =>
+          threads.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(id),
+            threadId,
+            messageId: MessageId.make(id),
+            text: "Continue",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        const refused = yield* Effect.flip(send("refused"));
+        assert.include(String(refused.cause), "Setup script exited with 1");
+        assert.deepEqual(yield* setup.startedRuns, []);
+        const commandId = CommandId.make("command:retry-setup");
+        yield* launches.retryPreparation({ commandId, threadId, runId });
+        yield* tracker.awaitWorkspaceRelease(threadId);
+        assert.deepEqual(yield* setup.startedRuns, [runId]);
+        yield* send("accepted");
       }),
     ),
 );

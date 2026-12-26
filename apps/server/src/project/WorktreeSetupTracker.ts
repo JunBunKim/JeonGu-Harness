@@ -12,6 +12,7 @@ import {
   WORKTREE_SETUP_STAGE_ORDER,
   WORKTREE_SETUP_TAIL_LINE_MAX_LENGTH,
 } from "@t3tools/contracts/worktreeSetup";
+import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -35,6 +36,11 @@ interface WorkspaceFailure {
   /** The existing worktree whose setup failed; null when the launch created none. */
   readonly worktreePath: string | null;
 }
+
+/** How a setup the agent waits for ended. A cancelled one stopped before it finished. */
+export type WaitingSetupOutcome =
+  | { readonly status: "succeeded" | "cancelled" }
+  | { readonly status: "failed"; readonly error: Error };
 
 export class WorktreeSetupTracker extends Context.Service<
   WorktreeSetupTracker,
@@ -79,10 +85,22 @@ export class WorktreeSetupTracker extends Context.Service<
     readonly holdWorkspace: (threadId: ThreadId) => Effect.Effect<Effect.Effect<void>>;
     readonly workspaceIsHeld: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly awaitWorkspaceRelease: (threadId: ThreadId) => Effect.Effect<void>;
-    /** A new hold or committed move clears the failure from a launch with no run. */
+    /** Refuses messages in the worktree until a new hold or a committed move clears the failure. */
     readonly failWorkspace: (threadId: ThreadId, failure: WorkspaceFailure) => Effect.Effect<void>;
     readonly clearWorkspaceFailure: (threadId: ThreadId) => Effect.Effect<void>;
     readonly workspaceFailure: (threadId: ThreadId) => Effect.Effect<WorkspaceFailure | null>;
+    /**
+     * Makes turns in a worktree wait for a setup that runs outside turn start, until the returned
+     * effect records how it ended. Takes a `path.resolve`d path, as `waitingSetup` does.
+     */
+    readonly beginWaitingSetup: (
+      worktreePath: string,
+    ) => Effect.Effect<(outcome: WaitingSetupOutcome) => Effect.Effect<void>>;
+    /** Awaits the setup a turn must wait for. One that did not succeed stays until cleared. */
+    readonly waitingSetup: (
+      worktreePath: string,
+    ) => Effect.Effect<Effect.Effect<WaitingSetupOutcome> | null>;
+    readonly clearWaitingSetup: (worktreePath: string) => Effect.Effect<void>;
     readonly trackWorkspaceRetry: (
       threadId: ThreadId,
     ) => Effect.Effect<
@@ -124,6 +142,7 @@ export const make = Effect.gen(function* () {
   >();
   const workspaceRetries = new Map<ThreadId, Set<Deferred.Deferred<void>>>();
   const workspaceFailures = new Map<ThreadId, WorkspaceFailure>();
+  const waitingSetups = new Map<string, Deferred.Deferred<WaitingSetupOutcome>>();
   const changes = yield* PubSub.unbounded<{
     readonly threadId: ThreadId;
     readonly snapshot: WorktreeSetupSnapshot | null;
@@ -376,6 +395,34 @@ export const make = Effect.gen(function* () {
   const workspaceFailure = (threadId: ThreadId) =>
     Effect.sync(() => workspaceFailures.get(threadId) ?? null);
 
+  const beginWaitingSetup = (worktreePath: string) =>
+    Effect.sync(() => {
+      const earlier = waitingSetups.get(worktreePath);
+      const setup = Deferred.makeUnsafe<WaitingSetupOutcome>();
+      waitingSetups.set(worktreePath, setup);
+      return (outcome: WaitingSetupOutcome) =>
+        Effect.sync(() => {
+          if (!Deferred.doneUnsafe(setup, Effect.succeed(outcome))) return;
+          if (outcome.status !== "succeeded" || waitingSetups.get(worktreePath) !== setup) return;
+          // Turns still wait for an earlier setup that this one overlapped.
+          if (earlier && !Deferred.isDoneUnsafe(earlier)) waitingSetups.set(worktreePath, earlier);
+          else waitingSetups.delete(worktreePath);
+        });
+    });
+
+  const waitingSetup = (worktreePath: string) =>
+    Effect.sync(() => {
+      const setup = waitingSetups.get(worktreePath);
+      if (setup === undefined) return null;
+      return Effect.flatMap(Quiescence.Quiescence, ({ waiting }) => waiting(Deferred.await(setup)));
+    });
+
+  const clearWaitingSetup = (worktreePath: string) =>
+    Effect.sync(() => {
+      const setup = waitingSetups.get(worktreePath);
+      if (setup && Deferred.isDoneUnsafe(setup)) waitingSetups.delete(worktreePath);
+    });
+
   const trackWorkspaceRetry = Effect.fn("WorktreeSetupTracker.trackWorkspaceRetry")(function* (
     threadId: ThreadId,
   ) {
@@ -456,6 +503,9 @@ export const make = Effect.gen(function* () {
     failWorkspace,
     clearWorkspaceFailure,
     workspaceFailure,
+    beginWaitingSetup,
+    waitingSetup,
+    clearWaitingSetup,
     trackWorkspaceRetry,
     stopWorkspaceRetries,
     get,
