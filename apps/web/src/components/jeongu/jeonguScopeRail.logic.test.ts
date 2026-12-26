@@ -37,7 +37,8 @@ describe("jeonguScopeRail.logic", () => {
       ],
       ["/settings/general", undefined, { kind: "settings" }],
       ["/env-a/t1", LONG_PROJECT_KEY, { kind: "project", projectKey: LONG_PROJECT_KEY }],
-      ["/env-a/t1", "unknown", { kind: "code" }],
+      ["/env-a/t1", "unknown", { kind: "project", projectKey: "unknown" }],
+      ["/draft/d1", "unknown", { kind: "project", projectKey: "unknown" }],
       ["/env-a/t1", undefined, { kind: "code" }],
       ["/bots/%E0%A4%A", undefined, { kind: "code" }],
     ];

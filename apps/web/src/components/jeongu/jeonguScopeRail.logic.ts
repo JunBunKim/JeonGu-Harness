@@ -42,9 +42,13 @@ export function validateThreadScopeSearch(raw: Record<string, unknown>): {
   return { scope: parseScopeSearchParam(raw.scope) };
 }
 
+/**
+ * An explicit `?scope=` always names a project, known or not, so a missing or disconnected one
+ * shows its notice instead of widening to every project.
+ */
 export function resolveActiveScope(
   pathname: string,
-  validKeys: ReadonlySet<string>,
+  _knownProjectKeys: ReadonlySet<string>,
   searchScope?: string,
 ): ActiveScope {
   const path = pathname.replace(/\/+$/, "") || "/";
@@ -64,7 +68,45 @@ export function resolveActiveScope(
     return { kind: "code" };
   }
   const scope = parseScopeSearchParam(searchScope);
-  return scope && validKeys.has(scope) ? { kind: "project", projectKey: scope } : { kind: "code" };
+  return scope ? { kind: "project", projectKey: scope } : { kind: "code" };
+}
+
+interface RailProject {
+  readonly projectKey: string;
+  readonly pinned: boolean;
+}
+
+export function partitionRailProjects<T extends RailProject>(
+  projects: ReadonlyArray<T>,
+  hiddenKeys: ReadonlyArray<string>,
+  order: ReadonlyArray<string>,
+): { readonly pinned: T[]; readonly unpinned: T[] } {
+  const ranks = new Map(order.map((key, index) => [key, index]));
+  const rank = (p: T) => ranks.get(p.projectKey) ?? order.length;
+  const visible = projects
+    .filter((p) => !hiddenKeys.includes(p.projectKey))
+    .toSorted((a, b) => rank(a) - rank(b));
+  return { pinned: visible.filter((p) => p.pinned), unpinned: visible.filter((p) => !p.pinned) };
+}
+
+/**
+ * The next saved order after dropping `activeKey` on `overKey`, or `order` itself when they are not
+ * two projects of one section. Saved keys of projects that are offline or hidden keep their place.
+ */
+export function reorderRailProjects(
+  projects: ReadonlyArray<RailProject>,
+  order: ReadonlyArray<string>,
+  activeKey: string,
+  overKey: string,
+): ReadonlyArray<string> {
+  const active = projects.find((p) => p.projectKey === activeKey);
+  const over = projects.find((p) => p.projectKey === overKey);
+  if (!active || !over || active === over || active.pinned !== over.pinned) return order;
+  const keys = [...new Set([...order, ...projects.map((p) => p.projectKey)])];
+  const to = keys.indexOf(overKey);
+  keys.splice(keys.indexOf(activeKey), 1);
+  keys.splice(to, 0, activeKey);
+  return keys;
 }
 
 export function projectTileMonogram(displayName: string): string {
