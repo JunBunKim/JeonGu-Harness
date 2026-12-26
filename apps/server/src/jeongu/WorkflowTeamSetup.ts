@@ -55,7 +55,12 @@ const sha256Hex = (text: string) =>
   );
 const failInput = (problem: string) => Effect.fail(new RoomDomainError({ problem }));
 
-const trySetupOp = <A>(op: string, projectId: string, fn: () => Promise<A>, fallback: string) =>
+export const trySetupOp = <A>(
+  op: string,
+  projectId: string,
+  fn: () => Promise<A>,
+  fallback: string,
+) =>
   Effect.tryPromise({
     try: fn,
     catch: (cause) =>
