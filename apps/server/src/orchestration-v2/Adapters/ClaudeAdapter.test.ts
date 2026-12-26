@@ -8004,10 +8004,6 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
           typeof settings === "object" ? settings.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW : undefined,
           launchWindow,
         );
-        assert.equal(
-          yield* h.runtime.hasProviderContextLimit!(h.providerThread.nativeThreadRef!.nativeId!),
-          launchWindow !== undefined,
-        );
       }
     }).pipe(Effect.provide(layerAdapterTest)),
   );

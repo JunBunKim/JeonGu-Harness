@@ -964,8 +964,6 @@ export interface ProviderAdapterSessionRuntime {
     cwd?: string | null,
   ) => number | undefined;
   readonly canReuseContextUsage?: (previous: ModelSelection, next: ModelSelection) => boolean;
-  /** Whether this native session runs with T3's `providerContextLimit`, so rollover leaves it alone. */
-  readonly hasProviderContextLimit?: (nativeThreadId: string) => Effect.Effect<boolean>;
   /**
    * False when the native session no longer holds a cancelled turn's request. Set only by
    * providers that can drop one, so a turn a restart cut off is settled like a Stop.

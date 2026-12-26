@@ -13020,8 +13020,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ...(flavor.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: flavor.idleTimeoutMs }),
           events: Stream.fromEffectRepeat(Queue.take(events)),
           hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
-          hasProviderContextLimit: () =>
-            Effect.sync(() => runtime.autoCompactThreshold?.() !== undefined),
           ...(flavor.postSettleCommandHold === undefined
             ? {}
             : {

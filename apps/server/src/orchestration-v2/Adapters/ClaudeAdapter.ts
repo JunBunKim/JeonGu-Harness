@@ -19133,12 +19133,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             return phase === undefined ? session : { ...session, startupPhase: phase };
           },
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
-          hasProviderContextLimit: (nativeThreadId) =>
-            Effect.map(
-              Ref.get(queryContext),
-              (live) =>
-                live?.nativeThreadId === nativeThreadId && live.contextLimitWindow !== undefined,
-            ),
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,
           // Finished background work owes Claude a wake. From waking up to its first answer, only the

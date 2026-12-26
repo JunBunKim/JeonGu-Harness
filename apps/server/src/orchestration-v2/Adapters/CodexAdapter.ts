@@ -10434,8 +10434,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             undeliveredResults.delete(item);
           },
           canReuseContextUsage: canReuseCodexContextUsage,
-          hasProviderContextLimit: (nativeThreadId) =>
-            Effect.sync(() => loadedConfig.get(nativeThreadId)?.contextLimit !== undefined),
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.
           backgroundTasksEndWithProcess: true,

@@ -151,7 +151,6 @@ it.effect("guards against early replacement and late abandoned session reports",
     const sink = yield* EventSink.EventSinkV2;
     const { ingestNormalized } = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const { getThreadProjection } = yield* ProjectionStore.ProjectionStoreV2;
-    const sql = yield* SqlClient.SqlClient;
     const now = yield* DateTime.now;
     const providerThreadId = ProviderThreadId.make("provider");
     const base = Fixtures.makeProviderThread(threadId, providerThreadId, now);
@@ -178,21 +177,11 @@ it.effect("guards against early replacement and late abandoned session reports",
     yield* report(native("native-0"));
     const before = yield* sink.latestSequence();
     const replacement = { ...native("native-1"), status: "active" as const };
-    const rolloverEpoch = {
-      threadId,
-      providerThreadId,
-      threadRunId: run.id,
-      previousNativeThreadId: "native-0",
-      newNativeThreadId: "native-1",
-      triggerTokens: 210000,
-      thresholdTokens: 180000,
-    };
     const write = {
       threadId,
       runId: run.id,
       activeAttemptId,
       expectedStatus: "starting" as const,
-      rolloverEpoch,
       events: [
         Fixtures.providerThreadUpdatedEvent("replace", replacement),
         Fixtures.runEvent("running", "run.updated", { ...run, status: "running" }),
@@ -201,24 +190,10 @@ it.effect("guards against early replacement and late abandoned session reports",
     assert.isEmpty(yield* report(replacement));
     const stale = { ...write, activeAttemptId: RunAttemptId.make("stale") };
     assert.isFalse((yield* sink.writeIfRunCurrent(stale)).committed);
-    const integrity = {
-      sourceWorkspacePath: "/a",
-      targetWorkspacePath: "/b",
-      sourceRuntimeMode: "auto",
-      targetRuntimeMode: "auto",
-      sourceInteractionMode: "default",
-      targetInteractionMode: "default",
-      senderThreadId: "native-0",
-      recipientThreadId: "native-1",
-    } as const;
-    const invalid = { ...write, rolloverEpoch: { ...rolloverEpoch, integrity } };
-    const error = yield* Effect.flip(sink.writeIfRunCurrent(invalid));
-    assert.equal(error._tag, "EventSinkWriteError");
     const pending = yield* getThreadProjection(threadId);
     assert.equal(pending.providerThreads[0]?.nativeThreadRef?.nativeId, "native-0");
     assert.equal(pending.runs[0]?.status, "starting");
     assert.equal(yield* sink.latestSequence(), before);
-    assert.isEmpty(yield* sql`SELECT epoch FROM jeongu_rollover_epochs`);
 
     assert.isTrue((yield* sink.writeIfRunCurrent(write)).committed);
     assert.isEmpty(yield* report(native("native-0")));
@@ -227,7 +202,6 @@ it.effect("guards against early replacement and late abandoned session reports",
     const running = yield* getThreadProjection(threadId);
     assert.equal(running.providerThreads[0]?.nativeThreadRef?.nativeId, "native-1");
     assert.equal(running.runs[0]?.status, "running");
-    assert.deepEqual(yield* sql`SELECT epoch FROM jeongu_rollover_epochs`, [{ epoch: 1 }]);
     const usage = { usedTokens: 42 };
     yield* report({ ...replacement, contextUsage: usage });
     const updated = yield* getThreadProjection(threadId);

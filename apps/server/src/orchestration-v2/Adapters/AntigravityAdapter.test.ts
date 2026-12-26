@@ -787,10 +787,6 @@ describe("AntigravityAdapter context limit", () => {
       );
       assert.deepEqual(launches, [override]);
       assert.equal(reported.providerTurn.tokenUsage?.autoCompactThreshold, threshold);
-      assert.equal(
-        yield* agy.harness.session.hasProviderContextLimit!(SESSION_ID),
-        threshold !== undefined,
-      );
     }).pipe(Effect.provide(layerSession)),
   );
 });

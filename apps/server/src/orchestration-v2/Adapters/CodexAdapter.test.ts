@@ -3677,7 +3677,7 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
             ...client,
           },
         });
-      const { harness, thread, controller, nativeThreadId } = yield* open("codex-context-limit");
+      const { harness, thread, controller } = yield* open("codex-context-limit");
       const loads = () =>
         controller
           .requests()
@@ -3700,7 +3700,6 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       assert.equal(loads()[0]?.[LIMIT], 180_000);
       // 85% of the window is past the limit, where Codex would stop the turn to compact instead.
       assert.equal(loads()[0]?.["features.async_compaction"], true);
-      assert.isTrue(yield* harness.session.hasProviderContextLimit!(nativeThreadId()));
 
       // Usage names the model's window, so the next turn reloads the thread with the smaller limit.
       yield* finishTurn("first");
@@ -3709,12 +3708,11 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       assert.equal(loads().at(-1)?.[LIMIT], 96_000);
       assert.equal(thresholds().at(-1), 96_000);
 
-      // Turning T3's own rollover on takes the limit off at the next turn.
+      // Settings T3 cannot read take the limit off at the next turn.
       yield* Ref.set(enabled, false);
       yield* finishTurn("third");
       assert.notProperty(loads().at(-1), LIMIT);
       assert.isUndefined(thresholds().at(-1));
-      assert.isFalse(yield* harness.session.hasProviderContextLimit!(nativeThreadId()));
 
       yield* Ref.set(enabled, true);
       for (const [scenario, onConfigRead] of [
@@ -3731,9 +3729,6 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
         const start = other.controller.requests().find((r) => r.method === "thread/start")
           ?.params as { readonly config: Record<string, unknown> };
         assert.notProperty(start.config, LIMIT, scenario);
-        assert.isFalse(
-          yield* other.harness.session.hasProviderContextLimit!(other.nativeThreadId()),
-        );
       }
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
