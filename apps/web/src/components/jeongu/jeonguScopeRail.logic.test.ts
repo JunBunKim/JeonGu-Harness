@@ -16,7 +16,6 @@ import { resolveActiveCheckout } from "./jeonguSpecialistView.logic";
 const ENV_A = "env-a" as EnvironmentId;
 const ENV_B = "env-b" as EnvironmentId;
 const LONG_PROJECT_KEY = `path:env-a:c:\\users\\owner\\documents\\${"nested-workspace\\".repeat(12)}project`;
-const VALID = new Set(["repo:acme/app", LONG_PROJECT_KEY]);
 const wc = (n: number, a: number, byProject?: WorkflowCounts["byProject"]): WorkflowCounts => ({
   needsYou: n,
   active: a,
@@ -48,7 +47,7 @@ describe("jeonguScopeRail.logic", () => {
       ["/bots/%E0%A4%A", undefined, { kind: "code" }],
     ];
     for (const [path, scope, expected] of cases) {
-      expect(resolveActiveScope(path, VALID, scope)).toEqual(expected);
+      expect(resolveActiveScope(path, scope)).toEqual(expected);
     }
   });
 

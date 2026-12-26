@@ -48,7 +48,7 @@ export function useSetBotRailProjectHidden() {
     if (!hidden) return;
     const { pathname, search } = router.state.location;
     const scope = parseScopeSearchParam((search as Record<string, unknown>).scope);
-    const active = resolveActiveScope(pathname, new Set(), scope);
+    const active = resolveActiveScope(pathname, scope);
     if (active.kind === "project" && active.projectKey === projectKey) {
       void router.navigate({ to: "/bots" });
     }
@@ -57,9 +57,12 @@ export function useSetBotRailProjectHidden() {
 
 /**
  * The right-click menu of a Bot project. `checkout` is what the page is on, for the open project only.
- * Render `projectMenuDialog` once beside whatever opens the menu.
+ * Render `projectMenuDialog` once beside whatever opens the menu. `onNavigate` runs before an item
+ * leaves the page, which closes the phone drawer.
  */
-export function useJeonGuProjectContextMenu() {
+export function useJeonGuProjectContextMenu({
+  onNavigate,
+}: { readonly onNavigate?: () => void } = {}) {
   const router = useRouter();
   const registry = useContext(RegistryContext);
   const newThread = useNewThreadHandler();
@@ -103,17 +106,6 @@ export function useJeonGuProjectContextMenu() {
     return resolveMenuCheckout(checkout, entry ? readNewThreadProject(entry.targetProject) : null);
   };
 
-  const startThread = async (group: SidebarProjectSnapshot, ref: ScopedProjectRef) => {
-    const opened = await newThread(ref);
-    if (!opened) return;
-    await router.navigate({
-      to: "/draft/$draftId",
-      params: { draftId: opened.draftId },
-      search: { scope: group.projectKey },
-      replace: true,
-    });
-  };
-
   const openProjectMenu = async (
     event: MouseEvent,
     group: SidebarProjectSnapshot,
@@ -154,7 +146,9 @@ export function useJeonGuProjectContextMenu() {
     // The computer can disconnect, or the project go away, while the menu is open.
     switch (clicked.value) {
       case "new-thread":
-        if (placeRef && isUsable(placeRef)) await startThread(group, placeRef);
+        if (!placeRef || !isUsable(placeRef)) return;
+        onNavigate?.();
+        await newThread(placeRef, { scope: group.projectKey });
         return;
       case "copy-path":
         if (place && placeRef && isUsable(placeRef)) copyPathToClipboard(place.workspaceRoot);
@@ -167,6 +161,7 @@ export function useJeonGuProjectContextMenu() {
         setIconGroup(group);
         return;
       case "project-settings":
+        onNavigate?.();
         void router.navigate({
           to: "/projects/$projectKey",
           params: { projectKey: group.projectKey },

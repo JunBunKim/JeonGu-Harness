@@ -46,11 +46,7 @@ export function validateThreadScopeSearch(raw: Record<string, unknown>): {
  * An explicit `?scope=` always names a project, known or not, so a missing or disconnected one
  * shows its notice instead of widening to every project.
  */
-export function resolveActiveScope(
-  pathname: string,
-  _knownProjectKeys: ReadonlySet<string>,
-  searchScope?: string,
-): ActiveScope {
+export function resolveActiveScope(pathname: string, searchScope?: string): ActiveScope {
   const path = pathname.replace(/\/+$/, "") || "/";
   if (path === "/settings" || path.startsWith("/settings/")) return { kind: "settings" };
   if (path === "/bots/setup") return { kind: "setup" };
@@ -95,7 +91,7 @@ export function resolveShellScope(
   searchScope?: string,
 ): ActiveScope {
   if (bots === "off") return { kind: "code" };
-  const scope = resolveActiveScope(pathname, new Set(), searchScope);
+  const scope = resolveActiveScope(pathname, searchScope);
   return bots === "away" && scope.kind === "settings" ? { kind: "code" } : scope;
 }
 

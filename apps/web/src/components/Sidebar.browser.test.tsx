@@ -327,7 +327,11 @@ it("keeps an embedded sidebar in its own project and leaves the project filter a
     <SidebarProvider>
       <Sidebar
         routeReveal={{ observedKey: null, pendingKey: null }}
-        embeddedProjectScope={{ projectKey: key }}
+        embeddedProjectScope={{
+          projectKey: key,
+          // The open checkout, or none once the project is gone.
+          newThreadTarget: key === projectKey ? scopeProjectRef(own.environmentId, own.id) : null,
+        }}
       />
     </SidebarProvider>
   );

@@ -1018,8 +1018,8 @@ interface EmbeddedProjectScope {
   readonly projectKey: string;
   readonly headerSlot?: ReactNode;
   readonly beforeThreadsSlot?: ReactNode;
-  /** Exact checkout for the embedded "+ New thread" button, or null to disable it. */
-  readonly newThreadTarget?: ScopedProjectRef | null;
+  /** The checkout "+ New thread" starts in. Null, while none is open, disables it. */
+  readonly newThreadTarget: ScopedProjectRef | null;
 }
 
 export default function Sidebar({
@@ -3790,31 +3790,28 @@ export default function Sidebar({
       projectGroups.length,
     );
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
-    const embeddedNewThreadTarget = embeddedProjectScope?.newThreadTarget;
-    if (isEmbedded && embeddedNewThreadTarget !== undefined) {
-      if (embeddedNewThreadTarget === null) return;
+    if (embeddedProjectScope) {
+      const { newThreadTarget } = embeddedProjectScope;
+      if (newThreadTarget === null) return;
       if (isMobile) setOpenMobile(false);
-      void handleNewThread(embeddedNewThreadTarget);
+      void handleNewThread(newThreadTarget);
       return;
     }
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
-      shiftKey: !isEmbedded && (event?.shiftKey ?? false),
+      shiftKey: event?.shiftKey ?? false,
       scopedProjectGroups:
         hasEnvironmentFilter && scopeGroups.length === 1
           ? scopeGroups
-          : boringSidebarEnabled && !isEmbedded
+          : boringSidebarEnabled
             ? []
             : scopedProjectGroups,
       viewed,
     });
     if (scopedProjectRef) {
       if (isMobile) setOpenMobile(false);
-      void handleNewThread(
-        isEmbedded ? scopedProjectRef : readNewThreadProjectRef(scopedProjectRef),
-      );
+      void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
       return;
     }
-    if (isEmbedded) return;
     if (event?.shiftKey || canReuseCurrentProject) {
       if (isMobile) setOpenMobile(false);
       // With no current or open project, such as when every project is archived, pick one.
@@ -3893,10 +3890,8 @@ export default function Sidebar({
               }
               onNewThread={handleNewThreadClick}
               newThreadDisabled={
-                isEmbedded
-                  ? embeddedProjectScope?.newThreadTarget !== undefined
-                    ? embeddedProjectScope.newThreadTarget === null
-                    : scopedProjectGroups.length === 0
+                embeddedProjectScope
+                  ? embeddedProjectScope.newThreadTarget === null
                   : projects.length === 0
               }
               newThreadShortcutLabel={newThreadShortcutLabel}

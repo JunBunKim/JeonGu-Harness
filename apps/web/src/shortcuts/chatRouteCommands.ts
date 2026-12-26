@@ -47,7 +47,7 @@ import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readEnvironmentScope } from "../state/session";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
-import { resolveThreadRouteTarget } from "../threadRoutes";
+import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
 import { type CommandHandler, registerCommands } from "./dispatcher";
 
@@ -142,7 +142,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
    */
   const readBotScope = () => {
     const { pathname, search } = router.state.location;
-    const scope = resolveActiveScope(pathname, new Set());
+    const scope = resolveActiveScope(pathname);
     if (scope.kind === "project") {
       const env = parseScopeSearchParam(search.env);
       const root = parseScopeSearchParam(search.root);
@@ -162,30 +162,24 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       (candidate) => !candidate.isScratch && candidate.projectKey === projectKey,
     );
     if (!group) return null;
-    const connectedIds = appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom);
-    const connected = group.memberProjects.filter(
-      (member) =>
-        member.archivedAt == null &&
-        !member.isScratch &&
-        connectedIds.includes(member.environmentId),
-    );
+    // Read as the page's own New thread button does, so the two always agree.
     const routeTarget = readRouteTarget();
-    const { activeThread, activeDraftThread } = readViewedThread();
-    const viewed = activeThread ?? activeDraftThread;
-    if (!page && routeTarget !== null) {
-      // Fail closed when the open thread or draft is unloaded or belongs to another project.
-      if (!viewed) return null;
-      const inGroup = group.memberProjects.some(
-        (member) => member.environmentId === viewed.environmentId && member.id === viewed.projectId,
-      );
-      if (!inGroup) return null;
-    }
-    const { member } = resolveActiveCheckout(
+    const drafts = useComposerDraftStore.getState();
+    const draftId = routeTarget?.kind === "draft" ? routeTarget.draftId : null;
+    const draft = draftId && drafts.getDraftSession(draftId);
+    const threadRef = resolveActiveThreadRouteRef(
+      routeTarget,
+      null,
+      draftId && drafts.getPromotedDraftRedirect(draftId),
+    );
+    const thread = draft ?? (threadRef && readThreadShell(threadRef));
+    if (routeTarget && !thread) return null;
+    return resolveActiveCheckout(
       group.memberProjects,
       page,
-      !page && viewed ? { environmentId: viewed.environmentId, projectId: viewed.projectId } : null,
-    );
-    return connected.find((candidate) => candidate === member) ?? null;
+      thread,
+      appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom),
+    ).member;
   };
   /** Runs `command` in the ordinary app. In a Bot project, starts the thread there or nowhere. */
   const keepInBotProject =
