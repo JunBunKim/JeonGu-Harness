@@ -1,12 +1,16 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { Link, useLocation, useMatch, useNavigate, useRouter } from "@tanstack/react-router";
 import { BotIcon, Code2Icon, PlusIcon, SettingsIcon } from "lucide-react";
-import { cloneElement, type ReactElement, type ReactNode, useState } from "react";
+import { cloneElement, type ReactElement, type ReactNode, useContext, useState } from "react";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { cn } from "../../lib/utils";
 import { jeonguWorkflowCountsAcross } from "../../state/jeonguWorkflowCounts";
-import { resolveThreadRouteRef } from "../../threadRoutes";
+import { environmentThreadShells } from "../../state/threads";
+import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
+import { openableThreadKeys } from "../recentThreads/recentThreadVisits.logic";
+import { readThreadVisits } from "../recentThreads/recentThreadVisitsStore";
 import { useProjectTeam } from "../team/useProjectTeams";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -63,6 +67,7 @@ export function useScopeSummary() {
 
 function useRailModel() {
   const router = useRouter();
+  const registry = useContext(RegistryContext);
   const navigate = useNavigate();
   const pathname = useLocation({ select: (l) => l.pathname });
   const searchScope = useLocation({
@@ -81,7 +86,12 @@ function useRailModel() {
         void navigate({ to: "/$environmentId/$threadId", params: ref, search: {}, replace: true });
       return;
     }
-    void navigate({ to: "/" });
+    const open = openableThreadKeys(registry.get(environmentThreadShells.visibleThreadShellsAtom));
+    const recent = readThreadVisits().find((key) => open.has(key));
+    const last = activeScope.kind !== "code" && recent ? parseScopedThreadKey(recent) : null;
+    if (last) {
+      void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(last) });
+    } else void navigate({ to: "/" });
   };
   return { activeScope, allAttention, goToClassicCode, projects, groups };
 }

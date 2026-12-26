@@ -10,6 +10,7 @@ import {
   workflowReferenceThreadId,
   type WorkflowRunNode,
 } from "@t3tools/client-runtime/workflows";
+import { roomDraftKey } from "@t3tools/client-runtime/state/jeongu-drafts";
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -30,7 +31,7 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { isElectron } from "../../env";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { cn, randomUUID } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -53,6 +54,7 @@ import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
 import { assignedBot, ReadyCard, RunCard, TeamHeading } from "./JeonGuTeamRoomCards";
 import * as Room from "./jeonguTeamRoom.logic";
+import { roomDrafts, useJeonGuDraft } from "./useJeonGuDrafts";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
 type OpenLens = (next: Room.ProjectBotLens, runId?: string) => void;
@@ -60,7 +62,7 @@ const runLink = (env: EnvironmentId, run?: string) => (
   <Link to="/workflows" search={run ? { env, run } : { env }} />
 );
 const fmtTok = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
-const IDLE_COMP = { text: "", sending: false, err: null as string | null };
+const IDLE_COMP = { sending: false, err: null as string | null };
 // The shared workflowRun refresh trigger restarts unlisted reads on every live snapshot.
 const roomRun = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
   label: "team-room:run",
@@ -309,6 +311,8 @@ function TeamRoomBody({
   const { environmentId, id: projectId, workspaceRoot } = member;
   const tag = Room.roomTagForWorkspace(workspaceRoot);
   const registry = useContext(RegistryContext);
+  const draftKey = roomDraftKey({ environmentId, projectId, workspaceRoot });
+  const { text } = useJeonGuDraft(roomDrafts, draftKey);
   const [comp, setComp] = useState(IDLE_COMP);
   const [goal, setGoal] = useState<HistoryGoal>();
   const canStart = useAtomValue(serverEnvironment.startWorkflowRun.permissionAtom(environmentId));
@@ -423,24 +427,23 @@ function TeamRoomBody({
           </Button>
         );
   const sendingRef = useRef(false);
-  const keyRef = useRef("");
   const submit = async () => {
-    const prompt = comp.text.trim();
+    const prompt = text.trim();
     if (!prompt || sendingRef.current || !canStart) return;
     sendingRef.current = true;
-    if (!keyRef.current) keyRef.current = randomUUID();
-    setComp((c) => ({ ...c, sending: true, err: null }));
+    const idempotencyKey = roomDrafts.startSend(draftKey);
+    setComp({ sending: true, err: null });
     const res = await startCmd({
       environmentId,
-      input: { projectId, prompt, idempotencyKey: keyRef.current },
+      input: { projectId, prompt, idempotencyKey },
     });
     sendingRef.current = false;
     if (res._tag === "Failure") {
       const e = squashAtomCommandFailure(res);
       const err = e instanceof Error && e.message ? e.message : "Could not start room run.";
-      return setComp((c) => ({ ...c, sending: false, err }));
+      return setComp({ sending: false, err });
     }
-    keyRef.current = "";
+    roomDrafts.finishSend(draftKey, idempotencyKey);
     setComp(IDLE_COMP);
     refreshRoom();
   };
@@ -461,10 +464,9 @@ function TeamRoomBody({
     if (preview || !panel.open) panel.onTabChange("preview");
   };
   const input = useRef<HTMLTextAreaElement>(null);
-  const append = (text: string) => {
+  const append = (added: string) => {
     if (sendingRef.current) return;
-    keyRef.current = "";
-    setComp((c) => ({ ...c, text: [c.text.trimEnd(), text].filter(Boolean).join(" ") }));
+    roomDrafts.edit(draftKey, [text.trimEnd(), added].filter(Boolean).join(" "));
     input.current?.focus();
   };
   const { measure, open, activeTab, onTabChange, onClose, containerWidth } = panel;
@@ -651,11 +653,8 @@ function TeamRoomBody({
             aria-label="Team Room prompt"
             placeholder="Start a Team Room mission run…"
             disabled={comp.sending}
-            value={comp.text}
-            onChange={(e) => {
-              keyRef.current = "";
-              setComp({ ...comp, text: e.target.value });
-            }}
+            value={text}
+            onChange={(e) => roomDrafts.edit(draftKey, e.target.value)}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
@@ -667,7 +666,7 @@ function TeamRoomBody({
           />
           <Button
             size="sm"
-            disabled={!canStart || comp.sending || !comp.text.trim()}
+            disabled={!canStart || comp.sending || !text.trim()}
             onClick={() => void submit()}
           >
             <SendIcon className="size-3.5" />

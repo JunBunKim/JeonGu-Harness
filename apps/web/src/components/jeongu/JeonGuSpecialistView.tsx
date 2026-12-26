@@ -261,6 +261,7 @@ function SpecialistBody(
           {...scope}
           projectKey={p.projectKey}
           botId={bot.id}
+          workspaceRoot={cwd}
           currentTid={inspectedTid}
           liveData={data}
         />

@@ -4,12 +4,10 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadSearchRecency } from "@t3tools/client-runtime/state/thread-search";
 import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
-import { movedThreadCopyKeys } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
@@ -57,7 +55,7 @@ import {
   type SwitcherOpen,
   type SwitcherResult,
 } from "./recentThreadSwitcher.logic";
-import { recentThreadList } from "./recentThreadVisits.logic";
+import { openableThreadKeys, recentThreadList } from "./recentThreadVisits.logic";
 import {
   readThreadVisits,
   recordThreadVisit,
@@ -96,18 +94,8 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
   let stop: (() => void) | null = null;
   const listeners = new Set<() => void>();
 
-  // Persisted, non-archived, non-hidden, non-moved threads (includes subagents opened in main view).
-  const openableThreadKeys = () => {
-    const active = registry
-      .get(environmentThreadShells.visibleThreadShellsAtom)
-      .filter((t) => t.archivedAt === null);
-    const moved = movedThreadCopyKeys(active);
-    return new Set(
-      active
-        .filter((t) => !moved.has(threadKey(scopeThreadRef(t.environmentId, t.id))))
-        .map(threadKeyOf),
-    );
-  };
+  const openableKeys = () =>
+    openableThreadKeys(registry.get(environmentThreadShells.visibleThreadShellsAtom));
 
   const routeThreadRef = () => resolveThreadRouteRef(router.state.matches.at(-1)?.params ?? {});
 
@@ -128,7 +116,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
       releaseKeys = null;
     }
     // A thread archived or deleted while the list was open is not opened.
-    if (result.switchTo !== null && openableThreadKeys().has(result.switchTo))
+    if (result.switchTo !== null && openableKeys().has(result.switchTo))
       navigateTo(result.switchTo);
   };
 
@@ -137,7 +125,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
   };
 
   const readList = (backwards: boolean) => {
-    const { keys, ownCount } = recentThreadList(readThreadVisits(), openableThreadKeys(), () =>
+    const { keys, ownCount } = recentThreadList(readThreadVisits(), openableKeys(), () =>
       registry.get(environmentThreadShells.liveNavigationThreadShellsAtom).map((thread) => ({
         key: threadKeyOf(thread),
         // Not `threadSearchSubject`: its cache holds one subject per shell, the palette's.
