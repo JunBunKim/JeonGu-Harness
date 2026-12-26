@@ -19,6 +19,7 @@ import {
 import { JeonguModeError, type JeonguModeSetInput } from "@t3tools/contracts/jeonguMode";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { WorkflowRequestError } from "@t3tools/contracts/workflow";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
@@ -30,7 +31,7 @@ import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
-import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
@@ -1868,4 +1869,126 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   await vi.waitFor(() => expect(delivered()).toContainEqual(["second", "completed"]));
   await expect.element(page.getByText("Ran ls")).toBeVisible();
   expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
+});
+
+/** The Setup page of a project whose accepted team has changed, recording what it asks for. */
+async function openBotSetup() {
+  await using stack = new AsyncDisposableStack();
+  const chat = threadWithHistory("setup-chat", 1);
+  stack.use(
+    installFakeEnvironment([chat], {
+      providers: [CLAUDE_PROVIDER, CODEX_PROVIDER],
+      settings: { botsEnabled: true },
+    }),
+  );
+  const calls: unknown[] = [];
+  const answers = new Map<string, Effect.Effect<unknown, WorkflowRequestError>>();
+  const bot = { job: "Works", primary: false, paused: false, writeRoots: [] };
+  const reads = {
+    [WS_METHODS.workflowsInspectBotTeam]: {
+      verification: { status: "changed", reasons: ["The check changed."], revision: "r1" },
+      checkFiles: [],
+      problems: [],
+    },
+    [WS_METHODS.workflowsScanWorkspaceForSetup]: {
+      scanWarnings: ["team/old can't be read."],
+      activeHolds: [],
+      activeBots: [
+        { ...bot, id: "coordinator", name: "Lead" },
+        { ...bot, id: "writer", name: "Writer" },
+      ],
+      retiredBots: [{ archiveId: "a1", botId: "editor", name: "Editor" }],
+    },
+    [WS_METHODS.workflowsListSetupConsultations]: [
+      {
+        threadId: chat.id,
+        projectId: PROJECT_ID,
+        createdAt: "2026-12-20T10:00:00.000Z",
+        allowAdvisoryReadOnly: false,
+      },
+    ],
+  };
+  for (const [method, value] of Object.entries(reads))
+    stack.use(answerRpc(method, () => Effect.succeed(value)));
+  for (const method of [
+    WS_METHODS.workflowsStartSetupConsultation,
+    WS_METHODS.workflowsAllowSetupAdvisory,
+    WS_METHODS.workflowsSetBotPaused,
+    WS_METHODS.workflowsRetireBot,
+    WS_METHODS.workflowsRestoreRetiredBot,
+  ])
+    stack.use(
+      answerRpc(method, (input) => {
+        calls.push([method, input]);
+        return answers.get(method) ?? Effect.void;
+      }),
+    );
+  const app = stack.use(await openApp("/bots/setup"));
+  await expect.element(app.getByText("The check changed.")).toBeVisible();
+  const moved = stack.move();
+  return { app, chat, calls, answers, [Symbol.asyncDispose]: () => moved.disposeAsync() };
+}
+
+// By key, as a dialog's backdrop covers the page while no stylesheet is loaded.
+async function press(control: Locator, key: string) {
+  await expect.element(control).toBeEnabled();
+  (control.element() as HTMLElement).focus();
+  await userEvent.keyboard(key);
+}
+
+const refused = (message: string) => Effect.fail(new WorkflowRequestError({ message }));
+
+it("Setup opens the chat it starts, on a weaker provider only after an explicit yes", async () => {
+  const method = WS_METHODS.workflowsStartSetupConsultation;
+  await using setup = await openBotSetup();
+  const { app, answers, calls, chat } = setup;
+  await expect.element(app.getByText("team/old can't be read.")).toBeVisible();
+  await expect.element(app.getByText(/Blueprint Roster|Add maker/)).not.toBeInTheDocument();
+  await app.getByRole("textbox", { name: "What should your Bots do?" }).fill("A writer");
+  await app.getByRole("combobox", { name: "Runs on" }).click();
+  await page.getByRole("option", { name: "Codex" }).click();
+  const start = app.getByRole("button", { name: "Start setup chat" });
+  await expect.element(start).toBeDisabled();
+  await press(app.getByRole("checkbox", { name: /Use it for this chat/ }), " ");
+  answers.set(method, refused("The project folder is gone."));
+  await start.click();
+  await expect.element(app.getByText("The project folder is gone.")).toBeVisible();
+  answers.set(method, Effect.succeed({ threadId: chat.id }));
+  await start.click();
+  await vi.waitFor(() =>
+    expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${chat.id}`),
+  );
+  const modelSelection = { instanceId: "codex", model: "gpt-5.4" };
+  const input = { projectId: PROJECT_ID, prompt: "A writer", modelSelection };
+  expect(calls.at(-1)).toEqual([method, { ...input, allowAdvisoryReadOnly: true }]);
+});
+
+it("Setup changes Bots and a chat's protection only as confirmed, and says what came back", async () => {
+  await using setup = await openBotSetup();
+  const { app, answers, calls, chat } = setup;
+  await app.getByRole("button", { name: "Allow another provider…" }).click();
+  expect(calls).toEqual([]);
+  await app.getByRole("button", { name: "Allow for this chat" }).click();
+  const allowed = [WS_METHODS.workflowsAllowSetupAdvisory, { threadId: chat.id }];
+  await vi.waitFor(() => expect(calls).toEqual([allowed]));
+
+  await app.getByText("Active Bots (2) · Retired Bots (1)").click();
+  await expect.element(app.getByRole("button", { name: "Retire Lead" })).not.toBeInTheDocument();
+  answers.set(WS_METHODS.workflowsSetBotPaused, refused("Could not save the bot's profile."));
+  await app.getByRole("button", { name: "Pause Writer" }).click();
+  await expect.element(app.getByText("Could not save the bot's profile.")).toBeVisible();
+  const writer = { projectId: PROJECT_ID, botId: "writer" };
+  expect(calls.at(-1)).toEqual([WS_METHODS.workflowsSetBotPaused, { ...writer, paused: true }]);
+
+  answers.set(WS_METHODS.workflowsRetireBot, Effect.succeed({ archivePath: "backup/writer" }));
+  await app.getByRole("button", { name: "Retire Writer" }).click();
+  expect(calls).toHaveLength(2);
+  await press(page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }), "{Enter}");
+  await expect.element(app.getByText(/It is kept in backup\/writer/)).toBeVisible();
+  expect(calls.at(-1)).toEqual([WS_METHODS.workflowsRetireBot, writer]);
+
+  await app.getByRole("button", { name: "Restore Editor" }).click();
+  await expect.element(app.getByText(/^Restored Editor\. Review and accept/)).toBeVisible();
+  const editor = { projectId: PROJECT_ID, archiveId: "a1" };
+  expect(calls.at(-1)).toEqual([WS_METHODS.workflowsRestoreRetiredBot, editor]);
 });
