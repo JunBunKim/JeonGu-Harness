@@ -80,9 +80,11 @@ import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
+  parseReadOnlyRemoteNames,
   parseRemoteNames,
   parseRemoteNamesInGitOrder,
   parseRemoteRefWithRemoteNames,
+  READ_PUSH_URLS_ARGS,
 } from "../git/remoteRefs.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
@@ -4005,7 +4007,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const findBaseBranchForNoUpstream = Effect.fn("resolveBaseBranchForNoUpstream")(function* (
     cwd: string,
     refName: string,
-    options?: { readonly allowRemoteOfCurrent?: boolean },
+    options?: {
+      readonly allowRemoteOfCurrent?: boolean;
+      readonly readOnlyRemotes?: ReadonlySet<string> | undefined;
+    },
     trace?: { dependsOnRemoteOfCurrent: boolean; degraded: boolean },
   ) {
     const configuredBaseRef = yield* readConfigValue(cwd, `branch.${refName}.t3-merge-base-ref`);
@@ -4046,6 +4051,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return null;
       }),
     );
+    const readOnlyRemotes =
+      options?.readOnlyRemotes ??
+      parseReadOnlyRemoteNames(
+        primaryRemoteName === null
+          ? ""
+          : yield* runGitStdout(
+              "GitVcsDriver.resolveBaseBranchForNoUpstream.pushUrls",
+              cwd,
+              READ_PUSH_URLS_ARGS,
+              true,
+            ),
+      );
     const candidates = [
       Effect.succeed(configuredBaseBranch),
       primaryRemoteName === null
@@ -4079,6 +4096,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           if (trace) trace.dependsOnRemoteOfCurrent = false;
           if (
             primaryRemoteName &&
+            !readOnlyRemotes.has(primaryRemoteName) &&
             (yield* remoteBranchExists({
               cwd,
               remoteName: primaryRemoteName,
@@ -4097,6 +4115,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
       if (
         primaryRemoteName &&
+        !readOnlyRemotes.has(primaryRemoteName) &&
         (yield* remoteBranchExists({
           cwd,
           remoteName: primaryRemoteName,
@@ -4208,7 +4227,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
       // Hashed: names alone reach ~1 MB in busy repositories, and keys behind a stale stamp
       // linger in the cache until its capacity evicts them.
-      return yield* sha256Hex(
+      const stamp = yield* sha256Hex(
         [
           effectiveConfig.stdout,
           packed.hash,
@@ -4217,6 +4236,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ...remoteHeadTargets,
         ].join("\0"),
       );
+      return { stamp, config: effectiveConfig.stdout };
     },
   );
   const readCurrentBaseBranchInputsStamp = Effect.fnUntraced(function* (cwd: string) {
@@ -4231,15 +4251,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // stamp's entry behind until capacity evicts it, since TTL only expires a key that is read again.
   const baseBranchCache = yield* Cache.makeWith(
     Effect.fnUntraced(function* (key: BaseBranchCacheKey) {
-      const inputsStamp = yield* readCurrentBaseBranchInputsStamp(key.cwd);
+      const inputs = yield* readCurrentBaseBranchInputsStamp(key.cwd);
       const trace = { dependsOnRemoteOfCurrent: false, degraded: false };
       const base = yield* findBaseBranchForNoUpstream(
         key.cwd,
         key.refName,
-        { allowRemoteOfCurrent: key.allowRemoteOfCurrent },
+        {
+          allowRemoteOfCurrent: key.allowRemoteOfCurrent,
+          readOnlyRemotes: inputs === null ? undefined : parseReadOnlyRemoteNames(inputs.config),
+        },
         trace,
       );
-      return { base, inputsStamp, ...trace };
+      return { base, inputsStamp: inputs?.stamp ?? null, ...trace };
     }),
     {
       capacity: 2_048,
@@ -4260,8 +4283,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const cacheKey = new BaseBranchCacheKey({ ...key, allowRemoteOfCurrent });
       const cached = yield* Cache.getOption(baseBranchCache, cacheKey);
       if (Option.isSome(cached)) {
-        const inputsStamp = yield* readCurrentBaseBranchInputsStamp(cwd);
-        if (inputsStamp !== null && inputsStamp === cached.value.inputsStamp) {
+        const inputs = yield* readCurrentBaseBranchInputsStamp(cwd);
+        if (inputs !== null && inputs.stamp === cached.value.inputsStamp) {
           return cached.value.base;
         }
         yield* Cache.invalidate(baseBranchCache, cacheKey);
@@ -4552,6 +4575,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const headRef = branch === null ? null : `refs/heads/${branch}`;
       const primaryRemote = remoteNames.includes("origin") ? "origin" : (remoteNames[0] ?? null);
       const primaryHead = primaryRemote === null ? null : `refs/remotes/${primaryRemote}/HEAD`;
+      const readOnlyRemotes = parseReadOnlyRemoteNames(config.stdout);
       const upstreamRemote = branchConfig.get(`${branchPrefix}remote`);
       const mergeRef = branchConfig.get(`${branchPrefix}merge`);
       const expectedUpstream =
@@ -4686,7 +4710,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             const commit = yield* readRefOid(head.upstream);
             if (commit !== null) return [head.upstream, commit] as const;
           }
-          if (primaryRemote !== null) {
+          if (primaryRemote !== null && !readOnlyRemotes.has(primaryRemote)) {
             const remote = `refs/remotes/${primaryRemote}/${name}`;
             const remoteHead =
               name === primaryDefault
@@ -4718,12 +4742,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const selected = yield* findBaseBranchForNoUpstream(
           cwd,
           branch,
-          { allowRemoteOfCurrent: true },
+          { allowRemoteOfCurrent: true, readOnlyRemotes },
           trace,
         );
         const remote =
           needsRemoteBase && trace.dependsOnRemoteOfCurrent
-            ? yield* findBaseBranchForNoUpstream(cwd, branch, undefined, trace)
+            ? yield* findBaseBranchForNoUpstream(cwd, branch, { readOnlyRemotes }, trace)
             : selected;
         const selectedOid = selected === null ? null : yield* readRefOid(selected.comparisonRef);
         if (trace.degraded || (selected !== null && selectedOid === null)) return null;
