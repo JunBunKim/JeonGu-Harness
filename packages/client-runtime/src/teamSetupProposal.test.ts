@@ -1,5 +1,6 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BotTeamSettings, TeamSetupProposal } from "@t3tools/contracts/workflow";
+import { mSource, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildTeamSetupAnswerInput, buildTeamSetupProposalView } from "./teamSetupProposal.ts";
@@ -134,6 +135,48 @@ describe("buildTeamSetupProposalView", () => {
     expect(changes({ makers: [editor, writer] })).toEqual([order]);
     const model = { instanceId: "codex", model: "gpt-6.3-astra" };
     expect(changes({ reviewer: { enabled: false, model } })).toHaveLength(1);
+    expect(
+      changes(
+        { check: { ...settings.check, files: [] } },
+        { check: { ...settings.check, files: ["none"] } },
+      ),
+    ).toEqual(['Check files: "none" → none']);
+
+    const ja: Record<string, string> = {
+      "not limited": "制限なし",
+      none: "なし",
+      "Folders copied for the check": "チェック用にコピーするフォルダー",
+      "Check files": "チェックファイル",
+      "writes in": "書き込み先",
+    };
+    const jaResolve: M = (message, options) => {
+      const english = mSource(message, options);
+      return (ja[String(english)] ?? english) as typeof english;
+    };
+    expect(
+      view(
+        {
+          beforeSettings: { ...settings, check: { ...settings.check, roots: ["制限なし"] } },
+          proposedSettings: settings,
+        },
+        { resolve: jaResolve },
+      ).changes,
+    ).toEqual(['チェック用にコピーするフォルダー: "制限なし" → 制限なし']);
+    expect(
+      view(
+        {
+          beforeSettings: {
+            ...settings,
+            makers: [{ ...writer, writeRoots: ["なし"] }, editor],
+          },
+          proposedSettings: {
+            ...settings,
+            makers: [{ ...writer, writeRoots: [] }, editor],
+          },
+        },
+        { resolve: jaResolve },
+      ).changes,
+    ).toEqual(['Writer (writer) 書き込み先: "なし" → なし']);
   });
 
   it("ranks how well each bot's limits hold and shortens check file hashes", () => {
