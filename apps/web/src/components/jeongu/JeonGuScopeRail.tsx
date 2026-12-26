@@ -60,13 +60,13 @@ import {
   partitionRailProjects,
   projectTileMonogram,
   reorderRailProjects,
-  resolveActiveScope,
+  resolveShellScope,
   scopeAccent,
   summarizeScopeRail,
 } from "./jeonguScopeRail.logic";
 import { useActiveCheckout } from "./useActiveCheckout";
 import { useBotProjects } from "./useBotProjects";
-import { useBotsEnabled } from "./useBotsEnabled";
+import { useBotsAvailability } from "./useBotsEnabled";
 import {
   useJeonGuProjectContextMenu,
   useSetBotRailProjectHidden,
@@ -92,12 +92,12 @@ function ScopePip({ needsYou, active }: Attention) {
 
 /** Always the normal code view while bots are off, whatever `/bots` or `?scope=` the address has. */
 export function useActiveScope(): ActiveScope {
-  const botsOn = useBotsEnabled();
+  const bots = useBotsAvailability();
   const pathname = useLocation({ select: (l) => l.pathname });
   const searchScope = useLocation({
     select: (l) => parseScopeSearchParam((l.search as Record<string, unknown>).scope),
   });
-  return botsOn ? resolveActiveScope(pathname, new Set(), searchScope) : { kind: "code" };
+  return resolveShellScope(bots, pathname, searchScope);
 }
 
 export function useScopeSummary() {
@@ -396,7 +396,8 @@ export function JeonGuScopeRail({
 }) {
   const { activeScope, allAttention, goToClassicCode, projects, groups } = useRailModel();
   const activeKey = activeScope.kind === "project" ? activeScope.projectKey : null;
-  const { member, search } = useActiveCheckout(groups.find((g) => g.projectKey === activeKey));
+  const checkout = useActiveCheckout(groups.find((g) => g.projectKey === activeKey));
+  const { member, search } = checkout;
   const hiddenKeys = useClientSettings((s) => s.botRailHiddenProjectKeys);
   const order = useClientSettings((s) => s.botRailProjectOrder);
   const { openProjectMenu, projectMenuDialog } = useJeonGuProjectContextMenu();
@@ -443,7 +444,9 @@ export function JeonGuScopeRail({
       <RailTileSlot
         key={projectKey}
         id={projectKey}
-        onContextMenu={(event) => void openProjectMenu(event, p.group, place)}
+        onContextMenu={(event) =>
+          void openProjectMenu(event, p.group, active ? checkout : undefined)
+        }
       >
         {place ? (
           <ActiveProject project={p} member={place} />

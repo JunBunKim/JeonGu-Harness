@@ -14,12 +14,18 @@ import { readNewThreadProjectRef } from "../../lib/newThreadProject";
 import { readLocalApi } from "../../localApi";
 import {
   buildSidebarProjectPickerEntries,
-  type SidebarProjectGroupMember,
   type SidebarProjectSnapshot,
 } from "../../sidebarProjectGrouping";
 import { readEnvironmentScope } from "../../state/session";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { parseScopeSearchParam, resolveActiveScope } from "./jeonguScopeRail.logic";
+import {
+  parseScopeSearchParam,
+  resolveActiveScope,
+  resolveMenuCheckout,
+} from "./jeonguScopeRail.logic";
+import type { useActiveCheckout } from "./useActiveCheckout";
+
+type ActiveCheckout = Pick<ReturnType<typeof useActiveCheckout>, "member">;
 
 const ProjectIconPickerDialog = lazy(() =>
   import("../settings/ProjectIconPickerDialog").then((module) => ({
@@ -46,7 +52,7 @@ export function useSetBotRailProjectHidden() {
 }
 
 /**
- * The right-click menu of a Bot project. `member` is the checkout the page is on, when it is on one.
+ * The right-click menu of a Bot project. `checkout` is what the page is on, for the open project only.
  * Render `projectMenuDialog` once beside whatever opens the menu.
  */
 export function useJeonGuProjectContextMenu() {
@@ -70,15 +76,16 @@ export function useJeonGuProjectContextMenu() {
 
   const startThread = async (
     group: SidebarProjectSnapshot,
-    member: SidebarProjectGroupMember | null,
+    checkout: ActiveCheckout | undefined,
   ) => {
     const [entry] = buildSidebarProjectPickerEntries({
       groups: [group],
       preferredProjectRef: null,
     });
-    const target = member ?? entry?.targetProject ?? group;
+    const target = resolveMenuCheckout(checkout, entry?.targetProject ?? group);
+    if (!target) return;
     const ref = scopeProjectRef(target.environmentId, target.id);
-    const opened = await newThread(member ? ref : readNewThreadProjectRef(ref));
+    const opened = await newThread(checkout ? ref : readNewThreadProjectRef(ref));
     if (!opened) return;
     await router.navigate({
       to: "/draft/$draftId",
@@ -91,7 +98,7 @@ export function useJeonGuProjectContextMenu() {
   const openProjectMenu = async (
     event: MouseEvent,
     group: SidebarProjectSnapshot,
-    member: SidebarProjectGroupMember | null = null,
+    checkout?: ActiveCheckout,
   ) => {
     event.preventDefault();
     event.stopPropagation();
@@ -99,14 +106,15 @@ export function useJeonGuProjectContextMenu() {
     const source = contextMenuSourceOf(event);
     const api = readLocalApi();
     if (!api) return;
+    const place = resolveMenuCheckout(checkout, group);
     const canEdit = group.memberProjects.every((m) =>
       readEnvironmentScope(m.environmentId, AuthOrchestrationOperateScope),
     );
     const clicked = await settlePromise(() =>
       api.contextMenu.show(
         [
-          { id: "new-thread", label: "New thread" },
-          { id: "copy-path", label: "Copy path" },
+          { id: "new-thread", label: "New thread", disabled: !place },
+          { id: "copy-path", label: "Copy path", disabled: !place },
           ...(canPinProjectGroup(group)
             ? [
                 group.pinned
@@ -125,10 +133,10 @@ export function useJeonGuProjectContextMenu() {
     if (clicked._tag === "Failure") return;
     switch (clicked.value) {
       case "new-thread":
-        void startThread(group, member);
+        void startThread(group, checkout);
         return;
       case "copy-path":
-        copyPathToClipboard((member ?? group).workspaceRoot);
+        if (place) copyPathToClipboard(place.workspaceRoot);
         return;
       case "pin":
       case "unpin":
