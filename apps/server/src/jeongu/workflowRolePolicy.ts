@@ -2,6 +2,7 @@ import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { WorkflowEnforcementStatus } from "@t3tools/contracts/workflow";
 import { WorkflowRolePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -199,7 +200,7 @@ const makeStore = Effect.gen(function* () {
     sql<Row>`SELECT policy_json FROM jeongu_workflow_role_policies WHERE thread_id = ${t}`;
   const getConsultation = Effect.fn("WorkflowRolePolicyStore.getConsultation")(
     function* (t: ThreadId) {
-      const [row] = yield* read(t);
+      const [row] = yield* NodeSqliteClient.readOnly(read(t));
       return row && (yield* decodeConsultation(row.policy_json)).setupConsultation;
     },
     Effect.mapError(storeError(READ_POLICY_ERROR)),
@@ -241,7 +242,7 @@ const makeStore = Effect.gen(function* () {
     /** A project's newest consultations whose threads still exist. */
     listConsultations: Effect.fn("WorkflowRolePolicyStore.listConsultations")(
       function* (projectId: ProjectId) {
-        const rows = yield* sql<{
+        const rows = yield* NodeSqliteClient.readOnly(sql<{
           readonly thread_id: string;
           readonly created_at: string;
           readonly advisory: number;
@@ -251,7 +252,7 @@ const makeStore = Effect.gen(function* () {
         JOIN orchestration_v2_projection_threads AS t
           ON t.thread_id = p.thread_id AND t.deleted_at IS NULL
         WHERE json_extract(p.policy_json, '$.setupConsultation.projectId') = ${projectId}
-        ORDER BY p.created_at DESC, p.thread_id DESC LIMIT 20`;
+        ORDER BY p.created_at DESC, p.thread_id DESC LIMIT 20`);
         return rows.map((row) => ({
           threadId: ThreadId.make(row.thread_id),
           projectId,
@@ -289,6 +290,7 @@ const makeStore = Effect.gen(function* () {
     }),
     get: Effect.fn("WorkflowRolePolicyStore.get")(function* (t: ThreadId) {
       const [row] = yield* read(t).pipe(
+        NodeSqliteClient.readOnly,
         Effect.catchTags({
           SqlError: (cause) =>
             Effect.fail(new WorkflowRolePolicyError({ reason: READ_POLICY_ERROR, cause })),
