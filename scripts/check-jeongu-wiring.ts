@@ -22,9 +22,8 @@ const DEFERRED_OR_SIBLING_OWNED = [
   "StandingRulesService.ts:layer",
   "botDraftDelivery.ts:BotDraftCandidate",
   "botDraftDelivery.ts:sealBotDraftCandidate",
+  "botDraftDelivery.ts:applyVerifiedBotDraft",
   "botDraftDeliveryLog.ts:BotDraftDeliveryResult",
-  "botDraftDeliveryLog.ts:shaOrUnsafe",
-  "botDraftDeliveryLog.ts:Delivery",
 ];
 
 export function checkJeonGuWiring() {

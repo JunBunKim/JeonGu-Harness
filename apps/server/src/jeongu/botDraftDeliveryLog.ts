@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 
 import { hashFileStreaming } from "./workflowReview.ts";
+import { getFsErrorCode } from "./workflowRoomLog.ts";
 import { stagingFsInternals as S } from "./workflowStagingFs.ts";
 import * as C from "./workflowStagingPromoteCore.ts";
 import * as Ops from "./workflowStagingPromoteOps.ts";
@@ -155,6 +156,11 @@ export class Delivery {
       backupPath,
     });
     const rolledBack = undoing ? this.rolledBackPath(target) : null;
+    for (const rel of [backupRelPath, rolledBack]) {
+      const stuck = rel === null ? null : await this.finishMove(rel, targetPath);
+      if (stuck !== null)
+        return { state: target.state, files: [problem("changed_after_delivery_began", stuck)] };
+    }
     const live = await shaOrUnsafe(root, targetPath);
     const backup = backupRelPath === null ? null : await shaOrUnsafe(root, backupRelPath);
     const backupOk = prior === null || backup === prior;
@@ -188,5 +194,21 @@ export class Delivery {
     const placed: C.PromoteTarget = { s: String(index), d, h, st: 2 };
     if (own) placed.own = own.copied ? [own.ino, this.snapName, 1] : [own.ino, this.snapName];
     return C.ownsPromotedDst(this.root, NodePath.join(this.root, this.runDir), placed);
+  }
+
+  /** Completes a move that a crash cut short. Returns the held file's path when it can't be. */
+  private async finishMove(rel: string, targetPath: string) {
+    const hold = C.backupHoldRel(rel);
+    const held = await Ops.lstatIn(this.root, hold);
+    if (held === null) return null;
+    const isMoved = C.inoKey(held) === C.inoKey(await Ops.lstatIn(this.root, rel));
+    if (!isMoved && (await shaOrUnsafe(this.root, targetPath)) !== null) return hold;
+    try {
+      await C.mvInRoot(this.root, rel, NodePath.join(this.root, targetPath));
+      return null;
+    } catch (e) {
+      if (S.isTeamErr(e) || getFsErrorCode(e) === "EEXIST") return hold;
+      throw e;
+    }
   }
 }
