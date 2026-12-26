@@ -8,7 +8,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { jsonText } from "../workflows/WorkflowStore.ts";
-import { step, stop, tags, title, workflow } from "../workflows/workflow.ts";
+import { RunContext, step, stop, tags, title, workflow } from "../workflows/workflow.ts";
 import { agent, ask } from "../workflows/workflowAgent.ts";
 import {
   checkRound,
@@ -36,6 +36,11 @@ const MAX_ROUNDS = 5;
 const ANSWER_WITHIN = "7 days";
 
 const MakerReply = Schema.Struct({ summary: Schema.String });
+const ThreadHandle = Schema.Struct({
+  runId: Schema.String,
+  threadId: Schema.String,
+  environment: Schema.optional(Schema.String),
+});
 const MissionResult = Schema.Struct({
   summary: Schema.String,
   files: Schema.Array(Schema.String),
@@ -157,6 +162,7 @@ export const botMission = workflow(
   },
   Effect.fnUntraced(function* (mission: BotMission, run: { readonly id: string }) {
     const { projectRoot, settings } = mission;
+    const context = yield* RunContext;
     const host = Option.getOrThrow(yield* Effect.serviceOption(BotMissionHost));
     yield* title(mission.prompt.slice(0, 72));
     yield* tags(["bot:coordinator", "now:coordinator"]);
@@ -203,7 +209,12 @@ export const botMission = workflow(
         ).pipe(Effect.orDie),
       );
       if (thread === undefined) {
-        const bound = yield* Effect.orDie(bindWarmMakerThread(draft.thread));
+        // Kept as a step's result: nothing before a delivery may ask for these records again.
+        const bound = yield* step(
+          "bind-thread",
+          { returns: ThreadHandle },
+          bindWarmMakerThread(draft.thread).pipe(Effect.provideService(RunContext, context)),
+        );
         thread = bound;
         yield* step(
           "link-thread",
@@ -280,7 +291,11 @@ export const botMission = workflow(
         const problem = yield* step(
           `approver-r${round}-${asking}`,
           { returns: Schema.NullOr(Schema.String) },
-          host.deliveryProblem(mission, sessionId),
+          host.deliveryProblem(
+            mission,
+            sessionId,
+            review.items.map(({ targetPath = "" }) => targetPath),
+          ),
         );
         if (problem !== null || decision.value.humanSessionVerified !== true) {
           notice = `Not applied. ${problem ?? "Only a person can approve."} `;

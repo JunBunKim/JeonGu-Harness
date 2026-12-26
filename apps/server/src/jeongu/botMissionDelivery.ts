@@ -36,7 +36,7 @@ const bindingOf = ({ environmentId, projectId, canonicalProjectRoot }: BotMissio
 const STOPPED: Record<StopReason, string> = {
   candidate_mismatch: "This is not the draft that was reviewed.",
   not_authorized:
-    "The approval no longer counts: bots were turned off, the project moved, the mission was cancelled, or the approving device lost its permission.",
+    "The approval no longer counts: bots were turned off, the project moved, the mission was cancelled, another project now owns one of its folders, or the approving device lost its permission.",
   check_files_changed:
     "The check files changed after this mission started. Accept the team again in Setup, then start a new mission.",
   audit_missing: "There is no record of a passing check and review for this exact draft.",
@@ -92,6 +92,7 @@ export const deliverRound = Effect.fn("botMission.deliverRound")(function* (
   const { candidate, revisionHash } = sealed;
   const { round, attempt, sessionId } = approval;
   const entry = underWay(run.runId);
+  const targetPaths = candidate.targets.map(({ targetPath }) => targetPath);
   const isActive = Effect.map(run.store.run(run.runId), (row) => row?.status !== "cancelled");
   const verifyAudit = Effect.fnUntraced(function* (candidateHash: string) {
     const audits = yield* run.listStepAudits;
@@ -135,7 +136,7 @@ export const deliverRound = Effect.fn("botMission.deliverRound")(function* (
           Effect.orDie(
             Effect.zipWith(
               isActive,
-              host.deliveryProblem(binding, sessionId),
+              host.deliveryProblem(binding, sessionId, targetPaths),
               (active, problem) => active && problem === null,
             ),
           ),

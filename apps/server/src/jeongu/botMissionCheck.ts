@@ -18,7 +18,7 @@ import { claimCheckLaunch, listDraft, roundDir } from "./botMissionFiles.ts";
 import type { BotMission } from "./botMissionInput.ts";
 import { computeReviewRevisionHash } from "./workflowReview.ts";
 import { RoomDomainError } from "./workflowRoomLog.ts";
-import { runGatedCritic } from "./workflowTeamHelpers.ts";
+import { CriticVerdictSchema, runGatedCritic } from "./workflowTeamHelpers.ts";
 
 type Maker = BotTeamSettings["makers"][number];
 type Host = BotMissionHost["Service"];
@@ -43,11 +43,17 @@ const CheckOutcome = Schema.Struct({
   detail: Schema.String,
 });
 export type CheckOutcome = typeof CheckOutcome.Type;
+const OutcomeJson = Schema.fromJsonString(CheckOutcome);
+const encodeOutcome = Schema.encodeEffect(OutcomeJson);
+const decodeOutcome = Schema.decodeEffect(OutcomeJson);
 
 const Reviewer = Schema.Struct({
-  instanceId: Schema.String,
-  model: Schema.String,
-  options: Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.String })),
+  makerFamily: Schema.String,
+  model: Schema.Struct({
+    instanceId: Schema.String,
+    model: Schema.String,
+    options: Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.String })),
+  }),
 });
 
 const SEAL_PROBLEMS: Record<string, string> = {
@@ -132,8 +138,13 @@ export const checkRound = Effect.fn("botMission.checkRound")(function* (
     name,
     { returns: CheckOutcome },
     Effect.gen(function* () {
-      const record = (exitCode: number | null, mutatedDuringCheck: boolean) =>
-        run.recordStepAudit({
+      // One row holds the whole result, so it is either all there after a restart or not at all.
+      const settle = Effect.fnUntraced(function* (
+        result: CheckOutcome,
+        exitCode: number | null,
+        mutatedDuringCheck: boolean,
+      ) {
+        yield* run.recordStepAudit({
           runId: run.runId,
           stepName: name,
           role: "cli",
@@ -142,17 +153,21 @@ export const checkRound = Effect.fn("botMission.checkRound")(function* (
           excludedFamily: null,
           readOnly: false,
           threadInherited: false,
-          structuredVerdictJson: null,
+          structuredVerdictJson: yield* encodeOutcome(result),
           checkedRevisionHash: mutatedDuringCheck ? null : sealed.revisionHash,
           mutatedDuringCheck,
           exitCode,
         });
+        return result;
+      });
       // Read first: once the mark below is made, this attempt never gets another try.
       const nestedProjectRoots = yield* host.projectRoots;
       if (!(yield* claimCheckLaunch(projectRoot, run.runId, round, attempt))) {
-        yield* record(null, false);
+        // It may have ended just before the restart. Its recorded result then stands.
+        const recorded = (yield* run.listStepAudits).find((row) => row.stepName === name);
+        if (recorded) return yield* decodeOutcome(recorded.structuredVerdictJson ?? "");
         const detail = "The check was interrupted before it finished. Use Recheck to run it again.";
-        return { outcome: "did_not_finish" as const, detail };
+        return yield* settle({ outcome: "did_not_finish", detail }, null, false);
       }
       const { outcome, exitCode, detail, draftDigest } = yield* host.runCheck({
         projectRoot,
@@ -164,10 +179,13 @@ export const checkRound = Effect.fn("botMission.checkRound")(function* (
         nestedProjectRoots,
       });
       const isStale = draftDigest !== "" && draftDigest !== sealed.draftDigest;
-      yield* record(exitCode, isStale || (outcome === "failed" && exitCode === 0));
-      return isStale
-        ? { outcome: "out_of_date" as const, detail: "The draft changed after it was handed in." }
-        : { outcome, detail };
+      return yield* settle(
+        isStale
+          ? { outcome: "out_of_date", detail: "The draft changed after it was handed in." }
+          : { outcome, detail },
+        exitCode,
+        isStale || (outcome === "failed" && exitCode === 0),
+      );
     }),
   );
 });
@@ -183,42 +201,55 @@ export const reviewRound = Effect.fn("botMission.reviewRound")(function* (
   attempt: number,
 ) {
   const run = yield* RunContext;
-  const makers = (yield* run.listStepAudits).filter((row) => row.role === "maker");
-  const makerFamily = makers.at(-1)?.executedFamily ?? "claude";
-  const name = criticStepName(round, attempt);
-  const model = yield* step(
+  const files = sealed.candidate.targets.map((t) => `- ${t.stagedPath} (for ${t.targetPath})`);
+  const critic = {
+    project: projectId,
+    coverage: reviewCoverage(projectRoot, sealed),
+    brief: [
+      "Review these draft files against the request. Read them yourself and judge only what they say. Answer `pass` only if they do what was asked and you found nothing wrong, `warn` for smaller problems and `fail` for serious ones.",
+      `The request:\n${request}`,
+      `The draft files, not yet in the project:\n${files.join("\n")}`,
+      `The project's check command passed on them:\n${check.detail.slice(0, 1_000)}`,
+    ].join("\n\n"),
+  };
+  // The gate reads live records, so it is a step: a replay on the way to a half-done delivery must
+  // get there even when they are gone.
+  const { makerFamily, model } = yield* step(
     `reviewer-r${round}-a${attempt}`,
     { returns: Reviewer },
     Effect.gen(function* () {
-      const model = withEffort(settings.reviewer.model ?? (yield* host.defaultReviewer));
-      yield* assertDifferentFamily(makerFamily, model).pipe(
+      const makers = (yield* run.listStepAudits).filter((row) => row.role === "maker");
+      const makerFamily = makers.at(-1)?.executedFamily ?? "claude";
+      const chosen = withEffort(settings.reviewer.model ?? (yield* host.defaultReviewer));
+      yield* assertDifferentFamily(makerFamily, chosen).pipe(
         Effect.mapError((cause) => new RoomDomainError({ problem: cause.reason, cause })),
       );
-      const options = (model.options ?? []) as ReadonlyArray<{ id: string; value: unknown }>;
-      return { ...model, options: options.map(({ id, value }) => ({ id, value: String(value) })) };
+      const checks = [{ stepName: checkStepName(round, attempt) }];
+      const gate = yield* runGatedCritic({
+        checks,
+        makerFamily,
+        critic: { ...critic, model: chosen },
+      }).pipe(Effect.provideService(RunContext, run));
+      if (gate.skipped)
+        return yield* new RoomDomainError({ problem: "The check did not pass, so no review ran." });
+      const options = (chosen.options ?? []) as ReadonlyArray<{ id: string; value: unknown }>;
+      const model = {
+        ...chosen,
+        options: options.map(({ id, value }) => ({ id, value: String(value) })),
+      };
+      return { makerFamily, model };
     }),
   );
-  const files = sealed.candidate.targets.map((t) => `- ${t.stagedPath} (for ${t.targetPath})`);
-  const critic = yield* runGatedCritic({
-    checks: [{ stepName: checkStepName(round, attempt) }],
-    makerFamily,
-    critic: {
-      project: projectId,
-      model,
-      coverage: reviewCoverage(projectRoot, sealed),
-      brief: [
-        "Review these draft files against the request. Read them yourself and judge only what they say. Answer `pass` only if they do what was asked and you found nothing wrong, `warn` for smaller problems and `fail` for serious ones.",
-        `The request:\n${request}`,
-        `The draft files, not yet in the project:\n${files.join("\n")}`,
-        `The project's check command passed on them:\n${check.detail.slice(0, 1_000)}`,
-      ].join("\n\n"),
-    },
-    invoke: (launch) => agent(name, launch),
-  }).pipe(Effect.orDie);
-  if (critic.skipped || critic.result === undefined) return null;
-  return critic.result.value;
+  const { value } = yield* agent(criticStepName(round, attempt), {
+    ...critic,
+    model,
+    excludeFamily: makerFamily,
+    rolePolicy: { readOnly: true, allowDelegation: false, allowWorkflowControl: false },
+    returns: CriticVerdictSchema,
+  });
+  return value;
 });
-export type CriticVerdict = NonNullable<Effect.Success<ReturnType<typeof reviewRound>>>;
+export type CriticVerdict = typeof CriticVerdictSchema.Type;
 
 /** The card's rows. The server fills in each row's status from its own records. */
 export const reviewChecks = (
