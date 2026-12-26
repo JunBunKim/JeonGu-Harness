@@ -575,6 +575,7 @@ export default defineConfig({
       "t3code/no-workflow-human-approval-writes": "error",
       "t3code/no-raw-mcp-registration": "error",
       "t3code/no-real-time-wait-in-tests": "error",
+      "t3code/no-tautological-test-assertions": "error",
       "t3code/no-test-in-loop": "error",
       "t3code/no-test-timeout-or-unreasoned-skip": "error",
       "t3code/no-rpc-permission-bypass": ["error", { allowRawClientAccess: true }],
