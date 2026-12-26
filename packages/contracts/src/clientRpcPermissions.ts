@@ -109,6 +109,12 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.workflowsSaveDefinition]: AuthTerminalOperateScope,
   [WS_METHODS.workflowsDeleteDefinition]: AuthTerminalOperateScope,
   [WS_METHODS.workflowsApplyTeamBlueprint]: AuthTerminalOperateScope,
+  // Accepting trusts a command this computer then runs.
+  [WS_METHODS.workflowsAcceptBotTeam]: AuthTerminalOperateScope,
+  [WS_METHODS.workflowsSetBotPaused]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workflowsStartSetupConsultation]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workflowsAllowSetupAdvisory]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workflowsAnswerTeamSetupProposal]: AuthTerminalOperateScope,
   [WS_METHODS.workflowsRetireBot]: AuthTerminalOperateScope,
   [WS_METHODS.workflowsRestoreRetiredBot]: AuthTerminalOperateScope,
   // Force stop kills agent processes, as Stop on a terminal does.

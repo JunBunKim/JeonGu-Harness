@@ -55,6 +55,7 @@ import {
 } from "./WorkflowStepCard";
 import { WORKFLOW_TONE_CLASS, WorkflowChip } from "./WorkflowsScreen";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
+import { WorkflowReviewChecks } from "./WorkflowReviewChecks";
 import { WorkflowTimeline } from "./WorkflowTimeline";
 import { useWorkflowRunAnswers } from "./useWorkflowRunAnswers";
 import { workflowAnswerKey, type WorkflowAnswerNote } from "./workflowRunAnswers";
@@ -80,7 +81,7 @@ function AnswerNotes(props: {
   return (
     <>
       {note.attempts.map((attempt) => {
-        const { outcome, notice } = attempt;
+        const { label, outcome, notice } = attempt;
         const { choice, reason, submission } = attempt.input;
         return (
           <View key={JSON.stringify([choice, reason])} className="gap-1">
@@ -88,7 +89,7 @@ function AnswerNotes(props: {
               {m(unrecordedText(outcome))}
             </Text>
             <Text selectable className="text-sm text-foreground">
-              {reason === undefined ? choice : `${choice}: ${reason}`}
+              {reason === undefined ? label : `${label}: ${reason}`}
             </Text>
             {notice && (
               <Text className="text-sm text-foreground-secondary">
@@ -179,6 +180,7 @@ function QuestionCard(props: {
             <ReviewProject environmentId={props.environmentId} folder={props.projectFolder} />
           )}
           <Text className="text-sm text-foreground-secondary">{review.summary}</Text>
+          <WorkflowReviewChecks checks={review.checks} revisionHash={view.revisionHash} />
           {review.items.map((item) => (
             <Text key={item.id} className="font-mono text-xs text-foreground">
               {item.pathSafe ? item.path : gt`[Unsafe path] ${{ path: item.path }}`}
@@ -208,13 +210,21 @@ function QuestionCard(props: {
         {view.choices.map((choice, index) => (
           <View key={choice.value} className="gap-1">
             <Button
-              label={choice.value}
+              label={choice.label ?? choice.value}
+              accessibilityHint={choice.disabledReason ?? undefined}
               tone={index === 0 ? "primary" : "secondary"}
               fullWidth
-              disabled={!canAnswer || (busy !== null && busy !== choice.value)}
+              disabled={
+                !canAnswer ||
+                Boolean(choice.disabledReason) ||
+                (busy !== null && busy !== choice.value)
+              }
               loading={busy === choice.value}
               onPress={() => void choose(choice)}
             />
+            {!choice.disabledReason ? null : (
+              <Text className="text-xs text-foreground-secondary">{choice.disabledReason}</Text>
+            )}
             {choice.description === null ? null : (
               <Text className="text-xs text-foreground-muted">{choice.description}</Text>
             )}

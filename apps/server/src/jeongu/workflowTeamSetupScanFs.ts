@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { redactSecrets } from "@t3tools/shared/sensitiveContent";
 import {
   appendMissingGitignoreEntries,
   ARCHIVE_ID_PATTERN,
@@ -88,6 +89,8 @@ export const walkPath = async (realRoot: string, rel: string, createDirs: boolea
     if (!isLast && !st.isDirectory()) throw setupFsFail(`Non-directory ancestor in "${rel}".`);
     const real = contained(await fsP.realpath(cur));
     if (isLast) return { abs: real, exists: true as const, stat: st };
+    // A missing leaf then keeps its parents' true names, not a Windows short one.
+    cur = real;
   }
   return { abs: cur, exists: false as const, stat: null };
 };
@@ -244,8 +247,9 @@ export async function scanWorkspaceSetupFs(workspaceRoot: string) {
       continue;
     }
     for (const line of doc.text.split(/\r?\n/)) {
-      const clean = line.trim();
-      if (!clean) continue;
+      if (!HOLD_RE.test(line)) continue;
+      // Before the cut below, which could leave a secret without the start that gives it away.
+      const clean = redactSecrets(line.trim());
       const match = HOLD_RE.exec(clean);
       if (!match) continue;
       const entry = `${label} (candidate): ${excerptAroundMatch(clean, match.index, match[0].length)}`;
@@ -407,7 +411,10 @@ export async function scanWorkspaceSetupFs(workspaceRoot: string) {
     isGitRepo,
     missingGitignoreEntries,
     hasDecisionsMd: decisionsRes.kind !== "missing",
-    decisionsExcerpt: decisionsRes.kind === "ok" ? decisionsRes.text.trim().slice(0, 600) : null,
+    decisionsExcerpt:
+      decisionsRes.kind === "ok"
+        ? redactSecrets(decisionsRes.text.trim().slice(0, 8_000)).slice(0, 600)
+        : null,
     activeHolds: holds,
     scanWarnings,
     detectedCheckers,

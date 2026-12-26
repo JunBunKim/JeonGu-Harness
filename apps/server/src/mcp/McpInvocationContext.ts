@@ -182,6 +182,8 @@ export interface McpInvocationScope {
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
    */
   readonly origin?: string | undefined;
+  /** True while the calling thread is a setup consultation; `/mcp` reads it per request. */
+  readonly setupConsultation?: boolean;
   /** False when the calling thread's project is on no forge T3 reads; `/mcp` reads it per request. */
   readonly forge?: boolean;
   /** Set from `t3-tool-exposure` when an ACP client defers optional T3 MCP tools. */
@@ -271,6 +273,13 @@ export const hiddenWhileLinksOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.linkedEnvironments !== false;
+};
+
+/** `McpSchema.EnabledWhen` for the tool that proposes a bot team. No other thread ever sees it. */
+export const setupConsultationsOnly = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread !== undefined && scope.setupConsultation === true;
 };
 
 /** `McpSchema.EnabledWhen` for thread group tools. Discovery only: the handler refuses the call too. */

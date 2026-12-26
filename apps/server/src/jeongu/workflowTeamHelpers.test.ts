@@ -204,7 +204,7 @@ it.live("BU-6a: Coordinator, RunContext-bound Warm Maker, and Gated Critic", () 
   }).pipe(Effect.scoped, Effect.provide(DB));
 });
 
-it.effect("BU-6c: disposable IG E2E proof runs team -> checks -> review -> promote/reject", () => {
+it.effect("BU-6c: disposable IG E2E proof runs team -> checks -> review -> refuse/reject", () => {
   const j = NodePath.join;
   const tmp = NodeFS.realpathSync(NodeFS.mkdtempSync(j(NodeOS.tmpdir(), "bu6c-ig-e2e-")));
   const wf = (p: string, s: string) => (
@@ -374,13 +374,11 @@ it.effect("BU-6c: disposable IG E2E proof runs team -> checks -> review -> promo
           ) {
             return yield* Api.stop("missing-approval");
           }
-          return {
-            promoted: (yield* Api.promoteStagedReviewOutputs({
-              projectRoot: tmp,
-              review: rev3,
-              approvedRevisionHash: r2.value.approvedRevisionHash,
-            })).promoted,
-          };
+          return (yield* Api.promoteStagedReviewOutputs({
+            projectRoot: tmp,
+            review: rev3,
+            approvedRevisionHash: r2.value.approvedRevisionHash,
+          })) as unknown as Schema.Json;
         }
         assert.strictEqual(mode, "reject");
         return yield* Api.archiveRejectedStagingRun({ projectRoot: tmp });
@@ -437,23 +435,29 @@ it.effect("BU-6c: disposable IG E2E proof runs team -> checks -> review -> promo
       const q2 = yield* waitQ(w, a.runId, "review-2");
       yield* w.answer(a.runId, "review-2", { choice: "approve" }, who, revOf(q2));
       const makers = starts.filter((s) => s.runId === a.runId && s.step.startsWith("maker-"));
-      assert.strictEqual(
-        (yield* w.waitFor(a.runId, (r) => r.status === "completed")).status,
-        "completed",
+      const refused = yield* w.waitFor(a.runId, (r) => r.endedAt !== null || r.status === "paused");
+      assert.deepStrictEqual(
+        [refused.status, refused.detail],
+        [
+          "stopped",
+          `JeonGu no longer places Bot drafts in your project. This draft is in .jeongu/bot-staging/${a.runId}.`,
+        ],
       );
       const firstMakerTid = makers[0]?.returnedThreadId;
       assert.isString(firstMakerTid);
       assert.deepStrictEqual(
         [
           rd("drafts/reel-01/caption.md"),
-          rd(`.jeongu/bot-backup/${a.runId}-replaced/drafts/reel-01/caption.md`),
+          rd(`.jeongu/bot-staging/${a.runId}/reel-01/caption.md`),
+          NodeFS.existsSync(j(tmp, ".jeongu/bot-backup")),
           makers.map((m) => m.step),
           makers.map((m) => m.thread),
           starts.some((s) => s.step === "critic-skip"),
         ],
         [
-          "draft-v3",
           "owner-v0",
+          "draft-v3",
+          false,
           ["maker-v1", "maker-v2", "maker-v3"],
           [undefined, firstMakerTid, firstMakerTid],
           false,
@@ -470,7 +474,7 @@ it.effect("BU-6c: disposable IG E2E proof runs team -> checks -> review -> promo
           NodeFS.existsSync(j(tmp, `.jeongu/bot-staging/${b.runId}`)),
           starts.some((s) => s.step === "critic-skip"),
         ],
-        ["completed", "draft-v3", "draft-v2", false, false],
+        ["completed", "owner-v0", "draft-v2", false, false],
       );
     }),
     Effect.forever(TestClock.adjust("1 second")),

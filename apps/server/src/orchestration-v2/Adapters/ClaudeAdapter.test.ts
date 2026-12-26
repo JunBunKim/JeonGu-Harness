@@ -98,6 +98,7 @@ import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
 import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import { TeamSetupToolkit } from "../../mcp/toolkits/teamSetup/tools.ts";
 import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
 import { HomeWidgetToolkit } from "../../mcp/toolkits/homeWidgets/tools.ts";
 import { ThreadToolkit } from "../../mcp/toolkits/thread/tools.ts";
@@ -917,6 +918,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       ...Object.values(PreviewControlsToolkit.tools),
       ...Object.values(HtmlToolkit.tools),
       ...Object.values(MessageToolkit.tools),
+      ...Object.values(TeamSetupToolkit.tools),
     ]
       .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
       .map((tool) => `mcp__t3-code__${tool.name}`)
@@ -2262,6 +2264,48 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         Effect.provideService(HostProcess.HomeDirectory, "C:\\Users\\tester"),
         Effect.provide(layerAdapterTest),
       ),
+  );
+
+  it.effect(
+    "allows t3_propose_team_settings in read-only plan mode while keeping Interrogate denials intact",
+    () =>
+      Effect.gen(function* () {
+        const setup = yield* makeClaudeHarness({
+          runtimePolicy: {
+            runtimeMode: "approval-required",
+            interactionMode: "plan",
+            rolePolicy: { readOnly: true, allowWorkflowControl: false },
+          },
+        });
+        yield* setup.startTurn("Propose a team.");
+        const allowed = yield* setup.claude.requestToolPermission({
+          toolName: "mcp__t3-code__t3_propose_team_settings",
+          toolInput: { summary: "One writer", settings: { version: 1 } },
+          toolUseID: "setup-propose-ok",
+        });
+        assert.equal(allowed?.behavior, "allow");
+        for (const [toolName, toolInput, toolUseID] of [
+          ["Write", { file_path: "src/a.ts", content: "x" }, "setup-write-deny"],
+          ["mcp__t3-code__delegate_task", { task: "x" }, "setup-delegate-deny"],
+        ] as const) {
+          const denied = yield* setup.claude.requestToolPermission({
+            toolName,
+            toolInput: { ...toolInput },
+            toolUseID,
+          });
+          assert.equal(denied?.behavior, "deny");
+        }
+        const ordinaryPlan = yield* makeClaudeHarness({
+          runtimePolicy: { runtimeMode: "approval-required", interactionMode: "plan" },
+        });
+        yield* ordinaryPlan.startTurn("Plan only.");
+        const ordinaryDenied = yield* ordinaryPlan.claude.requestToolPermission({
+          toolName: "mcp__t3-code__t3_propose_team_settings",
+          toolInput: { summary: "Not a setup chat", settings: { version: 1 } },
+          toolUseID: "ordinary-propose-deny",
+        });
+        assert.equal(ordinaryDenied?.behavior, "deny");
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect(
@@ -5764,6 +5808,34 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       );
     }
   });
+
+  it.effect("stores no secret an agent puts in a team settings proposal", () =>
+    Effect.gen(function* () {
+      const secret = `ghp_${"a1B2".repeat(9)}`;
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Set up my team");
+      const direct = {
+        summary: secret,
+        settings: { check: { args: ["--token", secret, "--password=a7~ z9", "--password=z9~"] } },
+      };
+      for (const [id, name, input] of [
+        ["direct", "mcp__t3-code__t3_propose_team_settings", direct],
+        [
+          "indirect",
+          "mcp__t3-code__tool_call",
+          { name: "t3_propose_team_settings", arguments: direct },
+        ],
+      ] as const) {
+        yield* h.claude.emitAndWait(F.assistantToolUse({ id, name, input }));
+        yield* h.claude.emitAndWait(F.toolResult({ toolUseId: id, content: `Refused ${secret}` }));
+      }
+      yield* h.finishTurn("Done");
+      const items = JSON.stringify(h.harness.eventsOf("turn_item.updated"));
+      assert.include(items, "[redacted]");
+      assert.notInclude(items, secret);
+      assert.notMatch(items, /a7~|z9/);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 
   // regression: #15475 late MCP display metadata survives to completion alongside output images
   it.effect("keeps late MCP display metadata and tool output images through completion", () =>

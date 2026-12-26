@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import {
   EnvironmentId,
@@ -8,6 +9,8 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
+import { ProviderOptionSelection } from "./model.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
 export const WorkflowRunStatus = Schema.Literals([
@@ -548,6 +551,34 @@ export const WorkflowSetupTeamBlueprint = Schema.Struct({
 });
 export type WorkflowSetupTeamBlueprint = typeof WorkflowSetupTeamBlueprint.Type;
 
+const BotTeamModel = Schema.Struct({
+  instanceId: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+  // Not `ProviderOptionSelections`: its legacy object form drops values it can't use in silence.
+  options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+});
+
+/** The contents of `team/settings.json`. */
+export const BotTeamSettings = Schema.Struct({
+  version: Schema.Literal(1),
+  coordinator: Schema.Struct({ preset: WorkflowSetupCoordinatorPreset }),
+  makers: Schema.Array(
+    Schema.Struct({
+      ...WorkflowSetupMakerBlueprint.fields,
+      model: Schema.optional(BotTeamModel),
+    }),
+  ),
+  check: Schema.Struct({
+    mode: Schema.Literals(["scoped_copy", "git_worktree", "direct_draft"]),
+    command: Schema.String,
+    args: Schema.Array(Schema.String),
+    files: Schema.Array(Schema.String),
+    roots: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  reviewer: Schema.Struct({ enabled: Schema.Boolean, model: Schema.optional(BotTeamModel) }),
+});
+export type BotTeamSettings = typeof BotTeamSettings.Type;
+
 export const WorkflowScanWorkspaceForSetupInput = Schema.Struct({
   projectId: ProjectId,
 });
@@ -613,9 +644,142 @@ export const WorkflowApplyTeamBlueprintResult = Schema.Struct({
 });
 export type WorkflowApplyTeamBlueprintResult = typeof WorkflowApplyTeamBlueprintResult.Type;
 
+export const BotTeamCheckFile = Schema.Struct({ path: Schema.String, sha256: Schema.String });
+export type BotTeamCheckFile = typeof BotTeamCheckFile.Type;
+
+/** Whether a project's live team is what a person accepted on this computer, paused bots aside. */
+export const BotTeamVerification = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("none"), revision: Schema.String }),
+  Schema.Struct({
+    status: Schema.Literal("changed"),
+    reasons: Schema.Array(Schema.String),
+    revision: Schema.String,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("accepted"),
+    settings: BotTeamSettings,
+    checkFiles: Schema.Array(BotTeamCheckFile),
+    revision: Schema.String,
+  }),
+]);
+export type BotTeamVerification = typeof BotTeamVerification.Type;
+
+export const WorkflowInspectBotTeamInput = Schema.Struct({
+  projectId: ProjectId,
+  /** Settings a person may accept next. Raw, like the ones to accept below. */
+  settings: Schema.optional(Schema.Unknown),
+});
+export type WorkflowInspectBotTeamInput = typeof WorkflowInspectBotTeamInput.Type;
+
+export const WorkflowInspectBotTeamResult = Schema.Struct({
+  verification: BotTeamVerification,
+  /** The proposed settings' check files, to show and send back when accepting. */
+  checkFiles: Schema.Array(BotTeamCheckFile),
+  /** Why the proposed settings can't be accepted. */
+  problems: Schema.Array(Schema.String),
+  /** The project's settings at that revision, accepted or not, when they can be read. */
+  liveSettings: Schema.optional(BotTeamSettings),
+});
+export type WorkflowInspectBotTeamResult = typeof WorkflowInspectBotTeamResult.Type;
+
+export const WorkflowAcceptBotTeamInput = Schema.Struct({
+  projectId: ProjectId,
+  /**
+   * `BotTeamSettings`, sent raw: decoding here would drop an unknown field in silence, and the
+   * server refuses one by name.
+   */
+  settings: Schema.Unknown,
+  /** The verification revision that was on screen. */
+  expectedRevision: Schema.String,
+  reviewedCheckFiles: Schema.Array(BotTeamCheckFile),
+});
+export type WorkflowAcceptBotTeamInput = typeof WorkflowAcceptBotTeamInput.Type;
+
+export const WorkflowSetBotPausedInput = Schema.Struct({
+  projectId: ProjectId,
+  botId: Schema.String,
+  paused: Schema.Boolean,
+});
+export type WorkflowSetBotPausedInput = typeof WorkflowSetBotPausedInput.Type;
+
+export const WorkflowSetBotPausedResult = Schema.Struct({
+  botId: Schema.String,
+  paused: Schema.Boolean,
+});
+export type WorkflowSetBotPausedResult = typeof WorkflowSetBotPausedResult.Type;
+
+/** Starts a read-only chat that designs a project's bot team. */
+export const WorkflowStartSetupConsultationInput = Schema.Struct({
+  projectId: ProjectId,
+  prompt: Schema.optional(Schema.String),
+  /** Left out, the server picks a Claude account, where it enforces read-only itself. */
+  modelSelection: Schema.optional(ModelSelection),
+  /** The person agreed to a provider that can't fully enforce read-only. */
+  allowAdvisoryReadOnly: Schema.optional(Schema.Boolean),
+});
+export type WorkflowStartSetupConsultationInput = typeof WorkflowStartSetupConsultationInput.Type;
+
+export const WorkflowSetupConsultationThread = Schema.Struct({ threadId: ThreadId });
+
+export const SetupConsultationSummary = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  createdAt: Schema.String,
+  allowAdvisoryReadOnly: Schema.Boolean,
+});
+export type SetupConsultationSummary = typeof SetupConsultationSummary.Type;
+
+/**
+ * A team an agent proposed in a setup chat, as shown there. It rides on a `system_notice`, so a
+ * build without it shows the notice's text. Only a person's session answers it.
+ */
+export const TeamSetupProposal = Schema.Struct({
+  proposalId: Schema.String,
+  /** A fork shows this card too, but only this thread can answer it. */
+  originatingThreadId: ThreadId,
+  projectId: ProjectId,
+  summary: Schema.String,
+  /** The settings in the project now. `null` when it has none, or none that can be read. */
+  beforeSettings: Schema.NullOr(BotTeamSettings),
+  proposedSettings: BotTeamSettings,
+  enforcementBadges: Schema.Array(
+    Schema.Struct({
+      botId: Schema.String,
+      name: Schema.String,
+      tier: WorkflowEnforcementTier,
+      label: Schema.String,
+      detail: Schema.String,
+    }),
+  ),
+  /** Set when the check may never look at the draft. Show it prominently. */
+  directDraftWarning: Schema.NullOr(Schema.String),
+  checkFiles: Schema.Array(BotTeamCheckFile),
+  expectedRevision: Schema.String,
+  status: Schema.Literals(["pending", "accepted", "declined", "superseded"]),
+  supersededByProposalId: Schema.optional(Schema.String),
+});
+export type TeamSetupProposal = typeof TeamSetupProposal.Type;
+
+export const WorkflowAnswerTeamSetupProposalInput = Schema.Struct({
+  originatingThreadId: ThreadId,
+  projectId: ProjectId,
+  proposalId: Schema.String,
+  action: Schema.Literals(["accept", "decline"]),
+  /** The card's own `expectedRevision`, as it was on screen. */
+  expectedRevision: Schema.String,
+});
+export type WorkflowAnswerTeamSetupProposalInput = typeof WorkflowAnswerTeamSetupProposalInput.Type;
+
+export const WorkflowAnswerTeamSetupProposalResult = TeamSetupProposal.mapFields(
+  Struct.pick(["status"]),
+);
+
+export const WorkflowListSetupConsultationsInput = Schema.Struct({ projectId: ProjectId });
+
 export const WorkflowRetireBotInput = Schema.Struct({
   projectId: ProjectId,
   botId: Schema.String,
+  /** Ignored: workflow files stay as they are. The legacy Setup form still sends it. */
   archiveWorkflow: Schema.optional(Schema.Boolean),
 });
 export type WorkflowRetireBotInput = typeof WorkflowRetireBotInput.Type;
@@ -631,6 +795,7 @@ export type WorkflowRetireBotResult = typeof WorkflowRetireBotResult.Type;
 export const WorkflowRestoreRetiredBotInput = Schema.Struct({
   projectId: ProjectId,
   archiveId: Schema.String,
+  /** Ignored, like `archiveWorkflow`. */
   restoreWorkflow: Schema.optional(Schema.Boolean),
 });
 export type WorkflowRestoreRetiredBotInput = typeof WorkflowRestoreRetiredBotInput.Type;

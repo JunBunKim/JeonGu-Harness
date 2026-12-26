@@ -102,9 +102,14 @@ export function resolveReviewCheckProvenance(
   const selfClaim = { ...evidence, provenance: "self_claim" as const, status: check.status };
   if (row === undefined) return selfClaim;
   if (row.role === "cli") {
-    return row.exitCode === null
-      ? selfClaim
-      : ({ ...evidence, provenance: "cli", status: row.exitCode === 0 ? "pass" : "fail" } as const);
+    // The server ran it, or knows why it could not. Only an exit code of its own can say "pass".
+    const passed = row.exitCode === 0 && row.mutatedDuringCheck !== true;
+    const unfinished = row.exitCode === null && check.status === "warn";
+    return {
+      ...evidence,
+      provenance: "cli",
+      status: passed ? "pass" : unfinished ? "warn" : "fail",
+    } as const;
   }
   if (row.role !== "critic" || !row.readOnly || row.threadInherited) return selfClaim;
   const criticFamily = canonicalFamily(row.executedFamily);

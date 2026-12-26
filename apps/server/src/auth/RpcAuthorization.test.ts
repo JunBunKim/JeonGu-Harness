@@ -120,16 +120,24 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.workflowsRehashQuestion,
       WS_METHODS.workflowsStart,
       WS_METHODS.workflowsAppendRoomNote,
+      WS_METHODS.workflowsSetBotPaused,
+      WS_METHODS.workflowsStartSetupConsultation,
+      WS_METHODS.workflowsAllowSetupAdvisory,
       WS_METHODS.workflowsResume,
       WS_METHODS.workflowsCancel,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
-    expect(requiredScopeForRpcMethod(WS_METHODS.workflowsScanWorkspaceForSetup)).toBe(
-      AuthFilesystemReadScope,
-    );
+    for (const method of [
+      WS_METHODS.workflowsScanWorkspaceForSetup,
+      WS_METHODS.workflowsInspectBotTeam,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthFilesystemReadScope);
+    }
     for (const method of [
       WS_METHODS.workflowsApplyTeamBlueprint,
+      WS_METHODS.workflowsAcceptBotTeam,
+      WS_METHODS.workflowsAnswerTeamSetupProposal,
       WS_METHODS.workflowsRetireBot,
       WS_METHODS.workflowsRestoreRetiredBot,
     ]) {
@@ -193,6 +201,50 @@ describe("RPC scope middleware", () => {
     }),
   );
 });
+
+it.effect("refuses to accept, retire or restore bots with an agent session's widest scopes", () =>
+  Effect.gen(function* () {
+    const tested = [
+      WS_METHODS.workflowsAcceptBotTeam,
+      WS_METHODS.workflowsAnswerTeamSetupProposal,
+      WS_METHODS.workflowsRetireBot,
+      WS_METHODS.workflowsRestoreRetiredBot,
+    ] as const;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+          !(tested as ReadonlyArray<string>).includes(tag),
+      ),
+    );
+    const handled = () => Effect.die("a refused call reached its handler");
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          group.toLayerHandler(WS_METHODS.workflowsAcceptBotTeam, handled),
+          group.toLayerHandler(WS_METHODS.workflowsAnswerTeamSetupProposal, handled),
+          group.toLayerHandler(WS_METHODS.workflowsRetireBot, handled),
+          group.toLayerHandler(WS_METHODS.workflowsRestoreRetiredBot, handled),
+          RpcAuthorization.layer(mcpClientScopes("full-access")),
+        ),
+      ),
+    );
+    const projectId = ProjectId.make("web");
+    const accept = { projectId, settings: {}, expectedRevision: "", reviewedCheckFiles: [] };
+    const card = { projectId, originatingThreadId: ThreadId.make("t"), proposalId: "p" };
+    const answer = { ...card, action: "accept", expectedRevision: "" } as const;
+    const refusals = yield* Effect.all([
+      Effect.flip(client[WS_METHODS.workflowsAnswerTeamSetupProposal](answer)),
+      Effect.flip(client[WS_METHODS.workflowsAcceptBotTeam](accept)),
+      Effect.flip(client[WS_METHODS.workflowsRetireBot]({ projectId, botId: "writer" })),
+      Effect.flip(client[WS_METHODS.workflowsRestoreRetiredBot]({ projectId, archiveId: "a" })),
+    ]);
+    for (const refusal of refusals)
+      expect(refusal).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthTerminalOperateScope,
+      });
+  }).pipe(Effect.scoped),
+);
 
 it.effect("allows issue reads but requires a source-control grant before commenting", () =>
   Effect.gen(function* () {

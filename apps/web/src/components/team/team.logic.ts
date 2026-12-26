@@ -88,13 +88,6 @@ export function parseBotProfile(text: string, file: string): Bot | BotProfilePro
   };
 }
 
-/** Updates only `paused` in a valid `team/<bot>/profile.json`, preserving all other fields. */
-export function toggleBotProfilePausedJson(rawText: string, paused: boolean): string | null {
-  const parsed = readJson(rawText);
-  if (!isRecord(parsed)) return null;
-  return `${JSON.stringify({ ...parsed, paused }, null, 2)}\n`;
-}
-
 export const isBotProfileProblem = (value: Bot | BotProfileProblem): value is BotProfileProblem =>
   "error" in value;
 

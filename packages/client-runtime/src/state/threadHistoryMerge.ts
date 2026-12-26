@@ -252,7 +252,10 @@ export function mergeOlderHistoryIntoProjection(
           (currentItem.type !== "run_interrupt_request" &&
             currentItem.type !== "approval_request" &&
             currentItem.type !== "user_input_request" &&
-            !(currentItem.type === "system_notice" && currentItem.proposalCard)) ||
+            !(
+              currentItem.type === "system_notice" &&
+              (currentItem.proposalCard ?? currentItem.teamSetupProposal)
+            )) ||
           !isOrchestrationV2TurnItemVisible({
             item: currentItem,
             runs: projection.runs,

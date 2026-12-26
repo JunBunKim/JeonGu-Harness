@@ -462,6 +462,8 @@ import {
   TextGeneratorError,
 } from "./settings.ts";
 import {
+  BotTeamVerification,
+  WorkflowAcceptBotTeamInput,
   WorkflowAnswerInput,
   WorkflowAnswerResult,
   WorkflowAppendRoomNoteInput,
@@ -470,6 +472,8 @@ import {
   WorkflowApplyTeamBlueprintResult,
   WorkflowEnforcementStatus,
   WorkflowGetThreadEnforcementInput,
+  WorkflowInspectBotTeamInput,
+  WorkflowInspectBotTeamResult,
   WorkflowListByTagInput,
   WorkflowListByTagResult,
   WorkflowRehashQuestionInput,
@@ -481,6 +485,14 @@ import {
   WorkflowRetireBotResult,
   WorkflowScanWorkspaceForSetupInput,
   WorkflowScanWorkspaceForSetupResult,
+  SetupConsultationSummary,
+  WorkflowAnswerTeamSetupProposalInput,
+  WorkflowAnswerTeamSetupProposalResult,
+  WorkflowListSetupConsultationsInput,
+  WorkflowSetBotPausedInput,
+  WorkflowSetBotPausedResult,
+  WorkflowSetupConsultationThread,
+  WorkflowStartSetupConsultationInput,
   WorkflowStartInput,
   WorkflowStartResult,
   WorkflowDefinitionChangeResult,
@@ -763,6 +775,13 @@ export const WS_METHODS = {
   workflowsDeleteDefinition: "workflows.deleteDefinition",
   workflowsScanWorkspaceForSetup: "workflows.scanWorkspaceForSetup",
   workflowsApplyTeamBlueprint: "workflows.applyTeamBlueprint",
+  workflowsInspectBotTeam: "workflows.inspectBotTeam",
+  workflowsAcceptBotTeam: "workflows.acceptBotTeam",
+  workflowsSetBotPaused: "workflows.setBotPaused",
+  workflowsStartSetupConsultation: "workflows.startSetupConsultation",
+  workflowsListSetupConsultations: "workflows.listSetupConsultations",
+  workflowsAllowSetupAdvisory: "workflows.allowSetupAdvisory",
+  workflowsAnswerTeamSetupProposal: "workflows.answerTeamSetupProposal",
   workflowsRetireBot: "workflows.retireBot",
   workflowsRestoreRetiredBot: "workflows.restoreRetiredBot",
 
@@ -2774,6 +2793,50 @@ const WsWorkflowsApplyTeamBlueprintRpc = Rpc.make(WS_METHODS.workflowsApplyTeamB
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsInspectBotTeamRpc = Rpc.make(WS_METHODS.workflowsInspectBotTeam, {
+  payload: WorkflowInspectBotTeamInput,
+  success: WorkflowInspectBotTeamResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsAcceptBotTeamRpc = Rpc.make(WS_METHODS.workflowsAcceptBotTeam, {
+  payload: WorkflowAcceptBotTeamInput,
+  success: BotTeamVerification,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsSetBotPausedRpc = Rpc.make(WS_METHODS.workflowsSetBotPaused, {
+  payload: WorkflowSetBotPausedInput,
+  success: WorkflowSetBotPausedResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsStartSetupConsultationRpc = Rpc.make(WS_METHODS.workflowsStartSetupConsultation, {
+  payload: WorkflowStartSetupConsultationInput,
+  success: WorkflowSetupConsultationThread,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsListSetupConsultationsRpc = Rpc.make(WS_METHODS.workflowsListSetupConsultations, {
+  payload: WorkflowListSetupConsultationsInput,
+  success: Schema.Array(SetupConsultationSummary),
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsAllowSetupAdvisoryRpc = Rpc.make(WS_METHODS.workflowsAllowSetupAdvisory, {
+  payload: WorkflowSetupConsultationThread,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsAnswerTeamSetupProposalRpc = Rpc.make(
+  WS_METHODS.workflowsAnswerTeamSetupProposal,
+  {
+    payload: WorkflowAnswerTeamSetupProposalInput,
+    success: WorkflowAnswerTeamSetupProposalResult,
+    error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsWorkflowsRetireBotRpc = Rpc.make(WS_METHODS.workflowsRetireBot, {
   payload: WorkflowRetireBotInput,
   success: WorkflowRetireBotResult,
@@ -3048,6 +3111,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsDeleteDefinitionRpc,
   WsWorkflowsScanWorkspaceForSetupRpc,
   WsWorkflowsApplyTeamBlueprintRpc,
+  WsWorkflowsInspectBotTeamRpc,
+  WsWorkflowsAcceptBotTeamRpc,
+  WsWorkflowsSetBotPausedRpc,
+  WsWorkflowsStartSetupConsultationRpc,
+  WsWorkflowsListSetupConsultationsRpc,
+  WsWorkflowsAllowSetupAdvisoryRpc,
+  WsWorkflowsAnswerTeamSetupProposalRpc,
   WsWorkflowsRetireBotRpc,
   WsWorkflowsRestoreRetiredBotRpc,
   WsScheduledTasksSubscribeRpc,

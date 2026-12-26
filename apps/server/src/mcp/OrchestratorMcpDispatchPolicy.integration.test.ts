@@ -89,7 +89,7 @@ import { PreviewAutomationBroker } from "./PreviewAutomationBroker.ts";
 import { AssetSigner } from "../assets/AssetSigner.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { DeviceService } from "../device/DeviceService.ts";
-import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { ServerEnvironment, ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { EnvironmentThemeService } from "../environmentTheme.ts";
 import { FeedbackStore } from "../feedback/FeedbackStore.ts";
 import { GitManager } from "../git/GitManager.ts";
@@ -820,6 +820,9 @@ const layerProductionMcp = (fixture: PolicyFixture, forwarded: Array<string>) =>
         Layer.mock(PullRequestSyncReactor)({}),
         Layer.mock(RepositoryIdentityResolver)({}),
         layerServerEnvironment,
+        Layer.mock(ServerEnvironmentIdentity)({
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:test")),
+        }),
         Layer.mock(SourceControlRepositoryService)({}),
         Layer.mock(TaskFolders)({}),
         Layer.mock(ThreadImportService)({}),

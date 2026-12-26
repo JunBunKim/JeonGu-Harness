@@ -1,21 +1,16 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
-import { RegistryContext } from "@effect/atom-react";
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
-import { atomCommandFailureMessage, executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import { AuthFilesystemWriteScope } from "@t3tools/contracts/auth";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { ArrowLeftIcon, ChevronRightIcon, PauseIcon, PlayIcon } from "lucide-react";
-import { useContext, useRef, useState, type ReactNode } from "react";
+import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { isElectron } from "../../env";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentThread } from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
 import * as Team from "../team/team.logic";
 import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
@@ -24,6 +19,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
+import { BotLifecycleButtons, BotLifecycleNotice } from "./JeonGuBotLifecycle";
 import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
 import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
@@ -32,6 +28,7 @@ import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
 import { JeonGuSpecialistDirectPanel } from "./JeonGuSpecialistDirectPanel";
 import * as Preview from "./JeonGuSpecialistReadOnlyThread";
 import * as Spec from "./jeonguSpecialistView.logic";
+import { useBotLifecycle } from "./useBotLifecycle";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
 const STATUS_LABEL = { waiting: "Needs you", working: "Working", idle: "Idle" } as const;
@@ -102,7 +99,6 @@ function SpecialistBody(
   const navigate = useNavigate();
   const { environmentId, id: projectId, workspaceRoot: cwd } = p.member;
   const scope = { environmentId, projectId };
-  const registry = useContext(RegistryContext);
   const team = useProjectTeamQuery({ environmentId, cwd });
   const profile = `team/${p.botId}/profile.json`;
   const entry = team.members.find((m) =>
@@ -120,15 +116,9 @@ function SpecialistBody(
   const inspectedTid = target ? ThreadId.make(target) : null;
   const isEarlier = Boolean(inspectedTid && inspectedTid !== currentTid);
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
-  const readFile = (relativePath: string) =>
-    projectEnvironment.readFile({
-      environmentId,
-      input: { cwd, relativePath, allowMissing: true },
-    });
-  const canWrite = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
-  const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
-  const pauseBusyRef = useRef(false);
-  const [pauseUi, setPauseUi] = useState({ busy: false, err: null as string | null });
+  const lifecycle = useBotLifecycle({ environmentId, projectId, onChanged: team.refresh });
+  const setup = { project: p.projectKey, env: environmentId, root: cwd };
+  const setupLink = <Link to="/bots/setup" search={setup} />;
   if (!bot)
     return (
       <>
@@ -144,7 +134,13 @@ function SpecialistBody(
             cls="p-4"
           />
         ) : (
-          <Preview.SpecialistMsg text={`Bot @${p.botId} not found in this workspace.`} pad />
+          <div className="flex flex-col items-start gap-2 p-4">
+            <BotLifecycleNotice lifecycle={lifecycle} />
+            <Preview.SpecialistMsg text={`Bot @${p.botId} is not in this project's team.`} />
+            <Button size="xs" variant="outline" render={setupLink}>
+              Open Setup
+            </Button>
+          </div>
         )}
       </>
     );
@@ -166,32 +162,6 @@ function SpecialistBody(
   const inspect = () => panel.onTabChange("bot");
   const { measure } = panel;
   const measureStage = (stage: HTMLDivElement | null) => (stage ? measure(stage) : undefined);
-  const togglePause = async () => {
-    if (pauseBusyRef.current || !canWrite) return;
-    pauseBusyRef.current = true;
-    setPauseUi({ busy: true, err: null });
-    const finish = (err: string | null) => {
-      pauseBusyRef.current = false;
-      setPauseUi({ busy: false, err });
-    };
-    const read = await executeAtomQuery(registry, readFile(profile), {
-      label: "read bot profile",
-      reportFailure: false,
-      refresh: true,
-    });
-    if (read._tag === "Failure" || read.value.exists === false || read.value.truncated)
-      return finish("Could not read team profile.");
-    if (Team.isBotProfileProblem(Team.parseBotProfile(read.value.contents, profile)))
-      return finish("Profile JSON is invalid; pause aborted.");
-    const next = Team.toggleBotProfilePausedJson(read.value.contents, !bot.paused);
-    if (!next) return finish("Could not update profile JSON.");
-    const input = { cwd, relativePath: profile, contents: next };
-    const res = await writeFile({ environmentId, input });
-    if (res._tag === "Failure") return finish(atomCommandFailureMessage(res));
-    team.refresh();
-    finish(null);
-  };
-
   const heading = (
     <>
       <div className="flex min-w-48 flex-1 items-center gap-2 @max-xl:basis-full">
@@ -221,15 +191,7 @@ function SpecialistBody(
           Needs You
         </Button>
       )}
-      <Button
-        size="xs"
-        variant={bot.paused ? "default" : "outline"}
-        disabled={!canWrite || pauseUi.busy}
-        onClick={() => void togglePause()}
-      >
-        {bot.paused ? <PlayIcon className="size-3.5" /> : <PauseIcon className="size-3.5" />}
-        {bot.paused ? "Resume" : "Pause"}
-      </Button>
+      <BotLifecycleButtons bot={bot} lifecycle={lifecycle} />
       <Button
         size="xs"
         variant="outline"
@@ -243,7 +205,7 @@ function SpecialistBody(
   const conversation = (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-2 sm:p-4">
       {live.error && <Preview.SpecialistErrRow msg={live.error} onRetry={live.refresh} />}
-      {pauseUi.err && <Preview.SpecialistErrRow msg={pauseUi.err} />}
+      <BotLifecycleNotice lifecycle={lifecycle} />
       {!panel.open && (
         <SpecialistSummary
           member={p.member}
@@ -254,6 +216,7 @@ function SpecialistBody(
       )}
       <Preview.JeonGuSpecialistReadOnlyThread
         {...scope}
+        projectKey={p.projectKey}
         threadId={inspectedTid}
         isEarlier={isEarlier}
         onBack={currentTid ? () => setPickedTid(null) : undefined}
@@ -304,8 +267,6 @@ function SpecialistBody(
           threadId={inspectedTid}
           runId={pendingRunId ?? null}
           question={pendingQuestion ?? null}
-          onTogglePause={() => void togglePause()}
-          pauseBusy={pauseUi.busy}
           {...(decide && { onOpenDecide: () => void navigate(decide) })}
         />
       </div>

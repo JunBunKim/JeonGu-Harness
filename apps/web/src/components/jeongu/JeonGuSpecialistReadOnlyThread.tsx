@@ -6,6 +6,7 @@ import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic";
 import { useEnvironmentThread } from "../../state/threads";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { BotThreadLink } from "./JeonGuBotLifecycle";
 
 const CARD = "flex flex-col gap-2 rounded-lg border bg-card p-4";
 const HEAD = "text-xs font-semibold uppercase tracking-wide text-muted-foreground";
@@ -63,6 +64,7 @@ export function SpecialistMsg(p: {
 export function JeonGuSpecialistReadOnlyThread(p: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly projectKey: string;
   readonly threadId: ThreadId | null;
   readonly isEarlier: boolean;
   readonly onBack?: (() => void) | undefined;
@@ -98,7 +100,18 @@ export function JeonGuSpecialistReadOnlyThread(p: {
   return (
     <SpecialistCard
       title={p.isEarlier ? "Earlier thread (read-only)" : "Recent thread activity (read-only)"}
-      right={backBtn}
+      right={
+        <div className="flex flex-wrap items-center gap-1.5">
+          {backBtn}
+          {p.threadId && state.status !== "deleted" && !mismatch && (
+            <BotThreadLink
+              environmentId={p.environmentId}
+              threadId={p.threadId}
+              projectKey={p.projectKey}
+            />
+          )}
+        </div>
+      }
     >
       {!p.threadId ? (
         <SpecialistMsg text="No active thread yet for this bot." />

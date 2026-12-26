@@ -8,7 +8,6 @@ import {
   appendRoomLogLine,
   readBoundedRoomContext,
   readExact,
-  readTeamWorkflowName,
   RoomDomainError,
   serializeRoomLogEntry,
 } from "./workflowRoomLog.ts";
@@ -42,18 +41,7 @@ describe("workflowRoomLog", () => {
     try {
       const rootA = NodePath.join(base, "a");
       const rootB = NodePath.join(base, "b");
-      await NodeFS.promises.mkdir(NodePath.join(rootA, "team"), { recursive: true });
-      await NodeFS.promises.mkdir(NodePath.join(rootB, "team"), { recursive: true });
-
-      // Invalid JSON in team.json raises bounded RoomDomainError without leaking file content.
-      await NodeFS.promises.writeFile(
-        NodePath.join(rootA, "team", "team.json"),
-        '{"secret":"DO_NOT_LEAK"',
-      );
-      const badJson = await expectReject(readTeamWorkflowName(rootA));
-      assert.instanceOf(badJson, RoomDomainError);
-      assert.include((badJson as RoomDomainError).problem, "not valid JSON");
-      assert.notInclude((badJson as RoomDomainError).problem, "DO_NOT_LEAK");
+      for (const root of [rootA, rootB]) await NodeFS.promises.mkdir(root);
 
       // Seed >16 KB multibyte UTF-8 log with unterminated partial line; exact 8,191-byte multilingual record survives.
       const dirA = NodePath.join(rootA, ".jeongu");

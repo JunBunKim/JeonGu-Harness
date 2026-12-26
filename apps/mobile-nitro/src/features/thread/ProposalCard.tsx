@@ -38,7 +38,13 @@ import {
 import { Card, RequestError, RequestNote, RequestOutcome, RequestTitle } from "./RequestCards.tsx";
 
 const OUTER = { paddingLeft: 16, paddingRight: 16, paddingBottom: 12 } as const;
-const BADGE = { padding: 3, paddingLeft: 8, paddingRight: 8, borderWidth: 1 } as const;
+const BADGE = {
+  padding: 3,
+  paddingLeft: 8,
+  paddingRight: 8,
+  borderWidth: 1,
+  flexShrink: 1,
+} as const;
 const ROW = { flexDirection: "row", alignItems: "center", gap: 6 } as const;
 const NO_REPORT = { reportFailure: false } as const;
 const tint = (fg: string) => [colorWithAlpha(fg, 0.16), colorWithAlpha(fg, 0.35), fg] as const;
@@ -50,6 +56,17 @@ const badgeColors = (t: Theme, tone: ProposalGateTone) =>
     error: [t.dangerBackground, t.dangerBorder, t.danger] as const,
     outline: [t.subtle, t.border, t.muted] as const,
   })[tone];
+
+export function StatusBadge(props: { readonly tone: ProposalGateTone; readonly label: string }) {
+  const [background, borderColor, color] = badgeColors(useTheme(), props.tone);
+  return (
+    <View layout={BADGE} style={{ background, borderColor, cornerRadius: 999 }}>
+      <Text fontSize={12} fontWeight="medium" color={color}>
+        {props.label}
+      </Text>
+    </View>
+  );
+}
 
 function ReviewLink({
   id,
@@ -136,7 +153,6 @@ export function ProposalCard({
   const [cardRowId, bodyRowId] = proposalRowIds(item.id);
   const bodyOpen = expanded.has(bodyRowId);
   const gate = proposalGateStatus(card.gate);
-  const [bg, bd, fg] = badgeColors(theme, gate.tone);
   const where = proposalWhereItWorks(card.gate);
   const split = splitProposalSummary(card.body);
   const rest = split?.rest ?? card.body;
@@ -173,11 +189,7 @@ export function ProposalCard({
   const details = (
     <>
       <View layout={{ ...ROW, flexWrap: "wrap", gap: 8 }}>
-        <View layout={BADGE} style={{ background: bg, borderColor: bd, cornerRadius: 999 }}>
-          <Text fontSize={12} fontWeight="medium" color={fg}>
-            {gate.label}
-          </Text>
-        </View>
+        <StatusBadge tone={gate.tone} label={gate.label} />
         {card.gate.reviewThreadIds.map((id) => (
           <ReviewLink key={id} id={id} threadRef={threadRef} />
         ))}

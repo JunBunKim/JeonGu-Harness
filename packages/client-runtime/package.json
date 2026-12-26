@@ -23,6 +23,7 @@
     "./search-query-history": "./src/searchQueryHistory.ts",
     "./proposal-card": "./src/proposalCard.ts",
     "./proposal-summary": "./src/proposalSummary.ts",
+    "./team-setup-proposal": "./src/teamSetupProposal.ts",
     "./pull-request-diff-fold": "./src/pullRequestDiffFold.ts",
     "./turn-fold-replies": "./src/turnFoldReplies.ts",
     "./highlighting-extensions": "./src/highlightingExtensions.ts",

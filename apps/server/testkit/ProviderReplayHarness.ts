@@ -36,6 +36,7 @@ import * as ProviderInstallationGate from "../src/provider/ProviderInstallationG
 import * as ProviderInstanceRegistry from "../src/provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
 import * as JeonGuModeStore from "../src/jeongu/JeonGuModeStore.ts";
+import { WorkflowRolePolicyStore } from "../src/jeongu/workflowRolePolicy.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
@@ -417,10 +418,11 @@ export function layerWithRegistry<Error>(
           ),
         ),
   );
+  const layerCore = RuntimeLayer.layerCore.pipe(Layer.provide(WorkflowRolePolicyStore.layer));
   const layerRuntimeCore =
     options.jeonguModeStore === undefined
-      ? RuntimeLayer.layerCore
-      : RuntimeLayer.layerCore.pipe(
+      ? layerCore
+      : layerCore.pipe(
           Layer.provide(
             options.jeonguModeStore === true ? JeonGuModeStore.layer : options.jeonguModeStore,
           ),

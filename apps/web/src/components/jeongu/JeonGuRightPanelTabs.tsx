@@ -1,30 +1,28 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
-import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
-import { atomCommandFailureMessage, executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowStep } from "@t3tools/contracts/workflow";
-import { AuthFilesystemWriteScope } from "@t3tools/contracts/auth";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { useMessages } from "gt-react";
-import { useContext, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentThread } from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
 import * as Team from "../team/team.logic";
 import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import * as Review from "../workflows/reviewCard.logic";
 import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
+import { BotLifecycleButtons, BotLifecycleNotice, BotThreadLink } from "./JeonGuBotLifecycle";
 import type { Context } from "./JeonGuRightPanel";
 import { SpecialistGuardrailsCard, SpecialistMemoryCard } from "./JeonGuSpecialistCards";
 import { SpecialistErrRow } from "./JeonGuSpecialistReadOnlyThread";
+import { useBotLifecycle } from "./useBotLifecycle";
 
 type Live = Context & { environmentId: EnvironmentId };
 const time = (h: Team.ThreadPointerEntry) => Date.parse(h.to ?? h.from ?? "") || 0;
@@ -53,52 +51,29 @@ function BotTab(p: Live & { workspaceRoot: string; botId: string }) {
     return projectEnvironment.readFile({ environmentId, input });
   };
   const memory = useEnvironmentQuery(bot ? readFile(`team/${bot.id}/MEMORY.md`) : null);
-  const registry = useContext(RegistryContext);
-  const canWrite = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
-  const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
-  const lock = useRef(false);
-  const [pause, setPause] = useState({ busy: false, error: null as string | null });
+  const lifecycle = useBotLifecycle({
+    environmentId,
+    projectId: projectId ?? null,
+    onChanged: team.refresh,
+  });
   if (!bot && team.error) return <SpecialistErrRow msg={team.error} onRetry={team.refresh} />;
   if (!bot) return <p>{team.isPending ? "Loading bot…" : "Bot profile unavailable."}</p>;
 
-  const toggle = async () => {
-    if (lock.current || !canWrite || p.pauseBusy) return;
-    if (p.onTogglePause) return p.onTogglePause();
-    lock.current = true;
-    setPause({ busy: true, error: null });
-    const finish = (error: string | null) => {
-      lock.current = false;
-      setPause({ busy: false, error });
-    };
-    const relativePath = `team/${bot.id}/profile.json`;
-    const read = await executeAtomQuery(registry, readFile(relativePath), {
-      label: "read bot profile",
-      reportFailure: false,
-      refresh: true,
-    });
-    if (read._tag === "Failure" || read.value.exists === false || read.value.truncated)
-      return finish("Could not read team profile.");
-    const raw = read.value.contents;
-    if (Team.isBotProfileProblem(Team.parseBotProfile(raw, relativePath)))
-      return finish("Invalid bot profile. No changes made.");
-    const contents = Team.toggleBotProfilePausedJson(raw, !bot.paused);
-    if (!contents) return finish("Could not update profile JSON.");
-    const result = await writeFile({ environmentId, input: { cwd, relativePath, contents } });
-    if (result._tag === "Failure") return finish(atomCommandFailureMessage(result));
-    team.refresh();
-    finish(null);
-  };
-  const disabled = !canWrite || pause.busy || p.pauseBusy;
+  const mismatch = Boolean(owner && projectId && owner !== projectId);
+
   return (
     <>
       <div className="flex items-center justify-between gap-2">
         <strong>{bot.name}</strong>
-        <Button size="xs" disabled={disabled} onClick={() => void toggle()}>
-          {bot.paused ? "Resume" : "Pause"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {tid && !unavailable && !mismatch && (
+            <BotThreadLink environmentId={environmentId} threadId={tid} />
+          )}
+          <BotLifecycleButtons bot={bot} lifecycle={lifecycle} />
+        </div>
       </div>
-      {pause.error && <SpecialistErrRow msg={pause.error} />}
-      {owner && projectId && owner !== projectId ? (
+      <BotLifecycleNotice lifecycle={lifecycle} />
+      {mismatch ? (
         <SpecialistErrRow msg="Guardrails unavailable for another project's thread." />
       ) : unavailable ? (
         <SpecialistErrRow msg="Guardrails unavailable. Cannot verify thread." />

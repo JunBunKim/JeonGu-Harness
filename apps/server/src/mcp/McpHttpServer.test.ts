@@ -64,7 +64,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
+import * as TeamSetupProposals from "../jeongu/TeamSetupProposals.ts";
+import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import * as TeamSetupHandlers from "./toolkits/teamSetup/handlers.ts";
+import { TeamSetupToolkit } from "./toolkits/teamSetup/tools.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -1930,17 +1934,19 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
     Effect.gen(function* () {
       const registryContext = yield* Layer.build(layerSessionRegistry);
       const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
-      const issueFor = (name: string) =>
+      const issueFor = (name: string, provider = "copilot") =>
         registry
           .issue({
             threadId: ThreadId.make(`thread-${name}`),
-            providerInstanceId: ProviderInstanceId.make("copilot"),
+            providerInstanceId: ProviderInstanceId.make(provider),
             capabilities: new Set(["orchestration", "device"]),
           })
           .pipe(Effect.map((issued) => issued.config.authorizationHeader.slice("Bearer ".length)));
       const deferringToken = yield* issueFor("deferringToken");
       const proxyToken = yield* issueFor("proxyToken");
       const otherToken = yield* issueFor("otherToken");
+      const setupToken = yield* issueFor("setup", "codex");
+      const proposed: Array<unknown> = [];
       const tool = (name: string, description: string) =>
         Tool.make(name, {
           description,
@@ -2028,10 +2034,24 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
               disabled_secret: reads,
             }),
           ),
+          McpHttpServer.toolkitRegistration(TeamSetupToolkit, TeamSetupHandlers.layer),
           McpHttpServer.layerDeviceToolkit,
           McpHttpServer.layerToolSearch,
         ),
       ).pipe(
+        Layer.provide(
+          Layer.succeed(TeamSetupProposals.TeamSetupProposals, {
+            propose: (threadId, { settings }) =>
+              Effect.sync(() => (proposed.push([threadId, settings]), { proposalId: "p1" })),
+            answerAsPerson: () => Effect.die("no tool answers a proposal"),
+          }),
+        ),
+        Layer.provide(
+          Layer.succeed(WorkflowRolePolicyStore, {
+            getConsultation: (threadId: ThreadId) =>
+              Effect.succeed(threadId === "thread-setup" ? {} : undefined),
+          } as never),
+        ),
         Layer.provide(layerDevice),
         Layer.provide(layerLiveThreadShell),
         Layer.provide(makeLayerMcpSupport("t3-mcp-proxy-test-")),
@@ -2265,6 +2285,34 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "schedule_task",
         "small_budget_tool",
       ]);
+
+      // Only a setup chat sees or runs the team proposal tool. The exact lists above are ordinary
+      // threads', so it adds nothing to them.
+      const teamTool = "t3_propose_team_settings";
+      const settings = { version: 1 };
+      const args = { summary: "One writer", settings };
+      const setup = yield* session(setupToken);
+      expect(yield* setup.listed).toEqual([...(yield* other.listed), teamTool].sort());
+      expect((yield* setup.call(teamTool, args)).result?.structuredContent).toMatchObject({
+        proposalId: "p1",
+      });
+      const setupProxy = yield* session(setupToken, "deferred-proxy");
+      const found = (yield* setupProxy.call("tool_search", { query: teamTool })).result;
+      expect(JSON.stringify(found?.structuredContent)).toContain(teamTool);
+      yield* setupProxy.call("tool_call", { name: teamTool, arguments: args });
+      const shown = ["thread-setup", settings];
+      expect(proposed).toEqual([shown, shown]);
+      const ordinaryFound = (yield* proxying.call("tool_search", { query: teamTool })).result;
+      expect(JSON.stringify(ordinaryFound?.structuredContent)).not.toContain(teamTool);
+      for (const refused of [
+        yield* other.call(teamTool, args),
+        yield* proxying.call("tool_call", { name: teamTool, arguments: args }),
+      ])
+        expect(refused.error?.message).toContain(`Tool '${teamTool}' not found`);
+      expect(proposed).toHaveLength(2);
+      const secret = `ghp_${"a1B2".repeat(9)}`;
+      const malformed = { summary: { secret }, settings: secret };
+      expect(JSON.stringify(yield* setup.call(teamTool, malformed))).not.toContain(secret);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

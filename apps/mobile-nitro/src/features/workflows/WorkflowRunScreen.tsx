@@ -61,6 +61,7 @@ import {
   useWorkflowSubjectOpener,
   workflowSubjectLine,
 } from "./WorkflowSubject.tsx";
+import { WorkflowReviewChecks } from "./WorkflowReviewChecks.tsx";
 import { WorkflowTimeline } from "./WorkflowTimeline.tsx";
 
 // Module-level, so the field is focused when it mounts and not again on each render.
@@ -91,13 +92,14 @@ function AnswerNotes(props: {
     <>
       {note.held.map((attempt) => {
         const { choice, reason } = attempt.input;
+        const label = Answers.choiceLabel(attempt.question, choice);
         return (
           <View key={JSON.stringify([choice, reason])} layout={{ gap: 4 }}>
             <Text fontSize={12} fontWeight="medium" color={theme.warningForeground}>
               {m(answerStatus[attempt.outcome])}
             </Text>
             <Text fontSize={14} color={theme.foreground}>
-              {reason ? `${choice}: ${reason}` : choice}
+              {reason ? `${label}: ${reason}` : label}
             </Text>
             {reason ? copy(reason) : null}
             {attempt.notice ? (
@@ -168,8 +170,9 @@ function QuestionCard(props: {
   const canAnswer = answers.canAnswer && !note?.closed && !note?.busy && !note?.checking;
   const view = readWorkflowQuestion(question);
   const review = parseWorkflowReviewCardData(question.request);
-  const choose = async ({ value: choice, requireReason }: WorkflowQuestionChoice) => {
-    if (!canAnswer || !answers.accepts(question)) return;
+  const choose = async (picked: WorkflowQuestionChoice) => {
+    const { value: choice, requireReason, disabledReason } = picked;
+    if (!canAnswer || disabledReason || !answers.accepts(question)) return;
     if (requireReason && !reason?.text.trim()) {
       answers.writeDraft(question, { for: choice, text: reason?.text ?? "" });
       return;
@@ -211,6 +214,7 @@ function QuestionCard(props: {
                   : m(msg` -> [Unsafe target] ${{ path: item.targetPath }}`)}
             </Text>
           ))}
+          <WorkflowReviewChecks checks={review.checks} revisionHash={view.revisionHash} />
           <Text fontSize={12} fontWeight="medium" color={theme.warningForeground}>
             {m(msg("Inspect media on desktop before approving"))}
           </Text>
@@ -232,12 +236,17 @@ function QuestionCard(props: {
         {view.choices.map((choice, index) => (
           <View key={choice.value} layout={{ gap: 4 }}>
             <Button
-              label={choice.value}
+              label={choice.label ?? choice.value}
               tone={index === 0 ? "primary" : "secondary"}
               fullWidth
-              disabled={!canAnswer}
+              disabled={!canAnswer || Boolean(choice.disabledReason)}
               onPress={() => void choose(choice)}
             />
+            {choice.disabledReason ? (
+              <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+                {choice.disabledReason}
+              </Text>
+            ) : null}
             {choice.description === null ? null : (
               <Text fontSize={12} color={theme.muted}>
                 {choice.description}
@@ -268,7 +277,7 @@ function QuestionCard(props: {
             </View>
             {reason.text.trim() !== "" ? null : (
               <Text fontSize={12} color={theme.muted}>
-                {m(msg`${{ choice: reason.for }} needs a reason.`)}
+                {m(msg`${{ choice: Answers.choiceLabel(question, reason.for) }} needs a reason.`)}
               </Text>
             )}
           </View>

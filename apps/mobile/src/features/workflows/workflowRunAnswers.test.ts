@@ -123,6 +123,23 @@ it("cannot retry an older host's answer without a submission", async () => {
   expect(screen.sent).toHaveLength(1);
 });
 
+it("never sends a choice the server closed, and names the others by their label", async () => {
+  using screen = setup();
+  const disabledReason = "Only a draft that passed the check can be applied.";
+  const approve = { value: "approve", label: "Approve & Apply", requireReason: false };
+  const choices = { ...approve, description: null };
+  expect(await screen.read().submit(q, { ...choices, disabledReason })).toEqual({
+    outcome: "blocked",
+  });
+  expect(screen.sent).toEqual([]);
+  expect(screen.note()).toBeUndefined();
+  await screen.read().submit(q, { ...revise, value: "revise", label: "Revise" });
+  expect(screen.note()?.draft?.for).toBe("Revise");
+  await screen.read().submit(q, choices);
+  expect(screen.sent.map(({ choice }) => choice)).toEqual(["approve"]);
+  expect(screen.note()?.attempts.map(({ label }) => label)).toEqual(["Approve & Apply"]);
+});
+
 it("answers one question per double-tap, and another while a reply is in flight", async () => {
   using clock = vi.spyOn(performance, "now").mockReturnValue(0);
   using screen = setup();

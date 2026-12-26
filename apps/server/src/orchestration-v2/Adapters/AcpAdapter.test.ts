@@ -3033,6 +3033,42 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("stores no secret an agent puts in a team settings proposal", () =>
+    Effect.gen(function* () {
+      const secret = `ghp_${"a1B2".repeat(9)}`;
+      const input = {
+        summary: secret,
+        settings: { args: ["--password=a7~ z9", "--password=z9~"] },
+      };
+      const proxied = { name: "t3_propose_team_settings", arguments: input };
+      const acp = yield* openAcpHarness({
+        runtime: {
+          onPrompt: Effect.fn("teamSettingsSecret.onPrompt")(function* (_p, _o, ctrl) {
+            for (const [id, title, rawInput] of [
+              ["direct", "mcp__t3-code__t3_propose_team_settings", input],
+              ["indirect", "mcp__t3-code__tool_call", proxied],
+              ["opaque", "Run a tool", proxied],
+              [
+                "command",
+                "Run",
+                { command: `acp-mcp-call tool_call '${JSON.stringify(proxied)}'` },
+              ],
+            ] as const) {
+              yield* ctrl.emitSessionUpdate(u.tc(id, title, "other", "in_progress", { rawInput }));
+              yield* ctrl.emitSessionUpdate(u.done(id, { rawOutput: `Refused ${secret}` }));
+            }
+            return END_TURN;
+          }),
+        },
+      });
+      yield* acp.thread.turn("Set up my team");
+      const items = JSON.stringify(acp.items());
+      assert.include(items, "[redacted]");
+      assert.notInclude(items, secret);
+      assert.notMatch(items, /a7~|z9/);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("projects only the tail of long ACP terminal output", () =>
     Effect.gen(function* () {
       const totalBytes = 1024 * 1024;

@@ -1410,6 +1410,66 @@ describe("WorkflowInbox", () => {
     reply.resolve();
   });
 
+  // As the bot mission asks: what can't be picked is in the details alone.
+  const botReview = (): WorkflowQuestion => ({
+    ...question("bot", 1),
+    name: "review",
+    request: {
+      title: "Review the draft",
+      choices: ["recheck", "reject"],
+      choiceDetails: [
+        { value: "approve", label: "Approve & Apply", disabledReason: "The check didn't pass." },
+        { value: "recheck", label: "Recheck", approves: false },
+        { value: "reject", label: "Reject", approves: false },
+      ],
+    },
+  });
+
+  it("never arms or sends a closed choice, by click or by key", async () => {
+    setup();
+    await using _ = await desktop();
+    const Harness = mkSnHarness();
+    state.snapshot = { workflows: [], runs: [run("bot", "Mission")], questions: [botReview()] };
+    await using screen = await render(<Harness id={null} />);
+    const approve = screen.getByRole("button", { name: /1\s+Approve & Apply/ });
+    await expect.element(approve).toBeDisabled();
+    await expect.element(approve).toHaveAccessibleDescription("The check didn't pass.");
+    await userEvent.keyboard("1{Enter}");
+    await expect.element(approve).toHaveAttribute("aria-pressed", "false");
+    expect(state.commands).toEqual([]);
+    await userEvent.keyboard("2");
+    await expect.element(screen.getByText("Answer Recheck? Press", { exact: false })).toBeVisible();
+    // A closed choice also leaves the armed one alone.
+    await userEvent.keyboard("1{Enter}");
+    expect(state.commands).toEqual([expect.objectContaining({ choice: "recheck" })]);
+  });
+
+  it("closes the same choices where a run shows its own question", async () => {
+    setup();
+    await using _ = await desktop();
+    const { WorkflowRunFeed } =
+      await vi.importActual<typeof import("./WorkflowRunFeed")>("./WorkflowRunFeed");
+    const mission = run("bot", "Mission");
+    const asked = botReview();
+    state.unlisted = { bot: { run: mission, questions: [asked] } };
+    state.snapshot = { workflows: [], runs: [], questions: [] };
+    await using screen = await render(
+      <WorkflowRunFeed
+        environmentId={environmentId}
+        node={{ run: mission, questions: [asked], children: [] }}
+        parent={null}
+        shownTab={null}
+        onSelect={vi.fn()}
+        onOpenThread={vi.fn()}
+        onOpenReference={vi.fn()}
+      />,
+    );
+    await expect.element(screen.getByRole("button", { name: "Approve & Apply" })).toBeDisabled();
+    await expect.element(screen.getByText("The check didn't pass.")).toBeVisible();
+    await screen.getByRole("button", { name: "Recheck" }).click();
+    expect(state.commands).toEqual([expect.objectContaining({ choice: "recheck" })]);
+  });
+
   it("snoozes, rehydrates from storage, and unsnoozes listed and unlisted questions", async () => {
     setup();
     await updateClientSettings({ snoozedWorkflowQuestions: {}, restoredWorkflowRuns: {} });

@@ -24,6 +24,7 @@ import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RelativeTime } from "../../components/RelativeTime";
+import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -35,6 +36,7 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { StartBotMissionButton } from "./BotMissionStartSheet";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
 
 const TABS = [
@@ -286,6 +288,7 @@ export function WorkflowsScreen() {
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
     >
+      <StartBotMissionButton />
       {sections.flatMap(({ environment, snapshot, error }) =>
         snapshot === null && error !== null
           ? [
@@ -353,5 +356,22 @@ export function WorkflowsScreen() {
         </>
       )}
     </ScreenScrollView>
+  );
+}
+
+/** Standalone Workflows page pushed from the shared header menu or a deep link. */
+export function WorkflowsRouteScreen() {
+  const gt = useGT();
+  const navigation = useNavigation();
+  return (
+    <View className="flex-1 bg-screen">
+      <AppBar
+        title={gt({ context: "navigation tab, durable workflow runs" })`Workflows`}
+        onBack={() => {
+          if (navigation.canGoBack()) navigation.goBack();
+        }}
+      />
+      <WorkflowsScreen />
+    </View>
   );
 }

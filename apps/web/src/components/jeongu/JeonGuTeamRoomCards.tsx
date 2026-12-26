@@ -51,13 +51,20 @@ export function TeamHeading(p: { bots: Bot[]; title: string; place: string | und
   );
 }
 
-export function ReadyCard(p: { bots: Bot[]; setup: ReactElement; chip: (s: string) => ReactNode }) {
+export function ReadyCard(p: {
+  bots: Bot[];
+  setup: ReactElement;
+  chip: (s: string) => ReactNode;
+  unaccepted: boolean;
+}) {
   const lead = coordinator(p.bots);
   return (
     <section className="m-auto w-full max-w-xl space-y-4 rounded-xl border bg-card p-5 text-center text-xs">
       {p.bots.length ? (
         <>
-          <h2 className="text-base font-semibold">Your team is ready</h2>
+          <h2 className="text-base font-semibold">
+            {p.unaccepted ? "Your team is waiting for your review" : "Your team is ready"}
+          </h2>
           <div className={`${row} justify-center`}>
             {p.bots.map((b) => (
               <span key={b.id} className={pill}>
@@ -197,6 +204,11 @@ export function RunCard(p: {
                     <Badge variant="outline">{m(Review.REVIEW_ENFORCEMENT_LABEL[tier])}</Badge>
                   )}
                   <Badge variant={coverage.variant}>{m(coverage.label)}</Badge>
+                  {check.detail && (
+                    <p dir="auto" className="w-full text-muted-foreground">
+                      {check.detail}
+                    </p>
+                  )}
                 </div>
               );
             })}

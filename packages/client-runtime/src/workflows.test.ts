@@ -419,6 +419,8 @@ describe("workflowCoordinatorReply", () => {
 });
 
 describe("readWorkflowQuestion", () => {
+  const nil = { label: null, disabledReason: null };
+
   it("reads the title, the choices and the body, and drops parts of another shape", () => {
     expect(
       readWorkflowQuestion(
@@ -431,7 +433,7 @@ describe("readWorkflowQuestion", () => {
       ),
     ).toEqual({
       title: "Ship it?",
-      choices: [{ value: "yes", description: null, requireReason: false }],
+      choices: [{ ...nil, value: "yes", description: null, requireReason: false }],
       body: "Diff is small.",
       links: [],
       revisionHash: "rev-1",
@@ -447,6 +449,7 @@ describe("readWorkflowQuestion", () => {
   });
 
   it("reads what each choice does, which need a reason, and the links that open on the web even where URL.parse is missing", () => {
+    const no = { value: "No", description: "It is closed", requireReason: true, approves: false };
     const parse = URL.parse;
     Reflect.deleteProperty(URL, "parse");
     try {
@@ -469,8 +472,8 @@ describe("readWorkflowQuestion", () => {
       ).toEqual({
         title: "Build this?",
         choices: [
-          { value: "Yes", description: null, requireReason: false },
-          { value: "No", description: "It is closed", requireReason: true, approves: false },
+          { ...nil, value: "Yes", description: null, requireReason: false },
+          { ...nil, ...no },
         ],
         body: null,
         links: [{ label: "The request", url: "https://example.com/1" }],
@@ -479,6 +482,31 @@ describe("readWorkflowQuestion", () => {
     } finally {
       URL.parse = parse;
     }
+  });
+
+  it("puts back the choices the server closed, where they were asked, with their labels", () => {
+    const { choices } = readWorkflowQuestion(
+      question("r", {
+        choices: ["revise", "reject", "wait"],
+        choiceDetails: [
+          { value: "approve", label: "Approve & Apply", approves: true, disabledReason: "Failed." },
+          { value: "recheck", label: "Recheck", disabledReason: "It finished." },
+          { value: "revise", label: " ", disabledReason: 3 },
+          { value: "reject", label: 7, disabledReason: "" },
+          { value: "gone", disabledReason: " " },
+          { value: "later", disabledReason: "Not yet." },
+          { value: "gone", disabledReason: "A repeat." },
+        ],
+      }),
+    );
+    expect(choices.map((c) => [c.value, c.label, c.disabledReason])).toEqual([
+      ["approve", "Approve & Apply", "Failed."],
+      ["recheck", "Recheck", "It finished."],
+      ["revise", null, null],
+      ["reject", null, null],
+      ["wait", null, null],
+      ["later", null, "Not yet."],
+    ]);
   });
 });
 

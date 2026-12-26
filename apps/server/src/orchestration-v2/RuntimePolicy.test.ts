@@ -5,7 +5,7 @@ import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -80,6 +81,7 @@ const providerInstanceFor = (instanceId: ProviderInstanceId) =>
   ({
     snapshot: {
       getSnapshot: Effect.succeed({
+        driver: ProviderDriverKind.make(instanceId),
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
       } as ServerProvider),
     },
@@ -358,6 +360,55 @@ it.layer(
       const allowed = yield* resolve("auto-accept-edits");
       assert.equal(allowed.runtimeMode, "auto-accept-edits");
       assert.equal(allowed.maxRuntimeMode, "auto-accept-edits");
+    }),
+  );
+});
+
+it.layer(
+  layerTest.pipe(
+    Layer.provideMerge(WorkflowRolePolicyStore.layer),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+  ),
+)("RuntimePolicyV2 for setup consultations", (it) => {
+  it.effect("refuses a provider that can't enforce read-only until a person agrees", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const store = yield* WorkflowRolePolicyStore;
+      const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
+      const consultation = { projectId, canonicalRoot: "/project-root" };
+      yield* store.bindConsultation(thread.id, { ...consultation, allowAdvisoryReadOnly: false });
+      const turnOn = (instance: string) =>
+        policy.resolve({
+          thread,
+          modelSelection: { instanceId: ProviderInstanceId.make(instance), model: "any" },
+        });
+      const readOnly = { readOnly: true, allowWorkflowControl: false };
+
+      const first = yield* turnOn("claudeAgent");
+      assert.deepEqual([first.rolePolicy, first.interactionMode], [readOnly, "plan"]);
+      for (const weaker of ["codex", "antigravity", "grok"]) {
+        const refused = yield* Effect.flip(turnOn(weaker));
+        assert.equal(refused._tag, "RuntimePolicyConsultationError");
+      }
+      // A refused switch leaves the chat usable where it was.
+      yield* turnOn("claudeAgent");
+
+      assert.isTrue(yield* store.allowAdvisory(thread.id));
+      const agreed = yield* turnOn("codex");
+      assert.deepEqual([agreed.rolePolicy, agreed.interactionMode], [readOnly, "plan"]);
+
+      // Consent never loosens the policy, and nothing can bind another one.
+      yield* Effect.flip(store.bindImmutable(thread.id, {}));
+      yield* Effect.flip(
+        store.bindConsultation(thread.id, { ...consultation, allowAdvisoryReadOnly: false }),
+      );
+      const plain = ThreadId.make("thread:plain-role");
+      yield* store.bindImmutable(plain, { readOnly: true });
+      assert.isFalse(yield* store.allowAdvisory(plain));
+      assert.isUndefined(yield* store.getConsultation(plain));
+      const ordinaryRole = { ...thread, id: plain };
+      const codex = { instanceId: providerInstanceId, model: "any" };
+      yield* policy.resolve({ thread: ordinaryRole, modelSelection: codex });
     }),
   );
 });

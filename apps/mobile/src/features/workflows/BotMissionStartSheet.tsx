@@ -1,0 +1,172 @@
+/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { StackActions, useNavigation } from "@react-navigation/native";
+import * as Atom from "effect/reactivity/Atom";
+import { useMessages } from "gt-react-native";
+import { useContext } from "react";
+import { View } from "react-native";
+
+import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { FitSheet } from "../../components/ui/FitSheet";
+import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
+import { ListSection } from "../../components/ui/ListSection";
+import { SheetHeader } from "../../components/ui/SheetHeader";
+import { uuidv4 } from "../../lib/uuid";
+import { useProjects } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  botMissionDraftAtom,
+  botTeamProblem,
+  editBotMission,
+  startBotMission,
+} from "./botMissionStart";
+
+const notPermittedAtom = Atom.make(false);
+
+/** The connected computers that can run a bot mission, by name. A mission is a workflow run. */
+function useBotComputers() {
+  const { environments } = useEnvironments();
+  return new Map(
+    environments.flatMap(({ environmentId, label, connection, serverConfig }) =>
+      connection.phase === "connected" &&
+      serverConfig?.settings.botsEnabled === true &&
+      serverConfig.settings.workflowsEnabled
+        ? [[environmentId, label] as const]
+        : [],
+    ),
+  );
+}
+
+/** Opens the sheet below. Hidden while no connected computer has bots on. */
+export function StartBotMissionButton() {
+  const navigation = useNavigation();
+  if (useBotComputers().size === 0) return null;
+  return (
+    <View className="px-5 pt-3">
+      <Button
+        label="Start Bot mission"
+        icon="plus"
+        fullWidth
+        onPress={() => navigation.navigate("BotMissionStart")}
+      />
+    </View>
+  );
+}
+
+/** Picks a project with an accepted bot team, takes the request, and opens the run it starts. */
+export function BotMissionStartSheet() {
+  const navigation = useNavigation();
+  const registry = useContext(RegistryContext);
+  const m = useMessages();
+  const computers = useBotComputers();
+  const projects = useProjects()
+    .filter(
+      ({ environmentId, archivedAt, isScratch }) =>
+        computers.has(environmentId) && archivedAt == null && isScratch !== true,
+    )
+    .sort((left, right) => left.title.localeCompare(right.title));
+  const draft = useAtomValue(botMissionDraftAtom);
+  // A project whose computer went away is no longer listed, so it can't be sent to either.
+  const picked = projects.find(
+    ({ environmentId, id }) =>
+      environmentId === draft.project?.environmentId && id === draft.project.projectId,
+  );
+  const team = useEnvironmentQuery(
+    picked === undefined
+      ? null
+      : serverEnvironment.botTeam({
+          environmentId: picked.environmentId,
+          input: { projectId: picked.id },
+        }),
+  );
+  const canStart = useAtomValue(
+    picked === undefined
+      ? notPermittedAtom
+      : serverEnvironment.startWorkflowRun.permissionAtom(picked.environmentId),
+  );
+  const start = useAtomCommand(serverEnvironment.startWorkflowRun, { reportFailure: false });
+  const verification = team.data?.verification ?? null;
+  const blocked =
+    picked === undefined
+      ? projects.length === 0
+        ? "No computer with Bots on has an open project."
+        : "Pick a project first."
+      : !canStart
+        ? "You don't have permission to start missions on this computer."
+        : team.error !== null
+          ? team.error
+          : verification === null
+            ? "Checking the project's bot team…"
+            : botTeamProblem(verification);
+  const submit = async () => {
+    const run = await startBotMission(registry, uuidv4, start, m);
+    // Closed meanwhile: the run is in the Workflows list behind it.
+    if (run === null || !navigation.isFocused()) return;
+    navigation.dispatch(StackActions.replace("WorkflowRun", run));
+  };
+  return (
+    <FitSheet
+      avoidsKeyboard
+      keyboardShouldPersistTaps="handled"
+      header={<SheetHeader title="Start Bot mission" onClose={() => navigation.goBack()} />}
+      footer={
+        <Button
+          label="Start mission"
+          tone="primary"
+          fullWidth
+          disabled={blocked !== null || draft.prompt.trim() === "" || draft.sending}
+          loading={draft.sending}
+          onPress={() => void submit()}
+        />
+      }
+    >
+      <TextInput
+        multiline
+        accessibilityLabel="What should the team do?"
+        placeholder="What should the team do?"
+        className="max-h-48 min-h-24"
+        textAlignVertical="top"
+        value={draft.prompt}
+        editable={!draft.sending}
+        onChangeText={(prompt) => editBotMission(registry, { prompt })}
+      />
+      {draft.error === null ? null : (
+        <Text accessibilityRole="alert" className="px-1 text-sm text-danger-foreground">
+          {draft.error}
+        </Text>
+      )}
+      <Text className="px-1 text-sm text-foreground-muted">
+        {blocked ??
+          (verification?.status === "accepted"
+            ? `Team: ${verification.settings.makers.map(({ name }) => name).join(", ")}`
+            : null)}
+      </Text>
+      {/* A team can be accepted on another device while this is open. */}
+      {picked === undefined || team.isPending || verification?.status === "accepted" ? null : (
+        <Button label="Check again" size="compact" onPress={team.refresh} />
+      )}
+      {projects.length === 0 ? null : (
+        <ListSection title="Project" separated>
+          {projects.map((project) => (
+            <ListChoiceRow
+              key={`${project.environmentId}:${project.id}`}
+              label={project.title}
+              description={`${computers.get(project.environmentId)} · ${project.workspaceRoot}`}
+              selected={project === picked}
+              disabled={draft.sending}
+              onPress={() =>
+                editBotMission(registry, {
+                  project: { environmentId: project.environmentId, projectId: project.id },
+                })
+              }
+            />
+          ))}
+        </ListSection>
+      )}
+    </FitSheet>
+  );
+}

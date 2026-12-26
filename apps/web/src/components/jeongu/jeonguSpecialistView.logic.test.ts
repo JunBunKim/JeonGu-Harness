@@ -1,7 +1,6 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
-import { parseBotProfile, toggleBotProfilePausedJson } from "../team/team.logic";
 import {
   detectThreadHumanGates,
   formatDirectModeRoomNote,
@@ -136,17 +135,7 @@ describe("jeonguSpecialistView.logic", () => {
     expect(clear).toEqual({ state: "clear", blockers: [], detail: null });
   });
 
-  it("round-trips paused flag in profile.json while preserving unknown fields and bounds room notes", () => {
-    const raw =
-      '{"id":"maker","name":"Maker","job":"Drafts","primary":false,"order":1,"picture":"m.svg","model":{"instanceId":"claudeAgent","model":"claude-sonnet-5-5","options":[]},"may":["write"],"mayNot":["publish"],"customMeta":"keep-me"}';
-    const pausedJson = toggleBotProfilePausedJson(raw, true)!;
-    expect(JSON.parse(pausedJson).customMeta).toBe("keep-me");
-    const file = "team/maker/profile.json";
-    const p1 = parseBotProfile(pausedJson, file);
-    expect("error" in p1 ? null : p1.paused).toBe(true);
-    const p2 = parseBotProfile(toggleBotProfilePausedJson(pausedJson, false)!, file);
-    expect("error" in p2 ? null : Boolean(p2.paused)).toBe(false);
-    expect(toggleBotProfilePausedJson("{bad", true)).toBeNull();
+  it("bounds room notes to one line", () => {
     const longNote = formatDirectModeRoomNote("maker", "a\n\nb ".repeat(600), "direct_message");
     expect(longNote.length).toBeLessThanOrEqual(1_200);
     expect(longNote).not.toContain("\n");

@@ -138,32 +138,6 @@ const withRegularFile = async <A>(
   }
 };
 
-export const readTeamWorkflowName = async (workspaceRoot: string): Promise<string | null> => {
-  const realFile = await resolveInRoot(workspaceRoot, "team", "team.json");
-  if (realFile === null) return null;
-  const stat = await fsP.stat(realFile);
-  if (!stat.isFile()) {
-    throw new RoomDomainError({ problem: "team/team.json is not a regular file." });
-  }
-  if (stat.size > 65_536) {
-    throw new RoomDomainError({ problem: "team/team.json exceeds maximum allowed size." });
-  }
-  const rawText = await fsP.readFile(realFile, "utf8");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch (cause) {
-    throw new RoomDomainError({ problem: "team/team.json is not valid JSON.", cause });
-  }
-  const raw = isRecord(parsed) ? parsed["teamWorkflow"] : undefined;
-  if (typeof raw !== "string" || !raw.trim()) {
-    throw new RoomDomainError({
-      problem: 'team/team.json must declare a non-empty string "teamWorkflow".',
-    });
-  }
-  return raw.trim();
-};
-
 export const readBoundedRoomContext = async (
   workspaceRoot: string,
 ): Promise<ReadonlyArray<Record<string, unknown>>> => {

@@ -1116,6 +1116,49 @@ describe("MessagesTimeline proposal cards", () => {
     await screen.rerender(timeline(...others, later("wait why")));
     await expect.element(note).toBeVisible();
   });
+
+  it("renders a bot team proposed in another chat as a card that chat alone can answer", async () => {
+    setup();
+    const proposedSettings = {
+      version: 1,
+      coordinator: { preset: "default" },
+      makers: [],
+      check: { mode: "scoped_copy", command: "node", args: [], files: [] },
+      reviewer: { enabled: false },
+    };
+    const projectedItem = v2Item("system_notice", {
+      level: "info",
+      message: "Bot team proposal",
+      teamSetupProposal: {
+        proposalId: "p1",
+        originatingThreadId: "setup-chat",
+        projectId: "project",
+        summary: "One writer who drafts posts",
+        beforeSettings: null,
+        proposedSettings,
+        enforcementBadges: [],
+        directDraftWarning: null,
+        checkFiles: [],
+        expectedRevision: "rev-1",
+        status: "pending",
+      },
+      updatedAt: DateTime.makeUnsafe(CREATED_AT),
+    });
+    await using screen = await renderElement(
+      <RegistryContext value={appAtomRegistry}>
+        <MessagesTimeline
+          {...baseProps()}
+          timelineEntries={deriveTimelineEntriesFromVisibleTurnItems({
+            visibleTurnItems: [projectedItem],
+            optimisticMessages: [],
+          })}
+        />
+      </RegistryContext>,
+    );
+    await expect.element(screen.getByText("One writer who drafts posts")).toBeVisible();
+    await expect.element(screen.getByText(/Only the original chat can answer/)).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Accept & Save" })).toBeDisabled();
+  });
 });
 
 describe("MessagesTimeline messages", () => {

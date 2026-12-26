@@ -39,7 +39,12 @@ const gitEnv = () => ({
 });
 const failMsg = <A, R>(eff: Effect.Effect<A, WorkflowTeamSetup.WorkflowTeamSetupError, R>) =>
   Effect.flip(eff).pipe(Effect.map((e) => e.problem));
-const GI = [".jeongu/bot-staging/", ".jeongu/bot-backup/", ".jeongu/room-log.ndjson"];
+const GI = [
+  ".jeongu/bot-staging/",
+  ".jeongu/bot-backup/",
+  ".jeongu/room-log.ndjson",
+  "team/*/thread.json",
+];
 const BP = {
   coordinatorPreset: "default" as const,
   makers: [{ id: "copywriter", name: "Copywriter", job: "Drafts", writeRoots: ["drafts/posts"] }],
@@ -177,11 +182,19 @@ function runGeneratedWorkflow(wfFile: string, projectId: ProjectId, gitRoot: str
     yield* wf.answer(run.runId, "review-r1", { choice: "Approve" }, who, {
       revisionHash: req.revisionHash!,
     });
-    const done = yield* wf.waitFor(run.runId, (r) => r.status === "completed");
+    const done = yield* wf.waitFor(run.runId, (r) => r.endedAt !== null || r.status === "paused");
+    assert.include(done.detail ?? "", "JeonGu no longer places Bot drafts in your project.");
+    eq(
+      [
+        NodeFS.existsSync(path.join(gitRoot, "drafts/posts/post.md")),
+        NodeFS.readFileSync(path.join(gitRoot, `.jeongu/bot-staging/${run.runId}/post.md`), "utf8"),
+      ],
+      [false, "Published launch draft\n"],
+    );
     eq(
       [done.status, starts.map(([s, p, ro]) => `${s}:${p}:${ro}`), starts[1]?.[3]],
       [
-        "completed",
+        "stopped",
         [
           `coordinator:${projectId}:true`,
           `maker-r1:${projectId}:false`,
@@ -194,7 +207,7 @@ function runGeneratedWorkflow(wfFile: string, projectId: ProjectId, gitRoot: str
 }
 
 describe("WorkflowTeamSetup", () => {
-  it.live("scans, applies, runs generated workflow, and reversibly retires/restores bots", () =>
+  it.live("scans, applies and runs the generated workflow", () =>
     Effect.gen(function* () {
       const [fs, path] = [yield* FileSystem.FileSystem, yield* Path.Path];
       const base = yield* fs.makeTempDirectoryScoped({ prefix: "t3-setup-" });
@@ -246,17 +259,11 @@ describe("WorkflowTeamSetup", () => {
         sha256(renderTeamBlueprint(n, valid.ok ? valid.value : BP).workflowSource);
       const apply = (projectId: ProjectId, expectedScriptSha256: string) =>
         setup.applyTeamBlueprint({ projectId, blueprint: BP, expectedScriptSha256 });
-      const retire = (botId: string, archiveWorkflow = false) =>
-        setup.retireBot({ projectId: pGit, botId, archiveWorkflow });
       const hash = hashOf(s0.workflowName);
 
       const botsOff = yield* makeSetup({});
       const save = { projectId: pGit, blueprint: BP, expectedScriptSha256: hash };
       inc(yield* failMsg(botsOff.applyTeamBlueprint(save)), "Bots are off");
-      const retiring = { projectId: pGit, botId: "copywriter" };
-      inc(yield* failMsg(botsOff.retireBot(retiring)), "Bots are off");
-      const restoring = { projectId: pGit, archiveId: "a" };
-      inc(yield* failMsg(botsOff.restoreRetiredBot(restoring)), "Bots are off");
       inc(yield* failMsg(apply(pGit, "0".repeat(64))), "digest");
       assert.equal(savedDefs.size, 0);
       state.failNextSave = true;
@@ -302,7 +309,6 @@ describe("WorkflowTeamSetup", () => {
       const wfFile = j(base, "alpha-app-team.ts");
       yield* wr(wfFile, savedDefs.get("alpha-app-team.ts") ?? "");
       yield* runGeneratedWorkflow(wfFile, pGit, gitRoot);
-      assert.equal(yield* rd(j(gitRoot, "drafts", "posts", "post.md")), "Published launch draft\n");
 
       const [badRoot, pBad] = [j(base, "Bad Target"), ProjectId.make("p:bad")];
       roots[pBad] = badRoot;
@@ -319,30 +325,6 @@ describe("WorkflowTeamSetup", () => {
         ],
         [false, false, [], false],
       );
-
-      const [botDir, botMem] = [
-        j(gitRoot, "team", "copywriter"),
-        j(gitRoot, "team", "copywriter", "MEMORY.md"),
-      ];
-      yield* wr(botMem, "Keep hooks crisp.\n");
-      const ret = yield* retire("copywriter", true);
-      eq([state.removeCalls, ret.workflowArchived, yield* ex(botDir)], [0, true, false]);
-      state.failNextSave = true;
-      const restore = (restoreWorkflow = false) =>
-        setup.restoreRetiredBot({ projectId: pGit, archiveId: ret.archiveId, restoreWorkflow });
-      inc(yield* failMsg(restore(true)), "Simulated compile error");
-      assert.isFalse(yield* ex(botDir));
-      const rest = yield* restore(true);
-      eq(
-        [rest.botId, rest.workflowRestored, state.removeCalls, yield* rd(botMem)],
-        ["copywriter", true, 0, "Keep hooks crisp.\n"],
-      );
-      inc(yield* failMsg(restore()), "already restored");
-      inc(yield* failMsg(retire("../outside")), "Invalid botId");
-      const outDir = j(base, "outside-secret");
-      yield* mkDir(outDir);
-      NodeFS.symlinkSync(outDir, j(gitRoot, "team", "evil"), "junction");
-      inc(yield* failMsg(retire("evil")), "Symlink");
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

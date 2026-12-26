@@ -260,6 +260,8 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       ProviderSwitchService.layer,
       layerRunExecutionServiceProvided,
       ThreadForkService.layer,
+      // Optional to the orchestrator, so a build without it would skip a setup chat's consent.
+      WorkflowRolePolicyStore.layer,
     ),
   ),
 );
@@ -323,6 +325,7 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
       layerThreadManagementProvided,
       ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
       ProcessRunner.layer,
+      ProjectStore.layer,
     ).pipe(Layer.provideMerge(layerProjectService)),
   ),
   // Layers memoize by reference, so these are the links Settings and agents use.

@@ -122,7 +122,7 @@ describe("workflow inbox queue", () => {
     const held = new Map<string, InboxAttempt>();
     let id = 0;
     const send = (reason: string) =>
-      prepareInboxAnswer(ask, "Yes", reason, held, () => String(++id));
+      prepareInboxAnswer(ask, ask.view.choices[0]!, reason, held, () => String(++id));
     const first = send("original");
     held.set(first.key, first);
     const edit = send("edit");

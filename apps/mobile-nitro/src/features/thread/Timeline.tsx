@@ -33,6 +33,7 @@ import {
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
   isProposalCardActivityGroup,
+  isTeamSetupProposalActivityGroup,
   type ThreadFeedActivity,
   type ThreadFeedEntry,
   type WorkRowCopyRequest,
@@ -93,6 +94,7 @@ import { colorWithAlpha, type Theme, useTheme } from "../../ui/theme.ts";
 import { alert, prompt } from "../../ui/uikit.ts";
 import { AgentRequestCard, isAgentRequestActivityGroup } from "./AgentRequestCards.tsx";
 import { ProposalCard } from "./ProposalCard.tsx";
+import { TeamSetupProposalCard } from "./TeamSetupProposalCard.tsx";
 import { VoiceMessage } from "./AttachmentStrip.tsx";
 import {
   FileQuoteCard,
@@ -2072,6 +2074,15 @@ const ActivityGroup = memo(function ActivityGroup(props: {
         workspaceRoot={workspaceRoot}
         expanded={expanded}
         toggleRow={toggleRow}
+      />
+    );
+  }
+  if (isTeamSetupProposalActivityGroup(entry)) {
+    return (
+      <TeamSetupProposalCard
+        key={item.id}
+        projectedItem={first.projectedItem}
+        threadRef={threadRef}
       />
     );
   }
