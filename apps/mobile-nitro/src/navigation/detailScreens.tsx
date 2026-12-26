@@ -52,6 +52,7 @@ import { ThreadHandoffSheet } from "../features/thread/ThreadHandoffSheet.tsx";
 import { ThreadPullRequestsScreen } from "../features/thread/ThreadPullRequestsScreen.tsx";
 import { ThreadScreen } from "../features/thread/ThreadScreen.tsx";
 import { ThreadWorkspaceSheet } from "../features/thread/ThreadWorkspaceSheet.tsx";
+import { BotMissionScreen } from "../features/workflows/BotMissionScreen.tsx";
 import { WorkflowsScreen } from "../features/workflows/WorkflowsScreen.tsx";
 import { WorkflowRunScreen } from "../features/workflows/WorkflowRunScreen.tsx";
 import { WorkflowStepScreen } from "../features/workflows/WorkflowStepScreen.tsx";
@@ -281,6 +282,12 @@ export function detailScreens(m: MessageResolver) {
         options={{
           title: m(msg({ context: "navigation tab, durable workflow runs" })`Workflows`),
         }}
+      />
+      <DetailStack.Screen
+        name="BotMission"
+        component={BotMissionScreen}
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
+        options={{ title: "Start Bot mission" }}
       />
       <DetailStack.Screen
         name="WorkflowRun"

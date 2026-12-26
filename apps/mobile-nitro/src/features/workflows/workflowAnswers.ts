@@ -43,6 +43,12 @@ export function questionKey(q: Question) {
   return JSON.stringify([runId, name, askingId ?? [askedAt], revisionHash]);
 }
 
+const choiceOf = (q: Question, value: string) =>
+  Workflow.readWorkflowQuestion(q).choices.find((choice) => choice.value === value);
+
+/** What the person saw on the button for an answer, which the server knows by its value. */
+export const choiceLabel = (q: Question, value: string) => choiceOf(q, value)?.label ?? value;
+
 export function unsentText({ draft, held }: Note) {
   const text = draft?.text.trim();
   return text && !held.some(({ input }) => input.reason === text) ? text : null;
@@ -174,6 +180,7 @@ export function workflowRunAnswers(
       const retry = typeof answer !== "string";
       if (retry && (!canRetry(answer) || !note.held.includes(answer))) return blocked;
       if (!retry && (note.closed || !guard.accepts(key))) return blocked;
+      if (!retry && choiceOf(question, answer)?.disabledReason) return blocked;
       const draft = retry ? answer.draft : note.draft;
       const reason = draft?.text.trim() ?? "";
       const choice = retry ? answer.input.choice : answer;
