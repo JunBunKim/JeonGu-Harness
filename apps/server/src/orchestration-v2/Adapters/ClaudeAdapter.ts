@@ -3082,6 +3082,8 @@ const CLAUDE_DELEGATION_DENIALS = new Set([
   "mcp__*",
 ]);
 
+const CLAUDE_SHORT_SKILL_DESCRIPTION_CHARS = 160;
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
@@ -3202,6 +3204,13 @@ export function makeClaudeQueryOptions(input: {
             : {}),
           enableArtifact: input.settings?.enableArtifact === true,
         } as ClaudeSdkSettings);
+  const skillQuerySettings =
+    input.settings?.deferSkillFrontmatter !== true || typeof artifactQuerySettings === "string"
+      ? artifactQuerySettings
+      : ({
+          skillListingMaxDescChars: CLAUDE_SHORT_SKILL_DESCRIPTION_CHARS,
+          ...artifactQuerySettings,
+        } as ClaudeSdkSettings);
   // Claude Code expands a bare alias to its own model, so a custom model with an alias's name
   // pins the alias to itself.
   const aliasOverrideEnv =
@@ -3216,12 +3225,12 @@ export function makeClaudeQueryOptions(input: {
     (input.toolSearchOverride === undefined &&
       aliasOverrideEnv === undefined &&
       autoCompactWindow === undefined) ||
-    typeof artifactQuerySettings === "string"
-      ? artifactQuerySettings
+    typeof skillQuerySettings === "string"
+      ? skillQuerySettings
       : ({
-          ...artifactQuerySettings,
+          ...skillQuerySettings,
           env: {
-            ...artifactQuerySettings?.env,
+            ...skillQuerySettings?.env,
             ...aliasOverrideEnv,
             // Claude Code ranks this env var above the autoCompactWindow setting.
             ...(autoCompactWindow === undefined
@@ -3263,7 +3272,6 @@ export function makeClaudeQueryOptions(input: {
     // T3 names threads; a supplied title skips Claude's redundant naming request.
     ...(input.title === undefined ? {} : { title: input.title }),
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
-    ...(input.settings?.deferSkillFrontmatter === true ? { skills: [] } : {}),
     permissionMode:
       (launchArgPermissionMode as PermissionMode | null | undefined) ??
       (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
@@ -4057,7 +4065,6 @@ export function makeClaudeUserMessage(input: {
   readonly priority?: SDKUserMessage["priority"];
   readonly skills?: ReadonlyMap<string, ClaudeSkillTarget>;
   readonly skillMentionsFrom?: number;
-  readonly deferSkillFrontmatter?: boolean;
   readonly uuid?: SDKUserMessage["uuid"];
 }): SDKUserMessage {
   // Claude expands a skill only when `/name` starts the last text block.
@@ -4065,12 +4072,7 @@ export function makeClaudeUserMessage(input: {
   const dispatch =
     input.skills === undefined
       ? undefined
-      : planClaudeSkillDispatch(
-          input.text,
-          input.skills,
-          input.skillMentionsFrom,
-          input.deferSkillFrontmatter === true ? { deferSkillFrontmatter: true } : undefined,
-        );
+      : planClaudeSkillDispatch(input.text, input.skills, input.skillMentionsFrom);
   // Claude runs `/goal` only when it opens the prompt, so a goal stays one block.
   const isGoalCommand = parseGoalCommand({ text: input.text }) !== null;
   return {
@@ -4078,9 +4080,7 @@ export function makeClaudeUserMessage(input: {
     message: {
       role: "user",
       content: isGoalCommand
-        ? (dispatch?.leadingText ??
-          (input.deferSkillFrontmatter === true ? dispatch?.commandText : undefined) ??
-          input.text)
+        ? (dispatch?.leadingText ?? input.text)
         : dispatch
           ? [
               ...(dispatch.leadingText === undefined
@@ -4334,7 +4334,6 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
   readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
   readonly skills?: ReadonlyMap<string, ClaudeSkillTarget>;
   readonly skillMentionsFrom?: number;
-  readonly deferSkillFrontmatter?: boolean;
 }) {
   if (input.attachments.length === 0) {
     const message = makeClaudeUserMessage({
@@ -4343,7 +4342,6 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
       ...(input.skillMentionsFrom === undefined
         ? {}
         : { skillMentionsFrom: input.skillMentionsFrom }),
-      ...(input.deferSkillFrontmatter === true ? { deferSkillFrontmatter: true } : {}),
       ...(input.priority === undefined ? {} : { priority: input.priority }),
       ...(input.uuid === undefined ? {} : { uuid: input.uuid }),
     });
@@ -4367,12 +4365,7 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
   const dispatch =
     input.skills === undefined
       ? undefined
-      : planClaudeSkillDispatch(
-          textWithAttachmentPaths,
-          input.skills,
-          input.skillMentionsFrom,
-          input.deferSkillFrontmatter === true ? { deferSkillFrontmatter: true } : undefined,
-        );
+      : planClaudeSkillDispatch(textWithAttachmentPaths, input.skills, input.skillMentionsFrom);
   const content: Array<ClaudeUserContentBlock> = [];
   // Base64 adds a third to the payload. Leave room below Anthropic's 32 MB
   // request limit for text, instructions, and SDK framing. The SDK does not
@@ -17757,7 +17750,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       fileSystem,
                       pdfReservation,
                       ...(skills === undefined ? {} : { skills }),
-                      deferSkillFrontmatter: adapterOptions.settings.deferSkillFrontmatter === true,
                       uuid: promptUuid,
                     }).pipe(
                       Effect.map((message) => {
@@ -18409,7 +18401,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               attachmentsDir,
               fileSystem,
               pdfReservation,
-              deferSkillFrontmatter: adapterOptions.settings.deferSkillFrontmatter === true,
             }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.provideService(Path.Path, path),

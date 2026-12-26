@@ -976,9 +976,9 @@ export const ClaudeSettings = makeProviderSettingsSchema(
     deferSkillFrontmatter: Schema.Boolean.pipe(
       Schema.withDecodingDefault(Effect.succeed(false)),
       Schema.annotateKey({
-        title: "Defer skill frontmatter",
+        title: "Shorten skill descriptions",
         description:
-          "Omit eager skill frontmatter on turn 1 (~7,400 tokens). Explicit $skill mentions still load SKILL.md on demand. Off by default.",
+          "Show Claude the first 160 characters of each skill's description to save context. Claude can still use every skill it is allowed to. Off by default.",
         providerSettingsForm: { control: "switch" },
       }),
     ),
