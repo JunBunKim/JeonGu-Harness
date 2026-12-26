@@ -73,23 +73,48 @@ interface BotThreadLink {
   readonly threadId: string;
   readonly environmentId: string;
   readonly runId: string;
+  /** When the thread was launched. The newest launch is the bot's current thread. */
+  readonly startedAt: string;
   readonly updatedAt: string;
 }
 
-/** Points `team/<bot>/thread.json` at the bot's newest thread. Clients read `current` and `history`. */
-export const linkBotThread = (root: string, botId: string, link: BotThreadLink) =>
-  files("Could not link the bot to its thread.", async () => {
-    const rel = `team/${botId}/thread.json`;
-    // Retired meanwhile: its folder must not come back.
-    if (!(await walkPath(root, `team/${botId}`, false)).exists) return;
-    const { abs } = await walkPath(root, rel, false);
-    const old = parseJsonObject(await readFullTextStrict(root, rel).catch(() => null));
-    const history = Array.isArray(old?.history) ? old.history : [];
-    const last = old?.current;
-    if (typeof last === "string" && last !== link.threadId) {
-      const from = typeof old?.updatedAt === "string" ? old.updatedAt : null;
-      history.push({ threadId: last, from, to: link.updatedAt, reason: "New mission" });
-    }
-    const recent = history.slice(-MAX_POINTER_HISTORY);
-    await S.writePtr(abs, { current: link.threadId, ...link, history: recent });
-  });
+const textOf = (value: unknown) => (typeof value === "string" ? value : null);
+
+/**
+ * Adds a thread to `team/<bot>/thread.json`. Clients read `current` and `history`. Missions end in
+ * any order, so an older thread goes into the history and never takes the place of a newer one.
+ */
+export const linkBotThread = (projectRoot: string, botId: string, link: BotThreadLink) =>
+  // Missions run side by side, and each reads the file before it writes it.
+  S.withLockedRoot(
+    () => S.safeRoot(projectRoot),
+    "LINK_FAILED",
+    botId,
+    (root) =>
+      S.wrapFs(
+        async () => {
+          const rel = `team/${botId}/thread.json`;
+          // Retired meanwhile: its folder must not come back.
+          if (!(await walkPath(root, `team/${botId}`, false)).exists) return;
+          const { abs } = await walkPath(root, rel, false);
+          const old = parseJsonObject(await readFullTextStrict(root, rel).catch(() => null)) ?? {};
+          const { threadId, startedAt } = link;
+          const [current, currentStart] = [textOf(old.current), textOf(old.startedAt)];
+          const history = (Array.isArray(old.history) ? old.history : []).filter(
+            (one) => one?.threadId !== threadId,
+          );
+          const isNewest = current === null || currentStart === null || startedAt >= currentStart;
+          const past = isNewest
+            ? { threadId: current, from: currentStart ?? textOf(old.updatedAt), to: startedAt }
+            : { threadId, from: startedAt, to: currentStart };
+          if (past.threadId !== null && current !== threadId)
+            history.push({ ...past, reason: "New mission" });
+          await S.writePtr(abs, {
+            ...(isNewest ? { current: threadId, ...link } : old),
+            history: history.slice(-MAX_POINTER_HISTORY),
+          });
+        },
+        "LINK_FAILED",
+        botId,
+      ),
+  );

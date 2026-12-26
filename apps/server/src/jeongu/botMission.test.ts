@@ -29,9 +29,10 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { botMissionBuiltIn, loadBuiltIn } from "../workflows/builtIn.ts";
-import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
+import { WorkflowAgentError, WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import * as WorkflowEngine from "../workflows/WorkflowEngine.ts";
 import * as Workflows from "../workflows/Workflows.ts";
+import { linkBotThread } from "./botMissionFiles.ts";
 import * as BotMissionHost from "./BotMissionHost.ts";
 import { RoomDomainError } from "./workflowRoomLog.ts";
 import { WorkflowStepAuditStore } from "./workflowStepAudit.ts";
@@ -89,6 +90,10 @@ const setup = Effect.gen(function* () {
   };
 
   const starts: Array<Started> = [];
+  /** Steps whose agent can't be started the next time. */
+  const failing = new Set<string>();
+  /** What the agents of a run still wait for before they answer. */
+  const working = new Map<string, Effect.Effect<void>>();
   /** What each step's agent does before it answers, and the answer it gives. */
   const script: Record<string, (runId: string) => Schema.Json> = {};
   const draft = (round: number, files: Record<string, string>) => {
@@ -107,12 +112,15 @@ const setup = Effect.gen(function* () {
   };
   const agents = WorkflowAgents.of({
     start: (input) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        const { runId, step } = input.origin;
+        if (failing.delete(step)) return Effect.fail(new WorkflowAgentError({ reason: "Busy." }));
         starts.push(input);
-        return { threadId: input.thread ?? `t:${input.origin.step}`, turnId: input.key };
+        return Effect.succeed({ threadId: input.thread ?? `${step}:${runId}`, turnId: input.key });
       }),
     result: ({ turnId }) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        yield* working.get(turnId.split("/")[0]!) ?? Effect.void;
         const input = starts.find(({ key }) => key === turnId)!;
         const isCritic = input.origin.step.startsWith("critic");
         const executed = isCritic
@@ -298,6 +306,7 @@ const setup = Effect.gen(function* () {
     bootLive,
     draft,
     expireQuestion,
+    failing,
     forgetAudits,
     pause,
     projects,
@@ -311,6 +320,7 @@ const setup = Effect.gen(function* () {
     sessions,
     starts,
     steps,
+    working,
   };
 });
 type Fixture = Effect.Success<typeof setup>;
@@ -370,13 +380,14 @@ mission("a failed draft can only be revised, and a person delivers the one that 
         ["Bash", "PowerShell"],
       );
       assert.deepStrictEqual(made!.model?.options, [{ id: "effort", value: "high" }]);
-      assert.strictEqual(revised!.thread, "t:maker-r1");
+      assert.strictEqual(revised!.thread, `maker-r1:${runId}`);
       assert.isUndefined(critic!.thread);
       assert.isTrue(critic!.launch?.rolePolicy?.readOnly);
       assert.include(critic!.prompt, PROMPT);
       assert.notInclude(critic!.prompt, "MAKER SAYS");
       const link = JSON.parse(f.read("team/writer/thread.json")!);
-      assert.deepInclude(link, { current: "t:maker-r1", threadId: "t:maker-r1", runId });
+      const threadId = `maker-r1:${runId}`;
+      assert.deepInclude(link, { current: threadId, threadId, runId });
       assert.strictEqual(link.history[0].threadId, "t:old");
 
       // A device without terminal access changes nothing, and does not cost the draft.
@@ -450,6 +461,87 @@ mission("only a maker that is neither paused nor retired gets work", (f) =>
       assert.include(f.starts[1]!.prompt, "Fix it");
     }),
   ),
+);
+
+mission("a launch that failed asks again who may work before it is tried again", (f) =>
+  f
+    .boot(({ live, start, asked }) =>
+      Effect.gen(function* () {
+        const pausedOver = (runId: string, reason: string) =>
+          live.waitFor(runId, (run) => run.status === "paused" && !!run.detail?.includes(reason));
+        const move = (from: string, to: string) =>
+          NodeFS.renameSync(`${f.root}/${from}`, `${f.root}/${to}`);
+        f.draft(1, {});
+        f.failing.add("coordinator-1");
+        const routed = yield* start("routed");
+        yield* pausedOver(routed, "Busy.");
+        f.pause("artist", true);
+        yield* live.resume(routed);
+        yield* asked(routed, "review-r1-1");
+        assert.notInclude(f.starts[0]!.prompt, '"artist"');
+        for (const [key, leave, comeBack] of [
+          ["pause", () => f.pause("writer", true), () => f.pause("writer", false)],
+          ["retire", () => move("team/writer", "gone"), () => move("gone", "team/writer")],
+        ] as const) {
+          const mine = () => f.starts.filter(({ origin }) => origin.runId === runId).length;
+          f.failing.add("maker-r1");
+          const runId = yield* start(key);
+          yield* pausedOver(runId, "Busy.");
+          leave();
+          yield* live.resume(runId);
+          yield* pausedOver(runId, "writer is paused or retired");
+          assert.strictEqual(mine(), 1);
+          comeBack();
+          yield* live.resume(runId);
+          yield* asked(runId, "review-r1-1");
+          assert.strictEqual(mine(), 2);
+        }
+      }),
+    )
+    .pipe(ticking),
+);
+
+mission("a bot's link stays on the mission that started last, whatever order they end in", (f) =>
+  f
+    .boot(({ live, start, asked }) =>
+      Effect.gen(function* () {
+        f.draft(1, {});
+        const pointer = () => JSON.parse(f.read("team/writer/thread.json")!);
+        const past = () => pointer().history.map((one: { threadId: string }) => one.threadId);
+        const finish = yield* Deferred.make<void>();
+        f.script["coordinator-1"] = (runId) => {
+          if (f.working.size === 0) f.working.set(runId, Deferred.await(finish));
+          return { action: "delegate", targetBot: "writer", brief: "Go", reason: "" };
+        };
+        const older = yield* start("older");
+        yield* live.waitFor(older, (run) => run.detail === "agent maker-r1");
+        const newer = yield* start("newer");
+        yield* asked(newer, "review-r1-1");
+        yield* Deferred.succeed(finish, undefined);
+        yield* asked(older, "review-r1-1");
+        assert.strictEqual(pointer().current, `maker-r1:${newer}`);
+        assert.deepStrictEqual(past(), [`maker-r1:${older}`]);
+
+        const link = (threadId: string, startedAt: string) =>
+          linkBotThread(f.root, "writer", {
+            threadId,
+            startedAt,
+            environmentId: "env",
+            runId: "r",
+            updatedAt: "2099-01-09T00:00:00.000Z",
+          });
+        const days = [3, 1, 4, 2].map((day) => `2099-01-0${day}T00:00:00.000Z`);
+        yield* Effect.forEach([...days, days[0]!], (day) => link(day, day), {
+          concurrency: "unbounded",
+        });
+        assert.strictEqual(pointer().current, days[2]);
+        assert.sameMembers(
+          past(),
+          [older, newer].map((id) => `maker-r1:${id}`).concat(days[0]!, days[1]!, days[3]!),
+        );
+      }),
+    )
+    .pipe(ticking),
 );
 
 mission("a paused maker is not sent back to work, and nothing to do ends cleanly", (f) =>
@@ -575,7 +667,7 @@ mission("a delivery that loses what allowed it halfway is undone", (f) =>
     const revoke = Effect.flatMap(DateTime.now, (revokedAt) =>
       f.sessions.revoke({ sessionId: AuthSessionId.make("owner"), revokedAt }),
     ).pipe(Effect.orDie);
-    f.draft(1, { "a.md": "a new", "b.md": "b new" });
+    for (const round of [1, 2]) f.draft(round, { "a.md": "a new", "b.md": "b new" });
     const untouched = (runId: string) => {
       assert.deepStrictEqual(inProject(), ["a original", null]);
       assert.isTrue(f.archived(runId));
@@ -585,7 +677,9 @@ mission("a delivery that loses what allowed it halfway is undone", (f) =>
         ({ live, start, pick, cleaned }) =>
           Effect.gen(function* () {
             const runId = yield* start(key);
-            yield* pick(runId, "review-r1-1", "approve");
+            const round = key === "replay" ? 2 : 1;
+            if (round === 2) yield* pick(runId, "review-r1-1", "revise");
+            yield* pick(runId, `review-r${round}-1`, "approve");
             const paused = yield* live.waitFor(runId, (run) => run.status === "paused");
             assert.include(paused.detail ?? "", "Could not read who approved.");
             assert.deepStrictEqual(inProject(), ["a new", null]);

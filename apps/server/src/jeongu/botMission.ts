@@ -8,8 +8,9 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { jsonText } from "../workflows/WorkflowStore.ts";
-import { RunContext, step, stop, tags, title, workflow } from "../workflows/workflow.ts";
+import { RunContext, step, stop, tags, text, title, workflow } from "../workflows/workflow.ts";
 import { agent, ask } from "../workflows/workflowAgent.ts";
+import { WorkflowAgentError, WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import {
   checkRound,
   type CheckOutcome,
@@ -24,6 +25,7 @@ import { cleanUpMission, deliverRound, explainDelivery } from "./botMissionDeliv
 import { linkBotThread, makeRoundFolder, readActiveMakers, roundDir } from "./botMissionFiles.ts";
 import { BotMissionHost } from "./BotMissionHost.ts";
 import { BotMission } from "./botMissionInput.ts";
+import { RoomDomainError } from "./workflowRoomLog.ts";
 import { archiveRejectedStagingRun } from "./workflowStagingFs.ts";
 import {
   bindWarmMakerThread,
@@ -53,36 +55,75 @@ const activeMakers = (name: string, { projectRoot, settings }: BotMission) =>
     readActiveMakers(projectRoot, settings.makers),
   );
 
+type Launch = Parameters<WorkflowAgents["Service"]["start"]>[0];
+/**
+ * Runs an agent step that asks `prepare` at each launch. A step's launch can fail and be tried again
+ * days later, when what an earlier step read of the team no longer holds.
+ */
+const launchedAfter = <A, E, R, X extends { readonly _tag: string }>(
+  prepare: (launch: Launch) => Effect.Effect<Launch, X>,
+  agentStep: Effect.Effect<A, E, R>,
+) =>
+  Effect.flatMap(WorkflowAgents, (agents) =>
+    Effect.provideService(agentStep, WorkflowAgents, {
+      ...agents,
+      start: (launch) =>
+        prepare(launch).pipe(
+          Effect.mapError((error) => new WorkflowAgentError({ reason: text(error) })),
+          Effect.flatMap(agents.start),
+        ),
+    }),
+  );
+
 /** Which Maker does the work, and what it is told. The Coordinator never sees one that can't. */
 const routeMission = Effect.fn("botMission.route")(function* (mission: BotMission) {
-  const { projectId, settings, roomContext } = mission;
+  const { projectId, projectRoot, settings, roomContext } = mission;
   let request = mission.prompt;
   const notes = roomContext?.length ? jsonText(roomContext) : "";
   for (let turn = 1; ; turn++) {
+    const briefFor = (active: ReadonlyArray<string>) =>
+      [
+        "Decide who does this request. For `delegate` or `revise`, name one exact `targetBot` and brief it. Use `ask_human` only when the request can't be acted on as written, and `noop` when nothing needs doing.",
+        `Makers:\n${settings.makers
+          .filter(({ id }) => active.includes(id))
+          .map(
+            ({ id, name, job, writeRoots }) =>
+              `- targetBot "${id}", ${name}: ${job}. Writes ${writeRoots.join(", ")}`,
+          )
+          .join("\n")}`,
+        ...(notes ? [`Room notes:\n${notes.slice(-16_384)}`] : []),
+        `Request:\n${request}`,
+      ].join("\n\n");
     const active = yield* activeMakers(`team-${turn}`, mission);
-    const makers = settings.makers.filter(({ id }) => active.includes(id));
-    if (makers.length === 0)
+    if (active.length === 0)
       return yield* stop("Every maker is paused or retired. Resume one, then start a new mission.");
-    const { value: route } = yield* agent(
-      `coordinator-${turn}`,
-      buildCoordinatorLaunch({
-        project: projectId,
-        preset: settings.coordinator.preset,
-        brief: [
-          "Decide who does this request. For `delegate` or `revise`, name one exact `targetBot` and brief it. Use `ask_human` only when the request can't be acted on as written, and `noop` when nothing needs doing.",
-          `Makers:\n${makers.map((one) => `- targetBot "${one.id}", ${one.name}: ${one.job}. Writes ${one.writeRoots.join(", ")}`).join("\n")}`,
-          ...(notes ? [`Room notes:\n${notes.slice(-16_384)}`] : []),
-          `Request:\n${request}`,
-        ].join("\n\n"),
-      }).agentOptions,
+    const { value: route } = yield* launchedAfter(
+      Effect.fnUntraced(function* (launch) {
+        // Only a request to correct its answer goes to a thread it already has.
+        if (launch.thread !== undefined) return launch;
+        const now = yield* readActiveMakers(projectRoot, settings.makers);
+        if (now.length === 0)
+          return yield* new RoomDomainError({
+            problem: "Every maker is paused or retired. Resume one, then resume this mission.",
+          });
+        return { ...launch, prompt: briefFor(now) };
+      }),
+      agent(
+        `coordinator-${turn}`,
+        buildCoordinatorLaunch({
+          project: projectId,
+          preset: settings.coordinator.preset,
+          brief: briefFor(active),
+        }).agentOptions,
+      ),
     );
     if (route.action === "noop") return { done: route.brief || route.reason };
     if (route.action !== "ask_human") {
       // Read again: the Coordinator takes minutes, and a person may have paused the bot meanwhile.
-      const target = makers.find(({ id }) => id === route.targetBot);
+      const target = settings.makers.find(({ id }) => id === route.targetBot);
       if (target === undefined)
         return yield* stop(
-          `The coordinator picked "${route.targetBot ?? ""}", which is not a maker that can take work.`,
+          `The coordinator picked "${route.targetBot ?? ""}", which is not one of its makers.`,
         );
       if (!(yield* activeMakers(`assign-${turn}`, mission)).includes(target.id))
         return yield* stop(`${target.name} was paused or retired before it could start.`);
@@ -189,31 +230,51 @@ export const botMission = workflow(
         returns: MakerReply,
       };
       const makerStep = `maker-r${round}`;
-      const draft = yield* agent(
-        makerStep,
-        yield* buildWarmMakerStep(
-          thread
-            ? { ...task, thread }
-            : {
-                ...task,
-                project: mission.projectId,
-                title: `${maker.name}: ${mission.prompt.slice(0, 60)}`,
-                model: withEffort(maker.model ?? DEFAULT_MAKER_MODEL),
-                rolePolicy: {
-                  // A thread's limits never change, so the first round names every later folder too.
-                  writeRoots: Array.from({ length: MAX_ROUNDS }, (_, n) => roundDir(run.id, n + 1)),
-                  disallowedTools: ["Bash", "PowerShell"],
-                  allowWorkflowControl: false,
-                },
+      const warm = thread;
+      const options = warm
+        ? { ...task, thread: { threadId: warm.threadId, environment: warm.environment } }
+        : yield* Effect.orDie(
+            buildWarmMakerStep({
+              ...task,
+              project: mission.projectId,
+              title: `${maker.name}: ${mission.prompt.slice(0, 60)}`,
+              model: withEffort(maker.model ?? DEFAULT_MAKER_MODEL),
+              rolePolicy: {
+                // A thread's limits never change, so the first round names every later folder too.
+                writeRoots: Array.from({ length: MAX_ROUNDS }, (_, n) => roundDir(run.id, n + 1)),
+                disallowedTools: ["Bash", "PowerShell"],
+                allowWorkflowControl: false,
               },
-        ).pipe(Effect.orDie),
+            }),
+          );
+      const draft = yield* launchedAfter(
+        Effect.fnUntraced(function* (launch) {
+          if (!(yield* readActiveMakers(projectRoot, settings.makers)).includes(maker.id))
+            return yield* new RoomDomainError({
+              problem: `${maker.name} is paused or retired. Bring it back, then resume this mission, or cancel it.`,
+            });
+          // Its records are asked for here and not before: a replay past this launch has no need of them.
+          if (warm)
+            yield* buildWarmMakerStep({ ...task, thread: warm }).pipe(
+              Effect.provideService(RunContext, context),
+            );
+          return launch;
+        }),
+        agent(makerStep, options),
       );
       if (thread === undefined) {
         // Kept as a step's result: nothing before a delivery may ask for these records again.
-        const bound = yield* step(
+        const { startedAt, ...bound } = yield* step(
           "bind-thread",
-          { returns: ThreadHandle },
-          bindWarmMakerThread(draft.thread).pipe(Effect.provideService(RunContext, context)),
+          { returns: Schema.Struct({ ...ThreadHandle.fields, startedAt: Schema.String }) },
+          Effect.gen(function* () {
+            const bound = yield* bindWarmMakerThread(draft.thread);
+            // Written as the thread was launched, not now that its first turn is over.
+            const launched = (yield* context.store.steps(run.id)).find(
+              ({ name }) => name === makerStep,
+            );
+            return { ...bound, startedAt: launched!.started_at };
+          }).pipe(Effect.provideService(RunContext, context)),
         );
         thread = bound;
         yield* step(
@@ -222,7 +283,8 @@ export const botMission = workflow(
           Effect.gen(function* () {
             const { threadId, environment = mission.environmentId } = bound;
             const updatedAt = DateTime.formatIso(yield* DateTime.now);
-            const link = { threadId, environmentId: environment, runId: run.id, updatedAt };
+            const at = { startedAt, updatedAt };
+            const link = { threadId, environmentId: environment, runId: run.id, ...at };
             yield* linkBotThread(projectRoot, maker.id, link);
           }).pipe(
             // Only the shortcut to the thread is lost, never the work.
