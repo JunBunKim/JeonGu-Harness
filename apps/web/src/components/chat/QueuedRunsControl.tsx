@@ -107,7 +107,7 @@ export function QueuedRunsControl({
   >;
   readonly editingRunId: RunId | null;
   readonly isSavingEdit?: boolean;
-  /** The mode the composer shows, which "Send now" saves first. */
+  /** The mode "Send now" leaves saved. */
   readonly interactionMode: ProviderInteractionMode;
   readonly saveInteractionMode: () => Promise<AtomCommandResult<void, unknown>>;
   /** Set while something else holds the composer, such as an open question. */

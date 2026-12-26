@@ -1730,16 +1730,20 @@ export default function ChatView(props: ChatViewProps) {
     composerInteractionMode ?? serverThread?.interactionMode ?? DEFAULT_INTERACTION_MODE,
     selectedProvider,
   );
+  // A queued message changes the chat's mode only to one clicked here. Without a click it keeps the
+  // saved mode, which the provider may be hiding.
+  const queueInteractionMode =
+    composerInteractionMode === shownInteractionMode
+      ? shownInteractionMode
+      : (serverThread?.interactionMode ?? shownInteractionMode);
   // A clicked switch stays in the browser until a command that gives the agent the user's words
-  // saves it, so each of those calls this first. Without a click there is nothing to save: the
-  // provider may only be hiding the saved mode.
+  // saves it, so each of those calls this first.
   const saveInteractionMode = async (
     submitted?: ProviderInteractionMode,
     createdAt?: string,
   ): Promise<AtomCommandResult<void, unknown>> => {
-    const clicked = composerInteractionMode === shownInteractionMode ? shownInteractionMode : null;
-    const interactionMode = submitted ?? clicked;
-    if (!serverThread || !interactionMode || interactionMode === serverThread.interactionMode) {
+    const interactionMode = submitted ?? queueInteractionMode;
+    if (!serverThread || interactionMode === serverThread.interactionMode) {
       return AsyncResult.success(undefined);
     }
     const result = await setThreadInteractionMode({
@@ -2589,7 +2593,7 @@ export default function ChatView(props: ChatViewProps) {
     createdAt: string;
     branch?: string;
     runtimeMode: RuntimeMode;
-    interactionMode: ProviderInteractionMode;
+    interactionMode: ProviderInteractionMode | null;
   }): Promise<AtomCommandResult<void, unknown>> => {
     if (!serverThread) {
       return AsyncResult.success(undefined);
@@ -2634,7 +2638,9 @@ export default function ChatView(props: ChatViewProps) {
       }
     }
 
-    return saveInteractionMode(input.interactionMode, input.createdAt);
+    return input.interactionMode === null
+      ? result
+      : saveInteractionMode(input.interactionMode, input.createdAt);
   };
 
   const {
@@ -3851,6 +3857,7 @@ export default function ChatView(props: ChatViewProps) {
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
+    queueInteractionMode,
     saveInteractionMode,
     linkCheckoutPullRequest,
   });
@@ -4004,7 +4011,7 @@ export default function ChatView(props: ChatViewProps) {
           optimisticMessages={optimisticUserMessages}
           editingRunId={queuedRunEdit.editingRunId}
           isSavingEdit={queuedRunEdit.isSaving}
-          interactionMode={shownInteractionMode}
+          interactionMode={queueInteractionMode}
           saveInteractionMode={saveInteractionMode}
           workspaceMissing={missingWorkspace !== null}
           editBlockedReason={queuedRunEditBlockedReason(
