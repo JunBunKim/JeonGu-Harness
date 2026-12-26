@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { buildTeamSetupProposalView } from "@t3tools/client-runtime/team-setup-proposal";
@@ -8,10 +7,11 @@ import type {
   TeamSetupProposal,
   WorkflowAnswerTeamSetupProposalInput,
 } from "@t3tools/contracts/workflow";
+import { msg } from "gt-i18n";
 import type { ReactNode } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
-import { m as mNow } from "../../i18n/messages.ts";
+import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
@@ -72,14 +72,20 @@ function ProposalContent(props: {
   readonly threadRef: ScopedThreadRef;
 }) {
   const theme = useTheme();
+  const m = useMessages();
   const { proposal } = props;
   const { environmentId, threadId } = props.threadRef;
   const phaseAtom = environmentPresentations.connectionPhaseAtom(environmentId);
   const configAtom = serverEnvironment.configValueAtom(environmentId);
   const command = serverEnvironment.answerTeamSetupProposal;
   const permissionAtom = command.permissionAtom(environmentId);
-  const viewFor = (canAccept: boolean, botsEnabled: boolean) =>
-    buildTeamSetupProposalView(proposal, { currentThreadId: threadId, canAccept, botsEnabled });
+  const viewFor = (canAccept: boolean, botsEnabled: boolean, resolve = m) =>
+    buildTeamSetupProposalView(proposal, {
+      currentThreadId: threadId,
+      canAccept,
+      botsEnabled,
+      resolve,
+    });
   const isConnected = useAtomValue(phaseAtom) === "connected";
   const view = viewFor(
     useAtomValue(permissionAtom),
@@ -91,7 +97,7 @@ function ProposalContent(props: {
   // Access is unknown while disconnected, so the connection is named first.
   const notes =
     pending && !view.isInherited && !isConnected
-      ? ["Reconnect to answer."]
+      ? [m(msg("Reconnect to answer."))]
       : [...new Set([view.acceptDisabledReason, view.declineDisabledReason])];
 
   const answer = (action: Action) =>
@@ -103,6 +109,7 @@ function ProposalContent(props: {
       view: viewFor(
         appAtomRegistry.get(permissionAtom),
         appAtomRegistry.get(configAtom)?.settings.botsEnabled === true,
+        mNow,
       ),
       isConnected: appAtomRegistry.get(phaseAtom) === "connected",
       send: (input) =>
@@ -118,7 +125,7 @@ function ProposalContent(props: {
   return (
     <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 12 }}>
       <Card>
-        <RequestTitle title="Bot team proposal" />
+        <RequestTitle title={m(msg("Bot team proposal"))} />
         <View layout={{ flexDirection: "row", flexWrap: "wrap" }}>
           <StatusBadge tone={STATUS_TONE[proposal.status]} label={view.statusLabel} />
         </View>
@@ -147,13 +154,13 @@ function ProposalContent(props: {
             </Text>
           </View>
         )}
-        <Section title="What accepting changes">
+        <Section title={m(msg("What accepting changes"))}>
           {view.changes.map((change) => (
             <Line key={change}>{change}</Line>
           ))}
         </Section>
         {view.enforcementBadges.length === 0 ? null : (
-          <Section title="How write limits are enforced">
+          <Section title={m(msg("How write limits are enforced"))}>
             {view.enforcementBadges.map((badge, index) => (
               // oxlint-disable-next-line react/no-array-index-key -- a maker can be named "reviewer" too
               <View key={`${badge.botId}:${index}`} layout={{ gap: 4 }}>
@@ -175,8 +182,8 @@ function ProposalContent(props: {
             ))}
           </Section>
         )}
-        <Section title="Check">
-          <Line>{`Runs: ${view.checkModeLabel}`}</Line>
+        <Section title={m(msg("Check"))}>
+          <Line>{m(msg`Runs: ${{ mode: view.checkModeLabel }}`)}</Line>
           {view.checkFiles.map(({ path, shortHash }) => (
             <Line key={path}>{`${path} · ${shortHash}`}</Line>
           ))}
@@ -185,14 +192,14 @@ function ProposalContent(props: {
         {notes.map((note) => (note === null ? null : <RequestNote key={note}>{note}</RequestNote>))}
         <View layout={{ gap: 8 }}>
           <Button
-            label="Accept & Save"
+            label={m(msg("Accept & Save"))}
             tone="primary"
             fullWidth
             disabled={submitting || !isConnected || view.acceptDisabledReason !== null}
             onPress={() => answer("accept")}
           />
           <Button
-            label="Decline"
+            label={m(msg("Decline"))}
             fullWidth
             disabled={submitting || !isConnected || view.declineDisabledReason !== null}
             onPress={() => answer("decline")}

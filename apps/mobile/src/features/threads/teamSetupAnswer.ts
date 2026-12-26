@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import {
   atomCommandFailureMessage,
   isAtomCommandOutcomeUnknown,
@@ -15,6 +14,7 @@ import type {
 } from "@t3tools/contracts/workflow";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { mSource, msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../i18n/messages";
 
@@ -39,11 +39,12 @@ export function teamSetupCardView(
   { error, recorded }: AnswerState,
   options: Parameters<typeof buildTeamSetupProposalView>[1] & { readonly isConnected: boolean },
 ) {
+  const resolve = options.resolve ?? mSource;
   const status = proposal.status === "pending" ? (recorded ?? "pending") : proposal.status;
   const view = buildTeamSetupProposalView({ ...proposal, status }, options);
   const isOpen = status === "pending" && !view.isInherited;
   // Permission and settings are unknown while disconnected, so the connection is named instead.
-  const offline = isOpen && !options.isConnected ? "Reconnect to answer." : null;
+  const offline = isOpen && !options.isConnected ? resolve(msg("Reconnect to answer.")) : null;
   return {
     ...view,
     canAnswer: offline === null && view.canAnswer,
@@ -70,6 +71,7 @@ export async function sendTeamSetupAnswer(
   if (sending !== null || recorded !== null || proposal.status !== "pending") return;
   registry.set(atom, { ...IDLE, sending: action });
   const result = await send(buildTeamSetupAnswerInput(proposal, action));
+  const resolveMessage = resolve ?? mSource;
   registry.set(
     atom,
     result._tag === "Success"
@@ -77,7 +79,11 @@ export async function sendTeamSetupAnswer(
       : {
           ...IDLE,
           error: isAtomCommandOutcomeUnknown(result)
-            ? "Couldn't confirm before the connection dropped. Check this card once reconnected."
+            ? resolveMessage(
+                msg(
+                  "Couldn't confirm before the connection dropped. Check this card once reconnected.",
+                ),
+              )
             : atomCommandFailureMessage(result, resolve),
         },
   );
