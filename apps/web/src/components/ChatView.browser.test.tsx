@@ -8,6 +8,7 @@ import {
   MessageId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -823,6 +824,149 @@ it("a send leaves a queued message alone that was opened for an edit before it e
       expect.objectContaining({ type: "queued-run.edit", text: "Queued message" }),
     ),
   );
+});
+
+// Interrogate reads a thread's saved mode, which a click alone does not change.
+const pickInterrogate = async () => {
+  await page.getByRole("button", { name: "Interrogate mode" }).click();
+  await expect.element(page.getByText("Interrogate", { exact: true }).first()).toBeVisible();
+};
+const userCommands = () => dispatchedCommands().filter(({ type }) => type !== "thread.visit");
+
+it("a message sent in Interrogate waits behind a Guarded turn and leaves every approval open", async () => {
+  const history = threadWithHistory("interrogate-approval", 1);
+  const run = { ...history.runs[0]!, status: "starting" as const, completedAt: null };
+  const queued = {
+    ...run,
+    id: RunId.make("queued-run"),
+    ordinal: 2,
+    userMessageId: MessageId.make("queued-user"),
+    status: "queued" as const,
+  };
+  const thread = { ...history, runs: [run, queued] };
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const sendNow = page.getByRole("button", { name: "Send now" });
+  await expect.element(sendNow).toBeVisible();
+  await pickInterrogate();
+  await expect.element(sendNow).not.toBeInTheDocument();
+
+  const [item] = thread.items;
+  let events = 0;
+  const push = (type: string, payload: object) =>
+    pushThreadEvent({
+      id: EventId.make(`event-${++events}`),
+      type,
+      threadId: thread.id,
+      occurredAt: item!.updatedAt,
+      payload,
+    } as never);
+  push("run.updated", { ...run, status: "running" });
+  // Only the second approval comes from a turn that started in Interrogate.
+  push("run-attempt.created", {
+    id: "read-attempt",
+    runId: run.id,
+    rootNodeId: "read-root",
+    startedModes: { interactionMode: "plan" },
+  });
+  push("node.updated", { id: "read", runId: run.id, rootNodeId: "read-root" });
+  for (const [ordinal, name, prompt] of [
+    [2, "write", "Write notes.md?"],
+    [3, "read", "Read notes.md?"],
+  ] as const) {
+    const requestId = RuntimeRequestId.make(`${name}-approval`);
+    push("turn-item.updated", {
+      ...item,
+      id: TurnItemId.make(`${name}-item`),
+      ordinal,
+      type: "approval_request",
+      status: "running",
+      requestId,
+      requestKind: "file-change",
+      prompt,
+    });
+    push("runtime-request.updated", {
+      id: requestId,
+      nodeId: name,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "file-change",
+      status: "pending",
+      responseCapability: { type: "live", providerSessionId: "session", supportsFeedback: true },
+      createdAt: item!.updatedAt,
+      resolvedAt: null,
+    });
+  }
+  await expect.element(page.getByText("Write notes.md?").first()).toBeVisible();
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await insertText("What does this change?");
+  await expect.element(page.getByRole("button", { name: "Queue message" })).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(userCommands()).toContainEqual(
+      expect.objectContaining({ text: "What does this change?" }),
+    ),
+  );
+  expect(userCommands()).toMatchObject([
+    { type: "thread.interaction-mode.set", interactionMode: "plan" },
+    { type: "message.dispatch", dispatchMode: { type: "queue_after_active" } },
+  ]);
+});
+
+it.each([
+  ["Send now", "queued-run.start"],
+  ["Resume thread", "queue.resume"],
+  ["Update queued message", "queued-run.edit"],
+] as const)("%s saves the mode shown first, and does nothing if that fails", async (name, sent) => {
+  const history = threadWithHistory("save-mode-first", 1);
+  const queued = {
+    ...history.runs[0]!,
+    id: RunId.make("queued-run"),
+    ordinal: 2,
+    userMessageId: MessageId.make("queued-user"),
+    status: "queued" as const,
+    queueHeld: true,
+    startedAt: null,
+    completedAt: null,
+  };
+  const thread = { ...history, runs: [...history.runs, queued] };
+  let refuse = true;
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    holdCommand: (command) => refuse && command.type === "thread.interaction-mode.set",
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await pickInterrogate();
+  if (sent === "queued-run.edit") {
+    await userEvent.click(page.getByLabelText("Edit queued message"));
+    await expect.element(page.getByTestId("composer-editor")).toHaveTextContent("Queued message");
+  }
+  // The composer collapses when it loses focus, which hides the edit's own button.
+  const act = async () => {
+    if (sent === "queued-run.edit") await userEvent.click(page.getByTestId("composer-editor"));
+    await page.getByRole("button", { name }).click();
+  };
+  const commands = () => userCommands().map((command) => command.type);
+  await act();
+  await vi.waitFor(() => expect(commands()).toEqual(["thread.interaction-mode.set"]));
+  await rejectPendingCommand("The mode was not saved.");
+  await expect
+    .element(
+      page.getByText(/^(The mode was not saved|Could not save the edited queued message)\.$/),
+    )
+    .toBeVisible();
+  expect(commands()).toHaveLength(1);
+
+  refuse = false;
+  await act();
+  await vi.waitFor(() =>
+    expect(commands()).toEqual([
+      "thread.interaction-mode.set",
+      "thread.interaction-mode.set",
+      sent,
+    ]),
+  );
+  expect(userCommands()[1]).toMatchObject({ interactionMode: "plan" });
 });
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {

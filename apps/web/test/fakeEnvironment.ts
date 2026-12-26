@@ -1,6 +1,7 @@
 // An in-process environment for app render scenarios: a fetch stub for its HTTP API and a
 // session that answers the shell, thread and config subscriptions from fixtures. Other RPCs
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
+import type { JeonguModeSetInput, JeonguModeState } from "@t3tools/contracts/jeonguMode";
 import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
   EnvironmentId,
@@ -545,6 +546,13 @@ const handlers: Record<string, (input: never) => unknown> = {
       };
     }),
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
+  [WS_METHODS.jeonguModeSet]: (input: JeonguModeSetInput) =>
+    Effect.succeed<JeonguModeState>({
+      stickyGovernance: "guarded",
+      oneShotGovernance: null,
+      interrogate: false,
+      ...input,
+    }),
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
