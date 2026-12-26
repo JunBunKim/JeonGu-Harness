@@ -713,6 +713,13 @@ export const ClientSettingsSchema = Schema.Struct({
   botQuickDmPins: Schema.Array(BotQuickDmPinSchema).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  // Bot scope rail only; Classic keeps `sidebarProjectSortOrder` and its own project order.
+  botRailHiddenProjectKeys: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  botRailProjectOrder: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   // Per-device snoozed workflow questions keyed by `${environmentId}:${runId}:${name}:${askedAt}` -> ISO timestamp.
   snoozedWorkflowQuestions: Schema.Record(Schema.String, Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),

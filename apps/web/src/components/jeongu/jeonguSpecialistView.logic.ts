@@ -190,13 +190,19 @@ export function resolveActiveCheckout<M extends ProjectCheckout>(
   projects: ReadonlyArray<M>,
   page: { readonly env?: string | undefined; readonly root?: string | undefined } | undefined,
   thread: { readonly environmentId: string; readonly projectId: string | null } | null,
+  connectedIds: ReadonlyArray<string>,
 ) {
   const home = projects.find(
     (m) => m.environmentId === thread?.environmentId && m.id === thread.projectId,
   );
   const { env, root } = page ?? { env: thread?.environmentId, root: home?.workspaceRoot };
   const live = projects.filter((m) => m.archivedAt == null && !m.isScratch);
-  const { status, member } = resolveSpecialistCheckout(live, env, root);
-  const named = { env: member?.environmentId ?? env, root: member?.workspaceRoot ?? root };
-  return { status, member, search: status === "choose" ? {} : named };
+  // A thread must be known to be in this project, never matched to it by computer alone.
+  const confirmed = page !== undefined || thread === null || (home && live.includes(home));
+  const { status, member: named } = resolveSpecialistCheckout(confirmed ? live : [], env, root);
+  const search = { env: named?.environmentId ?? env, root: named?.workspaceRoot ?? root };
+  // Checked after resolving, so an offline checkout is refused and never narrows the choice to another.
+  if (named && !connectedIds.includes(named.environmentId))
+    return { status: "disconnected" as const, member: null, search };
+  return { status, member: named, search: status === "choose" ? {} : search };
 }

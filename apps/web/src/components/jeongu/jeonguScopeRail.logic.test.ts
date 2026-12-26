@@ -2,10 +2,16 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowCounts } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  partitionRailProjects,
+  reorderRailProjects,
   resolveActiveScope,
+  resolveBotsAvailability,
+  resolveMenuCheckout,
+  resolveShellScope,
   summarizeScopeRail,
   validateThreadScopeSearch,
 } from "./jeonguScopeRail.logic";
+import { resolveActiveCheckout } from "./jeonguSpecialistView.logic";
 
 const ENV_A = "env-a" as EnvironmentId;
 const ENV_B = "env-b" as EnvironmentId;
@@ -37,13 +43,66 @@ describe("jeonguScopeRail.logic", () => {
       ],
       ["/settings/general", undefined, { kind: "settings" }],
       ["/env-a/t1", LONG_PROJECT_KEY, { kind: "project", projectKey: LONG_PROJECT_KEY }],
-      ["/env-a/t1", "unknown", { kind: "code" }],
+      ["/env-a/t1", "unknown", { kind: "project", projectKey: "unknown" }],
       ["/env-a/t1", undefined, { kind: "code" }],
       ["/bots/%E0%A4%A", undefined, { kind: "code" }],
     ];
     for (const [path, scope, expected] of cases) {
       expect(resolveActiveScope(path, VALID, scope)).toEqual(expected);
     }
+  });
+
+  it("keeps the Bot rail order, and what a first drag saves, independent of the Classic order", () => {
+    const project = (projectKey: string, displayName: string) => ({
+      projectKey,
+      displayName,
+      pinned: false,
+    });
+    const classic = [
+      project("k3", "zeta"),
+      project("k2", "Alpha"),
+      project("k4", "Mid"),
+      project("k1", "alpha"),
+    ];
+    for (const input of [classic, classic.toReversed()]) {
+      const keys = (order: ReadonlyArray<string>) =>
+        partitionRailProjects(input, [], order).unpinned.map((p) => p.projectKey);
+      expect(keys([])).toEqual(["k1", "k2", "k4", "k3"]);
+      expect(keys(["k3"])).toEqual(["k3", "k1", "k2", "k4"]);
+      expect(reorderRailProjects(input, [], "k3", "k2")).toEqual(["k1", "k3", "k2", "k4"]);
+    }
+  });
+
+  it("keeps an open Bot scope while its computer is away and drops it only once Bots are off", () => {
+    const off = { connected: true, botsEnabled: false };
+    const cases = [
+      [[{ connected: true, botsEnabled: true }], false, "project"],
+      [[{ connected: false, botsEnabled: true }], false, "project"],
+      [[off, { connected: false, botsEnabled: true }], false, "project"],
+      [[off, { connected: false, botsEnabled: undefined }], false, "project"],
+      [[], true, "project"],
+      [[off, { connected: false, botsEnabled: false }], false, "code"],
+      [[], false, "code"],
+    ] as const;
+    for (const [computers, starting, kind] of cases) {
+      const bots = resolveBotsAvailability(computers, starting);
+      expect(resolveShellScope(bots, "/env-a/t1", "p1").kind).toBe(kind);
+      expect(resolveShellScope(bots, "/bots/p1").kind).toBe(kind);
+    }
+    expect(resolveShellScope("away", "/env-a/t1")).toEqual({ kind: "code" });
+    expect(resolveShellScope("away", "/settings/general")).toEqual({ kind: "code" });
+  });
+
+  it("never offers another computer for an open project whose checkout is unresolved", () => {
+    const pc = { id: "p1", environmentId: "env-pc", workspaceRoot: "/pc/site" };
+    const laptop = { id: "p1", environmentId: "env-laptop", workspaceRoot: "/laptop/site" };
+    const gone = { env: "env-gone", root: "/gone/site" };
+    const online = ["env-pc", "env-laptop"];
+    expect(resolveMenuCheckout(resolveActiveCheckout([pc], gone, null, online), pc)).toBeNull();
+    expect(
+      resolveMenuCheckout(resolveActiveCheckout([pc, laptop], {}, null, online), pc),
+    ).toBeNull();
+    expect(resolveMenuCheckout(undefined, pc)).toBe(pc);
   });
 
   it("derives All and project pips strictly from WorkflowCounts.byProject without untagged inflation", () => {
