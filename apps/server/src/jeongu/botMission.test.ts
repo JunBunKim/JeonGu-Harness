@@ -33,6 +33,7 @@ import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import * as WorkflowEngine from "../workflows/WorkflowEngine.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as BotMissionHost from "./BotMissionHost.ts";
+import { RoomDomainError } from "./workflowRoomLog.ts";
 import { WorkflowStepAuditStore } from "./workflowStepAudit.ts";
 
 type Started = Parameters<WorkflowAgents["Service"]["start"]>[0];
@@ -306,6 +307,10 @@ const setup = Effect.gen(function* () {
 type Fixture = Effect.Success<typeof setup>;
 const mission = <E>(name: string, test: (fixture: Fixture) => Effect.Effect<void, E>) =>
   it.effect(name, () => setup.pipe(Effect.flatMap(test), Effect.scoped));
+/** For a server that runs no check: its long waits and its shutdown take no real time. */
+const ticking = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.raceFirst(effect, Effect.forever(TestClock.adjust("1 minute")));
+
 mission("a failed draft can only be revised, and a person delivers the one that passes", (f) =>
   f.bootLive(({ start, asked, pick, ended }) =>
     Effect.gen(function* () {
@@ -383,4 +388,176 @@ mission("a failed draft can only be revised, and a person delivers the one that 
       );
     }),
   ),
+);
+
+mission("a check cut off by a restart is not run again until a person asks", (f) =>
+  Effect.gen(function* () {
+    f.draft(1, { "a.md": "a new" });
+    const checking = yield* Deferred.make<void>();
+    const runId = yield* f
+      .boot(({ start }) => Effect.tap(start(), () => Deferred.await(checking)), {
+        runCheck: () => Effect.andThen(Deferred.succeed(checking, undefined), Effect.never),
+      })
+      .pipe(ticking);
+    yield* f.bootLive(({ asked, pick, ended }) =>
+      Effect.gen(function* () {
+        const cut = yield* asked(runId, "review-r1-1");
+        assert.deepStrictEqual(cut.choices, ["recheck", "revise", "reject"]);
+        assert.deepInclude(cut.data.review.checks[0]!, { label: "Didn't finish", status: "warn" });
+        assert.deepStrictEqual([f.runs(), f.steps().includes("critic-r1-a1")], [0, false]);
+        yield* pick(runId, "review-r1-1", "recheck");
+        const rechecked = yield* asked(runId, "review-r1-2");
+        assert.deepStrictEqual(rechecked.choices, ["approve", "revise", "reject"]);
+        assert.deepStrictEqual([f.runs(), f.steps().at(-1)], [1, "critic-r1-a2"]);
+
+        // The check the owner accepted is not the one in the project any more.
+        f.put("checks/run.mjs", "process.exit(0)");
+        yield* pick(runId, "review-r1-2", "approve");
+        const { status, detail } = yield* ended(runId);
+        assert.strictEqual(status, "stopped");
+        assert.include(detail ?? "", "Nothing was delivered. The check files changed");
+        assert.strictEqual(f.read("posts/a.md"), "a original");
+        assert.isTrue(f.archived(runId));
+      }),
+    );
+  }),
+);
+
+mission("only a maker that is neither paused nor retired gets work", (f) =>
+  f.bootLive(({ start, pick, ended }) =>
+    Effect.gen(function* () {
+      f.pause("artist", true);
+      f.script["coordinator-1"] = () => ({ action: "ask_human", brief: "Which?", reason: "" });
+      f.script["coordinator-2"] = () => {
+        f.pause("writer", true);
+        return { action: "delegate", targetBot: "writer", brief: "Go", reason: "" };
+      };
+      const runId = yield* start();
+      yield* pick(runId, "clarify-1", "answer");
+      assert.include((yield* ended(runId)).detail ?? "", "writer was paused or retired");
+      assert.deepStrictEqual(f.steps(), ["coordinator-1", "coordinator-2"]);
+      assert.include(f.starts[0]!.prompt, '"writer"');
+      assert.notInclude(f.starts[0]!.prompt, '"artist"');
+      assert.include(f.starts[1]!.prompt, "Fix it");
+    }),
+  ),
+);
+
+mission("a paused maker is not sent back to work, and nothing to do ends cleanly", (f) =>
+  f
+    .boot(({ start, asked, pick, ended }) =>
+      Effect.gen(function* () {
+        f.draft(1, {});
+        const runId = yield* start();
+        const card = yield* asked(runId, "review-r1-1");
+        assert.deepStrictEqual(card.choices, ["revise", "reject"]);
+        assert.deepInclude(card.data.review.checks[0]!, { label: "Didn't run", status: "fail" });
+        f.pause("writer", true);
+        yield* pick(runId, "review-r1-1", "revise");
+        const again = yield* asked(runId, "review-r1-2");
+        assert.include(again.data.review.summary, "writer is paused or retired");
+        f.script["coordinator-1"] = () => ({ action: "noop", brief: "", reason: "Already done" });
+        const { status, result } = yield* ended(yield* start("noop"));
+        assert.deepStrictEqual(
+          [status, result],
+          ["completed", { summary: "Already done", files: [] }],
+        );
+        assert.deepStrictEqual(f.steps(), ["coordinator-1", "maker-r1", "coordinator-1"]);
+      }),
+    )
+    .pipe(ticking),
+);
+
+mission("rejecting, a fifth revision, silence and a cancel all archive the draft", (f) =>
+  f
+    .boot(({ live, start, asked, pick, ended, cleaned }) =>
+      Effect.gen(function* () {
+        const kept = (runId: string, detail: string | null, says: string) => {
+          assert.include(detail ?? "", says);
+          assert.isTrue(f.archived(runId));
+          assert.strictEqual(f.read("posts/a.md"), "a original");
+        };
+        for (const round of [1, 2, 3, 4, 5]) f.draft(round, {});
+        const rejected = yield* start("reject");
+        yield* pick(rejected, "review-r1-1", "reject");
+        kept(rejected, (yield* ended(rejected)).detail, "You rejected the draft.");
+
+        const revised = yield* start("revise");
+        for (const round of [1, 2, 3, 4, 5]) yield* pick(revised, `review-r${round}-1`, "revise");
+        kept(revised, (yield* ended(revised)).detail, "ended after 5 drafts");
+        assert.isFalse(f.steps().includes("maker-r6"));
+
+        const cancelled = yield* start("cancel");
+        yield* asked(cancelled, "review-r1-1");
+        yield* live.cancel(cancelled);
+        yield* cleaned(cancelled);
+        kept(cancelled, "", "");
+
+        const silent = yield* start("silent");
+        yield* asked(silent, "review-r1-1");
+        assert.strictEqual(yield* f.expireQuestion(silent), 7);
+        yield* live.sweep;
+        kept(silent, (yield* ended(silent)).detail, "Nobody answered the review");
+      }),
+    )
+    .pipe(ticking),
+);
+
+mission("a delivery that loses its approval or its run halfway is undone", (f) =>
+  Effect.gen(function* () {
+    let asks = 0;
+    /** Lets the first file through, then does `next` before the second. */
+    const halfway =
+      (next: Effect.Effect<unknown, RoomDomainError>): Host["deliveryProblem"] =>
+      (...input) =>
+        Effect.andThen(
+          Effect.suspend(() => (++asks === 5 ? next : Effect.void)),
+          f.realHost.deliveryProblem(...input),
+        );
+    const revoke = Effect.flatMap(DateTime.now, (revokedAt) =>
+      f.sessions.revoke({ sessionId: AuthSessionId.make("owner"), revokedAt }),
+    ).pipe(Effect.orDie);
+    const unreadable = Effect.suspend(() => {
+      assert.strictEqual(f.read("posts/a.md"), "a new");
+      return Effect.fail(new RoomDomainError({ problem: "Could not read who approved." }));
+    });
+    f.draft(1, { "a.md": "a new", "b.md": "b new" });
+    const untouched = (runId: string) => {
+      assert.deepStrictEqual([f.read("posts/a.md"), f.read("posts/b.md")], ["a original", null]);
+      assert.isTrue(f.archived(runId));
+    };
+    yield* f.bootLive(
+      ({ live, start, pick, cleaned }) =>
+        Effect.gen(function* () {
+          const runId = yield* start("cancel");
+          yield* pick(runId, "review-r1-1", "approve");
+          const paused = yield* live.waitFor(runId, (run) => run.status === "paused");
+          assert.include(paused.detail ?? "", "Could not read who approved.");
+          yield* live.cancel(runId);
+          yield* cleaned(runId);
+          untouched(runId);
+        }),
+      { deliveryProblem: halfway(unreadable) },
+    );
+    const forget = Effect.suspend(() => f.forgetChecks);
+    for (const [key, next, says] of [
+      ["audit", forget, "There is no record of a passing check"],
+      ["revoke", revoke, "the approving device lost its permission"],
+    ] as const) {
+      asks = 0;
+      yield* f.bootLive(
+        ({ start, pick, ended }) =>
+          Effect.gen(function* () {
+            const runId = yield* start(key);
+            yield* pick(runId, "review-r1-1", "approve");
+            const { status, detail } = yield* ended(runId);
+            assert.strictEqual(status, "stopped");
+            assert.include(detail ?? "", "The delivery was undone");
+            assert.include(detail ?? "", says);
+            untouched(runId);
+          }),
+        { deliveryProblem: halfway(next) },
+      );
+    }
+  }),
 );

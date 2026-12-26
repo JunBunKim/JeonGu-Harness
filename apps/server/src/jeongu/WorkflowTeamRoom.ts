@@ -18,21 +18,24 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { botMissionBuiltIn, startBuiltIn } from "../workflows/builtIn.ts";
 import * as Workflows from "../workflows/Workflows.ts";
+import { readActiveMakers } from "./botMissionFiles.ts";
+import type { BotMission } from "./botMissionInput.ts";
+import * as BotTeamAcceptance from "./BotTeamAcceptance.ts";
 import { makeRequireBotsOn } from "./botsGate.ts";
 import { computeRolePolicyEnforcementTier, WorkflowRolePolicyStore } from "./workflowRolePolicy.ts";
 import {
   appendRoomLogLine,
   boundLogId,
-  expectedProjectTeamWorkflowName,
   getFsErrorCode,
   isRoomDomainError,
   readBoundedRoomContext,
-  readTeamWorkflowName,
   ROOM_LOG_REL,
   RoomDomainError,
   serializeRoomLogEntry,
 } from "./workflowRoomLog.ts";
+import { ensureRealRoot } from "./workflowTeamSetupScanFs.ts";
 
 const MAX_NOTE_CHARS = 2_000;
 const MAX_BOT_ID_CHARS = 128;
@@ -86,6 +89,7 @@ const make = Effect.gen(function* () {
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const requireBotsOn = yield* makeRequireBotsOn;
+  const teams = yield* BotTeamAcceptance.BotTeamAcceptance;
   const roomLogLocks = yield* KeyedLock.make<string>();
 
   const requireProject = (projectId: WorkflowStartInput["projectId"]) =>
@@ -115,20 +119,24 @@ const make = Effect.gen(function* () {
       const key = input.idempotencyKey.trim();
       if (!key) return yield* failInput("idempotencyKey must not be empty.");
       const { id, workspaceRoot: root } = yield* requireProject(input.projectId);
-      const expected = expectedProjectTeamWorkflowName(root);
-      const configured = yield* tryRoomOp(
-        "readTeamWorkflowName",
-        id,
-        () => readTeamWorkflowName(root),
-        "Could not read team/team.json.",
-      );
-      if (configured === null) {
-        return yield* failInput(`Project has no team/team.json mapping (expected "${expected}").`);
+      const team = yield* teams.verify(id);
+      if (team.status === "none") {
+        return yield* failInput("This project has no accepted bot team. Accept one in Setup.");
       }
-      if (configured !== expected) {
+      if (team.status === "changed") {
         return yield* failInput(
-          `team/team.json teamWorkflow does not match expected "${expected}".`,
+          `The bot team changed since it was accepted. Review it in Setup. ${team.reasons.join(" ")}`,
         );
+      }
+      // The folder itself, as a project can be opened through a link to it.
+      const projectRoot = yield* tryRoomOp(
+        "resolveRoot",
+        id,
+        () => ensureRealRoot(root),
+        "Could not resolve project workspace.",
+      );
+      if ((yield* readActiveMakers(projectRoot, team.settings.makers)).length === 0) {
+        return yield* failInput("Every maker is paused. Resume one first.");
       }
       const canonical = normalizeProjectPathForComparison(root);
       const roomContext = yield* roomLogLocks.withLock(
@@ -140,20 +148,23 @@ const make = Effect.gen(function* () {
           "Could not read room log.",
         ),
       );
-      return yield* workflows.start(
-        configured,
-        {
-          projectId: id,
-          projectRoot: root,
-          prompt,
-          ...(roomContext.length > 0 ? { roomContext } : {}),
-        },
-        {
-          // Scope by projectId so two projects sharing a folder basename never collide on one key.
-          idempotencyKey: `room:${encodeURIComponent(id)}:${key}`,
-          reservedTags: [`project:${canonical}`, `room:${canonical}`],
-        },
-      );
+      const mission: BotMission = {
+        environmentId: yield* environment.getEnvironmentId,
+        projectId: id,
+        projectRoot,
+        canonicalProjectRoot: normalizeProjectPathForComparison(projectRoot),
+        prompt,
+        settings: team.settings,
+        checkFiles: team.checkFiles,
+        ...(roomContext.length > 0
+          ? { roomContext: roomContext as BotMission["roomContext"] }
+          : {}),
+      };
+      return yield* startBuiltIn(workflows, botMissionBuiltIn, mission, {
+        // Scope by projectId so two projects sharing a folder basename never collide on one key.
+        idempotencyKey: `room:${encodeURIComponent(id)}:${key}`,
+        reservedTags: [`project:${canonical}`, `room:${canonical}`],
+      });
     }),
     appendRoomNote: Effect.fn("WorkflowTeamRoom.appendRoomNote")(function* (input) {
       yield* requireBotsOn;

@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotTeamVerification } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -16,13 +17,23 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { isStartedByApp } from "../workflows/builtIn.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { WorkflowRolePolicyError, WorkflowRolePolicyStore } from "./workflowRolePolicy.ts";
+import * as BotTeamAcceptance from "./BotTeamAcceptance.ts";
 import * as WorkflowTeamRoom from "./WorkflowTeamRoom.ts";
 
 const stub = <I, S>(tag: Context.Service<I, S>, impl: Partial<S>) => Layer.succeed(tag, impl as S);
 const botsOn = Layer.orDie(ServerSettings.layerTest({ botsEnabled: true }));
+const TEAM = {
+  version: 1,
+  coordinator: { preset: "default" },
+  makers: ["writer", "artist"].map((id) => ({ id, name: id, job: id, writeRoots: ["posts"] })),
+  check: { mode: "scoped_copy", command: "node", args: ["run.mjs"], files: ["run.mjs"] },
+  reviewer: { enabled: true },
+} as const;
 const unused = Layer.mergeAll(
+  stub(BotTeamAcceptance.BotTeamAcceptance, {}),
   stub(WorkflowRolePolicyStore, {
     get: () =>
       Effect.fail(
@@ -60,6 +71,7 @@ describe("WorkflowTeamRoom", () => {
                 getThreadShell: () => Effect.succeed(null),
               }),
               ProviderRegistry.layerEmpty,
+              stub(BotTeamAcceptance.BotTeamAcceptance, {}),
               botsOn,
               stub(ServerEnvironment.ServerEnvironment, { getEnvironmentId: Effect.succeed(here) }),
             ]),
@@ -118,7 +130,7 @@ describe("WorkflowTeamRoom", () => {
   );
 
   it.effect(
-    "enforces team.json bounds, botId/UTF-8 limits, serialized appends, and safe RPC errors",
+    "starts missions only for accepted teams, limits and serializes notes, and keeps errors safe",
     () =>
       Effect.gen(function* () {
         const [fs, path] = [yield* FileSystem.FileSystem, yield* Path.Path];
@@ -131,11 +143,15 @@ describe("WorkflowTeamRoom", () => {
           key: string;
           ctx: ReadonlyArray<Record<string, unknown>>;
           tags: ReadonlyArray<string>;
+          byApp: boolean;
+          input: unknown;
         }> = [];
+        let team: BotTeamVerification = { status: "none", revision: "r" };
         const layer = Layer.provide(
           WorkflowTeamRoom.layer,
           Layer.mergeAll(
             unused,
+            stub(BotTeamAcceptance.BotTeamAcceptance, { verify: () => Effect.sync(() => team) }),
             botsOn,
             stub(Workflows.Workflows, {
               ...Workflows.disabled,
@@ -143,7 +159,15 @@ describe("WorkflowTeamRoom", () => {
                 const ctx =
                   (input as { roomContext?: ReadonlyArray<Record<string, unknown>> })
                     ?.roomContext ?? [];
-                runs.push({ wf, key: o.idempotencyKey, ctx, tags: o.reservedTags ?? [] });
+                const byApp = isStartedByApp(o);
+                runs.push({
+                  wf,
+                  key: o.idempotencyKey,
+                  ctx,
+                  tags: o.reservedTags ?? [],
+                  byApp,
+                  input,
+                });
                 return Effect.succeed({ runId: `run:${o.idempotencyKey}` });
               },
             }),
@@ -169,27 +193,30 @@ describe("WorkflowTeamRoom", () => {
             Effect.map(Effect.flip(effect), (e) =>
               "problem" in e ? String(e.problem) : e.message,
             );
-          const setTeam = (r: string, teamWorkflow: string) =>
-            fs.writeFileString(path.join(r, "team", "team.json"), JSON.stringify({ teamWorkflow }));
+          const setPaused = (r: string, id: string, paused: boolean) =>
+            fs
+              .makeDirectory(path.join(r, "team", id), { recursive: true })
+              .pipe(
+                Effect.andThen(
+                  fs.writeFileString(
+                    path.join(r, "team", id, "profile.json"),
+                    JSON.stringify({ id, paused }),
+                  ),
+                ),
+              );
           assert.strictEqual(
             yield* fail(go(ProjectId.make(`p:${"z".repeat(10_003)}`), "k-huge")),
             "Project was not found.",
           );
 
-          // Bounded safe errors for missing, invalid JSON (preserving cause), and oversized teamWorkflow.
-          assert.include(yield* fail(go(pA, "k0")), "team/team.json");
-          yield* fs.writeFileString(path.join(rA, "team", "team.json"), '{"secret":"DO_NOT_LEAK"');
-          const badJsonErr = yield* failErr(go(pA, "k-json"));
-          assert.strictEqual(badJsonErr._tag, "RoomDomainError");
-          if (badJsonErr._tag === "RoomDomainError") {
-            assert.include(badJsonErr.problem, "not valid JSON");
-            assert.notInclude(badJsonErr.problem, "DO_NOT_LEAK");
-            assert.isDefined(badJsonErr.cause);
-          }
-          yield* setTeam(rA, "x".repeat(10_000));
-          const badName = yield* fail(go(pA, "k1"));
-          assert.include(badName, "ig-demo-team");
-          assert.isBelow(badName.length, 200);
+          assert.include(yield* fail(go(pA, "k0")), "no accepted bot team");
+          team = { status: "changed", reasons: ['Check file "run.mjs" changed.'], revision: "r" };
+          assert.include(yield* fail(go(pA, "k1")), 'Check file "run.mjs" changed.');
+          const checkFiles = [{ path: "run.mjs", sha256: "abc" }];
+          team = { status: "accepted", settings: TEAM, checkFiles, revision: "r" };
+          for (const id of ["writer", "artist"]) yield* setPaused(rA, id, true);
+          assert.include(yield* fail(go(pA, "k2")), "Every maker is paused");
+          assert.deepStrictEqual(runs, []);
           // Enforce 128-char botId cap before touching disk.
           assert.include(
             yield* fail(room.appendRoomNote({ projectId: pA, botId: "b".repeat(129), note: "hi" })),
@@ -222,11 +249,18 @@ describe("WorkflowTeamRoom", () => {
           assert.strictEqual((yield* fs.stat(logA)).size, sizeAfterMax);
 
           // Same-basename projects get isolated keys, reserved tags, and exact delivered roomContext.
-          yield* setTeam(rA, "ig-demo-team");
-          yield* setTeam(rB, "ig-demo-team");
+          for (const r of [rA, rB]) yield* setPaused(r, "writer", false);
           assert.notEqual((yield* go(pA, "same")).runId, (yield* go(pB, "same")).runId);
           const cA = normalizeProjectPathForComparison(rA);
-          assert.strictEqual(runs[0]?.wf, "ig-demo-team");
+          assert.deepStrictEqual([runs[0]?.wf, runs[0]?.byApp], ["jeongu-bot-mission", true]);
+          const real = yield* fs.realPath(rA);
+          assert.deepInclude(runs[0]?.input, {
+            environmentId: "env:local",
+            projectId: pA,
+            canonicalProjectRoot: normalizeProjectPathForComparison(real),
+            settings: TEAM,
+            checkFiles,
+          });
           assert.notEqual(runs[0]?.key, runs[1]?.key);
           assert.deepStrictEqual(runs[0]?.tags, [`project:${cA}`, `room:${cA}`]);
           assert.strictEqual(runs[0]?.ctx.length, 5);
