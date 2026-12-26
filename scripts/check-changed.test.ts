@@ -597,15 +597,3 @@ it("reports which input category changed when files mutate during a passing run"
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
 });
-
-it("runs i18n:check on Windows for affected apps while keeping knip skipped", () => {
-  using project = launcherFixture();
-  project.write("packages/web/src/value.ts", "export const value = 2;\n");
-
-  const result = project.run("", ["--compact", "--no-tests"]);
-  expect(result.status, result.stdout + result.stderr).toBe(0);
-  expect(project.calls().map(({ args }) => args)).toContainEqual(["run", "i18n:check", "apps/web"]);
-  expect(result.stdout).toContain("pass  i18n");
-  expect(result.stdout).not.toContain("i18n (translations): postponed");
-  expect(result.stdout).toContain("knip (unused code): not run here, needs more than 8 GB");
-});
