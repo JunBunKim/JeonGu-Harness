@@ -8,9 +8,10 @@ import { useSidebar } from "../ui/sidebar";
 import { activeReviewPanelTargetAtom } from "../workflows/reviewCard.logic";
 import type { ActiveScope } from "./jeonguScopeRail.logic";
 
+type JeonGuRightPanelTab = "preview" | "bot" | "checks" | "runs";
 const jeonguRightPanelAtom = Atom.make<{
   readonly open: boolean;
-  readonly tab: "preview" | "bot" | "checks" | "runs";
+  readonly tab: JeonGuRightPanelTab;
 }>({ open: false, tab: "preview" }).pipe(Atom.keepAlive);
 const sidebarAutoTuckedAtom = Atom.make<number | null>(null).pipe(Atom.keepAlive);
 
@@ -28,6 +29,11 @@ export function clearSidebarAutoTuck() {
 
 export function closeJeonGuPanel() {
   appAtomRegistry.update(jeonguRightPanelAtom, (p) => (p.open ? { ...p, open: false } : p));
+}
+
+/** Opens the panel of the page now on screen. A page that unmounts closes it again. */
+export function openJeonGuPanel(tab: JeonGuRightPanelTab) {
+  appAtomRegistry.set(jeonguRightPanelAtom, { open: true, tab });
 }
 
 export const panelSpace = (width: number, inbox = false) => width - 480 - (inbox ? 340 : 0);
@@ -48,13 +54,13 @@ export function useJeonGuPanel(hasInboxList = false) {
     });
   };
   const onClose = closeJeonGuPanel;
-  const onTabChange = (tab: typeof activeTab) => {
+  const onTabChange = (tab: JeonGuRightPanelTab) => {
     if (!open && sidebar.open && !sidebar.isMobile) {
       const space = panelSpace(containerWidth, hasInboxList);
       const gap = document.querySelector('[data-slot="sidebar-gap"]')?.clientWidth ?? 0;
       if (space < 440 && space + gap >= 440) appAtomRegistry.set(sidebarAutoTuckedAtom, gap);
     }
-    appAtomRegistry.set(jeonguRightPanelAtom, { open: true, tab });
+    openJeonGuPanel(tab);
   };
   return { open, activeTab, onTabChange, onClose, containerWidth, hasInboxList, tucked, measure };
 }
