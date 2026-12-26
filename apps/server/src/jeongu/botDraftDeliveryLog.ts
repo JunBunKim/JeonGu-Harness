@@ -91,6 +91,21 @@ export interface SeenTarget {
   readonly files: ReadonlyArray<ProblemFile>;
 }
 
+/** Whether a run has a delivery that began and has no final result, or a log that can't be read. */
+export const hasOpenDelivery = async (root: string, runId: string) => {
+  const folder = NodePath.join(root, S.STAGING, runId);
+  for (const name of await NodeFS.promises.readdir(folder)) {
+    if (!/^\.apply-r\d+\.json$/.test(name)) continue;
+    try {
+      const text = await NodeFS.promises.readFile(NodePath.join(folder, name), "utf8");
+      if (decodeLog(text).result === null) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+};
+
 /** One round's delivery. Every change to `log` is on disk before the next file moves. */
 export class Delivery {
   readonly root: string;
