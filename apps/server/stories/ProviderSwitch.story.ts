@@ -4,6 +4,10 @@ import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAtt
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import {
+  BACKGROUND_WORK_REFUSALS,
+  dispatchErrorCode,
+} from "../src/orchestration-v2/UserFacingErrors.ts";
 import * as Effect from "effect/Effect";
 
 describe("Spec: Provider Switch & Context Handoff", () => {
@@ -501,8 +505,14 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       const t1 = Thread.ref("runtime-mode-other-session");
       return fixedModeClaude(
         Story.runningTurn(t1, "claude turn 1"),
-        Story.when(Thread.queue(t1, "codex turn 2", { modelSelection: codexModel })),
-        // Claude's background work keeps its session bound while the queued handoff runs Codex.
+        Story.when(
+          Thread.queue(t1, "codex turn 2", {
+            modelSelection: codexModel,
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        // Claude's background work keeps its session bound while the scheduled fresh run runs Codex.
         Story.emit(Provider.turnCompleted(t1)),
         Story.turnStarts(t1, /codex turn 2/, { provider: fixedModeClaude.providers.codex }),
         Story.projection(t1, () => {
@@ -512,6 +522,123 @@ describe("Spec: Provider Switch & Context Handoff", () => {
         Story.projection(t1, (p) => assert.equal(p.thread.runtimeMode, "approval-required")),
         Story.emit(Provider.turnCompleted(t1)),
         Story.runs(t1, ["completed", "completed"]),
+      );
+    },
+  );
+
+  const providerSwitchRefusal = new RegExp(
+    `\\(${BACKGROUND_WORK_REFUSALS.providerSwitch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)$`,
+  );
+
+  it.effect(
+    "refuses an idle cross-provider switch while background work runs until Stop clears it",
+    () => {
+      assert.equal(
+        dispatchErrorCode(BACKGROUND_WORK_REFUSALS.providerSwitch),
+        "background_work_running",
+      );
+      let claudeBusy = true;
+      const busyStory = Story.make({
+        name: "provider-switch-busy-idle",
+        defaultModel: claudeModel,
+        providers: {
+          claude: {
+            driver: "claudeAgent",
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+            hasPendingBackgroundWork: Effect.sync(() => claudeBusy),
+          },
+          codex: { driver: "codex" },
+        },
+      });
+      const t = Thread.ref("busy-idle-switch");
+      return busyStory(
+        Story.runningTurn(t, "claude turn 1"),
+        Story.emit(
+          Provider.backgroundTasks(t, [{ taskId: "bg-cmd", kind: "command", awaited: true }]),
+        ),
+        Story.emit(Provider.turnCompleted(t)),
+
+        Story.when(Thread.send(t, "switch to codex", { modelSelection: codexModel })),
+        Story.rejected("OrchestratorDispatchError", providerSwitchRefusal),
+
+        Story.when(Thread.stop(t)),
+        Story.call(busyStory.providers.claude.interruptTurn, { threadId: t }),
+        Story.succeed(busyStory.providers.claude.interruptTurn),
+        Story.emit(Provider.backgroundTasks(t, [])),
+        Story.projection(t, () => {
+          claudeBusy = false;
+        }),
+
+        Story.when(Thread.send(t, "switch to codex", { modelSelection: codexModel })),
+        Story.turnStarts(t, /switch to codex/, { provider: busyStory.providers.codex }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.runs(t, ["completed", "completed"]),
+        Story.projection(t, (p) => {
+          assert.isFalse(
+            p.providerSessions.some((s) => s.providerInstanceId === claudeModel.instanceId),
+          );
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "holds a queued cross-provider switch while background work runs, refuses resume until clear, and still allows a fresh queued start",
+    () => {
+      let claudeBusy = true;
+      const busyStory = Story.make({
+        name: "provider-switch-busy-queued",
+        defaultModel: claudeModel,
+        providers: {
+          claude: {
+            driver: "claudeAgent",
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+            hasPendingBackgroundWork: Effect.sync(() => claudeBusy),
+          },
+          codex: { driver: "codex" },
+        },
+      });
+      const t1 = Thread.ref("busy-queued-switch");
+      const t2 = Thread.ref("busy-queued-fresh");
+      return busyStory(
+        Story.runningTurn(t1, "claude turn 1"),
+        Story.when(Thread.queue(t1, "codex follow-up", { modelSelection: codexModel })),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "queued:held"]),
+
+        Story.when(Thread.resumeQueue(t1)),
+        Story.rejected("OrchestratorDispatchError", providerSwitchRefusal),
+        Story.when(Thread.startQueued(t1)),
+        Story.rejected("OrchestratorDispatchError", providerSwitchRefusal),
+
+        // A user freshContext queued start still succeeds while background work runs.
+        Story.runningTurn(t2, "claude turn 1"),
+        Story.when(Thread.queue(t2, "held switch", { modelSelection: codexModel })),
+        Story.when(
+          Thread.queue(t2, "fresh codex", { modelSelection: codexModel, freshContext: true }),
+        ),
+        Story.emit(Provider.turnCompleted(t2)),
+        Story.runs(t2, ["completed", "queued:held", "queued:held"]),
+        Story.when(Thread.startQueued(t2, 1)),
+        Story.turnStarts(t2, "fresh codex", { provider: busyStory.providers.codex }),
+        Story.emit(Provider.turnCompleted(t2)),
+        Story.turnStarts(t2, "held switch", { provider: busyStory.providers.codex }),
+        Story.emit(Provider.turnCompleted(t2)),
+        Story.runs(t2, ["completed", "completed", "completed"]),
+
+        // Once background work clears, resuming the held switch detaches Claude and starts Codex.
+        Story.projection(t1, () => {
+          claudeBusy = false;
+        }),
+        Story.when(Thread.resumeQueue(t1)),
+        Story.turnStarts(t1, /codex follow-up/, { provider: busyStory.providers.codex }),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "completed"]),
+        Story.projection(t1, (p) => {
+          assert.isFalse(
+            p.providerSessions.some((s) => s.providerInstanceId === claudeModel.instanceId),
+          );
+        }),
       );
     },
   );
