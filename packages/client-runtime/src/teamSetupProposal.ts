@@ -56,10 +56,27 @@ const list = (
     : joined;
 };
 
+const modelPart = (value: string) => (/^$|[\s/"()]/u.test(value) ? JSON.stringify(value) : value);
+const optionToken = (value: string) =>
+  /^$|[\s":,()]/u.test(value) ? JSON.stringify(value) : value;
+const optionValue = (value: string | boolean) =>
+  typeof value === "boolean"
+    ? String(value)
+    : value === "true" || value === "false"
+      ? JSON.stringify(value)
+      : optionToken(value);
+
 const modelText = (model: Maker["model"], resolve: M) => {
-  if (model === undefined) return resolve(msg("the default model"));
-  const options = (model.options ?? []).map(({ id, value }) => `${id}: ${value}`).join(", ");
-  return `${model.instanceId}/${model.model}${options && ` (${options})`}`;
+  const defaultLabel = resolve(msg("the default model"));
+  if (model === undefined) return defaultLabel;
+  const options = (model.options ?? [])
+    .map(({ id, value }) => `${optionToken(id)}: ${optionValue(value)}`)
+    .join(", ");
+  const suffix = options && ` (${options})`;
+  const rendered = `${modelPart(model.instanceId)}/${modelPart(model.model)}${suffix}`;
+  return rendered === defaultLabel
+    ? `${JSON.stringify(model.instanceId)}/${JSON.stringify(model.model)}${suffix}`
+    : rendered;
 };
 
 const modelKey = (model: Maker["model"]) =>
