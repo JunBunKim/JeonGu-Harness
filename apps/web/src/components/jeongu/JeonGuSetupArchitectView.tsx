@@ -13,7 +13,7 @@ import {
 import { Link } from "@tanstack/react-router";
 import { ChevronRightIcon } from "lucide-react";
 import * as Schema from "effect/Schema";
-import { useRef, useState } from "react";
+import { useRef, useState, type ComponentProps } from "react";
 import { isElectron } from "../../env";
 import { randomUUID } from "../../lib/utils";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
@@ -25,8 +25,10 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { checkoutName } from "./jeonguBotsHome.logic";
+import { BotTeamStatus } from "./JeonGuBotTeamStatus";
 import { JeonGuSetupApprovalCard, setupCommandError, sha256Hex } from "./JeonGuSetupApprovalCard";
 import { JeonGuSetupConfigCard, type SetupMakerRow } from "./JeonGuSetupConfigCard";
+import { EMPTY_LAUNCH, RecentConsultations, SetupPrompt } from "./JeonGuSetupLaunchpad";
 import { JeonGuSetupScanCard } from "./JeonGuSetupScanCard";
 import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
 import { useBotProjects } from "./useBotProjects";
@@ -73,12 +75,31 @@ const useDraft = () => useState(EMPTY_DRAFT);
 
 function Workspace({ target, empty }: { target: Target | undefined; empty: string }) {
   const state = useDraft();
+  // Kept here, so what was typed outlives a computer that drops off for a moment.
+  const [launch, setLaunch] = useState(EMPTY_LAUNCH);
   return target ? (
-    <div className="min-h-0 flex-1 overflow-y-auto p-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4">
+      <Launchpad target={target} draft={launch} onDraft={setLaunch} />
       <SetupBody member={target.member} projectKey={target.projectKey} state={state} />
     </div>
   ) : (
     <p className="p-4 text-xs text-muted-foreground">{empty}</p>
+  );
+}
+
+function Launchpad({
+  target: { member, projectKey },
+  ...prompt
+}: { target: Target } & Pick<ComponentProps<typeof SetupPrompt>, "draft" | "onDraft">) {
+  const { environmentId, id: projectId } = member;
+  const place = { environmentId, projectId, projectKey };
+  const team = useEnvironmentQuery(server.botTeam({ environmentId, input: { projectId } }));
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+      <BotTeamStatus team={team} />
+      <SetupPrompt {...place} {...prompt} status={team.data?.verification.status ?? "none"} />
+      <RecentConsultations {...place} />
+    </div>
   );
 }
 
