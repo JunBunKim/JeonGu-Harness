@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 
 import {
   canForkProjectedAssistantItem,
@@ -65,6 +66,78 @@ describe("thread workflows", () => {
           activeRunId: projection.runs[0]!.id,
         }),
       ).toBe(expected);
+    },
+  );
+
+  const steering = (input: {
+    readonly saved: ProviderInteractionMode;
+    readonly started?: ProviderInteractionMode;
+    readonly shown?: ProviderInteractionMode;
+    readonly status?: "starting";
+    readonly text?: string;
+  }) => {
+    const projection = {
+      thread: {
+        id: "thread",
+        activeProviderThreadId: "provider-thread",
+        interactionMode: input.saved,
+      },
+      runs: [
+        {
+          id: "active",
+          ordinal: 1,
+          status: input.status ?? "running",
+          userMessageId: "first",
+          activeAttemptId: "attempt",
+        },
+      ],
+      attempts: [
+        { id: "attempt", startedModes: input.started && { interactionMode: input.started } },
+      ],
+      messages: [{ id: "first", role: "user", text: input.text ?? "First", attachments: [] }],
+      providerThreads: [{ id: "provider-thread", providerSessionId: "session" }],
+      providerSessions: [
+        { id: "session", status: "running", capabilities: capabilities({ steer: true }) },
+      ],
+      providerTurns: [{ runAttemptId: "attempt", status: "running" }],
+      turnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const queue = deriveThreadQueueWorkflowState(projection, undefined, input.shown);
+    return {
+      composer: threadCanSteer(projection, {
+        compactCommandIsActive: input.text === "/compact",
+        compactionRunning: false,
+        activeRunId: projection.runs[0]!.id,
+        ...(input.shown && { interactionMode: input.shown }),
+      }),
+      queue: queue.canSteer,
+      sendNow: queue.canPromoteToSteer,
+    };
+  };
+
+  it.each([
+    ["Interrogate, turn started in Guarded", { saved: "plan", started: "default" }, false],
+    ["Interrogate, turn's mode not recorded", { saved: "plan" }, false],
+    ["Interrogate, turn still starting", { saved: "plan", status: "starting" }, true],
+    ["Interrogate, turn started in it", { saved: "plan", started: "plan" }, true],
+    [
+      "Interrogate shown, not saved",
+      { saved: "default", started: "default", shown: "plan" },
+      false,
+    ],
+    ["Guarded shown, not saved", { saved: "plan", started: "default", shown: "default" }, true],
+  ] as const)("offers a join only where the server allows it: %s", (_, input, joins) => {
+    expect(steering(input)).toEqual({ composer: joins, queue: joins, sendNow: joins });
+  });
+
+  it.each(["default", "plan"] as const)(
+    "sends only a queued message past /compact: %s",
+    (saved) => {
+      expect(steering({ saved, started: "default", text: "/compact" })).toEqual({
+        composer: false,
+        queue: false,
+        sendNow: true,
+      });
     },
   );
 

@@ -82,6 +82,7 @@ import {
   type CodexArtifactTemplate,
 } from "@t3tools/shared/codexArtifactTemplates";
 import {
+  approvalsAnsweredByText,
   declinePendingApprovals,
   sendApprovalFeedback,
   type ApprovalResponder,
@@ -1577,6 +1578,10 @@ function ThreadDetailBody(
       : [];
   })();
 
+  const approvalsTextAnswers = approvalsAnsweredByText(
+    props.activePendingApprovals,
+    props.selectedThread.interactionMode,
+  );
   const currentPendingApprovals = () =>
     props.selectedThreadDetailRef === null
       ? []
@@ -1604,7 +1609,7 @@ function ThreadDetailBody(
               .some(({ item }) => item.type === "user_message"));
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
-    const approvalsToDecline = props.activePendingApprovals;
+    const approvalsToDecline = approvalsTextAnswers;
     const declineBeforeDispatch =
       approvalsToDecline.length > 0 && props.activePendingUserInput === null
         ? async (text: string, hasAttachmentsOrContext: boolean) => {
@@ -2321,8 +2326,8 @@ function ThreadDetailBody(
                             : (props.promptSuggestion ?? null)
                         }
                         placeholder={
-                          props.activePendingApproval
-                            ? props.activePendingApproval.supportsFeedback
+                          approvalsTextAnswers[0]
+                            ? approvalsTextAnswers[0].supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
                             : gt`Ask anything`
@@ -2348,8 +2353,7 @@ function ThreadDetailBody(
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}
                         redirectsApproval={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
+                          approvalsTextAnswers.length > 0 && props.activePendingUserInput === null
                         }
                         canStopThread={props.canStopThread}
                         environmentId={props.environmentId}
@@ -2368,8 +2372,7 @@ function ThreadDetailBody(
                         interactionLocked={props.draftMode?.interactionLocked}
                         draftKey={props.composerDraftKey ?? undefined}
                         followUpBehavior={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
+                          approvalsTextAnswers.length > 0 && props.activePendingUserInput === null
                             ? "steer"
                             : props.followUpBehavior
                         }

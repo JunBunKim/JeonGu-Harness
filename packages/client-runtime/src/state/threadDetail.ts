@@ -150,6 +150,7 @@ function queueWorkflowStatesEqual(
     left.isHeld === right.isHeld &&
     left.canSendNow === right.canSendNow &&
     left.canPromoteToSteer === right.canPromoteToSteer &&
+    left.canSteer === right.canSteer &&
     left.promoteSkipsCompaction === right.promoteSkipsCompaction &&
     left.queuedRuns.length === right.queuedRuns.length &&
     left.queuedRuns.every(
@@ -583,7 +584,13 @@ export function makeTimelineVisibleTurnItemsSelector() {
 export function makeQueueWorkflowSelector() {
   let previous: Pick<
     OrchestrationV2ThreadProjection,
-    "thread" | "runs" | "messages" | "providerThreads" | "providerSessions" | "providerTurns"
+    | "thread"
+    | "runs"
+    | "attempts"
+    | "messages"
+    | "providerThreads"
+    | "providerSessions"
+    | "providerTurns"
   > | null = null;
   let previousStopRequested = false;
   let previousStructure: EnvironmentThreadStructure | null = null;
@@ -608,6 +615,7 @@ export function makeQueueWorkflowSelector() {
       stopRequested !== previousStopRequested ||
       projection.thread !== previous.thread ||
       projection.runs !== previous.runs ||
+      projection.attempts !== previous.attempts ||
       projection.providerThreads !== previous.providerThreads ||
       projection.providerSessions !== previous.providerSessions ||
       projection.providerTurns !== previous.providerTurns ||
@@ -617,9 +625,17 @@ export function makeQueueWorkflowSelector() {
     ) {
       const next = deriveThreadQueueWorkflowState(projection);
       if (value === null || !queueWorkflowStatesEqual(value, next)) value = next;
-      const { thread, runs, messages, providerThreads, providerSessions, providerTurns } =
+      const { thread, runs, attempts, messages, providerThreads, providerSessions, providerTurns } =
         projection;
-      previous = { thread, runs, messages, providerThreads, providerSessions, providerTurns };
+      previous = {
+        thread,
+        runs,
+        attempts,
+        messages,
+        providerThreads,
+        providerSessions,
+        providerTurns,
+      };
       previousStopRequested = stopRequested;
     } else if (projection.messages !== previous.messages) {
       // Keep the latest messages reference so consecutive streamed replacements stay linked.
@@ -749,16 +765,20 @@ export function makeCheckpointSummariesSelector() {
 export function makePendingRequestsSelector() {
   let previousSourceRequests: OrchestrationV2ThreadProjection["runtimeRequests"] | null = null;
   let previousSourceTurnItems: OrchestrationV2ThreadProjection["turnItems"] | null = null;
+  let previousSourceNodes: OrchestrationV2ThreadProjection["nodes"] | null = null;
   let pendingRequests: OrchestrationV2ThreadProjection["runtimeRequests"] = [];
   let pendingIds = new Set<string>();
-  let previous: Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "turnItems"> | null =
-    null;
+  let previous: Pick<
+    OrchestrationV2ThreadProjection,
+    "runtimeRequests" | "turnItems" | "nodes" | "attempts"
+  > | null = null;
   let value: PendingThreadRequests | null = null;
   return (state: EnvironmentThreadState): PendingThreadRequests | null => {
     const projection = Option.getOrNull(state.data);
     if (projection === null) {
       previousSourceRequests = null;
       previousSourceTurnItems = null;
+      previousSourceNodes = null;
       pendingRequests = [];
       pendingIds = new Set();
       previous = null;
@@ -767,8 +787,14 @@ export function makePendingRequestsSelector() {
     }
     const sameRequests = projection.runtimeRequests === previousSourceRequests;
     if (sameRequests && previous !== null) {
-      if (pendingIds.size === 0 || projection.turnItems === previousSourceTurnItems) {
+      const sameTurns =
+        projection.nodes === previousSourceNodes && projection.attempts === previous.attempts;
+      if (
+        pendingIds.size === 0 ||
+        (sameTurns && projection.turnItems === previousSourceTurnItems)
+      ) {
         previousSourceTurnItems = projection.turnItems;
+        previousSourceNodes = projection.nodes;
         return value;
       }
       const replacedIndex =
@@ -776,6 +802,7 @@ export function makePendingRequestsSelector() {
           ? undefined
           : getProjectionArrayReplacementIndex(previousSourceTurnItems, projection.turnItems);
       if (
+        sameTurns &&
         replacedIndex !== undefined &&
         !isPendingRequestItem(previousSourceTurnItems![replacedIndex]!, pendingIds) &&
         !isPendingRequestItem(projection.turnItems[replacedIndex]!, pendingIds)
@@ -796,12 +823,19 @@ export function makePendingRequestsSelector() {
       pendingIds.size === 0
         ? []
         : projection.turnItems.filter((item) => isPendingRequestItem(item, pendingIds));
+    previousSourceNodes = projection.nodes;
+    const nodes = pendingRequests.flatMap(
+      (request) => projection.nodes.find((node) => node.id === request.nodeId) ?? [],
+    );
     if (
       previous === null ||
       !arrayElementsEqual(previous.runtimeRequests, pendingRequests) ||
-      !arrayElementsEqual(previous.turnItems, turnItems)
+      !arrayElementsEqual(previous.turnItems, turnItems) ||
+      !arrayElementsEqual(previous.nodes, nodes) ||
+      (pendingIds.size > 0 && projection.attempts !== previous.attempts)
     ) {
-      previous = { runtimeRequests: pendingRequests, turnItems };
+      const { attempts } = projection;
+      previous = { runtimeRequests: pendingRequests, turnItems, nodes, attempts };
       value = derivePendingThreadRequests(previous);
     }
     return value;

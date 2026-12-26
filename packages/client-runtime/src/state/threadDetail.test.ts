@@ -693,6 +693,38 @@ it("blocks promoting a queued message when only the Stop marker arrives", () => 
   registry.dispose();
 });
 
+it("follows the running turn's mode when only its attempt arrives", () => {
+  const ref = { environmentId: EnvironmentId.make("environment-1"), threadId: v2ThreadId };
+  const running = {
+    ...v2Projection,
+    thread: { ...v2Projection.thread, interactionMode: "plan" },
+    runs: [{ id: "active", ordinal: 1, status: "running", activeAttemptId: "attempt" }],
+    attempts: [{ id: "attempt", runId: "active", rootNodeId: "root" }],
+    providerTurns: [{ runAttemptId: "attempt", status: "running" }],
+    providerSessions: [{ capabilities: { turns: { supportsActiveSteering: true } } }],
+    nodes: [{ id: questionRequest("pending").nodeId, runId: "active", rootNodeId: "root" }],
+    runtimeRequests: [{ ...questionRequest("pending"), kind: "command" }],
+    turnItems: [{ ...questionItem("Go?"), type: "approval_request", runId: "active" }],
+  } as unknown as OrchestrationV2ThreadProjection;
+  const state = (projection: OrchestrationV2ThreadProjection) =>
+    AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(projection) });
+  const stateAtom = Atom.make(state(running));
+  const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+  const registry = AtomRegistry.make();
+  registry.mount(details.queueWorkflowAtom(ref));
+  registry.mount(details.pendingRequestsAtom(ref));
+  const read = () => ({
+    canSteer: registry.get(details.queueWorkflowAtom(ref))?.canSteer,
+    asked: registry.get(details.pendingRequestsAtom(ref))?.approvals[0]?.askedInInterrogate,
+  });
+  expect(read()).toEqual({ canSteer: false, asked: undefined });
+
+  const attempts = [{ ...running.attempts[0], startedModes: { interactionMode: "plan" } }];
+  registry.set(stateAtom, state({ ...running, attempts } as never));
+  expect(read()).toEqual({ canSteer: true, asked: true });
+  registry.dispose();
+});
+
 it("follows a Stop and its unresponsive mark through the quiet thread", () => {
   const ref = { environmentId: EnvironmentId.make("environment-1"), threadId: v2ThreadId };
   const running = {
