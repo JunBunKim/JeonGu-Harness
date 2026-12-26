@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { hasSecrets, redactSecrets, withoutTeamSettingsSecrets } from "./sensitiveContent.ts";
+import {
+  hasSecrets,
+  redactSecrets,
+  scrubSecrets,
+  withoutTeamSettingsSecrets,
+} from "./sensitiveContent.ts";
 
 const token = `ghp_${"a1B2".repeat(9)}`;
 
@@ -19,6 +24,24 @@ describe("sensitiveContent", () => {
     expect(redactSecrets(text)).not.toMatch(
       /a1B2a1B2|correct|hunter2|abcdefghij|s3cr3tpass|MIIEow/u,
     );
+  });
+
+  it.each([
+    "--password=a7~ z9",
+    "--password=z9~",
+    "PASSWORD=a7~ z9",
+    `run --password="a7~ it's z9" --fast`,
+    `run --password 'a7~ z9' --fast`,
+    "run --password=z9~ --fast",
+    `{"args":["--password=a7~ z9","--fast"]}`,
+    `{\\"args\\":[\\"--password=a7~ z9\\",\\"--fast\\"]}`,
+    `{"password":"z9~"}`,
+  ])("redacts a short or spaced value whole in %s", (text) => {
+    const clean = JSON.stringify(scrubSecrets({ args: [text] }));
+    expect(clean).toContain("[redacted]");
+    expect(clean).not.toMatch(/~|z9/u);
+    expect(clean.includes("--fast")).toBe(text.includes("--fast"));
+    expect(hasSecrets(scrubSecrets(text))).toBe(false);
   });
 
   it("reads argument lists and named fields, and leaves ordinary team settings alone", () => {

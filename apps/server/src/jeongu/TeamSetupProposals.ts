@@ -4,7 +4,7 @@ import type {
   WorkflowAnswerTeamSetupProposalInput,
 } from "@t3tools/contracts/workflow";
 import { type BotTeamSettings, validateBotTeamSettings } from "@t3tools/shared/botTeamSettings";
-import { hasSecrets, scrubSecrets } from "@t3tools/shared/sensitiveContent";
+import { hasSecrets, redactSecrets, scrubSecrets } from "@t3tools/shared/sensitiveContent";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -193,12 +193,19 @@ const make = Effect.gen(function* () {
         return yield* fail("This is not the proposal you reviewed. Review it again.");
       if (action === "accept") {
         yield* consultedProject(threadId);
-        yield* botTeams.accept({
+        const verification = yield* botTeams.accept({
           projectId,
           settings: proposal.proposedSettings,
           expectedRevision,
           reviewedCheckFiles: proposal.checkFiles,
         });
+        // The files can change while they are saved. The team is then not the one that was reviewed.
+        if (verification.status !== "accepted") {
+          const reasons = verification.status === "changed" ? verification.reasons : [];
+          return yield* fail(
+            redactSecrets(["The team was saved but is not accepted.", ...reasons].join(" ")),
+          );
+        }
       }
       const status = action === "accept" ? ("accepted" as const) : ("declined" as const);
       yield* threads

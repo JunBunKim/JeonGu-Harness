@@ -13,12 +13,29 @@ const SECRETS: ReadonlyArray<readonly [pattern: RegExp, replacement: string]> = 
   ],
   [/\bBearer\s+[\w.~+/=-]{12,}/gi, `Bearer ${REDACTED}`],
   [/:\/\/[^\s/@:"']{1,200}:[^\s/@"']{1,500}@/g, `://${REDACTED}@`],
-  // `KEY=value`, `"key": "value"` and `--key value`, but not prose such as "token: see the docs".
-  [new RegExp(String.raw`(${KEY}[\w-]{0,40}=["']?)[^\s"',;&]{8,}`, "gi"), `$1${REDACTED}`],
+  // A quoted value may be short or hold spaces: `KEY="a b"`, `--key "a b"`, and `"--key=a b"` whole.
   [
-    new RegExp(String.raw`(${KEY}[\w-]{0,40}\\?["']\s*:\s*\\?["'])[^"'\\]{8,}`, "gi"),
+    new RegExp(
+      String.raw`((?:${KEY}[\w-]{0,40}=|--?[\w-]{0,40}${KEY}\s+)(\\?["']))(?:(?!\2)(?:\\.|.))+`,
+      "gi",
+    ),
     `$1${REDACTED}`,
   ],
+  [
+    new RegExp(
+      String.raw`((\\?["'])-{0,2}[\w-]{0,40}${KEY}=)(?!\\?["'])(?:(?!\2)(?:\\.|.))+`,
+      "gi",
+    ),
+    `$1${REDACTED}`,
+  ],
+  [new RegExp(String.raw`(--?[\w-]{0,40}${KEY}=)[^\s"'\\]+`, "gi"), `$1${REDACTED}`],
+  // `KEY=value`, `"key": "value"` and `--key value`, but not prose such as "token: see the docs".
+  [
+    // Stops before a backslash that escapes a closing quote.
+    new RegExp(String.raw`(${KEY}[\w-]{0,40}=["']?)(?:[^\s"',;&\\]|\\(?!["'])){8,}`, "gi"),
+    `$1${REDACTED}`,
+  ],
+  [new RegExp(String.raw`(${KEY}[\w-]{0,40}\\?["']\s*:\s*\\?["'])[^"'\\]+`, "gi"), `$1${REDACTED}`],
   [
     new RegExp(String.raw`(${KEY}[\w-]{0,40}\s*:\s*)(?=[^\s"',;]*\d)[^\s"',;]{8,}`, "gi"),
     `$1${REDACTED}`,
@@ -33,6 +50,8 @@ const SECRETS: ReadonlyArray<readonly [pattern: RegExp, replacement: string]> = 
     `$1${REDACTED}`,
   ],
 ];
+/** One whole argument such as `--password=a b`, whose value runs to its end. */
+const SECRET_ARGUMENT = new RegExp(String.raw`^(-{0,2}[\w-]{0,40}${KEY}=)[\s\S]+$`, "i");
 const SECRET_NAME = new RegExp(String.raw`^-{0,2}[\w-]{0,40}${KEY}$`, "i");
 
 /** `text` with anything that looks like a credential replaced. */
@@ -43,7 +62,7 @@ const scrub = (value: unknown, name: unknown): unknown => {
   if (typeof value === "string")
     return typeof name === "string" && SECRET_NAME.test(name) && value !== ""
       ? REDACTED
-      : redactSecrets(value);
+      : redactSecrets(value.replace(SECRET_ARGUMENT, `$1${REDACTED}`));
   if (Array.isArray(value))
     return value.map((item, index) => {
       // An argument list names a secret in one flag and holds it in the next item.

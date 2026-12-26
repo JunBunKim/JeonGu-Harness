@@ -6475,7 +6475,10 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
   it.effect("stores no secret an agent puts in a team settings proposal", () =>
     Effect.gen(function* () {
       const secret = `ghp_${"a1B2".repeat(9)}`;
-      const input = { summary: secret };
+      const input = {
+        summary: secret,
+        settings: { args: ["--password=a7~ z9", "--password=z9~"] },
+      };
       const { harness, thread } = yield* openCodexHarness({
         scenario: "codex-team-settings-secret",
         client: {
@@ -6501,6 +6504,7 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
       const items = JSON.stringify(harness.turnItems());
       assert.include(items, "[redacted]");
       assert.notInclude(items, secret);
+      assert.notMatch(items, /a7~|z9/);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

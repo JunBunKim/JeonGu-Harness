@@ -5770,7 +5770,10 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       const secret = `ghp_${"a1B2".repeat(9)}`;
       const h = yield* makeClaudeHarness();
       yield* h.startTurn("Set up my team");
-      const direct = { summary: secret, settings: { check: { args: ["--token", secret] } } };
+      const direct = {
+        summary: secret,
+        settings: { check: { args: ["--token", secret, "--password=a7~ z9", "--password=z9~"] } },
+      };
       for (const [id, name, input] of [
         ["direct", "mcp__t3-code__t3_propose_team_settings", direct],
         [
@@ -5786,6 +5789,7 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       const items = JSON.stringify(h.harness.eventsOf("turn_item.updated"));
       assert.include(items, "[redacted]");
       assert.notInclude(items, secret);
+      assert.notMatch(items, /a7~|z9/);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

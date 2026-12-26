@@ -5,7 +5,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { NodeId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { TeamSetupProposal } from "@t3tools/contracts/workflow";
+import type { BotTeamVerification, TeamSetupProposal } from "@t3tools/contracts/workflow";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -60,9 +60,17 @@ const makeFixture = Effect.gen(function* () {
   const getById = () => Effect.succeedSome(project);
   const getEnvironmentId = Effect.succeed("env" as never);
   const consultation = { projectId, canonicalRoot: root, allowAdvisoryReadOnly: false };
+  const saving: { raced?: BotTeamVerification } = {};
+  const layerTeams = Layer.effect(
+    BotTeamAcceptance.BotTeamAcceptance,
+    Effect.map(BotTeamAcceptance.BotTeamAcceptance, (real) => ({
+      ...real,
+      accept: (input) => (saving.raced ? Effect.succeed(saving.raced) : real.accept(input)),
+    })),
+  ).pipe(Layer.provide(BotTeamAcceptance.layer));
   const services = yield* Layer.build(
     TeamSetupProposals.layer.pipe(
-      Layer.provideMerge(BotTeamAcceptance.layer),
+      Layer.provideMerge(layerTeams),
       Layer.provide(WorkflowTeamSetup.layer),
       Layer.provide(
         Layer.mergeAll(
@@ -107,6 +115,7 @@ const makeFixture = Effect.gen(function* () {
     proposals,
     problem,
     run,
+    saving,
     show,
     at: (rel: string) => NodePath.join(root, rel),
     teams: Context.get(services, BotTeamAcceptance.BotTeamAcceptance),
@@ -127,7 +136,12 @@ it.effect("shows only a checked team, and never repeats a secret it refuses", ()
     };
     assert.match(yield* refused({}, ThreadId.make("ordinary")), /Only a setup chat/);
     const { check, makers } = settings;
-    for (const leak of [{ check: { ...check, args: ["--token", secret] } }, { [secret]: true }]) {
+    const inline = ["--password=a7~ z9", "--password=z9~"];
+    for (const leak of [
+      ...inline.map((arg) => ({ check: { ...check, args: [arg] } })),
+      { check: { ...check, args: ["--token", secret] } },
+      { [secret]: true },
+    ]) {
       const message = yield* refused(leak);
       assert.match(message, /password, token or key/);
       assert.notInclude(message, secret);
@@ -147,11 +161,21 @@ it.effect("shows only a checked team, and never repeats a secret it refuses", ()
     assert.equal(card.checkFiles[0]?.path, "c.mjs");
 
     // Settings a person wrote by hand can hold a secret too, and the card repeats them.
-    const live = { ...settings, check: { ...check, args: ["--token", "my-plain-secret", secret] } };
+    const live = {
+      ...settings,
+      check: { ...check, args: [...inline, "--token", "my-plain", secret] },
+    };
     NodeFS.mkdirSync(at("team"));
     NodeFS.writeFileSync(at("team/settings.json"), JSON.stringify(live));
     const { beforeSettings, expectedRevision } = (yield* show).card;
-    assert.deepEqual(beforeSettings?.check.args, ["--token", "[redacted]", "[redacted]"]);
+    const hidden = "--password=[redacted]";
+    assert.deepEqual(beforeSettings?.check.args, [
+      hidden,
+      hidden,
+      "--token",
+      "[redacted]",
+      "[redacted]",
+    ]);
     assert.equal(expectedRevision, (yield* teams.verify(projectId)).revision);
     assert.include(NodeFS.readFileSync(at("team/settings.json"), "utf8"), secret);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -159,7 +183,7 @@ it.effect("shows only a checked team, and never repeats a secret it refuses", ()
 
 it.effect("accepts exactly what was reviewed, once, in its own chat", () =>
   Effect.gen(function* () {
-    const { at, problem, run, setBots, show, teams } = yield* makeFixture;
+    const { at, problem, run, saving, setBots, show, teams } = yield* makeFixture;
     const stale = yield* show;
     NodeFS.writeFileSync(at("c.mjs"), "process.exit(1)\n");
     assert.match(yield* problem(stale.answer("accept")), /check files changed/);
@@ -178,6 +202,15 @@ it.effect("accepts exactly what was reviewed, once, in its own chat", () =>
     assert.deepEqual([NodeFS.existsSync(at("team")), status()], [false, "pending"]);
 
     run.status = "completed";
+    // Accepting reports what it left behind, and only an accepted team may mark the card so.
+    const reasons = ["team/writer/profile.json changed or is missing."];
+    saving.raced = { status: "changed", reasons, revision: "r2" };
+    assert.match(yield* problem(answer("accept")), /not accepted.*writer\/profile\.json changed/);
+    saving.raced = { status: "none", revision: "r2" };
+    assert.match(yield* problem(answer("accept")), /not accepted/);
+    assert.equal(status(), "pending");
+    delete saving.raced;
+
     assert.deepEqual(yield* answer("accept"), { status: "accepted" });
     const verified = yield* teams.verify(projectId);
     assert.deepEqual(verified.status === "accepted" && verified.settings, card.proposedSettings);
