@@ -50,7 +50,6 @@ import {
   type WorkflowStepAuditRecord,
   WorkflowStepAuditStore,
 } from "../jeongu/workflowStepAudit.ts";
-import { deliveryEndReason } from "../jeongu/workflowDeliveryReason.ts";
 import { isReservedWorkflowTag } from "../jeongu/workflowReservedTags.ts";
 
 /** A step that could not be completed. Its run is paused until someone resumes it. */
@@ -83,6 +82,8 @@ export class RunContext extends Context.Service<
     readonly store: WorkflowStore.WorkflowStore["Service"];
     /** Names used so far in this pass over the body: two steps with one name would share a result. */
     readonly names: Set<string>;
+    /** Why a refused delivery ends this run, whatever its body makes of the refusal. */
+    readonly refusal: { reason: string | undefined };
     /** What the code of the step `name` may use. */
     readonly forStep: (name: string) => Context.Context<InStep>;
     /** The steps running now, which a cancelled run's cleanup waits for. */
@@ -120,6 +121,10 @@ export const claim = (name: string, internal = false) =>
           `"${END_STEP}" is the name of workflow ${run.workflow}'s cleanup step. Name this step something else.`,
         ),
       );
+    }
+    // A body that caught the refusal does nothing more. Only the run's own cleanup still runs.
+    if (run.refusal.reason !== undefined && name !== END_STEP) {
+      return Effect.die(new Error(run.refusal.reason));
     }
     // Nor can a body step take the name a pool queues at, whatever the pool is called.
     if (name.startsWith(PLACE_PREFIX) && !internal) {
@@ -1236,6 +1241,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       }
       const input = (yield* Effect.orDie(decodePayload(payload.input))) as never;
       const body = definition.body(input, { id: runId });
+      const refusal: RunContext["Service"]["refusal"] = { reason: undefined };
       const outcome = yield* (
         definition.concurrency === undefined
           ? body
@@ -1274,11 +1280,16 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
         }),
         // No retry can deliver a draft, so a refusal ends the run where another failure pauses it.
         Effect.catchCause((cause) => {
-          const reason = deliveryEndReason(Cause.squash(cause), runId);
-          return reason === undefined
+          const { reason } = refusal;
+          return reason === undefined || Cause.hasInterruptsOnly(cause)
             ? Effect.failCause(cause)
             : Effect.succeed<typeof Outcome.Type>({ outcome: "stopped", value: null, reason });
         }),
+        Effect.map((ended): typeof Outcome.Type =>
+          refusal.reason === undefined
+            ? ended
+            : { outcome: "stopped", value: null, reason: refusal.reason },
+        ),
         // A step like any other: a cleanup that fails pauses the run, and resuming tries it again.
         Effect.tap((ended) =>
           definition.onEnd === undefined
@@ -1303,6 +1314,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
             workflow: definition.name,
             store,
             names: new Set(),
+            refusal,
             forStep: (name) => forStep(store, keyValues, link, forge, runId, name),
             inFlight: link.inFlight,
             watchTurn: Effect.fn("RunContext.watchTurn")(function* (wait: string) {

@@ -63,6 +63,7 @@ const mkRev = (
 it.effect("BU-6b2b: promoteStagedReviewOutputs verifies, backs up, rolls back, recovers", () => {
   const tmp = NodeFS.realpathSync(NodeFS.mkdtempSync(j(NodeOS.tmpdir(), "bu6b2b-promote-")));
   const [oLink, oRen, oStat, oRm] = [pfs.link, pfs.rename, pfs.stat, pfs.rm];
+  const [oReal, oLstat, oOpen] = [pfs.realpath, pfs.lstat, pfs.open];
   let doneHit = false;
   let before: unknown;
   const tree = () =>
@@ -264,6 +265,89 @@ it.effect("BU-6b2b: promoteStagedReviewOutputs verifies, backs up, rolls back, r
             };
           return { promoted: (yield* promo(rev, rd(tmp, seed))).promoted };
         }
+        if (mode.startsWith("caught")) {
+          const refused = Api.promoteStagedReviewOutputs({
+            projectRoot: tmp,
+            review: mkRev(tmp, runId, ["x.txt"]),
+            approvedRevisionHash: "a",
+          });
+          yield* mode === "caughtExit"
+            ? Effect.exit(refused)
+            : Effect.catchCause(refused, () => Effect.succeed("ignored"));
+          if (mode === "caughtThenAsk") yield* Api.ask("next", { title: "Next?", choices: ["ok"] });
+          return "delivered";
+        }
+        if (mode === "ROLLBACK_INCOMPLETE" || mode === "REVISION_MISMATCH") {
+          // The first pass leaves what a delivery that failed before the update had recorded.
+          if (first) {
+            const recorded = { ok: false, code: mode, subject: "drafts/x.txt" };
+            yield* Api.step(
+              "promote-staged",
+              { returns: Schema.Json },
+              Effect.sync(() => (put(tmp, { [seed]: "1" }), recorded)),
+            );
+            yield* Api.step("update", { returns: Schema.Null }, Effect.die("restarting"));
+          }
+          yield* Effect.exit(
+            Api.promoteStagedReviewOutputs({
+              projectRoot: tmp,
+              review: mkRev(tmp, runId, ["x.txt"]),
+              approvedRevisionHash: "a",
+            }),
+          );
+          return "delivered";
+        }
+        if (mode === "heldLink" || mode === "heldAway" || mode === "secondCopy") {
+          const [s, d] = [`${st}/${mode}.txt`, `drafts/${mode}.txt`];
+          put(tmp, { [s]: "new", [d]: "owner original" });
+          const [bak, wal] = mkWal("a", [
+            { s, d, h: sha("new"), ...(mode === "heldAway" ? { exp: sha("owner original") } : {}) },
+          ]);
+          const hold = backupHoldRel(`${bak}/${d}`);
+          if (mode !== "secondCopy") {
+            // Held while moving to the backup, or while that move was being reversed.
+            NodeFS.mkdirSync(j(tmp, NodePath.dirname(hold)), { recursive: true });
+            NodeFS.linkSync(j(tmp, d), j(tmp, hold));
+            if (mode === "heldAway") NodeFS.unlinkSync(j(tmp, d));
+          } else
+            for (const b of [bak, `${bak}-reconcile`]) put(tmp, { [`${b}/${d}`]: "kept copy" });
+          put(tmp, { [walRel]: JSON.stringify(wal) });
+          yield* store.stepStarted(runId, "promote-staged", "step");
+          return (yield* Api.promoteStagedReviewOutputs({
+            projectRoot: tmp,
+            review: mkRev(tmp, runId, [`${mode}.txt`]),
+            approvedRevisionHash: "a",
+          })) as unknown as Schema.Json;
+        }
+        if (mode.startsWith("finished")) {
+          const [a, b] = [`${mode}-a.txt`, `${mode}-b.txt`];
+          const rev = mkRev(tmp, runId, [a, b]);
+          put(tmp, { [`${st}/${a}`]: "a", [`${st}/${b}`]: "b" });
+          const ap = yield* dig(rev);
+          const [, wal] = mkWal(ap, [{ s: `${st}/${a}`, d: `drafts/${a}`, h: sha("a"), st: 2 }]);
+          const done = { promoted: [`drafts/${a}`], backedUp: [], revisionHash: ap };
+          put(tmp, { [walRel]: JSON.stringify({ ...wal, done }) });
+          yield* store.stepStarted(runId, "promote-staged", "step");
+          const asked = mode === "finishedOther" ? b : a;
+          return (yield* Api.promoteStagedReviewOutputs({
+            projectRoot: tmp,
+            review: rev,
+            approvedRevisionHash: ap,
+            targets: [{ stagedPath: `${st}/${asked}`, targetPath: `drafts/${asked}` }],
+            ...(mode === "finishedRunId" ? { runId: "another-run" } : {}),
+          })) as unknown as Schema.Json;
+        }
+        if (mode === "rootBusy" || mode === "rootBroken") {
+          put(tmp, { "a-file": "not a folder" });
+          const projectRoot = j(tmp, "a-file", "project");
+          yield* store.stepStarted(runId, "promote-staged", "step");
+          if (mode === "rootBusy") pfs.realpath = (() => Promise.reject(errOf("EBUSY"))) as never;
+          return (yield* Api.promoteStagedReviewOutputs({
+            projectRoot,
+            review: mkRev(projectRoot, runId, ["x.txt"]),
+            approvedRevisionHash: "a",
+          })) as unknown as Schema.Json;
+        }
         if (mode.startsWith("cutOff")) {
           const fs3 = [1, 2, 3].map((n) => `${mode}-${n}.txt`);
           const rev = mkRev(tmp, runId, fs3);
@@ -297,6 +381,13 @@ it.effect("BU-6b2b: promoteStagedReviewOutputs verifies, backs up, rolls back, r
             put(tmp, { [seed]: ap, [walRel]: JSON.stringify(wal) });
             if (mode !== "cutOffFreshRoots")
               yield* store.stepStarted(runId, "promote-staged", "step");
+            const last = j(tmp, "drafts", fs3[2]!);
+            if (mode === "cutOffLongPath")
+              pfs.lstat = ((p: string, o: object) =>
+                p === last ? Promise.reject(errOf("ENAMETOOLONG")) : oLstat(p, o)) as typeof oLstat;
+            if (mode === "cutOffUnopened")
+              pfs.open = ((p, ...o) =>
+                p === last ? Promise.reject(errOf("EISDIR")) : oOpen(p, ...o)) as typeof oOpen;
             if (mode === "cutOff")
               pfs.rename = (async (a, b) =>
                 String(a).endsWith(fs3[0]!)
@@ -483,18 +574,93 @@ it.effect("BU-6b2b: promoteStagedReviewOutputs verifies, backs up, rolls back, r
       );
       assert.include(blocked.detail ?? "", "Check drafts/cutOffBlocked-dir/2.txt (any original is");
       const journal = `.promote-${sha("promote-staged").slice(0, 12)}.json`;
-      const { failed } = JSON.parse(rd(tmp, `.jeongu/bot-staging/${blockedId}/${journal}`));
-      eq(failed[0], "ROLLBACK_INCOMPLETE");
+      const failure = (id: string) =>
+        JSON.parse(rd(tmp, `.jeongu/bot-staging/${id}/${journal}`)).failed?.[0];
+      eq(failure(blockedId), "ROLLBACK_INCOMPLETE");
+      // Nor does a path the system itself refuses, met while looking at it or while opening it.
+      for (const mode of ["cutOffLongPath", "cutOffUnopened"]) {
+        const { run, runId } = yield* go(mode);
+        Object.assign(pfs, { lstat: oLstat, open: oOpen });
+        eq(
+          [failure(runId), ...two(`${mode}-1.txt`, `${mode}-2.txt`)],
+          ["ROLLBACK_INCOMPLETE", `orig ${mode}-1.txt`, `orig ${mode}-2.txt`],
+        );
+        assert.include(run.detail ?? "", `Check drafts/${mode}-3.txt (any original is`);
+      }
+      // An original that is only in the hold is named where it is, not where it was going.
+      const away = yield* go("heldAway");
+      const awayAt = backupHoldRel(`.jeongu/bot-backup/${away.runId}-replaced/drafts/heldAway.txt`);
+      eq([rd(tmp, awayAt), e("heldAway.txt")], ["owner original", false]);
+      assert.include(
+        away.run.detail ?? "",
+        `Check drafts/heldAway.txt (any original is ${awayAt})`,
+      );
+      // Looking at what was left moves nothing: with no hash, nothing could put it back.
+      const link = yield* go("heldLink");
+      const held = backupHoldRel(`.jeongu/bot-backup/${link.runId}-replaced/drafts/heldLink.txt`);
+      eq([e("heldLink.txt") && r("heldLink.txt"), ex(tmp, held)], ["owner original", true]);
+      const copy = yield* go("secondCopy");
+      const second = `.jeongu/bot-backup/${copy.runId}-replaced-reconcile/drafts/secondCopy.txt`;
+      eq([r("secondCopy.txt"), ex(tmp, second)], ["owner original", true]);
+      for (const [x, at] of [[link, held] as const, [copy, second] as const]) {
+        eq([x.run.status, failure(x.runId)], ["stopped", "ROLLBACK_INCOMPLETE"]);
+        assert.include(x.run.detail ?? "", `(any original is ${at})`);
+      }
       // A review of another project, before and during a delivery: neither folder changes.
       for (const mode of ["cutOffFreshRoots", "cutOffRoots"]) {
         const { run } = yield* go(mode);
         eq([run.status, tree()], ["stopped", before]);
       }
+      // Whatever a script makes of the refusal, its run ends with it and does nothing more.
+      const caught = yield* Effect.forEach(["caughtCause", "caughtExit", "caughtThenAsk"], go);
+      eq(
+        caught.map(({ run }) => [run.status, run.result, run.detail?.slice(0, 27)]),
+        caught.map(() => ["stopped", null, "JeonGu no longer places Bot"]),
+      );
+      // So does one that replays a failure from before the update.
+      const replayed = yield* Effect.forEach(["ROLLBACK_INCOMPLETE", "REVISION_MISMATCH"], (mode) =>
+        Effect.gen(function* () {
+          const { run, runId } = yield* go(mode);
+          eq(run.status, "paused");
+          yield* w.resume(runId);
+          return yield* w.waitFor(runId, (x) => x.endedAt !== null);
+        }),
+      );
+      eq(
+        replayed.map((run) => [run.status, run.result, run.detail?.split(". ")[2]]),
+        [
+          [
+            "stopped",
+            null,
+            "An earlier delivery was cut off part-way and JeonGu could not undo all of it",
+          ],
+          ["stopped", null, "An earlier delivery stopped because files had changed."],
+        ],
+      );
+      // A finished delivery answers only for the run and the files it delivered.
+      const finished = yield* Effect.forEach(["finished", "finishedOther", "finishedRunId"], go);
+      eq(
+        finished.map(({ run }) => run.status),
+        ["completed", "stopped", "stopped"],
+      );
+      // Only what a later try can get past pauses the run.
+      const broken = yield* go("rootBroken");
+      const busy = yield* go("rootBusy");
+      pfs.realpath = oReal;
+      eq([broken.run.status, busy.run.status], ["stopped", "paused"]);
     }),
   ).pipe(
     Effect.ensuring(
       Effect.sync(() => {
-        Object.assign(pfs, { link: oLink, rename: oRen, stat: oStat, rm: oRm });
+        Object.assign(pfs, {
+          link: oLink,
+          rename: oRen,
+          stat: oStat,
+          rm: oRm,
+          realpath: oReal,
+          lstat: oLstat,
+          open: oOpen,
+        });
         NodeFS.rmSync(tmp, { recursive: true, force: true });
       }),
     ),

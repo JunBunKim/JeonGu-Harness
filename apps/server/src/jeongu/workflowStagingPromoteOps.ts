@@ -123,7 +123,13 @@ const originalIntact = async (r: string, t: C.PromoteTarget, expected = t.exp) =
   }
 };
 
-export const inspectActiveWal = async (r: string, stageAbs: string, prev: C.PromoteWal) => {
+/** `readOnly` reports a half-made backup where it is, for a caller that has proven nothing yet. */
+export const inspectActiveWal = async (
+  r: string,
+  stageAbs: string,
+  prev: C.PromoteWal,
+  { readOnly = false }: { readonly readOnly?: boolean } = {},
+) => {
   const touched: PlacedTarget[] = [];
   const partial = new Set<string>();
   // Only null means absent. An unsafe path must never be used as an empty restore slot.
@@ -132,14 +138,21 @@ export const inspectActiveWal = async (r: string, stageAbs: string, prev: C.Prom
       const st = await lstatIn(r, rel);
       if (!st || C.isReg(st)) return st;
     } catch (e) {
-      if (!S.isTeamErr(e) || e.code !== "UNSAFE_PATH") throw e;
+      if (C.canRetry(e)) throw e;
     }
     partial.add(rel);
     return undefined;
   };
+  const owns = (t: C.PromoteTarget, st: C.AnyStat) =>
+    C.ownsPromotedDst(r, stageAbs, t, st).catch((e) => {
+      if (C.canRetry(e)) throw e;
+      partial.add(t.d);
+      return false;
+    });
   const finishHold = async (rel: string, dst: string) => {
     const hold = C.backupHoldRel(rel);
     if (!(await safeStat(hold))) return;
+    if (readOnly) return void partial.add(hold);
     if ((await safeStat(dst)) === undefined) return void partial.add(hold);
     try {
       await C.mvInRoot(r, rel, j(r, dst));
@@ -156,7 +169,7 @@ export const inspectActiveWal = async (r: string, stageAbs: string, prev: C.Prom
     await finishHold(rr, t.d);
     const [bSt, rSt, dSt] = await Promise.all([safeStat(bRel), safeStat(rr), safeStat(t.d)]);
     if (rSt) {
-      if (bSt) {
+      if (bSt && !readOnly) {
         const [rrAbs, bAbs] = await Promise.all([S.walk(r, rr, "fopt"), S.walk(r, bRel, "fopt")]);
         const bh = await hf(bAbs);
         if (!C.eqH(await hf(rrAbs), bh)) partial.add(rr);
@@ -167,14 +180,14 @@ export const inspectActiveWal = async (r: string, stageAbs: string, prev: C.Prom
         }
       } else partial.add(rr);
     }
-    if (bSt || (dSt && (await C.ownsPromotedDst(r, stageAbs, t, dSt)))) {
+    if (bSt || (dSt && (await owns(t, dSt)))) {
       touched.push([t, t.h ?? "", bSt === null ? null : bRel, true, t.exp]);
     } else if (t.st === 1 && !t.own && t.exp === undefined && dSt) {
       // An intent alone can resume promotion but cannot authorize moving the destination back.
       touched.push([t, t.h ?? "", null, false, t.exp]);
     } else if (
       dSt !== undefined &&
-      !(await originalIntact(r, t).catch((e) => (S.isTeamErr(e) ? false : Promise.reject(e))))
+      !(await originalIntact(r, t).catch((e) => (C.canRetry(e) ? Promise.reject(e) : false)))
     ) {
       partial.add(t.d);
     }
@@ -303,7 +316,7 @@ export const rollbackPromotion = async (
         } else if (bak) await restoreExcl(bak, dstAbs, bh);
       }
     } catch (re) {
-      if (!S.isTeamErr(re)) io = re;
+      if (C.canRetry(re)) io = re;
       inc.push(
         S.isTeamErr(re) && (re.code === "ROLLBACK_INCOMPLETE" || re.code === "UNSAFE_PATH")
           ? re.subject
@@ -328,7 +341,7 @@ export const rollbackPromotion = async (
         if (!(await originalIntact(r, t, expected))) inc.push(t.d);
       }
     } catch (re) {
-      if (!S.isTeamErr(re)) io = re;
+      if (C.canRetry(re)) io = re;
       inc.push(t.d);
     }
   }
@@ -343,7 +356,8 @@ export const rollbackPromotion = async (
   try {
     await S.writePtr(walAbs, { ...wal, ...verdict });
   } catch (cause) {
-    throw err("PROMOTE_FAILED", `${NodePath.basename(walAbs)},${s}`, cause);
+    const failure = C.canRetry(cause) ? "PROMOTE_FAILED" : "ROLLBACK_INCOMPLETE";
+    throw err(failure, `${NodePath.basename(walAbs)},${s}`, cause);
   }
   if (!bad) await cleanSnapsBestEffort(stageAbs, wal.entries);
   throw bad || rep || rb ? err(code, s, e) : e;
