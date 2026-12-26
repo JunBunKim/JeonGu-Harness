@@ -1830,6 +1830,11 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
     }),
+    botTeam: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:inspect-bot-team",
+      tag: WS_METHODS.workflowsInspectBotTeam,
+      staleTimeMs: 0,
+    }),
     workflowSetupScan: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:scan-setup",
       tag: WS_METHODS.workflowsScanWorkspaceForSetup,
@@ -2299,6 +2304,24 @@ export function createServerEnvironmentAtoms<R, E>(
     applyTeamBlueprint: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:apply-team-blueprint",
       tag: WS_METHODS.workflowsApplyTeamBlueprint,
+      scheduler: workflowDefinitionScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
+      },
+    }),
+    acceptBotTeam: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:accept-bot-team",
+      tag: WS_METHODS.workflowsAcceptBotTeam,
+      scheduler: workflowDefinitionScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
+      },
+    }),
+    setWorkflowBotPaused: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:set-bot-paused",
+      tag: WS_METHODS.workflowsSetBotPaused,
       scheduler: workflowDefinitionScheduler,
       concurrency: {
         mode: "serial",
