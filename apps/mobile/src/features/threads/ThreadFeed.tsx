@@ -92,6 +92,7 @@ import { FeedbackRequestCard } from "./FeedbackRequestCard";
 import { ProposalCard } from "./ProposalCard";
 import { HandoffRequestCard } from "./HandoffRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
+import { TeamSetupProposalCard } from "./TeamSetupProposalCard";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import {
@@ -312,6 +313,7 @@ import {
   isHandoffRequestActivityGroup,
   isProposalCardActivityGroup,
   isSecretRequestActivityGroup,
+  isTeamSetupProposalActivityGroup,
   type ThreadFeedDisplay,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
@@ -2672,6 +2674,16 @@ function renderFeedEntry(
         onToggleRow={(rowId) => props.onToggleWorkRow(rowId, entry.id)}
         formatTime={props.formatMessageTime}
         renderMarkdown={props.renderReasoning}
+      />
+    );
+  }
+
+  if (entry.type === "activity-group" && isTeamSetupProposalActivityGroup(entry)) {
+    return (
+      <TeamSetupProposalCard
+        environmentId={props.environmentId}
+        threadId={props.threadId}
+        projectedItem={entry.activities[0]!.projectedItem}
       />
     );
   }
