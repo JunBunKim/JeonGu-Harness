@@ -1,10 +1,14 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import type { AnyRouter } from "@tanstack/react-router";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentSummaries } from "../../state/presentation";
 import { environmentProjects } from "../../state/projects";
+import { parseScopeSearchParam } from "./jeonguScopeRail.logic";
+import { botsAvailabilityAtom } from "./useBotsEnabled";
 
 /**
  * The project `ref` names, if its own computer can run it now. Null never means "use another
@@ -28,4 +32,15 @@ export function readUsableCheckout(
     normalizeProjectPathForComparison(project.workspaceRoot) !==
       normalizeProjectPathForComparison(openedRoot);
   return moved ? null : project;
+}
+
+/**
+ * The Bot project the open address names in `?scope=`. It holds while the last computer with bots
+ * on is away, as the app shell does, so nothing the user starts then lands outside the project.
+ */
+export function readAddressBotScope(router: AnyRouter): string | undefined {
+  const search = router.state.location.search as Record<string, unknown> | undefined;
+  const scope = parseScopeSearchParam(search?.scope);
+  if (scope === undefined || appAtomRegistry.get(botsAvailabilityAtom) === "off") return undefined;
+  return scope;
 }

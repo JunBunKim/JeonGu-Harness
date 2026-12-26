@@ -16,7 +16,7 @@ const botEnvironmentIdsAtom = Atom.make((get) => {
   const configs = get(environmentPresentations.serverConfigsAtom);
   return connectedIds.filter((id) => configs.get(id)?.settings.botsEnabled === true);
 });
-const botsAvailabilityAtom = Atom.make((get) => {
+export const botsAvailabilityAtom = Atom.make((get) => {
   const connectedIds = get(environmentSummaries.connectedEnvironmentIdsAtom);
   const configs = get(environmentPresentations.serverConfigsAtom);
   const computers = Array.from(

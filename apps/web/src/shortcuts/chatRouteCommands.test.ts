@@ -4,7 +4,9 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as commandPalette from "../commandPaletteBus";
+import { anyEnvironmentStartingAtom } from "../components/workflows/useWorkflowEnvironmentIds";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { environmentCatalog } from "../connection/catalog";
 import * as newThread from "../hooks/useHandleNewThread";
 import * as settings from "../hooks/useSettings";
 import * as storage from "../hooks/useLocalStorage";
@@ -158,6 +160,8 @@ describe("new thread commands", () => {
     readonly draft?: { readonly environmentId: string; readonly projectId: string };
     readonly away?: string;
     readonly studioNoProvider?: boolean;
+    /** Bots are on only on studio, so no connected computer has them while it is away. */
+    readonly botsOnlyOnStudio?: boolean;
     readonly opens: string | null;
   }> = [
     { on: "a thread of A", path: "/studio/a", search: { scope: A }, ...onStudio, opens: "studio" },
@@ -220,6 +224,15 @@ describe("new thread commands", () => {
       opens: null,
     },
     {
+      on: "a thread of A whose computer, the last with bots on, is away",
+      path: "/studio/a",
+      search: { scope: A },
+      ...onStudio,
+      away: "studio",
+      botsOnlyOnStudio: true,
+      opens: null,
+    },
+    {
       on: "A's page on a computer that is away",
       path: page,
       search: { env: "studio", root: "/studio/a" },
@@ -268,9 +281,8 @@ describe("new thread commands", () => {
     };
     const allProjects = [inA("local"), inA("studio"), inSingle, project("b")];
     // The spare computer holds no project. It keeps bots on when another computer is away.
-    const connected = ["local", "studio", "spare"]
-      .filter((id) => id !== scenario.away)
-      .map((id) => EnvironmentId.make(id));
+    const computers = ["local", "studio", "spare"].map((id) => EnvironmentId.make(id));
+    const connected = computers.filter((id) => id !== scenario.away);
     const readyProvider = {
       provider: "codex",
       driver: "codex",
@@ -282,28 +294,35 @@ describe("new thread commands", () => {
       auth: { status: "authenticated" },
       models: [{ slug: "gpt-5", name: "GPT-5" }],
     };
-    const configs = new Map<EnvironmentId, unknown>([
-      [EnvironmentId.make("spare"), { settings: { botsEnabled: true }, providers: [] }],
-      ...(scenario.studioNoProvider
-        ? ([
-            [
-              EnvironmentId.make("local"),
-              { settings: { botsEnabled: true }, providers: [readyProvider] },
-            ],
-            [EnvironmentId.make("studio"), { settings: { botsEnabled: true }, providers: [] }],
-          ] as const)
-        : []),
-    ]);
-    const get = appAtomRegistry.get.bind(appAtomRegistry);
-    using _atoms = vi
-      .spyOn(appAtomRegistry, "get")
-      .mockImplementation(((atom: Parameters<typeof get>[0]) =>
-        atom === environmentSummaries.connectedEnvironmentIdsAtom
-          ? connected
-          : atom === environmentPresentations.serverConfigsAtom ||
-              atom === environmentServerConfigsAtom
-            ? configs
-            : get(atom)) as typeof get);
+    const configs = new Map<EnvironmentId, unknown>(
+      computers.map((id) => [
+        id,
+        {
+          settings: { botsEnabled: !scenario.botsOnlyOnStudio || id === "studio" },
+          providers: scenario.studioNoProvider && id === "local" ? [readyProvider] : [],
+        },
+      ]),
+    );
+    using stack = new DisposableStack();
+    // Stubs the read itself, so atoms derived from these see the same computers.
+    const answer = (atom: Atom.Atom<unknown>, value: unknown) => {
+      const read = vi.spyOn(atom, "read").mockReturnValue(value);
+      appAtomRegistry.refresh(atom);
+      stack.defer(() => {
+        read.mockRestore();
+        appAtomRegistry.refresh(atom);
+      });
+    };
+    answer(environmentSummaries.connectedEnvironmentIdsAtom, connected);
+    answer(environmentPresentations.serverConfigsAtom, configs);
+    answer(environmentServerConfigsAtom, configs);
+    answer(anyEnvironmentStartingAtom, false);
+    answer(environmentCatalog.catalogValueAtom, {
+      isReady: true,
+      entries: new Map(
+        computers.map((id) => [id, { target: { environmentId: id }, enabled: true }]),
+      ),
+    });
     using _scope = vi.spyOn(sessionState, "readEnvironmentScope").mockReturnValue(true);
     using _settings = vi
       .spyOn(settings, "getClientSettings")
@@ -338,7 +357,6 @@ describe("new thread commands", () => {
       .spyOn(newThread, "createNewThreadHandler")
       .mockReturnValue(handleNewThread as never);
     using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
-    using stack = new DisposableStack();
     const previous = useUiStateStore.getState();
     stack.defer(() => useUiStateStore.setState(previous, true));
     useUiStateStore.setState({

@@ -10,6 +10,7 @@ import { isPreviewAvailableFor } from "../browser/previewRuntime";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { dispatchPreviewAction, type PreviewAction } from "../components/preview/previewActionBus";
+import { readAddressBotScope } from "../components/jeongu/botCheckout";
 import {
   parseScopeSearchParam,
   resolveActiveScope,
@@ -148,11 +149,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       const root = parseScopeSearchParam(search.root);
       return { projectKey: scope.projectKey, page: { env, root } };
     }
-    const configs = appAtomRegistry.get(environmentPresentations.serverConfigsAtom);
-    const botsOn = appAtomRegistry
-      .get(environmentSummaries.connectedEnvironmentIdsAtom)
-      .some((id) => configs.get(id)?.settings.botsEnabled === true);
-    const projectKey = botsOn ? parseScopeSearchParam(search.scope) : undefined;
+    const projectKey = readAddressBotScope(router);
     return projectKey === undefined ? null : { projectKey, page: undefined };
   };
   type BotScope = NonNullable<ReturnType<typeof readBotScope>>;
