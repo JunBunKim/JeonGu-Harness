@@ -65,11 +65,15 @@ describe("teamBlueprint", () => {
     ).toBe(true);
   });
 
-  it("appends only missing .jeongu entries to .gitignore and computes full line diffs", () => {
+  it("appends only missing setup entries to .gitignore and computes full line diffs", () => {
     const res = appendMissingGitignoreEntries("node_modules/\n.jeongu/bot-staging/\n");
-    expect(res.added).toEqual([".jeongu/bot-backup/", ".jeongu/room-log.ndjson"]);
+    expect(res.added).toEqual([
+      ".jeongu/bot-backup/",
+      ".jeongu/room-log.ndjson",
+      "team/*/thread.json",
+    ]);
     expect(res.nextContents).toBe(
-      "node_modules/\n.jeongu/bot-staging/\n.jeongu/bot-backup/\n.jeongu/room-log.ndjson\n",
+      "node_modules/\n.jeongu/bot-staging/\n.jeongu/bot-backup/\n.jeongu/room-log.ndjson\nteam/*/thread.json\n",
     );
     expect(
       res.nextContents.includes("drafts/") ||

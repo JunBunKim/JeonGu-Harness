@@ -4,6 +4,8 @@ export const SETUP_GITIGNORE_ENTRIES = [
   ".jeongu/bot-staging/",
   ".jeongu/bot-backup/",
   ".jeongu/room-log.ndjson",
+  // Rewritten by every mission, so a tracked one would leave the project always changed in Git.
+  "team/*/thread.json",
 ] as const;
 
 export const BOT_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
@@ -49,7 +51,7 @@ export interface UnifiedDiffLine {
 }
 
 const STAGE = ".jeongu/bot-staging/<runId>/";
-const DEFAULT_MAKER_MODEL = {
+export const DEFAULT_MAKER_MODEL = {
   instanceId: "claudeAgent",
   model: "claude-opus-5-6",
   options: [{ id: "effort", value: "high" }],

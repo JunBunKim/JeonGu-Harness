@@ -39,7 +39,12 @@ const gitEnv = () => ({
 });
 const failMsg = <A, R>(eff: Effect.Effect<A, WorkflowTeamSetup.WorkflowTeamSetupError, R>) =>
   Effect.flip(eff).pipe(Effect.map((e) => e.problem));
-const GI = [".jeongu/bot-staging/", ".jeongu/bot-backup/", ".jeongu/room-log.ndjson"];
+const GI = [
+  ".jeongu/bot-staging/",
+  ".jeongu/bot-backup/",
+  ".jeongu/room-log.ndjson",
+  "team/*/thread.json",
+];
 const BP = {
   coordinatorPreset: "default" as const,
   makers: [{ id: "copywriter", name: "Copywriter", job: "Drafts", writeRoots: ["drafts/posts"] }],

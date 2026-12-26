@@ -20,7 +20,7 @@ const { lstatOrNull } = stagingFsInternals;
 const COPY = "project";
 const OUTPUT_TAIL_CHARS = 4_000;
 
-export const DEFAULT_BOT_DRAFT_CHECK_LIMITS = { maxFiles: 5_000, maxBytes: 500 * 1024 * 1024 };
+const DEFAULT_BOT_DRAFT_CHECK_LIMITS = { maxFiles: 5_000, maxBytes: 500 * 1024 * 1024 };
 
 type Mode = "scoped_copy" | "git_worktree" | "direct_draft";
 type Outcome = "passed" | "failed" | "did_not_finish" | "check_files_changed" | "refused";

@@ -83,6 +83,13 @@ export const launchOnContinue = new WorkflowAgentError({
 export const isProjectPath = (project: string) =>
   project.startsWith("/") || isWindowsDrivePath(project);
 
+/** The model option that sets how hard each family thinks. */
+export const EFFORT_KEY = {
+  claude: "effort",
+  codex: "reasoningEffort",
+  gemini: "thought_level",
+} as const satisfies Record<Family, string>;
+
 /** Canonical model family (`claude`, `codex`, `gemini`) for a driver/instance/model, or `null`. */
 export const modelFamilyOf = (
   driver: string | null | undefined,

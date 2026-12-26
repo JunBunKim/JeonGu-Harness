@@ -827,6 +827,10 @@ export type AskChoice<Value extends string = string> = {
   readonly description?: string;
   readonly requireReason?: boolean;
   readonly approves?: boolean;
+  /** What to show in place of `value`. */
+  readonly label?: string;
+  /** Why it can't be picked now. The question still lists it, and no answer may choose it. */
+  readonly disabledReason?: string;
 };
 
 /** Something to look at before answering, shown on the question. */
@@ -864,7 +868,14 @@ const ASK_OPTIONS = [
   "revisionHash",
   "approvalScope",
 ];
-const ASK_CHOICE_OPTIONS = ["value", "description", "requireReason", "approves"];
+const ASK_CHOICE_OPTIONS = [
+  "value",
+  "description",
+  "requireReason",
+  "approves",
+  "label",
+  "disabledReason",
+];
 const ASK_LINK_OPTIONS = ["label", "url"];
 
 const answeredFields = {
@@ -885,15 +896,20 @@ const readChoice = (name: string, choice: unknown): AskChoice => {
     );
   }
   checkOptions(`ask("${name}")'s choice`, choice, ASK_CHOICE_OPTIONS);
-  const { value, description, requireReason, approves } = choice as Record<string, unknown>;
+  const { value, description, requireReason, approves, label, disabledReason } = choice as Record<
+    string,
+    unknown
+  >;
   if (
     typeof value !== "string" ||
     (description !== undefined && typeof description !== "string") ||
+    (label !== undefined && typeof label !== "string") ||
+    (disabledReason !== undefined && typeof disabledReason !== "string") ||
     (requireReason !== undefined && typeof requireReason !== "boolean") ||
     (approves !== undefined && typeof approves !== "boolean")
   ) {
     throw new Error(
-      `ask("${name}")'s choice takes \`value\` and \`description\` as text and \`requireReason\`/\`approves\` as true or false.`,
+      `ask("${name}")'s choice takes \`value\`, \`description\`, \`label\` and \`disabledReason\` as text and \`requireReason\`/\`approves\` as true or false.`,
     );
   }
   return {
@@ -901,6 +917,8 @@ const readChoice = (name: string, choice: unknown): AskChoice => {
     ...(description === undefined || description.trim() === "" ? {} : { description }),
     ...(requireReason === true ? { requireReason } : {}),
     ...(approves === undefined ? {} : { approves }),
+    ...(label === undefined ? {} : { label }),
+    ...(disabledReason === undefined ? {} : { disabledReason }),
   };
 };
 
@@ -963,8 +981,9 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
     }
     const choices = options.choices.map((choice) => readChoice(name, choice));
     const links = (options.links ?? []).map((link) => readLink(name, link));
-    const values = choices.map((choice) => choice.value);
-    const needReason = choices.filter((choice) => choice.requireReason).map((c) => c.value);
+    const open = choices.filter((choice) => choice.disabledReason === undefined);
+    const values = open.map((choice) => choice.value);
+    const needReason = open.filter((choice) => choice.requireReason).map((c) => c.value);
     const free = values.filter((value) => !needReason.includes(value));
     const answer = (picks: ReadonlyArray<string>, reason: Schema.Top) =>
       Schema.Struct({ choice: Schema.Literals(picks), reason, ...answeredFields });
@@ -980,7 +999,9 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
       (choice) =>
         choice.description !== undefined ||
         choice.requireReason === true ||
-        choice.approves !== undefined,
+        choice.approves !== undefined ||
+        choice.label !== undefined ||
+        choice.disabledReason !== undefined,
     );
     const hasReview =
       typeof options.data === "object" &&
@@ -1061,6 +1082,11 @@ export const answerProblem = (request: unknown, value: unknown): string | undefi
   const reason = field(value, "reason");
   const details = field(request, "choiceDetails");
   if (typeof choice !== "string" || !Array.isArray(details)) return undefined;
+  const closed = field(
+    details.find((detail) => field(detail, "value") === choice),
+    "disabledReason",
+  );
+  if (typeof closed === "string") return `"${choice}" can't be chosen now. ${closed}`;
   const needed = details.some(
     (detail) => field(detail, "value") === choice && field(detail, "requireReason") === true,
   );

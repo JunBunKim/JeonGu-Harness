@@ -12,7 +12,6 @@ const READ_ONLY: WorkflowRolePolicy = {
   allowDelegation: false,
   allowWorkflowControl: false,
 };
-const EFFORT_KEY = { claude: "effort", codex: "reasoningEffort", gemini: "thought_level" } as const;
 const CONT_KEYS = new Set("brief returns issue timeout maxPause quiet retryDeadTurn".split(" "));
 export const CoordinatorRouteSchema = Schema.Struct({
   action: Schema.Literals(["delegate", "revise", "ask_human", "noop"]),
@@ -43,7 +42,9 @@ const requireEffort = (model: WorkflowAgents.AgentModel | undefined, role: strin
   if (!model?.instanceId.trim() || !model.model.trim())
     return Effect.fail(teamError("MISSING_EFFORT", role));
   const fam = WorkflowAgents.modelFamilyOf(undefined, model.instanceId, model.model);
-  const keys: ReadonlyArray<string> = fam ? [EFFORT_KEY[fam]] : Object.values(EFFORT_KEY);
+  const keys: ReadonlyArray<string> = fam
+    ? [WorkflowAgents.EFFORT_KEY[fam]]
+    : Object.values(WorkflowAgents.EFFORT_KEY);
   return model.options?.some(
     (o) => keys.includes(o.id) && typeof o.value === "string" && o.value.trim() !== "",
   )
