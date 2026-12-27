@@ -108,7 +108,6 @@ export const make = (input: {
       const backgroundCompactionAllowed = yield* (
         session.backgroundCompaction ?? Effect.succeed(false)
       );
-      const providerContextLimit = yield* session.providerContextLimit ?? Effect.succeed(false);
       if (input.config.scriptOpenSession) {
         yield* calls.suspend("openSession", {
           ...base,
@@ -117,7 +116,6 @@ export const make = (input: {
           model: session.modelSelection.model,
           cwd: session.runtimePolicy.cwd,
           backgroundCompactionAllowed,
-          providerContextLimit,
         });
       }
       const now = yield* DateTime.now;

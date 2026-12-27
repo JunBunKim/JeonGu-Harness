@@ -706,10 +706,10 @@ describe("Regressions: Provider turn startup", () => {
     );
   });
 
-  it.effect("opens sessions with the provider's limit and keeps a thread past it in one", () => {
-    const thread = Thread.ref("provider-context-limit");
+  it.effect("keeps a thread with a large context in one session", () => {
+    const thread = Thread.ref("large-context");
     return Story.make({
-      name: "provider-context-limit",
+      name: "large-context",
       providers: { codex: { scriptOpenSession: true, prepareCompaction: true } },
       settings: { backgroundCompactionEnabled: true },
     })(
@@ -718,7 +718,6 @@ describe("Regressions: Provider turn startup", () => {
       Story.call(Provider.openSession, {
         threadId: thread,
         backgroundCompactionAllowed: true,
-        providerContextLimit: true,
       }),
       Story.succeed(Provider.openSession),
       Story.turnStarts(thread, "Turn one"),

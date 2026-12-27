@@ -308,8 +308,6 @@ export interface AcpAdapterRuntimeInput {
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly processEnvironment?: NodeJS.ProcessEnv;
-  /** Launch the agent so that it compacts at T3's limit, where it takes one. */
-  readonly providerContextLimit?: boolean;
   readonly resumeSessionId?: string;
   readonly interruptPromptOnCancel?: boolean;
   readonly sessionMeta?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["sessionMeta"]>;
@@ -4121,12 +4119,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
           },
         );
-        const providerContextLimit = input.providerContextLimit ?? Effect.succeed(false);
         const makeRuntimeInput = (
           runtimeGeneration: number,
           agentRequests: Set<string>,
           mcpContext: AcpMcpContext,
-          providerContextLimit: boolean,
           resumeSessionId?: string,
           onTermination: AcpAdapterRuntimeInput["onTermination"] = () =>
             handleRuntimeTerminationAtGeneration(runtimeGeneration),
@@ -4143,7 +4139,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...(mcpContext.processEnvironment === undefined
               ? {}
               : { processEnvironment: mcpContext.processEnvironment }),
-            providerContextLimit,
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
             interruptPromptOnCancel: false,
             clientCapabilities: {
@@ -7912,16 +7907,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
             if (stateEvent === undefined) return;
             if (stateEvent._tag === "UsageUpdated") {
-              const autoCompactThreshold = runtime.autoCompactThreshold?.();
-              const usage =
-                autoCompactThreshold === undefined ||
-                autoCompactThreshold >= (stateEvent.usage.maxTokens ?? Infinity)
-                  ? stateEvent.usage
-                  : { ...stateEvent.usage, autoCompactThreshold };
               yield* Ref.update(contextUsageBySessionId, (current) =>
-                new Map(current).set(notification.sessionId, usage),
+                new Map(current).set(notification.sessionId, stateEvent.usage),
               );
-              yield* recordTurnContextUsage(context, notification.sessionId, usage);
+              yield* recordTurnContextUsage(context, notification.sessionId, stateEvent.usage);
             } else {
               const metadata = yield* Ref.modify(nativeMetadataBySessionId, (current) => {
                 const merged = {
@@ -9664,13 +9653,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           openAgentRequests = new Set();
           runtime = yield* flavor
             .makeRuntime(
-              makeRuntimeInput(
-                runtimeGeneration,
-                openAgentRequests,
-                mcpContext,
-                yield* providerContextLimit,
-                resumeSessionId,
-              ),
+              makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
             )
             .pipe(
               Effect.provideService(Scope.Scope, runtimeScope),
@@ -9747,7 +9730,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   replacementGeneration,
                   replacementAgentRequests,
                   mcpContext,
-                  yield* providerContextLimit,
                   undefined,
                   handleCandidateTermination,
                 ),

@@ -742,7 +742,6 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly sampleUsage?: CodexAdapter.CodexAdapterOptions["sampleUsage"];
     readonly promptSuggestions?: Effect.Effect<boolean>;
     readonly backgroundCompaction?: Effect.Effect<boolean>;
-    readonly providerContextLimit?: Effect.Effect<boolean>;
     readonly attachmentsDir?: string;
     readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
     readonly ensureThread?: boolean;
@@ -804,7 +803,6 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, ...options.runtimePolicy },
     promptSuggestions: options.promptSuggestions ?? Effect.succeed(false),
     backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
-    providerContextLimit: options.providerContextLimit ?? Effect.succeed(false),
   });
   const thread =
     options.ensureThread === false
@@ -3586,6 +3584,7 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
           .find((r) => r.method === "thread/start")?.params as {
           readonly config?: Record<string, unknown>;
         };
+        assert.notProperty(compactingStart.config, "model_auto_compact_token_limit");
         assert.deepEqual(compactingStart.config?.["features.async_compaction"], {
           enabled: true,
           model_async_compact_threshold_percent: 85,
@@ -3624,6 +3623,7 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
           ?.params as {
           readonly config?: Record<string, unknown>;
         };
+        assert.notProperty(limitedStart.config, "model_auto_compact_token_limit");
         assert.equal(limitedStart.config?.["features.async_compaction"], true);
 
         // A failed config read cannot rule that limit out.
@@ -3742,95 +3742,6 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
           .eventsOf("turn_item.updated")
           .some((event) => event.turnItem.nativeItemRef?.nativeId === "first-command"),
       );
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
-  );
-
-  it.effect("compacts at T3's limit unless the user's config decides", () =>
-    Effect.gen(function* () {
-      const LIMIT = "model_auto_compact_token_limit";
-      const enabled = yield* Ref.make(true);
-      const usage = {
-        totalTokens: 90_000,
-        inputTokens: 89_000,
-        cachedInputTokens: 0,
-        cacheWriteInputTokens: 0,
-        outputTokens: 1_000,
-        reasoningOutputTokens: 0,
-      };
-      const open = (scenario: string, client: FakeCodexClientOptions = {}) =>
-        openCodexHarness({
-          scenario,
-          backgroundCompaction: Effect.succeed(true),
-          providerContextLimit: Ref.get(enabled),
-          client: {
-            onTurnStart: ({ threadId, turnId, controller }) =>
-              controller
-                .emitNotification("thread/tokenUsage/updated", {
-                  threadId,
-                  turnId,
-                  tokenUsage: { total: usage, last: usage, modelContextWindow: 128_000 },
-                })
-                .pipe(
-                  Effect.andThen(
-                    controller.completeTurn({ threadId, turnId, status: "completed" }),
-                  ),
-                ),
-            ...client,
-          },
-        });
-      const { harness, thread, controller } = yield* open("codex-context-limit");
-      const loads = () =>
-        controller
-          .requests()
-          .flatMap(({ method, params }) =>
-            method === "thread/start" || method === "thread/resume"
-              ? [(params as { readonly config: Record<string, unknown> }).config]
-              : [],
-          );
-      const thresholds = () =>
-        harness
-          .eventsOf("provider_turn.updated")
-          .flatMap(({ providerTurn }) =>
-            providerTurn.tokenUsage ? [providerTurn.tokenUsage.autoCompactThreshold] : [],
-          );
-      const finishTurn = Effect.fnUntraced(function* (text: string) {
-        const { terminal } = yield* thread.turn(text);
-        assert.equal(terminal?.status, "completed");
-      });
-
-      assert.equal(loads()[0]?.[LIMIT], 180_000);
-      // 85% of the window is past the limit, where Codex would stop the turn to compact instead.
-      assert.equal(loads()[0]?.["features.async_compaction"], true);
-
-      // Usage names the model's window, so the next turn reloads the thread with the smaller limit.
-      yield* finishTurn("first");
-      assert.deepEqual([...new Set(thresholds())], [180_000]);
-      yield* finishTurn("second");
-      assert.equal(loads().at(-1)?.[LIMIT], 96_000);
-      assert.equal(thresholds().at(-1), 96_000);
-
-      // Settings T3 cannot read take the limit off at the next turn.
-      yield* Ref.set(enabled, false);
-      yield* finishTurn("third");
-      assert.notProperty(loads().at(-1), LIMIT);
-      assert.isUndefined(thresholds().at(-1));
-
-      yield* Ref.set(enabled, true);
-      for (const [scenario, onConfigRead] of [
-        ["codex-context-limit-user", Effect.succeed({ config: { [LIMIT]: 240_000 }, origins: {} })],
-        [
-          "codex-context-limit-unread",
-          Effect.fail(codexRpcError("config/read", -32001, "Server overloaded")),
-        ],
-      ] as const) {
-        const other = yield* open(scenario, {
-          onRequest: (method, _params, _controller, defaultHandle) =>
-            method === "config/read" ? onConfigRead : defaultHandle(),
-        });
-        const start = other.controller.requests().find((r) => r.method === "thread/start")
-          ?.params as { readonly config: Record<string, unknown> };
-        assert.notProperty(start.config, LIMIT, scenario);
-      }
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

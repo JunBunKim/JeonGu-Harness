@@ -57,7 +57,6 @@ import {
   type ProviderTurnId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
-import { resolveContextLimit } from "@t3tools/contracts/contextLimit";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
@@ -401,7 +400,6 @@ function canReuseCodexContextUsage(previous: ModelSelection, next: ModelSelectio
 export function codexProviderTurnTokenUsage(
   tokenUsage: CodexSchema.V2ThreadTokenUsageUpdatedNotification["tokenUsage"],
   updatedAt: string,
-  autoCompactThreshold?: number,
 ) {
   return {
     usedTokens: Math.max(0, tokenUsage.last.totalTokens),
@@ -410,7 +408,6 @@ export function codexProviderTurnTokenUsage(
     cachedInputTokens: Math.max(0, tokenUsage.last.cachedInputTokens),
     outputTokens: Math.max(0, tokenUsage.last.outputTokens),
     reasoningOutputTokens: Math.max(0, tokenUsage.last.reasoningOutputTokens),
-    ...(autoCompactThreshold === undefined ? {} : { autoCompactThreshold }),
     updatedAt,
   };
 }
@@ -1936,22 +1933,6 @@ const CODEX_LATE_BACKGROUND_COMPACTION_CONFIG = {
   "features.async_compaction": { enabled: true, model_async_compact_threshold_percent: 85 },
 } as const;
 
-/** How a thread compacts. Read together, because Codex pins both when it loads the thread. */
-interface CodexCompaction {
-  readonly background: boolean;
-  /** Compact at T3's own limit, unless the user's config names one. */
-  readonly contextLimit: boolean;
-}
-
-const codexContextLimit = (
-  compaction: CodexCompaction,
-  names: CodexMcpServerNames | undefined,
-  modelContextWindow: number | undefined,
-) =>
-  compaction.contextLimit && names?.defaultCompactLimit === true
-    ? resolveContextLimit(CODEX_PROVIDER, modelContextWindow)
-    : undefined;
-
 // request_secret can wait an hour; keep Codex's MCP timeout above that.
 const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
 const CODEX_T3_MCP_SERVER = "t3-code";
@@ -2035,11 +2016,6 @@ function hasEnabledDottedName(entries: unknown): boolean {
   );
 }
 
-const codexConfiguredLimit = (config: Readonly<Record<string, Schema.Json>>) => {
-  const limit = config.model_auto_compact_token_limit;
-  return typeof limit === "number" ? limit : undefined;
-};
-
 /** Names of the MCP servers and plugins in a `config/read` config. */
 function codexMcpServerNames(config: {
   readonly mcp_servers?: unknown;
@@ -2083,8 +2059,7 @@ function codexThreadRuntimeParams(input: {
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly reasoningEffort?: string | undefined;
-  readonly compaction: CodexCompaction;
-  readonly modelContextWindow?: number | undefined;
+  readonly backgroundCompaction: boolean;
   readonly lateBackgroundCompaction: boolean;
   readonly mcpToolRefresh: boolean;
 }): {
@@ -2094,11 +2069,6 @@ function codexThreadRuntimeParams(input: {
 } {
   const { mcpSession, mcpServerNames, threadId } = input;
   const interrogate = isInterrogateMode(input.runtimePolicy?.interactionMode);
-  const contextLimit = codexContextLimit(
-    input.compaction,
-    mcpServerNames,
-    input.modelContextWindow,
-  );
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -2146,12 +2116,9 @@ function codexThreadRuntimeParams(input: {
           }
         : {}),
       ...(input.mcpToolRefresh ? CODEX_MCP_TOOL_REFRESH_CONFIG : {}),
-      ...(contextLimit === undefined ? {} : { model_auto_compact_token_limit: contextLimit }),
-      ...(!input.compaction.background
+      ...(!input.backgroundCompaction
         ? {}
-        : input.lateBackgroundCompaction &&
-            mcpServerNames?.defaultCompactLimit === true &&
-            contextLimit === undefined
+        : input.lateBackgroundCompaction && mcpServerNames?.defaultCompactLimit === true
           ? CODEX_LATE_BACKGROUND_COMPACTION_CONFIG
           : CODEX_BACKGROUND_COMPACTION_CONFIG),
       ...(input.reasoningEffort === undefined
@@ -2845,12 +2812,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
         const pluginSkillsReady = yield* makeCodexPluginSkillsReady(client);
-        const readCompaction: Effect.Effect<CodexCompaction> = Effect.all({
-          background: input.backgroundCompaction ?? Effect.succeed(false),
-          contextLimit: input.providerContextLimit ?? Effect.succeed(false),
-        });
-        // Codex names a model's window only in its usage reports.
-        const modelContextWindows = new Map<string, number>();
+        const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
@@ -3221,7 +3183,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             servers: ReadonlySet<string>;
             plugins: ReadonlySet<string>;
             backgroundCompaction: boolean;
-            contextLimit: number | undefined;
             hasT3Mcp: boolean;
             interrogateHardened: boolean;
           }
@@ -3232,20 +3193,18 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           id: string,
           names: CodexMcpServerNames,
           backgroundCompaction: boolean,
-          contextLimit: number | undefined,
           hasT3Mcp: boolean,
           interrogateHardened: boolean,
         ) => {
           const previous = loadedConfig.get(id);
           loadedConfig.set(id, {
-            // An in-place resume keeps the original tool restrictions and compaction.
+            // An in-place resume keeps the original tool restrictions and async compaction.
             servers: previous?.interrogateHardened
               ? previous.servers
               : new Set([...(previous?.servers ?? []), ...names.all]),
             plugins: previous?.plugins ?? new Set(names.plugins),
             interrogateHardened: previous?.interrogateHardened ?? interrogateHardened,
             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
-            contextLimit: previous === undefined ? contextLimit : previous.contextLimit,
             hasT3Mcp: previous?.hasT3Mcp ?? hasT3Mcp,
           });
         };
@@ -6744,16 +6703,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (context === undefined) {
               return;
             }
-            if (payload.tokenUsage.modelContextWindow != null && context.subagent === null) {
-              modelContextWindows.set(
-                context.input.modelSelection.model,
-                payload.tokenUsage.modelContextWindow,
-              );
-            }
             const tokenUsage = codexProviderTurnTokenUsage(
               payload.tokenUsage,
               DateTime.formatIso(yield* DateTime.now),
-              loadedConfig.get(payload.threadId)?.contextLimit,
             );
             context.latestContextUsage = tokenUsage;
             yield* emitProviderEvent({
@@ -9723,7 +9675,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   threadId,
                   mcpServerNames,
                   Object.hasOwn(params.config, "features.async_compaction"),
-                  codexConfiguredLimit(params.config),
                   Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
                   params.config["features.apps"] === false,
                 );
@@ -9812,15 +9763,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             );
             const configuredReasoningSummary = config?.model_reasoning_summary ?? undefined;
             const mcpServerNames = config === undefined ? undefined : codexMcpServerNames(config);
-            const compaction = yield* readCompaction;
-            const modelContextWindow = modelContextWindows.get(turnInput.modelSelection.model);
+            const backgroundCompaction = yield* backgroundCompactionEnabled;
             // Only a fresh load replaces thread-level overrides, including when leaving Interrogate.
             const needsReload = (names: CodexMcpServerNames) => {
               if (pinned === undefined) return interrogate;
               if (pinned.interrogateHardened !== interrogate) return true;
-              if (pinned.backgroundCompaction !== compaction.background) return true;
-              if (pinned.contextLimit !== codexContextLimit(compaction, names, modelContextWindow))
-                return true;
+              if (pinned.backgroundCompaction !== backgroundCompaction) return true;
               if ([...pinned.servers].some((name) => !names.all.includes(name))) return true;
               return (
                 interrogate &&
@@ -9835,8 +9783,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 excludeTurns: true,
                 ...(interrogate ? yield* codexLoadPermissions(turnInput.runtimePolicy) : {}),
                 ...codexThreadRuntimeParams({
-                  compaction,
-                  modelContextWindow,
+                  backgroundCompaction,
                   lateBackgroundCompaction: supportsCompactionThreshold,
                   mcpToolRefresh: supportsMcpToolRefresh,
                   threadId: turnInput.threadId,
@@ -10339,13 +10286,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     ),
                   ),
                 ),
-                readCompaction,
+                backgroundCompactionEnabled,
               ]).pipe(
-                Effect.flatMap(([[mcpSession, mcpServerNames], compaction]) =>
+                Effect.flatMap(([[mcpSession, mcpServerNames], backgroundCompaction]) =>
                   resumeNativeThread(threadId, mcpServerNames, {
                     excludeTurns: true,
                     ...codexThreadRuntimeParams({
-                      compaction,
+                      backgroundCompaction,
                       lateBackgroundCompaction: supportsCompactionThreshold,
                       mcpToolRefresh: supportsMcpToolRefresh,
                       threadId: providerThread.appThreadId,
@@ -10549,7 +10496,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     ),
                   ),
                   adapterOptions.models ?? Effect.succeed([]),
-                  readCompaction,
+                  backgroundCompactionEnabled,
                   readCodexSystemPromptFile(
                     adapterOptions.settings.systemPromptFile,
                     fileSystem,
@@ -10557,42 +10504,42 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   ),
                 ]),
               ),
-              Effect.flatMap(([[mcpSession, mcpServerNames], models, compaction, prompt]) => {
-                const params = codexThreadRuntimeParams({
-                  compaction,
-                  modelContextWindow: modelContextWindows.get(threadInput.modelSelection.model),
-                  lateBackgroundCompaction: supportsCompactionThreshold,
-                  mcpToolRefresh: supportsMcpToolRefresh,
-                  threadId: threadInput.threadId,
-                  mcpSession,
-                  mcpServerNames,
-                  modelSelection: threadInput.modelSelection,
-                  runtimePolicy: threadInput.runtimePolicy,
-                  reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
-                });
-                return client
-                  .request("thread/start", {
-                    ...params,
-                    ...(prompt === undefined ? {} : { baseInstructions: prompt }),
-                    threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                      ? "subagent"
-                      : "user",
-                  })
-                  .pipe(
-                    Effect.tap((response) =>
-                      Effect.sync(() => {
-                        recordLoad(
-                          response.thread.id,
-                          mcpServerNames,
-                          compaction.background,
-                          codexConfiguredLimit(params.config),
-                          mcpSession !== undefined,
-                          isInterrogateMode(threadInput.runtimePolicy.interactionMode),
-                        );
-                      }),
-                    ),
-                  );
-              }),
+              Effect.flatMap(
+                ([[mcpSession, mcpServerNames], models, backgroundCompaction, prompt]) => {
+                  const params = codexThreadRuntimeParams({
+                    backgroundCompaction,
+                    lateBackgroundCompaction: supportsCompactionThreshold,
+                    mcpToolRefresh: supportsMcpToolRefresh,
+                    threadId: threadInput.threadId,
+                    mcpSession,
+                    mcpServerNames,
+                    modelSelection: threadInput.modelSelection,
+                    runtimePolicy: threadInput.runtimePolicy,
+                    reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
+                  });
+                  return client
+                    .request("thread/start", {
+                      ...params,
+                      ...(prompt === undefined ? {} : { baseInstructions: prompt }),
+                      threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                        ? "subagent"
+                        : "user",
+                    })
+                    .pipe(
+                      Effect.tap((response) =>
+                        Effect.sync(() => {
+                          recordLoad(
+                            response.thread.id,
+                            mcpServerNames,
+                            backgroundCompaction,
+                            mcpSession !== undefined,
+                            isInterrogateMode(threadInput.runtimePolicy.interactionMode),
+                          );
+                        }),
+                      ),
+                    );
+                },
+              ),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
                 return reportStartupPhase().pipe(
@@ -10629,7 +10576,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 threadInput.runtimePolicy?.cwd,
                 threadInput.runtimePolicy,
               );
-              const compaction = yield* readCompaction;
+              const backgroundCompaction = yield* backgroundCompactionEnabled;
               const pinned = loadedConfig.get(nativeThreadId);
               const interrogate = isInterrogateMode(threadInput.runtimePolicy?.interactionMode);
               if (
@@ -10643,11 +10590,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
-                  compaction,
-                  modelContextWindow:
-                    threadInput.modelSelection === undefined
-                      ? undefined
-                      : modelContextWindows.get(threadInput.modelSelection.model),
+                  backgroundCompaction,
                   lateBackgroundCompaction: supportsCompactionThreshold,
                   mcpToolRefresh: supportsMcpToolRefresh,
                   threadId: appThreadId,
@@ -12041,11 +11984,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               // Like withLoadedThread, resume with the thread's saved model and cwd, not the session's.
               if (!loaded) {
                 const mcpServerNames = yield* readMcpServerNames(cwd);
-                const compaction = yield* readCompaction;
+                const backgroundCompaction = yield* backgroundCompactionEnabled;
                 yield* resumeNativeThread(threadId, mcpServerNames, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
-                    compaction,
+                    backgroundCompaction,
                     lateBackgroundCompaction: supportsCompactionThreshold,
                     mcpToolRefresh: supportsMcpToolRefresh,
                     threadId: threadInput.providerThread.appThreadId,
@@ -12103,14 +12046,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 threadInput.runtimePolicy?.cwd,
                 threadInput.runtimePolicy,
               );
-              const compaction = yield* readCompaction;
+              const backgroundCompaction = yield* backgroundCompactionEnabled;
               const mcpSession = yield* readThreadMcpSession(
                 threadInput.targetThreadId,
                 threadInput.runtimePolicy?.cwd,
                 mcpServerNames,
               );
               const params = codexThreadRuntimeParams({
-                compaction,
+                backgroundCompaction,
                 lateBackgroundCompaction: supportsCompactionThreshold,
                 mcpToolRefresh: supportsMcpToolRefresh,
                 threadId: threadInput.targetThreadId,
@@ -12120,7 +12063,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   ? {}
                   : {
                       modelSelection: threadInput.modelSelection,
-                      modelContextWindow: modelContextWindows.get(threadInput.modelSelection.model),
                       reasoningEffort: codexReasoningEffort(
                         adapterOptions.models === undefined ? [] : yield* adapterOptions.models,
                         threadInput.modelSelection,
@@ -12162,8 +12104,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               recordLoad(
                 response.thread.id,
                 mcpServerNames,
-                compaction.background,
-                codexConfiguredLimit(params.config),
+                backgroundCompaction,
                 mcpSession !== undefined,
                 isInterrogateMode(threadInput.runtimePolicy?.interactionMode),
               );
