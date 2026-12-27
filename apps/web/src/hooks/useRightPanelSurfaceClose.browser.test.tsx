@@ -3,7 +3,11 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../test/render";
-import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
+import {
+  selectThreadRightPanelState,
+  useRightPanelStore,
+  shownInCodeThread,
+} from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useRightPanelSurfaceClose } from "./useRightPanelSurfaceClose";
 
@@ -102,6 +106,7 @@ function setup(mode: "single" | "all") {
     const { closeSurface, closeAllSurfaces } = useRightPanelSurfaceClose({
       threadRef,
       terminalLabelsById: new Map(),
+      isShown: shownInCodeThread,
     });
     return (
       <button onClick={() => (mode === "all" ? closeAllSurfaces() : closeSurface(surface))}>
