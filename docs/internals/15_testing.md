@@ -35,7 +35,7 @@ Keep `apps/server/` tests grouped by kind and named in `PascalCase` so duplicate
   - `vi.mock` factories must not spread a real module that pulls in Shiki or the diff workers.
   - `it.skip` and friends need a tracking issue on the line above: `// quarantine: #1234 <why>`.
   - Lint enforces this: `t3code/no-test-timeout-or-unreasoned-skip`, `t3code/no-frame-waits-in-browser-tests`, `t3code/no-wall-clock-in-tests`, `t3code/no-real-time-wait-in-tests`, `t3code/no-polling-loop-in-tests`.
-- Server test files run one at a time, so a slow file that mostly waits for Git or other processes should overlap its own tests: `describe.concurrent`. For `it.layer`, pass `{ buildPerTest: true, concurrent: true }`. Otherwise all tests share one `TestClock`, and one test's `TestClock.adjust` times out another's commands. Keep tests that replace process globals (`vi.spyOn(fs, ...)`, `vi.stubEnv`) in a block that is not concurrent.
+- Server test files run one at a time, so a slow file that mostly waits for Git or other processes should overlap its own tests: `describe.concurrent`. For `it.layer`, pass `{ buildPerTest: true, concurrent: true }`. Otherwise all tests share one `TestClock`, and one test's `TestClock.adjust` times out another's commands. Keep tests that replace process globals (`vi.spyOn(fs, ...)`, `vi.stubEnv`) in a top-level block that is not concurrent; nested blocks inherit it.
 
 ## Web browser tests
 
