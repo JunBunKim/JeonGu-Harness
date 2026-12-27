@@ -2020,16 +2020,28 @@ describe("sidebar drag during activity", () => {
       `[data-sidebar-row="local:${a.id}"] button[aria-label="Settle thread"]`,
     )!;
     const over = middleOf(b.id);
+    const previewed = () =>
+      ids.filter((id) =>
+        [
+          ...screen.container.querySelectorAll(`[data-sidebar-row="local:${id}"] [role="status"]`),
+        ].some((badge) => badge.textContent === "Settle"),
+      );
 
     await pointer("pointerdown", middleOf(a.id), button);
     await pointer("pointermove", over);
+    expect(previewed()).toEqual([a.id, b.id]);
     // Closed Working would fold the second row away and put the third under the pointer.
     await publish([a, running(b), c]);
+    // The pointer has not moved: only the row the release still settles keeps its preview.
+    expect(listed()).toBe(ids.join(" "));
+    expect(previewed()).toEqual([a.id]);
     for (const row of screen.container.querySelectorAll("li[data-thread-item]"))
       for (const motion of row.getAnimations()) motion.finish();
     // Backing out of the list and returning must not let the rows move either.
-    await pointer("pointermove", { ...over, clientX: 1200 });
+    await pointer("pointermove", { ...over, clientX: window.innerWidth + 100 });
+    expect(previewed()).toEqual([]);
     await pointer("pointermove", { ...over, clientY: over.clientY + 1 });
+    expect(previewed()).toEqual([a.id]);
     await pointer("pointerup", over);
 
     expect(write.mock.calls.map(([call]) => call.input.threadId)).toEqual([a.id]);

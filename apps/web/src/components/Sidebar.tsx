@@ -470,6 +470,13 @@ type SidebarHold = {
   readonly folderKeys: readonly string[] | null;
 };
 
+/** What decides whether a release applies to a swept row. The preview reads the same, as rendered. */
+type SidebarSweepList = {
+  readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
+  readonly sectionByThreadKey: ReadonlyMap<string, SidebarSection>;
+  readonly foldedKeys: ReadonlySet<string>;
+};
+
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
@@ -1324,6 +1331,7 @@ export default function Sidebar({
   const [actionSweep, setActionSweep] = useState<{
     action: SidebarSweepAction;
     keys: ReadonlySet<string>;
+    canApply: (key: string, list: SidebarSweepList) => boolean;
   } | null>(null);
   const snoozingThreadKeysRef = useRef(new Set<string>());
   const removeFromSelection = useThreadSelectionStore((s) => s.removeFromSelection);
@@ -2539,15 +2547,21 @@ export default function Sidebar({
     (threadRef: ScopedThreadRef, action: SidebarSweepAction, event: PointerEvent) => {
       const originKey = scopedThreadKey(threadRef);
       const originSection = sectionByThreadKeyRef.current.get(originKey);
-      const canApply = (key: string) => {
-        const thread = threadByKeyRef.current.get(key);
+      const canApply = (key: string, list: SidebarSweepList) => {
+        const thread = list.threadByKey.get(key);
         return (
           thread !== undefined &&
-          sectionByThreadKeyRef.current.get(key) === originSection &&
-          !foldedKeysRef.current.has(key) &&
+          list.sectionByThreadKey.get(key) === originSection &&
+          !list.foldedKeys.has(key) &&
           serverConfigs.has(thread.environmentId)
         );
       };
+      const canApplyNow = (key: string) =>
+        canApply(key, {
+          threadByKey: threadByKeyRef.current,
+          sectionByThreadKey: sectionByThreadKeyRef.current,
+          foldedKeys: foldedKeysRef.current,
+        });
       // Settling navigates away from the open thread only.
       const botCheckoutByThreadKey = captureBotCheckouts(routeThreadKey ? [routeThreadKey] : []);
       let targetKey: string | null = null;
@@ -2555,8 +2569,13 @@ export default function Sidebar({
       const sweepTo = (key: string | null) => {
         if (key === null || key === targetKey) return;
         targetKey = key;
-        sweptKeys = resolveSidebarSweepKeys(orderedThreadKeysRef.current, originKey, key, canApply);
-        setActionSweep({ action, keys: new Set(sweptKeys) });
+        sweptKeys = resolveSidebarSweepKeys(
+          orderedThreadKeysRef.current,
+          originKey,
+          key,
+          canApplyNow,
+        );
+        setActionSweep({ action, keys: new Set(sweptKeys), canApply });
       };
       // From the press: a row that moves in before the sweep starts would join it.
       holdList();
@@ -2586,7 +2605,7 @@ export default function Sidebar({
         onMove: ({ y }) =>
           sweepTo(threadListRef.current && sidebarThreadKeyAtY(threadListRef.current, y)),
         onEnd: () => {
-          const keys = sweptKeys.filter(canApply);
+          const keys = sweptKeys.filter(canApplyNow);
           if (action === "settle") {
             settleThreads(keys, botCheckoutByThreadKey);
             return;
@@ -4502,7 +4521,16 @@ export default function Sidebar({
                           dragOverPinned={
                             dragState?.activeKey === threadKey && dragTargetSection === "pinned"
                           }
-                          sweepAction={actionSweep?.keys.has(threadKey) ? actionSweep.action : null}
+                          sweepAction={
+                            actionSweep?.keys.has(threadKey) &&
+                            actionSweep.canApply(threadKey, {
+                              threadByKey,
+                              sectionByThreadKey,
+                              foldedKeys,
+                            })
+                              ? actionSweep.action
+                              : null
+                          }
                           snoozedUntil={
                             section === "snoozed" && !outline?.sharedWakeAt
                               ? (thread.snoozedUntil ?? null)
