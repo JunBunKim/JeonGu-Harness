@@ -13,17 +13,19 @@ import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/p
 import { Link, useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useState, type ReactNode } from "react";
+import { projectFolderRef } from "../../projectFolderRef";
+import { makeBotsPanelRef } from "../../rightPanelStore";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { serverEnvironment } from "../../state/server";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import * as Review from "../workflows/reviewCard.logic";
 import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
+import type { BotPanelContext } from "./BotPanelTab";
+import type { BotWorkspace } from "./BotWorkspaceShell";
 import { homeStage } from "./jeonguBotsHome.logic";
-import type { useJeonGuPanel } from "./jeonguPanelCoordination";
-import { JeonGuRightPanel } from "./JeonGuRightPanel";
+import { showBotRun } from "./jeonguPanelCoordination";
 import { ReviewCheckBadges } from "./JeonGuRightPanelTabs";
-import { JeonGuDetailsAnchor } from "./JeonGuWorkspaceDetailsCard";
 import type { BotComputers } from "./useBotsEnabled";
 
 const RUN_STATUS = {
@@ -89,8 +91,72 @@ function LiveReviews(p: {
   );
 }
 
+export type AllHomePage = {
+  readonly body: ReactNode;
+  readonly workspace: BotWorkspace;
+  readonly botContext: BotPanelContext;
+};
+
+/** The one open project a run belongs to; several matches name no folder to work in. */
+function runMember(groups: readonly SidebarProjectSnapshot[], { env, project }: Row) {
+  const group = groups.find((g) => g.projectKey === project?.projectKey);
+  const matches = (group?.memberProjects ?? []).filter(
+    (m) =>
+      !m.archivedAt &&
+      !m.isScratch &&
+      m.environmentId === env &&
+      normPath(m.workspaceRoot) === project?.root,
+  );
+  return matches.length === 1 ? matches[0]! : null;
+}
+
+/** The tools of the picked run's project folder, locked until a run names one. */
+export function runWorkspace(
+  groups: readonly SidebarProjectSnapshot[],
+  row: Row | undefined,
+): BotWorkspace {
+  const member = row ? runMember(groups, row) : null;
+  return {
+    panelRef: !row
+      ? null
+      : member
+        ? projectFolderRef({ environmentId: row.env, projectId: member.id }, member.workspaceRoot)
+        : makeBotsPanelRef(row.env, "all-projects"),
+    threadRef: null,
+    environmentId: row?.env ?? null,
+    projectId: member?.id ?? null,
+    worktreePath: null,
+    access: {
+      status: "resolved",
+      historical: false,
+      checkoutLock: !row
+        ? msg("Select a run first")
+        : member
+          ? null
+          : msg("This run matches no single open project, so its tools are locked."),
+    },
+  };
+}
+
+/** What the Bot tabs read about the picked run. */
+export function runContext(
+  groups: readonly SidebarProjectSnapshot[],
+  row: Row | undefined,
+): BotPanelContext {
+  const member = row ? runMember(groups, row) : null;
+  const tags = row?.run.tags;
+  const bot = tags?.find((t) => t.startsWith("now:")) ?? tags?.find((t) => t.startsWith("bot:"));
+  return {
+    environmentId: row?.env ?? null,
+    workspaceRoot: member?.workspaceRoot ?? null,
+    projectId: member?.id ?? null,
+    botId: bot?.slice(4) ?? null,
+    runId: row?.run.runId ?? null,
+    question: row ? (firstReview(row) ?? null) : null,
+  };
+}
+
 export function JeonGuAllHomeViews(p: {
-  panel: Omit<ReturnType<typeof useJeonGuPanel>, "measure">;
   checks: boolean;
   groups: readonly SidebarProjectSnapshot[];
   labels: ReadonlyMap<string, ProjectLabel>;
@@ -99,8 +165,8 @@ export function JeonGuAllHomeViews(p: {
   filter: EnvironmentId | null;
   envLabel: (env: EnvironmentId) => string;
   onInbox: (env: EnvironmentId, run: string) => void;
-  /** Hangs the details popover from the stage, so it never covers the panel beside it. */
-  onDetailsAnchor: (anchor: HTMLDivElement | null) => void;
+  /** The page's frame, given the folder and the run that are picked here. */
+  shell: (page: AllHomePage) => ReactNode;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -116,16 +182,7 @@ export function JeonGuAllHomeViews(p: {
   const [target, setTarget] = useState<Target | null>(null);
   const current = rows.find((r) => r.key === target?.key);
   const question = current?.open.find((q) => questionKey(q) === target?.ask);
-  const group = p.groups.find((g) => g.projectKey === current?.project?.projectKey);
-  const member = group?.memberProjects.find(
-    (m) =>
-      !m.archivedAt &&
-      !m.isScratch &&
-      m.environmentId === current?.env &&
-      normPath(m.workspaceRoot) === current.project?.root,
-  );
-  const tags = current?.run.tags;
-  const bot = tags?.find((t) => t.startsWith("now:")) ?? tags?.find((t) => t.startsWith("bot:"));
+  const workspace = runWorkspace(p.groups, current);
   const openDecide = () => {
     if (!current) return;
     const route = decision(current);
@@ -135,7 +192,8 @@ export function JeonGuAllHomeViews(p: {
   const focus = (row: Row, q = firstReview(row), item?: { id?: string }) => {
     const nonce = (target?.nonce ?? 0) + 1;
     setTarget({ key: row.key, ask: q && questionKey(q), nonce, ...item });
-    if (item || !p.panel.open) p.panel.onTabChange("preview");
+    const { panelRef } = runWorkspace(p.groups, row);
+    if (panelRef) showBotRun(panelRef, item !== undefined);
   };
   const ended = rows.filter((r) => r.column === "Ended");
   const title = ({ run, project, env }: Row) => {
@@ -229,7 +287,10 @@ export function JeonGuAllHomeViews(p: {
         aria-expanded={selected === row.key}
         className="w-full cursor-pointer text-left hover:underline"
         onClick={() => {
-          if (selected === row.key) return select(null);
+          if (selected === row.key) {
+            setTarget(null);
+            return select(null);
+          }
           select(row.key);
           focus(row);
         }}
@@ -331,23 +392,14 @@ export function JeonGuAllHomeViews(p: {
         ))}
     </div>
   );
-  return (
-    <div className="flex min-h-0 min-w-0 flex-1">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <JeonGuDetailsAnchor onChange={p.onDetailsAnchor} />
-        {stage}
-      </div>
-      <JeonGuRightPanel
-        {...p.panel}
-        environmentId={current?.env ?? null}
-        workspaceRoot={member?.workspaceRoot ?? null}
-        projectId={member?.id ?? null}
-        botId={bot?.slice(4) ?? null}
-        {...(current && waitsOnYou(current) && { onOpenDecide: openDecide })}
-        runId={current?.run.runId ?? null}
-        question={question ?? null}
-        itemRequest={target}
-      />
-    </div>
-  );
+  return p.shell({
+    body: stage,
+    workspace,
+    botContext: {
+      ...runContext(p.groups, current),
+      ...(current && waitsOnYou(current) && { onOpenDecide: openDecide }),
+      question: question ?? null,
+      itemRequest: target,
+    },
+  });
 }

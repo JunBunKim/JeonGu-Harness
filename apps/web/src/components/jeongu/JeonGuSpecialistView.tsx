@@ -4,13 +4,14 @@ import {
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
-import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
+import { ArrowLeftIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { isElectron } from "../../env";
+import { selectActiveRightPanel, useRightPanelStore } from "../../rightPanelStore";
+import { projectFolderRef } from "../../projectFolderRef";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -20,25 +21,17 @@ import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { SidebarInset, useSidebar } from "../ui/sidebar";
-import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import type { BotPanelContext } from "./BotPanelTab";
+import { type BotDetailsTools, type BotWorkspace, BotWorkspaceShell } from "./BotWorkspaceShell";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
 import { BotLifecycleButtons, BotLifecycleNotice } from "./JeonGuBotLifecycle";
 import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
-import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination";
 import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
-import { JeonGuRightPanel } from "./JeonGuRightPanel";
 import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
 import { JeonGuSpecialistDirectPanel } from "./JeonGuSpecialistDirectPanel";
 import * as Preview from "./JeonGuSpecialistReadOnlyThread";
 import * as Spec from "./jeonguSpecialistView.logic";
-import {
-  JeonGuDetailsAnchor,
-  JeonGuDetailsButton,
-  JeonGuDetailsDock,
-  JeonGuWorkspaceDetailsCard,
-  useJeonGuDetails,
-} from "./JeonGuWorkspaceDetailsCard";
+import { JeonGuWorkspaceDetailsCard } from "./JeonGuWorkspaceDetailsCard";
 import { resolveBotCheckout, selectInspectedBotThread } from "./jeonguWorkspaceDetails.logic";
 import { useBotLifecycle } from "./useBotLifecycle";
 
@@ -107,24 +100,33 @@ function SpecialistSummary(p: {
   );
 }
 
-function SpecialistDetails(p: {
+/** The bot's thread, the folder it works in, and why that folder is locked. */
+function useSpecialistCheckout(p: {
   member: Member;
-  bot: Team.Bot;
   threadPointerUnreadable: boolean;
   threadId: ThreadId | null;
-  isEarlier: boolean;
 }) {
   const { environmentId, id, workspaceRoot: root } = p.member;
-  const project = { id, root };
   const state = useEnvironmentThread(environmentId, p.threadId);
-  const { projection, cwd, lock } = resolveBotCheckout({
+  return resolveBotCheckout({
     threadPointerUnreadable: p.threadPointerUnreadable,
     threadId: p.threadId,
     status: state.status,
     confirmed: state.confirmed,
     projection: Option.getOrNull(state.data),
-    project,
+    project: { id, root },
   });
+}
+
+function SpecialistDetails(p: {
+  member: Member;
+  bot: Team.Bot;
+  checkout: ReturnType<typeof useSpecialistCheckout>;
+  isEarlier: boolean;
+  tools: BotDetailsTools;
+}) {
+  const { environmentId, id, workspaceRoot: root } = p.member;
+  const { projection, cwd, lock } = p.checkout;
   const thread = projection?.thread;
   const providerThread = projection?.providerThreads.find(
     (each) => each.id === projection.thread.activeProviderThreadId,
@@ -139,9 +141,10 @@ function SpecialistDetails(p: {
       : null;
   return (
     <JeonGuWorkspaceDetailsCard
+      {...p.tools}
       status="resolved"
       environmentId={environmentId}
-      project={project}
+      project={{ id, root }}
       cwd={cwd}
       checkoutLock={lock}
       threadRef={thread && !p.isEarlier ? { environmentId, threadId: thread.id } : null}
@@ -155,14 +158,11 @@ function SpecialistDetails(p: {
 function SpecialistBody(
   p: SpecialistProps & {
     member: Member;
-    panel: ReturnType<typeof useJeonGuPanel>;
-    details: ReturnType<typeof useJeonGuDetails>;
-    header: (content?: ReactNode, card?: ReactNode) => ReactNode;
+    shell: (page: SpecialistPage) => ReactNode;
   },
 ) {
   const gt = useGT();
   const m = useMessages();
-  const { panel, details, header } = p;
   const navigate = useNavigate();
   const { environmentId, id: projectId, workspaceRoot: cwd } = p.member;
   const scope = { environmentId, projectId };
@@ -180,34 +180,49 @@ function SpecialistBody(
   const lifecycle = useBotLifecycle({ environmentId, projectId, onChanged: team.refresh });
   const setup = { project: p.projectKey, env: environmentId, root: cwd };
   const setupLink = <Link to="/bots/setup" search={setup} />;
-  if (!bot)
-    return (
-      <>
-        {header()}
-        <JeonGuDetailsAnchor onChange={details.setAnchor} />
-        {team.isPending && team.members.length === 0 ? (
-          <Preview.SpecialistMsg text={gt`Loading bot profile…`} pad />
-        ) : team.error && !entry ? (
-          <Preview.SpecialistErrRow msg={team.error} onRetry={team.refresh} cls="p-4" />
-        ) : entry?.kind === "problem" ? (
-          <Preview.SpecialistErrRow
-            msg={gt`Profile unreadable: ${{ files: profile }}`}
-            onRetry={team.refresh}
-            cls="p-4"
-          />
-        ) : (
-          <div className="flex flex-col items-start gap-2 p-4">
-            <BotLifecycleNotice lifecycle={lifecycle} />
-            <Preview.SpecialistMsg
-              text={gt`Bot @${{ bot: p.botId }} is not in this project's team.`}
+  const checkout = useSpecialistCheckout({
+    member: p.member,
+    // A failed refresh keeps the last team, whose pointer may have moved since.
+    threadPointerUnreadable: threadState === "unreadable" || team.error !== null,
+    threadId: inspectedTid,
+  });
+  // An earlier thread keeps the current one's tabs, which stay locked while it is open.
+  const panelRef = !bot
+    ? null
+    : currentTid !== null
+      ? { environmentId, threadId: ThreadId.make(currentTid) }
+      : projectFolderRef(scope, cwd);
+  const panelOpen = useRightPanelStore(
+    (state) => selectActiveRightPanel(state.byThreadKey, panelRef) !== null,
+  );
+  if (!bot || panelRef === null)
+    return p.shell({
+      body: (
+        <>
+          {team.isPending && team.members.length === 0 ? (
+            <Preview.SpecialistMsg text={gt`Loading bot profile…`} pad />
+          ) : team.error && !entry ? (
+            <Preview.SpecialistErrRow msg={team.error} onRetry={team.refresh} cls="p-4" />
+          ) : entry?.kind === "problem" ? (
+            <Preview.SpecialistErrRow
+              msg={gt`Profile unreadable: ${{ files: profile }}`}
+              onRetry={team.refresh}
+              cls="p-4"
             />
-            <Button size="xs" variant="outline" render={setupLink}>
-              <T>Open Setup</T>
-            </Button>
-          </div>
-        )}
-      </>
-    );
+          ) : (
+            <div className="flex flex-col items-start gap-2 p-4">
+              <BotLifecycleNotice lifecycle={lifecycle} />
+              <Preview.SpecialistMsg
+                text={gt`Bot @${{ bot: p.botId }} is not in this project's team.`}
+              />
+              <Button size="xs" variant="outline" render={setupLink}>
+                <T>Open Setup</T>
+              </Button>
+            </div>
+          )}
+        </>
+      ),
+    });
 
   const data = live.isSuccess ? live.data : null;
   const scoped = scopeWorkflowsToWorkspace(data?.runs ?? [], data?.questions ?? [], cwd);
@@ -227,9 +242,7 @@ function SpecialistBody(
     params: { projectKey: p.projectKey },
     search: { env: environmentId, root: cwd, lens: "needs-you" as const, run: pendingRunId },
   };
-  const inspect = () => panel.onTabChange("bot");
-  const { measure } = panel;
-  const measureStage = (stage: HTMLDivElement | null) => (stage ? measure(stage) : undefined);
+  const inspect = () => useRightPanelStore.getState().openBotTab(panelRef, "bot");
   const heading = (
     <>
       <div className="flex min-w-48 flex-1 items-center gap-2 @max-xl:basis-full">
@@ -260,21 +273,13 @@ function SpecialistBody(
         </Button>
       )}
       <BotLifecycleButtons bot={bot} lifecycle={lifecycle} />
-      <Button
-        size="xs"
-        variant="outline"
-        aria-pressed={panel.open}
-        onClick={panel.open ? panel.onClose : inspect}
-      >
-        {panel.open ? gt`Panel: ON` : gt`Panel: OFF`}
-      </Button>
     </>
   );
   const conversation = (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-2 sm:p-4">
       {live.error && <Preview.SpecialistErrRow msg={live.error} onRetry={live.refresh} />}
       <BotLifecycleNotice lifecycle={lifecycle} />
-      {!panel.open && (
+      {!panelOpen && (
         <SpecialistSummary
           member={p.member}
           bot={bot}
@@ -326,39 +331,44 @@ function SpecialistBody(
       )}
     </div>
   );
-  const card = (
-    <SpecialistDetails
-      member={p.member}
-      bot={bot}
-      // A failed refresh keeps the last team, whose pointer may have moved since.
-      threadPointerUnreadable={threadState === "unreadable" || team.error !== null}
-      threadId={inspectedTid}
-      isEarlier={isEarlier}
-    />
-  );
-  return (
-    <>
-      {header(heading, card)}
-      <div ref={measureStage} className="flex min-h-0 min-w-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
-          <JeonGuDetailsAnchor onChange={details.setAnchor} />
-          <div className="min-h-0 flex-1 overflow-y-auto">{conversation}</div>
-        </div>
-        {details.docked && <JeonGuDetailsDock>{card}</JeonGuDetailsDock>}
-        <JeonGuRightPanel
-          {...panel}
-          {...scope}
-          workspaceRoot={cwd}
-          botId={bot.id}
-          threadId={inspectedTid}
-          runId={pendingRunId ?? null}
-          question={pendingQuestion ?? null}
-          {...(decide && { onOpenDecide: () => void navigate(decide) })}
-        />
-      </div>
-    </>
-  );
+  return p.shell({
+    heading,
+    workspace: {
+      panelRef,
+      threadRef: currentTid !== null && !isEarlier ? panelRef : null,
+      worktreePath: checkout.projection?.thread.worktreePath ?? null,
+      access: { status: "resolved", historical: isEarlier, checkoutLock: checkout.lock },
+    },
+    botContext: {
+      ...scope,
+      workspaceRoot: cwd,
+      botId: bot.id,
+      threadId: inspectedTid,
+      runId: pendingRunId ?? null,
+      question: pendingQuestion ?? null,
+      ...(decide && { onOpenDecide: () => void navigate(decide) }),
+    },
+    renderDetails: (tools) => (
+      <SpecialistDetails
+        member={p.member}
+        bot={bot}
+        checkout={checkout}
+        isEarlier={isEarlier}
+        tools={tools}
+      />
+    ),
+    body: conversation,
+  });
 }
+
+/** What the frame shows for a loaded bot; without one it has a title, and its tools stay locked. */
+type SpecialistPage = {
+  readonly body: ReactNode;
+  readonly heading?: ReactNode;
+  readonly workspace?: Omit<BotWorkspace, "environmentId" | "projectId">;
+  readonly botContext?: BotPanelContext;
+  readonly renderDetails?: (tools: BotDetailsTools) => ReactNode;
+};
 
 type SpecialistProps = {
   readonly projectKey: string;
@@ -373,11 +383,9 @@ type SpecialistProps = {
 
 export function JeonGuSpecialistView(p: SpecialistProps) {
   const gt = useGT();
-  const sidebar = useSidebar();
-  const panel = useJeonGuPanel(false);
-  const details = useJeonGuDetails(panel, true);
   const checkout = Spec.resolveSpecialistCheckout(p.members, p.initialEnv, p.initialRoot);
   const { member } = checkout;
+  const environmentId = member?.environmentId ?? null;
   const params = { projectKey: p.projectKey };
   const search = {
     env: member?.environmentId ?? p.initialEnv,
@@ -386,66 +394,64 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
   const backLink = <Link to="/bots/$projectKey" params={params} search={search} />;
   const checkoutId = member && [Spec.checkoutKey(member), member.id];
   const bodyKey = JSON.stringify([checkoutId, p.botId, p.initialThread]);
-  const restore = () => {
-    clearSidebarAutoTuck();
-    sidebar.setOpen(true);
-  };
-  const checkoutCard = (
-    <JeonGuWorkspaceDetailsCard
-      status={checkout.status}
-      environmentId={member?.environmentId ?? null}
-    />
-  );
-  const header = (content?: ReactNode, card: ReactNode = checkoutCard) => (
-    <>
-      <WorkspacePageHeader
-        electron={isElectron}
-        className="@container h-auto! max-h-none! flex-wrap gap-2 border-b py-1.5"
-      >
-        {(!sidebar.open || panel.tucked) && !sidebar.isMobile && (
-          <Button size="xs" variant="ghost" onClick={restore}>
-            <ChevronRightIcon className="size-3.5" />
-            <T context="button that opens the sidebar">Sidebar</T>
+  const shell = (page: SpecialistPage) => (
+    <BotWorkspaceShell
+      workspace={{
+        panelRef: null,
+        threadRef: null,
+        worktreePath: null,
+        access: {
+          status: checkout.status,
+          historical: false,
+          checkoutLock: msg("Read-only until this bot's thread loads."),
+        },
+        ...page.workspace,
+        environmentId,
+        projectId: member?.id ?? null,
+      }}
+      botContext={page.botContext ?? { environmentId }}
+      headerClassName="@container h-auto! max-h-none! py-1.5"
+      headingClassName="flex-wrap"
+      heading={
+        <>
+          {page.heading ?? (
+            <h1 className="min-w-0 flex-1 text-sm font-medium">
+              <span className="block truncate">{`${p.label.name} · @${p.botId}`}</span>
+              <JeonGuProjectPlace place={p.label.place} />
+            </h1>
+          )}
+          <Button size="xs" variant="ghost" render={backLink}>
+            <ArrowLeftIcon className="size-3.5" />
+            <span className="@max-md:sr-only">
+              <T>Back to Team Room</T>
+            </span>
           </Button>
-        )}
-        {content ?? (
-          <h1 className="min-w-0 flex-1 text-sm font-medium">
-            <span className="block truncate">{`${p.label.name} · @${p.botId}`}</span>
-            <JeonGuProjectPlace place={p.label.place} />
-          </h1>
-        )}
-        <JeonGuDetailsButton {...details} fits={details.fits && content !== undefined}>
-          {card}
-        </JeonGuDetailsButton>
-        <Button size="xs" variant="ghost" render={backLink}>
-          <ArrowLeftIcon className="size-3.5" />
-          <span className="@max-md:sr-only">
-            <T>Back to Team Room</T>
-          </span>
-        </Button>
-      </WorkspacePageHeader>
-      <JeonGuCheckoutPicker
-        label={p.label}
-        members={p.members}
-        checkout={checkout}
-        onCheckout={p.onCheckout}
-      />
-    </>
-  );
-  return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden">
-      {!member && header()}
-      {!member && <JeonGuDetailsAnchor onChange={details.setAnchor} />}
-      {member ? (
-        <SpecialistBody
-          key={bodyKey}
-          {...p}
-          member={member}
-          panel={panel}
-          details={details}
-          header={header}
+        </>
+      }
+      belowHeader={
+        <JeonGuCheckoutPicker
+          label={p.label}
+          members={p.members}
+          checkout={checkout}
+          onCheckout={p.onCheckout}
         />
-      ) : (
+      }
+      renderDetails={
+        page.renderDetails ??
+        (() => (
+          <JeonGuWorkspaceDetailsCard status={checkout.status} environmentId={environmentId} />
+        ))
+      }
+      canDockDetails={page.renderDetails !== undefined}
+    >
+      <div className="min-h-0 flex-1 overflow-y-auto">{page.body}</div>
+    </BotWorkspaceShell>
+  );
+  return member ? (
+    <SpecialistBody key={bodyKey} {...p} member={member} shell={shell} />
+  ) : (
+    shell({
+      body: (
         <Preview.SpecialistMsg
           text={
             checkout.status === "choose"
@@ -454,7 +460,7 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
           }
           pad
         />
-      )}
-    </SidebarInset>
+      ),
+    })
   );
 }
