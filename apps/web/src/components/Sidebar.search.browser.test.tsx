@@ -361,7 +361,7 @@ it("keeps a Bot project offline without touching Classic filters or switching co
   expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
 });
 
-/** Waits for the address to show `expected`. A draft counts as the computer it starts on. */
+/** Waits for the address to show `expected`. A draft counts as how and where its computer is set. */
 const expectPlace = (
   router: Awaited<ReturnType<typeof openApp>>["router"],
   expected: { readonly at: string; readonly search: object },
@@ -371,21 +371,23 @@ const expectPlace = (
     const draftId = /^\/draft\/(.+)$/.exec(pathname)?.[1];
     const draft =
       draftId && useComposerDraftStore.getState().getDraftSession(DraftId.make(draftId));
-    expect({ at: draft ? `draft on ${draft.environmentId}` : pathname, search }).toEqual(expected);
+    const at = draft ? `${draft.environmentSelection} draft on ${draft.environmentId}` : pathname;
+    expect({ at, search }).toEqual(expected);
   });
 
 const botProjectPage = {
   at: `/bots/${encodeURIComponent(projectKey)}`,
   search: { env: ENVIRONMENT_ID, root: "/workspace/render" },
 };
-const botDraft = { at: `draft on ${ENVIRONMENT_ID}`, search: { scope: projectKey } };
+const botDraft = { at: `manual draft on ${ENVIRONMENT_ID}`, search: { scope: projectKey } };
 
 // The laptop has the same project and the only ready provider, which an ordinary thread moves to.
-it("keeps Bot scope across command palette, archive Undo, and pre-menu settle moves", async () => {
+it("keeps Bot scope across command palette, archive Undo, thread groups, and pre-menu settle moves", async () => {
   await using stack = new AsyncDisposableStack();
   const thread = threadWithHistory("bot-flow", 1);
   const { app, sidebar, studioRoot, laptopHasCheckout } = await openBotProject(stack, {
-    threads: [thread, second],
+    threads: [thread, { ...second, group: { id: "release", name: "Release" } }],
+    settings: { botsEnabled: true, threadGroupsEnabled: true },
     laptopThreads: false,
     providers: [],
     laptopProviders: [CODEX_PROVIDER],
@@ -412,12 +414,28 @@ it("keeps Bot scope across command palette, archive Undo, and pre-menu settle mo
   await expectPlace(app.router, botDraft);
   await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
 
-  // Clicking another thread preserves scope, and moving its folder while the menu is open locks Settle.
+  // Clicking another thread preserves scope.
+  const secondThread = { at: `/${ENVIRONMENT_ID}/${second.id}`, search: { scope: projectKey } };
   await sidebar.getByText(second.title).click();
-  await expectPlace(app.router, {
-    at: `/${ENVIRONMENT_ID}/${second.id}`,
-    search: { scope: projectKey },
-  });
+  await expectPlace(app.router, secondThread);
+
+  // Its group starts a draft on studio, and nothing once the folder moves while the menu is open.
+  const groupActions = sidebar.getByRole("button", { name: "Group actions for Release" });
+  const newThreadInGroup = page.getByRole("menuitem", { name: "New thread in group" });
+  await groupActions.click();
+  await newThreadInGroup.click();
+  await expectPlace(app.router, botDraft);
+  await sidebar.getByText(second.title).click();
+  await expectPlace(app.router, secondThread);
+  await groupActions.click();
+  await expect.element(newThreadInGroup).toBeVisible();
+  await act(() => appAtomRegistry.set(studioRoot, "/workspace/moved"));
+  await newThreadInGroup.click();
+  await expect.element(newThreadInGroup).not.toBeInTheDocument();
+  await expectPlace(app.router, secondThread);
+  await act(() => appAtomRegistry.set(studioRoot, "/workspace/render"));
+
+  // Moving the folder while the thread menu is open locks Settle.
   await sidebar.getByText(second.title).click({ button: "right" });
   const settle = page.getByRole("menuitem", { name: /^Settle/ });
   await expect.element(settle).toBeVisible();

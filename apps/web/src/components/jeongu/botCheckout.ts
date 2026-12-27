@@ -1,6 +1,7 @@
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   buildProjectGroups,
+  deriveLogicalProjectKeyFromSettings,
   derivePhysicalProjectKey,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
@@ -11,7 +12,7 @@ import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import type { AnyRouter } from "@tanstack/react-router";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
-import { useComposerDraftStore } from "../../composerDraftStore";
+import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { getClientSettings } from "../../hooks/useSettings";
 import { readArchivedProject } from "../../lib/archivedThreadsState";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -86,6 +87,24 @@ export function readAddressBotScope(router: AnyRouter): string | undefined {
   const scope = parseScopeSearchParam(search?.scope);
   if (scope === undefined || appAtomRegistry.get(botsAvailabilityAtom) === "off") return undefined;
   return scope;
+}
+
+/**
+ * The `?scope=` search `draftId` takes once it moves to `project`: that project's, or none for a
+ * scratch project, which has no Bot page. Undefined when the draft is not open in a Bot project.
+ */
+export function readMovedDraftSearch(
+  router: AnyRouter,
+  draftId: DraftId,
+  project: EnvironmentProject,
+  isScratch: boolean,
+): { readonly scope?: string } | undefined {
+  const target = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
+  if (target?.kind !== "draft" || target.draftId !== draftId) return undefined;
+  if (readAddressBotScope(router) === undefined) return undefined;
+  if (isScratch) return {};
+  const settings = selectProjectGroupingSettings(getClientSettings());
+  return { scope: deriveLogicalProjectKeyFromSettings(project, settings) };
 }
 
 /**

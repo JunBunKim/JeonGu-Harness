@@ -27,7 +27,6 @@ import { useUiStateStore } from "../../uiStateStore";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import type { CapturedBotCheckout } from "../jeongu/botCheckout";
-import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectIconColor } from "@t3tools/contracts/project";
 import { T, useGT, useMessages } from "gt-react";
@@ -268,7 +267,7 @@ export function SidebarThreadGroup(props: {
   onEdit: (action: "rename" | "dissolve") => void;
   /** Read when the menu opens: the projects and machines a new thread in the group can start in. */
   newThreadDestinations: () => readonly ThreadGroupDestination[];
-  onNewThread: (projectRef: ScopedProjectRef) => void;
+  onNewThread: (destination: ThreadGroupDestination) => void;
   tint: ProjectIconColor | undefined;
 }) {
   const gt = useGT();
@@ -513,13 +512,15 @@ export function SidebarThreadGroup(props: {
                 <T>New thread in group</T>
               </MenuSubTrigger>
               <MenuSubPopup>
-                {destinations.map(({ projectRef, projectLabel, environmentLabel }) => (
+                {destinations.map((destination) => (
                   <MenuItem
-                    key={`${projectRef.environmentId}:${projectRef.projectId}`}
-                    onClick={() => props.onNewThread(projectRef)}
+                    key={`${destination.projectRef.environmentId}:${destination.projectRef.projectId}`}
+                    onClick={() => props.onNewThread(destination)}
                   >
-                    {projectLabel}
-                    {environmentLabel ? <MenuItemDetail>{environmentLabel}</MenuItemDetail> : null}
+                    {destination.projectLabel}
+                    {destination.environmentLabel ? (
+                      <MenuItemDetail>{destination.environmentLabel}</MenuItemDetail>
+                    ) : null}
                   </MenuItem>
                 ))}
               </MenuSubPopup>
@@ -529,7 +530,7 @@ export function SidebarThreadGroup(props: {
               disabled={destinations.length === 0}
               onClick={() => {
                 const [destination] = destinations;
-                if (destination) props.onNewThread(destination.projectRef);
+                if (destination) props.onNewThread(destination);
               }}
             >
               <SquarePenIcon />

@@ -152,6 +152,11 @@ export function createNewThreadHandler(router: AnyRouter) {
       setPrompt(draftId, options.prompt);
     };
     const requestedScope = parseScopeSearchParam(options?.scope);
+    // A Bot project's draft stays on the computer it was opened for.
+    const scopedEnvironment =
+      requestedScope === undefined
+        ? {}
+        : ({ environmentSelection: "manual", loadBalancedEnvironmentId: null } as const);
     const readCurrentScope = () =>
       parseScopeSearchParam(
         (router.state.location.search as Record<string, unknown> | undefined)?.scope,
@@ -364,6 +369,7 @@ export function createNewThreadHandler(router: AnyRouter) {
             ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
             // Also takes the group's current name.
             ...(group ? { group } : {}),
+            ...scopedEnvironment,
           },
         );
         const opened = {
@@ -413,6 +419,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         runtimeMode: latestActiveDraftThread.runtimeMode,
         interactionMode: latestActiveDraftThread.interactionMode,
         ...pickExplicitWorkspaceOptions(options),
+        ...scopedEnvironment,
       });
       seedPrompt(currentRouteTarget.draftId);
       const opened = {
@@ -451,6 +458,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         runtimeMode: defaultRuntimeMode,
         ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
         ...(group ? { group } : {}),
+        ...scopedEnvironment,
       });
       applyStickyState(draftId);
       const modelSelectionOverride = resolveModelSelectionOverride(draftId);

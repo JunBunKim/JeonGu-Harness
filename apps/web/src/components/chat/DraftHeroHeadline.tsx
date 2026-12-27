@@ -11,6 +11,7 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { T, useGT, Var } from "gt-react";
 import { FolderPlusIcon, ListTreeIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
+import { useRouter } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
@@ -56,6 +57,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { InlineButton } from "../ui/button";
+import { readMovedDraftSearch } from "../jeongu/botCheckout";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
 import { TriageDraftHero } from "./TriageDraftHero";
@@ -99,6 +101,7 @@ export function DraftHeroHeadline({
   const openAddProject = () => openCommandPalette({ open: "add-project", draftId });
   const { scratchEnvironmentId, scratchWorkspaceRootFor, openScratchProject } = useScratchProject();
   const openProjectDraft = useNewThreadHandler();
+  const router = useRouter();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
 
   const environmentLabelById = new Map(
@@ -163,11 +166,23 @@ export function DraftHeroHeadline({
       return;
     }
     pendingScratchRef.current = null;
-    if (!moveDraftToProject(draftId, project)) {
-      const projectRef = scopeProjectRef(project.environmentId, project.id);
-      const group = useComposerDraftStore.getState().getDraftSession(draftId)?.group;
-      return group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef);
+    const isScratch = isScratchProject(project, scratchWorkspaceRootFor(project.environmentId));
+    const botSearch = readMovedDraftSearch(router, draftId, project, isScratch);
+    if (moveDraftToProject(draftId, project, botSearch?.scope)) {
+      return botSearch
+        ? router.navigate({
+            to: "/draft/$draftId",
+            params: { draftId },
+            search: botSearch,
+            replace: true,
+          })
+        : undefined;
     }
+    const group = useComposerDraftStore.getState().getDraftSession(draftId)?.group;
+    return openProjectDraft(scopeProjectRef(project.environmentId, project.id), {
+      ...(group ? { group } : {}),
+      ...botSearch,
+    });
   };
   const startScratch = async (): Promise<boolean> => {
     if (scratchTargetEnvironmentId === null || isScratchDraft) {

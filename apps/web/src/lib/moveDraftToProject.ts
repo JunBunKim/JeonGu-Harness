@@ -24,9 +24,14 @@ import { seedDraftModelSelection } from "./seedDraftModelSelection";
 /**
  * Moves an unsent draft with content, preparing images, pending keys or active dictation to
  * `project`. For an empty draft with none of these, the caller should open the project's own
- * draft to avoid replacing it and stranding browser tabs on it.
+ * draft to avoid replacing it and stranding browser tabs on it. With `scope`, the draft stays in
+ * a Bot project, so load balancing cannot move it to another computer.
  */
-export function moveDraftToProject(draftId: DraftId, project: EnvironmentProject): boolean {
+export function moveDraftToProject(
+  draftId: DraftId,
+  project: EnvironmentProject,
+  scope?: string,
+): boolean {
   const store = useComposerDraftStore.getState();
   const session = store.getDraftSession(draftId);
   const draft = store.getComposerDraft(draftId);
@@ -51,6 +56,7 @@ export function moveDraftToProject(draftId: DraftId, project: EnvironmentProject
     ),
     projectRef,
     draftId,
+    scope === undefined ? {} : { environmentSelection: "manual", loadBalancedEnvironmentId: null },
   );
   if (session.environmentId !== project.environmentId || session.projectId !== project.id) {
     const current = { envMode: session.envMode, startFromOrigin: session.startFromOrigin };

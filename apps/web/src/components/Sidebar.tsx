@@ -1353,7 +1353,6 @@ export default function Sidebar({
   const { handleNewThread: openNewThread } = newThreadContext;
   const handleNewThread: typeof openNewThread = isEmbedded
     ? (ref, options) =>
-        // A thread group can start a thread in another project, which leaves this sidebar.
         openNewThread(
           ref,
           scopedProjectKeys?.has(`${ref.environmentId}:${ref.projectId}`)
@@ -4454,8 +4453,8 @@ export default function Sidebar({
                                 settleThreads(outline.members.map(threadShellKey), botCheckouts);
                               }
                             }}
-                            newThreadDestinations={() =>
-                              threadGroupDestinations({
+                            newThreadDestinations={() => {
+                              const destinations = threadGroupDestinations({
                                 members: threads.filter(
                                   (t) => t.group?.id === outline.group.id && t.archivedAt === null,
                                 ),
@@ -4465,6 +4464,8 @@ export default function Sidebar({
                                   const project = projectByKey.get(key);
                                   return project &&
                                     project.archivedAt == null &&
+                                    (embeddedProjectKey === undefined ||
+                                      scopedProjectKeys?.has(key)) &&
                                     connectedEnvironmentIds.includes(projectRef.environmentId) &&
                                     readEnvironmentThreadGroupsEnabled(projectRef.environmentId) &&
                                     readEnvironmentScope(
@@ -4476,11 +4477,34 @@ export default function Sidebar({
                                 },
                                 environmentLabel: (environmentId) =>
                                   environmentLabelById.get(environmentId) ?? null,
-                              })
-                            }
-                            onNewThread={(projectRef) => {
+                              });
+                              return embeddedProjectKey === undefined
+                                ? destinations
+                                : destinations.map((destination) => ({
+                                    ...destination,
+                                    botCheckout: captureBotCheckout(
+                                      embeddedProjectKey,
+                                      destination.projectRef,
+                                    ),
+                                  }));
+                            }}
+                            onNewThread={({ projectRef, botCheckout }) => {
+                              if (
+                                botCheckout &&
+                                !(
+                                  isCapturedBotCheckoutUsable(botCheckout) &&
+                                  readEnvironmentScope(
+                                    projectRef.environmentId,
+                                    AuthOrchestrationOperateScope,
+                                  )
+                                )
+                              )
+                                return;
                               if (isMobile) setOpenMobile(false);
-                              void handleNewThread(projectRef, { group: outline.group });
+                              void openNewThread(projectRef, {
+                                group: outline.group,
+                                ...(botCheckout ? { scope: botCheckout.projectKey } : {}),
+                              });
                             }}
                             onEdit={(kind) => {
                               const members = threads.filter(

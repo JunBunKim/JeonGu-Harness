@@ -48,6 +48,7 @@ import { observeIntersection } from "../lib/observeIntersection";
 import { deadlineAfter, deadlineStore, type ClockStore } from "@t3tools/client-runtime/clock";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { legacyProjectCwdPreferenceKey } from "../uiStateStore";
+import type { CapturedBotCheckout } from "./jeongu/botCheckout";
 import { isElectron } from "../env";
 import { shouldShowThreadJumpHintsForModifiers } from "../keybindings";
 import { isTerminalFocused, subscribeToTerminalFocusChanges } from "../lib/terminalFocus";
@@ -1514,6 +1515,8 @@ export interface ThreadGroupDestination {
   readonly projectLabel: string;
   /** The machine's name, when the destinations are on more than one machine. */
   readonly environmentLabel: string | null;
+  /** The Bot checkout this was when the menu opened, checked again before a thread starts there. */
+  readonly botCheckout?: CapturedBotCheckout;
 }
 
 /**

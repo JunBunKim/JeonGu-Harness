@@ -1,6 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
-import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopedThreadKey,
+  scopeProjectRef,
+} from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
+import {
+  deriveLogicalProjectKeyFromSettings,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
 import {
   threadErrorText,
   type ThreadSyncError,
@@ -8,7 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
-import { Link, Navigate, useLocation, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import { T, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
@@ -16,15 +24,15 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
-import { parseScopeSearchParam } from "./jeongu/jeonguScopeRail.logic";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
+import { useClientSettings } from "../hooks/useSettings";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useThreadPopout } from "../threadPopoutStore";
-import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
+import { useAnyEnvironmentHiding, useProject, useQuietThreadShell } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
@@ -86,18 +94,17 @@ export function useThreadLoadFailure(
  */
 export function ThreadRouteView({
   target,
+  scope,
   background = false,
 }: {
   target: ThreadRouteTarget;
+  /** The Bot project the route is open in. */
+  scope: string | undefined;
   background?: boolean;
 }) {
   const navigate = useNavigate();
   // Matches still name the thread being left while a navigation away from it loads.
   const navigating = useRouterState({ select: (state) => state.isLoading });
-  // A draft opened in a Bot project's sidebar stays there once it is sent.
-  const scope = useLocation({
-    select: (location) => parseScopeSearchParam((location.search as Record<string, unknown>).scope),
-  });
   const draftId = target.kind === "draft" ? target.draftId : null;
   const draftSession = useComposerDraftStore((store) =>
     draftId === null ? null : store.getDraftSession(draftId),
@@ -160,6 +167,29 @@ export function ThreadRouteView({
   );
   const hidingAnywhere = useAnyEnvironmentHiding();
   const draftRedirectShell = useQuietThreadShell(draftRedirect ?? null);
+  const draftRedirectProject = useProject(
+    draftRedirectShell &&
+      scopeProjectRef(draftRedirectShell.environmentId, draftRedirectShell.projectId),
+  );
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  // The draft is gone by the time its redirect shows, so its last project stands in until the
+  // shell lists the thread.
+  const [lastDraft, setLastDraft] = useState<{ id: string; projectKey: string } | null>(null);
+  if (
+    draftId !== null &&
+    draftSession !== null &&
+    (lastDraft?.id !== draftId || lastDraft.projectKey !== draftSession.logicalProjectKey)
+  ) {
+    setLastDraft({ id: draftId, projectKey: draftSession.logicalProjectKey });
+  }
+  const sentProjectKey = draftRedirectShell
+    ? draftRedirectProject &&
+      deriveLogicalProjectKeyFromSettings(draftRedirectProject, projectGroupingSettings)
+    : lastDraft?.id === draftId
+      ? lastDraft?.projectKey
+      : null;
+  // A sent draft stays in the Bot project it was opened in only when its thread belongs there.
+  const sentSearch = scope !== undefined && sentProjectKey === scope ? { scope } : {};
   const hiddenByTagFilter = serverThreadRef !== null && hiddenKeys.has(threadKey(serverThreadRef));
   // Cached detail can predate a tag or an archive, so while hiding an off-shell thread opens only
   // as the child of a loaded, visible parent (lineage never changes); anything else stays closed.
@@ -219,6 +249,7 @@ export function ThreadRouteView({
           environmentId={draftSession.environmentId}
           threadId={draftSession.threadId}
           routeKind="draft"
+          botScope={scope}
           forceExpandedMobileComposer
         />
       );
@@ -231,7 +262,7 @@ export function ThreadRouteView({
         <Navigate
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(draftRedirect)}
-          search={{ scope }}
+          search={sentSearch}
           replace
         />
       );
@@ -249,7 +280,7 @@ export function ThreadRouteView({
         <Navigate
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(draftRedirect)}
-          search={{ scope }}
+          search={sentSearch}
           replace
         />
       );

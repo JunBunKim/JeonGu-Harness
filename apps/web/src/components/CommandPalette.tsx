@@ -172,7 +172,7 @@ import {
   threadHasStarted,
 } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
-import { readBotNewThreadTarget } from "./jeongu/botCheckout";
+import { readBotNewThreadTarget, readMovedDraftSearch } from "./jeongu/botCheckout";
 import { useActiveScope } from "./jeongu/JeonGuScopeRail";
 import {
   appendBrowsePathSegment,
@@ -735,24 +735,39 @@ function OpenCommandPaletteDialog(props: {
       },
     };
   };
+  const readAddedProjectSearch = (project: EnvironmentProject | null) =>
+    addProjectDraftId === null || project === null
+      ? undefined
+      : readMovedDraftSearch(
+          router,
+          addProjectDraftId,
+          project,
+          isScratchProject(project, scratchWorkspaceRootFor(project.environmentId)),
+        );
   const moveDraftToAddedProject = async (
     project: EnvironmentProject,
     pathnameAtSubmit: string,
   ): Promise<boolean> => {
-    if (addProjectDraftId === null || !moveDraftToProject(addProjectDraftId, project)) {
-      return false;
-    }
+    if (addProjectDraftId === null) return false;
+    const search = readAddedProjectSearch(project) ?? {};
+    if (!moveDraftToProject(addProjectDraftId, project, search.scope)) return false;
     if (router.latestLocation.pathname === pathnameAtSubmit) {
-      await navigate({ to: "/draft/$draftId", params: { draftId: addProjectDraftId } });
+      await navigate({ to: "/draft/$draftId", params: { draftId: addProjectDraftId }, search });
     }
     return true;
   };
-  const openProjectNewThread = (projectRef: ScopedProjectRef) => {
+  const openProjectNewThread = (
+    projectRef: ScopedProjectRef,
+    project: EnvironmentProject | null,
+  ) => {
     const group =
       addProjectDraftId === null
         ? undefined
         : useComposerDraftStore.getState().getDraftSession(addProjectDraftId)?.group;
-    return group ? handleNewThread(projectRef, { group }) : handleNewThread(projectRef);
+    const search = readAddedProjectSearch(project);
+    return group || search
+      ? handleNewThread(projectRef, { ...(group ? { group } : {}), ...search })
+      : handleNewThread(projectRef);
   };
   const openSyncedProject = async (
     projectRef: ScopedProjectRef,
@@ -762,7 +777,7 @@ function OpenCommandPaletteDialog(props: {
     if (!projectOpen.isCurrent()) return;
     if (project !== null && (await moveDraftToAddedProject(project, projectOpen.pathname))) return;
     if (router.latestLocation.pathname === projectOpen.pathname) {
-      await openProjectNewThread(projectRef);
+      await openProjectNewThread(projectRef, project);
     }
   };
   const openAddedProject = async (
@@ -2503,7 +2518,7 @@ function OpenCommandPaletteDialog(props: {
         });
       } else {
         const navigationResult = await settlePromise(() =>
-          openProjectNewThread(scopeProjectRef(existing.environmentId, existing.id)),
+          openProjectNewThread(scopeProjectRef(existing.environmentId, existing.id), existing),
         );
         if (navigationResult._tag === "Failure") {
           const error = squashAtomCommandFailure(navigationResult);
