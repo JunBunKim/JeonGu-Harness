@@ -127,11 +127,11 @@ const BOARD_STATUS = {
   ...RUN_STATUS,
   running: msg({ context: "workflow run status" })`Running`,
 } as const;
-const STEP_STATUS: Readonly<Record<string, string | Msg>> = {
-  running: msg({ context: "workflow step status" })`running`,
-  completed: msg({ context: "workflow step status" })`completed`,
-  failed: msg({ context: "workflow step status" })`failed`,
-};
+const STEP_STATUS = new Map<string, string | Msg>([
+  ["running", msg({ context: "workflow step status" })`running`],
+  ["completed", msg({ context: "workflow step status" })`completed`],
+  ["failed", msg({ context: "workflow step status" })`failed`],
+]);
 const ErrBar = (p: { err: string; onRetry: () => void }) => (
   <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
     <span>{p.err}</span>
@@ -239,6 +239,7 @@ function ProjectBoardCard({
   const m = useMessages();
   const question = onLens && node?.questions[0];
   const step = run.progress?.step;
+  const stepLabel = step && STEP_STATUS.get(step.status);
   const card = (
     <>
       <span className="line-clamp-2 text-sm font-medium break-words">
@@ -252,7 +253,7 @@ function ProjectBoardCard({
       )}
       {(step || run.detail) && (
         <span className="line-clamp-2 break-words text-muted-foreground">
-          {step ? `${step.name} · ${m(STEP_STATUS[step.status] ?? step.status)}` : run.detail}
+          {step ? `${step.name} · ${stepLabel ? m(stepLabel) : step.status}` : run.detail}
         </span>
       )}
     </>
