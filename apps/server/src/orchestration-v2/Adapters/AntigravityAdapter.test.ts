@@ -1412,6 +1412,8 @@ describe("AntigravityAdapter workspace changes", () => {
       linkFolder(linkTarget.folder, linkedFolder);
       const escapingLink = path.join(added.folder, "escape");
       linkFolder(unrelated.folder, escapingLink);
+      const escapingFileLinks = symlinksSupported ? [path.join(added.folder, "escape.txt")] : [];
+      for (const link of escapingFileLinks) yield* fileSystem.symlink(unrelated.file, link);
 
       const workspacePolicy = (
         extraRoots: ReadonlyArray<string>,
@@ -1445,7 +1447,7 @@ describe("AntigravityAdapter workspace changes", () => {
       assert.equal(yield* read(added.file), "from added");
       assert.equal(yield* read(viaLinked), "from link-target");
       assert.equal(yield* read(linkTarget.file), "from link-target");
-      for (const denied of [viaEscaping, unrelated.file, replacement.file])
+      for (const denied of [viaEscaping, ...escapingFileLinks, unrelated.file, replacement.file])
         assert.equal(yield* read(denied), outside(denied));
 
       yield* agy.thread.turn("switch", { runtimePolicy: workspacePolicy([replacement.folder]) });
