@@ -22,6 +22,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -59,6 +60,11 @@ const HUB_READY_TIMEOUT_MS = 30_000;
 const HUB_TOKEN_PATTERN = /\btoken=([\w.~-]+)/;
 const DAEMON_READY_TIMEOUT_MS = 30_000;
 const DAEMON_POLL_MS = 100;
+const DAEMON_STOP_TIMEOUT_MS = 5_000;
+const DAEMON_ERROR_TAIL_CHARS = 2_000;
+// The exit codes agent-device's daemon uses when it cannot take its registration lock.
+const DAEMON_EXIT_BUSY = 75;
+const DAEMON_EXIT_UNPROVEN = 78;
 const HUB_RESTART_STABLE_UPTIME_MS = 60_000;
 const HUB_RESTART_MAX_DELAY_MS = 30_000;
 
@@ -79,6 +85,9 @@ const AgentDeviceDaemonFile = Schema.Struct({
   version: Schema.optional(Schema.String),
 });
 const decodeDaemonFile = Schema.decodeUnknownEffect(Schema.fromJsonString(AgentDeviceDaemonFile));
+
+const AgentDeviceDaemonLock = Schema.Struct({ pid: Schema.Int, acquiredAtMs: Schema.Finite });
+const decodeDaemonLock = Schema.decodeUnknownEffect(Schema.fromJsonString(AgentDeviceDaemonLock));
 
 const decodeAgentDeviceFailure = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -102,6 +111,11 @@ interface HubProcess {
   readonly startedAtMillis: number;
   readonly emulatorExtraArgs: string | undefined;
   readonly emulatorStamp: string | undefined;
+}
+
+interface OwnedDaemon {
+  readonly child: ChildProcessSpawner.ChildProcessHandle;
+  readonly scope: Scope.Closeable;
 }
 
 interface RunningHost {
@@ -292,6 +306,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   );
   const startLock = yield* Semaphore.make(1);
   const runningRef = yield* Ref.make<RunningHost | null>(null);
+  const ownedDaemonRef = yield* Ref.make<OwnedDaemon | null>(null);
   const restartDelayRef = yield* Ref.make(0);
   const hostId = LOCAL_DEVICE_HOST_ID;
 
@@ -617,6 +632,181 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     return yield* decodeDaemonFile(raw);
   });
 
+  const daemonAnswersHealth = (httpPort: number) =>
+    HttpClient.withScope(httpClient)
+      .get(`http://127.0.0.1:${httpPort}/health`)
+      .pipe(
+        Effect.flatMap((response) => response.arrayBuffer.pipe(Effect.as(response.status === 200))),
+        Effect.timeout(Duration.seconds(2)),
+        Effect.scoped,
+        Effect.orElseSucceed(() => false),
+      );
+
+  // agent-device refuses a leftover lock while anything runs under its PID. A process that started
+  // after the lock was taken is not the daemon that took it, so only then is the lock cleared.
+  const clearReusedDaemonLock = Effect.fn("LocalDeviceHost.clearReusedDaemonLock")(
+    function* (stateDir: string, env: NodeJS.ProcessEnv) {
+      const lockDir = path.join(stateDir, "daemon.lock");
+      const readOwner = fs.readFileString(path.join(lockDir, "owner.json"));
+      const recorded = yield* readOwner;
+      const owner = yield* decodeDaemonLock(recorded);
+      const gone = yield* Effect.sync(() => {
+        try {
+          process.kill(owner.pid, 0);
+          return false;
+        } catch (cause) {
+          return (cause as NodeJS.ErrnoException).code === "ESRCH";
+        }
+      });
+      if (gone) return;
+      // Local times in a repeated daylight-saving hour are ambiguous, so they prove nothing.
+      const query = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${owner.pid}' -Property CreationDate; if ($p -and -not [TimeZoneInfo]::Local.IsAmbiguousTime($p.CreationDate)) { ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() }`;
+      const result = yield* runner.run({
+        command: "powershell.exe",
+        args: ["-NoProfile", "-NonInteractive", "-Command", query],
+        env,
+        timeout: Duration.seconds(15),
+      });
+      if (!(Number(result.stdout.trim()) > owner.acquiredAtMs)) return;
+      if ((yield* readOwner) !== recorded) return;
+      yield* Effect.logWarning("Clearing an agent-device lock left by a daemon that has exited", {
+        pid: owner.pid,
+      });
+      yield* fs.remove(lockDir, { recursive: true });
+    },
+    (clearing) => Effect.ignore(clearing),
+  );
+
+  // Closing the scope of a running child makes the spawner end its whole tree, emulators that
+  // agents booted included, so end the daemon alone first.
+  const stopOwnedDaemon = Effect.gen(function* () {
+    const daemon = yield* Ref.getAndSet(ownedDaemonRef, null);
+    if (!daemon) return;
+    const pid = Number(daemon.child.pid);
+    if (yield* daemon.child.isRunning) {
+      yield* Effect.sync(() => {
+        try {
+          process.kill(pid, "SIGTERM");
+        } catch {}
+      });
+      const exited = yield* Effect.exit(daemon.child.exitCode).pipe(
+        Effect.timeoutOption(Duration.millis(DAEMON_STOP_TIMEOUT_MS)),
+      );
+      if (Option.isNone(exited)) {
+        yield* Effect.logWarning("The agent-device daemon did not exit when stopped", { pid });
+      }
+    }
+    yield* Scope.close(daemon.scope, Exit.void);
+  }).pipe(Effect.ignore);
+
+  // Windows ends a non-detached child with this server, however the server ends. The CLI detaches
+  // the daemon, which could then outlive the app and block its update.
+  const startOwnedDaemon = Effect.fn("LocalDeviceHost.startOwnedDaemon")(function* (
+    cliEntryPath: string,
+    nodePath: string,
+    stateDir: string,
+    env: NodeJS.ProcessEnv,
+  ): Effect.fn.Return<
+    typeof AgentDeviceDaemonFile.Type,
+    | DeviceHost.DeviceHostError
+    | DeviceHost.DeviceHostTimeoutError
+    | DeviceHost.AgentDeviceStartError
+  > {
+    const owned = yield* Ref.get(ownedDaemonRef);
+    const recorded = yield* readDaemonFile().pipe(Effect.option);
+    if (
+      owned &&
+      Option.isSome(recorded) &&
+      recorded.value.pid === Number(owned.child.pid) &&
+      (yield* daemonAnswersHealth(recorded.value.httpPort))
+    ) {
+      return recorded.value;
+    }
+    yield* stopOwnedDaemon;
+    yield* clearReusedDaemonLock(stateDir, env);
+    const daemonEntryPath = path.join(
+      path.dirname(cliEntryPath),
+      "..",
+      "dist",
+      "src",
+      "internal",
+      "daemon.js",
+    );
+    const scope = yield* Scope.make("sequential");
+    return yield* Effect.gen(function* () {
+      const child = yield* spawner
+        .spawn(
+          ChildProcess.make(nodePath, [daemonEntryPath], {
+            cwd: workingDirectory,
+            detached: false,
+            shell: false,
+            stdin: "ignore",
+            stdout: "ignore",
+            stderr: "pipe",
+            env,
+          }),
+        )
+        .pipe(
+          Effect.provideService(Scope.Scope, scope),
+          Effect.mapError(
+            (cause) =>
+              new DeviceHost.DeviceHostError({ hostId, step: "starting agent tools", cause }),
+          ),
+        );
+      const errorOutput = yield* child.stderr.pipe(
+        Stream.decodeText(),
+        Stream.runFold(
+          () => "",
+          (tail, text) => `${tail}${text}`.slice(-DAEMON_ERROR_TAIL_CHARS),
+        ),
+        Effect.orElseSucceed(() => ""),
+        Effect.forkIn(scope),
+      );
+      const ready = Effect.gen(function* () {
+        while (true) {
+          const file = yield* readDaemonFile().pipe(Effect.option);
+          if (
+            Option.isSome(file) &&
+            file.value.pid === Number(child.pid) &&
+            (yield* daemonAnswersHealth(file.value.httpPort))
+          ) {
+            return file.value;
+          }
+          yield* Effect.sleep(Duration.millis(DAEMON_POLL_MS));
+        }
+      });
+      const exitedEarly = Effect.gen(function* () {
+        const exitCode = Option.getOrNull(yield* child.exitCode.pipe(Effect.option));
+        return yield* new DeviceHost.AgentDeviceStartError({
+          hostId,
+          stateDir,
+          exitCode: exitCode === null ? null : Number(exitCode),
+          reason:
+            exitCode === DAEMON_EXIT_BUSY
+              ? "daemon_retirement_unconfirmed"
+              : exitCode === DAEMON_EXIT_UNPROVEN
+                ? "daemon_registration_unproven"
+                : "command_failed",
+          cause: new Error(yield* Fiber.join(errorOutput)),
+        });
+      });
+      const file = yield* Effect.raceFirst(ready, exitedEarly).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(DAEMON_READY_TIMEOUT_MS),
+          orElse: () =>
+            Effect.fail(
+              new DeviceHost.DeviceHostTimeoutError({
+                hostId,
+                timeoutMs: DAEMON_READY_TIMEOUT_MS,
+              }),
+            ),
+        }),
+      );
+      yield* Ref.set(ownedDaemonRef, { child, scope });
+      return file;
+    }).pipe(Effect.onError(() => Scope.close(scope, Exit.void).pipe(Effect.ignore)));
+  });
+
   const startAgentDeviceDaemon = Effect.fn("LocalDeviceHost.startAgentDeviceDaemon")(function* (
     agentTool: Pick<DeviceToolPaths, "entryPath">,
     nodePath: string,
@@ -628,7 +818,6 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   > {
     const stateDir = agentDeviceStateDir(path, config.stateDir);
     yield* prepareDirectory(stateDir);
-    const existing = yield* readDaemonFile().pipe(Effect.option);
     const daemonEnvironment: NodeJS.ProcessEnv = {
       ...(yield* currentHostEnvironment),
       AGENT_DEVICE_STATE_DIR: stateDir,
@@ -646,17 +835,12 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       token: file.token,
       entryPath: agentTool.entryPath,
     });
-    const daemonAnswersHealth = (httpPort: number) =>
-      HttpClient.withScope(httpClient)
-        .get(`http://127.0.0.1:${httpPort}/health`)
-        .pipe(
-          Effect.flatMap((response) =>
-            response.arrayBuffer.pipe(Effect.as(response.status === 200)),
-          ),
-          Effect.timeout(Duration.seconds(2)),
-          Effect.scoped,
-          Effect.orElseSucceed(() => false),
-        );
+    if (hostPlatform === "win32") {
+      return toEndpoint(
+        yield* startOwnedDaemon(agentTool.entryPath, nodePath, stateDir, daemonEnvironment),
+      );
+    }
+    const existing = yield* readDaemonFile().pipe(Effect.option);
     if (existing._tag === "Some") {
       const alive = yield* daemonAnswersHealth(existing.value.httpPort);
       const samePin =
@@ -783,6 +967,8 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     Effect.provideService(Path.Path, path),
     Effect.ignore,
   );
+
+  const stopDaemon = hostPlatform === "win32" ? stopOwnedDaemon : stopAgentDeviceDaemon;
 
   const ensureHubReady = Effect.fn("LocalDeviceHost.ensureHubReady")(function* (
     onPhase: (phase: "installing" | "starting", detail?: string) => Effect.Effect<void>,
@@ -1000,7 +1186,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
 
   const stopAgent: DeviceHost.DeviceHost["Service"]["stopAgent"] = startLock.withPermits(1)(
     Effect.gen(function* () {
-      yield* stopAgentDeviceDaemon;
+      yield* stopDaemon;
       yield* Ref.update(runningRef, (running) =>
         running ? { ...running, agentDevice: null } : running,
       );
@@ -1019,7 +1205,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
           stopHub(running?.hub).pipe(
             Effect.andThen(fs.remove(hubStatePath(), { force: true }).pipe(Effect.ignore)),
           ),
-          stopAgentDeviceDaemon,
+          stopDaemon,
         ],
         { concurrency: "unbounded", discard: true },
       );
