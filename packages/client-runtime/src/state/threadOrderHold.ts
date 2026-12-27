@@ -3,7 +3,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
-import { deadlineStore, minuteTick } from "../clock.ts";
+import { minuteTick, onDeadline } from "../clock.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { getThreadListOrderedSection, nextSnoozeWakeAfter } from "./threadList.ts";
 import { reconcilePendingThreadOrder, type PendingThreadOrder } from "./threadOrder.ts";
@@ -52,7 +52,7 @@ export function createPendingThreadOrderHold(input: {
     const armWake = (atMs: number | null) => {
       if (wake?.atMs === atMs) return;
       wake?.unsubscribe();
-      wake = { atMs, unsubscribe: deadlineStore(atMs).subscribe(refresh) };
+      wake = { atMs, unsubscribe: onDeadline(atMs, refresh) };
     };
     const teardown = () => {
       for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();

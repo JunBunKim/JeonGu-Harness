@@ -5586,6 +5586,7 @@
   "7340d0fba004fb66": "Schreibvorgang fehlgeschlagen",
   "3530d7852ea931d1": "Schreibvorgang zurückgerollt",
   "f9d00eef0ea40a97": "Ergebnis des Schreibvorgangs unbekannt",
+  "2511766c65226760": "Wird vorbereitet",
   "96cc0b0030da7094": "Die Ausführung lief auf einem verknüpften Computer. Öffne den Thread dort.",
   "5fd752ca0f2e962b": "Es ist keine Ausführung erfasst, die dieser Server noch überprüfen kann.",
   "2681a9817c1b0488": "Das ist kein Agentenschritt, daher gab es nie eine eigene Ausführung.",

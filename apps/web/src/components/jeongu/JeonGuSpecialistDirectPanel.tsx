@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist direct mode defers gt-react translations until post-release
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { directDraftKey } from "@t3tools/client-runtime/state/jeongu-drafts";
@@ -10,6 +9,7 @@ import { MessageId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
+import { T, useGT } from "gt-react";
 import { AlertTriangle, MessageSquareWarning, Send, ShieldAlert } from "lucide-react";
 import { useContext, useEffect, useState } from "react";
 import { randomUUID } from "../../lib/utils";
@@ -43,6 +43,7 @@ export function JeonGuSpecialistDirectPanel(p: DirectPanelProps) {
 }
 
 function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
+  const gt = useGT();
   const { environmentId, projectId, botId, currentTid: threadId, liveData, draftKey } = p;
   const ref = threadId && scopeThreadRef(environmentId, threadId);
   const threadState = Threads.useEnvironmentThread(environmentId, threadId);
@@ -171,7 +172,7 @@ function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
     <section className="flex flex-col gap-2 rounded-lg border bg-card p-4 text-xs">
       <div className={ROW}>
         <h3 className="flex items-center gap-1.5 font-semibold uppercase tracking-wide text-muted-foreground">
-          <MessageSquareWarning className="size-4" /> Direct Mode
+          <MessageSquareWarning className="size-4" /> <T>Direct Mode</T>
         </h3>
         <Button
           size="xs"
@@ -181,12 +182,12 @@ function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
             open ? void flushNotes("exit") : patch({ open: true, err: null, logged: false })
           }
         >
-          {open ? "Exit direct mode" : "Message directly (bypasses Coordinator)"}
+          {open ? gt`Exit direct mode` : gt`Message directly (bypasses Coordinator)`}
         </Button>
       </div>
       {((open && err) || (pendingNote && !sending)) && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
-          <span>{err ?? "A room note was not saved to .jeongu/room-log.ndjson."}</span>
+          <span>{err ?? gt`A room note was not saved to .jeongu/room-log.ndjson.`}</span>
           {pendingNote && (
             <span className="line-clamp-2 basis-full break-words text-muted-foreground">
               {pendingNote}
@@ -199,19 +200,24 @@ function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
               disabled={sending || !canOperate}
               onClick={() => void flushNotes("retry")}
             >
-              Retry room log
+              <T>Retry room log</T>
             </Button>
           )}
         </div>
       )}
       {!open ? (
         <p className="text-muted-foreground">
-          Inspect mode is active by default. Direct messages are logged to .jeongu/room-log.ndjson.
+          <T>
+            Inspect mode is active by default. Direct messages are logged to
+            .jeongu/room-log.ndjson.
+          </T>
         </p>
       ) : mismatch ? (
         <div role="alert" className={WARN_CLS}>
-          This thread belongs to a different project. Direct Mode is unavailable to prevent logging
-          messages in the wrong room.
+          <T>
+            This thread belongs to a different project. Direct Mode is unavailable to prevent
+            logging messages in the wrong room.
+          </T>
         </div>
       ) : gate.state === "blocked" ? (
         <div role="alert" className={WARN_CLS}>
@@ -231,7 +237,9 @@ function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
                   <span>{label}</span>
                   {link && (
                     <Button size="xs" variant="outline" render={link}>
-                      {runId ? "Open gate" : "Open thread"}
+                      {runId
+                        ? gt({ context: "opens a run that waits for a person's answer" })`Open gate`
+                        : gt`Open thread`}
                     </Button>
                   )}
                 </li>
@@ -244,7 +252,7 @@ function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
           <span>{gate.detail}</span>
           {failed && gateAtom && (
             <Button size="xs" variant="outline" onClick={() => registry.refresh(gateAtom)}>
-              Retry
+              <T>Retry</T>
             </Button>
           )}
         </div>
@@ -253,15 +261,17 @@ function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
         <>
           <div className="flex items-center gap-1.5 rounded-md bg-warning/10 px-2.5 py-1.5 text-warning-foreground">
             <AlertTriangle className="size-3.5 shrink-0" />
-            Direct messages bypass Coordinator and are logged to .jeongu/room-log.ndjson.
+            <T>Direct messages bypass Coordinator and are logged to .jeongu/room-log.ndjson.</T>
           </div>
           {direct.logged && !err && (
-            <p className="text-muted-foreground">Logged to .jeongu/room-log.ndjson.</p>
+            <p className="text-muted-foreground">
+              <T>Logged to .jeongu/room-log.ndjson.</T>
+            </p>
           )}
           <div className="flex items-end gap-2">
             <Textarea
-              aria-label="Direct message to specialist"
-              placeholder={`Message @${botId} directly…`}
+              aria-label={gt`Direct message to specialist`}
+              placeholder={gt`Message @${{ bot: botId }} directly…`}
               disabled={sending}
               value={text}
               onChange={(e) => save({ text: e.target.value })}
@@ -270,12 +280,12 @@ function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
             />
             <Button size="sm" disabled={!canSend} onClick={() => void runBusy(sendDirect)}>
               <Send className="size-3.5" />
-              Send
+              <T>Send</T>
             </Button>
           </div>
           <Textarea
-            aria-label="Optional exit summary for Coordinator"
-            placeholder="Optional summary note when exiting direct mode…"
+            aria-label={gt`Optional exit summary for Coordinator`}
+            placeholder={gt`Optional summary note when exiting direct mode…`}
             disabled={sending}
             value={exitNote}
             onChange={(e) => save({ exitNote: e.target.value })}

@@ -42,7 +42,9 @@ const agentFixture = Effect.fn("agentFixture")(function* (
     stateDir: string,
   ) => Effect.Effect<ProcessRunner.ProcessRunOutput, ProcessRunner.ProcessRunError>,
   previousDaemon?: typeof LocalDeviceHost.__testing.AgentDeviceDaemonFile.Type,
+  platform: NodeJS.Platform = "darwin",
 ) {
+  const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-agent-start-" });
@@ -54,6 +56,7 @@ const agentFixture = Effect.fn("agentFixture")(function* (
   const daemonStopRequested = yield* Deferred.make<ReadonlyArray<string>>();
   const stateDir = agentDeviceStateDir(path, path.join(baseDir, "userdata"));
   const daemonHealthy = yield* Ref.make(true);
+  const windows = { processStartedAtMs: 0 };
   const runs: Array<ProcessRunner.ProcessRunInput> = [];
   for (const [name, version, entry] of [
     ["expo-device-hub", DEVICE_HUB_VERSION, "dist/server/cli.mjs"],
@@ -73,11 +76,13 @@ const agentFixture = Effect.fn("agentFixture")(function* (
     Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
     Effect.provideService(HostProcess.Environment, { HOME: baseDir, PATH: "" }),
     Effect.provideService(HostProcess.IsExecutable, false),
-    Effect.provideService(HostProcess.Platform, "darwin"),
+    Effect.provideService(HostProcess.Platform, platform),
     Effect.provideService(
       ChildProcessSpawner.ChildProcessSpawner,
-      ChildProcessSpawner.make((command) =>
-        Effect.addFinalizer(() => hub.cleanup).pipe(
+      ChildProcessSpawner.make((command) => {
+        if (command._tag === "StandardCommand" && String(command.args[0]).endsWith("daemon.js"))
+          return realSpawner.spawn(command);
+        return Effect.addFinalizer(() => hub.cleanup).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
               if (command._tag !== "StandardCommand") return;
@@ -103,12 +108,14 @@ const agentFixture = Effect.fn("agentFixture")(function* (
               unref: Effect.succeed(Effect.void),
             }),
           ),
-        ),
-      ),
+        );
+      }),
     ),
     Effect.provideService(ProcessRunner.ProcessRunner, {
       run: (input) => {
         runs.push(input);
+        if (input.command === "powershell.exe")
+          return Effect.succeed(processOutput(0, `${windows.processStartedAtMs}\r\n`));
         return input.args.includes("devices")
           ? startup(stateDir)
           : input.args.includes("daemon")
@@ -133,7 +140,7 @@ const agentFixture = Effect.fn("agentFixture")(function* (
     ),
   );
   yield* host.ensureReady(() => Effect.void);
-  return { host, fs, baseDir, stateDir, hub, daemonHealthy, daemonStopRequested, runs };
+  return { host, fs, baseDir, stateDir, hub, daemonHealthy, daemonStopRequested, runs, windows };
 });
 
 describe("AgentDevice startup", () => {
@@ -302,6 +309,60 @@ describe("AgentDevice startup", () => {
       yield* Deferred.succeed(hubExited, undefined);
       yield* Fiber.join(stopping);
       expect(yield* fs.exists(`${stateDir}/hub.json`)).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  // regression: a daemon detached by the CLI outlived the Windows app and blocked its update
+  it.live("owns the Windows daemon and clears its lock only once the PID was reused", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { host, baseDir, stateDir, windows } = yield* agentFixture(
+        () => Effect.die("The agent-device CLI detaches the daemon"),
+        undefined,
+        "win32",
+      );
+      const packageDir = path.join(
+        baseDir,
+        "tools",
+        "agent-device",
+        AGENT_DEVICE_VERSION,
+        "node_modules",
+        "agent-device",
+      );
+      yield* fs.makeDirectory(path.join(packageDir, "dist", "src", "internal"), {
+        recursive: true,
+      });
+      yield* fs.writeFileString(
+        path.join(packageDir, "dist", "src", "internal", "daemon.js"),
+        `const fs = require("node:fs");
+const stateDir = process.env.AGENT_DEVICE_STATE_DIR;
+if (fs.existsSync(stateDir + "/daemon.lock")) process.exit(75);
+fs.writeFileSync(stateDir + "/daemon.json", JSON.stringify({ httpPort: 1, token: "own", pid: process.pid }));
+setInterval(() => {}, 1000);`,
+      );
+      const lockDir = path.join(stateDir, "daemon.lock");
+      yield* fs.makeDirectory(lockDir);
+      yield* fs.writeFileString(
+        path.join(lockDir, "owner.json"),
+        JSON.stringify({ pid: process.pid, startTime: null, acquiredAtMs: 1_000 }),
+      );
+
+      windows.processStartedAtMs = 999;
+      expect(yield* host.ensureAgentReady(() => Effect.void).pipe(Effect.flip)).toMatchObject({
+        _tag: "AgentDeviceStartError",
+        reason: "daemon_retirement_unconfirmed",
+        exitCode: 75,
+      });
+      expect(yield* fs.exists(lockDir)).toBe(true);
+
+      windows.processStartedAtMs = 1_001;
+      const { agentDevice } = yield* host.ensureAgentReady(() => Effect.void);
+      expect(agentDevice).toMatchObject({ token: "own" });
+      const { pid } = JSON.parse(yield* fs.readFileString(path.join(stateDir, "daemon.json")));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      yield* host.stopAgent;
+      expect(() => process.kill(pid, 0)).toThrow("ESRCH");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import { useAtomValue } from "@effect/atom-react";
 import {
   atomCommandFailureMessage,
@@ -6,6 +5,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { useGT } from "gt-react";
 import { useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -24,6 +24,7 @@ export function useBotLifecycle(p: {
   readonly onChanged: () => void;
 }) {
   const { environmentId, projectId, onChanged } = p;
+  const gt = useGT();
   const { setWorkflowBotPaused, retireWorkflowBot, restoreRetiredWorkflowBot } = serverEnvironment;
   const mayPause = useAtomValue(setWorkflowBotPaused.permissionAtom(environmentId));
   const mayRetire = useAtomValue(retireWorkflowBot.permissionAtom(environmentId));
@@ -56,7 +57,7 @@ export function useBotLifecycle(p: {
     ...state,
     offReason:
       settings?.botsEnabled === false
-        ? "Bots are off on this computer, so its team can't be changed. Turn them on in Settings → Labs."
+        ? gt`Bots are off on this computer, so its team can't be changed. Turn them on in Settings → Labs.`
         : null,
     canPause: ready && mayPause,
     canRetire: ready && mayRetire,
@@ -69,12 +70,13 @@ export function useBotLifecycle(p: {
         () => null,
       ),
     retire: async (botId: string, name: string) => {
-      const question = `Retire ${name}?\nIt leaves the team and moves to the project's backup folder. You can restore it in Setup.`;
+      const question = gt`Retire ${{ name }}?
+It leaves the team and moves to the project's backup folder. You can restore it in Setup.`;
       if (projectId === null || !(await requestConfirmDialog(question))) return;
       await change(
         `retire:${botId}`,
         () => retire({ environmentId, input: { projectId, botId } }),
-        ({ archivePath }) => `Retired ${name}. It is kept in ${archivePath}.`,
+        ({ archivePath }) => gt`Retired ${{ name }}. It is kept in ${{ archivePath }}.`,
       );
     },
     restore: (archiveId: string, name: string) =>
@@ -82,7 +84,7 @@ export function useBotLifecycle(p: {
       change(
         `restore:${archiveId}`,
         () => restore({ environmentId, input: { projectId, archiveId } }),
-        () => `Restored ${name}. Review and accept the team before its next mission.`,
+        () => gt`Restored ${{ name }}. Review and accept the team before its next mission.`,
       ),
   };
 }

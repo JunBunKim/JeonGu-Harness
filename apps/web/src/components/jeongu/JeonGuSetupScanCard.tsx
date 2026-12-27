@@ -1,6 +1,6 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 Setup Architect defers gt-react translations until post-release
 import type { WorkflowScanWorkspaceForSetupResult } from "@t3tools/contracts/workflow";
 import { Link } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { RotateCcwIcon, TriangleAlertIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
@@ -18,9 +18,10 @@ type Scan = { readonly data: WorkflowScanWorkspaceForSetupResult };
 
 /** What to know about the project before changing its team. */
 export function SetupScanWarnings({ data }: Scan) {
+  const gt = useGT();
   const groups = [
-    ["Look at this first", new Set(data.scanWarnings)],
-    ["The project's decisions may put work on hold", new Set(data.activeHolds)],
+    [gt`Look at this first`, new Set(data.scanWarnings)],
+    [gt`The project's decisions may put work on hold`, new Set(data.activeHolds)],
   ] as const;
   return groups.map(
     ([title, lines]) =>
@@ -51,18 +52,23 @@ export function SetupBotsDrawer({
   readonly projectKey: string;
   readonly place: { readonly env: string; readonly root: string };
 }) {
+  const gt = useGT();
   return (
     <div className="flex flex-col gap-2 border-t pt-4 wrap-anywhere">
       <BotLifecycleNotice lifecycle={lifecycle} />
       <details>
         <summary className="cursor-pointer text-xs font-medium">
-          {`Active Bots (${activeBots.length}) · Retired Bots (${retiredBots.length})`}
+          {gt`Active Bots (${{ active: activeBots.length }}) · Retired Bots (${{ retired: retiredBots.length }})`}
         </summary>
         <div className="flex flex-col gap-3 pt-3">
-          <section aria-label="Active Bots">
-            <h3 className={HEAD}>Active</h3>
+          <section aria-label={gt`Active Bots`}>
+            <h3 className={HEAD}>
+              <T context="heading over the Bots on the team">Active</T>
+            </h3>
             {activeBots.length === 0 ? (
-              <p className={MUTED}>None yet.</p>
+              <p className={MUTED}>
+                <T context="no active Bots">None yet.</T>
+              </p>
             ) : (
               <ul className={LIST}>
                 {activeBots.map((bot) => (
@@ -76,7 +82,11 @@ export function SetupBotsDrawer({
                       >
                         {bot.name}
                       </Link>
-                      {bot.paused && <Badge variant="warning">Paused</Badge>}
+                      {bot.paused && (
+                        <Badge variant="warning">
+                          <T context="Bot status">Paused</T>
+                        </Badge>
+                      )}
                       <span className="truncate text-muted-foreground">{bot.job}</span>
                     </span>
                     <span className="flex flex-wrap gap-1.5">
@@ -87,10 +97,14 @@ export function SetupBotsDrawer({
               </ul>
             )}
           </section>
-          <section aria-label="Retired Bots">
-            <h3 className={HEAD}>Retired</h3>
+          <section aria-label={gt`Retired Bots`}>
+            <h3 className={HEAD}>
+              <T context="heading over the Bots taken off the team">Retired</T>
+            </h3>
             {retiredBots.length === 0 ? (
-              <p className={MUTED}>None.</p>
+              <p className={MUTED}>
+                <T context="no retired Bots">None.</T>
+              </p>
             ) : (
               <ul className={LIST}>
                 {retiredBots.map(({ archiveId, botId, name }) => (
@@ -100,11 +114,11 @@ export function SetupBotsDrawer({
                       size="xs"
                       variant="outline"
                       disabled={!lifecycle.canRestore}
-                      aria-label={`Restore ${name ?? botId}`}
+                      aria-label={gt`Restore ${{ name: name ?? botId }}`}
                       onClick={() => void lifecycle.restore(archiveId, name ?? botId)}
                     >
                       <RotateCcwIcon />
-                      Restore
+                      <T context="brings a retired Bot back to the team">Restore</T>
                     </Button>
                   </li>
                 ))}

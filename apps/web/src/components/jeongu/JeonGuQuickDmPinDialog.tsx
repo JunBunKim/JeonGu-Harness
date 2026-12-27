@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 defers gt-react translations until post-release
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -8,6 +7,7 @@ import { useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import * as Atom from "effect/reactivity/Atom";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -16,12 +16,7 @@ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { isBotProfileProblem, parseBotProfile, sortTeam } from "../team/team.logic";
-import {
-  LIVE_TEAM_FILES,
-  listTeamFolders,
-  TEAM_READ_FAILED,
-  type TeamPlace,
-} from "../team/useProjectTeams";
+import { LIVE_TEAM_FILES, listTeamFolders, type TeamPlace } from "../team/useProjectTeams";
 import { Button } from "../ui/button";
 import {
   DialogAction,
@@ -39,6 +34,7 @@ import { SpecialistErrRow } from "./JeonGuSpecialistReadOnlyThread";
 import { useBotComputers } from "./useBotsEnabled";
 
 type Workspace = TeamPlace & { key: string; project: string; label: string };
+type Problem = { unreadable: string } | { failure: string };
 
 /** The profile, its path when it cannot be read, or null when the folder is not a bot's. */
 function readProfile({ environmentId, cwd }: TeamPlace, folder: string) {
@@ -64,7 +60,8 @@ const readTeam = Effect.fn("QuickDmPinDialog.readTeam")(function* (workspace: Wo
     concurrency: 2,
   });
   const unreadable = profiles.filter((bot) => typeof bot === "string");
-  const problem = unreadable.length > 0 ? `Profile unreadable: ${unreadable.join(", ")}` : null;
+  const problem: Problem | null =
+    unreadable.length > 0 ? { unreadable: unreadable.join(", ") } : null;
   const found = profiles.filter((bot) => bot !== null && typeof bot !== "string");
   const bots = sortTeam(found).map(({ id, name, job }) => ({
     pin: { environmentId, workspaceRoot: cwd, botId: id },
@@ -104,7 +101,7 @@ function teamScan(
   const reads = [...workspaces.values()].map((workspace) => {
     const read = readTeam(workspace).pipe(
       Effect.catch(({ message }) =>
-        Effect.succeed({ ...workspace, bots: [], problem: `${TEAM_READ_FAILED} ${message}` }),
+        Effect.succeed({ ...workspace, bots: [], problem: { failure: message } }),
       ),
     );
     return Atom.make(permits.withPermit(read)).pipe(Atom.setIdleTTL(0));
@@ -127,6 +124,7 @@ function PinRow({
   pinned: boolean;
   context: string;
 }) {
+  const gt = useGT();
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const toggle = async () => {
@@ -154,7 +152,7 @@ function PinRow({
         <div className="wrap-anywhere text-xs text-muted-foreground">{detail}</div>
         {failed && (
           <p role="alert" className="text-xs text-destructive">
-            Could not save. Try again.
+            <T>Could not save. Try again.</T>
           </p>
         )}
       </div>
@@ -162,11 +160,15 @@ function PinRow({
         size="xs"
         variant={pinned ? "default" : "outline"}
         aria-pressed={pinned}
-        aria-label={`${pinned ? "Unpin" : "Pin"} ${name} · ${context}`}
+        aria-label={
+          pinned
+            ? gt`Unpin ${{ name }} · ${{ place: context }}`
+            : gt`Pin ${{ name }} · ${{ place: context }}`
+        }
         disabled={saving}
         onClick={toggle}
       >
-        {pinned ? "★ Pinned" : "☆ Pin"}
+        {pinned ? gt`★ Pinned` : gt`☆ Pin`}
       </Button>
     </div>
   );
@@ -179,6 +181,8 @@ export function JeonGuQuickDmPinDialog({
   groups: readonly SidebarProjectSnapshot[];
   labels: ReadonlyMap<string, ProjectLabel>;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { presentationById } = useEnvironments();
   const pins = useClientSettings((s) => s.botQuickDmPins);
   // Snapshot connected workspaces once per opening so sidebar updates never restart the scan.
@@ -197,25 +201,27 @@ export function JeonGuQuickDmPinDialog({
   return (
     <DialogPopup>
       <DialogHeader>
-        <DialogTitle>Edit Quick DMs</DialogTitle>
+        <DialogTitle>
+          <T>Edit Quick DMs</T>
+        </DialogTitle>
         <DialogDescription>
-          Star bots to keep them in All Projects. Changes save automatically.
+          <T>Star bots to keep them in All Projects. Changes save automatically.</T>
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
         {loading && (
           <p role="status" className="text-sm text-muted-foreground">
-            Scanning active project teams…
+            <T>Scanning active project teams…</T>
           </p>
         )}
         {!loading && teams.length === 0 && (
           <p className="text-sm text-muted-foreground">
             {reads.length > 0
-              ? "No bot teams found on the connected computers. Open Setup to create a team."
-              : (Home.computersNotice(computers) ??
+              ? gt`No bot teams found on the connected computers. Open Setup to create a team.`
+              : (Home.computersNotice(computers, m) ??
                 (computers.projects === "loading"
-                  ? "Loading your projects…"
-                  : "No projects were open when this list was made. Close it and open it again."))}
+                  ? gt`Loading your projects…`
+                  : gt`No projects were open when this list was made. Close it and open it again.`))}
           </p>
         )}
         {teams.map((team) => (
@@ -223,7 +229,15 @@ export function JeonGuQuickDmPinDialog({
             <h3 className="wrap-anywhere text-sm font-semibold">{team.project}</h3>
             <p className="wrap-anywhere text-xs text-muted-foreground">{team.label}</p>
             {team.problem && (
-              <SpecialistErrRow msg={team.problem} onRetry={team.retry} cls="wrap-anywhere" />
+              <SpecialistErrRow
+                msg={
+                  "unreadable" in team.problem
+                    ? gt`Profile unreadable: ${{ files: team.problem.unreadable }}`
+                    : gt`Could not read this project’s bot team. ${{ reason: team.problem.failure }}`
+                }
+                onRetry={team.retry}
+                cls="wrap-anywhere"
+              />
             )}
             {team.bots.map(({ pin, name, job }) => (
               <PinRow
@@ -240,7 +254,9 @@ export function JeonGuQuickDmPinDialog({
         {unavailable.length > 0 && (
           <section className="space-y-1.5">
             <h3 className="text-sm font-semibold">
-              {loading ? "Pinned" : "Offline or unavailable"}
+              {loading
+                ? gt({ context: "heading over pinned Quick DM Bots" })`Pinned`
+                : gt`Offline or unavailable`}
             </h3>
             {Home.describePins(unavailable, groups, labels, envLabel).map(({ pin, detail }) => (
               <PinRow
@@ -256,7 +272,9 @@ export function JeonGuQuickDmPinDialog({
         )}
       </DialogPanel>
       <DialogFooter>
-        <DialogClose render={<DialogAction size="sm" />}>Done</DialogClose>
+        <DialogClose render={<DialogAction size="sm" />}>
+          <T context="closes the dialog">Done</T>
+        </DialogClose>
       </DialogFooter>
     </DialogPopup>
   );

@@ -1,6 +1,6 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
+import { msg, T, useGT, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic";
 import { useEnvironmentThread } from "../../state/threads";
@@ -12,6 +12,11 @@ const CARD = "flex flex-col gap-2 rounded-lg border bg-card p-4";
 const HEAD = "text-xs font-semibold uppercase tracking-wide text-muted-foreground";
 const ROW = "flex flex-wrap items-center justify-between gap-2";
 const LIST = "max-h-64 space-y-2 overflow-y-auto rounded-md bg-muted/30 p-3";
+const ROLE = {
+  user: msg({ context: "who wrote a chat message" })`user`,
+  assistant: msg({ context: "who wrote a chat message" })`assistant`,
+  system: msg({ context: "who wrote a chat message" })`system`,
+} as const;
 
 export function SpecialistCard(p: {
   readonly title: string;
@@ -39,7 +44,7 @@ export function SpecialistErrRow(p: {
       <span>{p.msg}</span>
       {p.onRetry && (
         <Button size="xs" variant="outline" onClick={p.onRetry}>
-          Retry
+          <T>Retry</T>
         </Button>
       )}
     </div>
@@ -69,6 +74,8 @@ export function JeonGuSpecialistReadOnlyThread(p: {
   readonly isEarlier: boolean;
   readonly onBack?: (() => void) | undefined;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const state = useEnvironmentThread(p.environmentId, p.threadId);
   const proj = Option.getOrNull(state.data);
   const syncErr = Option.getOrNull(state.error)?.message ?? null;
@@ -93,13 +100,13 @@ export function JeonGuSpecialistReadOnlyThread(p: {
   const backBtn =
     p.isEarlier && p.onBack ? (
       <Button size="xs" variant="ghost" onClick={p.onBack}>
-        Return to current thread
+        <T>Return to current thread</T>
       </Button>
     ) : null;
 
   return (
     <SpecialistCard
-      title={p.isEarlier ? "Earlier thread (read-only)" : "Recent thread activity (read-only)"}
+      title={p.isEarlier ? gt`Earlier thread (read-only)` : gt`Recent thread activity (read-only)`}
       right={
         <div className="flex flex-wrap items-center gap-1.5">
           {backBtn}
@@ -114,35 +121,38 @@ export function JeonGuSpecialistReadOnlyThread(p: {
       }
     >
       {!p.threadId ? (
-        <SpecialistMsg text="No active thread yet for this bot." />
+        <SpecialistMsg text={gt`No active thread yet for this bot.`} />
       ) : state.status === "deleted" ? (
-        <SpecialistMsg text="This thread no longer exists on this environment." />
+        <SpecialistMsg text={gt`This thread no longer exists on this environment.`} />
       ) : mismatch ? (
-        <SpecialistMsg text="Thread belongs to a different project; preview blocked." alert />
+        <SpecialistMsg text={gt`Thread belongs to a different project; preview blocked.`} alert />
       ) : syncErr && msgs.length === 0 ? (
         <SpecialistErrRow msg={syncErr} />
       ) : !proj ? (
-        <SpecialistMsg text="Loading thread activity…" />
+        <SpecialistMsg text={gt`Loading thread activity…`} />
       ) : (
         <>
           {syncErr ? (
-            <SpecialistErrRow msg={`Showing cached activity: ${syncErr}`} />
+            <SpecialistErrRow msg={gt`Showing cached activity: ${{ reason: syncErr }}`} />
           ) : state.status === "cached" ? (
             <SpecialistMsg
-              text={msgs.length > 0 ? "Showing cached activity." : "No cached messages."}
+              text={msgs.length > 0 ? gt`Showing cached activity.` : gt`No cached messages.`}
             />
           ) : state.status === "synchronizing" ? (
-            <SpecialistMsg text="Syncing thread activity…" />
+            <SpecialistMsg text={gt`Syncing thread activity…`} />
           ) : msgs.length === 0 ? (
-            <SpecialistMsg text="No messages recorded yet." />
+            <SpecialistMsg text={gt`No messages recorded yet.`} />
           ) : null}
           {msgs.length > 0 && (
             <ul className={LIST}>
-              {msgs.map((m) => (
-                <li key={m.id} className="space-y-0.5 text-xs">
-                  <Badge variant="outline">{m.role}</Badge>
+              {msgs.map((message) => (
+                <li key={message.id} className="space-y-0.5 text-xs">
+                  <Badge variant="outline">{m(ROLE[message.role])}</Badge>
                   <p className="whitespace-pre-wrap text-foreground">
-                    {m.text || (m.attachments?.length ? "[attachment]" : "(empty)")}
+                    {message.text ||
+                      (message.attachments?.length
+                        ? gt`[attachment]`
+                        : gt({ context: "chat message without text" })`(empty)`)}
                   </p>
                 </li>
               ))}

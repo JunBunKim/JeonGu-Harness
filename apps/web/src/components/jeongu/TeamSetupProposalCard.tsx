@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import { useAtomValue } from "@effect/atom-react";
 import {
   atomCommandFailureMessage,
@@ -13,6 +12,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import type { TeamSetupProposal } from "@t3tools/contracts/workflow";
 import type * as Atom from "effect/reactivity/Atom";
+import { T, useGT, useMessages } from "gt-react";
 import { BotIcon, TriangleAlertIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
@@ -56,6 +56,8 @@ export function TeamSetupProposalCard(props: {
   readonly proposal: TeamSetupProposal;
   readonly server?: TeamSetupProposalServer;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId } = props;
   const server = props.server ?? LIVE_SERVER;
   const answer = useAtomCommand(server.answer, {
@@ -81,6 +83,7 @@ export function TeamSetupProposalCard(props: {
     currentThreadId: props.currentThreadId,
     canAccept,
     botsEnabled,
+    resolve: m,
   });
 
   const send = async (action: "accept" | "decline") => {
@@ -101,13 +104,15 @@ export function TeamSetupProposalCard(props: {
   const { acceptDisabledReason, declineDisabledReason } = view;
   return (
     <section
-      aria-label="Bot team proposal"
+      aria-label={gt`Bot team proposal`}
       data-team-setup-proposal={proposal.status}
       className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/60 bg-card p-4 text-sm wrap-anywhere"
     >
       <div className="flex flex-wrap items-center gap-2">
         <BotIcon className="size-4 shrink-0 text-icon-muted" aria-hidden />
-        <h3 className="font-medium">Bot team proposal</h3>
+        <h3 className="font-medium">
+          <T>Bot team proposal</T>
+        </h3>
         <Badge variant={STATUS_VARIANT[proposal.status]}>{view.statusLabel}</Badge>
       </div>
       <p dir="auto" className="whitespace-pre-wrap">
@@ -116,12 +121,16 @@ export function TeamSetupProposalCard(props: {
       {view.directDraftWarning !== null && (
         <Alert variant="warning" controlAlignment="first-line">
           <TriangleAlertIcon />
-          <AlertTitle>This check may never look at the draft</AlertTitle>
+          <AlertTitle>
+            <T>This check may never look at the draft</T>
+          </AlertTitle>
           <AlertDescription>{view.directDraftWarning}</AlertDescription>
         </Alert>
       )}
       <div>
-        <h4 className={HEAD}>What changes</h4>
+        <h4 className={HEAD}>
+          <T>What changes</T>
+        </h4>
         <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
           {view.changes.map((change) => (
             <li key={change} dir="auto">
@@ -132,7 +141,9 @@ export function TeamSetupProposalCard(props: {
       </div>
       {view.enforcementBadges.length > 0 && (
         <div>
-          <h4 className={HEAD}>How firmly each Bot is held to its limits</h4>
+          <h4 className={HEAD}>
+            <T>How firmly each Bot is held to its limits</T>
+          </h4>
           <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
             {view.enforcementBadges.map((badge) => (
               <li
@@ -148,8 +159,10 @@ export function TeamSetupProposalCard(props: {
         </div>
       )}
       <div>
-        <h4 className={HEAD}>Check files</h4>
-        <p className="mt-1 text-xs text-muted-foreground">Check runs: {view.checkModeLabel}</p>
+        <h4 className={HEAD}>
+          <T>Check files</T>
+        </h4>
+        <p className="mt-1 text-xs text-muted-foreground">{gt`Check runs: ${{ mode: view.checkModeLabel }}`}</p>
         <ul className="mt-1 space-y-0.5 font-mono text-xs text-muted-foreground">
           {view.checkFiles.map(({ path, shortHash }) => (
             <li key={path}>{`${path} · ${shortHash}`}</li>
@@ -171,14 +184,14 @@ export function TeamSetupProposalCard(props: {
           disabled={sending !== null || declineDisabledReason !== null}
           onClick={() => void send("decline")}
         >
-          {sending === "decline" ? "Declining…" : "Decline"}
+          {sending === "decline" ? gt`Declining…` : gt`Decline`}
         </Button>
         <Button
           size="sm"
           disabled={sending !== null || acceptDisabledReason !== null}
           onClick={() => void send("accept")}
         >
-          {sending === "accept" ? "Saving…" : "Accept & Save"}
+          {sending === "accept" ? gt`Saving…` : gt`Accept & Save`}
         </Button>
       </div>
     </section>

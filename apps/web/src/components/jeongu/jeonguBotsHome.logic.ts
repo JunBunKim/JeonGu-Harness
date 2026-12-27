@@ -16,26 +16,25 @@ import type {
   WorkflowRunsSnapshot,
 } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
+import { type M, mSource, msg } from "gt-react";
 import type { ScopeRailProjectSource } from "./jeonguScopeRail.logic";
 import type { BotComputers } from "./useBotsEnabled";
 
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-only notices defer gt-react translations until post-release
 /** Why nothing can be said about bots or runs yet. Undefined once a computer is connected. */
-export const computersNotice = ({ status }: Pick<BotComputers, "status">) =>
+export const computersNotice = ({ status }: Pick<BotComputers, "status">, resolve: M = mSource) =>
   status === "starting"
-    ? "Connecting to your computers…"
+    ? resolve(msg("Connecting to your computers…"))
     : status === "none"
-      ? "No computer is connected. This page fills in when one connects."
+      ? resolve(msg("No computer is connected. This page fills in when one connects."))
       : undefined;
 /** Why a project is not in the list. Undefined when no computer has it. */
-export const missingProjectNotice = (computers: BotComputers) => {
-  if (computers.status === "none") return computersNotice(computers);
-  if (computers.projects === "loading") return "Loading your projects…";
+export const missingProjectNotice = (computers: BotComputers, resolve: M = mSource) => {
+  if (computers.status === "none") return computersNotice(computers, resolve);
+  if (computers.projects === "loading") return resolve(msg("Loading your projects…"));
   return computers.projects === "partial"
-    ? "No connected computer has this project. It may be on one that is offline."
+    ? resolve(msg("No connected computer has this project. It may be on one that is offline."))
     : undefined;
 };
-// oxlint-enable t3code/no-untranslated-copy
 
 const tail = (p: string) => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p;
 const byPri = <T extends { needsYou: number; active: number; displayName: string }>(a: T, b: T) =>
