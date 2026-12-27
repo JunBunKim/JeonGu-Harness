@@ -11,7 +11,7 @@ import {
 } from "@t3tools/contracts/server";
 import * as Atom from "effect/reactivity/Atom";
 
-import { deadlineStore } from "./clock.ts";
+import { onDeadline } from "./clock.ts";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { getProviderClient } from "./providerClients.ts";
 import type { RetainedSkillMentions } from "./state/environmentServers.ts";
@@ -417,7 +417,7 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
           now,
         );
         if (plan.recheckAt !== null) {
-          get.addFinalizer(deadlineStore(plan.recheckAt).subscribe(() => get.refreshSelf()));
+          get.addFinalizer(onDeadline(plan.recheckAt, () => get.refreshSelf()));
         }
         if (!plan.refresh) return plan.state;
         const registry = get.registry;
