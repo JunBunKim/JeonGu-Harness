@@ -1,8 +1,8 @@
+import { buildEnforcementPolicyTags, type Bot } from "@t3tools/client-runtime/bot-team";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectReadFileResult } from "@t3tools/contracts/project";
 import type { WorkflowEnforcementStatus } from "@t3tools/contracts/workflow";
 import { T, useGT, useMessages } from "gt-react";
-import type { Bot } from "../team/team.logic";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SpecialistCard, SpecialistErrRow, SpecialistMsg } from "./JeonGuSpecialistReadOnlyThread";
@@ -28,7 +28,7 @@ export function SpecialistGuardrailsCard(p: {
     p.enforcement.error || p.enforcement.isSuccess === false || p.enforcement.isPending
       ? null
       : p.enforcement.data;
-  const enfTags = enf ? Spec.buildEnforcementPolicyTags(enf, m) : [];
+  const enfTags = enf ? buildEnforcementPolicyTags(enf, m) : [];
   const enfLabel =
     enf?.label ??
     (p.currentTid ? (p.enforcement.error ? gt`Unavailable` : gt`Checking…`) : gt`No thread yet`);

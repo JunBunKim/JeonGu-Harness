@@ -1,3 +1,9 @@
+import {
+  checkBotThread,
+  type BotThread,
+  type ThreadPointer,
+  type ThreadPointerEntry,
+} from "@t3tools/client-runtime/bot-team";
 import type { EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
 import { type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
@@ -9,7 +15,6 @@ import {
   resolveThreadDetailsLimits,
   resolveThreadHttpQuotas,
 } from "../chat/ThreadDetailsUsage.logic";
-import type { ThreadPointer, ThreadPointerEntry } from "../team/team.logic";
 
 export interface WorkspaceAccess {
   readonly status: "resolved" | "choose" | "disconnected";
@@ -75,10 +80,15 @@ export function selectInspectedBotThread(
   };
 }
 
-type CheckoutThread = Pick<
-  OrchestrationV2ThreadProjection["thread"],
-  "projectId" | "worktreePath" | "archivedAt" | "deletedAt"
->;
+type CheckoutThread = BotThread & Pick<OrchestrationV2ThreadProjection["thread"], "worktreePath">;
+
+const CHECKOUT_LOCK = {
+  unreadable: msg("Could not read this bot's thread pointer, so its checkout is locked."),
+  deleted: msg("This thread no longer exists, so its checkout is unknown."),
+  "other-project": msg("This thread belongs to another project, so its checkout is locked."),
+  archived: msg("This thread is archived, so its checkout is locked."),
+  checking: msg("Read-only until this bot's thread loads."),
+} as const;
 
 /**
  * The folder a bot's thread works in. Only a live thread of this project can name it; anything
@@ -95,25 +105,21 @@ export function resolveBotCheckout<P extends { readonly thread: CheckoutThread }
   readonly project: { readonly id: ProjectId; readonly root: string };
 }): { readonly projection: P | null; readonly cwd: string | null; readonly lock: string | null } {
   const { projection, project } = p;
-  if (p.threadPointerUnreadable)
+  const thread = projection?.thread;
+  const check = checkBotThread({
+    pointerUnreadable: p.threadPointerUnreadable,
+    threadId: p.threadId,
+    state: p,
+    thread,
+    projectId: project.id,
+  });
+  if (check === "none") return { projection: null, cwd: project.root, lock: null };
+  if (!thread || check !== "confirmed")
     return {
       projection: null,
       cwd: null,
-      lock: msg("Could not read this bot's thread pointer, so its checkout is locked."),
+      lock: CHECKOUT_LOCK[check === "confirmed" ? "checking" : check],
     };
-  if (p.threadId === null) return { projection: null, cwd: project.root, lock: null };
-  const thread = projection?.thread;
-  const lock =
-    p.status === "deleted" || thread?.deletedAt
-      ? msg("This thread no longer exists, so its checkout is unknown.")
-      : thread && thread.projectId !== project.id
-        ? msg("This thread belongs to another project, so its checkout is locked.")
-        : thread?.archivedAt
-          ? msg("This thread is archived, so its checkout is locked.")
-          : !thread || p.status !== "live" || !p.confirmed
-            ? msg("Read-only until this bot's thread loads.")
-            : null;
-  if (!thread || lock !== null) return { projection: null, cwd: null, lock };
   return { projection, cwd: thread.worktreePath ?? project.root, lock: null };
 }
 

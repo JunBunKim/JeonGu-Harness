@@ -3,6 +3,13 @@ import {
   keptProviderTurns,
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
+import {
+  BOT_STATE_LABEL,
+  projectTileMonogram,
+  scopeWorkflowsToWorkspace,
+  teamState,
+  type Bot,
+} from "@t3tools/client-runtime/bot-team";
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { type EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -21,18 +28,16 @@ import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentThread } from "../../state/threads";
-import * as Team from "../team/team.logic";
 import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { BotPanelContext } from "./BotPanelTab";
 import { type BotDetailsTools, type BotWorkspace, BotWorkspaceShell } from "./BotWorkspaceShell";
-import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
 import { BotLifecycleButtons, BotLifecycleNotice } from "./JeonGuBotLifecycle";
 import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
 import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
-import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
+import { scopeAccent } from "./jeonguScopeRail.logic";
 import { JeonGuSpecialistDirectPanel } from "./JeonGuSpecialistDirectPanel";
 import * as Preview from "./JeonGuSpecialistReadOnlyThread";
 import * as Spec from "./jeonguSpecialistView.logic";
@@ -41,15 +46,10 @@ import { resolveBotCheckout, selectInspectedBotThread } from "./jeonguWorkspaceD
 import { useBotLifecycle } from "./useBotLifecycle";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
-const STATUS_LABEL = {
-  waiting: msg({ context: "what a bot is doing: it waits on a person" })`Needs you`,
-  working: msg({ context: "what a bot is doing" })`Working`,
-  idle: msg({ context: "what a bot is doing" })`Idle`,
-} as const;
 
 function SpecialistSummary(p: {
   member: Member;
-  bot: Team.Bot;
+  bot: Bot;
   threadId: ThreadId | null;
   onInspect: () => void;
 }) {
@@ -125,7 +125,7 @@ function useSpecialistCheckout(p: {
 
 function SpecialistDetails(p: {
   member: Member;
-  bot: Team.Bot;
+  bot: Bot;
   checkout: ReturnType<typeof useSpecialistCheckout>;
   isEarlier: boolean;
   tools: BotDetailsTools;
@@ -232,10 +232,10 @@ function SpecialistBody(
 
   const data = live.isSuccess ? live.data : null;
   const scoped = scopeWorkflowsToWorkspace(data?.runs ?? [], data?.questions ?? [], cwd);
-  const { state, pendingRunId } = Team.teamState(bot, scoped.runs, scoped.questions);
+  const { state, pendingRunId } = teamState(bot, scoped.runs, scoped.questions);
   const subtitle = `${bot.model.model} · ${bot.job}`;
   const liveLabel = live.isSuccess
-    ? m(STATUS_LABEL[state])
+    ? m(BOT_STATE_LABEL[state])
     : live.error
       ? gt`Unavailable`
       : gt`Loading…`;

@@ -5,7 +5,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { readThreadPointer, type FileRead } from "../team/team.logic";
+import { readThreadPointer, type FileRead } from "@t3tools/client-runtime/bot-team";
 import {
   resolveBotCheckout,
   resolveQuotaAccount,

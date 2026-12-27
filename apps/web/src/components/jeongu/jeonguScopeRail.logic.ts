@@ -1,3 +1,4 @@
+import { projectTileMonogram } from "@t3tools/client-runtime/bot-team";
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowCounts } from "@t3tools/contracts/workflow";
@@ -158,17 +159,6 @@ export function reorderRailProjects(
   keys.splice(keys.indexOf(activeKey), 1);
   keys.splice(to, 0, activeKey);
   return keys;
-}
-
-export function projectTileMonogram(displayName: string): string {
-  const words = displayName
-    .trim()
-    .split(/[\s/_-]+/u)
-    .map((w) => w.replace(/^[^\p{L}\p{N}]+/u, ""))
-    .filter(Boolean);
-  if (words.length >= 2)
-    return `${[...words[0]!][0] ?? ""}${[...words[1]!][0] ?? ""}`.toUpperCase();
-  return [...(words[0] ?? "")].slice(0, 2).join("").toUpperCase() || "?";
 }
 
 export function summarizeScopeRail(

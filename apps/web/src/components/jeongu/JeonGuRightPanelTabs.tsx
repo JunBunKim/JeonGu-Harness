@@ -1,5 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import type { ThreadPointerEntry } from "@t3tools/client-runtime/bot-team";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowStep } from "@t3tools/contracts/workflow";
@@ -12,7 +13,6 @@ import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentThread } from "../../state/threads";
-import * as Team from "../team/team.logic";
 import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -25,7 +25,7 @@ import { SpecialistErrRow } from "./JeonGuSpecialistReadOnlyThread";
 import { useBotLifecycle } from "./useBotLifecycle";
 
 type Live = BotPanelContext & { environmentId: EnvironmentId };
-const time = (h: Team.ThreadPointerEntry) => Date.parse(h.to ?? h.from ?? "") || 0;
+const time = (h: ThreadPointerEntry) => Date.parse(h.to ?? h.from ?? "") || 0;
 
 function BotTab(p: Live & { workspaceRoot: string; botId: string }) {
   const { environmentId, workspaceRoot: cwd, botId, projectId } = p;

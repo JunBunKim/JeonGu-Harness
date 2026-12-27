@@ -37,7 +37,7 @@ import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { useForgeListTitle } from "../forge/forgeList.tsx";
 import { ListMessage } from "../forge/ForgeUI.tsx";
-import { canStartBotMissionAtom } from "./botMission.ts";
+import { botEnvironmentsAtom, canStartBotMissionAtom } from "./botMission.ts";
 import { WorkflowChip, workflowQueryError, workflowToneColor } from "./WorkflowStepCard.tsx";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject.tsx";
 
@@ -58,8 +58,6 @@ const NOTHING: Record<WorkflowListTab, string> = {
   running: msg("Nothing is running."),
   all: msg("No runs yet."),
 };
-
-const START_BOT_MISSION = msg("Start Bot mission");
 
 const TAB_ORDER: ReadonlyArray<WorkflowListTab> = ["needs-you", "running", "all"];
 
@@ -109,7 +107,7 @@ function FilterChip(props: {
   );
 }
 
-function RunRow(props: {
+export function RunRow(props: {
   readonly node: WorkflowRunNode;
   readonly selected?: boolean;
   readonly onOpen: () => void;
@@ -269,6 +267,38 @@ function EnvironmentRuns(props: {
   );
 }
 
+/** The ways to the bots and to a new mission. Alone, a button takes the row. */
+function BotButtons() {
+  const m = useMessages();
+  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const splitRole = useSplitRole();
+  const hasBots = useAtomValue(botEnvironmentsAtom).size > 0;
+  const canStart = useAtomValue(canStartBotMissionAtom);
+  if (!hasBots) return null;
+  return (
+    <View
+      layout={{ flexDirection: "row", gap: 8, paddingLeft: 20, paddingRight: 20, paddingTop: 12 }}
+    >
+      {canStart ? (
+        <View layout={{ flex: 1 }}>
+          <Button
+            fullWidth
+            label={m(msg("Start Bot mission"))}
+            onPress={() => navigation.push("BotMission")}
+          />
+        </View>
+      ) : null}
+      <View layout={canStart ? {} : { flex: 1 }}>
+        <Button
+          fullWidth
+          label={m(msg({ context: "page title and button, the bots of every project" })`Bots`)}
+          onPress={() => selectSplitDetail<DetailRoutes, "Bots">(navigation, splitRole, "Bots")}
+        />
+      </View>
+    </View>
+  );
+}
+
 /**
  * apps/mobile's WorkflowsScreen: what waits on you first, across every connected environment.
  * Pass `standalone` when pushed directly so it renders a plain title instead of the Forge switcher.
@@ -286,8 +316,6 @@ export function WorkflowsScreen(props?: { readonly standalone?: boolean }) {
     ),
   );
   const preferences = useAtomValue(preferencesAtom);
-  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
-  const canStartBotMission = useAtomValue(canStartBotMissionAtom);
 
   const navBar = (
     <NavigationBar
@@ -349,29 +377,21 @@ export function WorkflowsScreen(props?: { readonly standalone?: boolean }) {
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       {navBar}
       {withRuns.length === 0 && settled ? (
-        <ListMessage
-          icon="point.3.connected.trianglepath.dotted"
-          title={m(msg("No workflow runs yet"))}
-          detail={m(
-            msg(
-              "A workflow ties agents, code, schedules and questions to you into one run that survives restarts. Write one on your computer, under Workflows, then Definitions.",
-            ),
-          )}
-          {...(canStartBotMission
-            ? { actionLabel: m(START_BOT_MISSION), onAction: () => navigation.push("BotMission") }
-            : {})}
-        />
+        <ScrollPage paddingBottom={listBottomPadding}>
+          <BotButtons />
+          <ListMessage
+            icon="point.3.connected.trianglepath.dotted"
+            title={m(msg("No workflow runs yet"))}
+            detail={m(
+              msg(
+                "A workflow ties agents, code, schedules and questions to you into one run that survives restarts. Write one on your computer, under Workflows, then Definitions.",
+              ),
+            )}
+          />
+        </ScrollPage>
       ) : (
         <ScrollPage paddingBottom={listBottomPadding}>
-          {canStartBotMission ? (
-            <View key="bot-mission" layout={{ paddingLeft: 20, paddingRight: 20, paddingTop: 12 }}>
-              <Button
-                label={m(START_BOT_MISSION)}
-                fullWidth
-                onPress={() => navigation.push("BotMission")}
-              />
-            </View>
-          ) : null}
+          <BotButtons key="bots" />
           {sections.flatMap(({ environment, snapshot, error }) =>
             snapshot === null && error !== null
               ? [

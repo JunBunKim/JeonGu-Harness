@@ -10,6 +10,7 @@ import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifi
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { projectTileMonogram } from "@t3tools/client-runtime/bot-team";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -58,7 +59,6 @@ import {
   type ActiveScope,
   parseScopeSearchParam,
   partitionRailProjects,
-  projectTileMonogram,
   reorderRailProjects,
   resolveShellScope,
   scopeAccent,
