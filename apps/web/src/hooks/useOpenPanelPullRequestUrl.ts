@@ -10,7 +10,11 @@ import {
   resolvePullRequestReferenceHost,
 } from "../components/pullRequest/pullRequestDetail.logic";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
+import {
+  selectActiveRightPanelSurface,
+  useRightPanelStore,
+  shownInCodeThread,
+} from "../rightPanelStore";
 import { useProject } from "../state/entities";
 import { environmentProjects } from "../state/projects";
 import { pullRequestEnvironment } from "../state/pullRequests";
@@ -47,7 +51,7 @@ function panelPullRequestReference(
 
 export function useOpenPanelPullRequestUrl(threadRef: ScopedThreadRef | null) {
   const surface = useRightPanelStore((state) =>
-    selectActiveRightPanelSurface(state.byThreadKey, threadRef),
+    selectActiveRightPanelSurface(state.byThreadKey, threadRef, shownInCodeThread),
   );
   const requestedReference = surface?.kind === "pull-request" ? surface : null;
   const environmentId = requestedReference?.environmentId
@@ -95,6 +99,7 @@ export function readOpenPanelPullRequestUrl(
   const surface = selectActiveRightPanelSurface(
     useRightPanelStore.getState().byThreadKey,
     threadRef,
+    shownInCodeThread,
   );
   const requestedReference = surface?.kind === "pull-request" ? surface : null;
   const environmentId = requestedReference?.environmentId

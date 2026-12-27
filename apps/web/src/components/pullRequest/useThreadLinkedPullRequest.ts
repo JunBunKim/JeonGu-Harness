@@ -16,6 +16,7 @@ import {
   selectActiveRightPanelSurface,
   useRightPanelStore,
   withPullRequestUrlHost,
+  shownInCodeThread,
 } from "../../rightPanelStore";
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -71,6 +72,7 @@ export function useThreadLinkedPullRequest(input: {
     const openSurface = selectActiveRightPanelSurface(
       useRightPanelStore.getState().byThreadKey,
       serverThreadRef,
+      shownInCodeThread,
     );
     if (
       openSurface?.kind === "pull-request" &&
