@@ -1,6 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { hasBotsOn } from "@t3tools/client-runtime/bot-team";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, useMessages } from "gt-react-native";
 import { useContext } from "react";
@@ -31,30 +30,28 @@ const notPermittedAtom = Atom.make(false);
 function useBotComputers() {
   const { environments } = useEnvironments();
   return new Map(
-    environments
-      .filter(hasBotsOn)
-      .map(({ environmentId, label }) => [environmentId, label] as const),
+    environments.flatMap(({ environmentId, label, connection, serverConfig }) =>
+      connection.phase === "connected" &&
+      serverConfig?.settings.botsEnabled === true &&
+      serverConfig.settings.workflowsEnabled
+        ? [[environmentId, label] as const]
+        : [],
+    ),
   );
 }
 
-/** Opens the sheet below, and the list of bots. Hidden while no connected computer has bots on. */
-export function BotButtons() {
+/** Opens the sheet below. Hidden while no connected computer has bots on. */
+export function StartBotMissionButton() {
   const navigation = useNavigation();
   const m = useMessages();
   if (useBotComputers().size === 0) return null;
   return (
-    <View className="flex-row gap-3 px-5 pt-3">
-      <View className="min-w-0 flex-1">
-        <Button
-          label={m(msg("Start Bot mission"))}
-          icon="plus"
-          fullWidth
-          onPress={() => navigation.navigate("BotMissionStart")}
-        />
-      </View>
+    <View className="px-5 pt-3">
       <Button
-        label={m(msg({ context: "page title and button, the bots of every project" })`Bots`)}
-        onPress={() => navigation.navigate("Bots")}
+        label={m(msg("Start Bot mission"))}
+        icon="plus"
+        fullWidth
+        onPress={() => navigation.navigate("BotMissionStart")}
       />
     </View>
   );

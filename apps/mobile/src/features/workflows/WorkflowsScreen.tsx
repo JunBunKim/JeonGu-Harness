@@ -36,7 +36,7 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { BotButtons } from "./BotMissionStartSheet";
+import { StartBotMissionButton } from "./BotMissionStartSheet";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
 
 const TABS = [
@@ -84,7 +84,7 @@ export function WorkflowChip(props: { readonly name: string }) {
   );
 }
 
-export function RunRow(props: {
+function RunRow(props: {
   readonly node: WorkflowRunNode;
   readonly onOpen: () => void;
   /** Null when the run has no subject, or one this device cannot open. */
@@ -288,7 +288,7 @@ export function WorkflowsScreen() {
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
     >
-      <BotButtons />
+      <StartBotMissionButton />
       {sections.flatMap(({ environment, snapshot, error }) =>
         snapshot === null && error !== null
           ? [
