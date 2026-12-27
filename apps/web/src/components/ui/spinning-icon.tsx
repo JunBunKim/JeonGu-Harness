@@ -24,15 +24,22 @@ export function SpinningIcon({
     );
   }
   return (
-    <svg width={24} height={24} viewBox="0 0 24 24" className={className} {...props}>
-      <foreignObject width={24} height={24}>
+    <svg
+      width={24}
+      height={24}
+      viewBox="0 0 24 24"
+      className={cn("overflow-visible", className)}
+      {...props}
+    >
+      {/* The refresh icon's arrow tips reach past the 24x24 box while it turns. */}
+      <foreignObject width={24} height={24} className="overflow-visible">
         <div
           ref={observeVisibleAnimation}
           className="motion-safe:visible-animate-spin"
           style={{ width: 24, height: 24 }}
         >
-          {/* Inline, so a parent's rules for nested icons only size, offset and fade the outer one. */}
-          <Icon style={{ width: 24, height: 24, margin: 0, opacity: 1 }} />
+          {/* Inline, so a parent's rules for nested icons only style the outer one. */}
+          <Icon style={{ width: 24, height: 24, margin: 0, opacity: 1, color: "inherit" }} />
         </div>
       </foreignObject>
     </svg>
