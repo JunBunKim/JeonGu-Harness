@@ -11,7 +11,7 @@ import type {
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { lazy, Suspense, useState } from "react";
+import { lazy, type ReactNode, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
@@ -21,6 +21,7 @@ import { trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
 import { lazyPanel } from "../../lib/lazyPanel";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import {
+  type BotPanelTab,
   type FileTabMode,
   type RightPanelSurface,
   useRightPanelStore,
@@ -107,6 +108,7 @@ interface RightPanelSurfaceContentProps {
   readonly issuesSupported: boolean;
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
+  readonly renderBotTab?: ((tab: BotPanelTab) => ReactNode) | undefined;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
@@ -465,6 +467,8 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           />
         </Suspense>
       );
+    case "bot":
+      return props.renderBotTab?.(surface.tab) ?? null;
     case "files":
     case "file":
       return null;

@@ -105,8 +105,10 @@ import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
 import {
   rightPanelHostRef,
   selectThreadRightPanelState,
+  shownInCodeThread,
+  shownInThreadPopout,
+  shownRightPanelState,
   useRightPanelStore,
-  withoutConversationSurfaces,
 } from "../../rightPanelStore";
 
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -586,7 +588,10 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const view = useOwnerWindow();
   const subagentsOpen = useRightPanelStore((state) => {
     const stored = selectThreadRightPanelState(state.byThreadKey, rightPanelHostRef(ref));
-    const panel = view !== window ? withoutConversationSurfaces(stored) : stored;
+    const panel = shownRightPanelState(
+      stored,
+      view !== window ? shownInThreadPopout : shownInCodeThread,
+    );
     return panel.isOpen && panel.activeSurfaceId === "subagents";
   });
   const toggleSubagents = () => {
