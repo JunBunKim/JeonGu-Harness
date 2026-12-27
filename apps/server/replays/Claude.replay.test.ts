@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe } from "@effect/vitest";
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import {
   isProviderNativeSubagentThread,
@@ -30,6 +30,7 @@ import {
   type ReplayFixtureCase,
 } from "../testkit/ProviderReplayFixtures.ts";
 import { readProviderReplayTranscript } from "@t3tools/provider-testing/replayTranscript";
+import { it } from "../src/testUtils/overlappingIt.ts";
 
 const readTranscript = Effect.fn("readClaudeReplayFixture")(function* (file: URL) {
   return yield* readProviderReplayTranscript(file);

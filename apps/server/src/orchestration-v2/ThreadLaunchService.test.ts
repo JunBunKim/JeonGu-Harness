@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   CommandId,
@@ -50,6 +50,7 @@ import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "../testUtils/overlappingIt.ts";
 
 const projectId = ProjectId.make("project:launch-test");
 const modelSelection = {
@@ -169,14 +170,15 @@ const makeGitRepo = Effect.fn("launchTest.makeGitRepo")(function* (prefix: strin
   const tmp = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix }));
   const repo = path.join(tmp, "repo");
   yield* fs.makeDirectory(repo);
-  for (const args of [
-    ["init", "-b", "main"],
-    ["config", "user.email", "launch@example.test"],
-    ["config", "user.name", "Launch"],
-    ["commit", "--allow-empty", "-m", "initial"],
-  ]) {
-    yield* git.execute({ operation: "launch-test", cwd: repo, args });
-  }
+  const run = (args: ReadonlyArray<string>) =>
+    git.execute({ operation: "launch-test", cwd: repo, args });
+  yield* run(["init", "-b", "main"]);
+  yield* fs.writeFileString(
+    path.join(repo, ".git", "config"),
+    "[user]\n\temail = launch@example.test\n\tname = Launch\n",
+    { flag: "a" },
+  );
+  yield* run(["commit", "--allow-empty", "-m", "initial"]);
   return { tmp, repo, git };
 });
 

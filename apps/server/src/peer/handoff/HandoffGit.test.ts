@@ -169,7 +169,9 @@ const makeHttpSubmodule = (
     return { bare, seed, url: `${baseUrl}/${name}.git` };
   });
 
-it.layer(layer)("handing a thread's git work to another checkout", (it) => {
+const overlapping = { buildPerTest: true, concurrent: true };
+
+it.layer(layer, overlapping)("handing a thread's git work to another checkout", (it) => {
   it.effect("moves a sparse checkout containing orphaned gitlinks without .gitmodules", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1887,81 +1889,85 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
-  it.effect("runs no repository hooks, and its undo keeps a branch someone moved since", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const handoff = yield* HandoffGit.HandoffGit;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        // A developer's global core.hooksPath must not receive the hooks this test installs.
-        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-home-" });
-        const globalHooks = path.join(home, "global-hooks");
-        yield* fileSystem.makeDirectory(globalHooks);
-        yield* fileSystem.writeFileString(
-          path.join(home, "gitconfig"),
-          `[core]\n\thooksPath = ${globalHooks}\n`,
-        );
-        const env = process.env;
-        const previousGlobal = env.GIT_CONFIG_GLOBAL;
-        env.GIT_CONFIG_GLOBAL = path.join(home, "gitconfig");
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            if (previousGlobal === undefined) delete env.GIT_CONFIG_GLOBAL;
-            else env.GIT_CONFIG_GLOBAL = previousGlobal;
-          }),
-        );
-        const { laptop, box, outDir } = yield* repos;
-        yield* workOnLaptop(laptop);
-        const ran = path.join(path.dirname(box), "hook-ran");
-        const installHook = (repo: string, name: string) =>
-          Effect.gen(function* () {
-            // `--git-path hooks` would follow a global core.hooksPath; keep hooks in this repo.
-            const gitDir = yield* sh(repo, [
-              "rev-parse",
-              "--path-format=absolute",
-              "--git-common-dir",
-            ]);
-            const hooks = path.join(gitDir, "hooks");
-            yield* sh(repo, ["config", "core.hooksPath", hooks]);
-            const hook = path.join(hooks, name);
-            yield* fileSystem.makeDirectory(hooks, { recursive: true });
-            yield* fileSystem.writeFileString(hook, `#!/bin/sh\ntouch "${ran}"\nexit 1\n`);
-            yield* fileSystem.chmod(hook, 0o755);
+  // Swaps this process's global Git config, so no other test may run beside it.
+  it.effect(
+    "runs no repository hooks, and its undo keeps a branch someone moved since",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const handoff = yield* HandoffGit.HandoffGit;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          // A developer's global core.hooksPath must not receive the hooks this test installs.
+          const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-home-" });
+          const globalHooks = path.join(home, "global-hooks");
+          yield* fileSystem.makeDirectory(globalHooks);
+          yield* fileSystem.writeFileString(
+            path.join(home, "gitconfig"),
+            `[core]\n\thooksPath = ${globalHooks}\n`,
+          );
+          const env = process.env;
+          const previousGlobal = env.GIT_CONFIG_GLOBAL;
+          env.GIT_CONFIG_GLOBAL = path.join(home, "gitconfig");
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              if (previousGlobal === undefined) delete env.GIT_CONFIG_GLOBAL;
+              else env.GIT_CONFIG_GLOBAL = previousGlobal;
+            }),
+          );
+          const { laptop, box, outDir } = yield* repos;
+          yield* workOnLaptop(laptop);
+          const ran = path.join(path.dirname(box), "hook-ran");
+          const installHook = (repo: string, name: string) =>
+            Effect.gen(function* () {
+              // `--git-path hooks` would follow a global core.hooksPath; keep hooks in this repo.
+              const gitDir = yield* sh(repo, [
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+              ]);
+              const hooks = path.join(gitDir, "hooks");
+              yield* sh(repo, ["config", "core.hooksPath", hooks]);
+              const hook = path.join(hooks, name);
+              yield* fileSystem.makeDirectory(hooks, { recursive: true });
+              yield* fileSystem.writeFileString(hook, `#!/bin/sh\ntouch "${ran}"\nexit 1\n`);
+              yield* fileSystem.chmod(hook, 0o755);
+            });
+          yield* installHook(laptop, "reference-transaction");
+          yield* installHook(laptop, "post-index-change");
+          const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h7", outDir });
+          assert.isFalse(yield* fileSystem.exists(ran));
+          // Checkout and ref hooks must not run with this machine's rights on content another one sent.
+          yield* installHook(box, "post-checkout");
+          yield* installHook(box, "reference-transaction");
+
+          const applied = yield* handoff.apply({
+            repoRoot: box,
+            worktreePath: path.join(path.dirname(box), "box-worktree"),
+            handoffId: "h7",
+            bundlePath: packed.bundlePath,
+            branch: packed.branch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
           });
-        yield* installHook(laptop, "reference-transaction");
-        yield* installHook(laptop, "post-index-change");
-        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h7", outDir });
-        assert.isFalse(yield* fileSystem.exists(ran));
-        // Checkout and ref hooks must not run with this machine's rights on content another one sent.
-        yield* installHook(box, "post-checkout");
-        yield* installHook(box, "reference-transaction");
+          assert.isFalse(yield* fileSystem.exists(ran));
 
-        const applied = yield* handoff.apply({
-          repoRoot: box,
-          worktreePath: path.join(path.dirname(box), "box-worktree"),
-          handoffId: "h7",
-          bundlePath: packed.bundlePath,
-          branch: packed.branch,
-          tip: packed.tip,
-          snapshot: packed.snapshot,
-        });
-        assert.isFalse(yield* fileSystem.exists(ran));
-
-        // Someone moves the branch the apply created; taking the apply back leaves it theirs.
-        const moved = yield* sh(box, ["rev-parse", "main"]);
-        yield* sh(box, [
-          "-c",
-          "core.hooksPath=/dev/null",
-          "update-ref",
-          "refs/heads/fix/login",
-          moved,
-        ]);
-        yield* applied.undo;
-        assert.isFalse(yield* fileSystem.exists(ran));
-        assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), moved);
-        assert.deepEqual(yield* fileSystem.readDirectory(globalHooks), []);
-      }),
-    ),
+          // Someone moves the branch the apply created; taking the apply back leaves it theirs.
+          const moved = yield* sh(box, ["rev-parse", "main"]);
+          yield* sh(box, [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "update-ref",
+            "refs/heads/fix/login",
+            moved,
+          ]);
+          yield* applied.undo;
+          assert.isFalse(yield* fileSystem.exists(ran));
+          assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), moved);
+          assert.deepEqual(yield* fileSystem.readDirectory(globalHooks), []);
+        }),
+      ),
+    { concurrent: false },
   );
 
   it.effect("carries commits only another remote has, and takes the whole apply back", () =>

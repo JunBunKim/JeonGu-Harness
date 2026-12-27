@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe } from "@effect/vitest";
 import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
@@ -29,6 +29,7 @@ import {
   type ReplayFixtureCase,
 } from "../testkit/ProviderReplayFixtures.ts";
 import { runOrchestratorV2ProviderReplayScenario } from "../testkit/ProviderReplayHarness.ts";
+import { it } from "../src/testUtils/overlappingIt.ts";
 
 // OpenCode fixtures are recorded against either the v1 or the v2 HTTP protocol.
 function runOpenCodeReplayFixture(input: ReplayFixtureCase) {

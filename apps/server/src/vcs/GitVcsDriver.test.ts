@@ -15,7 +15,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Metric from "effect/Metric";
-import { assert, it } from "@effect/vitest";
+import { assert } from "@effect/vitest";
 
 import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import { GitCommandError } from "@t3tools/contracts/git";
@@ -28,6 +28,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 import { runVcsDriverContractSuite } from "./testing/VcsDriverContractHarness.ts";
+import { it } from "../testUtils/overlappingIt.ts";
 
 const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-git-vcs-contract-",
@@ -198,8 +199,11 @@ const makeCheckpointFixture = Effect.fn("makeCheckpointFixture")(function* (
   const git = (args: ReadonlyArray<string>) =>
     driver.execute({ operation: "checkpoint-test", cwd, args });
   yield* git(["init"]);
-  yield* git(["config", "user.name", "Test"]);
-  yield* git(["config", "user.email", "test@test.com"]);
+  yield* fileSystem.writeFileString(
+    path.join(cwd, ".git", "config"),
+    "[user]\n\temail = test@test.com\n\tname = Test\n",
+    { flag: "a" },
+  );
   yield* fileSystem.writeFileString(path.join(cwd, "file.txt"), "initial\n");
   yield* git(["add", "."]);
   yield* git(["commit", "-m", "initial"]);
