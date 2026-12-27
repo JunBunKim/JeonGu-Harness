@@ -1,5 +1,5 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 Setup Architect defers gt-react translations until post-release
 import { Link } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import { useState, type ComponentProps } from "react";
 import { isElectron } from "../../env";
@@ -65,11 +65,13 @@ function Launchpad({
         <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
           <span>{scan.error}</span>
           <Button size="xs" variant="outline" onClick={scan.refresh}>
-            Retry
+            <T>Retry</T>
           </Button>
         </div>
       ) : (
-        <p className="text-xs text-muted-foreground">Reading the project (read-only)…</p>
+        <p className="text-xs text-muted-foreground">
+          <T>Reading the project (read-only)…</T>
+        </p>
       )}
     </div>
   );
@@ -80,6 +82,7 @@ export function JeonGuSetupArchitectView(p: {
   readonly initialEnv?: string | undefined;
   readonly initialRoot?: string | undefined;
 }) {
+  const gt = useGT();
   const sidebar = useSidebar();
   const { groups, labels } = useBotProjects();
   const loading = useBotComputers().projects === "loading";
@@ -117,7 +120,7 @@ export function JeonGuSetupArchitectView(p: {
   const key = env && root ? checkoutKey({ environmentId: env, workspaceRoot: root }) : target?.key;
   const [draftKey, setDraftKey] = useState(key);
   if (key && key !== draftKey) setDraftKey(key);
-  const choose = project ? "Choose a computer" : "Choose a workspace";
+  const choose = project ? gt`Choose a computer` : gt`Choose a workspace`;
 
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
@@ -128,13 +131,15 @@ export function JeonGuSetupArchitectView(p: {
         {!sidebar.open && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={() => sidebar.setOpen(true)}>
             <ChevronRightIcon className="size-3.5" />
-            Sidebar
+            <T context="button that opens the sidebar">Sidebar</T>
           </Button>
         )}
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-sm font-semibold">Bot setup</h1>
+          <h1 className="truncate text-sm font-semibold">
+            <T>Bot setup</T>
+          </h1>
           <p className="truncate text-xs text-muted-foreground">
-            Talk through the team you want. Nothing is saved until you accept it.
+            <T>Talk through the team you want. Nothing is saved until you accept it.</T>
           </p>
         </div>
         {targets.length > 0 && (
@@ -148,11 +153,11 @@ export function JeonGuSetupArchitectView(p: {
             <SelectTrigger
               size="sm"
               className="w-auto max-w-full min-w-0 max-sm:order-last sm:max-w-1/2"
-              aria-label="Workspace"
+              aria-label={gt({ context: "picker for a project folder on a computer" })`Workspace`}
             >
               <SelectValue>
                 <span className="block whitespace-normal wrap-anywhere">
-                  {target?.label ?? (status === "choose" ? choose : "Workspace unavailable")}
+                  {target?.label ?? (status === "choose" ? choose : gt`Workspace unavailable`)}
                 </span>
               </SelectValue>
             </SelectTrigger>
@@ -166,7 +171,7 @@ export function JeonGuSetupArchitectView(p: {
           </Select>
         )}
         <Button size="xs" variant="ghost" render={<Link to="/bots" />}>
-          All Bots
+          <T context="link to the overview of every Bot">All Bots</T>
         </Button>
       </WorkspacePageHeader>
       {draftKey || project || targets.length > 0 ? (
@@ -175,17 +180,19 @@ export function JeonGuSetupArchitectView(p: {
           target={target}
           empty={
             status === "choose"
-              ? `${choose} to set up its Bot team.`
+              ? project
+                ? gt`Choose a computer to set up its Bot team.`
+                : gt`Choose a workspace to set up its Bot team.`
               : loading
-                ? "Loading your projects…"
-                : "The selected workspace is disconnected or unavailable."
+                ? gt`Loading your projects…`
+                : gt`The selected workspace is disconnected or unavailable.`
           }
         />
       ) : (
         <p className="p-4 text-xs text-muted-foreground">
           {loading
-            ? "Loading your projects…"
-            : "Add or connect a project workspace first to set up a Bot team."}
+            ? gt`Loading your projects…`
+            : gt`Add or connect a project workspace first to set up a Bot team.`}
         </p>
       )}
     </SidebarInset>
