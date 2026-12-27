@@ -597,17 +597,16 @@ describe("compaction before a queued send", () => {
     expect(remaining()).toEqual([]);
   });
 
-  it("skips stale queued idle compaction when nativeContextRollover is enabled, still delivers the message, and preserves explicit /compact", async () => {
+  it("skips a queued idle compaction once it is turned off, still delivers the message, and preserves explicit /compact", async () => {
     setOperateGrant("secondary", true);
     state.config.settings = {
       ...DEFAULT_SERVER_SETTINGS,
-      idleCompaction: "onReturn",
-      nativeContextRollover: true,
+      idleCompaction: "off",
     };
     const queued = message({
       compactBeforeSend: true,
       dispatchMode: "queue",
-      text: "Follow up after rollover enabled",
+      text: "Follow up after turning it off",
     });
     const manualCompact = message({
       messageId: MessageId.make("manual-compact"),
@@ -623,7 +622,7 @@ describe("compaction before a queued send", () => {
       expect.objectContaining({
         commandId: "command",
         dispatchMode: "queue",
-        message: expect.objectContaining({ text: "Follow up after rollover enabled" }),
+        message: expect.objectContaining({ text: "Follow up after turning it off" }),
       }),
       expect.objectContaining({
         commandId: "command-manual-compact",

@@ -23,7 +23,6 @@ import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
 import {
   invalidatesBackgroundCompaction,
-  isBackgroundCompactionAllowed,
   shouldPrepareBackgroundCompaction,
   type BackgroundCompactionSource,
   type BackgroundCompactionStart,
@@ -199,8 +198,6 @@ export const layer = Layer.sync(BackgroundCompactions, () => {
   });
 });
 
-export { isBackgroundCompactionAllowed };
-
 /**
  * Prepares a provider's native compaction on a copy of a session while its turn keeps working,
  * once the session nears the provider's own compaction point. Turn start applies it.
@@ -211,7 +208,7 @@ export const make = Effect.gen(function* () {
   const compactions = yield* BackgroundCompactions;
   const settings = yield* Settings.ServerSettingsService;
   const enabled = settings.getSettings.pipe(
-    Effect.map(isBackgroundCompactionAllowed),
+    Effect.map((current) => current.backgroundCompactionEnabled),
     Effect.orElseSucceed(() => false),
   );
 
@@ -537,7 +534,7 @@ export const make = Effect.gen(function* () {
     yield* forkParked(Stream.runForEach(events, onEvent));
     yield* forkParked(
       settings.streamChanges.pipe(
-        Stream.map(isBackgroundCompactionAllowed),
+        Stream.map((current) => current.backgroundCompactionEnabled),
         Stream.changes,
         Stream.filter((on) => !on),
         Stream.runForEach(() => drop(() => true, "turned off")),

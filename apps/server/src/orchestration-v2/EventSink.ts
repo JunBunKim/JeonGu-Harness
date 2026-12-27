@@ -41,7 +41,6 @@ import * as SqlError from "effect/sql/SqlError";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import { isAutoRetitleRunCurrent, isAutoRetitleThreadEligible } from "../jeongu/autoRetitle.ts";
-import * as Rollover from "../jeongu/ContextRolloverService.ts";
 import {
   clearOwnerTitleLock,
   getOwnerTitleLock,
@@ -192,7 +191,6 @@ export interface EventSinkV2Shape {
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeIfRunCurrent: (input: {
-    readonly rolloverEpoch?: Rollover.RecordRolloverEpochInput;
     readonly guardPendingRequestCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly threadId: ThreadId;
@@ -1103,7 +1101,6 @@ const layerBase: Layer.Layer<
             if (
               current === undefined ||
               current.status !== input.expectedStatus ||
-              (input.rolloverEpoch !== undefined && current.status !== "starting") ||
               current.active_attempt_id !== input.activeAttemptId
             ) {
               return {
@@ -1130,9 +1127,6 @@ const layerBase: Layer.Layer<
               }
             }
 
-            if (input.rolloverEpoch !== undefined) {
-              yield* Rollover.recordRolloverEpochInTransaction(sql, input.rolloverEpoch);
-            }
             const events =
               input.expectedStatus === "starting"
                 ? yield* Effect.forEach(input.events, (event) =>

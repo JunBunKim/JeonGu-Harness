@@ -155,7 +155,7 @@ function SpecialistDetails(p: {
       threadRef={thread && !p.isEarlier ? { environmentId, threadId: thread.id } : null}
       historical={p.isEarlier}
       preferred={[thread?.modelSelection ?? null, p.bot.model]}
-      context={thread && usage && { usage, providerInstanceId: thread.modelSelection.instanceId }}
+      context={thread ? usage : null}
     />
   );
 }

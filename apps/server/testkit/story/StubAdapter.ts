@@ -47,10 +47,6 @@ export interface StoryProviderConfig {
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];
   /** Sessions offer background compaction; the stub never expects it to be called. */
   readonly prepareCompaction?: true;
-  /** Every session runs with T3's limit, as one opened before rollover was turned on does. */
-  readonly keepsProviderContextLimit?: true;
-  /** Number forced native threads `:epoch-N` across sessions, not `:fresh-N` within one. */
-  readonly supportsFreshNativeThread?: true;
 }
 
 /** The latest turn a thread started; `Story.emit` sends provider events into its session. */
@@ -98,7 +94,6 @@ export const make = (input: {
   const capabilities = capabilitiesOf(input.config);
   const providerThreadIdOf = (threadId: ThreadId) =>
     ProviderThreadId.make(`provider-thread:${instanceId}:${threadId}`);
-  const threadEpochs = new Map<ThreadId, number>();
 
   return {
     instanceId,
@@ -113,7 +108,6 @@ export const make = (input: {
       const backgroundCompactionAllowed = yield* (
         session.backgroundCompaction ?? Effect.succeed(false)
       );
-      const providerContextLimit = yield* session.providerContextLimit ?? Effect.succeed(false);
       if (input.config.scriptOpenSession) {
         yield* calls.suspend("openSession", {
           ...base,
@@ -122,7 +116,6 @@ export const make = (input: {
           model: session.modelSelection.model,
           cwd: session.runtimePolicy.cwd,
           backgroundCompactionAllowed,
-          providerContextLimit,
         });
       }
       const now = yield* DateTime.now;
@@ -140,7 +133,6 @@ export const make = (input: {
         threadId: ThreadId,
         at: DateTime.Utc,
         forkedFrom: OrchestrationV2ProviderThread["forkedFrom"],
-        nativeSuffix = "",
       ): OrchestrationV2ProviderThread =>
         makeProviderThread(threadId, providerThreadIdOf(threadId), at, {
           driver,
@@ -148,7 +140,7 @@ export const make = (input: {
           providerSessionId: session.providerSessionId,
           nativeThreadRef: {
             driver,
-            nativeId: `native:${forkedFrom === null ? "" : "fork:"}${instanceId}:${threadId}${nativeSuffix}`,
+            nativeId: `native:${forkedFrom === null ? "" : "fork:"}${instanceId}:${threadId}`,
             strength: "strong",
           },
           firstRunOrdinal: null,
@@ -209,9 +201,6 @@ export const make = (input: {
         ...(input.config.idleTimeoutMs === undefined
           ? {}
           : { idleTimeoutMs: input.config.idleTimeoutMs }),
-        ...(input.config.keepsProviderContextLimit === true
-          ? { hasProviderContextLimit: () => Effect.succeed(true) }
-          : {}),
         ...(input.config.prepareCompaction === true
           ? { prepareCompaction: () => Effect.die("unexpected prepareCompaction") }
           : {}),
@@ -223,13 +212,16 @@ export const make = (input: {
           if (input.config.scriptEnsureThread) {
             yield* calls.suspend("ensureThread", { ...base, threadId });
           }
-          if (forceNewNativeThread !== true) return newProviderThread(threadId, now, null);
-          if (input.config.supportsFreshNativeThread !== true) {
-            return newProviderThread(threadId, now, null, `:fresh-${++freshThreads}`);
-          }
-          const epoch = (threadEpochs.get(threadId) ?? 0) + 1;
-          threadEpochs.set(threadId, epoch);
-          return newProviderThread(threadId, now, null, `:epoch-${epoch}`);
+          const thread = newProviderThread(threadId, now, null);
+          return forceNewNativeThread === true && thread.nativeThreadRef !== null
+            ? {
+                ...thread,
+                nativeThreadRef: {
+                  ...thread.nativeThreadRef,
+                  nativeId: `${thread.nativeThreadRef.nativeId}:fresh-${++freshThreads}`,
+                },
+              }
+            : thread;
         }),
         resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({ providerThread }) {
           if (input.config.scriptResumeThread) {

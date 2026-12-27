@@ -38,7 +38,6 @@ import {
 } from "@t3tools/provider-core/server/handoffBudget";
 import { projectContextHandoffForWire } from "./WireProjection.ts";
 import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
-import { type HandoffIntegrityInput, verifyHandoffIntegrity } from "../jeongu/handoffIntegrity.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeHandoff = Schema.decodeUnknownSync(OrchestrationV2ContextHandoff);
@@ -1054,48 +1053,6 @@ describe("handoff delivery", () => {
       assert.notMatch(result.context, /(?:^|\s)\/(?:goal|swarm|teamwork)\b/u);
     }),
   );
-});
-
-describe("handoff integrity", () => {
-  const validIntegrity: HandoffIntegrityInput = {
-    sourceWorkspacePath: "C:\\Users\\junny\\repo\\",
-    targetWorkspacePath: "c:/Users/junny/repo",
-    sourceRuntimeMode: "auto",
-    targetRuntimeMode: "auto-accept-edits",
-    sourceInteractionMode: "default",
-    targetInteractionMode: "plan",
-    senderThreadId: "thread:source",
-    recipientThreadId: "thread:target",
-    senderAgentId: "agent:lead",
-    recipientAgentId: "agent:next",
-  };
-  const violationKinds = (patch: Partial<HandoffIntegrityInput>) =>
-    verifyHandoffIntegrity({ ...validIntegrity, ...patch }).violations.map((v) => v.kind);
-
-  it("verifies workspace identity, permission non-escalation, and sender/recipient separation", () => {
-    const ok = verifyHandoffIntegrity(validIntegrity);
-    assert.isTrue(ok.ok);
-    assert.deepEqual(ok.violations, []);
-    assert.equal(ok.normalizedWorkspacePath, "c:/users/junny/repo");
-
-    assert.deepEqual(violationKinds({ targetWorkspacePath: "C:\\Users\\junny\\other" }), [
-      "workspace_mismatch",
-    ]);
-    assert.deepEqual(violationKinds({ targetWorkspacePath: "   " }), ["workspace_mismatch"]);
-    assert.deepEqual(
-      violationKinds({
-        sourceRuntimeMode: "approval-required",
-        targetRuntimeMode: "full-access",
-        sourceInteractionMode: "plan",
-        targetInteractionMode: "default",
-      }),
-      ["permission_escalation", "permission_escalation"],
-    );
-    assert.deepEqual(
-      violationKinds({ recipientThreadId: "thread:source", recipientAgentId: "agent:lead" }),
-      ["sender_recipient_collision", "sender_recipient_collision"],
-    );
-  });
 });
 
 describe("latestNativeContextUsage", () => {

@@ -676,7 +676,6 @@ it("lists a linked issue when the project root is not a repository", async () =>
 it("gives screen readers the context row's details in its name, on an element with a role", async () => {
   await using _screen = await render(
     <ThreadDetailsContext
-      environmentId={EnvironmentId.make("environment")}
       usage={{
         usedTokens: 91_325,
         maxTokens: 1_000_000,

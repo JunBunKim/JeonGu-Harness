@@ -63,7 +63,6 @@ type OpenLens = (next: Room.ProjectBotLens, runId?: string) => void;
 const runLink = (env: EnvironmentId, run?: string) => (
   <Link to="/workflows" search={run ? { env, run } : { env }} />
 );
-const fmtTok = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
 const IDLE_COMP = { sending: false, err: null as string | null };
 // The shared workflowRun refresh trigger restarts unlisted reads on every live snapshot.
 const roomRun = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
@@ -135,27 +134,6 @@ const ErrBar = (p: { err: string; onRetry: () => void }) => (
 
 type Target = { runId: string; ask: string | undefined; id?: string; nonce: number };
 const askKey = (q: WorkflowOpenQuestion) => JSON.stringify([q.name, q.askedAt, q.askingId]);
-
-function TimelineRows(p: {
-  items: ReadonlyArray<Room.RoomTimelineItem>;
-  card: (run: WorkflowRun) => ReactNode;
-}) {
-  return (
-    <>
-      {p.items.map((it) =>
-        it.kind === "rollover" ? (
-          <div key={it.key} className="flex items-center gap-2 py-1 text-2xs text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            <span>{`Context rollover · Epoch ${it.marker.epoch} · ${fmtTok(it.marker.triggerTokens)} / ${fmtTok(it.marker.thresholdTokens)}`}</span>
-            <span className="h-px flex-1 bg-border" />
-          </div>
-        ) : (
-          p.card(it.run)
-        ),
-      )}
-    </>
-  );
-}
 
 function ProjectInbox({
   member: { environmentId, workspaceRoot },
@@ -593,7 +571,6 @@ function TeamRoomBody({
       </div>,
     );
   }
-  const items = Room.buildRoomTimeline(room.runs, room.rollovers);
   const search = { project: projectKey, env: environmentId, root: workspaceRoot };
   const { sending } = comp;
   // Unknown while it loads: the server decides when a mission starts.
@@ -618,8 +595,8 @@ function TeamRoomBody({
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
         {pageError}
         {teamError && <ErrBar err={teamError} onRetry={team.refresh} />}
-        {items.length ? (
-          <TimelineRows items={items} card={mission} />
+        {room.runs.length ? (
+          room.runs.map(mission)
         ) : isPending && !data ? (
           <p className="text-xs text-muted-foreground">Loading runs…</p>
         ) : (

@@ -397,7 +397,7 @@ export function compactBeforeSendTokens(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly settings: Pick<
     ServerSettings,
-    "providerInstances" | "compactIdleThreads" | "idleCompaction" | "nativeContextRollover"
+    "providerInstances" | "compactIdleThreads" | "idleCompaction"
   >;
   readonly text: string;
   readonly threadIdle: boolean;

@@ -56,6 +56,7 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -380,8 +381,6 @@ interface OpenAgyOptions {
   readonly flavorOverrides?: Partial<AcpAdapterFlavor>;
   readonly enableContinuation?: boolean;
   readonly ensureThread?: boolean;
-  readonly environment?: NodeJS.ProcessEnv;
-  readonly providerContextLimit?: boolean;
   readonly runtime?:
     | FakeAcpRuntimeOptions
     | ((index: number, input: AntigravityAdapterRuntimeInput) => FakeAcpRuntimeOptions);
@@ -425,7 +424,6 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
         },
       },
     ]),
-    ...(options.environment ? { environment: options.environment } : {}),
     ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}),
     ...(options.supportsNativeGoals ? { supportsNativeGoals: options.supportsNativeGoals } : {}),
     ...(options.onSessionEvent ? { onSessionEvent: options.onSessionEvent } : {}),
@@ -506,7 +504,6 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
     interactionMode: options.interactionMode ?? "default",
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(options.runtimePolicy ? { runtimePolicy: options.runtimePolicy } : {}),
-    providerContextLimit: Effect.succeed(options.providerContextLimit === true),
     ...(options.initialNativeThreadId
       ? { initialNativeThreadId: options.initialNativeThreadId }
       : {}),
@@ -753,26 +750,23 @@ describe("AntigravityAdapter compaction", () => {
   );
 });
 
-describe("AntigravityAdapter context limit", () => {
+describe("AntigravityAdapter compaction point", () => {
+  const OVERRIDE = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
   it.effect.each([
-    { name: "takes T3's limit", version: "1.6.4", override: "200000", threshold: 200_000 },
-    { name: "is too old to honor it", version: "1.5.31", override: "200000", threshold: undefined },
+    { name: "leaves it to agy", environment: {}, launched: undefined },
     {
-      name: "keeps the user's own",
-      version: "1.6.4",
-      environment: { agy_cli_auto_compact_override: "80%" },
-      override: undefined,
-      threshold: undefined,
+      name: "passes on the user's",
+      environment: { [OVERRIDE]: Redacted.make("80%") },
+      launched: "80%",
     },
-  ])("$name", ({ version, environment, override, threshold }) =>
+  ])("$name", ({ environment, launched }) =>
     Effect.gen(function* () {
       const launches: Array<string | undefined> = [];
       const agy = yield* openAgyHarness({
-        agentVersion: version,
-        providerContextLimit: true,
-        ...(environment === undefined ? {} : { environment }),
+        agentVersion: "1.6.4",
+        runtimePolicy: { environment },
         runtime: (_index, input) => {
-          launches.push(input.processEnvironment?.AGY_CLI_AUTO_COMPACT_OVERRIDE);
+          launches.push(input.processEnvironment?.[OVERRIDE]);
           return {
             onPrompt: (_payload, _options, controller) =>
               controller.emitSessionUpdate(AGY_USAGE).pipe(Effect.as(END_TURN)),
@@ -785,12 +779,8 @@ describe("AntigravityAdapter context limit", () => {
         ({ providerTurn }) => providerTurn.tokenUsage !== undefined,
         "context usage",
       );
-      assert.deepEqual(launches, [override]);
-      assert.equal(reported.providerTurn.tokenUsage?.autoCompactThreshold, threshold);
-      assert.equal(
-        yield* agy.harness.session.hasProviderContextLimit!(SESSION_ID),
-        threshold !== undefined,
-      );
+      assert.deepEqual(launches, [launched]);
+      assert.isUndefined(reported.providerTurn.tokenUsage?.autoCompactThreshold);
     }).pipe(Effect.provide(layerSession)),
   );
 });

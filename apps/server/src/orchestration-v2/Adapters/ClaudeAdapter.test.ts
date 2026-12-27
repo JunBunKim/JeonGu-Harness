@@ -210,7 +210,6 @@ interface ClaudeHarnessOptions {
   readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
   readonly promptSuggestions?: Effect.Effect<boolean>;
   readonly backgroundCompaction?: boolean;
-  readonly providerContextLimit?: boolean;
 }
 
 interface ClaudeTurnOptions {
@@ -305,7 +304,6 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
     runtimePolicy: baseRuntimePolicy,
     promptSuggestions: options.promptSuggestions ?? Effect.succeed(false),
     backgroundCompaction: Effect.succeed(options.backgroundCompaction === true),
-    providerContextLimit: Effect.succeed(options.providerContextLimit === true),
   });
   const thread = yield* harness.ensureThread({
     threadId,
@@ -2475,41 +2473,21 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       }).pipe(Effect.provide(Layer.merge(layerAdapterTest, ServerSettings.layerTest()))),
   );
 
-  it.effect(
-    "skips resume_return compaction dialog when nativeContextRollover is enabled or settings are unavailable",
-    () =>
-      Effect.gen(function* () {
-        for (const provideSettings of [true, false] as const) {
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              const h = yield* makeClaudeHarness();
-              yield* h.startTurn("continue");
-              const decision = yield* h.claude.requestUserDialog(
-                {
-                  dialogKind: "resume_return",
-                  payload: { sessionAgeMinutes: 90, estimatedTokens: 250000 },
-                },
-                { requestId: `dialog-resume-fence-${provideSettings ? "rollover" : "missing"}` },
-              );
-              assert.deepEqual(decision, { behavior: "completed", result: "continue" });
-              assert.isEmpty(h.harness.eventsOf("runtime_request.updated"));
-              yield* h.finishTurn();
-            }),
-          ).pipe(
-            Effect.provide(
-              provideSettings
-                ? Layer.merge(
-                    layerAdapterTest,
-                    ServerSettings.layerTest({
-                      idleCompaction: "onReturn",
-                      nativeContextRollover: true,
-                    }),
-                  )
-                : layerAdapterTest,
-            ),
-          );
-        }
-      }),
+  it.effect("skips resume_return compaction dialog when settings are unavailable", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("continue");
+      const decision = yield* h.claude.requestUserDialog(
+        {
+          dialogKind: "resume_return",
+          payload: { sessionAgeMinutes: 90, estimatedTokens: 250000 },
+        },
+        { requestId: "dialog-resume-settings-missing" },
+      );
+      assert.deepEqual(decision, { behavior: "completed", result: "continue" });
+      assert.isEmpty(h.harness.eventsOf("runtime_request.updated"));
+      yield* h.finishTurn();
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("resolves cached managed policy from the configured home through the real SDK", () =>
@@ -7862,46 +7840,6 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       environment: { DISABLE_AUTO_COMPACT: "1" },
       threshold: undefined,
     },
-    {
-      name: "T3's limit",
-      autoCompactWindow: "",
-      model: "claude-opus-5-5",
-      providerContextLimit: true,
-      launchWindow: "333000",
-      threshold: 300_000,
-    },
-    {
-      name: "T3's limit on a small model",
-      autoCompactWindow: "",
-      model: "claude-haiku-4-5",
-      providerContextLimit: true,
-      launchWindow: "183000",
-      threshold: 150_000,
-    },
-    {
-      name: "T3's limit yields to the user's",
-      autoCompactWindow: "",
-      model: "claude-opus-5-5",
-      providerContextLimit: true,
-      userSettings: '{"autoCompactWindow":500000}',
-      threshold: 467_000,
-    },
-    {
-      name: "T3's limit yields to unreadable settings",
-      autoCompactWindow: "",
-      model: "claude-opus-5-5",
-      providerContextLimit: true,
-      userSettings: '{"autoCompactWindow":',
-      threshold: undefined,
-    },
-    {
-      name: "T3's limit yields to compaction being off",
-      autoCompactWindow: "",
-      model: "claude-opus-5-5",
-      providerContextLimit: true,
-      environment: { DISABLE_AUTO_COMPACT: "1" },
-      threshold: undefined,
-    },
   ])("ignores stale snapshots after compaction and reports autoCompactThreshold ($name)", (row) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -7925,7 +7863,6 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
           homePath: home,
         },
         ...("environment" in row ? { environment: row.environment } : {}),
-        providerContextLimit: "providerContextLimit" in row,
         runtimePolicy: { cwd: project },
         modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: row.model },
       });
@@ -7963,18 +7900,11 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         tokenUsages.map((u) => u.autoCompactThreshold),
         [row.threshold, row.threshold, row.threshold],
       );
-      if ("providerContextLimit" in row) {
-        const settings = h.claude.latestOptions()?.settings;
-        const launchWindow = "launchWindow" in row ? row.launchWindow : undefined;
-        assert.equal(
-          typeof settings === "object" ? settings.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW : undefined,
-          launchWindow,
-        );
-        assert.equal(
-          yield* h.runtime.hasProviderContextLimit!(h.providerThread.nativeThreadRef!.nativeId!),
-          launchWindow !== undefined,
-        );
-      }
+      const settings = h.claude.latestOptions()?.settings;
+      assert.equal(
+        typeof settings === "object" ? settings.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW : undefined,
+        row.autoCompactWindow || undefined,
+      );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

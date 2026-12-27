@@ -1,4 +1,3 @@
-import { resolveContextLimit } from "@t3tools/contracts/contextRollover";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -92,11 +91,7 @@ import {
   type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 
-import {
-  ANTIGRAVITY_AUTO_COMPACT_OVERRIDE,
-  antigravityHonorsAutoCompactOverride,
-  AntigravityProviderCapabilities,
-} from "../../provider/acp/AntigravityConfig.ts";
+import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
@@ -144,9 +139,6 @@ function subagentModelSelection(
 
 // Between replies agy's context otherwise only grows.
 const COMPACTED_USAGE_RATIO = 0.7;
-// Windows reads environment names in any case.
-const isAutoCompactOverrideName = (name: string) =>
-  name.toUpperCase() === ANTIGRAVITY_AUTO_COMPACT_OVERRIDE;
 
 export interface AntigravityAdapterOptions {
   readonly instanceId: ProviderInstanceId;
@@ -243,30 +235,16 @@ export function makeAntigravityAcpAdapterFlavor(
         Effect.provideService(FileSystem.FileSystem, options.fileSystem),
         Effect.provideService(Path.Path, options.path),
       );
-      const contextLimit =
-        input.providerContextLimit === true &&
-        [options.environment, input.processEnvironment].every(
-          (environment) => !Object.keys(environment ?? {}).some(isAutoCompactOverrideName),
-        )
-          ? resolveContextLimit(ANTIGRAVITY_PROVIDER)
-          : undefined;
-      let honorsContextLimit = false;
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
           options.makeRuntime({
             ...input,
             // The Interrogate guard blocks edits without it, and a thread may have no T3 MCP session.
-            ...(threadId === undefined && contextLimit === undefined
+            ...(threadId === undefined
               ? {}
               : {
-                  processEnvironment: {
-                    ...input.processEnvironment,
-                    ...(threadId === undefined ? {} : { T3CODE_THREAD_ID: threadId }),
-                    ...(contextLimit === undefined
-                      ? {}
-                      : { [ANTIGRAVITY_AUTO_COMPACT_OVERRIDE]: String(contextLimit) }),
-                  },
+                  processEnvironment: { ...input.processEnvironment, T3CODE_THREAD_ID: threadId },
                 }),
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
@@ -331,7 +309,6 @@ export function makeAntigravityAcpAdapterFlavor(
       }).pipe(Effect.andThen(runtime.cancel));
       return {
         ...runtime,
-        autoCompactThreshold: () => (honorsContextLimit ? contextLimit : undefined),
         handleReadTextFile: (handler) =>
           runtime.handleReadTextFile((request, context) =>
             handler(request, context).pipe(
@@ -502,11 +479,7 @@ export function makeAntigravityAcpAdapterFlavor(
                 errorMessage: "The Antigravity session belongs to another workspace.",
               });
             }
-            const started = yield* runtime.start();
-            honorsContextLimit = antigravityHonorsAutoCompactOverride(
-              started.initializeResult.agentInfo?.version,
-            );
-            return started;
+            return yield* runtime.start();
           },
           Effect.tap(
             (started) =>

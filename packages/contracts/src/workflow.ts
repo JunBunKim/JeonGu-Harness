@@ -1,13 +1,7 @@
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import {
-  EnvironmentId,
-  NonNegativeInt,
-  ProjectId,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "./baseSchemas.ts";
+import { EnvironmentId, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
 import { ProviderOptionSelection } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
@@ -347,23 +341,10 @@ export const WorkflowListByTagInput = Schema.Struct({
 });
 export type WorkflowListByTagInput = typeof WorkflowListByTagInput.Type;
 
-export const WorkflowRolloverMarker = Schema.Struct({
-  runId: Schema.String,
-  threadId: Schema.String,
-  epoch: Schema.Number,
-  triggerTokens: Schema.Number,
-  thresholdTokens: Schema.Number,
-  createdAt: Schema.String,
-});
-export type WorkflowRolloverMarker = typeof WorkflowRolloverMarker.Type;
-
 export const WorkflowListByTagResult = Schema.Struct({
   runs: Schema.Array(WorkflowRun),
   questions: Schema.Array(WorkflowOpenQuestion),
   nextCursor: Schema.NullOr(Schema.String),
-  rollovers: Schema.optional(Schema.Array(WorkflowRolloverMarker)),
-  rolloversTruncated: Schema.optional(Schema.Boolean),
-  rolloverGaps: Schema.optional(NonNegativeInt),
 });
 export type WorkflowListByTagResult = typeof WorkflowListByTagResult.Type;
 

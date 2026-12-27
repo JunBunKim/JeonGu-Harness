@@ -62,10 +62,6 @@ import {
 import { withTurnStartLeases, withTurnStartReservation } from "../workspace/workspaceLease.ts";
 import { projectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
-import {
-  evaluateTurnBoundaryRollover,
-  type RecordRolloverEpochInput,
-} from "../jeongu/ContextRolloverService.ts";
 import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
 import { buildSetupConsultationBrief } from "../jeongu/setupConsultationBrief.ts";
 import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
@@ -985,7 +981,7 @@ export const layer: Layer.Layer<
         providerThreadId: providerThread.id,
       };
       const enabled = serverSettings.getSettings.pipe(
-        Effect.map(BackgroundCompactionService.isBackgroundCompactionAllowed),
+        Effect.map((settings) => settings.backgroundCompactionEnabled),
         Effect.orElseSucceed(() => false),
       );
       // A delivery still pending on the source is settled by a turn on the source; moving now
@@ -2748,14 +2744,8 @@ export const layer: Layer.Layer<
       let resumedHandoffContext: ReturnType<typeof handoffContextForThread> | undefined;
       let portableForkFallback: OrchestrationV2ContextHandoff | undefined;
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
-      let rollover:
-        | { events: OrchestrationV2DomainEvent[]; epoch: RecordRolloverEpochInput }
-        | undefined;
-      let forgetReplacementOnExit = true;
       // The summary handoff, its transfer and the item showing it, for a turn moved to a fresh session.
-      const recoveryRecords = Effect.fn("ProviderTurnStartService.recoveryRecords")(function* (
-        rollover?: { readonly triggerTokens: number; readonly thresholdTokens: number } | undefined,
-      ) {
+      const recoveryRecords = Effect.fn("ProviderTurnStartService.recoveryRecords")(function* () {
         if (rewoundHandoff !== undefined)
           return { handoff: rewoundHandoff, turnItem: undefined, events: [] };
         const recovery = yield* recoveryHandoff;
@@ -2790,7 +2780,7 @@ export const layer: Layer.Layer<
             placement: "run_start",
           }),
           status: "completed",
-          title: rollover === undefined ? "Recovered context" : "Context rolled over",
+          title: "Recovered context",
           startedAt: createdAt,
           completedAt: createdAt,
           updatedAt: createdAt,
@@ -2804,7 +2794,6 @@ export const layer: Layer.Layer<
           toModel: run.modelSelection.model,
           strategy: handoff.strategy,
           summary: handoff.summaryText,
-          ...(rollover === undefined ? {} : { rollover }),
         };
         const events: Array<OrchestrationV2DomainEvent> = [
           {
@@ -3166,47 +3155,10 @@ export const layer: Layer.Layer<
             retryRunId: run.id,
           });
         }
-        const rolloverEnabled =
-          !uncertainDelivery &&
-          !rejectedHistory &&
-          !nativeSessionLacksKeptTurns &&
-          run.restartContinuationOfRunId === undefined &&
-          (yield* serverSettings.getSettings.pipe(
-            Effect.map((s) => s.nativeContextRollover),
-            Effect.orElseSucceed(() => false),
-          )) &&
-          // Turning rollover on leaves an open session with its provider's limit until it restarts.
-          !(
-            providerThread.nativeThreadRef?.nativeId != null &&
-            (yield* (
-              session.hasProviderContextLimit?.(providerThread.nativeThreadRef.nativeId) ??
-              Effect.succeed(false)
-            ))
-          );
-        const rolloverUsage = rolloverEnabled
-          ? latestNativeContextUsage(projection, providerThread)
-          : undefined;
-        const rolloverCandidate = evaluateTurnBoundaryRollover({
-          enabled: rolloverEnabled,
-          driver: session.driver,
-          usedTokens: rolloverUsage?.usage.usedTokens,
-          modelContextWindow:
-            rolloverUsage === undefined
-              ? undefined
-              : (session.getModelContextWindow?.(run.modelSelection, resolvedRuntimePolicy.cwd) ??
-                rolloverUsage.usage.maxTokens ??
-                providerThread.contextUsage?.maxTokens),
-        });
-        const nativeContextRollover =
-          rolloverCandidate.shouldRollover && !(yield* hasPendingWork(providerThread))
-            ? rolloverCandidate
-            : undefined;
-        const triggerNativeRollover = nativeContextRollover !== undefined;
         const resumed = yield* Effect.result(
           uncertainDelivery ||
             (nativeSessionLacksKeptTurns && !nativeSessionUnprompted) ||
-            rejectedHistory ||
-            triggerNativeRollover
+            rejectedHistory
             ? Effect.fail(
                 new ProviderAdapter.ProviderAdapterTurnStartError({
                   driver: session.driver,
@@ -3217,9 +3169,7 @@ export const layer: Layer.Layer<
                     ? "Uncertain native history injection"
                     : nativeSessionLacksKeptTurns
                       ? "Native session holds none of the kept conversation"
-                      : rejectedHistory
-                        ? "Rejected native history"
-                        : "Turn-boundary native context rollover",
+                      : "Rejected native history",
                 }),
               )
             : session.resumeThread({
@@ -3308,16 +3258,10 @@ export const layer: Layer.Layer<
               ? "native_session_lacks_kept_turns"
               : rejectedHistory
                 ? "rejected_native_history"
-                : triggerNativeRollover
-                  ? "native_context_rollover"
-                  : resumed._tag === "Success"
-                    ? "handoff_budget_exhausted"
-                    : "resume_failed",
-          errorTag: triggerNativeRollover
-            ? "NativeContextRollover"
-            : resumed._tag === "Failure"
-              ? resumed.failure._tag
-              : "ContextHandoffBudgetError",
+                : resumed._tag === "Success"
+                  ? "handoff_budget_exhausted"
+                  : "resume_failed",
+          errorTag: resumed._tag === "Failure" ? resumed.failure._tag : "ContextHandoffBudgetError",
         });
         // Until a replacement starts, a retry must not resume or prompt the abandoned native
         // session, even when opening the replacement fails (an initialize timeout).
@@ -3342,15 +3286,14 @@ export const layer: Layer.Layer<
           });
           if (!abandoned.committed) return undefined;
         }
-        const loadKey = {
+        yield* providerSessions.forgetLoadedProviderThread({
           providerSessionId: session.providerSessionId,
           threadId: projection.thread.id,
           providerThread,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
-        };
-        yield* providerSessions.forgetLoadedProviderThread(loadKey);
-        const loadReplacement = loadFromProvider(
+        });
+        const replacement = yield* loadFromProvider(
           session.ensureThread({
             threadId: projection.thread.id,
             title: projection.thread.title,
@@ -3360,20 +3303,11 @@ export const layer: Layer.Layer<
             // Clear the native ref to force a fresh session while preserving row identity.
             existingProviderThread: { ...providerThread, nativeThreadRef: null },
             // A fresh session that never loaded the broken history needs no replacement.
-            ...(opensFreshSession && resumed._tag === "Failure" && !triggerNativeRollover
+            ...(opensFreshSession && resumed._tag === "Failure"
               ? {}
               : { forceNewNativeThread: true }),
           }),
         );
-        const forget = (thread: OrchestrationV2ProviderThread) =>
-          providerSessions.forgetLoadedProviderThread({ ...loadKey, providerThread: thread });
-        const replacement = yield* triggerNativeRollover
-          ? Effect.acquireRelease(
-              loadReplacement,
-              (loaded) => (loaded && forgetReplacementOnExit ? forget(loaded) : Effect.void),
-              { interruptible: true },
-            )
-          : loadReplacement;
         if (replacement === undefined) return undefined;
         if (
           replacement.nativeThreadRef?.nativeId != null &&
@@ -3382,8 +3316,13 @@ export const layer: Layer.Layer<
         ) {
           // Never retried. Forget the load first, or the next turn would skip resume and start on
           // the reused session without this error or the recovery handoff.
-          yield* forget(replacement);
-          forgetReplacementOnExit = false;
+          yield* providerSessions.forgetLoadedProviderThread({
+            providerSessionId: session.providerSessionId,
+            threadId: projection.thread.id,
+            providerThread: replacement,
+            modelSelection: run.modelSelection,
+            runtimePolicy: resolvedRuntimePolicy,
+          });
           yield* settleStartFailure({
             signal: "provider-thread-load-failure",
             title: "Provider turn failed to start",
@@ -3399,53 +3338,15 @@ export const layer: Layer.Layer<
           handoff,
           turnItem: handoffTurnItem,
           events: recoveryEventList,
-        } = yield* recoveryRecords(
-          nativeContextRollover === undefined
-            ? undefined
-            : {
-                triggerTokens: nativeContextRollover.triggerTokens,
-                thresholdTokens: nativeContextRollover.thresholdTokens,
-              },
-        );
-        const recovery = {
+        } = yield* recoveryRecords();
+        const replacementWrite = yield* eventSink.writeIfRunCurrent({
           threadId: projection.thread.id,
           runId: run.id,
           activeAttemptId: attempt.id,
-          expectedStatus: "starting" as const,
+          expectedStatus: "starting",
           events: recoveryEventList,
-        };
-        if (nativeContextRollover === undefined) {
-          if (!(yield* eventSink.writeIfRunCurrent(recovery)).committed) return undefined;
-        } else {
-          const prevId = providerThread.nativeThreadRef?.nativeId ?? null;
-          const nextId = replacement.nativeThreadRef?.nativeId ?? null;
-          const cwd = resolvedRuntimePolicy.cwd;
-          rollover = {
-            events: recovery.events,
-            epoch: {
-              threadId: projection.thread.id,
-              providerThreadId: providerThread.id,
-              previousNativeThreadId: prevId,
-              newNativeThreadId: nextId,
-              triggerTokens: nativeContextRollover.triggerTokens,
-              thresholdTokens: nativeContextRollover.thresholdTokens,
-              threadRunId: run.id,
-              integrity:
-                prevId !== null && nextId !== null && cwd !== null
-                  ? {
-                      sourceWorkspacePath: cwd,
-                      targetWorkspacePath: cwd,
-                      sourceRuntimeMode: projection.thread.runtimeMode,
-                      targetRuntimeMode: projection.thread.runtimeMode,
-                      sourceInteractionMode: projection.thread.interactionMode,
-                      targetInteractionMode: projection.thread.interactionMode,
-                      senderThreadId: prevId,
-                      recipientThreadId: nextId,
-                    }
-                  : undefined,
-            },
-          };
-        }
+        });
+        if (!replacementWrite.committed) return undefined;
         effectiveHandoffs = withRecoveryHandoff(handoff);
         resumeFellBack = true;
         recoveryTurnItem = handoffTurnItem;
@@ -3751,19 +3652,11 @@ export const layer: Layer.Layer<
         activeAttemptId: attempt.id,
         expectedStatus: "starting",
         loadedFromBackgroundTasks: providerThread.pendingBackgroundTasks ?? [],
-        events: rollover ? [...rollover.events, ...events] : events,
-        ...(rollover && {
-          rolloverEpoch: rollover.epoch,
-          unlessInterruptRequested: {
-            requestId: idAllocator.derive.runSignalTurnItem({ runId, signal: "interrupt-request" }),
-            resultId: idAllocator.derive.runSignalTurnItem({ runId, signal: "interrupt-result" }),
-          },
-        }),
+        events,
       });
       if (!runningWrite.committed) {
         return;
       }
-      forgetReplacementOnExit = false;
       // The write merged in what an older run stored since this run read the thread.
       const [pendingBackgroundTasks] = runningWrite.storedEvents.flatMap(({ event }) =>
         event.type === "provider-thread.updated" ? [event.payload.pendingBackgroundTasks] : [],

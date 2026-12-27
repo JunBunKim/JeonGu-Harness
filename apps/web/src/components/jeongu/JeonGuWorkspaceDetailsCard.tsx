@@ -19,7 +19,6 @@ import {
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
 import type { ProjectScript } from "@t3tools/contracts/project";
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
@@ -462,13 +461,7 @@ export interface JeonGuWorkspaceDetails {
   readonly checkoutLock?: string | null;
   readonly preferred?: readonly QuotaPreference[];
   /** Only for an inspected live thread. */
-  readonly context?:
-    | {
-        readonly usage: ContextWindowSnapshot;
-        readonly providerInstanceId: ProviderInstanceId;
-      }
-    | null
-    | undefined;
+  readonly context?: ContextWindowSnapshot | null | undefined;
   /** Runs a script in the page's terminal drawer; without it scripts can only be edited. */
   readonly onRunScript?: ((script: ProjectScript) => void) | undefined;
   /** Opens the checkout's diff. */
@@ -517,7 +510,7 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
         />
       ),
       context: environmentId !== null && p.context && visible.context && (
-        <ThreadDetailsContext environmentId={environmentId} {...p.context} />
+        <ThreadDetailsContext usage={p.context} />
       ),
       machineLoad: environmentId !== null && visible.machineLoad && (
         <ThreadDetailsMachineLoad environmentId={environmentId} />

@@ -12,126 +12,28 @@ import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 
 const thread = Thread.ref("atomic");
-const original = `native:codex:${thread}`;
 const finish = Story.emit(Provider.turnCompleted(thread));
 const send = (text: string) => Story.when(Thread.send(thread, text));
-const rollovers = (count: number) =>
-  Story.projection(thread, (p) => {
-    assert.lengthOf(p.contextHandoffs, count);
-    assert.lengthOf(p.contextTransfers, count);
-    const dividers = p.turnItems.filter((item) => item.type === "handoff");
-    assert.lengthOf(dividers, count);
-    assert.isTrue(dividers.every((item) => item.rollover !== undefined));
-    if (count === 0) {
-      assert.equal(p.providerThreads[0]?.nativeThreadRef?.nativeId, original);
-      assert.isNull(p.runs.at(-1)?.startedAt);
-    }
-  });
 const layerRolePolicies = WorkflowRolePolicyStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provideMerge(NodeServices.layer),
 );
-const story = (sql: SqlClient.SqlClient, name: string) =>
-  Story.make({
-    name,
-    databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
-    providers: { codex: { supportsFreshNativeThread: true, scriptResumeThread: true } },
-    settings: { nativeContextRollover: true },
-  });
-
-it.effect.each(["retry", "exhaust"])(
-  "rolls back an epoch insert failure after replacement load: %s",
-  (mode) =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`CREATE TEMP TRIGGER reject_epoch BEFORE INSERT ON jeongu_rollover_epochs
-        WHEN NEW.new_native_thread_id LIKE '%:epoch-1'
-        BEGIN SELECT RAISE(ABORT, 'injected epoch failure'); END`;
-      yield* sql`CREATE TEMP TRIGGER reject_running AFTER UPDATE ON orchestration_v2_projection_runs
-        WHEN NEW.status = 'running' AND EXISTS (SELECT 1 FROM jeongu_rollover_epochs WHERE trigger_tokens = 240000)
-        BEGIN SELECT RAISE(ABORT, 'injected running failure'); END`;
-      const highUsage = (usedTokens: number) =>
-        Story.emit(Provider.contextUsage(thread, { usedTokens, maxTokens: 400000 }));
-      const retry = mode === "retry";
-      yield* story(sql, mode)(
-        Story.runningTurn(thread, "One"),
-        highUsage(retry ? 210000 : 240000),
-        finish,
-        send("Two"),
-        rollovers(0),
-        Story.events(thread, (events) =>
-          assert.isFalse(events.some((e) => e.type.startsWith("context-"))),
-        ),
-        Story.runs(thread, ["completed", "starting"]),
-        Story.advance(100),
-        ...(retry
-          ? [
-              Story.turnStarts(thread, /Two/),
-              highUsage(220000),
-              finish,
-              send("Three"),
-              Story.turnStarts(thread, /Three/),
-              finish,
-              Story.runs(thread, ["completed", "completed", "completed"]),
-              rollovers(2),
-            ]
-          : [
-              ...[200, 400, 800].map(Story.advance),
-              Story.runs(thread, ["completed", "failed"]),
-              rollovers(0),
-            ]),
-      );
-      const second = `${original}:epoch-2`;
-      assert.deepEqual(
-        yield* sql`SELECT epoch, previous_native_thread_id AS prev,
-      new_native_thread_id AS next, trigger_tokens AS tokens FROM jeongu_rollover_epochs ORDER BY epoch`,
-        retry
-          ? [
-              { epoch: 1, prev: original, next: second, tokens: 210000 },
-              { epoch: 2, prev: second, next: `${original}:epoch-3`, tokens: 220000 },
-            ]
-          : [],
-      );
-      if (retry) return;
-      yield* story(sql, "interrupt")(
-        send("Retry"),
-        Story.runs(thread, ["completed", "failed", "starting"]),
-        Story.when(Thread.stop(thread)),
-        Story.runs(thread, ["completed", "failed", "interrupted"]),
-        rollovers(0),
-      );
-      yield* sql`DROP TRIGGER reject_epoch`;
-      yield* sql`DROP TRIGGER reject_running`;
-      yield* story(sql, "restart")(
-        send("Resume"),
-        Story.turnStarts(thread, /Resume/),
-        finish,
-        rollovers(1),
-      );
-      assert.deepEqual(yield* sql`SELECT epoch FROM jeongu_rollover_epochs`, [{ epoch: 1 }]);
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect("recovers a failed resume without a rollover epoch", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* story(sql, "generic")(
-      Story.runningTurn(thread, "One"),
-      finish,
-      Story.emit(Provider.streamEnded(thread)),
-      send("Two"),
-      Story.call(Provider.resumeThread, { threadId: thread }),
-      Story.fail(
-        Provider.resumeThread,
-        ({ driver }) =>
-          new ProviderAdapter.ProviderAdapterProtocolError({ driver, detail: "lost session" }),
-      ),
-      Story.turnStarts(thread, /Two/),
-      finish,
-      Story.projection(thread, (p) => assert.lengthOf(p.contextHandoffs, 1)),
-    );
-    assert.isEmpty(yield* sql`SELECT epoch FROM jeongu_rollover_epochs`);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+it.effect("recovers a failed resume in a fresh session", () =>
+  Story.make({ name: "generic", providers: { codex: { scriptResumeThread: true } } })(
+    Story.runningTurn(thread, "One"),
+    finish,
+    Story.emit(Provider.streamEnded(thread)),
+    send("Two"),
+    Story.call(Provider.resumeThread, { threadId: thread }),
+    Story.fail(
+      Provider.resumeThread,
+      ({ driver }) =>
+        new ProviderAdapter.ProviderAdapterProtocolError({ driver, detail: "lost session" }),
+    ),
+    Story.turnStarts(thread, /Two/),
+    finish,
+    Story.projection(thread, (p) => assert.lengthOf(p.contextHandoffs, 1)),
+  ),
 );
 
 it.effect("briefs a setup consultation's agent and adds nothing to an ordinary turn", () =>
@@ -157,7 +59,10 @@ it.effect("briefs a setup consultation's agent and adds nothing to an ordinary t
       Story.emit(Provider.turnRunning(thread)),
     ];
     const sql = yield* SqlClient.SqlClient;
-    yield* story(sql, "setup-brief")(
+    yield* Story.make({
+      name: "setup-brief",
+      databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+    })(
       ...started(
         setup,
         /^<setup_architect>(?![\s\S]*1B2a1B2)[\s\S]*t3_propose_team_settings[\s\S]*PAUSE all posting[\s\S]*Plan my team$/,

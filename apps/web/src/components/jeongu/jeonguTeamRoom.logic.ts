@@ -1,7 +1,6 @@
 import type {
   WorkflowListByTagResult,
   WorkflowQuestion,
-  WorkflowRolloverMarker,
   WorkflowRun,
   WorkflowRunDetail,
   WorkflowRunsSnapshot,
@@ -39,21 +38,16 @@ export function mergeTaggedPages(
     }
   }
   const qByKey = new Map<string, WorkflowQuestion>();
-  const rolloversByKey = new Map<string, WorkflowRolloverMarker>();
   for (const [idx, page] of pages.entries()) {
     for (const q of page.questions) {
       const owner = runsById.get(q.runId);
       if (owner?.idx !== idx || owner.run.endedAt !== null) continue;
       qByKey.set(`${q.runId}:${q.name}:${q.askedAt}`, q);
     }
-    for (const m of page.rollovers ?? []) {
-      if (runsById.has(m.runId)) rolloversByKey.set(`${m.threadId}:${m.epoch}`, m);
-    }
   }
   return {
     runs: [...runsById.values()].map((e) => e.run),
     questions: [...qByKey.values()],
-    rollovers: [...rolloversByKey.values()],
     nextCursor,
   };
 }
@@ -150,39 +144,8 @@ export const mergeRoomRunsWithLive = (
     questions: [...qByKey.values()].toSorted(
       (a, b) => byTime(a.askedAt, b.askedAt) || byText(a.runId, b.runId) || byText(a.name, b.name),
     ),
-    rollovers: page?.rollovers ?? [],
     staleRunIds,
   };
-};
-
-export type RoomTimelineItem = { readonly key: string; readonly at: string } & (
-  | { readonly kind: "run"; readonly run: WorkflowRun }
-  | { readonly kind: "rollover"; readonly marker: WorkflowRolloverMarker }
-);
-
-export const buildRoomTimeline = (
-  runs: ReadonlyArray<WorkflowRun>,
-  rollovers: ReadonlyArray<WorkflowRolloverMarker>,
-  seenRolloverKeys?: ReadonlySet<string>,
-): RoomTimelineItem[] => {
-  const items: RoomTimelineItem[] = runs.map((run) => ({
-    kind: "run",
-    key: `run:${run.runId}`,
-    at: run.startedAt,
-    run,
-  }));
-  const seen = new Set(seenRolloverKeys);
-  for (const marker of rollovers) {
-    const key = `rollover:${marker.threadId}:${marker.epoch}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    items.push({ kind: "rollover", key, at: marker.createdAt, marker });
-  }
-  return items.toSorted(
-    (a, b) =>
-      byTime(b.at, a.at) ||
-      (a.kind === b.kind ? byText(a.key, b.key) : a.kind === "rollover" ? -1 : 1),
-  );
 };
 
 export const summarizeRoomHolds = (

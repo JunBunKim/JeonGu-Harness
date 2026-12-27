@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
   ServerProviderUsageWindow,
   UsageLimitSourceSnapshots,
@@ -27,11 +27,7 @@ import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
-import {
-  EMPTY_SERVER_PROVIDERS,
-  providersIgnoringCheckedAtAtom,
-  serverEnvironment,
-} from "../../state/server";
+import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
@@ -46,11 +42,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
 import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
-import {
-  formatContextWindowCompactionMessage,
-  formatContextWindowRolloverMessage,
-  resolveContextWindowThreshold,
-} from "./compaction.logic";
+import { formatContextWindowCompactionMessage } from "./compaction.logic";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
@@ -353,48 +345,22 @@ function UsageAccessRow({
   );
 }
 
-/** The thread's context window. The bar fills as context is used; the tick marks compaction or rollover. */
-export function ThreadDetailsContext({
-  environmentId,
-  providerInstanceId,
-  driver,
-  usage,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly providerInstanceId?: ProviderInstanceId | null | undefined;
-  readonly driver?: ProviderDriverKind | undefined;
-  readonly usage: ContextWindowSnapshot;
-}) {
-  const nativeContextRollover = useAtomValue(
-    serverEnvironment.settingsValueAtom(environmentId),
-    (settings) => settings?.nativeContextRollover ?? false,
-  );
-  const resolvedDriver =
-    useAtomValue(providersIgnoringCheckedAtAtom(environmentId), (providers) =>
-      providerInstanceId
-        ? providers.find((provider) => provider.instanceId === providerInstanceId)?.driver
-        : undefined,
-    ) ?? driver;
-  const gt = useGT();
-  const m = useMessages();
-  const locale = useFormattingLocale();
+/** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
+export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowSnapshot }) {
   const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
   const used =
     maxTokens !== null && usage.usedPercentage !== null
       ? Math.round(Math.max(0, Math.min(100, usage.usedPercentage)))
       : null;
-  const resolvedThreshold = resolveContextWindowThreshold({
-    autoCompactThreshold: usage.autoCompactThreshold,
-    nativeContextRollover,
-    driver: resolvedDriver,
-    maxTokens,
-  });
-  const threshold = resolvedThreshold?.threshold ?? null;
+  const threshold = usage.autoCompactThreshold ?? null;
   const { inputTokens = null, cachedInputTokens = null, outputTokens = null } = usage;
   const tick =
     maxTokens !== null && threshold !== null && threshold > 0 && threshold < maxTokens
       ? (threshold / maxTokens) * 100
       : null;
+  const gt = useGT();
+  const m = useMessages();
+  const locale = useFormattingLocale();
   const usedTokens = formatContextWindowTokens(usage.usedTokens, locale);
   // NVDA splits browse mode lines at 100 characters, so the spoken details stay shorter than the tooltip.
   const description = [
@@ -412,13 +378,11 @@ export function ThreadDetailsContext({
     outputTokens !== null
       ? gt`Output: ${{ tokens: formatContextWindowTokens(outputTokens, locale) }}`
       : null,
-    resolvedThreshold === null
-      ? null
-      : resolvedThreshold.kind === "rollover"
-        ? formatContextWindowRolloverMessage(resolvedThreshold.threshold, m, locale)
-        : gt({
-            context: "token count at which the context is compacted automatically",
-          })`Compacts at ${{ tokens: formatContextWindowTokens(resolvedThreshold.threshold, locale) }}`,
+    threshold !== null && threshold > 0
+      ? gt({
+          context: "token count at which the context is compacted automatically",
+        })`Compacts at ${{ tokens: formatContextWindowTokens(threshold, locale) }}`
+      : null,
   ].filter((detail) => detail !== null);
   return (
     <ThreadDetailsSection
@@ -465,11 +429,9 @@ export function ThreadDetailsContext({
                   {gt`Output: ${{ tokens: outputTokens.toLocaleString(locale) }}`}
                 </span>
               ) : null}
-              {resolvedThreshold !== null ? (
+              {threshold !== null && threshold > 0 ? (
                 <span className="text-muted-foreground">
-                  {resolvedThreshold.kind === "rollover"
-                    ? formatContextWindowRolloverMessage(resolvedThreshold.threshold, m, locale)
-                    : formatContextWindowCompactionMessage(resolvedThreshold.threshold, m, locale)}
+                  {formatContextWindowCompactionMessage(threshold, m, locale)}
                 </span>
               ) : null}
             </>

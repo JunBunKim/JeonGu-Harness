@@ -10,11 +10,7 @@ import {
 import { OrchestrationV2ProviderTurnTokenUsage } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Schema from "effect/Schema";
-import {
-  formatContextWindowCompactionMessage,
-  formatContextWindowRolloverMessage,
-  resolveContextWindowThreshold,
-} from "../components/chat/compaction.logic";
+import { formatContextWindowCompactionMessage } from "../components/chat/compaction.logic";
 import * as DateTime from "effect/DateTime";
 import { makeThreadProjectionFixture } from "../test-fixtures";
 import { formatContextWindowTokens } from "./contextWindow";
@@ -116,33 +112,6 @@ describe("live provider-turn usage (#8144)", () => {
     expect(snapshot?.autoCompactThreshold).toBe(150_000);
     expect(formatContextWindowCompactionMessage(snapshot?.autoCompactThreshold)).toBe(
       "Compacts automatically at about 150,000 tokens.",
-    );
-    expect(
-      resolveContextWindowThreshold({
-        autoCompactThreshold: snapshot?.autoCompactThreshold,
-        nativeContextRollover: false,
-        driver: "claudeAgent",
-        maxTokens: 1_000_000,
-      }),
-    ).toEqual({ kind: "compaction", threshold: 150_000 });
-    expect(
-      resolveContextWindowThreshold({
-        autoCompactThreshold: snapshot?.autoCompactThreshold,
-        nativeContextRollover: true,
-        driver: "claudeAgent",
-        maxTokens: 1_000_000,
-      }),
-    ).toEqual({ kind: "rollover", threshold: 300_000 });
-    expect(
-      resolveContextWindowThreshold({
-        autoCompactThreshold: snapshot?.autoCompactThreshold,
-        nativeContextRollover: true,
-        driver: "codex",
-        maxTokens: 200_000,
-      }),
-    ).toEqual({ kind: "rollover", threshold: 150_000 });
-    expect(formatContextWindowRolloverMessage(300_000)).toBe(
-      "Rolls over cleanly at about 300,000 tokens.",
     );
   });
 });

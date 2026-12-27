@@ -6,7 +6,6 @@ import { assert, describe, it } from "@effect/vitest";
 import { ProjectId, ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { ServerSettings } from "@t3tools/contracts/settings";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Quiescence from "@t3tools/shared/Quiescence";
@@ -17,16 +16,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
-import * as Schema from "effect/Schema";
-import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../src/config.ts";
 import * as InterrogateHook from "../src/jeongu/antigravityInterrogateHook.ts";
 import { INTERROGATE_DENY_MESSAGE } from "../src/jeongu/interrogatePolicy.ts";
 import * as JeonGuModeStore from "../src/jeongu/JeonGuModeStore.ts";
-import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
 import { ThreadWorktreeRestore } from "../src/workspace/restoreMissingWorktree.ts";
-import { readLatestRolloverEpoch } from "../testkit/RolloverEpoch.ts";
 import {
   Provider,
   type Steps,
@@ -35,8 +30,6 @@ import {
   type StoryProviderConfig,
   Thread,
 } from "../testkit/story/Story.ts";
-
-const decodeServerSettings = Schema.decodeEffect(ServerSettings);
 
 describe("Spec: Provider turn startup", () => {
   const story = Story.make({
@@ -713,89 +706,32 @@ describe("Regressions: Provider turn startup", () => {
     );
   });
 
-  it.effect.each([true, false])(
-    "gates background compaction and turn-boundary rollover by nativeContextRollover = %s (default false)",
-    (nativeContextRollover) =>
-      Effect.gen(function* () {
-        assert.isFalse((yield* decodeServerSettings({})).nativeContextRollover);
-
-        const sql = yield* SqlClient.SqlClient;
-        const thread = Thread.ref(`rollover-readiness-${nativeContextRollover}`);
-        const initialNativeId = `native:codex:${thread}`;
-        const rolledNativeId = `${initialNativeId}:epoch-1`;
-        const rolloverStory = Story.make({
-          name: `rollover-readiness-${nativeContextRollover}`,
-          databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
-          providers: {
-            codex: {
-              driver: "codex",
-              scriptOpenSession: true,
-              prepareCompaction: true,
-              supportsFreshNativeThread: true,
-            },
-          },
-          settings: { backgroundCompactionEnabled: true, nativeContextRollover },
-        });
-
-        yield* rolloverStory(
-          Story.when(Thread.create(thread)),
-          Story.when(Thread.send(thread, "Turn one")),
-          Story.call(Provider.openSession, {
-            threadId: thread,
-            backgroundCompactionAllowed: !nativeContextRollover,
-            providerContextLimit: !nativeContextRollover,
-          }),
-          Story.succeed(Provider.openSession),
-          Story.turnStarts(thread, "Turn one"),
-          Story.emit(Provider.noWait(Provider.usageTicks(thread, 181_960, 80, 280_000))),
-          Story.emit(Provider.turnCompleted(thread)),
-          Story.runs(thread, ["completed"]),
-          Story.events(thread, (events) => {
-            const stored = events.flatMap((event) =>
-              event.type === "provider-turn.updated" &&
-              event.payload.status === "running" &&
-              event.payload.tokenUsage
-                ? [event.payload.tokenUsage.usedTokens]
-                : [],
-            );
-            assert.deepStrictEqual(
-              stored,
-              nativeContextRollover ? [181_960, 182_039] : [181_960, 182_000, 182_039],
-            );
-          }),
-
-          Story.when(Thread.send(thread, "Turn two")),
-          Story.turnStarts(thread, nativeContextRollover ? /Turn two/ : "Turn two"),
-          Story.emit(Provider.turnCompleted(thread)),
-          Story.projection(thread, ({ providerThreads, turnItems }) => {
-            assert.equal(
-              providerThreads[0]?.nativeThreadRef?.nativeId,
-              nativeContextRollover ? rolledNativeId : initialNativeId,
-            );
-            const rolloverHandoff = turnItems.find((item) => item.type === "handoff");
-            assert.deepStrictEqual(
-              rolloverHandoff?.type === "handoff" ? rolloverHandoff.rollover : undefined,
-              nativeContextRollover
-                ? { triggerTokens: 182_039, thresholdTokens: 180_000 }
-                : undefined,
-            );
-          }),
-        );
-
-        const epoch = yield* readLatestRolloverEpoch(thread);
-        if (nativeContextRollover) {
-          assert.isNotNull(epoch);
-          assert.equal(epoch?.epoch, 1);
-          assert.equal(epoch?.previousNativeThreadId, initialNativeId);
-          assert.equal(epoch?.newNativeThreadId, rolledNativeId);
-          assert.equal(epoch?.triggerTokens, 182_039);
-          assert.equal(epoch?.thresholdTokens, 180_000);
-          assert.isTrue(epoch?.handoffVerified);
-        } else {
-          assert.isNull(epoch);
-        }
-      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-  );
+  it.effect("keeps a thread with a large context in one session", () => {
+    const thread = Thread.ref("large-context");
+    return Story.make({
+      name: "large-context",
+      providers: { codex: { scriptOpenSession: true, prepareCompaction: true } },
+      settings: { backgroundCompactionEnabled: true },
+    })(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "Turn one")),
+      Story.call(Provider.openSession, {
+        threadId: thread,
+        backgroundCompactionAllowed: true,
+      }),
+      Story.succeed(Provider.openSession),
+      Story.turnStarts(thread, "Turn one"),
+      Story.emit(Provider.contextUsage(thread, { usedTokens: 300_000, maxTokens: 400_000 })),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.send(thread, "Turn two")),
+      Story.turnStarts(thread, "Turn two"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.projection(thread, ({ providerThreads, contextHandoffs }) => {
+        assert.equal(providerThreads[0]?.nativeThreadRef?.nativeId, `native:codex:${thread}`);
+        assert.isEmpty(contextHandoffs);
+      }),
+    );
+  });
 
   it.effect("[#59206] Codex does not get another thread's full message as user input", () => {
     const thread = Thread.ref("inter-thread-receiver");
@@ -820,84 +756,6 @@ describe("Regressions: Provider turn startup", () => {
       ),
     );
   });
-
-  it.effect(
-    "rolls over Antigravity at >= 200K tokens and does not falsely re-trigger from stale prior-epoch usage",
-    () =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const thread = Thread.ref("rollover-antigravity-epoch");
-        const initialNativeId = `native:antigravity:${thread}`;
-        const rolledNativeId = `${initialNativeId}:epoch-1`;
-        const agyStory = Story.make({
-          name: "rollover-antigravity-epoch",
-          databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
-          providers: {
-            antigravity: {
-              driver: "antigravity",
-              supportsFreshNativeThread: true,
-            },
-            claudeAgent: {
-              driver: "claudeAgent",
-              supportsFreshNativeThread: true,
-              keepsProviderContextLimit: true,
-            },
-          },
-          settings: { nativeContextRollover: true },
-        });
-        const limited = Thread.ref("rollover-provider-limit");
-
-        yield* agyStory(
-          Story.when(Thread.create(thread)),
-          Story.when(Thread.send(thread, "Turn one")),
-          Story.turnStarts(thread, "Turn one"),
-          Story.emit(Provider.contextUsage(thread, { usedTokens: 227_000, maxTokens: 1_048_576 })),
-          Story.emit(Provider.turnCompleted(thread)),
-          Story.runs(thread, ["completed"]),
-
-          Story.when(Thread.send(thread, "Turn two")),
-          Story.turnStarts(thread, /Turn two/),
-          Story.emit(Provider.turnCompleted(thread)),
-          Story.projection(thread, ({ providerThreads }) => {
-            assert.equal(providerThreads[0]?.nativeThreadRef?.nativeId, rolledNativeId);
-            assert.isNull(providerThreads[0]?.contextUsage);
-          }),
-
-          Story.when(Thread.send(thread, "Turn three")),
-          Story.turnStarts(thread, "Turn three"),
-          Story.emit(Provider.turnCompleted(thread)),
-          Story.projection(thread, ({ providerThreads }) => {
-            assert.equal(providerThreads[0]?.nativeThreadRef?.nativeId, rolledNativeId);
-          }),
-
-          // A session whose provider already compacts at the limit is never rolled over as well.
-          Story.when(
-            Thread.create(limited, {
-              modelSelection: {
-                instanceId: ProviderInstanceId.make("claudeAgent"),
-                model: "claude-opus-5-6",
-              },
-            }),
-          ),
-          Story.when(Thread.send(limited, "Turn one")),
-          Story.turnStarts(limited, "Turn one"),
-          Story.emit(Provider.contextUsage(limited, { usedTokens: 400_000, maxTokens: 1_000_000 })),
-          Story.emit(Provider.turnCompleted(limited)),
-          Story.when(Thread.send(limited, "Turn two")),
-          Story.turnStarts(limited, "Turn two"),
-        );
-
-        const epoch = yield* readLatestRolloverEpoch(thread);
-        assert.isNull(yield* readLatestRolloverEpoch(limited));
-        assert.isNotNull(epoch);
-        assert.equal(epoch?.epoch, 1);
-        assert.equal(epoch?.previousNativeThreadId, initialNativeId);
-        assert.equal(epoch?.newNativeThreadId, rolledNativeId);
-        assert.equal(epoch?.triggerTokens, 227_000);
-        assert.equal(epoch?.thresholdTokens, 200_000);
-        assert.isTrue(epoch?.handoffVerified);
-      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-  );
 });
 
 const BLOCKED = { decision: "deny", reason: INTERROGATE_DENY_MESSAGE };
