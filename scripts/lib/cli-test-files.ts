@@ -31,15 +31,3 @@ export async function cliTestFiles(argv = process.argv, cwd = process.cwd()) {
   }
   return files.map((file) => NodePath.relative(repoRoot, file).replaceAll("\\", "/"));
 }
-
-/** The filters of a `vitest run` that names more than one test file and no test name. */
-export async function severalTestFilters(argv = process.argv) {
-  const vitest = argv.findIndex((arg) => /[\\/]vitest(\.mjs)?$/.test(arg));
-  if (vitest === -1 || (argv[vitest + 1] !== "run" && !argv.includes("--run"))) return undefined;
-  const { parseCLI } = await import("vite-plus/test/node");
-  const { filter, options } = parseCLI(["vitest", ...argv.slice(vitest + 1)]);
-  if (options.testNamePattern !== undefined) return undefined;
-  const [first] = filter;
-  if (first === undefined) return undefined;
-  return filter.length > 1 || !TEST_FILE.test(first.replace(/:\d+$/, "")) ? filter : undefined;
-}
