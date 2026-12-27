@@ -1,3 +1,9 @@
+import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  buildProjectGroups,
+  derivePhysicalProjectKey,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
@@ -5,23 +11,56 @@ import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import type { AnyRouter } from "@tanstack/react-router";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { getClientSettings } from "../../hooks/useSettings";
 import { readArchivedProject } from "../../lib/archivedThreadsState";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { readProject } from "../../state/entities";
+import { buildPhysicalToLogicalProjectKeyMap } from "../../sidebarProjectGrouping";
+import { readProject, readThreadShell } from "../../state/entities";
 import { environmentSummaries } from "../../state/presentation";
+import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { environmentProjects } from "../../state/projects";
-import { parseScopeSearchParam } from "./jeonguScopeRail.logic";
+import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "../../threadRoutes";
+import {
+  parseScopeSearchParam,
+  resolveActiveScope,
+  resolveShellScope,
+} from "./jeonguScopeRail.logic";
+import { resolveActiveCheckout } from "./jeonguSpecialistView.logic";
 import { botsAvailabilityAtom } from "./useBotsEnabled";
+
+const readGrouping = (registry: AtomRegistry.AtomRegistry) => ({
+  projects: registry.get(environmentProjects.projectsAtom),
+  settings: selectProjectGroupingSettings(getClientSettings()),
+  primaryEnvironmentId: registry.get(primaryEnvironmentIdAtom),
+});
+
+/** Whether `project` is live and grouped under `projectKey` now, as the Bot rail groups it. */
+function isBotProjectMember(
+  registry: AtomRegistry.AtomRegistry,
+  project: EnvironmentProject,
+  projectKey: string,
+): boolean {
+  return (
+    !project.isScratch &&
+    project.archivedAt == null &&
+    buildPhysicalToLogicalProjectKeyMap(readGrouping(registry)).get(
+      derivePhysicalProjectKey(project),
+    ) === projectKey
+  );
+}
 
 /**
  * The project `ref` names, if its own computer can run it now. Null never means "use another
  * computer": the caller stays on the checkout's page or refuses. With `openedRoot`, the project
- * must also still be in the folder it had when the user was offered the action.
+ * must also still be in the folder it had when the user was offered the action. With `projectKey`,
+ * it must still belong to that Bot project.
  */
 export function readUsableCheckout(
   registry: AtomRegistry.AtomRegistry,
   { environmentId, projectId }: ScopedProjectRef,
   openedRoot?: string,
+  projectKey?: string,
 ): EnvironmentProject | null {
   if (!registry.get(environmentSummaries.connectedEnvironmentIdsAtom).includes(environmentId)) {
     return null;
@@ -30,6 +69,7 @@ export function readUsableCheckout(
     .get(environmentProjects.projectsAtom)
     .find((p) => p.environmentId === environmentId && p.id === projectId);
   if (!project || project.archivedAt != null || project.isScratch) return null;
+  if (projectKey !== undefined && !isBotProjectMember(registry, project, projectKey)) return null;
   const moved =
     openedRoot !== undefined &&
     normalizeProjectPathForComparison(project.workspaceRoot) !==
@@ -46,6 +86,50 @@ export function readAddressBotScope(router: AnyRouter): string | undefined {
   const scope = parseScopeSearchParam(search?.scope);
   if (scope === undefined || appAtomRegistry.get(botsAvailabilityAtom) === "off") return undefined;
   return scope;
+}
+
+/**
+ * Where a new thread starts while a Bot project is open, as its page's own New thread button does.
+ * Undefined in the ordinary app. Without a `projectRef` the project is missing, its computer is
+ * away or none is chosen, so the caller starts nothing instead of using another one.
+ */
+export function readBotNewThreadTarget(
+  router: AnyRouter,
+): { readonly projectKey: string; readonly projectRef: ScopedProjectRef | null } | undefined {
+  const { pathname, search } = router.state.location;
+  const scope = resolveShellScope(
+    appAtomRegistry.get(botsAvailabilityAtom),
+    pathname,
+    parseScopeSearchParam(search.scope),
+  );
+  if (scope.kind !== "project") return undefined;
+  const { projectKey } = scope;
+  const target = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
+  const drafts = useComposerDraftStore.getState();
+  const draftId = target?.kind === "draft" ? target.draftId : null;
+  const threadRef = resolveActiveThreadRouteRef(
+    target,
+    null,
+    draftId && drafts.getPromotedDraftRedirect(draftId),
+  );
+  const thread =
+    (draftId && drafts.getDraftSession(draftId)) ?? (threadRef && readThreadShell(threadRef));
+  if (target && !thread) return { projectKey, projectRef: null };
+  const { projects, settings, primaryEnvironmentId } = readGrouping(appAtomRegistry);
+  const group = buildProjectGroups({
+    projects,
+    settings,
+    preferredEnvironmentId: primaryEnvironmentId,
+  }).find((candidate) => candidate.key === projectKey);
+  const { member } = resolveActiveCheckout(
+    group?.members.map(({ project }) => project) ?? [],
+    resolveActiveScope(pathname).kind === "project"
+      ? { env: parseScopeSearchParam(search.env), root: parseScopeSearchParam(search.root) }
+      : undefined,
+    thread,
+    appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom),
+  );
+  return { projectKey, projectRef: member && scopeProjectRef(member.environmentId, member.id) };
 }
 
 /**
@@ -69,6 +153,10 @@ export interface CapturedBotCheckout {
   readonly projectKey: string;
   readonly projectRef: ScopedProjectRef;
   readonly openedRoot: string | undefined;
+  /** False when the checkout was another project's or gone, so nothing may open it in this one. */
+  readonly inScopeAtCapture: boolean;
+  /** The folder of every checkout the Bot project had, by scoped project key. */
+  readonly scopeMemberRoots: ReadonlyMap<string, string>;
   readonly page: ReturnType<typeof botCheckoutPage>;
 }
 
@@ -78,15 +166,47 @@ export function captureBotCheckout(
   projectRef: ScopedProjectRef,
 ): CapturedBotCheckout {
   const page = botCheckoutPage(projectKey, projectRef);
+  const scopeMemberRoots = new Map(
+    appAtomRegistry
+      .get(environmentProjects.projectsAtom)
+      .filter((project) => isBotProjectMember(appAtomRegistry, project, projectKey))
+      .map((project) => [
+        scopedProjectKey(scopeProjectRef(project.environmentId, project.id)),
+        project.workspaceRoot,
+      ]),
+  );
   return {
     projectKey,
     projectRef,
     openedRoot: page.search.root,
+    inScopeAtCapture: scopeMemberRoots.has(scopedProjectKey(projectRef)),
+    scopeMemberRoots,
     page,
   };
 }
 
-/** Captures the open address's Bot checkout if the current route is in a Bot scope. */
+/** Another checkout of the captured Bot project, held to the folder it had at that same moment. */
+export function captureCandidateBotCheckout(
+  captured: CapturedBotCheckout,
+  projectRef: ScopedProjectRef,
+): CapturedBotCheckout {
+  const openedRoot = captured.scopeMemberRoots.get(scopedProjectKey(projectRef));
+  return {
+    ...captured,
+    projectRef,
+    openedRoot,
+    inScopeAtCapture: openedRoot !== undefined,
+    page: {
+      ...captured.page,
+      search: { env: projectRef.environmentId, ...(openedRoot ? { root: openedRoot } : {}) },
+    },
+  };
+}
+
+/**
+ * Captures the open address's Bot checkout if the current route is in a Bot scope. A thread of
+ * another project still gets one, never null, so the caller stays in Bots and refuses it.
+ */
 export function captureAddressBotCheckout(
   router: AnyRouter,
   projectRef: ScopedProjectRef,
@@ -95,18 +215,28 @@ export function captureAddressBotCheckout(
   return scope ? captureBotCheckout(scope, projectRef) : null;
 }
 
-/** Whether a checkout captured before an async command is still connected, active, and at the same folder. */
+/** Whether a captured checkout is still connected, active, in its folder and in its Bot project. */
 export function isCapturedBotCheckoutUsable(checkout: CapturedBotCheckout): boolean {
   return (
+    checkout.inScopeAtCapture &&
     checkout.openedRoot !== undefined &&
-    readUsableCheckout(appAtomRegistry, checkout.projectRef, checkout.openedRoot) !== null
+    readUsableCheckout(
+      appAtomRegistry,
+      checkout.projectRef,
+      checkout.openedRoot,
+      checkout.projectKey,
+    ) !== null
   );
+}
+
+/** The `?scope=` that keeps a captured Bot checkout's thread or draft inside its project. */
+export function botCheckoutSearch(checkout: CapturedBotCheckout | null | undefined) {
+  return checkout?.inScopeAtCapture ? { search: { scope: checkout.projectKey } } : {};
 }
 
 /**
  * Navigates after an async command finishes on a previously captured Bot checkout: runs
- * `whenUsable` while that checkout is still connected, active, and at the same folder, or locks to
- * its project page otherwise.
+ * `whenUsable` while that checkout is still usable, or locks to its project page otherwise.
  */
 export async function navigateCapturedBotCheckoutReturn(
   router: AnyRouter,
@@ -121,19 +251,4 @@ export async function navigateCapturedBotCheckoutReturn(
     ...checkout.page,
     ...(opts.replace ? { replace: true } : {}),
   });
-}
-
-/**
- * Plans where a Bot project goes once its open thread is put away: `whenUsable` while the captured
- * checkout is still connected, active, and at the same folder, or its locked project page otherwise.
- */
-export function planBotCheckoutReturn(
-  router: AnyRouter,
-  projectKey: string,
-  projectRef: ScopedProjectRef,
-  whenUsable: (projectRef: ScopedProjectRef, checkout: CapturedBotCheckout) => unknown,
-  opts: { readonly replace?: boolean } = {},
-): () => Promise<unknown> {
-  const checkout = captureBotCheckout(projectKey, projectRef);
-  return () => navigateCapturedBotCheckoutReturn(router, checkout, whenUsable, opts);
 }

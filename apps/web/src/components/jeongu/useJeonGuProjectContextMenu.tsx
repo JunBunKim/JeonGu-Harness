@@ -81,16 +81,20 @@ export function useJeonGuProjectContextMenu({
     },
   });
 
-  /** Whether the checkout can be used right now, in the folder the menu was opened for. */
-  const isUsable = ({
-    environmentId,
-    id,
-    workspaceRoot,
-  }: Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot">) =>
-    readUsableCheckout(registry, scopeProjectRef(environmentId, id), workspaceRoot) !== null;
+  /** Whether the group can use the checkout right now, in the folder the menu was opened for. */
+  const isUsable = (
+    { projectKey }: SidebarProjectSnapshot,
+    {
+      environmentId,
+      id,
+      workspaceRoot,
+    }: Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot">,
+  ) =>
+    readUsableCheckout(registry, scopeProjectRef(environmentId, id), workspaceRoot, projectKey) !==
+    null;
 
   const resolvePlace = (group: SidebarProjectSnapshot, checkout: ActiveCheckout | undefined) => {
-    const memberProjects = group.memberProjects.filter(isUsable);
+    const memberProjects = group.memberProjects.filter((member) => isUsable(group, member));
     const [entry] = buildSidebarProjectPickerEntries({
       groups: [{ ...group, memberProjects }],
       preferredProjectRef: null,
@@ -99,7 +103,7 @@ export function useJeonGuProjectContextMenu({
       checkout,
       entry ? readNewThreadProject(entry.targetProject) : null,
     );
-    return place && isUsable(place) ? place : null;
+    return place && isUsable(group, place) ? place : null;
   };
 
   const openProjectMenu = async (
@@ -141,14 +145,14 @@ export function useJeonGuProjectContextMenu({
     // The computer can disconnect, or the project go away or move, while the menu is open.
     switch (clicked.value) {
       case "new-thread":
-        if (!place || !isUsable(place)) return;
+        if (!place || !isUsable(group, place)) return;
         onNavigate?.();
         await newThread(scopeProjectRef(place.environmentId, place.id), {
           scope: group.projectKey,
         });
         return;
       case "copy-path":
-        if (place && isUsable(place)) copyPathToClipboard(place.workspaceRoot);
+        if (place && isUsable(group, place)) copyPathToClipboard(place.workspaceRoot);
         return;
       case "pin":
       case "unpin":
