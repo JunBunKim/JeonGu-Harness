@@ -514,6 +514,7 @@ it.effect("keeps the newer MCP catalog across sessions and excludes echoed crede
       "--env=API_KEY=env-value",
     ];
     const open = Effect.gen(function* () {
+      const exits: Array<Deferred.Deferred<void>> = [];
       const routes = new StdioRoutes();
       const env = Object.entries({
         DEBUG: "1",
@@ -544,9 +545,20 @@ it.effect("keeps the newer MCP catalog across sessions and excludes echoed crede
         unit: undefined,
         spawn: undefined,
         pid: () => undefined,
+        track: () => {
+          const exited = Deferred.makeUnsafe<void>();
+          exits.push(exited);
+          return () => Deferred.doneUnsafe(exited, Effect.void);
+        },
       });
       assert.isDefined(prepared);
-      yield* Effect.addFinalizer(() => Effect.sync(prepared.close));
+      // Windows cannot delete `cwd` while a server still runs in it.
+      yield* Effect.addFinalizer(() =>
+        Effect.suspend(() => {
+          prepared.close();
+          return Effect.forEach(exits, Deferred.await, { discard: true });
+        }),
+      );
       const [route] = routes.values();
       assert.isDefined(route);
       const post = (method: string, name?: string) =>
