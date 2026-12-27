@@ -31,8 +31,8 @@ export function SpinningIcon({
           className="motion-safe:visible-animate-spin"
           style={{ width: 24, height: 24 }}
         >
-          {/* A parent's svg rules size and offset the outer icon, not this one. */}
-          <Icon className="size-full" style={{ margin: 0 }} />
+          {/* Inline, so a parent's rules for nested icons only size, offset and fade the outer one. */}
+          <Icon style={{ width: 24, height: 24, margin: 0, opacity: 1 }} />
         </div>
       </foreignObject>
     </svg>
