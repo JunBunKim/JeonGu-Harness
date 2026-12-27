@@ -30,6 +30,7 @@ it("changes only for the platform whose native inputs changed", () => {
     NodeFS.symlinkSync(
       "../../../mobile/modules/terminal",
       NodePath.join(repo, "apps/mobile-nitro/Modules/Kit/core"),
+      "junction",
     );
     NodeChildProcess.execFileSync("git", ["init", "--quiet"], { cwd: repo });
     const [ios, android] = both();
@@ -84,8 +85,13 @@ it("ignores git-ignored files inside symlinked directories and follows nested li
     NodeFS.symlinkSync(
       "../../../mobile/modules/terminal",
       NodePath.join(repo, "apps/mobile-nitro/Modules/Kit/core"),
+      "junction",
     );
-    NodeFS.symlinkSync("../shared", NodePath.join(repo, "apps/mobile/modules/terminal/nested"));
+    NodeFS.symlinkSync(
+      "../shared",
+      NodePath.join(repo, "apps/mobile/modules/terminal/nested"),
+      "junction",
+    );
     NodeChildProcess.execFileSync("git", ["init", "--quiet"], { cwd: repo });
 
     const [ios, android] = both();
