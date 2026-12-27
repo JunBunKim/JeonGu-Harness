@@ -44,7 +44,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { Markdown } from "../markdown/Markdown.tsx";
 import { Note } from "../settings/controls.tsx";
 import { botEnvironmentsAtom, computerBotProjectsAtom, teamFiles } from "./botMission.ts";
-import { BotSummary, ReadFailure, TeamFailure, useRefreshOnReturn } from "./BotParts.tsx";
+import { BotSummary, ReadFailure, TeamFailure, useReadAgain } from "./BotParts.tsx";
 import { RunRow } from "./WorkflowsScreen.tsx";
 import { Card, workflowQueryError, workflowRunTitle } from "./WorkflowStepCard.tsx";
 import { useOpenWorkflowThread, useWorkflowSubjectOpener } from "./WorkflowSubject.tsx";
@@ -81,7 +81,7 @@ function BotPage(props: {
   const connected = useConnected(props.environmentId);
   // Reads wait for a computer that dropped, and the spinner should not.
   if (pulled && !(connected && props.reading)) setPulled(false);
-  useRefreshOnReturn(props.onRefresh);
+  useReadAgain(connected, props.onRefresh);
   return (
     <ScrollPage
       gap={20}
@@ -211,19 +211,23 @@ function BotDetails(props: { readonly section: BotSection; readonly member: Team
 
   const readTeam = () => refreshBotSections(teamFiles, [section.project]);
   const retryChat =
-    check === "unreadable"
-      ? readTeam
-      : check === "checking" && threadFailed && threadAtom !== null
-        ? () => appAtomRegistry.refresh(threadAtom)
-        : null;
+    section.failure !== null
+      ? null
+      : check === "unreadable"
+        ? readTeam
+        : check === "checking" && threadFailed && threadAtom !== null
+          ? () => appAtomRegistry.refresh(threadAtom)
+          : null;
   return (
     <BotPage
       environmentId={environmentId}
       reading={section.refreshing || memoryResult.waiting || enforcementResult?.waiting === true}
       onRefresh={() => {
-        readTeam();
-        appAtomRegistry.refresh(memoryAtom);
-        if (enforcementAtom !== null) appAtomRegistry.refresh(enforcementAtom);
+        // The first read of each is already under way when the page opens.
+        if (!section.refreshing) readTeam();
+        if (!memoryResult.waiting) appAtomRegistry.refresh(memoryAtom);
+        if (enforcementAtom !== null && enforcementResult?.waiting === false)
+          appAtomRegistry.refresh(enforcementAtom);
       }}
     >
       <View key="header" layout={{ gap: 12, paddingLeft: 20, paddingRight: 20 }}>
@@ -372,7 +376,7 @@ function MissingBot(props: {
   const file = `team/${botId}/profile.json`;
   const unreadable = section?.members.some((each) => each.kind === "problem" && each.file === file);
   const read = () => {
-    if (section !== undefined) refreshBotSections(teamFiles, [section.project]);
+    if (section?.refreshing === false) refreshBotSections(teamFiles, [section.project]);
   };
   return (
     <BotPage environmentId={environmentId} reading={section?.refreshing === true} onRefresh={read}>

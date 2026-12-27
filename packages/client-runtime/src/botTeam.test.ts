@@ -9,6 +9,7 @@ import {
   isBotProfileProblem,
   parseBotProfile,
   parseThreadPointer,
+  scopeWorkflowsToWorkspace,
   sortTeam,
   teamState,
   type Bot,
@@ -369,7 +370,7 @@ describe("a bot in one project", () => {
       run("other-bot", "running", ["now:maker", here]),
       run("elsewhere", "running", ["now:reviewer", "project:C:/Work/Shorts"]),
     ],
-    questions: [],
+    questions: [question("elsewhere", "2026-12-08T12:00:00.000Z")],
   };
 
   it("counts only the runs of its own folder", () => {
@@ -377,6 +378,9 @@ describe("a bot in one project", () => {
     expect(botStatus(reviewer, live, "c:\\work\\site")).toEqual({ state: "idle" });
     const recent = recentBotRuns(reviewer, live, "c:\\work\\site");
     expect(recent.map((node) => node.run.runId)).toEqual(["new", "old"]);
+    const asked = (cwd: string) =>
+      scopeWorkflowsToWorkspace(live.runs, live.questions, cwd).questions.length;
+    expect([asked("C:/Work/Site"), asked("C:/Work/Shorts")]).toEqual([0, 1]);
   });
 
   it("is never called idle without its runs, nor listed while Workflows is off", () => {

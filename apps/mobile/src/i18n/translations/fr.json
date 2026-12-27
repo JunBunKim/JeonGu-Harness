@@ -2812,7 +2812,6 @@
   "71c5c59d780cc21a": "La transcription vocale a échoué.",
   "30f08f9f866ac6ab": "Mission de bots",
   "e5288a3c1c47abb0": "Il n’y a aucun projet où démarrer une mission. Ajoutez-en d’abord un sur un ordinateur avec Bots activé.",
-  "49c23f1db0ec1392": "Aucun ordinateur connecté ne peut démarrer une mission de bots. Bots doit y être activé, dans Paramètres → Labs → Bots.",
   "4fe76564a54bcdd8": "Vérification de son équipe de bots…",
   "c2ef4a183defd679": ["Bots : ", ["names"]],
   "bac249dc4bd5ac8d": "Ce projet n’a aucune équipe de bots acceptée. Acceptez-en d’abord une dans une discussion de configuration.",

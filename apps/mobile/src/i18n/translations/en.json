@@ -2812,7 +2812,6 @@
   "71c5c59d780cc21a": "Voice transcription failed.",
   "30f08f9f866ac6ab": "Bot mission",
   "e5288a3c1c47abb0": "There is no project to start a mission in. Add one on a computer with Bots on first.",
-  "49c23f1db0ec1392": "No connected computer can start a Bot mission. Bots must be on there, in Settings → Labs → Bots.",
   "4fe76564a54bcdd8": "Checking its bot team…",
   "c2ef4a183defd679": ["Bots: ", ["names"]],
   "bac249dc4bd5ac8d": "This project has no accepted bot team. Accept one in a setup chat first.",

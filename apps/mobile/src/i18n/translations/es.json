@@ -2812,7 +2812,6 @@
   "71c5c59d780cc21a": "Falló la transcripción de voz.",
   "30f08f9f866ac6ab": "Misión de bots",
   "e5288a3c1c47abb0": "No hay ningún proyecto en el que iniciar una misión. Añade primero uno en un ordenador con Bots activado.",
-  "49c23f1db0ec1392": "Ningún ordenador conectado puede iniciar una misión de bots. Bots debe estar activado allí, en Ajustes → Experimentos → Bots.",
   "4fe76564a54bcdd8": "Comprobando su equipo de bots…",
   "c2ef4a183defd679": ["Bots: ", ["names"]],
   "bac249dc4bd5ac8d": "Este proyecto no tiene ningún equipo de bots aceptado. Acepta primero uno en un chat de configuración.",

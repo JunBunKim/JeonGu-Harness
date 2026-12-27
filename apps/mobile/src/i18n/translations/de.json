@@ -2840,7 +2840,6 @@
   "71c5c59d780cc21a": "Sprachtranskription fehlgeschlagen.",
   "30f08f9f866ac6ab": "Bot-Mission",
   "e5288a3c1c47abb0": "Es gibt kein Projekt, in dem eine Mission gestartet werden kann. Füge zuerst eines auf einem Computer mit eingeschalteten Bots hinzu.",
-  "49c23f1db0ec1392": "Kein verbundener Computer kann eine Bot-Mission starten. Bots müssen dort unter „Einstellungen → Labs → Bots“ eingeschaltet sein.",
   "4fe76564a54bcdd8": "Bot-Team wird geprüft…",
   "c2ef4a183defd679": ["Bots: ", ["names"]],
   "bac249dc4bd5ac8d": "Dieses Projekt hat kein angenommenes Bot-Team. Nimm zuerst eines in einem Setup-Chat an.",

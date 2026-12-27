@@ -2815,7 +2815,6 @@
   "71c5c59d780cc21a": "Transkrypcja głosowa nie powiodła się.",
   "30f08f9f866ac6ab": "Misja botów",
   "e5288a3c1c47abb0": "Nie ma projektu, w którym można uruchomić misję. Najpierw dodaj projekt na komputerze z włączonymi botami.",
-  "49c23f1db0ec1392": "Żaden połączony komputer nie może uruchomić misji botów. Boty muszą być na nim włączone: Ustawienia → Laboratorium → Boty.",
   "4fe76564a54bcdd8": "Sprawdzanie zespołu botów…",
   "c2ef4a183defd679": ["Boty: ", ["names"]],
   "bac249dc4bd5ac8d": "Ten projekt nie ma zaakceptowanego zespołu botów. Najpierw zaakceptuj zespół na czacie konfiguracji.",

@@ -88,7 +88,7 @@ export function BotMissionScreen() {
               )
             : m(
                 msg(
-                  "No connected computer can start a Bot mission. Bots must be on there, in Settings → Labs → Bots.",
+                  "Bots need a connected computer with both Bots and Workflows on. Turn them on there, in Settings → Labs.",
                 ),
               )}
         </Note>

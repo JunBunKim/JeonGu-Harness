@@ -26,7 +26,7 @@ import {
   botProjectsLoadedAtom,
   teamFiles,
 } from "./botMission.ts";
-import { BotSummary, TeamFailure, useRefreshOnReturn } from "./BotParts.tsx";
+import { BotSummary, TeamFailure, useReadAgain } from "./BotParts.tsx";
 
 const ROW_LAYOUT = {
   paddingLeft: 20,
@@ -112,8 +112,13 @@ export function BotsScreen() {
   const refreshing = sections.some((section) => section.refreshing);
   // The spinner follows the reads the pull started.
   if (pulled && !refreshing) setPulled(false);
-  const refresh = () => refreshBotSections(teamFiles, projects);
-  useRefreshOnReturn(refresh);
+  // The first read is already under way when the screen opens.
+  useReadAgain(true, () =>
+    refreshBotSections(
+      teamFiles,
+      sections.filter((section) => !section.refreshing).map((section) => section.project),
+    ),
+  );
 
   const listed = sections.filter(({ members, failure }) => members.length > 0 || failure !== null);
   // One line for the projects still being read: most have no bots, so their names would only flash.
@@ -126,7 +131,7 @@ export function BotsScreen() {
           refreshing: pulled,
           onRefresh: () => {
             setPulled(true);
-            refresh();
+            refreshBotSections(teamFiles, projects);
           },
         }}
       >

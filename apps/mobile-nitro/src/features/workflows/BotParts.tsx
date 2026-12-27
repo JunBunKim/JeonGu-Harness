@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/bot-team";
 import { type BotSection, refreshBotSections } from "@t3tools/client-runtime/state/bot-team";
 import { msg } from "gt-i18n";
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -19,17 +19,14 @@ import { workflowQueryError, workflowToneColor } from "./WorkflowStepCard.tsx";
 
 const STATE_TONE = { waiting: "input", working: "working", idle: "quiet" } as const;
 
-/** Calls `refresh` each time the screen is shown again. Its first showing has just read. */
-export function useRefreshOnReturn(refresh: () => void) {
+/** Runs `read` when the screen opens or returns, and when `ready` turns on. */
+export function useReadAgain(ready: boolean, read: () => void) {
   const focused = useIsFocused();
-  const shown = useRef(false);
-  const onReturn = useEffectEvent(refresh);
+  const onRead = useEffectEvent(read);
   // Files on the computer change without telling this app, so navigation focus asks for them again.
   useEffect(() => {
-    if (!focused) return;
-    if (shown.current) onReturn();
-    shown.current = true;
-  }, [focused]);
+    if (focused && ready) onRead();
+  }, [focused, ready]);
 }
 
 /** Why a part could not be read, with a way to read it again. */

@@ -2812,7 +2812,6 @@
   "71c5c59d780cc21a": "Rösttranskriberingen misslyckades.",
   "30f08f9f866ac6ab": "Botuppdrag",
   "e5288a3c1c47abb0": "Det finns inget projekt att starta ett uppdrag i. Lägg först till ett på en dator där botar är påslagna.",
-  "49c23f1db0ec1392": "Ingen ansluten dator kan starta ett botuppdrag. Botar måste vara påslagna på datorn, i Inställningar → Labs → Botar.",
   "4fe76564a54bcdd8": "Kontrollerar dess botteam…",
   "c2ef4a183defd679": ["Botar: ", ["names"]],
   "bac249dc4bd5ac8d": "Det här projektet har inget godkänt botteam. Godkänn först ett i en konfigurationschatt.",
