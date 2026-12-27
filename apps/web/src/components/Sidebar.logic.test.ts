@@ -1,6 +1,8 @@
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { partitionThreadList } from "@t3tools/client-runtime/state/thread-list";
 import {
+  createInboxReturnTracker,
   isThreadWorking as isSidebarThreadWorking,
   sortInboxThreadsByReturn,
 } from "@t3tools/client-runtime/state/thread-inbox";
@@ -641,21 +643,154 @@ describe("Inbox and Working threads", () => {
       ]);
       const writable = new Set(keysById.keys());
 
-      it("cannot promote the open thread past a member passing the controls", () => {
-        const rows: SidebarListItem[] = [
-          { kind: "marker", marker: "pinned-divider", mixed: true },
-          heading("G"),
-          member("runner", "G"),
-          { kind: "thread", section: "active", group: "G", key: "open", foldedCurrent: true },
-          member("second", "G"),
-        ];
-        expect(resolveSidebarDropTarget(rows, "open", "runner")).toBeNull();
-        expect(resolveSidebarDropTarget(rows, "runner", "open")).toBeNull();
-        expect(resolveSidebarDropTarget(rows, "open", "second")?.activeOrder).toEqual([
-          "runner",
-          "second",
-          "open",
-        ]);
+      describe("with one control folded", () => {
+        type Fold = "inbox" | "working";
+        const shell = (id: string, minute: number, group: string | null, running: boolean) => ({
+          ...makeThreadFixture({ id: ThreadId.make(id), environmentId: localEnvironmentId }),
+          createdAt: "2026-03-09T09:00:00.000Z",
+          latestUserAuthoredMessageAt: `2026-03-09T10:${minute}:00.000Z`,
+          runtime: running ? runtime : null,
+          group: group === null ? null : { id: group, name: group },
+          activeOrderKey: null as string | null,
+          activeOrderAt: null as string | null,
+        });
+        type Shell = ReturnType<typeof shell>;
+        const idOf = (id: string) =>
+          scopedThreadKey(scopeThreadRef(localEnvironmentId, id as ThreadId));
+        const names = (keys: Iterable<string>) =>
+          Array.from(keys, (key) => key.split(":").at(-1)).join(" ");
+        /** The rows the sidebar lists while thread O is open. */
+        const list = (threads: readonly Shell[], fold: Fold, closed: boolean) => {
+          const inbox = createInboxReturnTracker().observe(threads);
+          const { activity, listedActiveThreads: listed } = partitionThreadList({
+            threads,
+            now: "2026-03-10T00:00:00.000Z",
+            activityControls: {
+              inbox,
+              inboxExpanded: fold !== "inbox",
+              workingExpanded: fold !== "working",
+            },
+            currentThreadKey: idOf("O"),
+          });
+          const keys = activity!.orderKeys!;
+          const rows = listed.flatMap((thread, index): SidebarListItem[] => {
+            const { id, group } = thread;
+            const item = {
+              ...row(idOf(id), "active"),
+              ...(id === "O" && {
+                foldedCurrent: keys.get(thread) === inbox.orderKey(thread) ? "free" : "held",
+              }),
+              ...(group && { group: group.id }),
+              ...(group && closed && id !== "O" && { hidden: true }),
+            } as SidebarListItem;
+            const starts = group && listed[index - 1]?.group?.id !== group.id;
+            return starts ? [heading(group.id, closed), item] : [item];
+          });
+          return {
+            rows,
+            order: listed.map(({ id }) => idOf(id)),
+            keys: new Map(Array.from(keys, ([{ id }, key]) => [idOf(id), key])),
+            chatOnly: new Set(
+              listed.flatMap((entry) =>
+                !entry.group && inbox.isWorking(entry) ? [idOf(entry.id)] : [],
+              ),
+            ),
+          };
+        };
+        // O is newest, so its own time would lead G. The closed control covers O and no other row.
+        const threadsOf = {
+          one: ["P 50 G", "O 55 G", "X 30"],
+          two: ["P 50 G", "O 55 G", "Q 40 G", "X 30"],
+          apart: ["O 55", "P 40 H", "X 30"],
+          closed: ["O 55", "P 40 H", "X 30"],
+          tied: ["P 50 G", "O 55 G", "Q 40 G", "P2 50", "X 30"],
+        };
+
+        it.each([
+          { why: "swap with one member", from: "one", drag: "P", over: "O", lands: null },
+          { why: "swap with two members", from: "two", drag: "P", over: "O", lands: null },
+          { why: "open thread to first", from: "two", drag: "O", over: "P", lands: null },
+          { why: "open thread to last", from: "two", drag: "O", over: "Q", lands: "P Q O X" },
+          { why: "lead to last", from: "two", drag: "P", over: "Q", lands: "Q O P X" },
+          { why: "member to first", from: "two", drag: "Q", over: "P", lands: "Q O P X" },
+          { why: "exit that leaves one", from: "one", drag: "P", over: "X", lands: "O X P" },
+          { why: "exit that leaves two", from: "two", drag: "P", over: "X", lands: "Q O X P" },
+          {
+            why: "exit beside a tied row",
+            from: "tied",
+            drag: "P",
+            over: "X",
+            lands: "Q O P2 X P",
+          },
+          { why: "join above the lead", from: "two", drag: "X", over: "P", lands: "X O P Q" },
+          { why: "join to an open group", from: "apart", drag: "O", over: "H", lands: "P O X" },
+          { why: "join to a closed group", from: "closed", drag: "O", over: "H", lands: "P O X" },
+          { why: "pin", from: "two", drag: "P", over: "pinned-divider", lands: "pin" },
+          { why: "settle", from: "two", drag: "P", over: "settled-header", lands: "settle" },
+        ] as const)("$why: lists what the drop shows", ({ from, drag, over, lands }) => {
+          for (const fold of ["working", "inbox"] as const) {
+            const threads = threadsOf[from].map((text) => {
+              const [id, minute, group] = text.split(" ");
+              return shell(
+                id!,
+                Number(minute),
+                group ?? null,
+                (id === "O") === (fold === "working"),
+              );
+            });
+            const closed = from === "closed";
+            const before = list(threads, fold, closed);
+            const overMarker = over === "pinned-divider" || over === "settled-header";
+            const target = resolveSidebarDropTarget(
+              [
+                marker("pinned-header"),
+                { kind: "marker", marker: "pinned-divider", mixed: true },
+                ...before.rows,
+                marker("settled-header"),
+              ],
+              idOf(drag),
+              overMarker ? sidebarMarkerId(over) : over === "H" ? "heading:H" : idOf(over),
+            );
+            if (lands === null) {
+              expect(target).toBeNull();
+              continue;
+            }
+            const plan = planSidebarThreadDrop({
+              activeKey: idOf(drag),
+              activeSection: before.chatOnly.has(idOf(drag)) ? "working" : "active",
+              target: target!,
+              pinnedOrder: [],
+              pinnedKeysById: new Map(),
+              activeOrder: before.order,
+              activeKeysById: before.keys,
+              reorderableKeys: new Set(before.order.filter((key) => !before.chatOnly.has(key))),
+            });
+            if (overMarker || before.chatOnly.has(idOf(drag))) {
+              expect(plan.kind).toBe(overMarker ? lands : "none");
+              continue;
+            }
+            const written = new Map(
+              plan.kind === "move-active" ? plan.assignments.map((a) => [a.id, a.orderKey]) : [],
+            );
+            expect([...before.chatOnly].filter((key) => written.has(key))).toEqual([]);
+            const { group } = target!;
+            const dropped = threads.map((thread) => {
+              const activeOrderKey = written.get(idOf(thread.id));
+              return {
+                ...thread,
+                ...(activeOrderKey && {
+                  activeOrderKey,
+                  activeOrderAt: "2099-01-01T00:00:00.000Z",
+                }),
+                ...(thread.id === drag && {
+                  group: group === null ? null : { id: group, name: group },
+                }),
+              };
+            });
+            expect(names(target!.activeOrder)).toBe(lands);
+            expect(names(list(dropped, fold, closed).order)).toBe(lands);
+          }
+        });
       });
 
       it.each([

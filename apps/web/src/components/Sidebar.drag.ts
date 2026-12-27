@@ -250,6 +250,10 @@ export function createSidebarSortingStrategy(input: {
       slimHeight !== undefined ? slimHeight / 36 : (headerScale ?? (cardHeight ?? 82) / 82);
     cardHeight ??= 82 * scale;
     slimHeight ??= 36 * scale;
+    // Moving one member can change which of the others leads their group.
+    const places = new Map(target.rows.map((key, index) => [key, index]));
+    for (const rows of [groups.pinned, groups.active])
+      rows.sort((a, b) => places.get(a.key)! - places.get(b.key)!);
     const group = groups[target.section];
     const order = target.section === "settled" ? input.settledOrder : target.rows;
     const ranks = new Map(order.map((key, index) => [key, index]));

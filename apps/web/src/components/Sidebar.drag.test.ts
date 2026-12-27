@@ -455,6 +455,17 @@ describe("sidebar drag projection", () => {
     // The heading drags both members above the card.
     const lifted = preview(input, "heading", "a");
     expect(["a", "g1", "g2"].map((id) => lifted.get(id)?.y)).toEqual([111, -83, -83]);
+    // The lead leaves a folded open thread first, so the next member lists above it.
+    const folded = items.with(5, {
+      kind: "thread",
+      key: "g2",
+      section: "active",
+      group: "G",
+      foldedCurrent: "held",
+    });
+    folded.splice(6, 0, { kind: "thread", key: "g3", section: "active", group: "G" });
+    const last = preview({ ...input, items: folded }, "g1", "g3");
+    expect(["g2", "g3"].map((id) => last.get(id)?.y)).toEqual([0, -74]);
   });
 
   // regression: #52953 a group drag counted an empty shelf's hint and lifted the bottom shelves

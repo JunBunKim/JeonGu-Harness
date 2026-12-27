@@ -858,6 +858,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
           }),
     activity: partition.activity,
     isWorking: inboxObservation.isWorking,
+    activityKeyOf: inboxObservation.orderKey,
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
     visibleThreads: partition.visibleThreads,
@@ -1537,6 +1538,7 @@ export default function Sidebar({
     activeThreads,
     listedActiveThreads,
     activity,
+    activityKeyOf,
     isWorking,
     snoozedThreads,
     settledThreads,
@@ -2674,11 +2676,15 @@ export default function Sidebar({
           kind: "thread" as const,
           key,
           section,
-          ...(section === "active" &&
-          activity &&
+          ...(activity?.orderKeys &&
           key === routeRowThreadKey &&
           !(isWorking(thread) ? workingExpanded : inboxExpanded)
-            ? { foldedCurrent: true as const }
+            ? {
+                foldedCurrent:
+                  section === "active" && activity.orderKeys.get(thread) !== activityKeyOf(thread)
+                    ? ("held" as const)
+                    : ("free" as const),
+              }
             : {}),
         };
         if (!outline) return [row];
@@ -2741,7 +2747,7 @@ export default function Sidebar({
         : item.section +
           ":" +
           item.key +
-          (item.kind === "thread" && item.foldedCurrent ? ":folded" : "") +
+          (item.kind === "thread" && item.foldedCurrent ? ":" + item.foldedCurrent : "") +
           (item.kind === "thread" && item.group
             ? ":" + item.group + (item.hidden ? ":hidden" : "")
             : item.kind === "group" && item.collapsed
