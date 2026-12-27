@@ -154,13 +154,7 @@ export const summarizeRoomHolds = (
 ) => {
   const pausedRuns = runs.filter((r) => r.status === "paused" && r.endedAt === null);
   const firstActionRunId = questions[0]?.runId ?? pausedRuns[0]?.runId ?? null;
-  const holdText = [
-    questions.length ? `${questions.length} waiting on you` : "",
-    pausedRuns.length ? `${pausedRuns.length} paused` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return { waitingCount: questions.length, pausedRuns, firstActionRunId, holdText };
+  return { waitingCount: questions.length, pausedRuns, firstActionRunId };
 };
 
 export const partitionRoomBoardColumns = (

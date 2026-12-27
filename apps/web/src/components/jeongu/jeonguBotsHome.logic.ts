@@ -145,6 +145,13 @@ export const listSelectableProjects = (
     .toSorted(byPri);
 };
 
+/** Keyed by the column a run gets on the All Projects and project boards. */
+export const BOARD_COLUMN_LABEL = {
+  Working: msg({ context: "board column for runs in progress" })`Working`,
+  "Needs You": msg({ context: "runs that wait for the user" })`Needs You`,
+  Held: msg({ context: "board column for paused runs" })`Held`,
+} as const;
+
 export function homeStage(
   groups: readonly ScopeRailProjectSource[],
   sources: readonly ({ env: EnvironmentId } & Pick<WorkflowRunsSnapshot, "runs" | "questions">)[],

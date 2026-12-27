@@ -23,7 +23,7 @@ import * as Review from "../workflows/reviewCard.logic";
 import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
 import type { BotPanelContext } from "./BotPanelTab";
 import type { BotWorkspace } from "./BotWorkspaceShell";
-import { homeStage } from "./jeonguBotsHome.logic";
+import { BOARD_COLUMN_LABEL, homeStage } from "./jeonguBotsHome.logic";
 import { showBotRun } from "./jeonguPanelCoordination";
 import { ReviewCheckBadges } from "./JeonGuRightPanelTabs";
 import type { BotComputers } from "./useBotsEnabled";
@@ -35,12 +35,6 @@ const RUN_STATUS = {
   stopped: msg({ context: "workflow run status" })`stopped`,
   skipped: msg({ context: "workflow run status" })`skipped`,
   cancelled: msg({ context: "workflow run status" })`cancelled`,
-} as const;
-/** Keyed by the `column` that `homeStage` gives a row. */
-const COLUMNS = {
-  Working: msg({ context: "board column for runs in progress" })`Working`,
-  "Needs You": msg({ context: "runs that wait for the user" })`Needs You`,
-  Held: msg({ context: "board column for paused runs" })`Held`,
 } as const;
 type Row = ReturnType<typeof homeStage>["rows"][number];
 type Ask = Row["open"][number];
@@ -354,7 +348,7 @@ export function JeonGuAllHomeViews(p: {
       ) : (
         <>
           <div className="grid gap-3 @2xl:grid-cols-3">
-            {Object.entries(COLUMNS).map(([name, heading]) => (
+            {Object.entries(BOARD_COLUMN_LABEL).map(([name, heading]) => (
               <section key={name} className="min-w-0 space-y-2 rounded-lg bg-muted/30 p-2">
                 <h2 className="font-semibold">{m(heading)}</h2>
                 {rows.filter((r) => r.column === name).map(runCard)}
