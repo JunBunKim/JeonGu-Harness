@@ -1,21 +1,29 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, type EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowRunsSnapshot } from "@t3tools/contracts/workflow";
-import { useMatch, useNavigate } from "@tanstack/react-router";
+import { useMatch, useNavigate, useRouter } from "@tanstack/react-router";
 import * as Hash from "effect/Hash";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react";
 import { StarIcon } from "lucide-react";
+import type { MouseEvent } from "react";
 
+import { contextMenuSourceOf } from "../../contextMenuSource";
+import { namedClipboardTarget, writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
 import {
   isBotQuickDmPinned,
   scopeWorkflowsToWorkspace,
   toggleBotQuickDmPin,
 } from "../jeongu/jeonguBotsHome.logic";
+import { BotLifecycleNotice } from "../jeongu/JeonGuBotLifecycle";
+import { openJeonGuPanel } from "../jeongu/jeonguPanelCoordination";
 import { SpecialistErrRow } from "../jeongu/JeonGuSpecialistReadOnlyThread";
+import { useBotLifecycle, type BotLifecycle } from "../jeongu/useBotLifecycle";
+import { toastManager } from "../ui/toast";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -58,7 +66,7 @@ const LIVE_TEAM_SOURCES: TeamSources = {
 export function SidebarTeams(props: {
   readonly projectKey?: string;
   readonly project: {
-    readonly id: string;
+    readonly id: ProjectId;
     readonly environmentId: EnvironmentId;
     readonly title: string;
     readonly workspaceRoot: string;
@@ -80,6 +88,7 @@ export function SidebarTeams(props: {
     <ProjectTeam
       key={`${project.environmentId}:${project.id}`}
       projectKey={props.projectKey}
+      projectId={project.id}
       title={project.title}
       place={{ environmentId: project.environmentId, cwd: project.workspaceRoot }}
       workflowEnvironmentIds={props.workflowEnvironmentIds}
@@ -94,6 +103,7 @@ export function SidebarTeams(props: {
 
 function ProjectTeam(props: {
   readonly projectKey?: string | undefined;
+  readonly projectId: ProjectId;
   readonly title: string;
   readonly place: TeamPlace;
   readonly workflowEnvironmentIds: ReadonlyArray<EnvironmentId>;
@@ -103,6 +113,7 @@ function ProjectTeam(props: {
   readonly onOpenPendingRun: OpenPendingRun | undefined;
   readonly activeBotId: string | undefined;
 }) {
+  const gt = useGT();
   const navigate = useNavigate();
   const team = useProjectTeamQuery(props.place, props.sources.files);
   const { members } = team;
@@ -111,10 +122,15 @@ function ProjectTeam(props: {
       ? props.sources.workflowsLive({ environmentId: props.place.environmentId, input: {} })
       : null,
   );
+  const lifecycle = useBotLifecycle({
+    environmentId: props.place.environmentId,
+    projectId: props.projectId,
+    onChanged: team.refresh,
+  });
   const notice = team.error ? (
     <SpecialistErrRow msg={team.error} onRetry={team.refresh} />
   ) : team.isPending ? (
-    "Loading bots…"
+    gt`Loading bots…`
   ) : null;
   const status = notice && (
     <li
@@ -151,12 +167,18 @@ function ProjectTeam(props: {
         </li>
       )}
       {status}
+      {(lifecycle.error ?? lifecycle.note) !== null && (
+        <li className="list-none px-2">
+          <BotLifecycleNotice lifecycle={lifecycle} />
+        </li>
+      )}
       {members.map((member) =>
         member.kind === "bot" ? (
           <TeamBotRow
             key={member.bot.id}
             projectKey={props.projectKey}
             member={member}
+            lifecycle={lifecycle}
             environmentId={props.place.environmentId}
             workspaceRoot={props.place.cwd}
             state={teamState(member.bot, scoped.runs, scoped.questions)}
@@ -186,6 +208,7 @@ function ProjectTeam(props: {
 function TeamBotRow(props: {
   readonly projectKey?: string | undefined;
   readonly member: TeamBot;
+  readonly lifecycle: BotLifecycle;
   readonly environmentId: EnvironmentId;
   readonly workspaceRoot: string;
   readonly state: TeamState;
@@ -195,6 +218,7 @@ function TeamBotRow(props: {
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const router = useRouter();
   const { bot, picture, thread } = props.member;
   const quickPins = useClientSettings((s) => s.botQuickDmPins);
   const pinTarget = {
@@ -231,6 +255,85 @@ function TeamBotRow(props: {
       ...(props.projectKey ? { search: { scope: props.projectKey } } : {}),
     });
   };
+  const togglePin = () =>
+    void persistClientSettingsUpdate((cur) => ({
+      ...cur,
+      botQuickDmPins: toggleBotQuickDmPin(cur.botQuickDmPins, pinTarget),
+    })).catch(() => undefined);
+  const inspect = () => {
+    if (props.active) {
+      props.onNavigate?.();
+      openJeonGuPanel("bot");
+      return;
+    }
+    // The page being left closes the panel as it unmounts, so open it once the bot's page is up.
+    const stop = router.subscribe("onResolved", ({ toLocation }) => {
+      stop();
+      if ("bot" in toLocation.search && toLocation.search.bot === bot.id) openJeonGuPanel("bot");
+    });
+    openBot();
+  };
+  const showMenu = async (event: MouseEvent) => {
+    event.preventDefault();
+    const { lifecycle, projectKey } = props;
+    const mention = `@${bot.id}`;
+    const clicked = await readLocalApi()
+      ?.contextMenu.show(
+        [
+          { id: "open", label: gt`Open specialist view`, disabled: !projectKey },
+          { id: "thread", label: gt`Open current thread`, disabled: current === null },
+          pinned
+            ? { id: "pin", label: gt`Unpin from Quick DMs`, icon: "pin-off" }
+            : { id: "pin", label: gt`Pin to Quick DMs`, icon: "pin" },
+          { id: "inspect", label: gt`Inspect guardrails & memory`, disabled: !projectKey },
+          { id: "copy", label: gt`Copy @mention`, icon: "copy" },
+          ...(bot.id === "coordinator"
+            ? []
+            : ([
+                {
+                  id: "pause",
+                  label: bot.paused ? gt`Resume bot` : gt`Pause bot`,
+                  disabled: !lifecycle.canPause,
+                  separatorBefore: true,
+                },
+                {
+                  id: "retire",
+                  label: gt`Retire bot…`,
+                  icon: "archive",
+                  disabled: !lifecycle.canRetire,
+                },
+              ] as const)),
+          { id: "setup", label: gt`Edit team in Setup…`, icon: "settings", separatorBefore: true },
+        ],
+        { x: event.clientX, y: event.clientY },
+        contextMenuSourceOf(event),
+      )
+      .catch(() => null);
+    switch (clicked) {
+      case "open":
+        return openBot();
+      case "thread":
+        return current === null ? undefined : openThread(current);
+      case "pin":
+        return togglePin();
+      case "inspect":
+        return inspect();
+      case "copy":
+        return void writeTextToClipboard(mention, namedClipboardTarget(mention)).catch(() =>
+          toastManager.add({ type: "error", title: gt`Could not copy ${{ mention }}` }),
+        );
+      case "pause":
+        return void lifecycle.setPaused(bot.id, !bot.paused);
+      case "retire":
+        return void lifecycle.retire(bot.id, bot.name);
+      case "setup":
+        props.onNavigate?.();
+        return void navigate({
+          to: "/bots/setup",
+          search: { project: projectKey, env: props.environmentId, root: props.workspaceRoot },
+        });
+    }
+  };
   const rowContent = (
     <>
       {picture === null ? (
@@ -263,7 +366,11 @@ function TeamBotRow(props: {
     </>
   );
   return (
-    <li className="list-none" data-team-bot={bot.id}>
+    <li
+      className="list-none"
+      data-team-bot={bot.id}
+      onContextMenu={(event) => void showMenu(event)}
+    >
       <div
         className={cn(
           "flex items-center gap-1 rounded-md pr-1",
@@ -311,12 +418,7 @@ function TeamBotRow(props: {
           type="button"
           aria-pressed={pinned}
           aria-label={pinned ? gt`Unpin ${bot.id}` : gt`Pin ${bot.id}`}
-          onClick={() =>
-            void persistClientSettingsUpdate((cur) => ({
-              ...cur,
-              botQuickDmPins: toggleBotQuickDmPin(cur.botQuickDmPins, pinTarget),
-            })).catch(() => undefined)
-          }
+          onClick={togglePin}
           className="shrink-0 cursor-pointer rounded-sm p-1 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
         >
           <StarIcon

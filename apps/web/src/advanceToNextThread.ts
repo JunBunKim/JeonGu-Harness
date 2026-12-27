@@ -1,7 +1,15 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
-/** Snapshots the thread after `threadRef` in the list; null falls back to creating a new thread. */
-type PlanAdvanceToNextThread = (threadRef: ScopedThreadRef) => (() => void) | null;
+import type { CapturedBotCheckout } from "./components/jeongu/botCheckout";
+
+/**
+ * Snapshots the thread after `threadRef` in the list; null falls back to creating a new thread.
+ * `botCheckout` is the Bot checkout read when the user sent, before anything it waited for.
+ */
+type PlanAdvanceToNextThread = (
+  threadRef: ScopedThreadRef,
+  botCheckout?: CapturedBotCheckout | null,
+) => (() => void) | null;
 
 let registeredPlanner: PlanAdvanceToNextThread | null = null;
 
@@ -13,6 +21,8 @@ export function registerAdvanceToNextThread(planner: PlanAdvanceToNextThread): (
 }
 
 /** Null means no sidebar is mounted to supply the list order. */
-export function planAdvanceToNextThread(threadRef: ScopedThreadRef): (() => void) | null {
-  return registeredPlanner?.(threadRef) ?? null;
+export function planAdvanceToNextThread(
+  ...args: Parameters<PlanAdvanceToNextThread>
+): (() => void) | null {
+  return registeredPlanner?.(...args) ?? null;
 }

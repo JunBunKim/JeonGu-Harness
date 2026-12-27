@@ -5308,6 +5308,15 @@ export function restoreFailedDraftThread(
   }));
 }
 
+/**
+ * Ends a failed send on a draft whose message must not come back to it. The draft stays where it is
+ * now, and one that is gone stays gone, but until this the newer text in it is hidden as sent.
+ */
+export function releaseFailedDraftThread(draftId: DraftId, threadId: ThreadId): void {
+  const current = useComposerDraftStore.getState().getDraftSession(draftId);
+  if (current) restoreFailedDraftThread(draftId, current, threadId);
+}
+
 export function finalizePromotedDraftThreadByRef(threadRef: ScopedThreadRef): void {
   const draftStore = useComposerDraftStore.getState();
   for (const [draftId, draftThread] of Object.entries(draftStore.draftThreadsByThreadKey)) {

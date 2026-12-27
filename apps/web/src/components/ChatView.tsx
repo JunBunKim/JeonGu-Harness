@@ -204,7 +204,7 @@ import {
   useState,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   assistantCitationFromLocation,
   selectAssistantCitationHref,
@@ -315,6 +315,8 @@ import { isPreviewFocused } from "../lib/previewFocus";
 import { getTerminalFocusOwner } from "../lib/terminalFocus";
 import { draftModelSelectionApplies, threadHasStarted } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
+import { captureAddressBotCheckout, isCapturedBotCheckoutUsable } from "./jeongu/botCheckout";
+import { useBotsAvailability } from "./jeongu/useBotsEnabled";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
@@ -552,6 +554,7 @@ type ChatViewProps =
       embedded?: SideChatParentPanel;
       routeKind: "server";
       draftId?: never;
+      botScope?: never;
     }
   | {
       environmentId: EnvironmentId;
@@ -562,6 +565,8 @@ type ChatViewProps =
       embedded?: never;
       routeKind: "draft";
       draftId: DraftId;
+      /** The Bot project the draft is open in, which keeps it on the computer it was opened on. */
+      botScope?: string | undefined;
     };
 
 const DismissedFallbackWindowSchema = Schema.NullOr(Schema.String);
@@ -865,6 +870,7 @@ export default function ChatView(props: ChatViewProps) {
   const clientSettingsHydrated = useClientSettingsHydrated();
   const timestampFormat = settings.timestampFormat;
   const navigate = useNavigate();
+  const router = useRouter();
   // Selects a quote link's location only: any other navigation would render the outgoing
   // thread once more before the route's params change.
   const routeCitationHref = useLocation({ select: selectAssistantCitationHref });
@@ -1452,6 +1458,13 @@ export default function ChatView(props: ChatViewProps) {
       ? draftFallback.selection
       : activeProjectSettings.settings.defaultModelSelection;
   const handleNewThreadInActiveProject = () => {
+    const botCheckout = activeProjectRef && captureAddressBotCheckout(router, activeProjectRef);
+    if (botCheckout) {
+      if (isCapturedBotCheckoutUsable(botCheckout)) {
+        void handleNewThread(botCheckout.projectRef, { scope: botCheckout.projectKey });
+      }
+      return;
+    }
     startNewThreadForProject(
       activeProjectRef && readNewThreadProjectRef(activeProjectRef),
       handleNewThread,
@@ -1635,8 +1648,10 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancingEnabled: settings.loadBalancingEnabled,
     loadBalancingWeights: settings.loadBalancingWeights,
   }));
+  const botsAvailability = useBotsAvailability();
   const canAutoBalanceDraft = Boolean(
     draftId &&
+    !(props.botScope !== undefined && botsAvailability !== "off") &&
     !machineLocked &&
     canAutoBalanceEnvironments &&
     loadBalancingSettings.loadBalancingEnabled,
@@ -4874,12 +4889,7 @@ export default function ChatView(props: ChatViewProps) {
                                     : {})}
                                   autoEnvironmentLabel={autoEnvironmentLabel}
                                   onAutoEnvironment={
-                                    draftId &&
-                                    !machineLocked &&
-                                    canAutoBalanceEnvironments &&
-                                    loadBalancingSettings.loadBalancingEnabled
-                                      ? onAutoEnvironmentStable
-                                      : undefined
+                                    canAutoBalanceDraft ? onAutoEnvironmentStable : undefined
                                   }
                                   availableEnvironments={logicalProjectEnvironments}
                                   {...(isServerThread
@@ -4980,14 +4990,7 @@ export default function ChatView(props: ChatViewProps) {
                   machineLocked={machineLocked}
                   availableEnvironments={logicalProjectEnvironments}
                   autoEnvironmentLabel={autoEnvironmentLabel}
-                  onAutoEnvironment={
-                    draftId &&
-                    !machineLocked &&
-                    canAutoBalanceEnvironments &&
-                    loadBalancingSettings.loadBalancingEnabled
-                      ? onAutoEnvironmentStable
-                      : undefined
-                  }
+                  onAutoEnvironment={canAutoBalanceDraft ? onAutoEnvironmentStable : undefined}
                   {...(canChangeEnvironment
                     ? { onEnvironmentChange: onEnvironmentChangeStable }
                     : {})}

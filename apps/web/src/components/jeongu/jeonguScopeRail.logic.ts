@@ -42,11 +42,11 @@ export function validateThreadScopeSearch(raw: Record<string, unknown>): {
   return { scope: parseScopeSearchParam(raw.scope) };
 }
 
-export function resolveActiveScope(
-  pathname: string,
-  validKeys: ReadonlySet<string>,
-  searchScope?: string,
-): ActiveScope {
+/**
+ * An explicit `?scope=` always names a project, known or not, so a missing or disconnected one
+ * shows its notice instead of widening to every project.
+ */
+export function resolveActiveScope(pathname: string, searchScope?: string): ActiveScope {
   const path = pathname.replace(/\/+$/, "") || "/";
   if (path === "/settings" || path.startsWith("/settings/")) return { kind: "settings" };
   if (path === "/bots/setup") return { kind: "setup" };
@@ -64,7 +64,100 @@ export function resolveActiveScope(
     return { kind: "code" };
   }
   const scope = parseScopeSearchParam(searchScope);
-  return scope && validKeys.has(scope) ? { kind: "project", projectKey: scope } : { kind: "code" };
+  return scope ? { kind: "project", projectKey: scope } : { kind: "code" };
+}
+
+/** `away` while a computer that has Bots on, or has not said yet, is not connected. */
+export type BotsAvailability = "on" | "away" | "off";
+
+export function resolveBotsAvailability(
+  computers: ReadonlyArray<{
+    readonly connected: boolean;
+    readonly botsEnabled: boolean | undefined;
+  }>,
+  starting: boolean,
+): BotsAvailability {
+  if (computers.some((c) => c.connected && c.botsEnabled)) return "on";
+  return starting || computers.some((c) => c.botsEnabled !== false) ? "away" : "off";
+}
+
+/**
+ * The scope the app shell shows. While Bots are away, only an address that names a Bot scope keeps
+ * one, so losing the computer never widens it to every project.
+ */
+export function resolveShellScope(
+  bots: BotsAvailability,
+  pathname: string,
+  searchScope?: string,
+): ActiveScope {
+  if (bots === "off") return { kind: "code" };
+  const scope = resolveActiveScope(pathname, searchScope);
+  return bots === "away" && scope.kind === "settings" ? { kind: "code" } : scope;
+}
+
+/**
+ * The checkout a project's menu acts on. `checkout` is undefined for a project that is not open,
+ * which may use `fallback`. An open one whose checkout is missing or not chosen has none.
+ */
+export function resolveMenuCheckout<M, F>(
+  checkout: { readonly member: M | null } | undefined,
+  fallback: F,
+): M | F | null {
+  return checkout ? checkout.member : fallback;
+}
+
+interface RailProject {
+  readonly projectKey: string;
+  readonly displayName: string;
+  readonly pinned: boolean;
+}
+
+/** Saved places first, then by name. The input follows the Classic order, which must not show. */
+function orderRailProjects<T extends RailProject>(
+  projects: ReadonlyArray<T>,
+  order: ReadonlyArray<string>,
+): T[] {
+  const ranks = new Map(order.map((key, index) => [key, index]));
+  const rank = (p: T) => ranks.get(p.projectKey) ?? order.length;
+  return projects.toSorted(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      a.displayName.localeCompare(b.displayName, undefined, { sensitivity: "base" }) ||
+      (a.projectKey < b.projectKey ? -1 : 1),
+  );
+}
+
+export function partitionRailProjects<T extends RailProject>(
+  projects: ReadonlyArray<T>,
+  hiddenKeys: ReadonlyArray<string>,
+  order: ReadonlyArray<string>,
+): { readonly pinned: T[]; readonly unpinned: T[] } {
+  const visible = orderRailProjects(projects, order).filter(
+    (p) => !hiddenKeys.includes(p.projectKey),
+  );
+  return { pinned: visible.filter((p) => p.pinned), unpinned: visible.filter((p) => !p.pinned) };
+}
+
+/**
+ * The next saved order after dropping `activeKey` on `overKey`, or `order` itself when they are not
+ * two projects of one section. Saved keys of projects that are offline or hidden keep their place.
+ */
+export function reorderRailProjects(
+  projects: ReadonlyArray<RailProject>,
+  order: ReadonlyArray<string>,
+  activeKey: string,
+  overKey: string,
+): ReadonlyArray<string> {
+  const active = projects.find((p) => p.projectKey === activeKey);
+  const over = projects.find((p) => p.projectKey === overKey);
+  if (!active || !over || active === over || active.pinned !== over.pinned) return order;
+  const keys = [
+    ...new Set([...order, ...orderRailProjects(projects, order).map((p) => p.projectKey)]),
+  ];
+  const to = keys.indexOf(overKey);
+  keys.splice(keys.indexOf(activeKey), 1);
+  keys.splice(to, 0, activeKey);
+  return keys;
 }
 
 export function projectTileMonogram(displayName: string): string {

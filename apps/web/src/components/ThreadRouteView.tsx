@@ -1,6 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopedThreadKey,
+  scopeProjectRef,
+} from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
+import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import {
   threadErrorText,
   type ThreadSyncError,
@@ -16,14 +21,22 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+import { resolveBotProjectKey } from "./jeongu/botCheckout";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
+import { useClientSettings } from "../hooks/useSettings";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useThreadPopout } from "../threadPopoutStore";
-import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
+import {
+  useAnyEnvironmentHiding,
+  useProject,
+  useProjects,
+  useQuietThreadShell,
+} from "../state/entities";
+import { usePrimaryEnvironmentId } from "../state/environments";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
@@ -85,9 +98,12 @@ export function useThreadLoadFailure(
  */
 export function ThreadRouteView({
   target,
+  scope,
   background = false,
 }: {
   target: ThreadRouteTarget;
+  /** The Bot project the route is open in. */
+  scope: string | undefined;
   background?: boolean;
 }) {
   const navigate = useNavigate();
@@ -155,6 +171,24 @@ export function ThreadRouteView({
   );
   const hidingAnywhere = useAnyEnvironmentHiding();
   const draftRedirectShell = useQuietThreadShell(draftRedirect ?? null);
+  const draftRedirectProject = useProject(
+    draftRedirectShell &&
+      scopeProjectRef(draftRedirectShell.environmentId, draftRedirectShell.projectId),
+  );
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const projects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const sentProjectKey =
+    scope !== undefined && draftRedirectProject !== null
+      ? resolveBotProjectKey(draftRedirectProject, {
+          projects,
+          settings: projectGroupingSettings,
+          primaryEnvironmentId,
+        })
+      : null;
+  // A sent draft stays in the Bot project it was opened in only when its thread is known to
+  // belong there.
+  const sentSearch = scope !== undefined && sentProjectKey === scope ? { scope } : {};
   const hiddenByTagFilter = serverThreadRef !== null && hiddenKeys.has(threadKey(serverThreadRef));
   // Cached detail can predate a tag or an archive, so while hiding an off-shell thread opens only
   // as the child of a loaded, visible parent (lineage never changes); anything else stays closed.
@@ -214,6 +248,7 @@ export function ThreadRouteView({
           environmentId={draftSession.environmentId}
           threadId={draftSession.threadId}
           routeKind="draft"
+          botScope={scope}
           forceExpandedMobileComposer
         />
       );
@@ -226,6 +261,7 @@ export function ThreadRouteView({
         <Navigate
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(draftRedirect)}
+          search={sentSearch}
           replace
         />
       );
@@ -243,6 +279,7 @@ export function ThreadRouteView({
         <Navigate
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(draftRedirect)}
+          search={sentSearch}
           replace
         />
       );

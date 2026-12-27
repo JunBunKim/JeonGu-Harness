@@ -447,7 +447,9 @@ export function AppSidebarLayout({
 }) {
   const gt = useGT();
   const activeScope = useActiveScope();
-  const showScopes = useBotsEnabled() && showSidebar;
+  // The rail stays with an open Bot scope while its computer is away, as the way back to Classic.
+  const botsOn = useBotsEnabled();
+  const showScopes = showSidebar && (botsOn || activeScope.kind !== "code");
   const sidebarArea = workspaceAreaProps("sidebar", 0, gt`Threads`);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,

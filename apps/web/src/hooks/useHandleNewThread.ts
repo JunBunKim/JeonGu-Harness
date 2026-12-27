@@ -21,6 +21,7 @@ import { hasPendingKeys } from "../components/chat/pendingKeys";
 import { countPreparingComposerImages } from "../components/chat/preparingComposerImages";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
+import { parseScopeSearchParam } from "../components/jeongu/jeonguScopeRail.logic";
 import {
   deriveLogicalProjectKeyFromSettings,
   getProjectOrderKey,
@@ -112,6 +113,8 @@ export function createNewThreadHandler(router: AnyRouter) {
       envMode?: DraftThreadEnvMode;
       startFromOrigin?: boolean;
       replace?: boolean;
+      /** The Bot project whose sidebar the draft opens in. */
+      scope?: string;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
       /**
@@ -148,6 +151,16 @@ export function createNewThreadHandler(router: AnyRouter) {
       if (hasContent(draftId)) return;
       setPrompt(draftId, options.prompt);
     };
+    const requestedScope = parseScopeSearchParam(options?.scope);
+    // A Bot project's draft stays on the computer it was opened for.
+    const scopedEnvironment =
+      requestedScope === undefined
+        ? {}
+        : ({ environmentSelection: "manual", loadBalancedEnvironmentId: null } as const);
+    const readCurrentScope = () =>
+      parseScopeSearchParam(
+        (router.state.location.search as Record<string, unknown> | undefined)?.scope,
+      );
     const currentRouteTarget = getCurrentRouteTarget();
     const carrySourceShell =
       currentRouteTarget?.kind === "server" ? readThreadShell(currentRouteTarget.threadRef) : null;
@@ -356,6 +369,7 @@ export function createNewThreadHandler(router: AnyRouter) {
             ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
             // Also takes the group's current name.
             ...(group ? { group } : {}),
+            ...scopedEnvironment,
           },
         );
         const opened = {
@@ -367,13 +381,15 @@ export function createNewThreadHandler(router: AnyRouter) {
         const routeTargetAfterWrites = getCurrentRouteTarget();
         if (
           routeTargetAfterWrites?.kind === "draft" &&
-          routeTargetAfterWrites.draftId === emptyStoredDraftThread.draftId
+          routeTargetAfterWrites.draftId === emptyStoredDraftThread.draftId &&
+          (requestedScope === undefined || readCurrentScope() === requestedScope)
         ) {
           return opened;
         }
         await router.navigate({
           to: "/draft/$draftId",
           params: { draftId: emptyStoredDraftThread.draftId },
+          search: { scope: requestedScope },
           replace: options?.replace ?? false,
         });
         return opened;
@@ -403,12 +419,24 @@ export function createNewThreadHandler(router: AnyRouter) {
         runtimeMode: latestActiveDraftThread.runtimeMode,
         interactionMode: latestActiveDraftThread.interactionMode,
         ...pickExplicitWorkspaceOptions(options),
+        ...scopedEnvironment,
       });
       seedPrompt(currentRouteTarget.draftId);
-      return Promise.resolve({
+      const opened = {
         draftId: currentRouteTarget.draftId,
         threadId: latestActiveDraftThread.threadId,
-      });
+      };
+      if (requestedScope !== undefined && readCurrentScope() !== requestedScope) {
+        return router
+          .navigate({
+            to: "/draft/$draftId",
+            params: { draftId: currentRouteTarget.draftId },
+            search: { scope: requestedScope },
+            replace: options?.replace ?? false,
+          })
+          .then(() => opened);
+      }
+      return Promise.resolve(opened);
     }
 
     const draftId = newDraftId();
@@ -430,6 +458,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         runtimeMode: defaultRuntimeMode,
         ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
         ...(group ? { group } : {}),
+        ...scopedEnvironment,
       });
       applyStickyState(draftId);
       const modelSelectionOverride = resolveModelSelectionOverride(draftId);
@@ -441,6 +470,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       await router.navigate({
         to: "/draft/$draftId",
         params: { draftId },
+        search: { scope: requestedScope },
         replace: options?.replace ?? false,
       });
       return { draftId, threadId };

@@ -3,6 +3,7 @@ import { useNavigate, useRouter, type AnyRouter } from "@tanstack/react-router";
 import { GUEST_PAGE_PATH } from "../../guestPage";
 import { withoutAssistantCitationHash } from "../../lib/assistantCitationNavigation";
 import { resolveThreadRouteTarget, type ThreadRouteTarget } from "../../threadRoutes";
+import { parseScopeSearchParam } from "../jeongu/jeonguScopeRail.logic";
 
 /** Settings and Usage open as modals over the last main-app view. */
 export function isAppModalPage(pathname: string) {
@@ -44,6 +45,8 @@ interface AppModalReturnLocation {
   /** Whether the history entry is exactly `href`, so it can be stepped back to. */
   readonly isHistoryEntry: boolean;
   readonly threadTarget: ThreadRouteTarget | null;
+  /** The Bot project the page was open in. */
+  readonly scope: string | undefined;
   /** The project importer opened from Settings, directly over its entries. */
   readonly isImporterOverAppModal: boolean;
 }
@@ -121,6 +124,7 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
       historyIndex,
       isHistoryEntry: href === router.state.location.href,
       threadTarget: resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {}),
+      scope: parseScopeSearchParam(router.state.location.search.scope),
       isImporterOverAppModal: isOverAppModal && isImporterPage(pathname),
     });
     if (!isSidebarUtilityPage(pathname)) mainAppHref = href;
@@ -141,8 +145,9 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
 }
 
 /** The thread Settings or Usage opened over, for views mounted while the modal is open. */
-export function getAppModalReturnThreadTarget() {
-  return appModalReturnLocations.at(-1)?.threadTarget ?? null;
+export function getAppModalReturnThread() {
+  const location = appModalReturnLocations.at(-1);
+  return { target: location?.threadTarget ?? null, scope: location?.scope };
 }
 
 export function useNavigateToMainApp() {

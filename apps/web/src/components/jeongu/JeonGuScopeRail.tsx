@@ -1,31 +1,76 @@
 // oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
+import {
+  closestCenter,
+  DndContext,
+  type DragEndEvent,
+  MouseSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { Link, useLocation, useMatch, useNavigate, useRouter } from "@tanstack/react-router";
-import { BotIcon, Code2Icon, PlusIcon, SettingsIcon } from "lucide-react";
-import { cloneElement, type ReactElement, type ReactNode, useContext, useState } from "react";
-import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
+import { BotIcon, Code2Icon, PlusIcon } from "lucide-react";
+import {
+  cloneElement,
+  type MouseEvent,
+  type ReactElement,
+  type ReactNode,
+  useContext,
+  useState,
+} from "react";
+import { openCommandPalette } from "../../commandPaletteBus";
+import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
+import {
+  getClientSettings,
+  persistClientSettingsPatch,
+  useClientSettings,
+} from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
+import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { jeonguWorkflowCountsAcross } from "../../state/jeonguWorkflowCounts";
 import { environmentThreadShells } from "../../state/threads";
-import { buildThreadRouteParams, resolveThreadRouteRef } from "../../threadRoutes";
+import { buildThreadRouteParams, resolveThreadRouteTarget } from "../../threadRoutes";
+import { ProjectFavicon } from "../ProjectFavicon";
 import { openableThreadKeys } from "../recentThreads/recentThreadVisits.logic";
 import { readThreadVisits } from "../recentThreads/recentThreadVisitsStore";
 import { useProjectTeam } from "../team/useProjectTeams";
 import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import {
   type ActiveScope,
   parseScopeSearchParam,
+  partitionRailProjects,
   projectTileMonogram,
-  resolveActiveScope,
+  reorderRailProjects,
+  resolveShellScope,
   scopeAccent,
   summarizeScopeRail,
 } from "./jeonguScopeRail.logic";
 import { useActiveCheckout } from "./useActiveCheckout";
 import { useBotProjects } from "./useBotProjects";
-import { useBotsEnabled } from "./useBotsEnabled";
+import { useBotsAvailability } from "./useBotsEnabled";
+import {
+  useJeonGuProjectContextMenu,
+  useSetBotRailProjectHidden,
+} from "./useJeonGuProjectContextMenu";
 
 type Attention = { readonly needsYou: number; readonly active: number };
 const pipLabel = (base: string, { needsYou, active }: Attention) =>
@@ -47,15 +92,12 @@ function ScopePip({ needsYou, active }: Attention) {
 
 /** Always the normal code view while bots are off, whatever `/bots` or `?scope=` the address has. */
 export function useActiveScope(): ActiveScope {
-  const botsOn = useBotsEnabled();
+  const bots = useBotsAvailability();
   const pathname = useLocation({ select: (l) => l.pathname });
   const searchScope = useLocation({
     select: (l) => parseScopeSearchParam((l.search as Record<string, unknown>).scope),
   });
-  const validKeys = new Set(
-    useSidebarProjectGroups().flatMap((g) => (g.archived || g.isScratch ? [] : [g.projectKey])),
-  );
-  return botsOn ? resolveActiveScope(pathname, validKeys, searchScope) : { kind: "code" };
+  return resolveShellScope(bots, pathname, searchScope);
 }
 
 export function useScopeSummary() {
@@ -69,21 +111,20 @@ function useRailModel() {
   const router = useRouter();
   const registry = useContext(RegistryContext);
   const navigate = useNavigate();
-  const pathname = useLocation({ select: (l) => l.pathname });
-  const searchScope = useLocation({
-    select: (l) => parseScopeSearchParam((l.search as Record<string, unknown>).scope),
-  });
+  const activeScope = useActiveScope();
   const { allAttention, projects, groups } = useScopeSummary();
-  const activeScope = resolveActiveScope(
-    pathname,
-    new Set(projects.map((p) => p.projectKey)),
-    searchScope,
-  );
   const goToClassicCode = () => {
-    const ref = resolveThreadRouteRef(router.state.matches.at(-1)?.params ?? {});
-    if (ref) {
-      if (searchScope !== undefined)
-        void navigate({ to: "/$environmentId/$threadId", params: ref, search: {}, replace: true });
+    const target = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
+    const scoped = activeScope.kind === "project";
+    if (target?.kind === "server") {
+      const params = target.threadRef;
+      if (scoped)
+        void navigate({ to: "/$environmentId/$threadId", params, search: {}, replace: true });
+      return;
+    }
+    if (target && scoped) {
+      const params = { draftId: target.draftId };
+      void navigate({ to: "/draft/$draftId", params, search: {}, replace: true });
       return;
     }
     const open = openableThreadKeys(registry.get(environmentThreadShells.visibleThreadShellsAtom));
@@ -138,12 +179,24 @@ function RailItem({
   );
 }
 
-type Project = ReturnType<typeof summarizeScopeRail>["projects"][number];
+type Project = ReturnType<typeof summarizeScopeRail>["projects"][number] & {
+  readonly group: SidebarProjectSnapshot;
+  readonly pinned: boolean;
+};
 type Member = NonNullable<ReturnType<typeof useActiveCheckout>["member"]>;
+
+function RailFavicon({ group, className }: { group: SidebarProjectSnapshot; className: string }) {
+  return (
+    <ProjectFavicon
+      project={group}
+      fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
+      className={className}
+    />
+  );
+}
 
 function projectTile(p: Project, active: boolean, header?: ReactElement, expanded?: boolean) {
   const link = <Link to="/bots/$projectKey" params={{ projectKey: p.projectKey }} />;
-  const glyph = cn("grid size-5 place-items-center rounded-md text-2xs", scopeAccent(p.projectKey));
   return (
     <RailItem
       key={p.projectKey}
@@ -153,7 +206,7 @@ function projectTile(p: Project, active: boolean, header?: ReactElement, expande
       expanded={expanded}
       render={header ?? link}
     >
-      <span className={glyph}>{p.monogram}</span>
+      <RailFavicon group={p.group} className="size-5" />
       <ScopePip active={p.active} needsYou={p.needsYou} />
     </RailItem>
   );
@@ -203,6 +256,139 @@ function ActiveProject({ project, member }: { project: Project; member: Member }
   );
 }
 
+// Releasing a short drag still clicks the tile's link. dnd-kit only stops the click's propagation,
+// so without this the browser reloads the page at the href.
+function swallowDragClick() {
+  const swallow = (event: globalThis.MouseEvent) => {
+    if (event.detail === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    stop();
+  };
+  const stop = () => {
+    window.removeEventListener("click", swallow, true);
+    window.removeEventListener("pointerdown", stop, true);
+  };
+  window.addEventListener("click", swallow, true);
+  window.addEventListener("pointerdown", stop, true);
+}
+
+function RailTileSlot({
+  id,
+  onContextMenu,
+  children,
+}: {
+  readonly id: string;
+  readonly onContextMenu: (event: MouseEvent) => void;
+  readonly children: ReactNode;
+}) {
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      {...listeners}
+      onContextMenu={onContextMenu}
+      onKeyDown={openContextMenuFromKeyboard}
+      // Links and images start a native drag that would cancel this one.
+      onDragStart={(event) => event.preventDefault()}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={cn("shrink-0", isDragging && "relative z-10")}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** One DndContext per section, so a drag cannot leave Pinned or enter it. */
+function RailSection({
+  projects,
+  onReorder,
+  children,
+}: {
+  readonly projects: ReadonlyArray<Project>;
+  readonly onReorder: (activeKey: string, overKey: string) => void;
+  readonly children: (project: Project) => ReactNode;
+}) {
+  // Mouse only: a finger scrolls the rail, and its long press opens the menu.
+  const sensors = useSensors(useSensor(MouseSensor, { activationConstraint: { distance: 5 } }));
+  const onDragEnd = ({ active, over }: DragEndEvent) => {
+    if (over) onReorder(String(active.id), String(over.id));
+  };
+  if (projects.length === 0) return null;
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      modifiers={[restrictToVerticalAxis, restrictToParentElement]}
+      onDragStart={swallowDragClick}
+      onDragEnd={onDragEnd}
+    >
+      <SortableContext
+        items={projects.map((p) => p.projectKey)}
+        strategy={verticalListSortingStrategy}
+      >
+        <div className="flex shrink-0 flex-col items-center gap-1">{projects.map(children)}</div>
+      </SortableContext>
+    </DndContext>
+  );
+}
+
+const addProject = () => openCommandPalette({ open: "add-project" });
+const showAllProjects = () => void persistClientSettingsPatch({ botRailHiddenProjectKeys: [] });
+const resetRailOrder = () => void persistClientSettingsPatch({ botRailProjectOrder: [] });
+
+function ManageRailMenu({
+  active,
+  projects,
+  hiddenKeys,
+  hasOrder,
+}: {
+  readonly active: boolean;
+  readonly projects: ReadonlyArray<Project>;
+  readonly hiddenKeys: ReadonlyArray<string>;
+  readonly hasOrder: boolean;
+}) {
+  const setHidden = useSetBotRailProjectHidden();
+  const anyHidden = projects.some((p) => hiddenKeys.includes(p.projectKey));
+  return (
+    <Menu>
+      <RailItem
+        active={active}
+        itemKey="manage"
+        label="Manage rail projects"
+        render={<MenuTrigger />}
+      >
+        <PlusIcon />
+      </RailItem>
+      <MenuPopup side="right" align="end" className="w-64">
+        <MenuItem onClick={addProject}>Add project…</MenuItem>
+        <MenuSeparator />
+        {projects.length > 0 && (
+          <MenuGroup>
+            <MenuGroupLabel>Show on rail</MenuGroupLabel>
+            {projects.map(({ projectKey, displayName, group }) => (
+              <MenuCheckboxItem
+                key={projectKey}
+                checked={!hiddenKeys.includes(projectKey)}
+                onCheckedChange={(checked) => setHidden(projectKey, !checked)}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <RailFavicon group={group} className="size-4" />
+                  <span className="truncate">{displayName}</span>
+                </span>
+              </MenuCheckboxItem>
+            ))}
+          </MenuGroup>
+        )}
+        {anyHidden && <MenuItem onClick={showAllProjects}>Show all</MenuItem>}
+        {hasOrder && <MenuItem onClick={resetRailOrder}>Reset rail order</MenuItem>}
+        {projects.length > 0 && <MenuSeparator />}
+        <MenuItem render={<Link to="/bots/setup" />}>Setup Architect</MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 export function JeonGuScopeRail({
   reserveTrafficLights = false,
 }: {
@@ -210,7 +396,72 @@ export function JeonGuScopeRail({
 }) {
   const { activeScope, allAttention, goToClassicCode, projects, groups } = useRailModel();
   const activeKey = activeScope.kind === "project" ? activeScope.projectKey : null;
-  const { member, search } = useActiveCheckout(groups.find((g) => g.projectKey === activeKey));
+  const checkout = useActiveCheckout(groups.find((g) => g.projectKey === activeKey));
+  const { member, search } = checkout;
+  const hiddenKeys = useClientSettings((s) => s.botRailHiddenProjectKeys);
+  const order = useClientSettings((s) => s.botRailProjectOrder);
+  const { openProjectMenu, projectMenuDialog } = useJeonGuProjectContextMenu();
+  const groupByKey = new Map(groups.map((g) => [g.projectKey, g]));
+  const railProjects = projects.flatMap((p): Project[] => {
+    const group = groupByKey.get(p.projectKey);
+    return group ? [{ ...p, group, pinned: group.pinned }] : [];
+  });
+  const { pinned, unpinned } = partitionRailProjects(railProjects, hiddenKeys, order);
+  const everyProject = partitionRailProjects(railProjects, [], order);
+  const reorder = (from: string, to: string) => {
+    const current = getClientSettings().botRailProjectOrder;
+    const next = reorderRailProjects(railProjects, current, from, to);
+    if (next !== current) void persistClientSettingsPatch({ botRailProjectOrder: next });
+  };
+  const openRailMenu = async (event: MouseEvent) => {
+    event.preventDefault();
+    const position = { x: event.clientX, y: event.clientY };
+    const source = contextMenuSourceOf(event);
+    const api = readLocalApi();
+    if (!api) return;
+    const anyHidden = railProjects.some((p) => hiddenKeys.includes(p.projectKey));
+    const clicked = await settlePromise(() =>
+      api.contextMenu.show(
+        [
+          { id: "add", label: "Add project…" },
+          ...(anyHidden ? [{ id: "show-all", label: "Show hidden projects" }] : []),
+          ...(order.length > 0 ? [{ id: "reset", label: "Reset rail order" }] : []),
+        ],
+        position,
+        source,
+      ),
+    );
+    if (clicked._tag === "Failure") return;
+    if (clicked.value === "add") addProject();
+    else if (clicked.value === "show-all") showAllProjects();
+    else if (clicked.value === "reset") resetRailOrder();
+  };
+  const slot = (p: Project) => {
+    const { projectKey } = p;
+    const active = projectKey === activeKey;
+    const place = active ? member : null;
+    return (
+      <RailTileSlot
+        key={projectKey}
+        id={projectKey}
+        onContextMenu={(event) =>
+          void openProjectMenu(event, p.group, active ? checkout : undefined)
+        }
+      >
+        {place ? (
+          <ActiveProject project={p} member={place} />
+        ) : (
+          projectTile(
+            p,
+            active,
+            active ? (
+              <Link to="/bots/$projectKey" params={{ projectKey }} search={search} />
+            ) : undefined,
+          )
+        )}
+      </RailTileSlot>
+    );
+  };
   return (
     <nav
       aria-label="Workspace scope"
@@ -241,36 +492,29 @@ export function JeonGuScopeRail({
         </RailItem>
       </div>
       <div aria-hidden="true" className="my-1.5 h-px w-6 shrink-0 bg-sidebar-border" />
-      <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden py-1 [scrollbar-width:none]">
-        {projects.map((p) => {
-          const { projectKey } = p;
-          if (projectKey !== activeKey) return projectTile(p, false);
-          if (member) return <ActiveProject key={projectKey} project={p} member={member} />;
-          return projectTile(
-            p,
-            true,
-            <Link to="/bots/$projectKey" params={{ projectKey }} search={search} />,
-          );
-        })}
+      <div
+        onContextMenu={(event) => void openRailMenu(event)}
+        className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden py-1 [scrollbar-width:none]"
+      >
+        <RailSection projects={pinned} onReorder={reorder}>
+          {slot}
+        </RailSection>
+        {pinned.length > 0 && unpinned.length > 0 && (
+          <div aria-hidden="true" className="my-0.5 h-px w-4 shrink-0 bg-sidebar-border" />
+        )}
+        <RailSection projects={unpinned} onReorder={reorder}>
+          {slot}
+        </RailSection>
       </div>
       <div className="mt-auto flex flex-col items-center gap-1 pt-2">
-        <RailItem
+        <ManageRailMenu
           active={activeScope.kind === "setup"}
-          itemKey="setup"
-          label="Setup Architect"
-          render={<Link to="/bots/setup" />}
-        >
-          <PlusIcon />
-        </RailItem>
-        <RailItem
-          active={activeScope.kind === "settings"}
-          itemKey="settings"
-          label="Settings"
-          render={<Link to="/settings" />}
-        >
-          <SettingsIcon />
-        </RailItem>
+          projects={[...everyProject.pinned, ...everyProject.unpinned]}
+          hiddenKeys={hiddenKeys}
+          hasOrder={order.length > 0}
+        />
       </div>
+      {projectMenuDialog}
     </nav>
   );
 }

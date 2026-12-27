@@ -18,17 +18,17 @@ import { useEnvironmentQuery } from "../../state/query";
 import {
   isBotProfileProblem,
   parseBotProfile,
-  parseThreadPointer,
+  readThreadPointer,
   sortTeam,
   type Bot,
-  type ThreadPointer,
+  type FileRead,
+  type ThreadPointerRead,
 } from "./team.logic";
 
 /** A bot as the sidebar shows it; `picture` is a data URL, or null when it has none. */
-export interface TeamBot {
+export interface TeamBot extends ThreadPointerRead {
   readonly kind: "bot";
   readonly bot: Bot;
-  readonly thread: ThreadPointer;
   readonly picture: string | null;
 }
 
@@ -74,11 +74,6 @@ const TEAM_REFRESH_MS = 15_000;
 /** A picture is an SVG file in the bot's own folder: `readFile` returns text only. */
 const PICTURE_FILE = /^[\w.-]+\.svg$/;
 
-type FileRead =
-  | { readonly state: "missing" }
-  | { readonly state: "unreadable" }
-  | { readonly state: "read"; readonly contents: string };
-
 async function readText(
   files: TeamFiles,
   place: TeamPlace,
@@ -117,7 +112,7 @@ async function loadMember(
   return {
     kind: "bot",
     bot,
-    thread: parseThreadPointer(thread.state === "read" ? thread.contents : null),
+    ...readThreadPointer(thread),
     picture:
       picture.state === "read"
         ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(picture.contents)}`

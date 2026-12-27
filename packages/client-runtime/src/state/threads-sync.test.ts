@@ -139,6 +139,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly httpSnapshots?: readonly ThreadSnapshotLoadResult[];
   /** The test sends the completion marker itself instead of the fake server sending it first. */
   readonly completionMarker?: boolean;
+  /** The connection is already up when the thread opens. */
+  readonly connected?: true;
   readonly resumeCache?: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]>;
   readonly loadCached?: ReturnType<Persistence.EnvironmentCacheStore["Service"]["loadThread"]>;
   readonly saveThread?: Persistence.EnvironmentCacheStore["Service"]["saveThread"];
@@ -168,7 +170,9 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const backgroundSaves = yield* Ref.make<ReadonlyArray<OrchestrationV2ThreadDetailSnapshot>>([]);
   const removedThreads = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
   const supervisorState = yield* SubscriptionRef.make<SupervisorConnectionState>(
-    AVAILABLE_CONNECTION_STATE,
+    options?.connected
+      ? { ...AVAILABLE_CONNECTION_STATE, phase: "connected" }
+      : AVAILABLE_CONNECTION_STATE,
   );
   const streamFrom = (queue: Queue.Queue<TestThreadInput>) =>
     Stream.fromQueue(queue).pipe(
@@ -470,6 +474,18 @@ const titleUpdated = (title: string, sequence = 2): OrchestrationV2ThreadStreamI
     },
   };
 };
+
+const archived = (sequence: number): OrchestrationV2ThreadStreamItem => ({
+  kind: "event",
+  sequence,
+  event: {
+    id: EventId.make("event-archived"),
+    type: "thread.archived",
+    threadId: THREAD_ID,
+    occurredAt: v2Now,
+    payload: { ...v2Projection.thread, archivedAt: v2Now },
+  },
+});
 
 const deleted = (sequence = 3): OrchestrationV2ThreadStreamItem => {
   const occurredAt = DateTime.makeUnsafe("2026-06-20T02:00:00.000Z");
@@ -1348,6 +1364,91 @@ describe("EnvironmentThreads", () => {
         const saved = yield* Deferred.await(written);
         expect(projectionStatuses(saved.projection)).toEqual(settledStatuses);
         expect(saved).toMatchObject({ historyCursor: "older", hasMoreHistory: true });
+      }),
+    );
+
+    it.effect("reopens a thread live at once, but confirmed only by the server's answer", () =>
+      Effect.gen(function* () {
+        const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+          snapshot: undefined,
+          owner: undefined,
+        };
+        const open = Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            cached,
+            resumeCache,
+            completionMarker: true,
+            connected: true,
+            ...serverItems({ "cached-command": command("cached-command", "completed", 0) }),
+          });
+          yield* awaitSubscriptionCount(harness, 1);
+          const read = SubscriptionRef.get(harness.threadState);
+          const answer = (...items: ReadonlyArray<TestThreadInput>) =>
+            Queue.offerAll(harness.inputs, items);
+          const until = (predicate: (state: EnvironmentThreadState) => boolean) =>
+            awaitThreadState(harness.observed, predicate);
+          return { harness, opened: yield* read, read, answer, until };
+        });
+        const liveUnconfirmed = { status: "live", confirmed: false };
+        const liveConfirmed = { status: "live", confirmed: true };
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { opened, answer, until } = yield* open;
+            expect(opened).toMatchObject({ status: "synchronizing", confirmed: false });
+            yield* answer(synchronized());
+            expect(yield* until((state) => state.status === "live")).toMatchObject(liveConfirmed);
+            // Saves what the next visit reopens from.
+            yield* TestClock.adjust("500 millis");
+          }),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { harness, opened, read, answer, until } = yield* open;
+            expect(opened).toMatchObject(liveUnconfirmed);
+            yield* answer(synchronized());
+            expect(yield* until((state) => state.confirmed)).toMatchObject(liveConfirmed);
+
+            yield* SubscriptionRef.set(harness.supervisorState, {
+              ...AVAILABLE_CONNECTION_STATE,
+              phase: "offline" as const,
+            });
+            yield* until((state) => state.status === "cached");
+            // Stop settles a stale item on its own, which says nothing about the thread itself.
+            yield* harness.reconcilePendingWork;
+            const reconciled = yield* read;
+            expect(statuses(reconciled).pending).toEqual([]);
+            expect(reconciled).toMatchObject(liveUnconfirmed);
+          }),
+        );
+
+        // The thread was archived, then deleted, while closed.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { opened, answer, until } = yield* open;
+            expect(opened).toMatchObject(liveUnconfirmed);
+            expect(Option.getOrThrow(opened.data).thread.archivedAt).toBeNull();
+            yield* answer(archived(CACHED_SNAPSHOT_SEQUENCE + 1), synchronized());
+            const confirmed = yield* until((state) => state.confirmed);
+            expect(Option.getOrThrow(confirmed.data).thread.archivedAt).not.toBeNull();
+
+            yield* answer(new Error("The stream dropped."));
+            expect(yield* until((state) => Option.isSome(state.error))).toMatchObject({
+              status: "cached",
+              confirmed: false,
+            });
+          }),
+        );
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { answer, until } = yield* open;
+            yield* answer(deleted(CACHED_SNAPSHOT_SEQUENCE + 2), synchronized());
+            expect(yield* until((state) => state.status === "deleted")).toMatchObject({
+              confirmed: false,
+            });
+          }),
+        );
       }),
     );
 

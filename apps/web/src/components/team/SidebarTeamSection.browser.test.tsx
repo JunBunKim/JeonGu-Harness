@@ -1,14 +1,24 @@
+import { RegistryContext, RegistryProvider } from "@effect/atom-react";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectListEntriesResult } from "@t3tools/contracts/project";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { WorkflowRunsSnapshot } from "@t3tools/contracts/workflow";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { useLocation } from "@tanstack/react-router";
+import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
+import { serverEnvironment } from "../../state/server";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useJeonGuPanel } from "../jeongu/jeonguPanelCoordination";
+import { JeonGuRightPanel } from "../jeongu/JeonGuRightPanel";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
+import { SidebarProvider } from "../ui/sidebar";
 import { SidebarTeams, type TeamSources } from "./SidebarTeamSection";
 
 const fixture = (() => {
@@ -210,6 +220,119 @@ describe("SidebarTeamSection", () => {
     expect(navigate).toHaveBeenCalledWith(
       expect.objectContaining({ to: "/workflows", search: { env: "local" } }),
     );
+  });
+
+  it("offers each bot its own menu and keeps Pause and Retire off the coordinator", async () => {
+    const rows = (
+      <ul>
+        <SidebarTeams
+          projectKey="pilot-key"
+          project={pilot}
+          workflowEnvironmentIds={[]}
+          sources={fixtureSources()}
+        />
+      </ul>
+    );
+    await using screen = await render(rows);
+    const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+    const item = (name: string) => page.getByRole("menuitem", { name });
+    const openMenu = (name: RegExp) =>
+      userEvent.click(screen.getByRole("button", { name }), { button: "right" });
+
+    const rightClicked = vi.fn((event: MouseEvent) => event.defaultPrevented);
+    document.addEventListener("contextmenu", rightClicked, { once: true });
+    await openMenu(/^Coordinator/);
+    expect(rightClicked).toHaveReturnedWith(true);
+    await expect.element(item("Open current thread")).toBeEnabled();
+    expect(page.getByRole("menuitem", { name: /Pause|Resume|Retire/ }).elements()).toEqual([]);
+    await userEvent.click(item("Open current thread"));
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: "local", threadId: "mcp:current" },
+          search: { scope: "pilot-key" },
+        }),
+      ),
+    );
+
+    await openMenu(/^Shot reviewer/);
+    await expect.element(item("Open current thread")).toBeDisabled();
+    await expect.element(item("Pause bot")).toBeDisabled();
+    await expect.element(item("Retire bot…")).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+
+    const env = pilot.environmentId;
+    await screen.rerender(
+      <RegistryProvider
+        initialValues={[
+          [
+            serverEnvironment.settingsValueAtom(env),
+            { ...DEFAULT_SERVER_SETTINGS, botsEnabled: true },
+          ],
+          [serverEnvironment.setWorkflowBotPaused.permissionAtom(env), true],
+          [serverEnvironment.retireWorkflowBot.permissionAtom(env), true],
+        ]}
+      >
+        {rows}
+        <ConfirmDialogHost />
+      </RegistryProvider>,
+    );
+    await openMenu(/^Shot reviewer/);
+    await userEvent.click(item("Pause bot"));
+    // No server answers here, and the section says so instead of failing silently.
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    await openMenu(/^Shot reviewer/);
+    await userEvent.click(item("Retire bot…"));
+    await expect.element(page.getByText("Retire Shot reviewer?")).toBeVisible();
+  });
+
+  it("Inspect opens the panel on the bot's page after the previous page closes its own", async () => {
+    function BotPage() {
+      const panel = useJeonGuPanel();
+      return (
+        <div style={{ minWidth: 1000 }} ref={(stage) => (stage ? panel.measure(stage) : undefined)}>
+          <button type="button" onClick={() => panel.onTabChange("checks")}>
+            Open checks
+          </button>
+          <JeonGuRightPanel
+            {...panel}
+            environmentId={pilot.environmentId}
+            renderSecondaryTab={(tab) => <p>{`Showing ${tab}`}</p>}
+          />
+        </div>
+      );
+    }
+    function Pages() {
+      const href = useLocation({ select: (location) => location.href });
+      return <BotPage key={href} />;
+    }
+    await using screen = await render(
+      <StrictMode>
+        <RegistryContext value={appAtomRegistry}>
+          <SidebarProvider>
+            <ul>
+              <SidebarTeams
+                projectKey="pilot-key"
+                project={pilot}
+                workflowEnvironmentIds={[]}
+                sources={fixtureSources()}
+              />
+            </ul>
+            <Pages />
+          </SidebarProvider>
+        </RegistryContext>
+      </StrictMode>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Open checks" }));
+    await expect.element(page.getByText("Showing checks")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: /^Shot reviewer/ }), {
+      button: "right",
+    });
+    await userEvent.click(page.getByRole("menuitem", { name: "Inspect guardrails & memory" }));
+    await expect.element(page.getByText("Showing bot")).toBeVisible();
+    expect(screen.router!.state.location.search).toMatchObject({ bot: "shot-reviewer" });
   });
 
   it("offers Retry for a team it cannot read and stays empty only without a team folder", async () => {

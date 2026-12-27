@@ -1,13 +1,20 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useThreadActions } from "./useThreadActions";
+import { botsAvailabilityAtom } from "../components/jeongu/useBotsEnabled";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentSummaries } from "../state/presentation";
+import { environmentProjects } from "../state/projects";
+import { environmentServerConfigsAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { toastManager } from "../components/ui/toast";
 import { useThreadUndoNotice } from "./showThreadUndoNotice";
 import { announce } from "../lib/announce";
+import type { Project } from "../types";
 
 const commands = vi.hoisted(() => ({
   pin: vi.fn(),
@@ -25,7 +32,10 @@ const router = vi.hoisted(() => {
   const listeners = new Set<(event: { action: { type: string } }) => void>();
   return {
     navigate: vi.fn(async () => {}),
-    state: { location: { href: "/" }, matches: [{ params: {} as Record<string, string> }] },
+    state: {
+      location: { href: "/", search: {} as Record<string, string> },
+      matches: [{ params: {} as Record<string, string> }],
+    },
     history: {
       listeners,
       subscribe: (listener: (event: { action: { type: string } }) => void) => {
@@ -39,7 +49,8 @@ vi.mock("gt-react", async (importOriginal) => {
   const gt = await importOriginal<typeof import("gt-react")>();
   return { ...gt, useMessages: () => gt.mSource };
 });
-vi.mock("../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => vi.fn() }));
+const queryRunner = vi.hoisted(() => vi.fn());
+vi.mock("../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => queryRunner }));
 vi.mock("../state/session", async (original) => ({
   ...(await original<typeof import("../state/session")>()),
   readEnvironmentScope: () => true,
@@ -51,7 +62,10 @@ vi.mock("react", async (original) => ({
   useRef: (value: unknown) => ({ current: value }),
 }));
 vi.mock("@tanstack/react-router", () => ({ useRouter: () => router }));
-vi.mock("./useSettings", () => ({ useClientSettings: () => false }));
+vi.mock("./useSettings", async () => {
+  const { DEFAULT_CLIENT_SETTINGS } = await import("@t3tools/contracts/settings");
+  return { useClientSettings: () => false, getClientSettings: () => DEFAULT_CLIENT_SETTINGS };
+});
 vi.mock("./useHandleNewThread", () => ({
   useNewThreadHandler: () => async () => {
     router.state.location.href = "/draft/project";
@@ -70,23 +84,47 @@ vi.mock("../lib/archivedThreadsState", () => ({
   readArchivedProjects: () => [],
 }));
 const threadShell = vi.hoisted(() => ({
+  id: "thread",
   title: "Thread",
   pinOrderKey: "a0" as string | null,
   pinnedAt: null as string | null,
   activeOrderKey: null as string | null,
   unsettledAt: null as string | null,
   snoozedUntil: null as string | null,
+  worktreePath: null as string | null,
+  lineage: { sideChat: false, relationshipToParent: null, parentThreadId: null },
   projectId: "project",
   environmentId: "undo-env",
   session: null,
 }));
+const extraThreadShells = vi.hoisted(
+  () =>
+    new Map<
+      string,
+      typeof threadShell & { readonly createdAt?: string; readonly updatedAt?: string }
+    >(),
+);
 // Archived rows have no loaded shell, so deleting one takes the unresolved path.
 const shellLoaded = vi.hoisted(() => ({ current: true }));
 const waitForThreadShell = vi.hoisted(() => vi.fn(async (_ref: unknown) => true));
+const projectRecord = vi.hoisted(() => ({ current: null as Project | null }));
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   readEnvironmentServerConfigLoaded: () => true,
-  readThreadShell: () => (shellLoaded.current ? threadShell : null),
+  readEnvironmentThreadRefs: () => [
+    { environmentId: target.environmentId, threadId: target.threadId },
+    ...[...extraThreadShells.keys()].map((id) => ({
+      environmentId: target.environmentId,
+      threadId: ThreadId.make(id),
+    })),
+  ],
+  readProject: () => projectRecord.current,
+  readThreadShell: (ref?: { readonly threadId?: string }) => {
+    if (ref?.threadId && extraThreadShells.has(ref.threadId)) {
+      return extraThreadShells.get(ref.threadId)!;
+    }
+    return shellLoaded.current ? threadShell : null;
+  },
   waitForThreadShell,
 }));
 vi.mock("../state/use-atom-command", () => ({
@@ -122,6 +160,60 @@ const target = {
   environmentId: EnvironmentId.make("undo-env"),
   threadId: ThreadId.make("thread"),
 };
+const projectKey = "github.com/acme/render";
+const botProjectPage = {
+  to: "/bots/$projectKey",
+  params: { projectKey },
+  search: { env: target.environmentId, root: "/workspace/render" },
+};
+/** The target thread's project, in the group `canonicalKey`. */
+const projectOf = (canonicalKey: string): Project => ({
+  id: ProjectId.make("project"),
+  environmentId: target.environmentId,
+  title: "render",
+  workspaceRoot: "/workspace/render",
+  repositoryIdentity: {
+    canonicalKey,
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: `https://${canonicalKey}.git`,
+    },
+  },
+  defaultModelSelection: null,
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  scripts: [],
+});
+
+/** Opens the target thread under `?scope=projectKey` on a connected computer holding `projects`. */
+function openInBotProject(projects: Project[]) {
+  const stack = new DisposableStack();
+  projectRecord.current = projects[0]!;
+  const answer = (atom: Atom.Atom<unknown>, value: () => unknown) => {
+    const read = vi.spyOn(atom, "read").mockImplementation(value);
+    appAtomRegistry.refresh(atom);
+    stack.defer(() => {
+      read.mockRestore();
+      appAtomRegistry.refresh(atom);
+    });
+  };
+  answer(botsAvailabilityAtom, () => "on");
+  answer(environmentSummaries.connectedEnvironmentIdsAtom, () => [target.environmentId]);
+  answer(environmentProjects.projectsAtom, () => [...projects]);
+  answer(
+    environmentServerConfigsAtom,
+    () => new Map([[target.environmentId, { shellThreadFamilies: true }]]),
+  );
+  router.state.location.href = `/undo-env/thread?scope=${encodeURIComponent(projectKey)}`;
+  router.state.location.search = { scope: projectKey };
+  router.state.matches[0]!.params = {
+    environmentId: target.environmentId,
+    threadId: target.threadId,
+  };
+  return stack;
+}
+
 function currentUndo() {
   const notice = useThreadUndoNotice.getState().notice;
   expect(notice).not.toBeNull();
@@ -134,13 +226,18 @@ beforeEach(() => {
     command.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
   }
   router.navigate.mockClear();
+  queryRunner.mockReset();
+  extraThreadShells.clear();
   router.state.location.href = "/";
+  router.state.location.search = {};
   router.state.matches[0]!.params = {};
+  projectRecord.current = null;
   threadShell.pinOrderKey = "a0";
   threadShell.pinnedAt = null;
   threadShell.activeOrderKey = null;
   threadShell.unsettledAt = null;
   threadShell.snoozedUntil = null;
+  threadShell.worktreePath = null;
   shellLoaded.current = true;
 });
 afterEach(() => {
@@ -172,47 +269,61 @@ describe("unpin Undo", () => {
 });
 
 describe("archive Undo", () => {
-  it.each([{ name: "returns to the thread when archiving left it", leaves: false }])(
-    "unarchives and $name",
-    async ({ leaves }) => {
-      const add = vi.spyOn(toastManager, "add").mockReturnValue("toast");
-      router.state.matches[0]!.params = {
-        environmentId: target.environmentId,
-        threadId: target.threadId,
-      };
-      const actions = useThreadActions();
-      await actions.archiveThread(target);
-      expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Archived", count: 1 });
-      expect(add).not.toHaveBeenCalled();
-      // The unarchive reply arrives before the shell stream lists the thread again.
-      let listThread!: () => void;
-      waitForThreadShell.mockReturnValueOnce(
-        new Promise((resolve) => {
-          listThread = () => resolve(true);
+  it.each([
+    { name: "returns to the thread when archiving left it", leaves: false, listed: true },
+    // Outside a Bot project the thread's own route resolves one the shell has not listed.
+    {
+      name: "returns to the thread even when the shell never lists it",
+      leaves: false,
+      listed: false,
+    },
+  ])("unarchives and $name", async ({ leaves, listed }) => {
+    const add = vi.spyOn(toastManager, "add").mockReturnValue("toast");
+    router.state.matches[0]!.params = {
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+    };
+    const actions = useThreadActions();
+    await actions.archiveThread(target);
+    expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Archived", count: 1 });
+    expect(add).not.toHaveBeenCalled();
+    // The unarchive reply arrives before the shell stream lists the thread again.
+    let listThread!: () => void;
+    waitForThreadShell.mockReturnValueOnce(
+      new Promise((resolve) => {
+        listThread = () => resolve(listed);
+      }),
+    );
+    const undone = currentUndo()();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commands.unarchive).toHaveBeenCalledExactlyOnceWith({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId },
+    });
+    expect(router.navigate).not.toHaveBeenCalled();
+    if (leaves) router.state.location.href = "/settings";
+    listThread();
+    await undone;
+    if (leaves) {
+      expect(router.navigate).not.toHaveBeenCalled();
+    } else {
+      expect(router.navigate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: target.environmentId, threadId: target.threadId },
         }),
       );
-      const undone = currentUndo()();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(commands.unarchive).toHaveBeenCalledExactlyOnceWith({
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId },
-      });
-      expect(router.navigate).not.toHaveBeenCalled();
-      if (leaves) router.state.location.href = "/settings";
-      listThread();
-      await undone;
-      if (leaves) {
-        expect(router.navigate).not.toHaveBeenCalled();
-      } else {
-        expect(router.navigate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            to: "/$environmentId/$threadId",
-            params: { environmentId: target.environmentId, threadId: target.threadId },
-          }),
-        );
-      }
-    },
-  );
+    }
+  });
+
+  it("locks to the Bot project page when the unarchived thread shell never confirms", async () => {
+    using _bot = openInBotProject([projectOf(projectKey)]);
+    await useThreadActions().archiveThread(target);
+    router.navigate.mockClear();
+    waitForThreadShell.mockResolvedValueOnce(false);
+    await currentUndo()();
+    expect(router.navigate).toHaveBeenCalledExactlyOnceWith(botProjectPage);
+  });
 });
 
 describe("archive navigation", () => {
@@ -239,6 +350,14 @@ describe("archive navigation", () => {
       expect(router.state.location.href).toBe(route.expected);
     },
   );
+
+  it("never opens a draft of another project's checkout under the open Bot project", async () => {
+    using _bot = openInBotProject([projectOf("github.com/acme/other")]);
+    const openedAt = router.state.location.href;
+    expect((await useThreadActions().archiveThread(target))._tag).toBe("Success");
+    expect(router.state.location.href).toBe(openedAt);
+    expect(router.navigate).toHaveBeenCalledExactlyOnceWith(botProjectPage);
+  });
 });
 
 describe("delete navigation", () => {
@@ -258,6 +377,35 @@ describe("delete navigation", () => {
       expect(router.history.listeners.size).toBe(0);
     },
   );
+
+  it("locks to the original Bot checkout when the folder moves during pre-delete awaits", async () => {
+    const projects = [projectOf(projectKey)];
+    using _bot = openInBotProject(projects);
+    threadShell.worktreePath = "/workspace/wt-thread";
+    extraThreadShells.set("fallback", {
+      ...threadShell,
+      id: "fallback",
+      title: "Fallback",
+      worktreePath: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    queryRunner
+      .mockImplementationOnce(async () => {
+        const replaced = { ...projects[0]!, workspaceRoot: "/workspace/replacement" };
+        projectRecord.current = replaced;
+        projects.splice(0, projects.length, replaced);
+        appAtomRegistry.refresh(environmentProjects.projectsAtom);
+        return AsyncResult.success({ threads: [] });
+      })
+      .mockImplementationOnce(async () =>
+        AsyncResult.success({ threadIds: [target.threadId, ThreadId.make("other-occupant")] }),
+      );
+
+    expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
+    expect(router.navigate).toHaveBeenCalledExactlyOnceWith({ ...botProjectPage, replace: true });
+  });
 });
 
 describe("settle and snooze Undo", () => {

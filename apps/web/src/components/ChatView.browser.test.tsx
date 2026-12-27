@@ -4,8 +4,10 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
+  EnvironmentId,
   EventId,
   MessageId,
+  ProjectId,
   ProviderThreadId,
   RunId,
   RuntimeRequestId,
@@ -31,6 +33,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import type * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 
@@ -39,6 +42,9 @@ import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 import "~/components/ChatView";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
+import { environmentSummaries } from "~/state/presentation";
+import { environmentProjects } from "~/state/projects";
 import { environmentThreadDetails } from "~/state/threads";
 import {
   composerFileNeedsReattach,
@@ -399,6 +405,135 @@ it.each(["nothing", "a mode", "a prompt"] as const)(
   },
 );
 
+/** Replaces what `atom` reads in the whole app until disposed. */
+function replaceRead<A>(atom: Atom.Atom<A>, read: (current: A) => A): Disposable {
+  const original = atom.read;
+  const spy = vi.spyOn(atom, "read").mockImplementation((get) => read(original(get)));
+  appAtomRegistry.refresh(atom);
+  return {
+    [Symbol.dispose]: () => {
+      spy.mockRestore();
+      appAtomRegistry.refresh(atom);
+    },
+  };
+}
+const { projectsAtom } = environmentProjects;
+const projectScope = (title: string) => `${ENVIRONMENT_ID}:/workspace/${title}`;
+
+it.each([
+  { change: "its draft moves to another project", cleared: "after", scope: projectScope("other") },
+  { change: "its draft moves to another project", cleared: "before", scope: projectScope("other") },
+  { change: "its computer disconnects", cleared: "before", scope: projectScope("render") },
+  { change: "its folder moves", cleared: "after", scope: projectScope("render") },
+] as const)(
+  "a Bot prompt that failed is not restored once $change (composer cleared $cleared the failure)",
+  async ({ change, cleared, scope }) => {
+    using _environment = installFakeEnvironment([], {
+      extraProjects: [{ id: ProjectId.make("project-other"), title: "other" }],
+      settings: { botsEnabled: true },
+    });
+    using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+      Effect.succeed({ commands: [] }),
+    );
+    using launch = holdRpc(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      Effect.fail(new LaunchRefused()),
+    );
+    const draftId = seedFanoutDraft(`fanout-${change}-${cleared}`.replaceAll(" ", "-"));
+    await using app = await openApp(
+      `/draft/${draftId}?scope=${encodeURIComponent(projectScope("render"))}`,
+    );
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeVisible();
+    const project = page.getByRole("combobox", { name: "render", exact: true });
+    await expect.element(project).toBeVisible();
+    await userEvent.click(editor);
+    await insertText("First prompt");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launch.calls).toHaveLength(2));
+    await expect.element(editor).not.toHaveTextContent("First prompt");
+    await userEvent.click(editor);
+    await insertText("Newer prompt");
+
+    using changes = new DisposableStack();
+    if (change === "its draft moves to another project") {
+      await project.click();
+      await page.getByRole("option", { name: "other" }).click();
+    } else if (change === "its computer disconnects") {
+      changes.use(replaceRead(environmentSummaries.connectedEnvironmentIdsAtom, () => []));
+    } else {
+      changes.use(
+        replaceRead(projectsAtom, (projects) =>
+          projects.map((each) => ({ ...each, workspaceRoot: `${each.workspaceRoot}-moved` })),
+        ),
+      );
+    }
+    const clear = () => act(() => useComposerDraftStore.getState().setPrompt(draftId, ""));
+    if (cleared === "before") await clear();
+    launch.release();
+    const restore = page.getByRole("button", { name: "Restore prompt" });
+    await expect.element(restore).toBeVisible();
+    if (cleared === "after") await clear();
+    await restore.click();
+    expect(readComposerDraftPrompt(draftId)).toBe("");
+    await expect
+      .element(
+        page.getByText("The original project checkout is no longer available for this draft."),
+      )
+      .toBeVisible();
+    expect(app.router.state.location).toMatchObject({
+      pathname: `/draft/${draftId}`,
+      search: { scope },
+    });
+  },
+);
+
+it.each([
+  { bots: "on", balances: false },
+  { bots: "off", balances: true },
+] as const)(
+  "a draft address naming a Bot project offers load balancing: $balances with Bots $bots",
+  async ({ bots, balances }) => {
+    const repository = "github.com/acme/site";
+    const locator = {
+      source: "git-remote" as const,
+      remoteName: "origin",
+      remoteUrl: `https://${repository}.git`,
+    };
+    const site = {
+      id: ProjectId.make("project-site"),
+      title: "site",
+      repositoryIdentity: { canonicalKey: repository, locator },
+    };
+    using _environment = installFakeEnvironment([], {
+      extraProjects: [site],
+      settings: { botsEnabled: bots === "on" },
+    });
+    const draftId = DraftId.make(`draft-balance-${bots}`);
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, site.id), draftId);
+    using _secondComputer = replaceRead(projectsAtom, (projects) =>
+      projects.flatMap((project) =>
+        [project.environmentId, EnvironmentId.make("laptop")].map((environmentId) => ({
+          ...project,
+          environmentId,
+        })),
+      ),
+    );
+    await page.viewport(1400, 900);
+    await using _app = await openApp(
+      `/draft/${draftId}?scope=${encodeURIComponent(repository)}`,
+      () => __setClientSettingsForTests({ ...getClientSettings(), loadBalancingEnabled: true }),
+    );
+    await page.getByRole("combobox", { name: "Run on" }).click();
+    await expect.element(page.getByRole("option", { name: "laptop" })).toBeVisible();
+    // Named "Checking machines…" until every computer answers.
+    const balance = page.getByRole("option", { name: /^(Auto balance|Checking machines)/ });
+    expect(balance.elements()).toHaveLength(balances ? 1 : 0);
+  },
+);
+
 it.each([
   { between: "a Guarded", retry: "Direct" },
   { between: "a newer Direct (once)", retry: "Guarded" },
@@ -456,6 +591,145 @@ it.each([
   },
 );
 
+/** Collects what the page copies, in the shape a paste event carries, until disposed. */
+function captureClipboard() {
+  const stack = new DisposableStack();
+  const copied = new DataTransfer();
+  stack.use(
+    vi.spyOn(navigator.clipboard, "writeText").mockImplementation(async (text) => {
+      copied.setData("text/plain", text);
+    }),
+  );
+  stack.use(
+    vi.spyOn(navigator.clipboard, "write").mockImplementation(async (items) => {
+      for (const item of items) {
+        for (const type of item.types) {
+          const blob = await item.getType(type);
+          if (type.startsWith("image/")) copied.items.add(new File([blob], "shot.png", { type }));
+          else copied.setData(type, await blob.text());
+        }
+      }
+    }),
+  );
+  return Object.assign(stack, { copied });
+}
+
+const pasteInto = (editor: Element, clipboardData: DataTransfer) =>
+  editor.dispatchEvent(
+    new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+  );
+
+it.each([
+  { change: "its computer disconnects", sent: "text", comesBack: true },
+  { change: "its folder moves", sent: "an image", comesBack: false },
+  { change: "its folder leaves the Bot project", sent: "text", comesBack: false },
+  { change: "its draft moves to another project", sent: "text", comesBack: false },
+] as const)(
+  "a failed Bot first send of $sent comes back to its draft: $comesBack once $change",
+  async ({ change, sent, comesBack }) => {
+    const elsewhere = threadWithHistory("bot-send-elsewhere", 1);
+    const other = { id: ProjectId.make("project-other"), title: "other" };
+    using _environment = installFakeEnvironment([elsewhere], {
+      extraProjects: [other],
+      settings: { botsEnabled: true },
+    });
+    const draftId = DraftId.make(`draft-bot-send-${change.replaceAll(" ", "-")}`);
+    const drafts = useComposerDraftStore.getState();
+    drafts.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make(`thread-${draftId}`),
+    });
+    using launch = holdRpc(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      Effect.fail(new LaunchRefused()),
+    );
+    const draftPage = `/draft/${draftId}?scope=${encodeURIComponent(projectScope("render"))}`;
+    await using app = await openApp(draftPage);
+    using _uploads = acceptAttachmentUploads();
+    const editor = page.getByTestId("composer-editor");
+    const image = page.getByRole("img", { name: "shot.png" });
+    await expect.element(editor).toBeVisible();
+    await expect.element(page.getByRole("combobox", { name: "render", exact: true })).toBeVisible();
+    await userEvent.click(editor);
+    if (sent === "text") await insertText("First prompt");
+    else {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([PNG], "shot.png", { type: "image/png" }));
+      pasteInto(editor.element(), clipboardData);
+      await expect.element(image).toBeVisible();
+    }
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+    await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${elsewhere.id}` });
+    await expect.element(page.getByText("Answer 0 for bot-send-elsewhere.")).toBeVisible();
+
+    using changes = new DisposableStack();
+    if (change === "its computer disconnects") {
+      changes.use(replaceRead(environmentSummaries.connectedEnvironmentIdsAtom, () => []));
+    } else if (change === "its draft moves to another project") {
+      drafts.setDraftThreadContext(draftId, {
+        projectRef: scopeProjectRef(ENVIRONMENT_ID, other.id),
+      });
+    } else {
+      const canonicalKey = "github.com/acme/render";
+      const locator = {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: `https://${canonicalKey}.git`,
+      };
+      const changed =
+        change === "its folder moves"
+          ? { workspaceRoot: "/workspace/render-moved" }
+          : { repositoryIdentity: { canonicalKey, locator } };
+      changes.use(
+        replaceRead(projectsAtom, (projects) =>
+          projects.map((each) => (each.id === PROJECT_ID ? { ...each, ...changed } : each)),
+        ),
+      );
+    }
+    launch.release();
+    await expect.element(page.getByText("Could not start thread")).toBeVisible();
+
+    const openDraft = page.getByRole("button", { name: "Open draft", exact: true });
+    // Message rows have an icon button of the same name, so this finds the notice's by its text.
+    const copyMessage = page.getByText("Copy message", { exact: true });
+    // Either way the draft is a draft again, in the project it is in now.
+    const session = useComposerDraftStore.getState().getDraftSession(draftId);
+    expect(session?.promotedTo ?? null).toBeNull();
+    expect(session?.projectId).toBe(
+      change === "its draft moves to another project" ? other.id : PROJECT_ID,
+    );
+    if (comesBack) {
+      expect(copyMessage.query()).toBeNull();
+      await openDraft.click();
+      await expect.element(editor).toHaveTextContent("First prompt");
+      return;
+    }
+    expect(openDraft.query()).toBeNull();
+    const draft = useComposerDraftStore.getState().getComposerDraft(draftId);
+    expect([draft?.prompt ?? "", draft?.images.length ?? 0]).toEqual(["", 0]);
+    await expect
+      .element(
+        page.getByText(
+          "The original project checkout is no longer available for this draft. Copy the failed message to send it again.",
+        ),
+      )
+      .toBeVisible();
+    expect(page.getByText(/Your new draft was kept/).query()).toBeNull();
+
+    using clipboard = captureClipboard();
+    const copiedText = () => clipboard.copied.getData("text/plain");
+    await copyMessage.click();
+    if (sent === "text") {
+      await vi.waitFor(() => expect(copiedText()).toBe("First prompt"));
+      return;
+    }
+    await vi.waitFor(() => expect(copiedText()).toMatch(/^\S/));
+    await userEvent.click(editor);
+    await act(() => pasteInto(editor.element(), clipboard.copied));
+    await expect.element(image).toBeVisible();
+  },
+);
+
 it.each(["image only", "text with an image"] as const)(
   "a failed first send (%s) keeps the new draft and lets the user copy any failed message text",
   async (kind) => {
@@ -505,31 +779,13 @@ it.each(["image only", "text with an image"] as const)(
       return;
     }
 
-    const copied = new DataTransfer();
-    using _copyText = vi
-      .spyOn(navigator.clipboard, "writeText")
-      .mockImplementation(async (text) => {
-        copied.setData("text/plain", text);
-      });
-    using _copy = vi.spyOn(navigator.clipboard, "write").mockImplementation(async (items) => {
-      for (const item of items) {
-        for (const type of item.types) {
-          const blob = await item.getType(type);
-          if (type.startsWith("image/")) copied.items.add(new File([blob], "shot.png", { type }));
-          else copied.setData(type, await blob.text());
-        }
-      }
-    });
+    using clipboard = captureClipboard();
     await page.getByRole("button", { name: "Copy message", exact: true }).click();
-    await vi.waitFor(() => expect(copied.getData("text/plain")).toContain("Describe this"));
-    await editor.click();
-    await act(() =>
-      editor
-        .element()
-        .dispatchEvent(
-          new ClipboardEvent("paste", { clipboardData: copied, bubbles: true, cancelable: true }),
-        ),
+    await vi.waitFor(() =>
+      expect(clipboard.copied.getData("text/plain")).toContain("Describe this"),
     );
+    await editor.click();
+    await act(() => pasteInto(editor.element(), clipboard.copied));
     expect(editor.element().textContent).toContain("Describe this");
     await vi.waitFor(() =>
       expect(page.getByRole("img", { name: "shot.png" }).elements()).toHaveLength(1),

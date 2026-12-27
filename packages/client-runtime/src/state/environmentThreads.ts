@@ -297,6 +297,7 @@ function cachedThreadState(value: EnvironmentThreadState): EnvironmentThreadStat
       value.status === "deleted" || (value.status === "live" && Option.isSome(value.data))
         ? value.status
         : statusWithoutLiveData(value.data),
+    confirmed: false,
     error: Option.none(),
     history: { ...value.history, loading: false, error: null },
   };
@@ -441,6 +442,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     : {
         data: cachedThread,
         status: statusWithoutLiveData(cachedThread),
+        confirmed: false,
         error: Option.none(),
         history: Option.match(cached, {
           onNone: () => EMPTY_THREAD_HISTORY_META,
@@ -592,6 +594,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       : {
           ...current,
           status: "synchronizing" as const,
+          confirmed: false,
           error: Option.none(),
         },
   );
@@ -601,6 +604,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       : {
           ...current,
           status: "synchronizing" as const,
+          confirmed: false,
           error: Option.none(),
         },
   );
@@ -609,6 +613,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     yield* SubscriptionRef.update(state, (current) => ({
       ...current,
       status: current.status === "deleted" ? current.status : statusWithoutLiveData(current.data),
+      confirmed: false,
     }));
   });
   const setStreamError = (error: ThreadSyncError) =>
@@ -618,6 +623,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           ...current,
           status:
             current.status === "deleted" ? current.status : statusWithoutLiveData(current.data),
+          confirmed: false,
           error: Option.some(error),
         })),
       ),
@@ -654,14 +660,17 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           : options?.resetHistory === true
             ? EMPTY_THREAD_HISTORY_META
             : previous.history;
+      const status = Option.isSome(previous.error)
+        ? ("cached" as const)
+        : waiting
+          ? ("synchronizing" as const)
+          : ("live" as const);
       return {
         ...previous,
         data: Option.some(thread),
-        status: Option.isSome(previous.error)
-          ? ("cached" as const)
-          : waiting
-            ? ("synchronizing" as const)
-            : ("live" as const),
+        status,
+        // Only a server snapshot replaces history; a local edit keeps what the server last said.
+        confirmed: status === "live" && (replacesHistory || previous.confirmed),
         error: previous.error,
         history,
         sequence,
@@ -700,6 +709,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       return {
         data: Option.none(),
         status: "deleted" as const,
+        confirmed: false,
         error: Option.none(),
         history: EMPTY_THREAD_HISTORY_META,
         sequence,
@@ -1020,12 +1030,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           if (applied) {
             return [
               { _tag: "resync", sequence: committedSequence, mismatch },
-              { ...current, status: nextStatus, sequence: committedSequence },
+              {
+                ...current,
+                status: nextStatus,
+                confirmed: false,
+                sequence: committedSequence,
+              },
             ];
           }
           return [
             { _tag: "resync", sequence: committedSequence, mismatch },
-            nextStatus === initial.status ? initial : { ...initial, status: nextStatus },
+            nextStatus === initial.status
+              ? initial
+              : { ...initial, status: nextStatus, confirmed: false },
           ];
         }
         if (deleted) {
@@ -1043,6 +1060,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             {
               ...current,
               status: liveAfterBatch ? ("live" as const) : ("synchronizing" as const),
+              confirmed: completeCatchUp || (liveAfterBatch && current.confirmed),
               sequence: committedSequence,
             },
           ];
@@ -1131,9 +1149,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       yield* SubscriptionRef.updateSome(state, (current) =>
         Option.isSome(current.data) &&
         current.status !== "deleted" &&
-        current.status !== "live" &&
+        !current.confirmed &&
         Option.isNone(current.error)
-          ? Option.some({ ...current, status: "live" as const })
+          ? Option.some({ ...current, status: "live" as const, confirmed: true })
           : Option.none(),
       );
       return;
@@ -1191,7 +1209,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           // A warm resume keeps its "live" status until it learns it is behind.
           yield* SubscriptionRef.updateSome(state, (current) =>
             current.status === "live"
-              ? Option.some({ ...current, status: "synchronizing" as const })
+              ? Option.some({ ...current, status: "synchronizing" as const, confirmed: false })
               : Option.none(),
           );
           return;
@@ -1766,7 +1784,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     yield* SubscriptionRef.update(state, (current) =>
       current.status === "deleted"
         ? current
-        : { ...current, status: "synchronizing" as const, error: Option.none() },
+        : {
+            ...current,
+            status: "synchronizing" as const,
+            confirmed: false,
+            error: Option.none(),
+          },
     );
   });
 

@@ -9,17 +9,33 @@ import { environmentCatalog } from "../../connection/catalog";
 import { environmentPresentations, environmentSummaries } from "../../state/presentation";
 import { environmentShell } from "../../state/shell";
 import { anyEnvironmentStartingAtom } from "../workflows/useWorkflowEnvironmentIds";
+import { type BotsAvailability, resolveBotsAvailability } from "./jeonguScopeRail.logic";
 
 const botEnvironmentIdsAtom = Atom.make((get) => {
   const connectedIds = get(environmentSummaries.connectedEnvironmentIdsAtom);
   const configs = get(environmentPresentations.serverConfigsAtom);
   return connectedIds.filter((id) => configs.get(id)?.settings.botsEnabled === true);
 });
-const botsEnabledAtom = Atom.map(botEnvironmentIdsAtom, (ids) => ids.length > 0);
+export const botsAvailabilityAtom = Atom.make((get) => {
+  const connectedIds = get(environmentSummaries.connectedEnvironmentIdsAtom);
+  const configs = get(environmentPresentations.serverConfigsAtom);
+  const computers = Array.from(
+    enabledEnvironmentIds(get(environmentCatalog.catalogValueAtom)),
+    (id) => ({
+      connected: connectedIds.includes(id),
+      botsEnabled: configs.get(id)?.settings.botsEnabled,
+    }),
+  );
+  return resolveBotsAvailability(computers, get(anyEnvironmentStartingAtom));
+});
+
+export function useBotsAvailability(): BotsAvailability {
+  return useAtomValue(botsAvailabilityAtom);
+}
 
 /** Whether at least one connected computer has bots turned on in Labs. */
 export function useBotsEnabled(): boolean {
-  return useAtomValue(botsEnabledAtom);
+  return useBotsAvailability() === "on";
 }
 
 /**

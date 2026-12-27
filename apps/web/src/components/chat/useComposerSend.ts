@@ -57,7 +57,7 @@ import {
 import type { ProposalReply } from "@t3tools/client-runtime/operations";
 import { createModelSelection } from "@t3tools/shared/model";
 import { type SetStateAction, useLayoutEffect, useRef } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -79,6 +79,15 @@ import {
 } from "@t3tools/shared/composerContextClipboard";
 import { newMessageId, newThreadId } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
+import {
+  botCheckoutSearch,
+  captureAddressBotCheckout,
+  type CapturedBotCheckout,
+  isCapturedBotCheckoutSame,
+  isCapturedBotCheckoutUsable,
+  isDraftInProject,
+  navigateCapturedBotCheckoutReturn,
+} from "../jeongu/botCheckout";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -87,6 +96,7 @@ import {
   clearBackgroundDraftSubmissionByRef,
   finalizePromotedDraftThreadByRef,
   markPromotedDraftThreadByRef,
+  releaseFailedDraftThread,
   restoreFailedDraftThread,
   checkoutPullRequestUrlToLink,
   composerDraftHasUserContent,
@@ -443,6 +453,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
+  const router = useRouter();
   const clientSettingsHydrated = useClientSettingsHydrated();
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
     reportFailure: false,
@@ -503,7 +514,16 @@ export function useComposerSend(input: ComposerSendInput) {
     composer.resetCursorState({ prompt, ...cursorState });
     return true;
   };
+  /** Null in the ordinary app. */
+  const captureSendBotCheckout = () =>
+    activeProject
+      ? captureAddressBotCheckout(
+          router,
+          scopeProjectRef(activeProject.environmentId, activeProject.id),
+        )
+      : null;
   const onSend = async (
+    sendBotCheckout: CapturedBotCheckout | null,
     e?: { preventDefault: () => void },
     dispatchMode: ComposerDispatchMode = "auto",
     submissionIntent: ComposerSubmissionIntent = "foreground",
@@ -518,6 +538,14 @@ export function useComposerSend(input: ComposerSendInput) {
     proposalReply?: ProposalReply,
   ) => {
     e?.preventDefault();
+    /** Null when the Bot project the user sent from can no longer take a thread there. */
+    const startThreadInBotProject = (options: Parameters<typeof handleNewThread>[1] = {}) =>
+      sendBotCheckout && isCapturedBotCheckoutUsable(sendBotCheckout)
+        ? handleNewThread(sendBotCheckout.projectRef, {
+            ...options,
+            scope: sendBotCheckout.projectKey,
+          })
+        : null;
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
@@ -1587,6 +1615,7 @@ export function useComposerSend(input: ComposerSendInput) {
       await sendToMultipleModels({
         threadId: threadIdForSend,
         project: activeProject,
+        botCheckout: sendBotCheckout,
         branch: activeThreadBranch!,
         selections: multipleModelSelections,
         targets: multipleTargets,
@@ -1697,8 +1726,16 @@ export function useComposerSend(input: ComposerSendInput) {
     // Snapshot the next thread now; starting a turn can move this thread in the list.
     const advanceToNextThread =
       submissionIntent === "next" && !isLocalDraftThread
-        ? (planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
-          handleNewThreadInActiveProject)
+        ? (planAdvanceToNextThread(
+            scopeThreadRef(environmentId, threadIdForSend),
+            sendBotCheckout,
+          ) ??
+          (sendBotCheckout === null
+            ? handleNewThreadInActiveProject
+            : () =>
+                void navigateCapturedBotCheckoutReturn(router, sendBotCheckout, (ref, checkout) =>
+                  handleNewThread(ref, { scope: checkout.projectKey }),
+                )))
         : null;
     const liveServerSettings =
       appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings ?? null;
@@ -1837,15 +1874,18 @@ export function useComposerSend(input: ComposerSendInput) {
       const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
       if (backgroundThreadRef) {
         try {
+          const draftOptions = resolveBackgroundDraftWorkspaceOptions({
+            envMode: sendEnvMode,
+            branch: activeThreadBranch,
+            startFromOrigin,
+          });
           backgroundDraftOpened = Boolean(
-            await handleNewThread(
-              scopeProjectRef(activeProject.environmentId, activeProject.id),
-              resolveBackgroundDraftWorkspaceOptions({
-                envMode: sendEnvMode,
-                branch: activeThreadBranch,
-                startFromOrigin,
-              }),
-            ),
+            await (sendBotCheckout === null
+              ? handleNewThread(
+                  scopeProjectRef(activeProject.environmentId, activeProject.id),
+                  draftOptions,
+                )
+              : startThreadInBotProject(draftOptions)),
           );
         } catch (error) {
           clearBackgroundDraftSubmissionByRef(backgroundThreadRef);
@@ -1908,14 +1948,16 @@ export function useComposerSend(input: ComposerSendInput) {
                   void navigate({
                     to: "/$environmentId/$threadId",
                     params: buildThreadRouteParams(backgroundThreadRef),
+                    ...botCheckoutSearch(sendBotCheckout),
                   });
                 },
               },
             });
           }
         } else if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          if (submissionIntent === "background") handleNewThreadInActiveProject();
-          else advanceToNextThread?.();
+          if (submissionIntent !== "background") advanceToNextThread?.();
+          else if (sendBotCheckout === null) handleNewThreadInActiveProject();
+          else void startThreadInBotProject();
         }
         void recordPromptSent(environmentId);
       }
@@ -1924,15 +1966,23 @@ export function useComposerSend(input: ComposerSendInput) {
     // A message can wait while its server is removed, which cleared the drafts of its threads.
     const serverRemoved = readEnvironmentPresentation(environmentId) === undefined;
     if (failure !== null && !serverRemoved) {
+      // The draft can move, or its folder be replaced, before a failed message comes back. A
+      // computer that is only away keeps its checkout, so its draft still takes the message.
+      const botDraftCheckout = isLocalDraftThread && draftThread ? sendBotCheckout : null;
+      const checkoutChanged =
+        botDraftCheckout !== null &&
+        draftId !== null &&
+        (!isCapturedBotCheckoutSame(botDraftCheckout) ||
+          (useComposerDraftStore.getState().getDraftSession(draftId) !== null &&
+            !isDraftInProject(draftId, botDraftCheckout.projectRef)));
       if (isLocalDraftThread && draftId && draftThread) {
         const failureError = squashAtomCommandFailure(failure);
-        restoreFailedDraftThread(
-          draftId,
-          draftThread,
+        const nextThreadId =
           wasBootstrapThreadDeleted(failureError) || wasLaunchThreadIdTaken(failureError)
             ? newThreadId()
-            : threadIdForSend,
-        );
+            : threadIdForSend;
+        if (checkoutChanged) releaseFailedDraftThread(draftId, nextThreadId);
+        else restoreFailedDraftThread(draftId, draftThread, nextThreadId);
         clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
       }
       // Only an acknowledged send replaces its optimistic row, so a failed one leaves here.
@@ -1943,33 +1993,41 @@ export function useComposerSend(input: ComposerSendInput) {
       // A restored draft clones its images, so the sent copies are no longer used.
       optimisticBlobPreviews.release(optimisticMessage);
       if (
+        checkoutChanged ||
         composerDraftHasUserContent(
           useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
         )
       ) {
-        // A draft typed meanwhile keeps the composer, so the failed text stays reachable here.
-        const hasText = sendSnapshot.draftText.trim().length > 0;
+        // The composer cannot take the message back, so it stays reachable here.
         // Its attachments copy as context records, so pasting the message brings them back.
         const inlineContextIds = new Set(collectInlineContextIds(sendSnapshot.draftText));
         const failedRecords: ComposerContextRecord[] = [];
+        const standaloneReferences: string[] = [];
         const screenshotContextIds = new Set<string>();
         for (const candidate of outgoingMessageContext?.records ?? []) {
           const record = asKnownContextRecord(candidate);
           if (record?.kind === "image" || record?.kind === "file") continue;
-          if (!inlineContextIds.has(candidate.contextId)) continue;
+          if (!inlineContextIds.has(candidate.contextId)) {
+            if (!checkoutChanged) continue;
+            // This copy is all that is left of the message, so it carries the reply too.
+            standaloneReferences.push(formatInlineContextReference(candidate));
+          }
           failedRecords.push(candidate);
           if (record?.kind === "preview-annotation" && record.screenshotContextId) {
             screenshotContextIds.add(record.screenshotContextId);
           }
         }
         const failedFiles = new Map<string, File>();
-        const standaloneReferences: string[] = [];
         for (const attachment of composerAttachmentsSnapshot) {
           const record = copyableAttachmentContextRecord(
             attachment,
             readAttachmentUpload(attachment.id),
           );
-          if (!record) continue;
+          if (!record) {
+            // With neither bytes nor an upload, its name is all there is to keep.
+            if (checkoutChanged) standaloneReferences.push(attachment.name);
+            continue;
+          }
           failedRecords.push(record);
           if (attachment.file) failedFiles.set(record.attachmentId, attachment.file);
           if (
@@ -1986,10 +2044,11 @@ export function useComposerSend(input: ComposerSendInput) {
           }
         }
         // Attachments sent beside the text get a chip, so the copy carries every one of them.
-        const failedText =
-          standaloneReferences.length === 0
-            ? sendSnapshot.draftText
-            : `${sendSnapshot.draftText}\n${standaloneReferences.join(" ")}`;
+        const failedText = [sendSnapshot.draftText, standaloneReferences.join(" ")]
+          .filter((part) => part.length > 0)
+          .join("\n");
+        const canCopy =
+          (botDraftCheckout === null ? sendSnapshot.draftText : failedText).trim().length > 0;
         const failedFragment =
           failedRecords.length === 0
             ? null
@@ -1998,20 +2057,25 @@ export function useComposerSend(input: ComposerSendInput) {
                 source: { environmentId, threadId: threadIdForSend },
                 records: failedRecords,
               });
-        // An image-only message has nothing to copy, but its failure still needs a notice.
         toastManager.add(
           stackedThreadToast({
             type: "error",
             title: isAtomCommandInterrupted(failure)
               ? m(msg("Message may not have been sent"))
               : m(msg("Message not sent")),
-            description: hasText
-              ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
-              : m(msg("Your new draft was kept.")),
+            description: checkoutChanged
+              ? m(
+                  msg(
+                    "The original project checkout is no longer available for this draft. Copy the failed message to send it again.",
+                  ),
+                )
+              : canCopy
+                ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
+                : m(msg("Your new draft was kept.")),
             // The toast holds the only trace of the failed message, so it stays until dismissed.
             timeout: 0,
             data: { hideCopyButton: true },
-            ...(hasText
+            ...(canCopy
               ? {
                   actionProps: {
                     children: m(msg("Copy message")),
@@ -2081,12 +2145,24 @@ export function useComposerSend(input: ComposerSendInput) {
                   ? m(msg("Background task failed"))
                   : m(msg("Could not start thread")),
               description: thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
-              actionProps: {
-                children: m(msg("Open draft")),
-                onClick: () => {
-                  void navigate({ to: "/draft/$draftId", params: { draftId } });
-                },
-              },
+              // Its draft does not hold the message, and may now open another folder or project.
+              ...(checkoutChanged
+                ? {}
+                : {
+                    actionProps: {
+                      children: m(msg("Open draft")),
+                      onClick: () => {
+                        void navigate({
+                          to: "/draft/$draftId",
+                          params: { draftId },
+                          ...(sendBotCheckout &&
+                          isDraftInProject(draftId, sendBotCheckout.projectRef)
+                            ? botCheckoutSearch(sendBotCheckout)
+                            : {}),
+                        });
+                      },
+                    },
+                  }),
             }),
           );
         }
@@ -2134,9 +2210,11 @@ export function useComposerSend(input: ComposerSendInput) {
     if (draftStatus === "edited") reportDraftChangedBeforeSend();
     return { result, draftReady: draftStatus === "ready", sameRoute };
   };
-  const sendWithEnvironmentRefresh = async (...args: Parameters<typeof onSend>) => {
+  type SendArgs = Parameters<typeof onSend>;
+  type ComposerSendArgs = SendArgs extends [unknown, ...infer Rest] ? Rest : never;
+  const sendWithEnvironmentRefresh = async (...args: SendArgs) => {
     const refresh =
-      args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
+      args[4] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
         ? null
         : refreshBeforeSend(isGitRepo);
     if (refresh === null) return onSend(...args);
@@ -2146,8 +2224,10 @@ export function useComposerSend(input: ComposerSendInput) {
     if (result) return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
-  const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
-    args[0]?.preventDefault();
+  const onSendWithRouting = async (...composerArgs: ComposerSendArgs) => {
+    composerArgs[0]?.preventDefault();
+    // Read before any wait: a project left or lost while sending must not move the next thread.
+    const args: SendArgs = [captureSendBotCheckout(), ...composerArgs];
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
@@ -2158,6 +2238,9 @@ export function useComposerSend(input: ComposerSendInput) {
   };
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
-  const captureDetachedSend = useStableCallback(() => onSend);
+  const captureDetachedSend = useStableCallback(() => {
+    const botCheckout = captureSendBotCheckout();
+    return (...composerArgs: ComposerSendArgs) => onSend(botCheckout, ...composerArgs);
+  });
   return { onSend: onSendWithRouting, captureDetachedSend };
 }
