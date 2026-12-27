@@ -8,7 +8,7 @@ const metadata = vi.hoisted(() => ({
 
 vi.mock("~/state/entities", () => ({
   useThreadWorkspace: () => null,
-  readThreadShell: () => (metadata.projectId ? { projectId: metadata.projectId } : null),
+  readThreadWorkspace: () => (metadata.projectId ? { projectId: metadata.projectId } : null),
 }));
 vi.mock("~/state/session", () => ({
   usePreparedConnection: () => ({ _tag: "None" }),
