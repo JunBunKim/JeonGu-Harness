@@ -84,6 +84,7 @@ import {
   captureAddressBotCheckout,
   type CapturedBotCheckout,
   isCapturedBotCheckoutUsable,
+  isDraftInProject,
   navigateCapturedBotCheckoutReturn,
 } from "../jeongu/botCheckout";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
@@ -2126,7 +2127,9 @@ export function useComposerSend(input: ComposerSendInput) {
                   void navigate({
                     to: "/draft/$draftId",
                     params: { draftId },
-                    ...botCheckoutSearch(sendBotCheckout),
+                    ...(sendBotCheckout && isDraftInProject(draftId, sendBotCheckout.projectRef)
+                      ? botCheckoutSearch(sendBotCheckout)
+                      : {}),
                   });
                 },
               },

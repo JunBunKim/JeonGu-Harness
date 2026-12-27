@@ -5,8 +5,7 @@ import {
   latestProviderTurnTokenUsage,
 } from "@t3tools/client-runtime/state/context-window";
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
@@ -40,12 +39,11 @@ import {
   JeonGuWorkspaceDetailsCard,
   useJeonGuDetails,
 } from "./JeonGuWorkspaceDetailsCard";
-import { resolveBotCheckout } from "./jeonguWorkspaceDetails.logic";
+import { resolveBotCheckout, selectInspectedBotThread } from "./jeonguWorkspaceDetails.logic";
 import { useBotLifecycle } from "./useBotLifecycle";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
 const STATUS_LABEL = { waiting: "Needs you", working: "Working", idle: "Idle" } as const;
-const historyTime = (h: Team.ThreadPointerEntry) => Date.parse(h.to ?? h.from ?? "") || 0;
 
 function SpecialistSummary(p: {
   member: Member;
@@ -167,13 +165,7 @@ function SpecialistBody(
   const [pickedTid, setPickedTid] = useState(p.initialThread ?? null);
   const history = new Map(thread?.history.map((h) => [h.threadId, h]));
   const currentTid = thread?.current ?? null;
-  const latest =
-    !currentTid && thread?.history.length
-      ? thread.history.reduce((a, b) => (historyTime(a) > historyTime(b) ? a : b))
-      : null;
-  const target = pickedTid && history.has(pickedTid) ? pickedTid : (currentTid ?? latest?.threadId);
-  const inspectedTid = target ? ThreadId.make(target) : null;
-  const isEarlier = Boolean(inspectedTid && inspectedTid !== currentTid);
+  const { threadId: inspectedTid, isEarlier } = selectInspectedBotThread(thread, pickedTid);
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
   const lifecycle = useBotLifecycle({ environmentId, projectId, onChanged: team.refresh });
   const setup = { project: p.projectKey, env: environmentId, root: cwd };

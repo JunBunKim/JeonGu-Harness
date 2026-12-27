@@ -316,6 +316,7 @@ import { getTerminalFocusOwner } from "../lib/terminalFocus";
 import { draftModelSelectionApplies, threadHasStarted } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { captureAddressBotCheckout, isCapturedBotCheckoutUsable } from "./jeongu/botCheckout";
+import { useBotsAvailability } from "./jeongu/useBotsEnabled";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
@@ -1647,9 +1648,10 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancingEnabled: settings.loadBalancingEnabled,
     loadBalancingWeights: settings.loadBalancingWeights,
   }));
+  const botsAvailability = useBotsAvailability();
   const canAutoBalanceDraft = Boolean(
     draftId &&
-    props.botScope === undefined &&
+    !(props.botScope !== undefined && botsAvailability !== "off") &&
     !machineLocked &&
     canAutoBalanceEnvironments &&
     loadBalancingSettings.loadBalancingEnabled,

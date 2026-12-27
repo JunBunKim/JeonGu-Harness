@@ -4,8 +4,10 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
+  EnvironmentId,
   EventId,
   MessageId,
+  ProjectId,
   ProviderThreadId,
   RunId,
   RuntimeRequestId,
@@ -31,6 +33,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import type * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 
@@ -39,6 +42,9 @@ import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 import "~/components/ChatView";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
+import { environmentSummaries } from "~/state/presentation";
+import { environmentProjects } from "~/state/projects";
 import { environmentThreadDetails } from "~/state/threads";
 import {
   composerFileNeedsReattach,
@@ -396,6 +402,135 @@ it.each(["nothing", "a mode", "a prompt"] as const)(
     await expect
       .element(newer === "a mode" ? page.getByText("Direct · Pinned") : once)
       .toBeVisible();
+  },
+);
+
+/** Replaces what `atom` reads in the whole app until disposed. */
+function replaceRead<A>(atom: Atom.Atom<A>, read: (current: A) => A): Disposable {
+  const original = atom.read;
+  const spy = vi.spyOn(atom, "read").mockImplementation((get) => read(original(get)));
+  appAtomRegistry.refresh(atom);
+  return {
+    [Symbol.dispose]: () => {
+      spy.mockRestore();
+      appAtomRegistry.refresh(atom);
+    },
+  };
+}
+const { projectsAtom } = environmentProjects;
+const projectScope = (title: string) => `${ENVIRONMENT_ID}:/workspace/${title}`;
+
+it.each([
+  { change: "its draft moves to another project", cleared: "after", scope: projectScope("other") },
+  { change: "its draft moves to another project", cleared: "before", scope: projectScope("other") },
+  { change: "its computer disconnects", cleared: "before", scope: projectScope("render") },
+  { change: "its folder moves", cleared: "after", scope: projectScope("render") },
+] as const)(
+  "a Bot prompt that failed is not restored once $change (composer cleared $cleared the failure)",
+  async ({ change, cleared, scope }) => {
+    using _environment = installFakeEnvironment([], {
+      extraProjects: [{ id: ProjectId.make("project-other"), title: "other" }],
+      settings: { botsEnabled: true },
+    });
+    using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+      Effect.succeed({ commands: [] }),
+    );
+    using launch = holdRpc(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      Effect.fail(new LaunchRefused()),
+    );
+    const draftId = seedFanoutDraft(`fanout-${change}-${cleared}`.replaceAll(" ", "-"));
+    await using app = await openApp(
+      `/draft/${draftId}?scope=${encodeURIComponent(projectScope("render"))}`,
+    );
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeVisible();
+    const project = page.getByRole("combobox", { name: "render", exact: true });
+    await expect.element(project).toBeVisible();
+    await userEvent.click(editor);
+    await insertText("First prompt");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launch.calls).toHaveLength(2));
+    await expect.element(editor).not.toHaveTextContent("First prompt");
+    await userEvent.click(editor);
+    await insertText("Newer prompt");
+
+    using changes = new DisposableStack();
+    if (change === "its draft moves to another project") {
+      await project.click();
+      await page.getByRole("option", { name: "other" }).click();
+    } else if (change === "its computer disconnects") {
+      changes.use(replaceRead(environmentSummaries.connectedEnvironmentIdsAtom, () => []));
+    } else {
+      changes.use(
+        replaceRead(projectsAtom, (projects) =>
+          projects.map((each) => ({ ...each, workspaceRoot: `${each.workspaceRoot}-moved` })),
+        ),
+      );
+    }
+    const clear = () => act(() => useComposerDraftStore.getState().setPrompt(draftId, ""));
+    if (cleared === "before") await clear();
+    launch.release();
+    const restore = page.getByRole("button", { name: "Restore prompt" });
+    await expect.element(restore).toBeVisible();
+    if (cleared === "after") await clear();
+    await restore.click();
+    expect(readComposerDraftPrompt(draftId)).toBe("");
+    await expect
+      .element(
+        page.getByText("The original project checkout is no longer available for this draft."),
+      )
+      .toBeVisible();
+    expect(app.router.state.location).toMatchObject({
+      pathname: `/draft/${draftId}`,
+      search: { scope },
+    });
+  },
+);
+
+it.each([
+  { bots: "on", balances: false },
+  { bots: "off", balances: true },
+] as const)(
+  "a draft address naming a Bot project offers load balancing: $balances with Bots $bots",
+  async ({ bots, balances }) => {
+    const repository = "github.com/acme/site";
+    const locator = {
+      source: "git-remote" as const,
+      remoteName: "origin",
+      remoteUrl: `https://${repository}.git`,
+    };
+    const site = {
+      id: ProjectId.make("project-site"),
+      title: "site",
+      repositoryIdentity: { canonicalKey: repository, locator },
+    };
+    using _environment = installFakeEnvironment([], {
+      extraProjects: [site],
+      settings: { botsEnabled: bots === "on" },
+    });
+    const draftId = DraftId.make(`draft-balance-${bots}`);
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, site.id), draftId);
+    using _secondComputer = replaceRead(projectsAtom, (projects) =>
+      projects.flatMap((project) =>
+        [project.environmentId, EnvironmentId.make("laptop")].map((environmentId) => ({
+          ...project,
+          environmentId,
+        })),
+      ),
+    );
+    await page.viewport(1400, 900);
+    await using _app = await openApp(
+      `/draft/${draftId}?scope=${encodeURIComponent(repository)}`,
+      () => __setClientSettingsForTests({ ...getClientSettings(), loadBalancingEnabled: true }),
+    );
+    await page.getByRole("combobox", { name: "Run on" }).click();
+    await expect.element(page.getByRole("option", { name: "laptop" })).toBeVisible();
+    // Named "Checking machines…" until every computer answers.
+    const balance = page.getByRole("option", { name: /^(Auto balance|Checking machines)/ });
+    expect(balance.elements()).toHaveLength(balances ? 1 : 0);
   },
 );
 

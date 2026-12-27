@@ -20,6 +20,7 @@ import {
   installFakeEnvironment,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../../test/fakeEnvironment";
 import { openApp } from "../../../test/openApp";
 import { act } from "../../../test/render";
@@ -97,6 +98,22 @@ it("lays a right-to-left project name out right to left in the project tooltip",
 
 const renderScope = `${ENVIRONMENT_ID}:/workspace/render`;
 const otherScope = `${ENVIRONMENT_ID}:/workspace/other`;
+const repositoryScope = "github.com/acme/site";
+/** An older record of the folder `title` names. Only it knows the repository, so it names the group. */
+const olderRecord = (title: string) => ({
+  id: ProjectId.make(`project-older-${title}`),
+  title: "older record",
+  workspaceRoot: `/workspace/${title}`,
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  repositoryIdentity: {
+    canonicalKey: repositoryScope,
+    locator: {
+      source: "git-remote" as const,
+      remoteName: "origin",
+      remoteUrl: `https://${repositoryScope}.git`,
+    },
+  },
+});
 const drafts = () => useComposerDraftStore.getState();
 
 it("moves a Bot project's draft to the project it is given, with the address following it", async () => {
@@ -105,6 +122,7 @@ it("moves a Bot project's draft to the project it is given, with the address fol
   using _environment = installFakeEnvironment([], {
     extraProjects: [
       { id: otherId, title: "other" },
+      olderRecord("other"),
       { id: scratchId, title: "scratch" },
     ],
     scratchWorkspaceRoot: "/workspace/scratch",
@@ -136,7 +154,8 @@ it("moves a Bot project's draft to the project it is given, with the address fol
   };
 
   await pick("render", "other");
-  await expectDraft(otherId, { scope: otherScope });
+  await expectDraft(otherId, { scope: repositoryScope });
+  expect(drafts().getDraftSession(draftId)?.logicalProjectKey).toBe(repositoryScope);
   expect(openDraftId()).toBe(draftId);
 
   // An empty draft stays behind, and the other project's own draft opens instead.
@@ -152,19 +171,22 @@ it("moves a Bot project's draft to the project it is given, with the address fol
 });
 
 it("keeps a sent draft's thread in the open Bot project only when the thread is that project's", async () => {
-  const sent = [threadWithHistory("sent-here", 1), threadWithHistory("sent-elsewhere", 1)] as const;
-  using _environment = installFakeEnvironment(sent, {
-    extraProjects: [{ id: ProjectId.make("project-other"), title: "other" }],
+  const [here, elsewhere, unlisted] = ["sent-here", "sent-elsewhere", "sent-unlisted"].map((name) =>
+    threadWithHistory(name, 1),
+  ) as [FakeThread, FakeThread, FakeThread];
+  using _environment = installFakeEnvironment([here, elsewhere], {
+    extraProjects: [{ id: ProjectId.make("project-other"), title: "other" }, olderRecord("render")],
     settings: { botsEnabled: true },
   });
   const project = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
   await using app = await openApp("/bots");
   for (const [thread, scope, search] of [
-    [sent[0], renderScope, { scope: renderScope }],
-    [sent[1], otherScope, {}],
+    [unlisted, repositoryScope, {}],
+    [here, repositoryScope, { scope: repositoryScope }],
+    [elsewhere, otherScope, {}],
   ] as const) {
     const draftId = DraftId.make(`draft-${thread.id}`);
-    drafts().setProjectDraftThreadId(project, draftId, { threadId: thread.id });
+    drafts().setLogicalProjectDraftThreadId(scope, project, draftId, { threadId: thread.id });
     await act(() =>
       app.router.navigate({ to: "/draft/$draftId", params: { draftId }, search: { scope } }),
     );

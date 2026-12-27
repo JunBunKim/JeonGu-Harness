@@ -5,7 +5,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { JeonguModeSetInput } from "@t3tools/contracts/jeonguMode";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   type AtomCommandResult,
   settlePromise,
@@ -32,7 +32,12 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type JeonGuComposerMode, resolveJeonGuComposerMode } from "./jeonguMode.logic";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { botCheckoutSearch, type CapturedBotCheckout } from "../jeongu/botCheckout";
+import {
+  botCheckoutSearch,
+  type CapturedBotCheckout,
+  isCapturedBotCheckoutUsable,
+  isDraftInProject,
+} from "../jeongu/botCheckout";
 import {
   boundAttachmentIds,
   type ComposerSendSnapshot,
@@ -142,6 +147,13 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     readonly draftChangedDuringPreparation: () => boolean;
   }) => {
     const { attachments: attachmentsSnapshot } = sendSnapshot;
+    // The draft can move, and its checkout can go away, before a failed prompt comes back.
+    const isDraftAtSentCheckout = () =>
+      draftId !== null &&
+      isDraftInProject(draftId, scopeProjectRef(project.environmentId, project.id)) &&
+      (botCheckout === null ||
+        (isDraftInProject(draftId, botCheckout.projectRef) &&
+          isCapturedBotCheckoutUsable(botCheckout)));
     const failedSelections: ModelSelection[] = [];
     let clearedDraft = false;
     let releasedComposer = false;
@@ -177,6 +189,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       canRestoreDraft = () =>
         currentRouteThreadKeyRef.current === routeThreadKey &&
         isCurrentSend() &&
+        (draftId === null || isDraftAtSentCheckout()) &&
         useComposerDraftStore.getState().getComposerDraft(composerDraftTarget) ===
           clearedDraftSnapshot &&
         appAtomRegistry.get(fanoutSelectionsAtom) === submittedSelections;
@@ -332,9 +345,15 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
             actionProps: {
               children: m(msg("Restore prompt")),
               onClick: () => {
+                if (!draftId || !isDraftAtSentCheckout()) {
+                  toastManager.update(recoveryToastId, {
+                    description: m(
+                      msg("The original project checkout is no longer available for this draft."),
+                    ),
+                  });
+                  return;
+                }
                 if (
-                  !draftId ||
-                  !useComposerDraftStore.getState().getDraftSession(draftId) ||
                   sendInFlightRef.current ||
                   composerDraftHasUserContent(
                     useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),

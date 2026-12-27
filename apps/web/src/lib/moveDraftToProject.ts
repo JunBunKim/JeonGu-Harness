@@ -1,9 +1,6 @@
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import {
-  deriveLogicalProjectKeyFromSettings,
-  selectProjectGroupingSettings,
-} from "@t3tools/client-runtime/state/project-grouping";
+import { deriveLogicalProjectKeyFromSettings } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 
 import { hasPendingKeys } from "../components/chat/pendingKeys";
@@ -15,7 +12,8 @@ import {
   type DraftId,
   useComposerDraftStore,
 } from "../composerDraftStore";
-import { getClientSettings } from "../hooks/useSettings";
+import { readGrouping, resolveBotProjectKey } from "../components/jeongu/botCheckout";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { hasActiveVoiceInput } from "../speech/voiceInputSession";
 import { trackPendingWorkspaceDefault } from "./draftWorkspaceDefaults";
 import { retargetDraftWorkspace } from "./retargetDraftWorkspace";
@@ -48,12 +46,11 @@ export function moveDraftToProject(
     return false;
   }
   const projectRef = scopeProjectRef(project.environmentId, project.id);
+  const grouping = readGrouping(appAtomRegistry);
   carryFanoutSelections(session, project.environmentId);
   store.setLogicalProjectDraftThreadId(
-    deriveLogicalProjectKeyFromSettings(
-      project,
-      selectProjectGroupingSettings(getClientSettings()),
-    ),
+    resolveBotProjectKey(project, grouping, { includeUnlisted: true }) ??
+      deriveLogicalProjectKeyFromSettings(project, grouping.settings),
     projectRef,
     draftId,
     scope === undefined ? {} : { environmentSelection: "manual", loadBalancedEnvironmentId: null },

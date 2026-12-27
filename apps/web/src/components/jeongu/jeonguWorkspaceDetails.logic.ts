@@ -1,5 +1,5 @@
 import type { EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
-import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -9,6 +9,7 @@ import {
   resolveThreadDetailsLimits,
   resolveThreadHttpQuotas,
 } from "../chat/ThreadDetailsUsage.logic";
+import type { ThreadPointer, ThreadPointerEntry } from "../team/team.logic";
 
 export interface WorkspaceAccess {
   readonly status: "resolved" | "choose" | "disconnected";
@@ -44,6 +45,26 @@ export function workspaceLocks(access: WorkspaceAccess) {
     scripts:
       every ??
       (access.canWriteSettings ? null : msg("This connection cannot change project scripts.")),
+  };
+}
+
+const historyTime = (entry: ThreadPointerEntry) => Date.parse(entry.to ?? entry.from ?? "") || 0;
+
+/** The bot's thread to show: the picked earlier one, then its current one, then its last one. */
+export function selectInspectedBotThread(
+  thread: ThreadPointer | undefined,
+  pickedTid: string | null,
+): { readonly threadId: ThreadId | null; readonly isEarlier: boolean } {
+  const current = thread?.current ?? null;
+  const history = thread?.history ?? [];
+  const picked = history.find((entry) => entry.threadId === pickedTid);
+  const latest = history.length
+    ? history.reduce((a, b) => (historyTime(a) > historyTime(b) ? a : b))
+    : null;
+  const target = picked?.threadId ?? current ?? latest?.threadId ?? null;
+  return {
+    threadId: target === null ? null : ThreadId.make(target),
+    isEarlier: target !== null && target !== current,
   };
 }
 

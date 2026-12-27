@@ -2,7 +2,11 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useMatches } from "@tanstack/react-router";
 import { useState } from "react";
 
-import { parseScopeSearchParam } from "../components/jeongu/jeonguScopeRail.logic";
+import {
+  parseScopeSearchParam,
+  resolveShellScope,
+} from "../components/jeongu/jeonguScopeRail.logic";
+import { useBotsAvailability } from "../components/jeongu/useBotsEnabled";
 import { getAppModalReturnThread, isAppModalPage } from "../components/sidebar/mainAppLocation";
 import type { ThreadRouteTarget } from "../threadRoutes";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
@@ -19,10 +23,14 @@ export function useShownThreadRouteTarget() {
   const modalOpen = useMatches({
     select: (matches) => matches.some((match) => isAppModalPage(match.pathname)),
   });
-  const routeScope = useMatches({
+  const botsAvailability = useBotsAvailability();
+  const pathname = useMatches({ select: (matches) => matches.at(-1)?.pathname ?? "/" });
+  const rawRouteScope = useMatches({
     select: (matches) =>
       parseScopeSearchParam((matches.at(-1)?.search as Record<string, unknown> | undefined)?.scope),
   });
+  const resolvedScope = resolveShellScope(botsAvailability, pathname, rawRouteScope);
+  const routeScope = resolvedScope.kind === "project" ? resolvedScope.projectKey : undefined;
   const [background, setBackground] = useState(() =>
     modalOpen ? getAppModalReturnThread() : { target: routeTarget, scope: routeScope },
   );
@@ -35,8 +43,8 @@ export function useShownThreadRouteTarget() {
   }
   return {
     shownTarget: modalOpen ? background.target : routeTarget,
-    /** The Bot project `shownTarget` is open in. */
-    shownScope: modalOpen ? background.scope : routeScope,
+    /** The Bot project `shownTarget` is open in; none while Bots are off. */
+    shownScope: botsAvailability === "off" ? undefined : modalOpen ? background.scope : routeScope,
     modalOpen,
   };
 }

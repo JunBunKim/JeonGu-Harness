@@ -5,10 +5,7 @@ import {
   scopeProjectRef,
 } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import {
-  deriveLogicalProjectKeyFromSettings,
-  selectProjectGroupingSettings,
-} from "@t3tools/client-runtime/state/project-grouping";
+import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import {
   threadErrorText,
   type ThreadSyncError,
@@ -24,6 +21,7 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+import { resolveBotProjectKey } from "./jeongu/botCheckout";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
@@ -32,7 +30,13 @@ import { isElectron } from "../env";
 import { useClientSettings } from "../hooks/useSettings";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useThreadPopout } from "../threadPopoutStore";
-import { useAnyEnvironmentHiding, useProject, useQuietThreadShell } from "../state/entities";
+import {
+  useAnyEnvironmentHiding,
+  useProject,
+  useProjects,
+  useQuietThreadShell,
+} from "../state/entities";
+import { usePrimaryEnvironmentId } from "../state/environments";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
@@ -172,23 +176,18 @@ export function ThreadRouteView({
       scopeProjectRef(draftRedirectShell.environmentId, draftRedirectShell.projectId),
   );
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
-  // The draft is gone by the time its redirect shows, so its last project stands in until the
-  // shell lists the thread.
-  const [lastDraft, setLastDraft] = useState<{ id: string; projectKey: string } | null>(null);
-  if (
-    draftId !== null &&
-    draftSession !== null &&
-    (lastDraft?.id !== draftId || lastDraft.projectKey !== draftSession.logicalProjectKey)
-  ) {
-    setLastDraft({ id: draftId, projectKey: draftSession.logicalProjectKey });
-  }
-  const sentProjectKey = draftRedirectShell
-    ? draftRedirectProject &&
-      deriveLogicalProjectKeyFromSettings(draftRedirectProject, projectGroupingSettings)
-    : lastDraft?.id === draftId
-      ? lastDraft?.projectKey
+  const projects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const sentProjectKey =
+    scope !== undefined && draftRedirectProject !== null
+      ? resolveBotProjectKey(draftRedirectProject, {
+          projects,
+          settings: projectGroupingSettings,
+          primaryEnvironmentId,
+        })
       : null;
-  // A sent draft stays in the Bot project it was opened in only when its thread belongs there.
+  // A sent draft stays in the Bot project it was opened in only when its thread is known to
+  // belong there.
   const sentSearch = scope !== undefined && sentProjectKey === scope ? { scope } : {};
   const hiddenByTagFilter = serverThreadRef !== null && hiddenKeys.has(threadKey(serverThreadRef));
   // Cached detail can predate a tag or an archive, so while hiding an off-shell thread opens only

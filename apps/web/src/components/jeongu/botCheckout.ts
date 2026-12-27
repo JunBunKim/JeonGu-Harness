@@ -1,7 +1,6 @@
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   buildProjectGroups,
-  deriveLogicalProjectKeyFromSettings,
   derivePhysicalProjectKey,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
@@ -30,11 +29,34 @@ import {
 import { resolveActiveCheckout } from "./jeonguSpecialistView.logic";
 import { botsAvailabilityAtom } from "./useBotsEnabled";
 
-const readGrouping = (registry: AtomRegistry.AtomRegistry) => ({
+export const readGrouping = (registry: AtomRegistry.AtomRegistry) => ({
   projects: registry.get(environmentProjects.projectsAtom),
   settings: selectProjectGroupingSettings(getClientSettings()),
   primaryEnvironmentId: registry.get(primaryEnvironmentIdAtom),
 });
+
+/**
+ * The Bot project `project` is in, as the rail groups it: every record of one folder shares a key.
+ * Null for a project the rail never lists. With `includeUnlisted`, a project just added, which
+ * `grouping` does not hold yet, is grouped with the others.
+ */
+export function resolveBotProjectKey(
+  project: EnvironmentProject | null,
+  grouping: Parameters<typeof buildPhysicalToLogicalProjectKeyMap>[0],
+  opts?: { readonly includeUnlisted?: boolean },
+): string | null {
+  if (project === null || project.isScratch || project.archivedAt != null) return null;
+  const listed = grouping.projects.some(
+    (p) => p.environmentId === project.environmentId && p.id === project.id,
+  );
+  if (!listed && !opts?.includeUnlisted) return null;
+  const projects = listed ? grouping.projects : [...grouping.projects, project];
+  return (
+    buildPhysicalToLogicalProjectKeyMap({ ...grouping, projects }).get(
+      derivePhysicalProjectKey(project),
+    ) ?? null
+  );
+}
 
 /** Whether `project` is live and grouped under `projectKey` now, as the Bot rail groups it. */
 function isBotProjectMember(
@@ -42,13 +64,7 @@ function isBotProjectMember(
   project: EnvironmentProject,
   projectKey: string,
 ): boolean {
-  return (
-    !project.isScratch &&
-    project.archivedAt == null &&
-    buildPhysicalToLogicalProjectKeyMap(readGrouping(registry)).get(
-      derivePhysicalProjectKey(project),
-    ) === projectKey
-  );
+  return resolveBotProjectKey(project, readGrouping(registry)) === projectKey;
 }
 
 /**
@@ -103,8 +119,16 @@ export function readMovedDraftSearch(
   if (target?.kind !== "draft" || target.draftId !== draftId) return undefined;
   if (readAddressBotScope(router) === undefined) return undefined;
   if (isScratch) return {};
-  const settings = selectProjectGroupingSettings(getClientSettings());
-  return { scope: deriveLogicalProjectKeyFromSettings(project, settings) };
+  const scope = resolveBotProjectKey(project, readGrouping(appAtomRegistry), {
+    includeUnlisted: true,
+  });
+  return scope === null ? {} : { scope };
+}
+
+/** Whether `draftId` still exists and is still in the project `ref` names. */
+export function isDraftInProject(draftId: DraftId, ref: ScopedProjectRef): boolean {
+  const session = useComposerDraftStore.getState().getDraftSession(draftId);
+  return session?.environmentId === ref.environmentId && session.projectId === ref.projectId;
 }
 
 /**

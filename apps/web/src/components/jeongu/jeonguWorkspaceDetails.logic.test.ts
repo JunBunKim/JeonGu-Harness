@@ -9,6 +9,7 @@ import { readThreadPointer, type FileRead } from "../team/team.logic";
 import {
   resolveBotCheckout,
   resolveQuotaAccount,
+  selectInspectedBotThread,
   workspaceLocks,
   type QuotaPreference,
   type WorkspaceAccess,
@@ -133,7 +134,6 @@ describe("resolveBotCheckout", () => {
     const cases: ReadonlyArray<readonly [string, FileRead, string | null]> = [
       ["no pointer file", { state: "missing" }, "/repo"],
       ["empty pointer", read('{"current":null,"history":[]}'), "/repo"],
-      ["earlier threads only", read('{"current":null,"history":[{"threadId":"t1"}]}'), "/repo"],
       ["failed or cut-off read", { state: "unreadable" }, null],
       ["cut-off JSON", read('{"current":"mcp:li'), null],
       ["not an object", read("[]"), null],
@@ -165,6 +165,34 @@ describe("resolveBotCheckout", () => {
         lock: cwd === null ? expect.stringMatching(/thread pointer/i) : null,
       });
     }
+  });
+
+  it("opens the last thread of a bot that has no current one, with its checkout read-only", () => {
+    const { thread: pointer, threadState } = readThreadPointer({
+      state: "read",
+      contents: '{"current":null,"history":[{"threadId":"t1"}]}',
+    });
+    const inspected = selectInspectedBotThread(pointer, null);
+    expect(inspected).toEqual({ threadId: "t1", isEarlier: true });
+    const checkout = resolveBotCheckout({
+      threadPointerUnreadable: threadState === "unreadable",
+      threadId: inspected.threadId,
+      status: "live",
+      confirmed: true,
+      projection: { thread },
+      project,
+    });
+    expect(checkout).toMatchObject({ cwd: "/repo-worktree", lock: null });
+    const locks = workspaceLocks({
+      status: "resolved",
+      connected: true,
+      historical: inspected.isEarlier,
+      checkoutLock: checkout.lock,
+      canWriteSourceControl: true,
+      canOperateThread: true,
+      canWriteSettings: true,
+    });
+    for (const lock of Object.values(locks)) expect(lock).toMatch(/earlier thread/i);
   });
 });
 

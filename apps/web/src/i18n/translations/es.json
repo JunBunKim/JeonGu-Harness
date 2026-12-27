@@ -5903,6 +5903,7 @@
   "25bfc71fd9b92d9e": "No se pudo enviar un prompt en segundo plano",
   "a2a54b44fa627376": "Tu borrador más reciente no cambia. Restaura el prompt fallido cuando este cuadro de mensaje esté vacío.",
   "027e2932ddfe5c89": "Restaurar prompt",
+  "1ae1bf29aad54f13": "El checkout original del proyecto ya no está disponible para este borrador.",
   "9dfc8e8321893f3b": "Vuelve al borrador original y envía o borra su prompt actual antes de restaurar.",
   "5fe5dba1cc9d4f85": "La respuesta cambió mientras se preparaban los adjuntos. Revísala y vuelve a enviarla.",
   "04cc8c241c47c990": "Espera a que terminen de subirse los adjuntos o quita las subidas fallidas.",
