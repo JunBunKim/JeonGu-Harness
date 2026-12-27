@@ -137,7 +137,7 @@ export function GeneralScreen() {
         title={m(msg("Sidebar"))}
         footer={m(
           msg(
-            "Fold working and monitoring threads into a Working section. They return to the top of the list when they need you. While this is on, active threads are ordered by time and cannot be moved.",
+            "Show Inbox and Working buttons above your active threads. Fold each one separately. Threads with the newest activity come first, also inside project folders. While this is on, active threads cannot be moved by hand.",
           ),
         )}
       >
