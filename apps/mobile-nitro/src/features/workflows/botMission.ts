@@ -1,44 +1,63 @@
-import { describeCheckout, labelledProjects } from "@t3tools/client-runtime/state/project-grouping";
-import { roomDraftKey } from "@t3tools/client-runtime/state/jeongu-drafts";
+import { hasBotsOn } from "@t3tools/client-runtime/bot-team";
+import {
+  botProjects,
+  type BotProject,
+  type TeamFiles,
+} from "@t3tools/client-runtime/state/bot-team";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 
-import { environmentPresentations } from "../../state/environments.ts";
-import { projectGroupsAtom } from "../../state/projects.ts";
+import { environmentPresentations, environmentShell } from "../../state/environments.ts";
+import { projectEnvironment, projectGroupsAtom } from "../../state/projects.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentProjects } from "../../state/threads.ts";
 
-/** The connected computers with Bots on where this person may start a mission. */
-const botEnvironmentsAtom = Atom.make((get): ReadonlySet<EnvironmentId> => {
-  const ids = [...get(environmentPresentations.presentationsAtom)].flatMap(
-    ([environmentId, { connection, serverConfig }]) =>
-      connection.phase === "connected" && serverConfig?.settings.botsEnabled === true
-        ? [environmentId]
-        : [],
-  );
-  return new Set(ids.filter((id) => get(serverEnvironment.startWorkflowRun.permissionAtom(id))));
+/** One constant, since the team atoms are cached per object. */
+export const teamFiles: TeamFiles = {
+  registry: appAtomRegistry,
+  readFile: projectEnvironment.readFile,
+  listEntries: projectEnvironment.listEntries,
+  skipPictures: true,
+};
+
+/** The connected computers whose bots can be shown. */
+export const botEnvironmentsAtom = Atom.make((get): ReadonlySet<EnvironmentId> => {
+  const presentations = [...get(environmentPresentations.presentationsAtom)];
+  return new Set(presentations.flatMap(([id, computer]) => (hasBotsOn(computer) ? [id] : [])));
 });
 
-export const canStartBotMissionAtom = Atom.map(botEnvironmentsAtom, (ids) => ids.size > 0);
-
-export const botMissionProjectsAtom = Atom.make((get) => {
-  const environments = get(botEnvironmentsAtom);
+const readBotProjects = (get: Atom.AtomContext, environmentIds: ReadonlySet<EnvironmentId>) => {
   const presentations = get(environmentPresentations.presentationsAtom);
-  const labelOf = (id: EnvironmentId) => presentations.get(id)?.entry.target.label;
-  const known = labelledProjects(get(projectGroupsAtom), labelOf);
-  return get(environmentProjects.projectsAtom)
-    .filter(
-      (project) =>
-        environments.has(project.environmentId) && !project.isScratch && project.archivedAt == null,
-    )
-    .map(({ environmentId, id: projectId, workspaceRoot, title }) => ({
-      key: roomDraftKey({ environmentId, projectId, workspaceRoot }),
-      environmentId,
-      projectId,
-      title,
-      label: describeCheckout(known, environmentId, workspaceRoot, labelOf(environmentId)),
-    }))
-    .toSorted((left, right) => left.label.localeCompare(right.label));
-});
+  return botProjects({
+    projects: get(environmentProjects.projectsAtom),
+    groups: get(projectGroupsAtom),
+    environmentIds,
+    environmentLabel: (id) => presentations.get(id)?.entry.target.label,
+  });
+};
 
-export type BotMissionProject = Atom.Type<typeof botMissionProjectsAtom>[number];
+/** Every project a bot can be in, whether or not it has any. */
+export const botProjectsAtom = Atom.make((get) => readBotProjects(get, get(botEnvironmentsAtom)));
+
+/** One computer's projects, connected or not. */
+export const computerBotProjectsAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => readBotProjects(get, new Set([environmentId]))),
+);
+
+/** Whether every computer in `botEnvironmentsAtom` has sent its projects. */
+export const botProjectsLoadedAtom = Atom.make((get) =>
+  [...get(botEnvironmentsAtom)].every((id) => get(environmentShell.hasSnapshotAtom(id))),
+);
+
+const mayStartOn = (id: EnvironmentId) => serverEnvironment.startWorkflowRun.permissionAtom(id);
+
+export const canStartBotMissionAtom = Atom.make((get) =>
+  [...get(botEnvironmentsAtom)].some((id) => get(mayStartOn(id))),
+);
+
+export const botMissionProjectsAtom = Atom.make((get) =>
+  get(botProjectsAtom).filter(({ environmentId }) => get(mayStartOn(environmentId))),
+);
+
+export type BotMissionProject = BotProject;

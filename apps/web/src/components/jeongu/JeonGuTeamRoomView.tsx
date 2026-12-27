@@ -10,6 +10,7 @@ import {
   type WorkflowRunNode,
 } from "@t3tools/client-runtime/workflows";
 import { roomDraftKey } from "@t3tools/client-runtime/state/jeongu-drafts";
+import { scopeWorkflowsToWorkspace, type Bot } from "@t3tools/client-runtime/bot-team";
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -37,7 +38,6 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { projectFolderRef } from "../../projectFolderRef";
 import { ComposerBanner } from "../chat/ComposerBanner";
-import type { Bot } from "../team/team.logic";
 import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -46,7 +46,7 @@ import * as Review from "../workflows/reviewCard.logic";
 import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
 import { WorkflowInbox } from "../workflows/WorkflowInbox";
 import type { WorkflowPaneTab } from "../workflows/workflowPane.logic";
-import { BOARD_COLUMN_LABEL, scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
+import { BOARD_COLUMN_LABEL } from "./jeonguBotsHome.logic";
 import type { BotPanelContext } from "./BotPanelTab";
 import { type BotDetailsTools, BotWorkspaceShell } from "./BotWorkspaceShell";
 import { BotTeamStatus } from "./JeonGuBotTeamStatus";

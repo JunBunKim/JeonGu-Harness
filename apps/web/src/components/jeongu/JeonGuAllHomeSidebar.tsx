@@ -1,3 +1,4 @@
+import { projectTileMonogram } from "@t3tools/client-runtime/bot-team";
 import { Link, useMatch, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { AlertCircleIcon, CheckIcon, LayoutGridIcon, XIcon } from "lucide-react";
@@ -17,7 +18,7 @@ import * as Home from "./jeonguBotsHome.logic";
 import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
 import { JeonGuQuickDmPinDialog } from "./JeonGuQuickDmPinDialog";
 import { useScopeSummary } from "./JeonGuScopeRail";
-import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
+import { scopeAccent } from "./jeonguScopeRail.logic";
 
 const row =
   "flex items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-xs hover:bg-secondary";

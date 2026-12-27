@@ -1,4 +1,10 @@
+import {
+  scopeWorkflowsToWorkspace,
+  teamState,
+  type TeamState,
+} from "@t3tools/client-runtime/bot-team";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { TeamBot, TeamFiles, TeamPlace } from "@t3tools/client-runtime/state/bot-team";
 import { ThreadId, type EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowRunsSnapshot } from "@t3tools/contracts/workflow";
 import { useMatch, useNavigate, useRouter } from "@tanstack/react-router";
@@ -14,11 +20,7 @@ import { namedClipboardTarget, writeTextToClipboard } from "../../hooks/useCopyT
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
-import {
-  isBotQuickDmPinned,
-  scopeWorkflowsToWorkspace,
-  toggleBotQuickDmPin,
-} from "../jeongu/jeonguBotsHome.logic";
+import { isBotQuickDmPinned, toggleBotQuickDmPin } from "../jeongu/jeonguBotsHome.logic";
 import { BotLifecycleNotice } from "../jeongu/JeonGuBotLifecycle";
 import { requestBotTab } from "../jeongu/jeonguPanelCoordination";
 import { SpecialistErrRow } from "../jeongu/JeonGuSpecialistReadOnlyThread";
@@ -27,14 +29,7 @@ import { toastManager } from "../ui/toast";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { teamState, type TeamState } from "./team.logic";
-import {
-  LIVE_TEAM_FILES,
-  useProjectTeamQuery,
-  type TeamBot,
-  type TeamFiles,
-  type TeamPlace,
-} from "./useProjectTeams";
+import { LIVE_TEAM_FILES, useProjectTeamQuery } from "./useProjectTeams";
 
 const BOT_ROW_CLASS_NAME =
   "flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md py-1 pl-2 text-left text-xs text-sidebar-muted-foreground";
