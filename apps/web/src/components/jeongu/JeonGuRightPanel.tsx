@@ -1,5 +1,5 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { msg, useGT, useMessages } from "gt-react";
 import { XIcon } from "lucide-react";
 import { type ReactNode, useLayoutEffect } from "react";
 import { useResizableWidth } from "../../hooks/useResizableWidth";
@@ -12,7 +12,12 @@ import { JeonGuRightPanelPreviewTab, type PreviewContext } from "./JeonGuRightPa
 import { JeonGuRightPanelSecondaryTab } from "./JeonGuRightPanelTabs";
 
 type Tab = ReturnType<typeof useJeonGuPanel>["activeTab"];
-const tabs = ["preview", "bot", "checks", "runs"] as const;
+const tabs = [
+  ["preview", msg({ context: "tab in the Bots side panel" })`Preview`],
+  ["bot", msg({ context: "tab in the Bots side panel" })`Bot`],
+  ["checks", msg({ context: "tab in the Bots side panel" })`Checks`],
+  ["runs", msg({ context: "tab in the Bots side panel" })`Runs`],
+] as const;
 export type Context = PreviewContext & {
   workspaceRoot?: string | null;
   runId?: string | null;
@@ -33,6 +38,8 @@ export function JeonGuRightPanel(
     renderSecondaryTab?: (tab: Exclude<Tab, "preview">, context: Context) => ReactNode;
   },
 ) {
+  const gt = useGT();
+  const m = useMessages();
   const { open, activeTab, onClose } = p;
   const available = panelSpace(p.containerWidth, p.hasInboxList);
   const inline = available >= 440;
@@ -52,14 +59,17 @@ export function JeonGuRightPanel(
       inlineSize={{ ...size, observeRow: () => () => undefined }}
     >
       <div className="flex shrink-0 items-center justify-between gap-1 overflow-x-auto border-b p-2">
-        <ToggleGroup aria-label="Panel" value={[activeTab]}>
-          {tabs.map((tab) => (
+        <ToggleGroup
+          aria-label={gt({ context: "side panel on the Bots pages" })`Panel`}
+          value={[activeTab]}
+        >
+          {tabs.map(([tab, label]) => (
             <Toggle key={tab} value={tab} onClick={() => p.onTabChange(tab)}>
-              {tab.charAt(0).toUpperCase() + tab.slice(1)}
+              {m(label)}
             </Toggle>
           ))}
         </ToggleGroup>
-        <Button size="icon-xs" variant="ghost" aria-label="Close panel" onClick={onClose}>
+        <Button size="icon-xs" variant="ghost" aria-label={gt`Close panel`} onClick={onClose}>
           <XIcon />
         </Button>
       </div>
@@ -76,7 +86,7 @@ export function JeonGuRightPanel(
   return (
     <Sheet open onOpenChange={(next) => !next && onClose()}>
       <SheetPopup
-        aria-label="Panel"
+        aria-label={gt({ context: "side panel on the Bots pages" })`Panel`}
         showCloseButton={false}
         className="w-full max-w-[min(560px,90vw)]"
       >
