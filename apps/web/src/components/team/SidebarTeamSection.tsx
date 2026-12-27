@@ -113,6 +113,7 @@ function ProjectTeam(props: {
   readonly onOpenPendingRun: OpenPendingRun | undefined;
   readonly activeBotId: string | undefined;
 }) {
+  const gt = useGT();
   const navigate = useNavigate();
   const team = useProjectTeamQuery(props.place, props.sources.files);
   const { members } = team;
@@ -129,7 +130,7 @@ function ProjectTeam(props: {
   const notice = team.error ? (
     <SpecialistErrRow msg={team.error} onRetry={team.refresh} />
   ) : team.isPending ? (
-    "Loading bots…"
+    gt`Loading bots…`
   ) : null;
   const status = notice && (
     <li
@@ -276,34 +277,33 @@ function TeamBotRow(props: {
     event.preventDefault();
     const { lifecycle, projectKey } = props;
     const mention = `@${bot.id}`;
-    // oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
     const clicked = await readLocalApi()
       ?.contextMenu.show(
         [
-          { id: "open", label: "Open specialist view", disabled: !projectKey },
-          { id: "thread", label: "Open current thread", disabled: current === null },
+          { id: "open", label: gt`Open specialist view`, disabled: !projectKey },
+          { id: "thread", label: gt`Open current thread`, disabled: current === null },
           pinned
-            ? { id: "pin", label: "Unpin from Quick DMs", icon: "pin-off" }
-            : { id: "pin", label: "Pin to Quick DMs", icon: "pin" },
-          { id: "inspect", label: "Inspect guardrails & memory", disabled: !projectKey },
-          { id: "copy", label: "Copy @mention", icon: "copy" },
+            ? { id: "pin", label: gt`Unpin from Quick DMs`, icon: "pin-off" }
+            : { id: "pin", label: gt`Pin to Quick DMs`, icon: "pin" },
+          { id: "inspect", label: gt`Inspect guardrails & memory`, disabled: !projectKey },
+          { id: "copy", label: gt`Copy @mention`, icon: "copy" },
           ...(bot.id === "coordinator"
             ? []
             : ([
                 {
                   id: "pause",
-                  label: bot.paused ? "Resume bot" : "Pause bot",
+                  label: bot.paused ? gt`Resume bot` : gt`Pause bot`,
                   disabled: !lifecycle.canPause,
                   separatorBefore: true,
                 },
                 {
                   id: "retire",
-                  label: "Retire bot…",
+                  label: gt`Retire bot…`,
                   icon: "archive",
                   disabled: !lifecycle.canRetire,
                 },
               ] as const)),
-          { id: "setup", label: "Edit team in Setup…", icon: "settings", separatorBefore: true },
+          { id: "setup", label: gt`Edit team in Setup…`, icon: "settings", separatorBefore: true },
         ],
         { x: event.clientX, y: event.clientY },
         contextMenuSourceOf(event),
@@ -320,7 +320,7 @@ function TeamBotRow(props: {
         return inspect();
       case "copy":
         return void writeTextToClipboard(mention, namedClipboardTarget(mention)).catch(() =>
-          toastManager.add({ type: "error", title: `Could not copy ${mention}` }),
+          toastManager.add({ type: "error", title: gt`Could not copy ${{ mention }}` }),
         );
       case "pause":
         return void lifecycle.setPaused(bot.id, !bot.paused);
@@ -333,7 +333,6 @@ function TeamBotRow(props: {
           search: { project: projectKey, env: props.environmentId, root: props.workspaceRoot },
         });
     }
-    // oxlint-enable t3code/no-untranslated-copy
   };
   const rowContent = (
     <>

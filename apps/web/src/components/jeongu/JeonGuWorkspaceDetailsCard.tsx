@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot workspace details defer gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
@@ -26,7 +25,7 @@ import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
   FolderGit2Icon,
   FolderIcon,
@@ -119,6 +118,7 @@ function WorkspaceBranch(p: {
   lock: string | null;
 }) {
   const { environmentId, cwd, current, threadRef, lock } = p;
+  const gt = useGT();
   const messages = useMessages();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -169,11 +169,12 @@ function WorkspaceBranch(p: {
     toastManager.add(
       stackedThreadToast({
         type: "error",
-        title: `Could not switch to ${ref.name}`,
+        title: gt`Could not switch to ${{ branch: ref.name }}`,
         description: toBranchActionErrorMessage(squashAtomCommandFailure(result), messages),
       }),
     );
   };
+  const label = current ?? gt`Detached HEAD`;
   return (
     <BranchPicker
       items={items}
@@ -214,10 +215,10 @@ function WorkspaceBranch(p: {
         render={<ThreadDetailsControl part="select" />}
         className="max-w-full min-w-0"
         disabled={lock !== null || switching}
-        aria-label={`Branch: ${current ?? "Detached HEAD"}`}
+        aria-label={gt`Branch: ${{ branch: label }}`}
       >
         <GitBranchIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-        <MiddleTruncate value={current ?? "Detached HEAD"} className="flex-1" aria-hidden />
+        <MiddleTruncate value={label} className="flex-1" aria-hidden />
       </ComboboxTrigger>
     </BranchPicker>
   );
@@ -229,7 +230,10 @@ function WorkspaceScripts(p: {
   cwd: string;
   lock: string | null;
 }) {
-  const { environmentId, lock } = p;
+  const { environmentId } = p;
+  const gt = useGT();
+  const m = useMessages();
+  const lock = p.lock === null ? null : m(p.lock);
   const project = useProject(scopeProjectRef(environmentId, p.projectId));
   const settings = useEnvironmentSettings(environmentId);
   const editing = useProjectScriptEditing({ environmentId, project, settings });
@@ -251,7 +255,7 @@ function WorkspaceScripts(p: {
         scripts={resolveProjectScripts(settings, project)}
         fileScripts={file.scripts}
         onActionsMenuOpen={file.refresh}
-        runDisabledLabel="Open a Code thread to run scripts."
+        runDisabledLabel={gt`Open a Code thread to run scripts.`}
         onAddScript={unlessLocked(editing.saveProjectScript)}
         onUpdateScript={unlessLocked(editing.updateProjectScript)}
         onDeleteScript={unlessLocked(editing.deleteProjectScript)}
@@ -266,6 +270,7 @@ function WorkspaceUsage(p: {
   preferred: readonly QuotaPreference[];
   cwd: string | null;
 }) {
+  const gt = useGT();
   const { environmentId } = p;
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
@@ -285,21 +290,21 @@ function WorkspaceUsage(p: {
   });
   if (!selected) {
     const reason = p.connected
-      ? "No connected account on this computer reports usage limits."
-      : "This computer is offline.";
+      ? gt`No connected account on this computer reports usage limits.`
+      : gt`This computer is offline.`;
     return (
       <ThreadDetailsSection
         headingId="jeongu-details-usage-heading"
-        title="Usage limits"
+        title={gt`Usage limits`}
         showHeading={false}
         data-thread-details-compact-rows
       >
         <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
           <UsageRow
-            label="Limits"
+            label={gt({ context: "usage limits row label" })`Limits`}
             fill={null}
             tone={null}
-            value="Unavailable"
+            value={gt`Unavailable`}
             description={[reason]}
             tooltip={<span className="text-foreground">{reason}</span>}
             opensUsage
@@ -314,7 +319,7 @@ function WorkspaceUsage(p: {
       {accounts.length > 1 && (
         <div className="px-2 pt-2">
           <Select value={provider.instanceId} onValueChange={setPicked}>
-            <SelectTrigger size="xs" aria-label="Usage account">
+            <SelectTrigger size="xs" aria-label={gt`Usage account`}>
               <SelectValue>{resolveProviderInstanceDisplayName(provider)}</SelectValue>
             </SelectTrigger>
             <SelectPopup alignItemWithTrigger={false}>
@@ -348,6 +353,8 @@ function CheckoutBlocks(p: {
   children: (blocks: Partial<Record<ThreadDetailsBlockId, ReactNode>>) => ReactNode;
 }) {
   const { environmentId, cwd, locks } = p;
+  const gt = useGT();
+  const m = useMessages();
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const project = useProject(scopeProjectRef(environmentId, p.project.id));
   // The server may pull a checkout whose remote it reads, so a locked one shows local status only.
@@ -373,7 +380,11 @@ function CheckoutBlocks(p: {
     workspace: visible.workspace && (
       <InfoRow
         icon={cwd === p.project.root ? FolderIcon : FolderGit2Icon}
-        text={cwd === p.project.root ? "Local checkout" : "Worktree"}
+        text={
+          cwd === p.project.root
+            ? gt`Local checkout`
+            : gt({ context: "checkout in its own git worktree" })`Worktree`
+        }
       />
     ),
     openIn: visible.openIn && p.connected && (
@@ -411,7 +422,7 @@ function CheckoutBlocks(p: {
         name={project?.title ?? cwd}
         activeThreadRef={p.threadRef}
         environmentId={environmentId}
-        readOnlyReason={locks.sourceControl}
+        readOnlyReason={locks.sourceControl === null ? null : m(locks.sourceControl)}
         showActions={visible.gitActions}
         showChanges={visible.changes}
       />
@@ -445,6 +456,8 @@ export interface JeonGuWorkspaceDetails {
 /** Thread details for a Bot page, which may have a checkout but no thread. */
 export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
   const { status, environmentId, project, cwd = null, preferred = NO_PREFERENCES } = p;
+  const gt = useGT();
+  const m = useMessages();
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
   const host = useEnvironmentPresentation(environmentId).presentation?.entry.target.label;
@@ -463,10 +476,12 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
   });
   const hostText =
     status === "choose"
-      ? "Choose a computer"
+      ? gt`Choose a computer`
       : environmentId === null
-        ? "Disconnected"
-        : `${host ?? environmentId}${connected ? "" : " · Disconnected"}`;
+        ? gt({ context: "status of a bot's computer" })`Disconnected`
+        : connected
+          ? (host ?? environmentId)
+          : gt`${{ computer: host ?? environmentId }} · Disconnected`;
   const render = (checkout: Partial<Record<ThreadDetailsBlockId, ReactNode>>) => {
     const own: typeof checkout = {
       environment: visible.environment && <InfoRow icon={MonitorIcon} text={hostText} />,
@@ -492,13 +507,15 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
     if (order.every((id) => blocks[id] === null))
       return (
         <p className="px-4 py-3 text-xs text-muted-foreground">
-          Nothing is set to show here. Turn items on under “Choose what to show”.
+          <T>Nothing is set to show here. Turn items on under “Choose what to show”.</T>
         </p>
       );
     return <ThreadDetailsBlocks order={order} blocks={blocks} />;
   };
   const hints = project
-    ? [...new Set([locks.sourceControl, locks.branch, locks.scripts])].filter(Boolean)
+    ? [...new Set([locks.sourceControl, locks.branch, locks.scripts])].filter(
+        (hint) => hint !== null,
+      )
     : [];
   return (
     <div
@@ -508,7 +525,7 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
       {hints.map((hint) => (
         <p key={hint} role="note" className="flex gap-2 px-4 pt-3 text-xs text-muted-foreground">
           <InfoIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
-          {hint}
+          {m(hint)}
         </p>
       ))}
       {project && environmentId !== null && cwd !== null ? (
@@ -530,7 +547,9 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
         <Menu>
           <MenuTrigger render={<ThreadDetailsControl part="row" tone="muted" />}>
             <SlidersHorizontalIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-            <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Choose what to show</span>
+            <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>
+              <T>Choose what to show</T>
+            </span>
           </MenuTrigger>
           <MenuPopup align="start" side="bottom">
             <ThreadDetailsItemsMenuItems />
@@ -577,6 +596,8 @@ export function JeonGuDetailsButton(p: {
   readonly setDocked: (docked: boolean) => void;
   readonly children: ReactNode;
 }) {
+  const gt = useGT();
+  const label = gt({ context: "button that shows workspace details" })`Details`;
   if (p.fits)
     return (
       <Button
@@ -585,13 +606,13 @@ export function JeonGuDetailsButton(p: {
         aria-pressed={p.docked}
         onClick={() => p.setDocked(!p.docked)}
       >
-        Details
+        {label}
       </Button>
     );
   return (
     // Remounted when the panel opens or closes, so an open popover never ends up over the panel.
     <Popover key={String(p.panelOpen)}>
-      <PopoverTrigger render={<Button size="xs" variant="outline" />}>Details</PopoverTrigger>
+      <PopoverTrigger render={<Button size="xs" variant="outline" />}>{label}</PopoverTrigger>
       <PopoverPopup
         anchor={p.anchor}
         side="bottom"
@@ -599,7 +620,7 @@ export function JeonGuDetailsButton(p: {
         collisionAvoidance={{ side: "shift", align: "shift", fallbackAxisSide: "none" }}
         variant="panel"
         padding="none"
-        aria-label="Workspace details"
+        aria-label={gt`Workspace details`}
       >
         <div className="max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))] overflow-y-auto rounded-2xl">
           {p.children}
@@ -610,9 +631,10 @@ export function JeonGuDetailsButton(p: {
 }
 
 export function JeonGuDetailsDock({ children }: { readonly children: ReactNode }) {
+  const gt = useGT();
   return (
     <aside
-      aria-label="Workspace details"
+      aria-label={gt`Workspace details`}
       className="min-h-0 w-(--thread-details-panel-width) shrink-0 py-3 pe-3"
     >
       {children}

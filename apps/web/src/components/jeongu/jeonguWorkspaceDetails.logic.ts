@@ -4,6 +4,7 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchest
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
+import { msg } from "gt-react";
 import {
   resolveThreadDetailsLimits,
   resolveThreadHttpQuotas,
@@ -22,26 +23,27 @@ export interface WorkspaceAccess {
   readonly canWriteSettings: boolean;
 }
 
-/** Why the checkout's branch, Git and script controls are locked; null leaves them usable. */
+/** Why the checkout's branch, Git and script controls are locked, as `msg`; null leaves them usable. */
 export function workspaceLocks(access: WorkspaceAccess) {
   const every =
     access.status === "choose"
-      ? "Choose a computer to change its checkout."
+      ? msg("Choose a computer to change its checkout.")
       : access.status === "disconnected" || !access.connected
-        ? "This checkout is offline, so it is read-only."
+        ? msg("This checkout is offline, so it is read-only.")
         : access.historical
-          ? "Read-only while you view an earlier thread."
+          ? msg("Read-only while you view an earlier thread.")
           : access.checkoutLock;
   const sourceControl =
     every ??
-    (access.canWriteSourceControl ? null : "This connection cannot change source control.");
+    (access.canWriteSourceControl ? null : msg("This connection cannot change source control."));
   return {
     sourceControl,
     branch:
       sourceControl ??
-      (access.canOperateThread ? null : "This connection cannot change the thread's branch."),
+      (access.canOperateThread ? null : msg("This connection cannot change the thread's branch.")),
     scripts:
-      every ?? (access.canWriteSettings ? null : "This connection cannot change project scripts."),
+      every ??
+      (access.canWriteSettings ? null : msg("This connection cannot change project scripts.")),
   };
 }
 
@@ -69,19 +71,19 @@ export function resolveBotCheckout<P extends { readonly thread: CheckoutThread }
     return {
       projection: null,
       cwd: null,
-      lock: "Could not read this bot's thread pointer, so its checkout is locked.",
+      lock: msg("Could not read this bot's thread pointer, so its checkout is locked."),
     };
   if (p.threadId === null) return { projection: null, cwd: project.root, lock: null };
   const thread = projection?.thread;
   const lock =
     p.status === "deleted" || thread?.deletedAt
-      ? "This thread no longer exists, so its checkout is unknown."
+      ? msg("This thread no longer exists, so its checkout is unknown.")
       : thread && thread.projectId !== project.id
-        ? "This thread belongs to another project, so its checkout is locked."
+        ? msg("This thread belongs to another project, so its checkout is locked.")
         : thread?.archivedAt
-          ? "This thread is archived, so its checkout is locked."
+          ? msg("This thread is archived, so its checkout is locked.")
           : !thread || p.status !== "live" || !p.confirmed
-            ? "Read-only until this bot's thread loads."
+            ? msg("Read-only until this bot's thread loads.")
             : null;
   if (!thread || lock !== null) return { projection: null, cwd: null, lock };
   return { projection, cwd: thread.worktreePath ?? project.root, lock: null };

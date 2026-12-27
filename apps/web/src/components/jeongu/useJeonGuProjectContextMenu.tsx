@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -6,6 +5,7 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { useRouter } from "@tanstack/react-router";
+import { useGT } from "gt-react";
 import { lazy, type MouseEvent, Suspense, useContext, useState } from "react";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
@@ -62,6 +62,7 @@ export function useSetBotRailProjectHidden() {
 export function useJeonGuProjectContextMenu({
   onNavigate,
 }: { readonly onNavigate?: () => void } = {}) {
+  const gt = useGT();
   const router = useRouter();
   const registry = useContext(RegistryContext);
   const newThread = useNewThreadHandler();
@@ -74,7 +75,7 @@ export function useJeonGuProjectContextMenu({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Failed to copy path",
+          title: gt`Failed to copy path`,
           description: error.message,
         }),
       );
@@ -124,18 +125,18 @@ export function useJeonGuProjectContextMenu({
     const clicked = await settlePromise(() =>
       api.contextMenu.show(
         [
-          { id: "new-thread", label: "New thread", disabled: !place },
-          { id: "copy-path", label: "Copy path", disabled: !place },
+          { id: "new-thread", label: gt`New thread`, disabled: !place },
+          { id: "copy-path", label: gt`Copy path`, disabled: !place },
           ...(canPinProjectGroup(group)
             ? [
                 group.pinned
-                  ? { id: "unpin", label: "Unpin project", icon: "pin-off" }
-                  : { id: "pin", label: "Pin project", icon: "pin" },
+                  ? { id: "unpin", label: gt`Unpin project`, icon: "pin-off" }
+                  : { id: "pin", label: gt`Pin project`, icon: "pin" },
               ]
             : []),
-          { id: "change-icon", label: "Change icon…", disabled: !canEdit },
-          { id: "project-settings", label: "Project settings", icon: "settings" },
-          { id: "hide", label: "Hide from Bot rail", separatorBefore: true },
+          { id: "change-icon", label: gt`Change icon…`, disabled: !canEdit },
+          { id: "project-settings", label: gt`Project settings`, icon: "settings" },
+          { id: "hide", label: gt`Hide from Bot rail`, separatorBefore: true },
         ],
         position,
         source,
@@ -188,7 +189,7 @@ export function useJeonGuProjectContextMenu({
           void updateProjectGroup(
             iconGroup.memberProjects,
             { faviconPath: null, projectIcon },
-            "Failed to update project icon",
+            gt`Failed to update project icon`,
           )
         }
       />
