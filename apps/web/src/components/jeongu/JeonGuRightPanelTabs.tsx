@@ -18,13 +18,13 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import * as Review from "../workflows/reviewCard.logic";
 import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
+import type { BotPanelContext } from "./BotPanelTab";
 import { BotLifecycleButtons, BotLifecycleNotice, BotThreadLink } from "./JeonGuBotLifecycle";
-import type { Context } from "./JeonGuRightPanel";
 import { SpecialistGuardrailsCard, SpecialistMemoryCard } from "./JeonGuSpecialistCards";
 import { SpecialistErrRow } from "./JeonGuSpecialistReadOnlyThread";
 import { useBotLifecycle } from "./useBotLifecycle";
 
-type Live = Context & { environmentId: EnvironmentId };
+type Live = BotPanelContext & { environmentId: EnvironmentId };
 const time = (h: Team.ThreadPointerEntry) => Date.parse(h.to ?? h.from ?? "") || 0;
 
 function BotTab(p: Live & { workspaceRoot: string; botId: string }) {
@@ -94,7 +94,9 @@ export function ReviewCheckBadges({ check, hash, stale }: Evidence) {
   const coverage = Review.REVIEW_COVERAGE_META[Review.effectiveReviewCoverage(check, hash, stale)];
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <Badge variant={colors[check.status]}>{check.status}</Badge>
+      <Badge variant={colors[check.status]}>
+        {m(Review.REVIEW_CHECK_STATUS_LABEL[check.status])}
+      </Badge>
       {check.label}
       <Badge variant={source.variant}>{m(source.label)}</Badge>
       {tier && <Badge variant="outline">{m(Review.REVIEW_ENFORCEMENT_LABEL[tier])}</Badge>}
@@ -231,7 +233,7 @@ function RunTab(p: Live & { checks?: (check: StepCheck) => ReactNode }) {
   );
 }
 
-type Secondary = { tab: "bot" | "checks" | "runs"; context: Context };
+type Secondary = { tab: "bot" | "checks" | "runs"; context: BotPanelContext };
 export function JeonGuRightPanelSecondaryTab({ tab, context }: Secondary) {
   const { environmentId, workspaceRoot, botId } = context;
   let body = <p>Select a run.</p>;

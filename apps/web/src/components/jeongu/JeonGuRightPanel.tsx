@@ -1,4 +1,3 @@
-import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { msg, useGT, useMessages } from "gt-react";
 import { XIcon } from "lucide-react";
 import { type ReactNode, useLayoutEffect } from "react";
@@ -7,8 +6,9 @@ import { PreviewPanelShell } from "../preview/PreviewPanelShell";
 import { Button } from "../ui/button";
 import { Sheet, SheetPopup } from "../ui/sheet";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import type { BotPanelContext as Context } from "./BotPanelTab";
 import { closeJeonGuPanel, panelSpace, type useJeonGuPanel } from "./jeonguPanelCoordination";
-import { JeonGuRightPanelPreviewTab, type PreviewContext } from "./JeonGuRightPanelPreviewTab";
+import { JeonGuRightPanelPreviewTab } from "./JeonGuRightPanelPreviewTab";
 import { JeonGuRightPanelSecondaryTab } from "./JeonGuRightPanelTabs";
 
 type Tab = ReturnType<typeof useJeonGuPanel>["activeTab"];
@@ -18,14 +18,7 @@ const tabs = [
   ["checks", msg({ context: "tab in the Bots side panel" })`Checks`],
   ["runs", msg({ context: "tab in the Bots side panel" })`Runs`],
 ] as const;
-export type Context = PreviewContext & {
-  workspaceRoot?: string | null;
-  runId?: string | null;
-  botId?: string | null;
-  projectId?: ProjectId | null;
-  threadId?: ThreadId | null;
-  onOpenDecide?: () => void;
-};
+export type { Context };
 
 export function JeonGuRightPanel(
   p: Context & {
