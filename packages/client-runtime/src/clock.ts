@@ -251,3 +251,17 @@ export function deadlineStore(deadlineMs: number | null): DeadlineStore {
   };
   return store;
 }
+
+/**
+ * Calls `listener` when `deadlineMs` arrives, for callers outside React. A
+ * deadline that passed before this subscribed never notifies its store, so the
+ * listener then runs on the next timer turn instead of being dropped.
+ */
+export function onDeadline(deadlineMs: number | null, listener: () => void): () => void {
+  const store = deadlineStore(deadlineMs);
+  const unsubscribe = store.subscribe(listener);
+  if (!store.getSnapshot()) return unsubscribe;
+  unsubscribe();
+  const timer = setTimeout(listener, 0);
+  return () => clearTimeout(timer);
+}
