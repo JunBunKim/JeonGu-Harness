@@ -1,7 +1,7 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectReadFileResult } from "@t3tools/contracts/project";
 import type { WorkflowEnforcementStatus } from "@t3tools/contracts/workflow";
+import { T, useGT } from "gt-react";
 import type { Bot } from "../team/team.logic";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -22,6 +22,7 @@ export function SpecialistGuardrailsCard(p: {
     readonly refresh: () => void;
   };
 }) {
+  const gt = useGT();
   const enf =
     p.enforcement.error || p.enforcement.isSuccess === false || p.enforcement.isPending
       ? null
@@ -29,18 +30,18 @@ export function SpecialistGuardrailsCard(p: {
   const enfTags = enf ? Spec.buildEnforcementPolicyTags(enf) : [];
   const enfLabel =
     enf?.label ??
-    (p.currentTid ? (p.enforcement.error ? "Unavailable" : "Checking…") : "No thread yet");
+    (p.currentTid ? (p.enforcement.error ? gt`Unavailable` : gt`Checking…`) : gt`No thread yet`);
   const enfDetail =
     enf?.detail ??
     (p.currentTid
       ? p.enforcement.error
-        ? "Could not load server-computed role policy enforcement for this thread."
-        : "Reading server-computed role policy enforcement for this thread…"
-      : "No active thread yet. Server enforcement tier appears once this bot starts a thread.");
+        ? gt`Could not load server-computed role policy enforcement for this thread.`
+        : gt`Reading server-computed role policy enforcement for this thread…`
+      : gt`No active thread yet. Server enforcement tier appears once this bot starts a thread.`);
 
   return (
     <SpecialistCard
-      title="Guardrails & Enforcement"
+      title={gt`Guardrails & Enforcement`}
       right={
         <Badge variant={enf ? Spec.enforcementBadgeVariant(enf.tier) : "outline"}>{enfLabel}</Badge>
       }
@@ -61,8 +62,11 @@ export function SpecialistGuardrailsCard(p: {
       <div className="grid gap-2 pt-1 text-xs sm:grid-cols-2">
         {(
           [
-            ["May", p.bot.may],
-            ["May not", p.bot.mayNot],
+            [gt({ context: "heading over what a Bot is allowed to do" })`May`, p.bot.may],
+            [
+              gt({ context: "heading over what a Bot is not allowed to do" })`May not`,
+              p.bot.mayNot,
+            ],
           ] as const
         ).map(([heading, items]) => (
           <div key={heading}>
@@ -88,26 +92,32 @@ export function SpecialistMemoryCard(p: {
     readonly refresh: () => void;
   };
 }) {
+  const gt = useGT();
+  const path = `team/${p.botId}/MEMORY.md`;
   return (
     <SpecialistCard
-      title={`team/${p.botId}/MEMORY.md`}
+      title={path}
       right={
         <Button size="xs" variant="ghost" onClick={() => p.memory.refresh()}>
-          Refresh
+          <T>Refresh</T>
         </Button>
       }
     >
       {p.memory.error ? (
         <SpecialistErrRow msg={p.memory.error} />
       ) : p.memory.isPending || !p.memory.data ? (
-        <SpecialistMsg text="Loading MEMORY.md…" />
+        <SpecialistMsg text={gt`Loading MEMORY.md…`} />
       ) : p.memory.data.exists === false ? (
-        <SpecialistMsg text="No MEMORY.md yet for this bot." />
+        <SpecialistMsg text={gt`No MEMORY.md yet for this bot.`} />
       ) : (
         <>
-          <pre className={PRE}>{p.memory.data.contents || "(empty)"}</pre>
+          <pre className={PRE}>
+            {p.memory.data.contents || gt({ context: "file without content" })`(empty)`}
+          </pre>
           {p.memory.data.truncated && (
-            <p className="text-2xs text-muted-foreground">Preview truncated.</p>
+            <p className="text-2xs text-muted-foreground">
+              <T>Preview truncated.</T>
+            </p>
           )}
         </>
       )}

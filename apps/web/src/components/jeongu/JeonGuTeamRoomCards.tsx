@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
 import {
   readWorkflowQuestion,
   workflowCoordinatorReply,
@@ -6,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowOpenQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
-import { useMessages } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useState, type ReactNode, type ReactElement } from "react";
 import { observeIntersection } from "../../lib/observeIntersection";
 import { useEnvironmentQuery } from "../../state/query";
@@ -26,6 +25,7 @@ const tile = (id: string) =>
 const coordinator = (bots: Bot[]) => bots.find((b) => b.primary);
 
 export function TeamHeading(p: { bots: Bot[]; title: string; place: string | undefined }) {
+  const gt = useGT();
   const { bots, title, place } = p;
   const lead = coordinator(bots);
   return (
@@ -44,7 +44,7 @@ export function TeamHeading(p: { bots: Bot[]; title: string; place: string | und
       </h1>
       {lead && (
         <Badge variant="info" className="hidden lg:inline-flex">
-          <span className="max-w-48 truncate">1× ★ {lead.name} router</span>
+          <span className="max-w-48 truncate">{gt`1× ★ ${{ name: lead.name }} router`}</span>
         </Badge>
       )}
     </>
@@ -57,13 +57,14 @@ export function ReadyCard(p: {
   chip: (s: string) => ReactNode;
   unaccepted: boolean;
 }) {
+  const gt = useGT();
   const lead = coordinator(p.bots);
   return (
     <section className="m-auto w-full max-w-xl space-y-4 rounded-xl border bg-card p-5 text-center text-xs">
       {p.bots.length ? (
         <>
           <h2 className="text-base font-semibold">
-            {p.unaccepted ? "Your team is waiting for your review" : "Your team is ready"}
+            {p.unaccepted ? gt`Your team is waiting for your review` : gt`Your team is ready`}
           </h2>
           <div className={`${row} justify-center`}>
             {p.bots.map((b) => (
@@ -72,16 +73,22 @@ export function ReadyCard(p: {
               </span>
             ))}
           </div>
-          {lead && <p>Prompts route through {lead.name}, your Coordinator (1× router).</p>}
+          {lead && (
+            <p>{gt`Prompts route through ${{ name: lead.name }}, your Coordinator (1× router).`}</p>
+          )}
           <div className={`${row} justify-center`}>
-            {["Plan the next milestone", "Review recent changes", "Summarize blockers"].map(p.chip)}
+            {[gt`Plan the next milestone`, gt`Review recent changes`, gt`Summarize blockers`].map(
+              p.chip,
+            )}
           </div>
         </>
       ) : (
         <>
-          <h2 className="text-sm font-semibold">This project doesn’t have a bot team yet.</h2>
+          <h2 className="text-sm font-semibold">
+            <T>This project doesn’t have a bot team yet.</T>
+          </h2>
           <Button size="sm" render={p.setup}>
-            Open Setup
+            <T>Open Setup</T>
           </Button>
         </>
       )}
@@ -92,7 +99,20 @@ export function ReadyCard(p: {
 export const assignedBot = ({ tags }: WorkflowRun) =>
   (tags?.find((t) => t.startsWith("now:")) ?? tags?.find((t) => t.startsWith("bot:")))?.slice(4);
 
-const colors = { pass: "success", fail: "error", warn: "warning" } as const;
+const CHECK = {
+  pass: { variant: "success", label: msg({ context: "result of a check" })`pass` },
+  fail: { variant: "error", label: msg({ context: "result of a check" })`fail` },
+  warn: { variant: "warning", label: msg({ context: "result of a check" })`warn` },
+} as const;
+const RUN_STATUS = {
+  running: msg({ context: "workflow run status" })`Working`,
+  waiting: msg({ context: "workflow run status" })`Waiting`,
+  paused: msg({ context: "workflow run status" })`Paused`,
+  completed: msg({ context: "workflow run status" })`Completed`,
+  stopped: msg({ context: "workflow run status" })`Stopped`,
+  skipped: msg({ context: "workflow run status" })`Skipped`,
+  cancelled: msg({ context: "workflow run status" })`Cancelled`,
+} as const;
 
 /** The recorded reason, or the Coordinator's whole reply, which only the run's steps hold. */
 function RunOutcome({ run, environmentId }: { run: WorkflowRun; environmentId: EnvironmentId }) {
@@ -111,7 +131,9 @@ function RunOutcome({ run, environmentId }: { run: WorkflowRun; environmentId: E
       : undefined;
   return reply ? (
     <section className="relative z-20 w-fit max-w-full space-y-1 rounded-lg border bg-background/60 p-3">
-      <h3 className="font-semibold">Coordinator’s reply</h3>
+      <h3 className="font-semibold">
+        <T>Coordinator’s reply</T>
+      </h3>
       <p dir="auto" className="whitespace-pre-wrap">
         {reply}
       </p>
@@ -132,14 +154,18 @@ export function RunCard(p: {
   onSelect: (preview?: WorkflowOpenQuestion, id?: string) => void;
   action: ReactNode;
 }) {
+  const gt = useGT();
   const m = useMessages();
   const { environmentId, run, questions } = p;
   const bot = assignedBot(run);
   const request = workflowRequestBeyondTitle(run);
   const step = run.progress?.step;
   const failed = run.status === "stopped" && step?.status === "failed";
-  const state = failed ? "Failed" : run.status.charAt(0).toUpperCase() + run.status.slice(1);
-  const status = questions.length ? "Needs You" : run.status === "running" ? "Working" : state;
+  const status = questions.length
+    ? gt({ context: "workflow run status: it waits on a person" })`Needs You`
+    : failed
+      ? gt({ context: "workflow run status" })`Failed`
+      : m(RUN_STATUS[run.status]);
   return (
     <article
       aria-current={p.selected}
@@ -175,12 +201,14 @@ export function RunCard(p: {
             key={JSON.stringify([q.name, q.askingId, q.askedAt])}
             className="space-y-2 rounded-lg border bg-background/60 p-3"
           >
-            <h3 className="font-semibold">Sign-off</h3>
+            <h3 className="font-semibold">
+              <T context="heading over work waiting for a person's approval">Sign-off</T>
+            </h3>
             <p>{review.summary}</p>
             {review.items.length > 0 && (
               <div className={`relative z-20 ${row}`}>
                 <Button size="xs" variant="ghost" onClick={() => p.onSelect(q)}>
-                  Preview
+                  <T context="opens review files in the side panel">Preview</T>
                 </Button>
                 {review.items.map(({ id, label }) => (
                   <Button key={id} size="xs" variant="outline" onClick={() => p.onSelect(q, id)}>
@@ -197,7 +225,9 @@ export function RunCard(p: {
                 Review.REVIEW_COVERAGE_META[Review.effectiveReviewCoverage(check, hash, stale)];
               return (
                 <div key={key} className={row}>
-                  <Badge variant={colors[check.status]}>{check.status}</Badge>
+                  <Badge variant={CHECK[check.status].variant}>
+                    {m(CHECK[check.status].label)}
+                  </Badge>
                   {check.label}
                   <Badge variant={source.variant}>{m(source.label)}</Badge>
                   {tier && (

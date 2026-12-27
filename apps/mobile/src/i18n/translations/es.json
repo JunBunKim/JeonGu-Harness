@@ -5446,6 +5446,7 @@
   "7340d0fba004fb66": "Escritura fallida",
   "3530d7852ea931d1": "Escritura revertida",
   "f9d00eef0ea40a97": "Resultado de la escritura desconocido",
+  "2511766c65226760": "Preparando",
   "96cc0b0030da7094": "Se ejecutó en un equipo vinculado. Abre su hilo allí.",
   "5fd752ca0f2e962b": "No tiene ninguna ejecución registrada que este servidor aún pueda verificar.",
   "2681a9817c1b0488": "No es un paso de agente, así que nunca tuvo una ejecución propia.",

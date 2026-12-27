@@ -1,3 +1,4 @@
+import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
 import { mSource, msg, part, plural, type M, type Msg } from "gt-i18n";
 
 import {
@@ -81,6 +82,23 @@ export const RUN_DIAGNOSTICS_OUTCOME_LABELS: Readonly<Record<RunDiagnosticsOutco
   failed: msg("Write failed"),
   rolled_back: msg("Write rolled back"),
   indeterminate: msg("Write outcome unknown"),
+};
+
+export const RUN_DIAGNOSTICS_STATUS_LABELS: Readonly<
+  Record<OrchestrationV2RunStatus | WorkAttempt["status"], string>
+> = {
+  preparing: msg("Preparing"),
+  queued: msg("Queued"),
+  starting: msg("Starting"),
+  pending: msg("Not started"),
+  running: msg("Running"),
+  waiting: msg("Waiting"),
+  completed: msg("Completed"),
+  interrupted: msg("Interrupted"),
+  failed: msg("Failed"),
+  cancelled: msg("Cancelled"),
+  rolled_back: msg("Rolled back"),
+  superseded: msg("Superseded"),
 };
 
 export const RUN_DIAGNOSTICS_GAP_LABELS: Readonly<

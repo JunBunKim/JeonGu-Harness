@@ -1,7 +1,7 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { ArchiveIcon, PauseIcon, PlayIcon } from "lucide-react";
 
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -16,6 +16,7 @@ export function BotLifecycleButtons({
   readonly bot: { readonly id: string; readonly name: string; readonly paused?: boolean };
   readonly lifecycle: BotLifecycle;
 }) {
+  const gt = useGT();
   if (id === "coordinator") return null;
   return (
     <>
@@ -23,21 +24,23 @@ export function BotLifecycleButtons({
         size="xs"
         variant={paused ? "default" : "outline"}
         disabled={!lifecycle.canPause}
-        aria-label={`${paused ? "Resume" : "Pause"} ${name}`}
+        aria-label={paused ? gt`Resume ${{ name }}` : gt`Pause ${{ name }}`}
         onClick={() => void lifecycle.setPaused(id, !paused)}
       >
         {paused ? <PlayIcon /> : <PauseIcon />}
-        {paused ? "Resume" : "Pause"}
+        {paused
+          ? gt({ context: "bot lifecycle action, resumes a paused bot" })`Resume`
+          : gt({ context: "bot lifecycle action, pauses a bot" })`Pause`}
       </Button>
       <Button
         size="xs"
         variant="outline"
         disabled={!lifecycle.canRetire}
-        aria-label={`Retire ${name}`}
+        aria-label={gt`Retire ${{ name }}`}
         onClick={() => void lifecycle.retire(id, name)}
       >
         <ArchiveIcon />
-        Retire
+        <T context="bot lifecycle action, retires a bot from the team">Retire</T>
       </Button>
     </>
   );
@@ -74,7 +77,7 @@ export function BotThreadLink(p: {
       variant="outline"
       render={<Link to="/$environmentId/$threadId" params={params} search={search} />}
     >
-      Open thread
+      <T>Open thread</T>
     </Button>
   );
 }

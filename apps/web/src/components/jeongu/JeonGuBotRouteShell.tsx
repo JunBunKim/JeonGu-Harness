@@ -1,5 +1,5 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
 import { Link } from "@tanstack/react-router";
+import { T } from "gt-react";
 import type { ReactNode } from "react";
 
 import { isElectron } from "../../env";
@@ -22,7 +22,8 @@ export function JeonGuBotRouteShell({
       <WorkspacePageHeader electron={isElectron} className="border-b">
         {parentLink ? (
           <Link to="/bots" className="text-sm text-muted-foreground hover:text-foreground">
-            Bots /
+            <T>Bots</T>
+            {" /"}
           </Link>
         ) : null}
         <h1 className="truncate text-sm font-medium text-foreground">{title}</h1>

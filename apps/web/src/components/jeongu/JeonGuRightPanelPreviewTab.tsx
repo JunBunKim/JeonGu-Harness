@@ -1,8 +1,8 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu translations are deferred until after release
 import { useAtomValue } from "@effect/atom-react";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowOpenQuestion } from "@t3tools/contracts/workflow";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { Maximize2Icon } from "lucide-react";
 import { useState } from "react";
 import { DraftId } from "../../composerDraftStore";
@@ -28,9 +28,14 @@ export type PreviewContext = {
 };
 const empty = (
   <p className="p-4 text-sm text-muted-foreground">
-    Select a run with review files to preview them here.
+    <T>Select a run with review files to preview them here.</T>
   </p>
 );
+const ITEM_STATUS = {
+  changed: msg({ context: "review file status since the last review" })`changed`,
+  unchanged: msg({ context: "review file status since the last review" })`unchanged`,
+  flagged: msg({ context: "review file status since the last review" })`flagged`,
+} as const;
 
 export function JeonGuRightPanelPreviewTab(p: PreviewContext) {
   const { environmentId, question: q, itemRequest } = p;
@@ -41,6 +46,8 @@ export function JeonGuRightPanelPreviewTab(p: PreviewContext) {
 }
 
 function LivePreview(p: PreviewContext & { environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, question, onTagItem } = p;
   useLiveReviewCoverage(environmentId);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -91,7 +98,9 @@ function LivePreview(p: PreviewContext & { environmentId: EnvironmentId }) {
         item={file === path ? item : null}
       />
     ) : (
-      <p className="p-4 text-sm">Unsafe review path. Preview unavailable.</p>
+      <p className="p-4 text-sm">
+        <T>Unsafe review path. Preview unavailable.</T>
+      </p>
     );
   return (
     <>
@@ -111,17 +120,19 @@ function LivePreview(p: PreviewContext & { environmentId: EnvironmentId }) {
             }}
           >
             <span className="block truncate font-medium">{`#${index + 1} ${i.label}`}</span>
-            {i.status}
+            {m(ITEM_STATUS[i.status])}
           </button>
         ))}
       </div>
       <div className="flex shrink-0 items-center gap-1 border-b px-2 pb-2">
         <Button size="xs" variant="ghost" aria-pressed={delta} onClick={() => setDelta(!delta)}>
-          Delta {delta ? "on" : "off"}
+          {delta
+            ? gt({ context: "toggle that fades review files that did not change" })`Delta on`
+            : gt({ context: "toggle that fades review files that did not change" })`Delta off`}
         </Button>
         {onTagItem && !location && (
           <Button size="xs" variant="outline" onClick={() => onTagItem(item.label)}>
-            + Tag
+            <T context="button that mentions a review file in the reply">+ Tag</T>
           </Button>
         )}
         <div className="ml-auto truncate text-xs">{title}</div>
@@ -129,7 +140,7 @@ function LivePreview(p: PreviewContext & { environmentId: EnvironmentId }) {
           <Button
             size="icon-xs"
             variant="ghost"
-            aria-label="Expand fullscreen"
+            aria-label={gt`Expand fullscreen`}
             onClick={() => expand(true)}
           >
             <Maximize2Icon />

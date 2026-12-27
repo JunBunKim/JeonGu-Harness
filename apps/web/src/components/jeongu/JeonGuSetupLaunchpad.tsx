@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
@@ -8,6 +7,7 @@ import type {
   WorkflowInspectBotTeamResult,
 } from "@t3tools/contracts/workflow";
 import { Link, useNavigate } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
@@ -33,16 +33,18 @@ import { Textarea } from "../ui/textarea";
 
 const QUIET = { reportFailure: false };
 const AUTOMATIC = "";
-const WEAKER =
-  "Only Claude is fully held to read-only. Another provider could change a file before it is stopped.";
+const WEAKER = msg(
+  "Only Claude is fully held to read-only. Another provider could change a file before it is stopped.",
+);
+/** The chosen text is what the setup agent receives, in the reader's language. */
 const STARTERS = {
   none: [
-    "Suggest a small team for this project",
-    "One writer who drafts into a drafts folder",
-    "Which checks does this project already have?",
+    msg("Suggest a small team for this project"),
+    msg("One writer who drafts into a drafts folder"),
+    msg("Which checks does this project already have?"),
   ],
-  changed: ["Review what changed and propose the team again", "Suggest a simpler team"],
-  accepted: ["Add another maker", "Review the check and suggest a better one"],
+  changed: [msg("Review what changed and propose the team again"), msg("Suggest a simpler team")],
+  accepted: [msg("Add another maker"), msg("Review the check and suggest a better one")],
 } as const;
 
 type Place = {
@@ -67,6 +69,8 @@ export function SetupPrompt({
   readonly draft: LaunchDraft;
   readonly onDraft: (draft: LaunchDraft) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const { startSetupConsultation } = serverEnvironment;
   const mayStart = useAtomValue(startSetupConsultation.permissionAtom(environmentId));
@@ -116,14 +120,18 @@ export function SetupPrompt({
 
   return (
     <section className="flex flex-col gap-2">
-      <h2 className="text-base font-semibold">What should your Bots do?</h2>
+      <h2 className="text-base font-semibold">
+        <T>What should your Bots do?</T>
+      </h2>
       <p className="text-xs text-muted-foreground">
-        This opens a chat that can read the project but not change it. It proposes a team, and
-        nothing is saved until you accept.
+        <T>
+          This opens a chat that can read the project but not change it. It proposes a team, and
+          nothing is saved until you accept.
+        </T>
       </p>
       <Textarea
-        aria-label="What should your Bots do?"
-        placeholder="Describe the work in your own words…"
+        aria-label={gt`What should your Bots do?`}
+        placeholder={gt`Describe the work in your own words…`}
         rows={3}
         disabled={state.starting}
         value={draft.text}
@@ -143,25 +151,25 @@ export function SetupPrompt({
             variant="outline"
             disabled={state.starting}
             onClick={() =>
-              onDraft({ ...draft, text: [prompt, starter].filter(Boolean).join("\n") })
+              onDraft({ ...draft, text: [prompt, m(starter)].filter(Boolean).join("\n") })
             }
           >
-            {starter}
+            {m(starter)}
           </Button>
         ))}
       </div>
       {weaker && (
         <Alert variant="warning" size="compact" controlAlignment="first-line">
           <TriangleAlertIcon />
-          <AlertTitle>{`${account.displayName} has weaker read-only protection`}</AlertTitle>
+          <AlertTitle>{gt`${{ provider: account.displayName }} has weaker read-only protection`}</AlertTitle>
           <AlertDescription>
-            {WEAKER}
+            {m(WEAKER)}
             <label className="flex cursor-pointer items-center gap-2">
               <Checkbox
                 checked={draft.agreed}
                 onCheckedChange={(agreed) => onDraft({ ...draft, agreed })}
               />
-              Use it for this chat anyway
+              <T>Use it for this chat anyway</T>
             </label>
           </AlertDescription>
         </Alert>
@@ -173,7 +181,7 @@ export function SetupPrompt({
       )}
       {!mayStart && (
         <p className="text-xs text-muted-foreground">
-          You don't have permission to start a setup chat on this computer.
+          <T>You don't have permission to start a setup chat on this computer.</T>
         </p>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -183,11 +191,15 @@ export function SetupPrompt({
             onDraft({ ...draft, instanceId: instanceId ?? AUTOMATIC, agreed: false })
           }
         >
-          <SelectTrigger size="sm" aria-label="Runs on" className="w-auto min-w-0">
-            <SelectValue>{account?.displayName ?? "Claude (automatic)"}</SelectValue>
+          <SelectTrigger
+            size="sm"
+            aria-label={gt({ context: "picker for the account a setup chat uses" })`Runs on`}
+            className="w-auto min-w-0"
+          >
+            <SelectValue>{account?.displayName ?? gt`Claude (automatic)`}</SelectValue>
           </SelectTrigger>
           <SelectPopup>
-            <SelectItem value={AUTOMATIC}>Claude (automatic)</SelectItem>
+            <SelectItem value={AUTOMATIC}>{gt`Claude (automatic)`}</SelectItem>
             {accounts.map((entry) => (
               <SelectItem key={entry.instanceId} value={entry.instanceId}>
                 {entry.displayName}
@@ -196,7 +208,7 @@ export function SetupPrompt({
           </SelectPopup>
         </Select>
         <Button size="sm" disabled={!ready} onClick={() => void submit()}>
-          {state.starting ? "Starting…" : "Start setup chat"}
+          {state.starting ? gt`Starting…` : gt`Start setup chat`}
         </Button>
       </div>
     </section>
@@ -212,6 +224,8 @@ function ConsultationRow({
   readonly chat: SetupConsultationSummary;
   readonly onAllowed: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const ref = scopeThreadRef(environmentId, chat.threadId);
   const shell = useAtomValue(environmentThreadShells.threadShellAtom(ref));
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
@@ -237,13 +251,15 @@ function ConsultationRow({
           search={{ scope: projectKey }}
           className="min-w-0 flex-1 truncate font-medium hover:underline"
         >
-          {shell?.title ?? "Bot team setup"}
+          {shell?.title ?? gt`Bot team setup`}
         </Link>
         <span className="text-muted-foreground">
           {formatDayAwareTimestamp(chat.createdAt, timestampFormat)}
         </span>
         {chat.allowAdvisoryReadOnly ? (
-          <Badge variant="warning">Weaker provider allowed</Badge>
+          <Badge variant="warning">
+            <T>Weaker provider allowed</T>
+          </Badge>
         ) : (
           !asking && (
             <Button
@@ -252,7 +268,7 @@ function ConsultationRow({
               disabled={!mayAllow}
               onClick={() => setAsking(true)}
             >
-              Allow another provider…
+              <T>Allow another provider…</T>
             </Button>
           )
         )}
@@ -261,14 +277,14 @@ function ConsultationRow({
         <Alert variant="warning" size="compact" controlAlignment="first-line">
           <TriangleAlertIcon />
           <AlertDescription>
-            {WEAKER}
+            {m(WEAKER)}
             {state.error !== null && <span className="text-destructive">{state.error}</span>}
             <span className="flex flex-wrap gap-2">
               <Button size="xs" disabled={state.busy} onClick={() => void confirm()}>
-                Allow for this chat
+                <T>Allow for this chat</T>
               </Button>
               <Button size="xs" variant="ghost" onClick={() => setAsking(false)}>
-                Cancel
+                <T>Cancel</T>
               </Button>
             </span>
           </AlertDescription>
@@ -280,6 +296,7 @@ function ConsultationRow({
 
 /** This project's setup chats, newest first, to go on with. */
 export function RecentConsultations({ environmentId, projectId, projectKey }: Place) {
+  const gt = useGT();
   const { data, error, refresh } = useEnvironmentQuery(
     serverEnvironment.setupConsultations({ environmentId, input: { projectId } }),
   );
@@ -288,14 +305,16 @@ export function RecentConsultations({ environmentId, projectId, projectKey }: Pl
       <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
         <span>{error}</span>
         <Button size="xs" variant="outline" onClick={refresh}>
-          Retry
+          <T>Retry</T>
         </Button>
       </div>
     );
   if (!data?.length) return null;
   return (
-    <section aria-label="Recent setup chats" className="flex flex-col gap-1.5">
-      <h2 className="text-xs font-medium">Recent setup chats</h2>
+    <section aria-label={gt`Recent setup chats`} className="flex flex-col gap-1.5">
+      <h2 className="text-xs font-medium">
+        <T>Recent setup chats</T>
+      </h2>
       <ul className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
         {data.map((chat) => (
           <ConsultationRow
