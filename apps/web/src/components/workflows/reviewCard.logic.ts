@@ -44,6 +44,18 @@ export const reviewItemByPanelPathAtom = Atom.make<
   Readonly<Record<string, Readonly<Record<string, string | null>>>>
 >({}).pipe(Atom.keepAlive);
 
+export const REVIEW_ITEM_STATUS_LABEL = {
+  changed: msg({ context: "review file status since the last review" })`changed`,
+  unchanged: msg({ context: "review file status since the last review" })`unchanged`,
+  flagged: msg({ context: "review file status since the last review" })`flagged`,
+} as const;
+
+export const REVIEW_CHECK_STATUS_LABEL = {
+  pass: msg({ context: "result of a check" })`pass`,
+  fail: msg({ context: "result of a check" })`fail`,
+  warn: msg({ context: "result of a check" })`warn`,
+} as const;
+
 export const REVIEW_PROVENANCE_META = {
   cli: { label: msg("CLI"), variant: "info" },
   blind_critic: { label: msg("Cross-family critic"), variant: "info" },

@@ -30,8 +30,10 @@ import {
   appendReviewItemTag,
   effectiveReviewCoverage,
   pickDefaultTagItem,
+  REVIEW_CHECK_STATUS_LABEL,
   REVIEW_COVERAGE_META,
   REVIEW_ENFORCEMENT_LABEL,
+  REVIEW_ITEM_STATUS_LABEL,
   REVIEW_PROVENANCE_META,
   resolveSafeReviewFile,
   reviewItemByPanelPathAtom,
@@ -211,7 +213,7 @@ export function ReviewCard(props: {
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate font-medium text-foreground">{item.label}</span>
                   <Badge size="sm" variant={ITEM_VARIANT[item.status]}>
-                    {item.status}
+                    {m(REVIEW_ITEM_STATUS_LABEL[item.status])}
                   </Badge>
                 </div>
                 <Button
@@ -287,7 +289,7 @@ export function ReviewCard(props: {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <span className={cn("font-semibold uppercase", CHECK_CLASS[check.status])}>
-                        {check.status}
+                        {m(REVIEW_CHECK_STATUS_LABEL[check.status])}
                       </span>
                       <span className="font-medium text-foreground">{check.label}</span>
                       <Badge
