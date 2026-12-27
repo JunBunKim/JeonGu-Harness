@@ -1,9 +1,9 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 checkout picker defers gt-react translations until post-release
 import {
   checkoutComputer,
   type ProjectLabel,
 } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { useGT } from "gt-react";
 import { cn } from "../../lib/utils";
 import { useEnvironmentConnection } from "../../state/presentation";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -17,6 +17,7 @@ export function JeonGuCheckoutPicker<M extends Checkout>(p: {
   readonly checkout: ReturnType<typeof resolveSpecialistCheckout<M>>;
   readonly onCheckout: (member: M) => void;
 }) {
+  const gt = useGT();
   const { status, member, showPicker } = p.checkout;
   const phase = useEnvironmentConnection(member?.environmentId ?? null).connection?.phase;
   const computerOf = (m: M) =>
@@ -29,12 +30,12 @@ export function JeonGuCheckoutPicker<M extends Checkout>(p: {
         !showPicker && "shrink-0 border-b px-4 py-1.5",
       )}
     >
-      {`${computerOf(member)} is offline. What you see here was loaded earlier.`}
+      {gt`${{ computer: computerOf(member) }} is offline. What you see here was loaded earlier.`}
     </p>
   );
   if (!showPicker) return offline || null;
   const labelOf = (m: M) => `${computerOf(m)} · ${m.workspaceRoot}`;
-  const empty = status === "choose" ? "Choose a computer" : "Disconnected checkout";
+  const empty = status === "choose" ? gt`Choose a computer` : gt`Disconnected checkout`;
   return (
     <div className="shrink-0 border-b bg-muted/15 px-4 py-1.5">
       {offline}
@@ -45,7 +46,11 @@ export function JeonGuCheckoutPicker<M extends Checkout>(p: {
           if (next) p.onCheckout(next);
         }}
       >
-        <SelectTrigger size="sm" className="w-auto max-w-full min-w-0" aria-label="Checkout">
+        <SelectTrigger
+          size="sm"
+          className="w-auto max-w-full min-w-0"
+          aria-label={gt({ context: "git checkout selector for a project" })`Checkout`}
+        >
           <SelectValue>
             <span className="block whitespace-normal wrap-anywhere">
               {member ? labelOf(member) : empty}

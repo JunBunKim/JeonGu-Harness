@@ -1,6 +1,7 @@
 import {
   RUN_DIAGNOSTICS_GAP_LABELS,
   RUN_DIAGNOSTICS_OUTCOME_LABELS,
+  RUN_DIAGNOSTICS_STATUS_LABELS,
 } from "@t3tools/client-runtime/work/labels";
 import type {
   RunDiagnosticsPage,
@@ -23,9 +24,6 @@ const useDiagnosticsTime = () => {
   const formatTime = useWorkTime();
   return (at: DateTime.Utc) => formatTime(DateTime.toEpochMillis(at));
 };
-
-/** A server state such as `rolled_back`, as words. */
-const stateText = (state: string) => state.replaceAll("_", " ");
 
 function TraceDetails({ trace }: { trace: NonNullable<RunDiagnosticsRecord["trace"]> }) {
   const [open, setOpen] = useState(false);
@@ -66,7 +64,7 @@ function DiagnosticsRecord({ record }: { record: RunDiagnosticsRecord }) {
     <li className="flex flex-col gap-0.5 border-t border-border/50 py-1.5 first:border-t-0">
       <span className="wrap-break-word">
         {committed && record.status !== null
-          ? gt`Server recorded ${{ state: stateText(record.status) }} · `
+          ? gt`Server recorded ${{ state: m(RUN_DIAGNOSTICS_STATUS_LABELS[record.status]) }} · `
           : null}
         <span className={committed ? undefined : "text-warning-foreground"}>
           {committed ? gt`Write committed` : m(RUN_DIAGNOSTICS_OUTCOME_LABELS[record.outcome])}
@@ -130,11 +128,12 @@ function Coverage({ coverage }: { coverage: RunDiagnosticsPage["coverage"] }) {
 
 export function RunDiagnosticsPageView({ page }: { page: RunDiagnosticsPage }) {
   const gt = useGT();
+  const m = useMessages();
   const formatTime = useDiagnosticsTime();
   return (
     <>
       <p className="text-2xs text-muted-foreground">
-        {gt`Checked ${{ time: formatTime(page.checkedAt) }} · Run is ${{ state: stateText(page.run.status) }}`}
+        {gt`Checked ${{ time: formatTime(page.checkedAt) }} · Run is ${{ state: m(RUN_DIAGNOSTICS_STATUS_LABELS[page.run.status]) }}`}
       </p>
       <Coverage coverage={page.coverage} />
       {page.records.length > 0 ? (
@@ -188,7 +187,7 @@ export function RunDiagnosticsStepRuns(props: {
                 variant="outline"
                 onClick={() => props.onCheck({ type: "run", threadId, runId })}
               >
-                {gt`Check run ${{ number: index + 1 }} · ${{ state: stateText(status) }}`}
+                {gt`Check run ${{ number: index + 1 }} · ${{ state: m(RUN_DIAGNOSTICS_STATUS_LABELS[status]) }}`}
               </Button>
             </li>
           ))}

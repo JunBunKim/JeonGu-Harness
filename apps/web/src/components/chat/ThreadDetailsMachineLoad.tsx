@@ -244,13 +244,11 @@ export function ThreadDetailsMachineLoad({
         </div>
         {stale ? (
           <UsageRow
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
-            label="Status"
+            label={gt({ context: "machine load row label" })`Status`}
             fill={null}
             tone={null}
-            value="Delayed · last reading"
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
-            tooltip="This machine is slow to answer. These are the last numbers it sent."
+            value={gt`Delayed · last reading`}
+            tooltip={gt`This machine is slow to answer. These are the last numbers it sent.`}
           />
         ) : null}
         {ioTone !== null ? (

@@ -1,5 +1,5 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
 import { createFileRoute } from "@tanstack/react-router";
+import { useGT, useMessages } from "gt-react";
 
 import { JeonGuBotRouteShell } from "../components/jeongu/JeonGuBotRouteShell";
 import { missingProjectNotice } from "../components/jeongu/jeonguBotsHome.logic";
@@ -14,6 +14,8 @@ import { useBotProjects } from "../components/jeongu/useBotProjects";
 import { useBotComputers } from "../components/jeongu/useBotsEnabled";
 
 function BotProjectPage() {
+  const gt = useGT();
+  const m = useMessages();
   const { projectKey } = Route.useParams();
   const { bot, env, root, lens, thread, run } = Route.useSearch();
   const navigate = Route.useNavigate();
@@ -34,8 +36,8 @@ function BotProjectPage() {
         parentLink
         title={projectKey}
         description={
-          missingProjectNotice(computers) ??
-          "This project key does not match an active workspace project."
+          missingProjectNotice(computers, m) ??
+          gt`This project key does not match an active workspace project.`
         }
       />
     );
