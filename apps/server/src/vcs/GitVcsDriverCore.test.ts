@@ -459,6 +459,20 @@ const git = (
     return result.stdout.trim();
   });
 
+// Git prints `/` in worktree paths on Windows, where our own paths use `\`.
+const registeredWorktrees = (cwd: string) =>
+  git(cwd, ["worktree", "list", "--porcelain"]).pipe(
+    Effect.map((list) =>
+      list
+        .split("\n")
+        .filter((line) => line.startsWith("worktree "))
+        .map((line) => NodePath.normalize(line.slice("worktree ".length))),
+    ),
+  );
+
+// Git runs GIT_SSH_COMMAND through sh, which drops the backslashes of an unquoted Windows path.
+const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
 const [, gitMajor, gitMinor] =
   /(\d+)\.(\d+)/u.exec(NodeChildProcess.execFileSync("git", ["--version"], { encoding: "utf8" })) ??
   [];
@@ -1461,6 +1475,13 @@ describe.concurrent("pullCurrentBranch", () => {
     };
   });
 
+  // The scope waits for the fiber. A plain child outlives `Effect.scoped`, whose cleanup then
+  // deletes folders its Git processes still run in.
+  const forkAwaited = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    options?: { readonly startImmediately?: boolean },
+  ) => Effect.acquireRelease(Effect.forkChild(effect, options), (fiber) => Fiber.await(fiber));
+
   it.effect("resolves a status waiter when Pull claims its queued fetch", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1516,12 +1537,13 @@ describe.concurrent("pullCurrentBranch", () => {
         });
         yield* Effect.gen(function* () {
           for (const blocker of blockers) {
-            yield* driver.statusDetailsRemote(blocker).pipe(Effect.forkChild);
+            yield* forkAwaited(driver.statusDetailsRemote(blocker));
           }
           yield* Deferred.await(blockersStarted);
-          const status = yield* driver
-            .statusDetailsRemote(cwd)
-            .pipe(Effect.withTracer(tracer), Effect.forkChild({ startImmediately: true }));
+          const status = yield* forkAwaited(
+            driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer)),
+            { startImmediately: true },
+          );
           yield* Deferred.await(targetEntered);
           const pull = yield* driver.pullCurrentBranch(cwd);
           const refreshed = yield* Fiber.join(status);
@@ -1637,15 +1659,16 @@ describe.concurrent("pullCurrentBranch", () => {
           });
           yield* Effect.gen(function* () {
             for (const blocker of blockers) {
-              yield* driver.statusDetailsRemote(blocker).pipe(Effect.forkChild);
+              yield* forkAwaited(driver.statusDetailsRemote(blocker));
             }
             yield* Deferred.await(blockersStarted);
-            const status = yield* driver
-              .statusDetailsRemote(cwd)
-              .pipe(Effect.withTracer(tracer), Effect.forkChild({ startImmediately: true }));
+            const status = yield* forkAwaited(
+              driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer)),
+              { startImmediately: true },
+            );
             yield* Deferred.await(targetEntered);
             if (failure === "interrupted") {
-              const pull = yield* driver.pullCurrentBranch(cwd).pipe(Effect.forkChild);
+              const pull = yield* forkAwaited(driver.pullCurrentBranch(cwd));
               yield* Deferred.await(pullBeforeFetch);
               yield* Fiber.interrupt(pull);
               const exit = yield* Fiber.await(pull);
@@ -1727,11 +1750,12 @@ describe.concurrent("pullCurrentBranch", () => {
           },
         });
         yield* Effect.gen(function* () {
-          yield* driver.statusDetailsRemote(cwd).pipe(Effect.forkChild);
+          yield* forkAwaited(driver.statusDetailsRemote(cwd));
           yield* Deferred.await(fetchStarted);
-          const pull = yield* driver
-            .pullCurrentBranch(cwd)
-            .pipe(Effect.withTracer(tracer), Effect.forkChild({ startImmediately: true }));
+          const pull = yield* forkAwaited(
+            driver.pullCurrentBranch(cwd).pipe(Effect.withTracer(tracer)),
+            { startImmediately: true },
+          );
           yield* Deferred.await(pullResolvedCommonDir);
           assert.isFalse(yield* Deferred.isDone(pullStarted));
           assert.isUndefined(pull.pollUnsafe());
@@ -2119,14 +2143,14 @@ it.effect("matches an ASCII query against accented and differently cased branche
   Effect.gen(function* () {
     const cwd = yield* makeTmpDir();
     yield* initRepoWithCommit(cwd);
-    yield* git(cwd, ["branch", "Feature/Cafe-menu"]);
+    yield* git(cwd, ["branch", "feature/Cafe-menu"]);
     yield* git(cwd, ["branch", "feature/café"]);
     yield* git(cwd, ["branch", "other"]);
     const driver = yield* GitVcsDriver.GitVcsDriver;
     const list = yield* driver.listRefs({ cwd, refresh: true, query: "FEATURE/CAFE" });
     assert.sameMembers(
       list.refs.map((ref) => ref.name),
-      ["Feature/Cafe-menu", "feature/café"],
+      ["feature/Cafe-menu", "feature/café"],
     );
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
@@ -3209,7 +3233,7 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
               operation: "GitVcsDriver.test.sshRefusal",
               cwd,
               args: ["fetch", "origin"],
-              env: { LC_ALL: "C", GIT_SSH_COMMAND: fakeSsh },
+              env: { LC_ALL: "C", GIT_SSH_COMMAND: shellQuote(fakeSsh) },
             })
             .pipe(Effect.flip);
 
@@ -7210,8 +7234,10 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
     it.effect("commits selected files from a nested project directory", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
+        const platform = yield* HostProcess.Platform;
         // A root basename ending in whitespace catches a root lookup that trims Git's output.
-        const cwd = path.join(yield* makeTmpDir(), "repo ");
+        // Windows cannot start a process in such a folder.
+        const cwd = path.join(yield* makeTmpDir(), platform === "win32" ? "repo" : "repo ");
         yield* (yield* FileSystem.FileSystem).makeDirectory(cwd);
         yield* initRepoWithCommit(cwd);
         yield* writeTextFile(cwd, "nested/tracked.txt", "one\n");
@@ -8202,8 +8228,6 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
           const sshWrapperPath = yield* pathService.fromFileUrl(
             new URL("./testing/GitVcsDriverCore.fixture.sh", import.meta.url),
           );
-          // Git runs GIT_SSH_COMMAND through sh, so the checkout path needs shell quoting.
-          const shellQuotedSshWrapperPath = `'${sshWrapperPath.replaceAll("'", `'\\''`)}'`;
 
           yield* git(cwd, ["remote", "add", "origin", "ssh://example.invalid/repo.git"]);
           yield* git(cwd, ["update-ref", `refs/remotes/origin/${initialBranch}`, "HEAD"]);
@@ -8231,7 +8255,7 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
           }).pipe(
             Effect.provideService(HostProcess.Environment, {
               ...(yield* HostProcess.Environment),
-              GIT_SSH_COMMAND: shellQuotedSshWrapperPath,
+              GIT_SSH_COMMAND: shellQuote(sshWrapperPath),
               GCM_INTERACTIVE: "always",
               GIT_ASKPASS: "git-askpass",
               GIT_TERMINAL_PROMPT: "1",
@@ -8707,6 +8731,8 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
             Effect.sync(() =>
               NodeNet.createServer((socket) => {
                 sockets.add(socket);
+                // Killing the hook closes its socket on POSIX but resets it on Windows.
+                socket.on("error", () => {});
                 connected.resolve();
               }),
             ),
@@ -8745,7 +8771,7 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
             refName: initialBranch,
             newRefName: "t3/cancel",
           };
-          const worktrees = git(cwd, ["worktree", "list", "--porcelain"]);
+          const worktrees = registeredWorktrees(cwd);
 
           const cancelled = yield* driver
             .createWorktree(input, {
@@ -8777,7 +8803,7 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
           yield* Deferred.await(claimed);
           yield* Fiber.interrupt(retry);
           assert.include(yield* worktrees, worktreePath);
-          assert.notInclude(yield* worktrees, "locked");
+          assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), "locked");
           assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "t3/cancel");
         }),
     );
@@ -9893,11 +9919,12 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
           refName: initialBranch,
           newRefName: "feature/self",
         });
+        assert.include(yield* registeredWorktrees(cwd), worktreePath);
 
         yield* driver.removeWorktree({ cwd: worktreePath, path: worktreePath, force: true });
 
         assert.isFalse(NodeFS.existsSync(worktreePath));
-        assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+        assert.notInclude(yield* registeredWorktrees(cwd), worktreePath);
       }),
     );
 
@@ -9923,7 +9950,7 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
 
         assert.isTrue(Result.isFailure(result));
         assert.isTrue(NodeFS.existsSync(pathService.join(worktreePath, ".git")));
-        assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+        assert.include(yield* registeredWorktrees(cwd), worktreePath);
       }),
     );
 
