@@ -386,6 +386,7 @@ mission("a failed draft can only be revised, and a person delivers the one that 
       assert.strictEqual(revised!.thread, `maker-r1:${runId}`);
       assert.isUndefined(critic!.thread);
       assert.isTrue(critic!.launch?.rolePolicy?.readOnly);
+      assert.isTrue(critic!.launch?.rolePolicy?.disableAutoMemory);
       assert.include(critic!.prompt, PROMPT);
       assert.notInclude(critic!.prompt, "MAKER SAYS");
       const link = JSON.parse(f.read("team/writer/thread.json")!);

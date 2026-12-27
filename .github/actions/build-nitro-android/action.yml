@@ -1,9 +1,12 @@
 name: Build Nitro Android APK
 description: >
-  Builds the Nitro UI Android release APK (apps/mobile-nitro) from a checked-out
-  repository. Signs with the release key when one is given, else with the debug key.
+  Builds a signed Nitro Android release or checks a Debug build without publishing it.
 
 inputs:
+  build-type:
+    description: Release requires signing inputs. Debug accepts none and returns no APK.
+    required: false
+    default: Release
   task-cache-read-token:
     description: Read token for the shared task cache.
     required: false
@@ -20,7 +23,7 @@ inputs:
     required: false
     default: ""
   keystore-base64:
-    description: Base64 release keystore. Empty signs with the debug key.
+    description: Base64 release keystore.
     required: false
     default: ""
   keystore-password:
@@ -42,7 +45,7 @@ inputs:
 
 outputs:
   apk:
-    description: Path to the built APK.
+    description: Path to the verified release APK. Empty for Debug.
     value: ${{ steps.build.outputs.apk }}
 
 runs:
@@ -109,11 +112,12 @@ runs:
         CONFIG: ${{ inputs.google-services-json }}
       run: printf '%s' "$CONFIG" > apps/mobile-nitro/android/app/google-services.json
 
-    - name: Build Android release APK
+    - name: Build Nitro Android
       id: build
       shell: bash
       working-directory: apps/mobile-nitro/android
       env:
+        BUILD_TYPE: ${{ inputs.build-type }}
         VERSION_CODE: ${{ inputs.version-code }}
         VERSION_NAME: ${{ inputs.version-name }}
         ABIS: ${{ inputs.abis }}
@@ -122,15 +126,39 @@ runs:
         NITRO_ANDROID_KEY_ALIAS: ${{ inputs.key-alias }}
         NITRO_ANDROID_KEY_PASSWORD: ${{ inputs.key-password }}
       run: |
-        keystore="$RUNNER_TEMP/nitro-release.jks"
-        trap 'rm -f "$keystore"' EXIT
         args=(-PnitroVersionCode="$VERSION_CODE")
         [ -n "$VERSION_NAME" ] && args+=(-PnitroVersionName="$VERSION_NAME")
         [ -n "$ABIS" ] && args+=(-PnitroUIAbis="$ABIS")
-        if [ -n "$KEYSTORE" ]; then
-          (umask 077 && printf '%s' "$KEYSTORE" | base64 --decode > "$keystore")
-          export NITRO_ANDROID_KEYSTORE_PATH="$keystore"
+        if [[ "$BUILD_TYPE" == Debug ]]; then
+          if [[ -n "$KEYSTORE$NITRO_ANDROID_KEYSTORE_PASSWORD$NITRO_ANDROID_KEY_ALIAS$NITRO_ANDROID_KEY_PASSWORD" ]]; then
+            echo "::error::Debug does not accept release signing inputs."
+            exit 1
+          fi
+          ./gradlew :app:assembleDebug --no-daemon "${args[@]}"
+          exit 0
+        elif [[ "$BUILD_TYPE" != Release ]]; then
+          echo "::error::Expected build-type Release or Debug."
+          exit 1
         fi
+
+        for value in "$KEYSTORE" "$NITRO_ANDROID_KEYSTORE_PASSWORD" "$NITRO_ANDROID_KEY_ALIAS" "$NITRO_ANDROID_KEY_PASSWORD"; do
+          if [[ ! "$value" =~ [^[:space:]] ]]; then
+            echo "::error::Release requires a keystore, key alias and both passwords."
+            exit 1
+          fi
+        done
+        if [[ "${NITRO_ANDROID_KEY_ALIAS,,}" =~ ^[[:space:]]*androiddebugkey[[:space:]]*$ ]]; then
+          echo "::error::Release cannot use the Android debug alias."
+          exit 1
+        fi
+        keystore="$RUNNER_TEMP/nitro-release.jks"
+        trap 'rm -f "$keystore"' EXIT
+        if ! (umask 077 && printf '%s' "$KEYSTORE" | base64 --decode > "$keystore") || [[ ! -s "$keystore" ]]; then
+          echo "::error::The release keystore must be nonempty, valid base64."
+          exit 1
+        fi
+        unset KEYSTORE
+        export NITRO_ANDROID_KEYSTORE_PATH="$keystore"
         ./gradlew :app:assembleRelease --no-daemon "${args[@]}"
         apk="$PWD/app/build/outputs/apk/release/app-release.apk"
         apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"

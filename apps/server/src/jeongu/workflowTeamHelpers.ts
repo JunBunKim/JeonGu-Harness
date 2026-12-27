@@ -12,6 +12,10 @@ const READ_ONLY: WorkflowRolePolicy = {
   allowDelegation: false,
   allowWorkflowControl: false,
 };
+const BLIND_CRITIC_READ_ONLY: WorkflowRolePolicy = {
+  ...READ_ONLY,
+  disableAutoMemory: true,
+};
 const CONT_KEYS = new Set("brief returns issue timeout maxPause quiet retryDeadTurn".split(" "));
 export const CoordinatorRouteSchema = Schema.Struct({
   action: Schema.Literals(["delegate", "revise", "ask_human", "noop"]),
@@ -199,7 +203,7 @@ export const runGatedCritic = Effect.fn("team.gatedCritic")(function* <
   );
   const launch = {
     ...input.critic,
-    rolePolicy: READ_ONLY,
+    rolePolicy: BLIND_CRITIC_READ_ONLY,
     excludeFamily: WorkflowAgents.modelFamilyOf(input.makerFamily, null, input.makerFamily)!,
     returns: CriticVerdictSchema,
   };

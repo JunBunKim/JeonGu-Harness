@@ -28,14 +28,11 @@ android {
       keyAlias = "androiddebugkey"
       keyPassword = "android"
     }
-    // Published builds sign with the release key from CI; local builds keep the debug key.
-    System.getenv("NITRO_ANDROID_KEYSTORE_PATH")?.let { path ->
-      create("release") {
-        storeFile = file(path)
-        storePassword = System.getenv("NITRO_ANDROID_KEYSTORE_PASSWORD")
-        keyAlias = System.getenv("NITRO_ANDROID_KEY_ALIAS")
-        keyPassword = System.getenv("NITRO_ANDROID_KEY_PASSWORD")
-      }
+    create("release") {
+      storeFile = System.getenv("NITRO_ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }?.let { file(it) }
+      storePassword = System.getenv("NITRO_ANDROID_KEYSTORE_PASSWORD")
+      keyAlias = System.getenv("NITRO_ANDROID_KEY_ALIAS")
+      keyPassword = System.getenv("NITRO_ANDROID_KEY_PASSWORD")
     }
   }
   buildTypes {
@@ -43,7 +40,22 @@ android {
       signingConfig = signingConfigs.getByName("debug")
     }
     getByName("release") {
-      signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+      signingConfig = signingConfigs.getByName("release")
+    }
+  }
+}
+
+// Check the selected packaging tasks, including those reached through aggregate builds.
+gradle.taskGraph.whenReady {
+  if (hasTask(":app:packageRelease") || hasTask(":app:packageReleaseBundle")) {
+    val signing = android.signingConfigs.getByName("release")
+    val store = signing.storeFile?.canonicalFile
+    val debugStore = android.signingConfigs.getByName("debug").storeFile?.canonicalFile
+    if (store == null || store == debugStore || store.name.equals("debug.keystore", ignoreCase = true) ||
+        !store.isFile || store.length() == 0L || signing.storePassword.isNullOrBlank() ||
+        signing.keyAlias.isNullOrBlank() || signing.keyPassword.isNullOrBlank() ||
+        signing.keyAlias?.trim().equals("androiddebugkey", ignoreCase = true)) {
+      throw GradleException("Nitro Release requires a nonempty release keystore, a non-debug alias and both passwords.")
     }
   }
 }

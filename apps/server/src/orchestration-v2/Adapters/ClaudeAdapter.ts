@@ -3099,6 +3099,7 @@ export function makeClaudeQueryOptions(input: {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly rolePolicy?: ProviderAdapter.WorkflowRolePolicy;
+  readonly disableAutoMemory?: true;
   readonly permissionMode?: PermissionMode;
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
@@ -3211,11 +3212,15 @@ export function makeClaudeQueryOptions(input: {
   const effectiveQuerySettings =
     (input.toolSearchOverride === undefined &&
       aliasOverrideEnv === undefined &&
-      autoCompactWindow === undefined) ||
+      autoCompactWindow === undefined &&
+      input.disableAutoMemory !== true) ||
     typeof skillQuerySettings === "string"
       ? skillQuerySettings
       : ({
           ...skillQuerySettings,
+          ...(input.disableAutoMemory === true
+            ? { autoMemoryEnabled: false, autoDreamEnabled: false }
+            : {}),
           env: {
             ...skillQuerySettings?.env,
             ...aliasOverrideEnv,
@@ -3226,15 +3231,27 @@ export function makeClaudeQueryOptions(input: {
             ...(input.toolSearchOverride === undefined
               ? {}
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
+            ...(input.disableAutoMemory === true ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}),
           },
         } as ClaudeSdkSettings);
   const browserInstructions =
     input.mcpServers !== undefined && input.browserToolsAvailable === true;
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
-  const environment =
+  const environmentWithCfc =
     input.claudeInChrome === true && browserInstructions && input.environment !== undefined
       ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
       : input.environment;
+  const environment =
+    input.disableAutoMemory === true && environmentWithCfc !== undefined
+      ? {
+          ...Object.fromEntries(
+            Object.entries(environmentWithCfc).filter(
+              ([name]) => name.toUpperCase() !== "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            ),
+          ),
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+        }
+      : environmentWithCfc;
   const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
   // Claude's own helpers never receive a custom system prompt, so a thread that has one loses them.
   const disallowedTools =
@@ -3345,7 +3362,9 @@ export function makeClaudeQueryOptions(input: {
             prompt: [
               input.systemPromptFileText,
               SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
-              [dynamicAppend, CLAUDE_CUSTOM_SYSTEM_PROMPT_MEMORY_CUE].join("\n\n"),
+              input.disableAutoMemory === true
+                ? dynamicAppend
+                : [dynamicAppend, CLAUDE_CUSTOM_SYSTEM_PROMPT_MEMORY_CUE].join("\n\n"),
             ],
             snapshot: true,
           };
@@ -4635,6 +4654,7 @@ export interface ClaudeRuntimeQueryPolicy {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly rolePolicy?: ProviderAdapter.WorkflowRolePolicy;
+  readonly disableAutoMemory?: true;
   readonly allowDangerouslySkipPermissions?: true;
   readonly installPermissionCallback: boolean;
 }
@@ -4681,6 +4701,10 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
   ];
   const dis = disList.length ? { disallowedTools: [...new Set(disList)] } : {};
   const role = rp ? { rolePolicy: rp } : {};
+  const disableAutoMemory =
+    runtimePolicy.disableAutoMemory === true || rp?.disableAutoMemory === true
+      ? ({ disableAutoMemory: true } as const)
+      : {};
 
   if (permissionMode === "plan") {
     return {
@@ -4688,6 +4712,7 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
       ...(readOnlyTools === undefined ? {} : { tools: readOnlyTools }),
       ...dis,
       ...role,
+      ...disableAutoMemory,
       ...(allowedTools === undefined ? {} : { allowedTools }),
       // Claude routes Plan-mode writes to the callback even in Auto or Full access.
       installPermissionCallback: true,
@@ -4699,6 +4724,7 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
     ...(readOnlyTools === undefined ? {} : { tools: readOnlyTools }),
     ...dis,
     ...role,
+    ...disableAutoMemory,
     ...(allowedTools === undefined ? {} : { allowedTools }),
     ...(permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
     installPermissionCallback,
@@ -4863,6 +4889,7 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
     allowedTools: policy.allowedTools,
     disallowedTools: policy.disallowedTools,
     rolePolicy: policy.rolePolicy,
+    disableAutoMemory: policy.disableAutoMemory,
     allowDangerouslySkipPermissions: policy.allowDangerouslySkipPermissions,
     installPermissionCallback: policy.installPermissionCallback,
   });
@@ -17169,6 +17196,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { disallowedTools: queryPolicy.disallowedTools }),
             ...(queryPolicy.rolePolicy === undefined ? {} : { rolePolicy: queryPolicy.rolePolicy }),
+            ...(queryPolicy.disableAutoMemory === true ? { disableAutoMemory: true } : {}),
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
