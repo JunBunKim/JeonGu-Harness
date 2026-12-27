@@ -31,6 +31,11 @@ const platformInputs: Record<NativePlatform, ReadonlyArray<string>> = {
   ios: [`${app}/ios`],
   android: [
     `${app}/android`,
+    // Android compiles the originals directly. The iOS links can be plain files on Windows.
+    `:(exclude)${app}/Modules/T3Highlights/lexer`,
+    "apps/mobile/modules/t3-highlights/cpp/t3_highlights.[ch]",
+    "apps/mobile/modules/t3-highlights/cpp/generated",
+    "apps/mobile/modules/t3-highlights/Vendor",
     // android/app/build.gradle.kts and Modules/T3Terminal/android/nitro-ui.cmake.
     "apps/mobile/modules/t3-terminal/android/src/main/jniLibs",
     "native/libghostty-vt/include",
