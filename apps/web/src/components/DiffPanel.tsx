@@ -277,7 +277,8 @@ interface DiffPanelProps {
    * passes its own thread: the route names the main window's, and a thread pop-out is off it.
    */
   threadRef: ScopedThreadRef | null;
-  composerDraftTarget: ScopedThreadRef | DraftId;
+  /** Null on a page without a composer, where the diff takes no comments. */
+  composerDraftTarget: ScopedThreadRef | DraftId | null;
   workspaceMutationId: string | null;
   visible: boolean;
 }
@@ -1193,7 +1194,7 @@ export default function DiffPanel({
     const resource = workspaceAssetResource({
       kind: "workspace-file",
       threadRef: panelThreadRef,
-      draft: threadRef === null,
+      draft: historyRef === null,
       workspaceRoot: activeCwd,
       absolutePath,
     });
