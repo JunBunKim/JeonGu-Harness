@@ -26,6 +26,7 @@ import { observeResize } from "../../lib/observeResize";
 import { isPreviewFocused } from "../../lib/previewFocus";
 import { getTerminalFocusOwner } from "../../lib/terminalFocus";
 import { cn } from "../../lib/utils";
+import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import { isPreviewSupportedInRuntime } from "../../previewStateStore";
 import { projectScriptIdFromCommand } from "../../projectScripts";
@@ -313,6 +314,7 @@ export function BotWorkspaceShell(p: {
   const detailsPresentation =
     p.canDockDetails && stageFitsDock && !panelOpen ? "inline" : "popover";
   if (detailsPresentation === "inline" && detailsOpen) setDetailsOpen(false);
+  const detailsArea = workspaceAreaProps("details", 3, gt`Workspace details`);
   const toggleDetails = useStableCallback(() => {
     if (detailsPresentation === "inline") setDetailsDocked((docked) => !docked);
     else setDetailsOpen((open) => !open);
@@ -353,7 +355,7 @@ export function BotWorkspaceShell(p: {
     isDesktop: isElectron,
   }));
   useChatShortcuts({
-    enabled: panelRef !== null,
+    enabled: true,
     keybindings,
     scriptKeybindings: serverConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
     getShortcutContext,
@@ -366,8 +368,12 @@ export function BotWorkspaceShell(p: {
       ...(toolsRef === null
         ? {}
         : { ...terminals.shortcuts, "diff.toggle": actions.shortcuts["diff.toggle"] }),
-      "rightPanel.toggle": actions.shortcuts["rightPanel.toggle"],
-      "rightPanel.toggleMaximized": actions.shortcuts["rightPanel.toggleMaximized"],
+      ...(panelRef === null
+        ? {}
+        : {
+            "rightPanel.toggle": actions.shortcuts["rightPanel.toggle"],
+            "rightPanel.toggleMaximized": actions.shortcuts["rightPanel.toggleMaximized"],
+          }),
       "rightPanel.close": ({ event }) => {
         if (!activeSurface) return false;
         if (!event.repeat) closeActiveSurface();
@@ -484,7 +490,7 @@ export function BotWorkspaceShell(p: {
             </div>
             {detailsPresentation === "inline" && detailsDocked && (
               <aside
-                aria-label={gt`Workspace details`}
+                {...detailsArea}
                 className="min-h-0 w-(--thread-details-panel-width) shrink-0 py-3 pe-3"
               >
                 {details()}
@@ -499,7 +505,8 @@ export function BotWorkspaceShell(p: {
               collisionAvoidance={{ side: "shift", align: "shift", fallbackAxisSide: "none" }}
               variant="panel"
               padding="none"
-              aria-label={gt`Workspace details`}
+              {...detailsArea}
+              role="dialog"
             >
               <div className="max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))] overflow-y-auto rounded-2xl">
                 {detailsPresentation === "popover" ? details() : null}

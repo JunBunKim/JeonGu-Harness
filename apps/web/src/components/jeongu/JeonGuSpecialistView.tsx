@@ -10,7 +10,12 @@ import * as Option from "effect/Option";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { selectActiveRightPanel, useRightPanelStore } from "../../rightPanelStore";
+import {
+  selectActiveRightPanel,
+  shownOnBotPage,
+  shownOnLockedBotPage,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { projectFolderRef } from "../../projectFolderRef";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
@@ -192,8 +197,9 @@ function SpecialistBody(
     : currentTid !== null
       ? { environmentId, threadId: ThreadId.make(currentTid) }
       : projectFolderRef(scope, cwd);
+  const isShown = isEarlier || checkout.lock !== null ? shownOnLockedBotPage : shownOnBotPage;
   const panelOpen = useRightPanelStore(
-    (state) => selectActiveRightPanel(state.byThreadKey, panelRef) !== null,
+    (state) => selectActiveRightPanel(state.byThreadKey, panelRef, isShown) !== null,
   );
   if (!bot || panelRef === null)
     return p.shell({
