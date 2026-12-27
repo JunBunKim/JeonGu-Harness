@@ -30,6 +30,47 @@ const isCached = (registry: AtomRegistry.AtomRegistry, query: Atom.Atom<unknown>
 
 const isWaiting = (value: unknown) => AsyncResult.isAsyncResult(value) && value.waiting;
 
+const finishesFirst = new WeakSet<Atom.Atom<unknown>>();
+
+/**
+ * Marks a query whose running fetch a new revision must not cancel: `revisionedQuery` lets it
+ * settle, then refetches once. Not for a stream, whose result is always waiting.
+ */
+export const finishBeforeRefetch = <A extends Atom.Atom<unknown>>(query: A): A => {
+  finishesFirst.add(query);
+  return query;
+};
+
+// Queries owed a refetch, outside the nodes as well: any reader that sees the fetch settle starts
+// it, and with no reader left the next one does. Keyed by the registry's own `refresh`, the only
+// part of the registry that an atom's refresh handler receives.
+type Refresh = AtomRegistry.AtomRegistry["refresh"];
+const queuedRefetches = new WeakMap<Refresh, WeakSet<object>>();
+const queuedOf = (refresh: Refresh) => {
+  let queued = queuedRefetches.get(refresh);
+  if (queued === undefined) {
+    queued = new WeakSet();
+    queuedRefetches.set(refresh, queued);
+  }
+  return queued;
+};
+
+// Reads the query and, once no fetch is running, starts the refetch it is owed.
+const readQueued = (get: Atom.AtomContext, query: Atom.Atom<unknown>) => {
+  const value = get(query);
+  const registry = get.registry;
+  const queued = queuedOf(registry.refresh);
+  if (queued.has(query) && !isWaiting(value)) {
+    // Deferred for the same reason as the refresh below.
+    queueMicrotask(() => {
+      if (!queued.delete(query) || !isCached(registry, query)) return;
+      // A fetch that began since, as another reader's refresh, reads the same workspace.
+      if (!isWaiting(registry.get(query))) registry.refresh(query);
+    });
+  }
+  return value;
+};
+
 const makeRevisionedFamily = (query: Atom.Atom<unknown>) =>
   Atom.family((key: string) => {
     const { revision, startedUnder, detail } = JSON.parse(key) as {
@@ -60,6 +101,12 @@ const makeRevisionedFamily = (query: Atom.Atom<unknown>) =>
           if (detail !== undefined) details.set(query, detail);
           // A first read before its status loads: the status that arrives may be newer.
           else if (!details.has(query)) details.set(query, null);
+          if (finishesFirst.has(query)) {
+            const queued = queuedOf(get.registry.refresh);
+            if (!cached) queued.delete(query);
+            else if (stale) queued.add(query);
+            return readQueued(get, query);
+          }
           const value = get(query);
           // Deferred: this builds while React renders, and a refresh would synchronously
           // re-render the query's other readers, which React rejects.
@@ -76,10 +123,13 @@ const makeRevisionedFamily = (query: Atom.Atom<unknown>) =>
           }
           return value;
         }
-        return get(query);
+        return readQueued(get, query);
       },
-      // Refreshing the reader refetches the query it reads.
-      (refresh) => refresh(query),
+      // Refreshing the reader refetches the query it reads, which a queued refetch would repeat.
+      (refresh) => {
+        queuedOf(refresh).delete(query);
+        refresh(query);
+      },
     );
   });
 

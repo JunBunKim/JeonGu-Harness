@@ -41,6 +41,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
+import { revisionedQuery } from "./revisionedQuery.ts";
 import { createPreviewEnvironmentAtoms } from "./preview.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
 import { createTerminalEnvironmentAtoms } from "./terminal.ts";
@@ -1561,6 +1562,62 @@ it.effect("re-reads a patch read during a pending preview once the user Refreshe
     yield* readEnvironmentQuery(registry, preview);
     yield* readEnvironmentQuery(registry, patch);
     expect(patchReads).toBe(2);
+  }),
+);
+
+it.effect("lets a loading diff preview finish, then refetches once for a burst of changes", () =>
+  Effect.gen(function* () {
+    let version = 1;
+    let cancels = 0;
+    const reads: number[] = [];
+    const started = yield* Queue.unbounded<number>();
+    const release = yield* Queue.unbounded<void>();
+    const rpcSession = {
+      client: {
+        [WS_METHODS.reviewGetDiffPreview]: (input: ReviewDiffPreviewInput) =>
+          Effect.gen(function* () {
+            const read = version;
+            // The first load shows its tracked files while it still waits for the complete list.
+            if (!input.trackedOnly) {
+              reads.push(read);
+              yield* Queue.offer(started, read);
+              yield* Queue.take(release);
+            }
+            return {
+              cwd: input.cwd,
+              generatedAt: DateTime.makeUnsafe(read),
+              ...(input.trackedOnly ? { incomplete: true } : {}),
+              sources: [],
+            };
+          }).pipe(Effect.onInterrupt(() => Effect.sync(() => (cancels += 1)))),
+      },
+    } as unknown as RpcSession.RpcSession;
+    const harness = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
+    const preview = createReviewEnvironmentAtoms(harness.runtime).diffPreview({
+      environmentId: QUERY_ENVIRONMENT.environmentId,
+      input: { cwd: "/project", sourceKind: "working-tree", metadataOnly: true },
+    });
+    const registry = yield* mountEnvironmentQuery(preview);
+    let close = registry.mount(revisionedQuery(preview, "mutation-1"));
+    expect(yield* Queue.take(started)).toBe(1);
+
+    for (version = 2; version <= 5; version += 1) {
+      const next = registry.mount(revisionedQuery(preview, `mutation-${version}`));
+      close();
+      close = next;
+      // A refetch starts in a microtask, after the render that read the revision.
+      yield* Effect.promise(() => Promise.resolve());
+    }
+    version = 5;
+    expect(cancels).toBe(0);
+    yield* Queue.offer(release, undefined);
+    expect(yield* Queue.take(started)).toBe(5);
+    yield* Queue.offer(release, undefined);
+    const latest = yield* readEnvironmentQuery(registry, preview);
+    yield* Effect.promise(() => Promise.resolve());
+
+    expect(DateTime.toEpochMillis(latest.generatedAt)).toBe(5);
+    expect(reads).toEqual([1, 5]);
   }),
 );
 
