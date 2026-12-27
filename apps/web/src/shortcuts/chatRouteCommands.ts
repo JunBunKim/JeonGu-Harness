@@ -1,4 +1,3 @@
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
@@ -10,13 +9,7 @@ import { isPreviewAvailableFor } from "../browser/previewRuntime";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { dispatchPreviewAction, type PreviewAction } from "../components/preview/previewActionBus";
-import {
-  parseScopeSearchParam,
-  resolveActiveScope,
-  resolveShellScope,
-} from "../components/jeongu/jeonguScopeRail.logic";
-import { resolveActiveCheckout } from "../components/jeongu/jeonguSpecialistView.logic";
-import { botsAvailabilityAtom } from "../components/jeongu/useBotsEnabled";
+import { readBotNewThreadTarget } from "../components/jeongu/botCheckout";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { isBrowserSurfaceFocused, isPanelFindAvailable } from "../lib/previewFocus";
 import {
@@ -44,12 +37,12 @@ import {
 } from "../sidebarProjectGrouping";
 import { readProjects, readThreadShell } from "../state/entities";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
-import { environmentPresentations, environmentSummaries } from "../state/presentation";
+import { environmentPresentations } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readEnvironmentScope } from "../state/session";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
-import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "../threadRoutes";
+import { resolveThreadRouteTarget } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
 import { type CommandHandler, registerCommands } from "./dispatcher";
 
@@ -138,67 +131,15 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     event.stopPropagation();
   };
 
-  /**
-   * The Bot project whose sidebar is open. One that is missing still counts, so its shortcuts
-   * never start a thread in another project.
-   */
-  const readBotScope = () => {
-    const { pathname, search } = router.state.location;
-    const scope = resolveShellScope(
-      appAtomRegistry.get(botsAvailabilityAtom),
-      pathname,
-      parseScopeSearchParam(search.scope),
-    );
-    if (scope.kind !== "project") return null;
-    const isProjectPage = resolveActiveScope(pathname).kind === "project";
-    return {
-      projectKey: scope.projectKey,
-      page: isProjectPage
-        ? {
-            env: parseScopeSearchParam(search.env),
-            root: parseScopeSearchParam(search.root),
-          }
-        : undefined,
-    };
-  };
-  type BotScope = NonNullable<ReturnType<typeof readBotScope>>;
-  /** Where a new thread in a Bot project goes. Null rather than another computer's checkout. */
-  const readBotProjectTarget = ({ projectKey, page }: BotScope) => {
-    const group = pickableProjectGroups(readProjectGroups(new Set())).find(
-      (candidate) => !candidate.isScratch && candidate.projectKey === projectKey,
-    );
-    if (!group) return null;
-    // Read as the page's own New thread button does, so the two always agree.
-    const routeTarget = readRouteTarget();
-    const drafts = useComposerDraftStore.getState();
-    const draftId = routeTarget?.kind === "draft" ? routeTarget.draftId : null;
-    const draft = draftId && drafts.getDraftSession(draftId);
-    const threadRef = resolveActiveThreadRouteRef(
-      routeTarget,
-      null,
-      draftId && drafts.getPromotedDraftRedirect(draftId),
-    );
-    const thread = draft ?? (threadRef && readThreadShell(threadRef));
-    if (routeTarget && !thread) return null;
-    return resolveActiveCheckout(
-      group.memberProjects,
-      page,
-      thread,
-      appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom),
-    ).member;
-  };
   /** Runs `command` in the ordinary app. In a Bot project, starts the thread there or nowhere. */
   const keepInBotProject =
     (command: CommandHandler): CommandHandler =>
     (event) => {
-      const scope = readBotScope();
-      if (scope === null) return command(event);
+      const target = readBotNewThreadTarget(router);
+      if (target === undefined) return command(event);
       claim(event);
-      const target = readBotProjectTarget(scope);
-      if (!target) return;
-      void handleNewThread(scopeProjectRef(target.environmentId, target.id), {
-        scope: scope.projectKey,
-      });
+      const { projectKey, projectRef } = target;
+      if (projectRef) void handleNewThread(projectRef, { scope: projectKey });
     };
 
   const startNewLocal: CommandHandler = (event) => {

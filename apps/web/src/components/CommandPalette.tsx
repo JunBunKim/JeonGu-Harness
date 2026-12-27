@@ -172,6 +172,8 @@ import {
   threadHasStarted,
 } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
+import { readBotNewThreadTarget } from "./jeongu/botCheckout";
+import { useActiveScope } from "./jeongu/JeonGuScopeRail";
 import {
   appendBrowsePathSegment,
   findProjectByPath,
@@ -491,6 +493,7 @@ function OpenCommandPaletteDialog(props: {
   const router = useRouter();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const activeScope = useActiveScope();
   const { openChildSearch, setOpen } = props;
   const { environments } = useEnvironments();
   const setEnvironmentPinned = useSetEnvironmentPinned();
@@ -1615,9 +1618,10 @@ function OpenCommandPaletteDialog(props: {
 
   if (projects.length > 0) {
     const activeProjectTitle =
-      projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
-      currentProject?.title ??
-      null;
+      activeScope.kind === "project"
+        ? projectGroups.find((group) => group.projectKey === activeScope.projectKey)?.displayName
+        : (projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
+          currentProject?.title);
 
     if (activeProjectTitle) {
       actionItems.push({
@@ -1636,6 +1640,12 @@ function OpenCommandPaletteDialog(props: {
         icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
         shortcutCommand: "chat.newLocal",
         run: async () => {
+          const botTarget = readBotNewThreadTarget(router);
+          if (botTarget) {
+            const { projectKey, projectRef } = botTarget;
+            if (projectRef) await handleNewThread(projectRef, { scope: projectKey });
+            return;
+          }
           await startNewThreadFromContext({
             activeDraftThread,
             activeThread: activeThread ?? undefined,

@@ -354,7 +354,7 @@ async function openBotProject(
 
 it("never moves a Bot project to another computer while its own is away", async () => {
   await using stack = new AsyncDisposableStack();
-  const { app, sidebar, studioOnline, studioShell, laptopHasCheckout, classicScope } =
+  const { app, sidebar, studioOnline, studioRoot, studioShell, laptopHasCheckout, classicScope } =
     await openBotProject(stack);
   const thread = sidebar.getByText(first.title);
   const newThread = sidebar.getByRole("button", { name: "New thread", exact: true });
@@ -398,14 +398,19 @@ it("never moves a Bot project to another computer while its own is away", async 
   await act(() => appAtomRegistry.set(laptopHasCheckout, true));
   await expect.element(sidebar.getByText("Laptop thread")).toBeVisible();
   await expectMenu(true);
-  // Disconnecting while the header context menu is open must still block stale actions.
-  await sidebar.getByText("render", { exact: true }).first().click({ button: "right" });
-  const staleNewThread = page.getByRole("menuitem", { name: "New thread", exact: true });
-  await expect.element(staleNewThread).toBeEnabled();
-  await act(() => appAtomRegistry.set(studioOnline, false));
-  await staleNewThread.click();
-  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
-  expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
+  // A computer or folder lost while the header context menu is open must still block stale actions.
+  const expectStaleMenuRefused = async (loseCheckout: () => void) => {
+    await sidebar.getByText("render", { exact: true }).first().click({ button: "right" });
+    const staleNewThread = page.getByRole("menuitem", { name: "New thread", exact: true });
+    await expect.element(staleNewThread).toBeEnabled();
+    await act(loseCheckout);
+    await staleNewThread.click();
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+    expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
+  };
+  await expectStaleMenuRefused(() => appAtomRegistry.set(studioRoot, "/workspace/replacement"));
+  await act(() => appAtomRegistry.set(studioRoot, "/workspace/render"));
+  await expectStaleMenuRefused(() => appAtomRegistry.set(studioOnline, false));
   await expect.element(offline).not.toBeInTheDocument();
   await expectMenu(false);
   await act(() => appAtomRegistry.set(studioOnline, true));
@@ -469,7 +474,10 @@ async function openTwoCheckouts(stack: AsyncDisposableStack, threads: ReadonlyAr
   return {
     ...opened,
     during,
-    /** Picks `item` on the open thread; optional `fault` triggers while that command answers. */
+    /**
+     * Picks `item` on the open thread. An optional `fault` strikes while its menu is open, or
+     * while the command it names answers.
+     */
     pick: async (
       item: RegExp,
       fault?: { readonly on: string; readonly action: "disconnect" | "move" | "moveSecond" },
@@ -477,7 +485,10 @@ async function openTwoCheckouts(stack: AsyncDisposableStack, threads: ReadonlyAr
       onCommand = null;
       if (fault) during(fault.on, fault.action);
       await opened.sidebar.getByText(threads[0]!.title).click({ button: "right" });
-      await page.getByRole("menuitem", { name: item }).click();
+      const choice = page.getByRole("menuitem", { name: item });
+      await expect.element(choice).toBeVisible();
+      if (fault?.on === "menu") await act(() => onCommand?.run());
+      await choice.click();
     },
   };
 }
@@ -510,6 +521,12 @@ it.each([
     expected: botProjectPage,
   },
   {
+    ends: "on the project page when its folder moved while the menu was open",
+    threads: [threadWithHistory("settle-moved-in-menu", 1), second],
+    fault: { on: "menu", action: "move" as const },
+    expected: botProjectPage,
+  },
+  {
     ends: "in a new thread if next moved project",
     threads: [threadWithHistory("settle-candidate-moved", 1), second],
     fault: { on: "thread.settle", action: "moveSecond" as const },
@@ -520,6 +537,28 @@ it.each([
   const { app, pick } = await openTwoCheckouts(stack, threads);
   await pick(/^Settle/, fault);
   await expectPlace(app.router, expected);
+});
+
+it("snoozing a Bot project's thread ends on the project page when its folder moved in the dialog", async () => {
+  await using stack = new AsyncDisposableStack();
+  const threads = [threadWithHistory("snooze-moved-in-dialog", 1), second];
+  const { app, pick, studioRoot } = await openTwoCheckouts(stack, threads);
+  await pick(/^Snooze/);
+  await page.getByRole("menuitem", { name: "Custom…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Custom snooze" });
+  await expect.element(dialog).toBeVisible();
+  await act(() => appAtomRegistry.set(studioRoot, "/workspace/replacement"));
+  await dialog.getByRole("button", { name: "Snooze", exact: true }).click();
+  await expectPlace(app.router, botProjectPage);
+});
+
+it("the command palette's New thread stays in the open Bot project on its computer", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { app, sidebar } = await openTwoCheckouts(stack, [first]);
+  await expect.element(sidebar.getByText(first.title)).toBeVisible();
+  await userEvent.keyboard("{Control>}k{/Control}");
+  await page.getByRole("option", { name: /^New thread in render/ }).click();
+  await expectPlace(app.router, botDraft);
 });
 
 it.each([
