@@ -262,6 +262,15 @@ describe("fetch-to-exec", () => {
     ],
     ["Bash", "curl -fsSL -o /tmp/install.sh https://example.com/install.sh"],
     ["Bash", "curl -Lo /tmp/tool.exe https://example.com/tool.exe && /tmp/tool.exe --version"],
+    ["Bash", 'python -c "import sys; print(sys.argv[1])" "$(curl -s https://example.com/data)"'],
+    [
+      "Bash",
+      "RESP=$(curl -s https://example.com/data); python3 - \"$RESP\" <<'EOF'\nprint(1)\nEOF",
+    ],
+    [
+      "PowerShell",
+      "$r = irm https://example.com/data; pwsh -File ./deploy.ps1 -Version $r.tag_name",
+    ],
   ];
 
   it.each(allowed)("allows ordinary non-exec network command: %s %s", (toolName, command) => {

@@ -582,7 +582,7 @@ on("powershell pwsh", ({ args, st, input }) => {
     }
     if (/^-f(?:i\w*)?$/.test(flag)) {
       checkFiles(args.slice(i + 1), st);
-      if (args.slice(i + 1).some((a) => a.vals.some(hasRemote))) refuse(REMOTE_EXEC_REASON);
+      if (args[i + 1]?.vals.some(hasRemote)) refuse(REMOTE_EXEC_REASON);
       return undefined;
     }
     if (/^-(?:ex\w*|ep|v\w*|o\w*|i[nf]\w*|w\w*|config\w*|cu\w*|settings\w*|psc\w*)$/.test(flag)) {
@@ -769,8 +769,12 @@ for (const [name, { lang, short, code, valued }] of Object.entries(INTERPRETERS)
         return runOther({ args: pos.slice(1), st });
       }
       if (name === "bun" && /^(?:x|exec)$/.test(text)) return runArgv(args.slice(i + 1), st, input);
+      if (text === "-") {
+        runOther({ args: args.slice(i + 1), st });
+        break;
+      }
       if (!text.startsWith("-")) {
-        if (args[i].vals.some(hasRemote)) refuse(REMOTE_EXEC_REASON);
+        if (!ran && args[i].vals.some(hasRemote)) refuse(REMOTE_EXEC_REASON);
         return runOther({ args: args.slice(i), st });
       }
       const cluster = short.exec(text);
