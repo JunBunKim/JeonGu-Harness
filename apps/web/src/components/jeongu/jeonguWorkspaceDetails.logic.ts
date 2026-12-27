@@ -24,26 +24,33 @@ export interface WorkspaceAccess {
   readonly canWriteSettings: boolean;
 }
 
+/** Why nothing may run in or open from the checkout, as `msg`; null leaves its tools usable. */
+export function botToolsLock(
+  access: Pick<WorkspaceAccess, "status" | "connected" | "historical" | "checkoutLock">,
+): string | null {
+  return access.status === "choose"
+    ? msg("Choose a computer to change its checkout.")
+    : access.status === "disconnected" || !access.connected
+      ? msg("This checkout is offline, so it is read-only.")
+      : access.historical
+        ? msg("Read-only while you view an earlier thread.")
+        : access.checkoutLock;
+}
+
 /** Why the checkout's branch, Git and script controls are locked, as `msg`; null leaves them usable. */
 export function workspaceLocks(access: WorkspaceAccess) {
-  const every =
-    access.status === "choose"
-      ? msg("Choose a computer to change its checkout.")
-      : access.status === "disconnected" || !access.connected
-        ? msg("This checkout is offline, so it is read-only.")
-        : access.historical
-          ? msg("Read-only while you view an earlier thread.")
-          : access.checkoutLock;
+  const tools = botToolsLock(access);
   const sourceControl =
-    every ??
+    tools ??
     (access.canWriteSourceControl ? null : msg("This connection cannot change source control."));
   return {
+    tools,
     sourceControl,
     branch:
       sourceControl ??
       (access.canOperateThread ? null : msg("This connection cannot change the thread's branch.")),
     scripts:
-      every ??
+      tools ??
       (access.canWriteSettings ? null : msg("This connection cannot change project scripts.")),
   };
 }
