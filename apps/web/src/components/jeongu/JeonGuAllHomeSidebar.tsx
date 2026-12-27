@@ -1,5 +1,5 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 sidebar defers gt-react translations until post-release
 import { Link, useMatch, useNavigate } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { AlertCircleIcon, CheckIcon, LayoutGridIcon, XIcon } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -26,6 +26,7 @@ const pill = "ms-auto rounded-full bg-secondary px-2 py-0.5 text-2xs tabular-num
 const warning = "bg-warning/15 text-warning-foreground";
 
 export function JeonGuAllHomeSidebar() {
+  const gt = useGT();
   const { projects, allAttention, groups, labels } = useScopeSummary();
   const { isMobile, setOpenMobile } = useSidebar();
   const { presentationById } = useEnvironments();
@@ -48,9 +49,9 @@ export function JeonGuAllHomeSidebar() {
     const clicked = await readLocalApi()
       ?.contextMenu.show(
         [
-          { id: "open", label: "Open specialist", disabled: target === null },
-          { id: "unpin", label: "Unpin from Quick DMs", icon: "pin-off" },
-          { id: "copy", label: "Copy @mention" },
+          { id: "open", label: gt`Open specialist`, disabled: target === null },
+          { id: "unpin", label: gt`Unpin from Quick DMs`, icon: "pin-off" },
+          { id: "copy", label: gt`Copy @mention` },
         ],
         { x: event.clientX, y: event.clientY },
         contextMenuSourceOf(event),
@@ -68,20 +69,26 @@ export function JeonGuAllHomeSidebar() {
     }
   };
   const views = [
-    ["board", "All Board", LayoutGridIcon, projects.length, "bg-info"],
-    ["needs", "Needs You", AlertCircleIcon, allAttention.needsYou, "bg-warning"],
-    ["checks", "Checks & Runs", CheckIcon, allAttention.active, "bg-success"],
+    ["board", gt`All Board`, LayoutGridIcon, projects.length, "bg-info"],
+    [
+      "needs",
+      gt({ context: "runs that wait for the user" })`Needs You`,
+      AlertCircleIcon,
+      allAttention.needsYou,
+      "bg-warning",
+    ],
+    ["checks", gt`Checks & Runs`, CheckIcon, allAttention.active, "bg-success"],
   ] as const;
   return (
     <>
       <SidebarChromeHeader isElectron={isElectron} />
       <SidebarHeader>
         <div className="flex items-center border-b pb-2 text-sm font-semibold">
-          All Projects <span className={pill}>{projects.length}</span>
+          <T>All Projects</T> <span className={pill}>{projects.length}</span>
         </div>
       </SidebarHeader>
       <SidebarContent>
-        <nav aria-label="All Projects" className="flex flex-col gap-1 px-2">
+        <nav aria-label={gt`All Projects`} className="flex flex-col gap-1 px-2">
           {views.map(([view, label, Icon, count, color]) => (
             <Link
               key={view}
@@ -100,20 +107,22 @@ export function JeonGuAllHomeSidebar() {
           ))}
           <div className="mt-3 flex items-center justify-between ps-2">
             <h2 className="text-2xs font-semibold tracking-wide text-muted-foreground uppercase">
-              Quick DMs ({pins.length})
+              {gt`Quick DMs (${{ count: pins.length }})`}
             </h2>
             <Dialog open={editingPins} onOpenChange={setEditingPins}>
               <DialogTrigger
-                aria-label="Edit Quick DMs"
+                aria-label={gt`Edit Quick DMs`}
                 render={<Button size="xs" variant="ghost" />}
               >
-                Edit
+                <T context="button that opens the Quick DM list for editing">Edit</T>
               </DialogTrigger>
               {editingPins && <JeonGuQuickDmPinDialog groups={groups} labels={labels} />}
             </Dialog>
           </div>
           {pins.length === 0 && (
-            <p className="px-2 text-xs text-muted-foreground">Click ☆ to pin in Quick DMs</p>
+            <p className="px-2 text-xs text-muted-foreground">
+              <T>Click ☆ to pin in Quick DMs</T>
+            </p>
           )}
           {pins.map((pin, index) => {
             const env = presentationById.get(pin.environmentId);
@@ -168,7 +177,7 @@ export function JeonGuAllHomeSidebar() {
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={`Unpin ${label}`}
+                  aria-label={gt`Unpin ${{ label }}`}
                   onClick={() => unpin(pin)}
                 >
                   <XIcon className="size-3" />
