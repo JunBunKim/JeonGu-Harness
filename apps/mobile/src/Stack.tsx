@@ -169,6 +169,7 @@ import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
 import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
 import { BotMissionStartSheet } from "./features/workflows/BotMissionStartSheet";
 import { BotRouteScreen } from "./features/workflows/BotRouteScreen";
+import { BotsRouteScreen } from "./features/workflows/BotsRouteScreen";
 import { WorkflowsRouteScreen } from "./features/workflows/WorkflowsScreen";
 import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScreen";
 import { WorkflowStepSheet } from "./features/workflows/WorkflowStepSheet";
@@ -259,6 +260,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   ThreadFiles: msg("Files"),
   Workflows: msg({ context: "navigation tab, durable workflow runs" })`Workflows`,
   WorkflowRun: msg({ context: "noun, page title for one workflow run" })`Run`,
+  Bots: msg({ context: "page title and button, the bots of every project" })`Bots`,
   Bot: msg({ context: "page title and button, the bots of every project" })`Bots`,
   SettingsLegal: msg("Legal"),
   ConnectOnboarding: msg`Set up ${{ product: "T3 Connect" }}`,
@@ -910,6 +912,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     WorkflowRun: createNativeStackScreen({
       screen: WorkflowRunRouteScreen,
       linking: { path: "workflows/:environmentId/:runId" },
+      options: pageRoute(),
+    }),
+    Bots: createNativeStackScreen({
+      screen: BotsRouteScreen,
       options: pageRoute(),
     }),
     Bot: createNativeStackScreen({

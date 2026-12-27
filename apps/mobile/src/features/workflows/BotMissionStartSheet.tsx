@@ -37,18 +37,24 @@ function useBotComputers() {
   );
 }
 
-/** Opens the sheet below. Hidden while no connected computer has bots on. */
-export function StartBotMissionButton() {
+/** Opens the sheet below, and the list of bots. Hidden while no connected computer has bots on. */
+export function BotButtons() {
   const navigation = useNavigation();
   const m = useMessages();
   if (useBotComputers().size === 0) return null;
   return (
-    <View className="px-5 pt-3">
+    <View className="flex-row gap-3 px-5 pt-3">
+      <View className="min-w-0 flex-1">
+        <Button
+          label={m(msg("Start Bot mission"))}
+          icon="plus"
+          fullWidth
+          onPress={() => navigation.navigate("BotMissionStart")}
+        />
+      </View>
       <Button
-        label={m(msg("Start Bot mission"))}
-        icon="plus"
-        fullWidth
-        onPress={() => navigation.navigate("BotMissionStart")}
+        label={m(msg({ context: "page title and button, the bots of every project" })`Bots`)}
+        onPress={() => navigation.navigate("Bots")}
       />
     </View>
   );
