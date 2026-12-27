@@ -15,8 +15,9 @@ import { render } from "../../../test/render";
 import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { useJeonGuPanel } from "../jeongu/jeonguPanelCoordination";
-import { JeonGuRightPanel } from "../jeongu/JeonGuRightPanel";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { projectFolderRef } from "../../projectFolderRef";
+import { useBotPanelCoordination } from "../jeongu/jeonguPanelCoordination";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { SidebarProvider } from "../ui/sidebar";
 import { SidebarTeams, type TeamSources } from "./SidebarTeamSection";
@@ -288,19 +289,26 @@ describe("SidebarTeamSection", () => {
   });
 
   it("Inspect opens the panel on the bot's page after the previous page closes its own", async () => {
+    const panelRef = projectFolderRef(
+      { environmentId: pilot.environmentId, projectId: pilot.id },
+      pilot.workspaceRoot,
+    );
     function BotPage() {
-      const panel = useJeonGuPanel();
+      const { surfaces, activeSurfaceId, isOpen } = useRightPanelStore((store) =>
+        selectThreadRightPanelState(store.byThreadKey, panelRef),
+      );
+      useBotPanelCoordination(panelRef, isOpen);
+      const shown = surfaces.find((surface) => surface.id === activeSurfaceId);
       return (
-        <div style={{ minWidth: 1000 }} ref={(stage) => (stage ? panel.measure(stage) : undefined)}>
-          <button type="button" onClick={() => panel.onTabChange("checks")}>
+        <>
+          <button
+            type="button"
+            onClick={() => useRightPanelStore.getState().openBotTab(panelRef, "checks")}
+          >
             Open checks
           </button>
-          <JeonGuRightPanel
-            {...panel}
-            environmentId={pilot.environmentId}
-            renderSecondaryTab={(tab) => <p>{`Showing ${tab}`}</p>}
-          />
-        </div>
+          {isOpen && shown?.kind === "bot" && <p>{`Showing ${shown.tab}`}</p>}
+        </>
       );
     }
     function Pages() {

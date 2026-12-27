@@ -48,7 +48,6 @@ import {
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { JeonGuAllHomeSidebar } from "./jeongu/JeonGuAllHomeSidebar";
-import { JeonGuPanelCoordination } from "./jeongu/jeonguPanelCoordination";
 import { JeonGuProjectSidebar } from "./jeongu/JeonGuProjectSidebar";
 import {
   JeonGuNarrowScopeSwitcher,
@@ -522,7 +521,6 @@ export function AppSidebarLayout({
         storageKey="chat_thread_sidebar_open"
         style={sidebarProviderStyle}
       >
-        <JeonGuPanelCoordination scope={activeScope} />
         {showSidebar ? (
           <>
             {showScopes ? (

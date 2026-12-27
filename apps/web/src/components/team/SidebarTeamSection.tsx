@@ -20,7 +20,7 @@ import {
   toggleBotQuickDmPin,
 } from "../jeongu/jeonguBotsHome.logic";
 import { BotLifecycleNotice } from "../jeongu/JeonGuBotLifecycle";
-import { openJeonGuPanel } from "../jeongu/jeonguPanelCoordination";
+import { requestBotTab } from "../jeongu/jeonguPanelCoordination";
 import { SpecialistErrRow } from "../jeongu/JeonGuSpecialistReadOnlyThread";
 import { useBotLifecycle, type BotLifecycle } from "../jeongu/useBotLifecycle";
 import { toastManager } from "../ui/toast";
@@ -263,13 +263,13 @@ function TeamBotRow(props: {
   const inspect = () => {
     if (props.active) {
       props.onNavigate?.();
-      openJeonGuPanel("bot");
+      requestBotTab("bot");
       return;
     }
-    // The page being left closes the panel as it unmounts, so open it once the bot's page is up.
+    // The page being left drops requests as it unmounts, so ask once the bot's page is up.
     const stop = router.subscribe("onResolved", ({ toLocation }) => {
       stop();
-      if ("bot" in toLocation.search && toLocation.search.bot === bot.id) openJeonGuPanel("bot");
+      if ("bot" in toLocation.search && toLocation.search.bot === bot.id) requestBotTab("bot");
     });
     openBot();
   };

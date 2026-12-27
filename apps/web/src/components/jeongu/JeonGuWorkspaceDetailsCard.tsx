@@ -24,7 +24,6 @@ import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsage
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Cause from "effect/Cause";
-import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -82,15 +81,12 @@ import {
 } from "../ChatView.logic";
 import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl from "../ProjectScriptsControl";
-import { Button } from "../ui/button";
 import { ComboboxTrigger } from "../ui/combobox";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
 import { MiddleTruncate } from "../ui/middle-truncate";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import type { useJeonGuPanel } from "./jeonguPanelCoordination";
 import {
   resolveQuotaAccount,
   workspaceLocks,
@@ -100,7 +96,6 @@ import {
 
 const NO_SOURCES: UsageLimitSourceSnapshots = [];
 const NO_PREFERENCES: readonly QuotaPreference[] = [];
-const DOCK_MIN_STAGE_WIDTH = 960;
 
 function InfoRow({ icon: Icon, text }: { icon: typeof MonitorIcon; text: string }) {
   return (
@@ -586,87 +581,5 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
         </Menu>
       </div>
     </div>
-  );
-}
-
-/** Docks the card beside the page while there is room and the panel is closed. */
-export function useJeonGuDetails(
-  panel: Pick<ReturnType<typeof useJeonGuPanel>, "open" | "containerWidth">,
-  canDock: boolean,
-) {
-  const [wanted, setWanted] = useLocalStorage("t3code:jeongu-details-docked", true, Schema.Boolean);
-  const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
-  const fits = canDock && !panel.open && panel.containerWidth >= DOCK_MIN_STAGE_WIDTH;
-  return {
-    anchor,
-    setAnchor,
-    fits,
-    docked: fits && wanted,
-    panelOpen: panel.open,
-    setDocked: setWanted,
-  };
-}
-
-/** The full-width line the popover hangs from, above the content it may cover. */
-export function JeonGuDetailsAnchor({
-  onChange,
-}: {
-  readonly onChange: (anchor: HTMLDivElement | null) => void;
-}) {
-  return <div ref={onChange} />;
-}
-
-/** Shows and hides the docked card, or opens it as a popover under `anchor` when it can't dock. */
-export function JeonGuDetailsButton(p: {
-  readonly anchor: HTMLDivElement | null;
-  readonly fits: boolean;
-  readonly docked: boolean;
-  readonly panelOpen: boolean;
-  readonly setDocked: (docked: boolean) => void;
-  readonly children: ReactNode;
-}) {
-  const gt = useGT();
-  const label = gt({ context: "button that shows workspace details" })`Details`;
-  if (p.fits)
-    return (
-      <Button
-        size="xs"
-        variant="outline"
-        aria-pressed={p.docked}
-        onClick={() => p.setDocked(!p.docked)}
-      >
-        {label}
-      </Button>
-    );
-  return (
-    // Remounted when the panel opens or closes, so an open popover never ends up over the panel.
-    <Popover key={String(p.panelOpen)}>
-      <PopoverTrigger render={<Button size="xs" variant="outline" />}>{label}</PopoverTrigger>
-      <PopoverPopup
-        anchor={p.anchor}
-        side="bottom"
-        align="end"
-        collisionAvoidance={{ side: "shift", align: "shift", fallbackAxisSide: "none" }}
-        variant="panel"
-        padding="none"
-        aria-label={gt`Workspace details`}
-      >
-        <div className="max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))] overflow-y-auto rounded-2xl">
-          {p.children}
-        </div>
-      </PopoverPopup>
-    </Popover>
-  );
-}
-
-export function JeonGuDetailsDock({ children }: { readonly children: ReactNode }) {
-  const gt = useGT();
-  return (
-    <aside
-      aria-label={gt`Workspace details`}
-      className="min-h-0 w-(--thread-details-panel-width) shrink-0 py-3 pe-3"
-    >
-      {children}
-    </aside>
   );
 }
