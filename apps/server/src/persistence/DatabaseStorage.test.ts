@@ -20,6 +20,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import * as DatabaseStorage from "./DatabaseStorage.ts";
 import * as Sqlite from "./Sqlite.ts";
+import { traceSqlRouting } from "./testkit/SqliteRouting.ts";
 
 const freePages = Effect.map(
   Effect.flatMap(
@@ -75,12 +76,37 @@ it.effect.each([false, true])("returns freed pages online without losing data (f
       ["DatabaseStorage.reclaim"],
     );
     assert.equal(spans[0]?.attributes.get("db.reclaimed_pages"), 1024);
+    assert.equal(spans[0]?.attributes.get("db.connection"), "writer");
+    assert.isNumber(spans[0]?.attributes.get("db.lock_wait_ms"));
     yield* reclaim;
     assert.equal(yield* freePages, 0);
     assert.equal(spans[1]?.attributes.get("db.reclaimed_pages"), before - 1024);
     assert.deepEqual(yield* sql`SELECT value FROM retained`, [{ value: "keep" }]);
   }).pipe(Effect.provide(storageLayer(file))),
 );
+
+it.effect("reads page counts without waiting for the writer", () => {
+  const { queries, trace } = traceSqlRouting();
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const storage = yield* DatabaseStorage.DatabaseStorage;
+    yield* storage.status.pipe(
+      Stream.filter((status) => status !== null),
+      Stream.runHead,
+    );
+    const reads = queries.filter(({ query }) =>
+      /^PRAGMA (page_size|auto_vacuum|page_count|freelist_count)$/.test(query),
+    );
+    assert.isNotEmpty(reads);
+    assert.deepEqual(
+      reads.filter(({ connection }) => connection !== "reader"),
+      [],
+    );
+    // With no free pages left, a pass only reads, so it finishes while another caller has the writer.
+    yield* sql`PRAGMA incremental_vacuum(9999)`;
+    yield* Effect.scoped(Effect.andThen(sql.reserve, storage.reclaim));
+  }).pipe(Effect.provide(storageLayer(true)), trace);
+});
 
 it.effect("stops shrinking while the WAL is over its limit, then carries on", () =>
   Effect.gen(function* () {

@@ -1066,3 +1066,230 @@ describe("Regressions: Steering & Stop Safety", () => {
     },
   );
 });
+
+// A running turn keeps the permissions it started with, so the chat's switch to Interrogate
+// only holds for a message that runs in a turn of its own.
+describe("Spec: Interrogate Messages & Turns That Can Edit", () => {
+  const story = Story.make({ name: "interrogate-join" });
+  const receipts = Story.make({
+    name: "interrogate-join-receipts",
+    providers: { codex: { driver: "codex", reportsSteerAcceptance: true } },
+  });
+  const chat = Thread.ref("interrogate-join");
+  const child = Thread.ref("interrogate-join-child");
+  const interrogate = Story.when(Thread.setInteractionMode(chat, "plan"));
+
+  const startedIn = (...expected: ReadonlyArray<"default" | "plan">) =>
+    Story.projection(chat, (p) => {
+      assert.deepEqual(
+        p.runs.map(
+          (run) =>
+            p.attempts.find((attempt) => attempt.id === run.activeAttemptId)?.startedModes
+              ?.interactionMode,
+        ),
+        [...expected],
+      );
+    });
+  const joins = (text: string) => [
+    Story.call(Provider.steerTurn, { threadId: chat, text }),
+    Story.succeed(Provider.steerTurn),
+  ];
+
+  const declinesOnlyWithoutAReason = [
+    Story.when(Thread.respond(chat, "approval", { decision: "decline", feedback: "question" })),
+    Story.rejected("OrchestratorDispatchError", /Decline without a reason/),
+    Story.projection(chat, (p) => {
+      assert.deepEqual(
+        p.runtimeRequests.map((request) => request.status),
+        ["pending"],
+      );
+    }),
+    Story.when(Thread.respond(chat, "approval", { decision: "decline" })),
+    Story.call(Provider.respondToRuntimeRequest, { threadId: chat }),
+    Story.succeed(Provider.respondToRuntimeRequest),
+  ];
+
+  const askWhileWorking = (): ReturnType<typeof Provider.userInputRequest> => {
+    const request = Provider.userInputRequest(chat, { id: "ask", responseMode: "message" });
+    return {
+      ...request,
+      build: (turn, ctx) =>
+        request.build(turn, ctx).pipe(
+          Effect.map((built) => ({
+            ...built,
+            events: built.events.map((event) =>
+              event.type === "turn_item.updated" && event.turnItem.type === "user_input_request"
+                ? {
+                    ...event,
+                    turnItem: {
+                      ...event.turnItem,
+                      questions: [{ id: "q", header: "Files", question: "Delete?", options: [] }],
+                    },
+                  }
+                : event,
+            ),
+          })),
+        ),
+    };
+  };
+
+  const routes = {
+    "an explicit steer": [Story.when(Thread.steer(chat, "question"))],
+    "a send set to steer": [Story.when(Thread.send(chat, "question", { deliveryIntent: "steer" }))],
+    "an agent's automatic send": [
+      Story.when(
+        Thread.send(chat, "question", {
+          deliveryIntent: "auto",
+          createdBy: "agent",
+          creationSource: "mcp",
+        }),
+      ),
+    ],
+    "a scheduled task": [
+      Story.when(
+        Thread.steer(chat, "question", {
+          scheduledTaskId: ScheduledTaskId.make("task:watchdog"),
+          deliveryIntent: "auto",
+          creationSource: "mcp",
+        }),
+      ),
+    ],
+    "a launched thread's notice": [
+      Story.when(
+        Thread.queue(chat, "launch completed", {
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "system", launchedThreadId: Thread.ref("launched") },
+            outcome: "completed",
+            summary: "Launched thread completed",
+          },
+        }),
+      ),
+    ],
+    "a delegated task's result": [
+      Story.when(Thread.delegate(chat, "review diff", { as: child })),
+      Story.turnStarts(child),
+      Story.emit(Provider.turnCompleted(child)),
+    ],
+    "an answer to a question asked while the agent works": [
+      Story.emit(askWhileWorking()),
+      Story.when(Thread.respond(chat, "ask", { answers: { q: "Yes" } })),
+    ],
+  };
+  for (const [route, arrives] of Object.entries(routes)) {
+    it.effect(`${route} waits for a Guarded turn, then runs in Interrogate`, () =>
+      receipts(
+        Story.runningTurn(chat, "implement it"),
+        interrogate,
+        ...arrives,
+        Story.runs(chat, ["running", "queued"]),
+        Story.emit(Provider.turnCompleted(chat)),
+        Story.turnStarts(chat),
+        Story.emit(Provider.turnCompleted(chat)),
+        startedIn("default", "plan"),
+      ),
+    );
+  }
+
+  it.effect("refuses Send now and a scheduled promotion, and keeps the message's place", () =>
+    story(
+      Story.runningTurn(chat, "implement it"),
+      interrogate,
+      Story.when(Thread.queue(chat, "first")),
+      Story.when(Thread.queue(chat, "second")),
+      Story.when(Thread.promoteQueued(chat, 1)),
+      Story.rejected("OrchestratorDispatchError", /waits for it to end/),
+      Story.when(Thread.promoteQueued(chat, 1, { unattended: true })),
+      Story.rejected("OrchestratorDispatchError", /stays queued/),
+      Story.emit(Provider.turnCompleted(chat)),
+      Story.turnStarts(chat, /first$/),
+      Story.emit(Provider.turnCompleted(chat)),
+      Story.turnStarts(chat, /second$/),
+      Story.emit(Provider.turnCompleted(chat)),
+      startedIn("default", "plan", "plan"),
+    ),
+  );
+
+  it.effect("keeps steers parked before the switch queued in order when the turn can edit", () =>
+    story(
+      Story.when(Thread.create(chat)),
+      Story.when(Thread.send(chat, "implement it")),
+      Story.call(Provider.startTurn, { threadId: chat }),
+      Story.when(Thread.steer(chat, "first")),
+      Story.when(Thread.steer(chat, "second")),
+      interrogate,
+      Story.when(Thread.editQueued(chat, 1, { text: "second, edited" })),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(chat)),
+      Story.runs(chat, ["running", "queued", "queued"]),
+      Story.emit(Provider.turnCompleted(chat)),
+      Story.turnStarts(chat, /first$/),
+      Story.emit(Provider.turnCompleted(chat)),
+      Story.turnStarts(chat, /second, edited$/),
+      Story.emit(Provider.turnCompleted(chat)),
+      startedIn("default", "plan", "plan"),
+    ),
+  );
+
+  it.effect("refuses a typed decline and leaves the approval to its own buttons", () =>
+    story(
+      Story.runningTurn(chat, "implement it"),
+      Story.emit(Provider.approvalRequest(chat, { id: "approval", supportsFeedback: true })),
+      interrogate,
+      ...declinesOnlyWithoutAReason,
+      Story.emit(Provider.turnCompleted(chat)),
+    ),
+  );
+
+  it.effect("refuses a typed decline of a Guarded turn's approval that outlived a restart", () =>
+    story(
+      Story.runningTurn(chat, "implement it"),
+      Story.emit(Provider.approvalRequest(chat, { id: "approval", supportsFeedback: true })),
+      interrogate,
+      Story.when(Thread.restart(chat, "question")),
+      Story.call(Provider.interruptTurn, { threadId: chat }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.turnInterrupted(chat, { retainRequests: ["approval"] })),
+      Story.turnStarts(chat, /question/),
+      startedIn("plan"),
+      ...declinesOnlyWithoutAReason,
+      Story.emit(Provider.turnCompleted(chat)),
+    ),
+  );
+
+  it.effect("still joins a turn that started in Interrogate", () =>
+    story(
+      Story.when(Thread.create(chat, { interactionMode: "plan" })),
+      Story.when(Thread.send(chat, "explain it")),
+      Story.call(Provider.startTurn, { threadId: chat }),
+      Story.when(Thread.steer(chat, "parked")),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(chat)),
+      ...joins("parked"),
+      Story.when(Thread.steer(chat, "steered")),
+      ...joins("steered"),
+      Story.emit(Provider.approvalRequest(chat, { id: "approval", supportsFeedback: true })),
+      Story.when(Thread.respond(chat, "approval", { decision: "decline", feedback: "why?" })),
+      Story.call(Provider.respondToRuntimeRequest, { threadId: chat }),
+      Story.succeed(Provider.respondToRuntimeRequest),
+      Story.emit(Provider.turnCompleted(chat)),
+    ),
+  );
+
+  it.effect("steers again once the chat is back in Guarded, and restarts in Interrogate", () =>
+    story(
+      Story.runningTurn(chat, "implement it"),
+      interrogate,
+      Story.when(Thread.setInteractionMode(chat, "default")),
+      Story.when(Thread.steer(chat, "carry on")),
+      ...joins("carry on"),
+      interrogate,
+      Story.when(Thread.restart(chat, "question")),
+      Story.turnInterrupts(chat),
+      Story.turnStarts(chat, /question/),
+      Story.emit(Provider.turnCompleted(chat)),
+      startedIn("plan"),
+    ),
+  );
+});

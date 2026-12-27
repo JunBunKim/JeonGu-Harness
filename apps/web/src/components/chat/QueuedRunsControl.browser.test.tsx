@@ -122,6 +122,8 @@ const baseProps = {
   threadId: "thread:test" as never,
   editingRunId: null,
   editBlockedReason: null,
+  interactionMode: "default",
+  saveInteractionMode: async () => AsyncResult.success(undefined),
   onEditQueuedRun: () => undefined,
   onCancelEdit: () => undefined,
   timestampFormat: "locale",

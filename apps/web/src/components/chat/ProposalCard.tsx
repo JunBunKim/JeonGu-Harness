@@ -48,7 +48,8 @@ const RECORD_FAILED = msg("Could not record your answer.");
 
 /** The accepted reviewer's reading of where the change works. For the user to weigh, never a lock. */
 function WhereItWorks({ gate }: { readonly gate: OrchestrationV2ProposalCard["gate"] }) {
-  const answer = proposalWhereItWorks(gate);
+  const m = useMessages();
+  const answer = proposalWhereItWorks(gate, m);
   if (answer === null) return null;
   return (
     <div className="flex min-w-0 flex-col gap-0.5 text-sm" data-proposal-where-it-works>
@@ -170,8 +171,9 @@ export function ProposalCardView(props: ProposalCardViewProps) {
       </div>
       {body}
       {props.replyMissed ? (
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
-        <p className="text-xs text-muted-foreground">Your reply didn't answer this card.</p>
+        <p className="text-xs text-muted-foreground">
+          <T>Your reply didn't answer this card.</T>
+        </p>
       ) : null}
       {props.error !== null ? (
         <p role="alert" className="text-xs text-destructive">
@@ -189,8 +191,7 @@ export function ProposalCardView(props: ProposalCardViewProps) {
             disabled={disabled}
             onClick={() => props.onAnswer("close")}
           >
-            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */}
-            Close
+            <T>Close</T>
           </Button>
         ) : null}
         <Button
@@ -280,15 +281,19 @@ export function ProposalCard(props: {
   const typedText = useAtomValue(
     answeredBy === undefined ? NO_REPLY_TEXT : server.ownReplyText(threadRef, answeredBy),
   );
-  const display = resolveProposalCardDisplay({
-    card: props.item.proposalCard,
-    isInherited: inherited,
-    serverSupportsTypedReplies: takesClose,
-    isConnected: phase === "connected",
-    canOperate: canAnswer,
-    typedText,
-    formatTime: (at) => formatDayAwareTimestamp(at, props.timestampFormat, undefined, undefined, m),
-  });
+  const display = resolveProposalCardDisplay(
+    {
+      card: props.item.proposalCard,
+      isInherited: inherited,
+      serverSupportsTypedReplies: takesClose,
+      isConnected: phase === "connected",
+      canOperate: canAnswer,
+      typedText,
+      formatTime: (at) =>
+        formatDayAwareTimestamp(at, props.timestampFormat, undefined, undefined, m),
+    },
+    m,
+  );
   // Finish line 3b: while the review child runs, ask the server to re-check the stored text. It
   // records the new status on the card, which comes back through the feed and ends this poll.
   const polling = display.shouldPollRefresh;

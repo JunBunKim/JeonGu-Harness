@@ -59,8 +59,7 @@ const NOTHING: Record<WorkflowListTab, string> = {
   all: msg("No runs yet."),
 };
 
-// Translated after the first release, with the rest of the JeonGu-only copy.
-const START_BOT_MISSION = "Start Bot mission";
+const START_BOT_MISSION = msg("Start Bot mission");
 
 const TAB_ORDER: ReadonlyArray<WorkflowListTab> = ["needs-you", "running", "all"];
 
@@ -359,7 +358,7 @@ export function WorkflowsScreen(props?: { readonly standalone?: boolean }) {
             ),
           )}
           {...(canStartBotMission
-            ? { actionLabel: START_BOT_MISSION, onAction: () => navigation.push("BotMission") }
+            ? { actionLabel: m(START_BOT_MISSION), onAction: () => navigation.push("BotMission") }
             : {})}
         />
       ) : (
@@ -367,7 +366,7 @@ export function WorkflowsScreen(props?: { readonly standalone?: boolean }) {
           {canStartBotMission ? (
             <View key="bot-mission" layout={{ paddingLeft: 20, paddingRight: 20, paddingTop: 12 }}>
               <Button
-                label={START_BOT_MISSION}
+                label={m(START_BOT_MISSION)}
                 fullWidth
                 onPress={() => navigation.push("BotMission")}
               />

@@ -1,6 +1,6 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import type { ProposalComposerBanner } from "@t3tools/client-runtime/proposal-reply-state";
 import type { TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { T } from "gt-react";
 import { FileCheckIcon } from "lucide-react";
 
 import { Button } from "../ui/button";
@@ -29,11 +29,11 @@ export function proposalBannerItem(input: {
     actions: (
       <>
         <Button size="xs" variant="ghost" onClick={() => onShowCard(card.turnItemId)}>
-          Show card
+          <T>Show card</T>
         </Button>
         {asking ? (
           <Button size="xs" variant="outline" disabled={sendDisabled} onClick={() => onSend()}>
-            Just send
+            <T>Just send</T>
           </Button>
         ) : null}
         {banner.showApproveAndSend ? (
@@ -43,7 +43,7 @@ export function proposalBannerItem(input: {
             disabled={sendDisabled}
             onClick={() => onSend(card.turnItemId)}
           >
-            Approve and send
+            <T>Approve and send</T>
           </Button>
         ) : null}
       </>

@@ -26,7 +26,9 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -52,6 +54,7 @@ import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
+import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -346,12 +349,13 @@ const run = <A, E>(
     world: World,
   ) => Effect.Effect<A, E, ProposalCards.ProposalCardService | SqlClient.SqlClient>,
   settings?: Parameters<typeof ServerSettings.layerTest>[0],
+  database: typeof Sqlite.layerMemory | typeof layerReaderDatabase = Sqlite.layerMemory,
 ) =>
   Effect.gen(function* () {
     const world = yield* makeWorld;
     yield* parentRun;
     return yield* body(world).pipe(Effect.provide(servicesFor(world, settings)));
-  }).pipe(Effect.provide(Sqlite.layerMemory));
+  }).pipe(Effect.provide(database));
 
 const writeDraft = (world: World, name: string, text: string) => {
   const file = NodePath.join(world.root, "reports", name);
@@ -980,6 +984,80 @@ describe("t3_propose cards", () => {
         assert.strictEqual(decided.decision, "changes_requested");
       }),
     ),
+  );
+
+  it.effect(
+    "a thread's answer, refresh and reply take turns; another thread's answer goes on",
+    () =>
+      Effect.gen(function* () {
+        const other = ThreadId.make("other");
+        const cardOn = (threadId: ThreadId) => `${ProposalCards.CARD_PREFIX}${threadId}`;
+        const events: Array<string> = [];
+        const closed = new Set<ThreadId>();
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const threads = Layer.succeed(Threads.ThreadManagementService, {
+          getThreadRecords: (threadId: ThreadId) =>
+            Effect.gen(function* () {
+              events.push(`load ${threadId}`);
+              if (threadId === THREAD) {
+                yield* Deferred.succeed(entered, undefined);
+                yield* Deferred.await(release);
+              }
+              const card = {
+                gate: { code: "READY" },
+                decision: closed.has(threadId) ? "closed" : "pending",
+              } as OrchestrationV2ProposalCard;
+              return { runs: [], turnItems: [{ ...cardItem(cardOn(threadId), card), threadId }] };
+            }),
+          hasAcceptedReceipt: (id: CommandId) => Effect.succeed(id === "reply"),
+          dispatch: (command: { readonly type: string; readonly threadId: ThreadId }) =>
+            Effect.sync(() => {
+              events.push(`${command.type} ${command.threadId}`);
+              if (command.type === "proposal_card.record") closed.add(command.threadId);
+              return {};
+            }),
+        } as unknown as Threads.ThreadManagementService["Service"]);
+        yield* Effect.gen(function* () {
+          const service = yield* ProposalCards.ProposalCardService;
+          const close = (threadId: ThreadId, press: string) =>
+            answer(cardOn(threadId), "close", undefined, press, threadId);
+          const reply = service.reply({
+            type: "message.dispatch",
+            commandId: CommandId.make("reply"),
+            threadId: THREAD,
+            messageId: MessageId.make("reply"),
+            text: "What about the other branch?",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: "queue_after_active" },
+          });
+          const holding = yield* close(THREAD, "first").pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          const queued = yield* Effect.forEach(
+            [close(THREAD, "second"), refresh(cardOn(THREAD)), Effect.as(reply, "sent")],
+            (call) => Effect.forkChild(call, { startImmediately: true }),
+          );
+          assert.strictEqual(yield* close(other, "elsewhere"), "ok");
+          const whileHeld = ["load parent", "load other", "proposal_card.record other"];
+          assert.deepStrictEqual(events, whileHeld);
+          yield* Deferred.succeed(release, undefined);
+          assert.strictEqual(yield* Fiber.join(holding), "ok");
+          assert.deepStrictEqual(yield* Effect.forEach(queued, (call) => Fiber.join(call)), [
+            "already_answered",
+            { gateCode: "READY" },
+            "sent",
+          ]);
+          assert.deepStrictEqual(events, [
+            ...whileHeld,
+            "proposal_card.record parent",
+            "load parent",
+            "load parent",
+            "message.dispatch parent",
+          ]);
+        }).pipe(Effect.provide(servicesFor(yield* makeWorld, undefined, threads)));
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
   );
 
   it.effect("3b: refresh of an unknown card is not_found", () =>
@@ -2229,61 +2307,69 @@ describe("ProposalCardService.listStale", () => {
     });
 
   it.effect("lists only open non-subagent pending cards with a later human web/mobile reply", () =>
-    run(() =>
-      Effect.gen(function* () {
-        for (const [id, title, cardId, cardTitle, startedAt, source] of [
-          ["t-web", "Open Web Thread", "c-web", "Web Card", iso(10, 24), "web"],
-          ["t-mob", "Open Mobile Thread", "c-mob", "Mobile Card", iso(15, 24), "mobile"],
-        ] as const) {
-          yield* seedThread(id, { title });
-          yield* seedRun(`r-${id}-1`, id, 1);
-          yield* seedRun(`r-${id}-2`, id, 2);
-          yield* seedCard(id, `r-${id}-1`, 10, cardId, { title: cardTitle, startedAt });
-          yield* seedReply(id, `r-${id}-2`, 20, `m-${id}`, { creationSource: source });
-        }
-        yield* seedCard("t-web", "r-t-web-1", 8, "c-closed", { decision: "closed" });
-        yield* seedCard("t-web", "r-t-web-1", 9, "c-approved", { decision: "approved" });
+    run(
+      () =>
+        Effect.gen(function* () {
+          for (const [id, title, cardId, cardTitle, startedAt, source] of [
+            ["t-web", "Open Web Thread", "c-web", "Web Card", iso(10, 24), "web"],
+            ["t-mob", "Open Mobile Thread", "c-mob", "Mobile Card", iso(15, 24), "mobile"],
+          ] as const) {
+            yield* seedThread(id, { title });
+            yield* seedRun(`r-${id}-1`, id, 1);
+            yield* seedRun(`r-${id}-2`, id, 2);
+            yield* seedCard(id, `r-${id}-1`, 10, cardId, { title: cardTitle, startedAt });
+            yield* seedReply(id, `r-${id}-2`, 20, `m-${id}`, { creationSource: source });
+          }
+          yield* seedCard("t-web", "r-t-web-1", 8, "c-closed", { decision: "closed" });
+          yield* seedCard("t-web", "r-t-web-1", 9, "c-approved", { decision: "approved" });
 
-        // Active card with only an earlier human message stays excluded.
-        yield* seedThread("t-active");
-        yield* seedRun("r-act-1", "t-active", 1);
-        yield* seedReply("t-active", "r-act-1", 5, "m-act");
-        yield* seedCard("t-active", "r-act-1", 10, "c-act");
+          // Active card with only an earlier human message stays excluded.
+          yield* seedThread("t-active");
+          yield* seedRun("r-act-1", "t-active", 1);
+          yield* seedReply("t-active", "r-act-1", 5, "m-act");
+          yield* seedCard("t-active", "r-act-1", 10, "c-act");
 
-        // Settled, archived, deleted, subagent threads and rolled-back cards stay excluded.
-        for (const [id, opts, runStatus] of [
-          ["t-settled-ov", { settledOverride: "settled" }, "completed"],
-          ["t-settled-at", { settledAt: iso(25) }, "completed"],
-          ["t-archived", { archivedAt: iso(25) }, "completed"],
-          ["t-deleted", { deletedAt: iso(25) }, "completed"],
-          ["t-subagent", { rel: "subagent" }, "completed"],
-          ["t-rolled-card", {}, "rolled_back"],
-        ] as const) {
-          yield* seedThread(id, opts);
-          yield* seedRun(`r-${id}-1`, id, 1, { status: runStatus });
-          yield* seedRun(`r-${id}-2`, id, 2);
-          yield* seedCard(id, `r-${id}-1`, 10, `c-${id}`);
-          yield* seedReply(id, `r-${id}-2`, 20, `m-${id}`);
-        }
+          // Settled, archived, deleted, subagent threads and rolled-back cards stay excluded.
+          for (const [id, opts, runStatus] of [
+            ["t-settled-ov", { settledOverride: "settled" }, "completed"],
+            ["t-settled-at", { settledAt: iso(25) }, "completed"],
+            ["t-archived", { archivedAt: iso(25) }, "completed"],
+            ["t-deleted", { deletedAt: iso(25) }, "completed"],
+            ["t-subagent", { rel: "subagent" }, "completed"],
+            ["t-rolled-card", {}, "rolled_back"],
+          ] as const) {
+            yield* seedThread(id, opts);
+            yield* seedRun(`r-${id}-1`, id, 1, { status: runStatus });
+            yield* seedRun(`r-${id}-2`, id, 2);
+            yield* seedCard(id, `r-${id}-1`, 10, `c-${id}`);
+            yield* seedReply(id, `r-${id}-2`, 20, `m-${id}`);
+          }
 
-        const service = yield* ProposalCards.ProposalCardService;
-        assert.deepStrictEqual((yield* service.listStale()).items, [
-          {
-            threadId: ThreadId.make("t-mob"),
-            threadTitle: "Open Mobile Thread",
-            turnItemId: TurnItemId.make("proposal-card:c-mob"),
-            cardTitle: "Mobile Card",
-            startedAt: iso(15, 24),
-          },
-          {
-            threadId: ThreadId.make("t-web"),
-            threadTitle: "Open Web Thread",
-            turnItemId: TurnItemId.make("proposal-card:c-web"),
-            cardTitle: "Web Card",
-            startedAt: iso(10, 24),
-          },
-        ]);
-      }),
+          const service = yield* ProposalCards.ProposalCardService;
+          const { queries, trace } = traceSqlRouting();
+          assert.deepStrictEqual((yield* trace(service.listStale())).items, [
+            {
+              threadId: ThreadId.make("t-mob"),
+              threadTitle: "Open Mobile Thread",
+              turnItemId: TurnItemId.make("proposal-card:c-mob"),
+              cardTitle: "Mobile Card",
+              startedAt: iso(15, 24),
+            },
+            {
+              threadId: ThreadId.make("t-web"),
+              threadTitle: "Open Web Thread",
+              turnItemId: TurnItemId.make("proposal-card:c-web"),
+              cardTitle: "Web Card",
+              startedAt: iso(10, 24),
+            },
+          ]);
+          assert.deepStrictEqual(
+            queries.map((query) => query.connection),
+            ["reader", "reader"],
+          );
+        }),
+      undefined,
+      layerReaderDatabase,
     ),
   );
 

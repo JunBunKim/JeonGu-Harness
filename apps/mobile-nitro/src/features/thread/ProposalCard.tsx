@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import { useAtomValue } from "@effect/atom-react";
 import {
   type ProposalGateTone,
@@ -12,11 +11,12 @@ import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
+import { msg } from "gt-i18n";
 import { useEffect, useEffectEvent } from "react";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
-import { m as mNow } from "../../i18n/messages.ts";
+import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { useAppForeground, useIsFocused } from "../../lib/screenState.ts";
 import { randomUUID } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
@@ -106,6 +106,7 @@ export function ProposalCard({
   readonly toggleRow: (rowId: string) => void;
 }) {
   const theme = useTheme();
+  const m = useMessages();
   const envId = threadRef.environmentId;
   const card = item.type === "system_notice" ? item.proposalCard : undefined;
   const isInherited = visibility === "inherited";
@@ -122,14 +123,17 @@ export function ProposalCard({
   const isFocused = useIsFocused();
   const isForeground = useAppForeground();
   const display = card
-    ? resolveProposalCardDisplay({
-        card,
-        isInherited,
-        serverSupportsTypedReplies: typedReplies,
-        isConnected,
-        canOperate,
-        formatTime: formatMessageTimestamp,
-      })
+    ? resolveProposalCardDisplay(
+        {
+          card,
+          isInherited,
+          serverSupportsTypedReplies: typedReplies,
+          isConnected,
+          canOperate,
+          formatTime: formatMessageTimestamp,
+        },
+        m,
+      )
     : null;
   const polling = Boolean(display?.shouldPollRefresh && isFocused && isForeground);
   const refresh = useEffectEvent(
@@ -152,8 +156,8 @@ export function ProposalCard({
 
   const [cardRowId, bodyRowId] = proposalRowIds(item.id);
   const bodyOpen = expanded.has(bodyRowId);
-  const gate = proposalGateStatus(card.gate);
-  const where = proposalWhereItWorks(card.gate);
+  const gate = proposalGateStatus(card.gate, m);
+  const where = proposalWhereItWorks(card.gate, m);
   const split = splitProposalSummary(card.body);
   const rest = split?.rest ?? card.body;
   const md = (text: string) => (
@@ -212,7 +216,7 @@ export function ProposalCard({
         <View layout={{ gap: 8 }}>
           <Pressable onPress={() => toggleRow(bodyRowId)} layout={{ ...ROW, minHeight: 36 }}>
             <Text fontSize={13} fontWeight="medium" color={theme.primaryText}>
-              {bodyOpen ? "Hide full proposal" : "Show full proposal"}
+              {bodyOpen ? m(msg("Hide full proposal")) : m(msg("Show full proposal"))}
             </Text>
             <Icon
               name={bodyOpen ? "chevron.up" : "chevron.down"}
@@ -245,9 +249,14 @@ export function ProposalCard({
           {note ? <RequestNote>{note}</RequestNote> : null}
           {display.showActions ? (
             <View layout={{ gap: 8 }}>
-              {btn("approve", "Approve", "primary", display.canApprove)}
-              {btn("request_changes", "Request changes", "secondary", display.canRequestChanges)}
-              {display.showClose ? btn("close", "Close", "text", display.canClose) : null}
+              {btn("approve", m(msg("Approve")), "primary", display.canApprove)}
+              {btn(
+                "request_changes",
+                m(msg("Request changes")),
+                "secondary",
+                display.canRequestChanges,
+              )}
+              {display.showClose ? btn("close", m(msg("Close")), "text", display.canClose) : null}
             </View>
           ) : null}
         </Card>

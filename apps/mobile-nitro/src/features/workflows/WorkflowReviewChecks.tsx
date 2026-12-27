@@ -1,15 +1,16 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import type { ParsedWorkflowReviewCheck } from "@t3tools/client-runtime/workflows";
+import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
 
+import { useMessages } from "../../i18n/messages.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { reviewCoverageNote } from "./reviewChecks.logic.ts";
 
-const STATUS_WORD = { pass: "PASS", warn: "WARN", fail: "FAIL" } as const;
+const STATUS_WORD = { pass: msg("PASS"), warn: msg("WARN"), fail: msg("FAIL") } as const;
 const PROVENANCE = {
   cli: null,
-  blind_critic: "From an independent reviewer",
-  self_claim: "Reported by the agent itself, not checked",
+  blind_critic: msg("From an independent reviewer"),
+  self_claim: msg("Reported by the agent itself, not checked"),
 } as const;
 
 /** What was checked before a review was asked for, each result in full. */
@@ -19,6 +20,7 @@ export function WorkflowReviewChecks(props: {
   readonly revisionHash: string | null;
 }) {
   const theme = useTheme();
+  const m = useMessages();
   if (props.checks.length === 0) return null;
   const statusColor = {
     pass: theme.done,
@@ -28,12 +30,13 @@ export function WorkflowReviewChecks(props: {
   return (
     <View layout={{ gap: 6 }}>
       <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
-        Checks
+        {m(msg("Checks"))}
       </Text>
       {props.checks.map((check, index) => {
+        const provenance = PROVENANCE[check.provenance];
         const notes = [
-          PROVENANCE[check.provenance],
-          reviewCoverageNote(check, props.revisionHash),
+          provenance === null ? null : m(provenance),
+          reviewCoverageNote(check, props.revisionHash, m),
         ].filter((note) => note !== null);
         return (
           <View
@@ -49,7 +52,7 @@ export function WorkflowReviewChecks(props: {
                 fontWeight="bold"
                 color={statusColor[check.status]}
               >
-                {STATUS_WORD[check.status]}
+                {m(STATUS_WORD[check.status])}
               </Text>
               <Text
                 fontSize={14}

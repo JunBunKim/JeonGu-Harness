@@ -26,6 +26,8 @@ import type {
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   restoreAttachmentOnlyBootstrapPrompt,
@@ -130,6 +132,7 @@ async function submitQueuedRunEdit(input: {
   readonly modelSelection?: ModelSelection;
   readonly editQueuedRun: ReturnType<typeof useEditQueuedRunCommand>;
   readonly draftChanged: () => boolean;
+  readonly saveInteractionMode: (() => Promise<AtomCommandResult<void, unknown>>) | undefined;
 }): Promise<string | null> {
   const m = await getMessages();
   const { environmentId, draftTarget, editing, content } = input;
@@ -193,6 +196,10 @@ async function submitQueuedRunEdit(input: {
           attachmentId: uploads[editing.existingAttachments.length + index]?.id ?? attachment.id,
         })),
       })?.records ?? [];
+    const modeSaved = await input.saveInteractionMode?.();
+    if (modeSaved?._tag === "Failure") {
+      return m(msg("Could not save the edited queued message."));
+    }
     const result = await input.editQueuedRun({
       environmentId,
       input: {
@@ -575,12 +582,15 @@ export function useQueuedRunEdit(input: {
   });
 
   // The same move as the queued row's "Send now" while a turn runs.
-  const steerSavedRun = async (edited: EditingQueuedRun) => {
+  const steerSavedRun = async (
+    edited: EditingQueuedRun,
+    interactionMode: ProviderInteractionMode,
+  ) => {
     const projection = appAtomRegistry.get(
       environmentThreadDetails.quietThreadAtom({ environmentId, threadId: edited.threadId }),
     )?.projection;
     if (!projection) return;
-    const workflow = deriveThreadQueueWorkflowState(projection);
+    const workflow = deriveThreadQueueWorkflowState(projection, m, interactionMode);
     const queued = workflow.queuedRuns.find(({ run }) => run.id === edited.runId);
     if (
       queued === undefined ||
@@ -607,6 +617,8 @@ export function useQueuedRunEdit(input: {
     submission?: {
       readonly dispatchMode: ComposerDispatchMode;
       readonly submissionIntent: ComposerSubmissionIntent;
+      readonly interactionMode: ProviderInteractionMode;
+      readonly saveInteractionMode: () => Promise<AtomCommandResult<void, unknown>>;
     },
   ) => {
     if (editing === null || isSaving) return;
@@ -656,6 +668,7 @@ export function useQueuedRunEdit(input: {
         : {}),
       editQueuedRun: editQueuedRunCommand,
       draftChanged,
+      saveInteractionMode: submission?.saveInteractionMode,
     });
     const changedAfterSave = error === null && draftChanged();
     const current = finishSave(error === null && !changedAfterSave);
@@ -703,7 +716,7 @@ export function useQueuedRunEdit(input: {
     // A plain submit means "Update queued message"; only the opposite-action shortcut or
     // modifier-click asks to steer, as it does for a new follow-up.
     if (submission?.submissionIntent === "alternate" && submission.dispatchMode === "steer") {
-      await steerSavedRun(editing);
+      await steerSavedRun(editing, submission.interactionMode);
     }
   };
 

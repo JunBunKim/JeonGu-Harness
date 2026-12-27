@@ -1248,6 +1248,7 @@ export const Composer = memo(function Composer(props: {
         editingQueuedMessage: queuedEdit !== null,
         isLocalCommand: draftRunsLocally,
         askedCardIds,
+        resolve: m,
       })
     : null;
   const unconfirmedMsg =
@@ -1536,8 +1537,11 @@ export const Composer = memo(function Composer(props: {
       modelSelection: picks.selection,
       onSent: messageSent,
     });
-    const outcome = Proposal.resolveSendOutcome(result, proposalReply, (r) =>
-      proposalReply ? atomCommandFailureMessage(r, mNow) : (failureText(r.cause) ?? ""),
+    const outcome = Proposal.resolveSendOutcome(
+      result,
+      proposalReply,
+      (r) => (proposalReply ? atomCommandFailureMessage(r, mNow) : (failureText(r.cause) ?? "")),
+      mNow,
     );
     if (outcome.kind === "unconfirmed") {
       setSentOverSuggestion(composerKey, null);
@@ -1602,12 +1606,13 @@ export const Composer = memo(function Composer(props: {
             canOperate: readScope(environmentId, AuthOrchestrationOperateScope),
             serverSupportsTypedReplies: cfg?.proposalTypedReplies === true,
             askedCardIds,
+            resolve: mNow,
           });
         };
         let plan = readPlan(mode);
         if (plan.kind === "ask_first") {
           const askedId = plan.cardId;
-          const idx = await showAlert(plan.question, "", Proposal.ASK_FIRST_ACTIONS);
+          const idx = await showAlert(plan.question, "", Proposal.askFirstActions(mNow));
           const choice = Proposal.askFirstChoice(idx);
           const stale = latestDraftKey.current !== draftKey || draftRef.current !== typed;
           if (choice === "keep_editing" || stale) return;
@@ -1617,7 +1622,7 @@ export const Composer = memo(function Composer(props: {
         if (plan.kind === "block") return void setError(plan.message);
         if (plan.kind !== "dispatch") return;
         pd = plan;
-      } else if (mode === "approve_and_send") return void setError(Proposal.CANNOT_APPROVE);
+      } else if (mode === "approve_and_send") return void setError(mNow(Proposal.CANNOT_APPROVE));
       const p = performSend(followUp, sending, typed, text, records, sendingReviewCommentIds, pd);
       handOffSucceeded = (await p) === true;
     } finally {
@@ -2150,7 +2155,7 @@ export const Composer = memo(function Composer(props: {
           action={
             proposalBanner.showApproveAndSend ? (
               <Button
-                label={Proposal.ASK_FIRST_ACTIONS[2].title}
+                label={m(Proposal.ASK_FIRST_ACTIONS[2].title)}
                 tone="primary"
                 compact
                 disabled={!canSend || sendInFlight}

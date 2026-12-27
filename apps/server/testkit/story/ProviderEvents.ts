@@ -294,7 +294,14 @@ export const ProviderEvents = {
 
   turnInterrupted: (
     threadId: ThreadId,
-    options: { readonly promptDropped?: true; readonly childTurnsContinue?: true } = {},
+    {
+      retainRequests,
+      ...options
+    }: {
+      readonly promptDropped?: true;
+      readonly childTurnsContinue?: true;
+      readonly retainRequests?: ReadonlyArray<string>;
+    } = {},
   ) =>
     builder(
       threadId,
@@ -312,6 +319,7 @@ export const ProviderEvents = {
               runOrdinal: turn.runOrdinal,
               status: "interrupted",
               ...options,
+              ...retained(retainRequests),
               failure: null,
               threadDisposition: "reusable",
             },

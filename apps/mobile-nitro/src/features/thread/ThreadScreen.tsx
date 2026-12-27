@@ -1,3 +1,4 @@
+import { approvalsAnsweredByText } from "@t3tools/client-runtime/state/thread-requests";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -1273,8 +1274,15 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   });
   const stableStop = useCallback(() => runHandlersRef.current.stop(), []);
   const stableResume = useCallback(() => runHandlersRef.current.resume(), []);
-  const composerApprovals =
-    userInput === null ? (requests?.approvals ?? NO_APPROVALS) : NO_APPROVALS;
+  const interactionMode = thread?.projection.thread.interactionMode;
+  // The approvals a send declines; the card above shows every open one.
+  const composerApprovals = useMemo(
+    () =>
+      userInput === null
+        ? approvalsAnsweredByText(requests?.approvals ?? NO_APPROVALS, interactionMode)
+        : NO_APPROVALS,
+    [interactionMode, requests?.approvals, userInput],
+  );
   const composerRun = useMemo(
     () => ({
       controls: runControls,

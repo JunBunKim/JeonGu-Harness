@@ -99,8 +99,8 @@ function EnvironmentStaleProposalCardsContent({
   };
 
   const footerParts = [
-    STALE_PROPOSAL_CARDS_COPY.description,
-    !canClose && currentItems.length > 0 ? STALE_PROPOSAL_CARDS_COPY.readOnly : null,
+    m(STALE_PROPOSAL_CARDS_COPY.description),
+    !canClose && currentItems.length > 0 ? m(STALE_PROPOSAL_CARDS_COPY.readOnly) : null,
     outcome?.message ?? null,
     items !== null ? loadError : null,
   ].filter((part): part is string => part !== null);
@@ -110,8 +110,8 @@ function EnvironmentStaleProposalCardsContent({
     <SettingsSection
       title={
         showEnvironmentLabel
-          ? `${STALE_PROPOSAL_CARDS_COPY.title} · ${target.label}`
-          : STALE_PROPOSAL_CARDS_COPY.title
+          ? `${m(STALE_PROPOSAL_CARDS_COPY.title)} · ${target.label}`
+          : m(STALE_PROPOSAL_CARDS_COPY.title)
       }
       footer={footerParts.join(" ")}
     >
@@ -119,7 +119,7 @@ function EnvironmentStaleProposalCardsContent({
         loading ? (
           <View className="bg-grouped-card px-4 py-3">
             <Text textRole="footnote" className="text-foreground-muted">
-              {STALE_PROPOSAL_CARDS_COPY.loading}
+              {m(STALE_PROPOSAL_CARDS_COPY.loading)}
             </Text>
           </View>
         ) : loadError !== null ? (
@@ -132,12 +132,12 @@ function EnvironmentStaleProposalCardsContent({
       ) : items.length === 0 ? (
         <View className="bg-grouped-card px-4 py-3">
           <Text textRole="footnote" className="text-foreground-muted">
-            {STALE_PROPOSAL_CARDS_COPY.empty}
+            {m(STALE_PROPOSAL_CARDS_COPY.empty)}
           </Text>
         </View>
       ) : (
         items.map((item, index) => {
-          const { cardTitle, threadTitle } = staleProposalCardTitles(item);
+          const { cardTitle, threadTitle } = staleProposalCardTitles(item, m);
           return (
             <ListChoiceRow
               key={item.turnItemId}
@@ -159,7 +159,7 @@ function EnvironmentStaleProposalCardsContent({
       {currentItems.length > 0 ? (
         <View className="border-t border-border-subtle">
           <ListActionRow
-            label={staleProposalCloseButtonLabel(selectedCount, closing)}
+            label={staleProposalCloseButtonLabel(selectedCount, closing, m)}
             loading={closing}
             disabled={loading || closing || !canClose || selectedCount === 0}
             onPress={() => void closeSelected()}
@@ -169,7 +169,7 @@ function EnvironmentStaleProposalCardsContent({
       <View className={hasLeadingRow ? "border-t border-border-subtle" : undefined}>
         <ListActionRow
           icon="arrow.clockwise"
-          label={STALE_PROPOSAL_CARDS_COPY.refresh}
+          label={m(STALE_PROPOSAL_CARDS_COPY.refresh)}
           loading={loading}
           disabled={loading || closing}
           onPress={() => {

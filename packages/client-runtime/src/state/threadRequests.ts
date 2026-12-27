@@ -12,6 +12,7 @@ import type {
   ProviderApprovalOption,
   ProviderApprovalPushHooks,
   ProviderApprovalDecision,
+  ProviderInteractionMode,
   ProviderRequestKind,
 } from "@t3tools/contracts/providerPolicy";
 import * as Atom from "effect/reactivity/Atom";
@@ -45,6 +46,23 @@ export async function sendApprovalFeedback(
   return (await respond(approval.requestId, "decline", feedback.trim()))?._tag === "Success";
 }
 
+/**
+ * The open approvals that typed text declines, given the list whose first entry the card shows. A
+ * message sent in Interrogate waits for a turn that can still edit files, so text leaves that turn's
+ * approvals open, and it never skips one on the card to decline another behind it.
+ */
+export function approvalsAnsweredByText<
+  Approval extends Pick<ThreadPendingApproval, "askedInInterrogate">,
+>(
+  approvals: ReadonlyArray<Approval>,
+  interactionMode: ProviderInteractionMode | undefined,
+): ReadonlyArray<Approval> {
+  if (interactionMode !== "plan") return approvals;
+  return approvals[0]?.askedInInterrogate
+    ? approvals.filter((approval) => approval.askedInInterrogate)
+    : [];
+}
+
 /** Declines every approval a redirect replaces; any one still pending would block the agent. */
 export async function declinePendingApprovals(
   approvals: ReadonlyArray<ThreadPendingApproval>,
@@ -71,6 +89,8 @@ export interface ThreadPendingApproval {
   readonly options?: ReadonlyArray<ProviderApprovalOption>;
   readonly responseCapability: "live" | "not_resumable";
   readonly supportsFeedback?: boolean;
+  /** Set when the turn that asked started in Interrogate. */
+  readonly askedInInterrogate?: true;
 }
 
 export interface ApprovalTextPart {
@@ -547,8 +567,22 @@ export function makeThreadRequestsResolvedAnnouncer(
   };
 }
 
+/** A restart gives the run a new attempt, so this reads the attempt the request hangs from. */
+function wasAskedInInterrogate(
+  projection: Pick<ThreadStructure, "nodes" | "attempts">,
+  nodeId: ThreadStructure["nodes"][number]["id"],
+): boolean {
+  const node = projection.nodes.find((candidate) => candidate.id === nodeId);
+  return projection.attempts.some(
+    (attempt) =>
+      attempt.runId === node?.runId &&
+      attempt.rootNodeId === node.rootNodeId &&
+      attempt.startedModes?.interactionMode === "plan",
+  );
+}
+
 export function derivePendingThreadRequests(
-  projection: Pick<ThreadStructure, "runtimeRequests" | "turnItems">,
+  projection: Pick<ThreadStructure, "runtimeRequests" | "turnItems" | "nodes" | "attempts">,
 ): PendingThreadRequests {
   const approvals: ThreadPendingApproval[] = [];
   const userInputs: ThreadPendingUserInput[] = [];
@@ -601,6 +635,7 @@ export function derivePendingThreadRequests(
       ...(request.responseCapability.type === "live" && request.responseCapability.supportsFeedback
         ? { supportsFeedback: true }
         : {}),
+      ...(wasAskedInInterrogate(projection, request.nodeId) ? { askedInInterrogate: true } : {}),
     });
   }
 

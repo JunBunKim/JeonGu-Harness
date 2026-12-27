@@ -2,6 +2,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
+  type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import {
   deriveThreadQueueWorkflowState,
@@ -22,6 +23,7 @@ import type { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contrac
 import type { ChatAttachment as ContractChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { KeybindingShortcut } from "@t3tools/contracts/keybindings";
 import { parseGoalCommand } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
 import {
@@ -105,6 +107,9 @@ export function QueuedRunsControl({
   >;
   readonly editingRunId: RunId | null;
   readonly isSavingEdit?: boolean;
+  /** The mode "Send now" leaves saved. */
+  readonly interactionMode: ProviderInteractionMode;
+  readonly saveInteractionMode: () => Promise<AtomCommandResult<void, unknown>>;
   /** Set while something else holds the composer, such as an open question. */
   readonly workspaceMissing?: boolean;
   readonly editBlockedReason: string | null;
@@ -138,7 +143,9 @@ export function QueuedRunsControl({
     props.environmentId,
     queuedImageAttachmentResources,
   );
-  const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
+  const workflow = projection
+    ? deriveThreadQueueWorkflowState(projection, messages, props.interactionMode)
+    : null;
   const queued = workflow?.queuedRuns ?? [];
   const activeRun = workflow?.activeRun ?? null;
   const canSendRun = (startsOwnTurn: boolean, stopBlocksPromotion = false) =>
@@ -202,17 +209,21 @@ export function QueuedRunsControl({
     if (!canSendRun(startsOwnTurn) || steerInFlightRef.current) return;
     steerInFlightRef.current = true;
     setBusyRunId(queuedRunId);
-    const result = workflow?.canSendNow
-      ? await resume({
-          environmentId: props.environmentId,
-          input: { threadId: props.threadId, runId: queuedRunId },
-        })
-      : activeRun !== null
-        ? await promote({
-            environmentId: props.environmentId,
-            input: { threadId: props.threadId, queuedRunId, targetRunId: activeRun.id },
-          })
-        : null;
+    const saved = await props.saveInteractionMode();
+    const result =
+      saved._tag === "Failure"
+        ? saved
+        : workflow?.canSendNow
+          ? await resume({
+              environmentId: props.environmentId,
+              input: { threadId: props.threadId, runId: queuedRunId },
+            })
+          : activeRun !== null
+            ? await promote({
+                environmentId: props.environmentId,
+                input: { threadId: props.threadId, queuedRunId, targetRunId: activeRun.id },
+              })
+            : null;
     steerInFlightRef.current = false;
     setBusyRunId(null);
     if (result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {

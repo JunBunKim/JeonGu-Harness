@@ -1,10 +1,10 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import * as PR from "@t3tools/client-runtime/proposal-reply-state";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import * as RT from "@t3tools/client-runtime/state/runtime";
 import { getUserQueuedThreadRuns } from "@t3tools/client-runtime/state/thread-workflows";
 import type { TurnItemId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
+import { mSource, msg, type M } from "gt-i18n";
 
 export type SendMode = "send" | "approve_and_send";
 export type ReplyPayload = { cardIds: readonly TurnItemId[]; approveCardId?: TurnItemId };
@@ -13,15 +13,18 @@ export type ComposerInput = PR.DeriveProposalComposerBannerInput & {
   editingQueuedMessage?: boolean;
   isLocalCommand?: boolean;
 };
-export const CANNOT_APPROVE = "This proposal can't be approved right now.";
+export const CANNOT_APPROVE = msg("This proposal can't be approved right now.");
 export const ASK_FIRST_ACTIONS = [
-  { title: "Keep editing", style: "cancel", choice: "keep_editing" },
-  { title: "Just send", style: "default", choice: "just_send" },
-  { title: "Approve and send", style: "default", choice: "approve_and_send" },
+  { title: msg("Keep editing"), style: "cancel", choice: "keep_editing" },
+  { title: msg("Just send"), style: "default", choice: "just_send" },
+  { title: msg("Approve and send"), style: "default", choice: "approve_and_send" },
 ] as const;
+export const askFirstActions = (resolve: M = mSource) =>
+  ASK_FIRST_ACTIONS.map((action) => ({ ...action, title: resolve(action.title) }));
 export const askFirstChoice = (i: number) => ASK_FIRST_ACTIONS[i]?.choice ?? "keep_editing";
-const UNCONFIRMED =
-  "Could not confirm whether this was recorded. Your text was kept here; reconnect to check the proposal's status.";
+const UNCONFIRMED = msg(
+  "Could not confirm whether this was recorded. Your text was kept here; reconnect to check the proposal's status.",
+);
 const iso = (d: DateTime.Utc | null | undefined) => (d ? DateTime.formatIso(d) : null);
 export function selectListeningCards(p: ThreadStructure | null | undefined) {
   if (!p) return [];
@@ -56,6 +59,7 @@ export const deriveBanner = (i: ComposerInput) =>
     ? null
     : PR.deriveProposalComposerBanner(i);
 export function planProposalSend(i: ComposerInput & { mode: SendMode; skipAsk?: boolean }) {
+  const resolve = i.resolve ?? mSource;
   const b = deriveBanner(i);
   const block = (message: string) => ({ kind: "block" as const, message });
   const send = (r: ReplyPayload | undefined, waitForSession: boolean) => ({
@@ -63,11 +67,11 @@ export function planProposalSend(i: ComposerInput & { mode: SendMode; skipAsk?: 
     options: { ...(r ? { proposalReply: r } : {}), waitForSession },
   });
   if (i.mode === "approve_and_send") {
-    if (!i.isConnected) return block("Reconnect to approve and send.");
+    if (!i.isConnected) return block(resolve(msg("Reconnect to approve and send.")));
     const s = b?.showApproveAndSend && b.listeningCards.length === 1 ? b.listeningCards[0] : null;
     return s
       ? send({ cardIds: b!.attachCardIds, approveCardId: s.turnItemId }, false)
-      : block(b?.blockedReason ?? CANNOT_APPROVE);
+      : block(b?.blockedReason ?? resolve(CANNOT_APPROVE));
   }
   if (b?.blocksSend) return block(b.blockedReason ?? b.label);
   if (!i.skipAsk && b?.askFirst && b.listeningCards.length === 1) {
@@ -81,11 +85,13 @@ export function resolveSendOutcome<A, E>(
   r: RT.AtomCommandResult<A, E> | null,
   reply: ReplyPayload | undefined,
   fmt: (r: Extract<RT.AtomCommandResult<A, E>, { _tag: "Failure" }>) => string,
+  resolve: M = mSource,
 ) {
-  if (!r) return { kind: "failed" as const, message: "This thread is still loading." };
+  if (!r)
+    return { kind: "failed" as const, message: resolve(msg("This thread is still loading.")) };
   if (r._tag === "Success") return { kind: "sent" as const };
   if (reply && RT.isAtomCommandOutcomeUnknown(r))
-    return { kind: "unconfirmed" as const, cardIds: reply.cardIds, message: UNCONFIRMED };
+    return { kind: "unconfirmed" as const, cardIds: reply.cardIds, message: resolve(UNCONFIRMED) };
   return { kind: "failed" as const, message: fmt(r) };
 }
 export const hasPendingCards = (ids: readonly TurnItemId[] | null, target: readonly TurnItemId[]) =>

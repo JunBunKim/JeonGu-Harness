@@ -1,9 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import { evaluateClaudeSafetyFloor } from "./claudeSafetyFloor.mjs";
 import { runJeonGuMigrations } from "./JeonGuMigrations.ts";
 import * as RP from "./workflowRolePolicy.ts";
@@ -36,6 +37,30 @@ describe("workflowRolePolicy", () => {
       const empty = RP.intersectRolePolicies({ writeRoots: ["drafts"] }, { writeRoots: ["x"] });
       assert.deepStrictEqual(empty, { writeRoots: [] });
     }).pipe(Effect.provide(storeLayer)),
+  );
+
+  it.effect("reads policies beside the writer, except to confirm an immutable bind", () =>
+    Effect.gen(function* () {
+      const store = yield* RP.WorkflowRolePolicyStore;
+      const threadId = ThreadId.make("t:routing");
+      const { queries, trace } = traceSqlRouting();
+      yield* trace(store.bindImmutable(threadId, { readOnly: true }));
+      assert.deepStrictEqual(
+        queries.splice(0).map(({ connection }) => connection),
+        ["writer", "writer"],
+      );
+      assert.deepStrictEqual(yield* trace(store.get(threadId)), { readOnly: true });
+      yield* trace(store.getConsultation(threadId));
+      yield* trace(store.listConsultations(ProjectId.make("p:routing")));
+      assert.deepStrictEqual(
+        queries.map(({ connection }) => connection),
+        ["reader", "reader", "reader"],
+      );
+    }).pipe(
+      Effect.provide(
+        RP.WorkflowRolePolicyStore.layer.pipe(Layer.provideMerge(layerReaderDatabase)),
+      ),
+    ),
   );
 
   it("enforces readOnly, disallowedTools, and writeRoots in evaluateClaudeSafetyFloor", () => {

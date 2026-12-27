@@ -42,6 +42,7 @@ interface ComposerResumeInput {
     runtimeMode: RuntimeMode;
     interactionMode: ProviderInteractionMode;
   }) => Promise<AtomCommandResult<void, unknown>>;
+  readonly saveInteractionMode: () => Promise<AtomCommandResult<void, unknown>>;
   readonly clearUsageLimitsFor: ReturnType<typeof useUsageLimitsPanel>["clearFor"];
   readonly scrollToEnd: ReturnType<typeof useTimelineFollow>["scrollToEnd"];
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
@@ -70,6 +71,7 @@ export function useComposerResume(input: ComposerResumeInput) {
     localCheckoutBranchMismatch,
     composerRef,
     persistThreadSettingsForNextTurn,
+    saveInteractionMode,
     clearUsageLimitsFor,
     scrollToEnd,
     setThreadError,
@@ -106,6 +108,8 @@ export function useComposerResume(input: ComposerResumeInput) {
     // Commands settle into a result, so this always runs.
     const resume = async () => {
       if (resumableRunId === null) {
+        const saved = await saveInteractionMode();
+        if (saved._tag === "Failure") return saved;
         return resumeThreadQueue({ environmentId, input: { threadId } });
       }
       // Read before the first await: the composer follows the route, so after the user switches

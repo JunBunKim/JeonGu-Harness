@@ -1,5 +1,5 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned mode control intentionally avoids upstream i18n JSON edits
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { PinIcon } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -20,24 +20,25 @@ const BANNERS = {
   interrogate: [
     "warning",
     "interrogate",
-    "Interrogate",
-    "Read-only planning. Switch to Guarded or Direct to edit.",
+    msg("Interrogate"),
+    msg("Read-only planning. Switch to Guarded or Direct to edit."),
   ],
   oneShot: [
     "outline",
     "direct-once",
-    "Direct · 1 turn",
-    "This turn only. Reverts to Guarded next turn. Pin to keep for this thread.",
+    msg("Direct · 1 turn"),
+    msg("This turn only. Reverts to Guarded next turn. Pin to keep for this thread."),
   ],
   direct: [
     "destructive",
     "direct-pinned",
-    "Direct · Pinned",
-    "Pinned for this thread. Fixed Safety Floor stays active.",
+    msg("Direct · Pinned"),
+    msg("Pinned for this thread. Fixed Safety Floor stays active."),
   ],
 } as const;
 
 export function JeonGuModeBadge({ mode }: { readonly mode: JeonGuComposerMode }) {
+  const m = useMessages();
   const stop = activeJeonGuModeStop(mode);
   if (stop === "guarded") return null;
   const [variant, id, label, detail] =
@@ -49,9 +50,9 @@ export function JeonGuModeBadge({ mode }: { readonly mode: JeonGuComposerMode })
   return (
     <div className="flex items-center gap-2 px-4 pt-2" data-jeongu-mode-banner={stop}>
       <Badge variant={variant} size="sm" data-jeongu-mode-badge={id}>
-        {label}
+        {m(label)}
       </Badge>
-      <span className="text-muted-foreground text-xs">{detail}</span>
+      <span className="text-muted-foreground text-xs">{m(detail)}</span>
     </div>
   );
 }
@@ -67,6 +68,8 @@ export function JeonGuModeControl({
   readonly disabled?: boolean;
   readonly onModeChange: (next: JeonGuComposerMode) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const activeStop = activeJeonGuModeStop(mode);
   const oneShot = isJeonGuOneShotActive(mode);
   const directPinned = isJeonGuDirectPinned(mode);
@@ -82,15 +85,15 @@ export function JeonGuModeControl({
     <ToggleGroupItem
       value="interrogate"
       disabled={disabled || interrogateDisabledReason !== null}
-      aria-label="Interrogate mode"
+      aria-label={gt`Interrogate mode`}
       data-jeongu-mode-stop="interrogate"
     >
-      Interrogate
+      <T>Interrogate</T>
     </ToggleGroupItem>
   );
   const pinTip = directPinned
-    ? "Pinned to Direct for this thread. Click to switch back to this turn only."
-    : "Pin Direct for this whole thread (currently this turn only).";
+    ? gt`Pinned to Direct for this thread. Click to switch back to this turn only.`
+    : gt`Pin Direct for this whole thread (currently this turn only).`;
   return (
     <div
       data-jeongu-mode-control="true"
@@ -104,13 +107,13 @@ export function JeonGuModeControl({
         size="segmented"
         value={[activeStop]}
         onValueChange={onStop}
-        aria-label="JeonGu execution mode"
+        aria-label={gt`JeonGu execution mode`}
       >
         {interrogateDisabledReason === null ? (
           interrogateItem
         ) : (
           <SharedTooltipTrigger
-            label={interrogateDisabledReason}
+            label={m(interrogateDisabledReason)}
             side="top"
             render={<span className="inline-flex" />}
           >
@@ -120,18 +123,18 @@ export function JeonGuModeControl({
         <ToggleGroupItem
           value="guarded"
           disabled={disabled}
-          aria-label="Guarded mode"
+          aria-label={gt`Guarded mode`}
           data-jeongu-mode-stop="guarded"
         >
-          Guarded
+          <T>Guarded</T>
         </ToggleGroupItem>
         <ToggleGroupItem
           value="direct"
           disabled={disabled}
-          aria-label="Direct mode (this turn only)"
+          aria-label={gt`Direct mode (this turn only)`}
           data-jeongu-mode-stop="direct"
         >
-          Direct
+          <T>Direct</T>
         </ToggleGroupItem>
       </ToggleGroup>
       {activeStop === "direct" ? (
@@ -144,7 +147,7 @@ export function JeonGuModeControl({
             onPressedChange={() => {
               if (!disabled) onModeChange(toggleJeonGuDirectPin(mode));
             }}
-            aria-label={directPinned ? "Unpin Direct mode" : "Pin Direct for whole thread"}
+            aria-label={directPinned ? gt`Unpin Direct mode` : gt`Pin Direct for whole thread`}
             data-jeongu-mode-pin="true"
           >
             <PinIcon className={directPinned ? "size-3.5 fill-current" : "size-3.5"} />

@@ -25,7 +25,6 @@ export function planClaudeSkillDispatch(
   skills: ReadonlyMap<string, ClaudeSkillTarget>,
   /** Mentions before this offset, such as inline handoff history, stay plain text. */
   mentionsFrom = 0,
-  options?: { readonly deferSkillFrontmatter?: boolean },
 ): ClaudeSkillDispatch | undefined {
   const mentions = [...prompt.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => {
     const name = match[2] ?? "";
@@ -37,26 +36,6 @@ export function planClaudeSkillDispatch(
   const last = mentions.at(-1);
   if (!last) {
     return undefined;
-  }
-
-  if (options?.deferSkillFrontmatter === true) {
-    // With `skills: []`, Claude rejects `/name` slash dispatch; keep `$name` inline
-    // and attach each skill's SKILL.md path once so Claude can Read it on demand.
-    const annotated = new Set<string>();
-    let annotatedPrompt = "";
-    let cursor = 0;
-    for (const mention of mentions) {
-      annotatedPrompt += `${prompt.slice(cursor, mention.start)}$${mention.name}`;
-      if (!annotated.has(mention.name)) {
-        annotatedPrompt += ` [The user invoked this skill. Follow the instructions at: ${mention.skill.path}]`;
-        annotated.add(mention.name);
-      }
-      cursor = mention.end;
-    }
-    return {
-      leadingText: undefined,
-      commandText: `${annotatedPrompt}${prompt.slice(cursor)}`.trimEnd(),
-    };
   }
 
   // Only the final skill gets native expansion. Earlier user-only skills need

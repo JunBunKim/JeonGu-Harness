@@ -1725,7 +1725,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
             const draftPath = python.drafts[name]?.draftPath;
             return ProposalGate.checkDraftBytes(
               Buffer.from(encoded, "base64"),
-              () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: "),
+              ProposalGate.sqlReviewLookup(sql),
               {
                 ...(draftPath === undefined ? {} : { draftPath }),
                 ...(capCutoff === undefined ? {} : { capCutoff }),
@@ -2173,15 +2173,18 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
         let compared = 0;
         yield* withFixtureDb(python.dbPath, (sql) =>
           Effect.gen(function* () {
-            const allRecords = yield* ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: ");
-            const cachedLookup = () => Effect.succeed(allRecords);
+            const lookup = ProposalGate.sqlReviewLookup(sql);
             for (const [name, spec] of Object.entries(fuzzDrafts)) {
               const encoded = typeof spec === "string" ? spec : spec.b64;
               const capCutoff = typeof spec === "string" ? undefined : spec.capCutoff;
               const py = python.drafts[name]!;
+              let reviews: ReadonlyArray<ProposalGate.ReviewRecord> = [];
               const ts = yield* ProposalGate.checkDraftBytes(
                 Buffer.from(encoded, "base64"),
-                cachedLookup,
+                (reviewed) =>
+                  lookup(reviewed).pipe(
+                    Effect.tap((records) => Effect.sync(() => void (reviews = records))),
+                  ),
                 {
                   ...(py.draftPath === undefined ? {} : { draftPath: py.draftPath }),
                   ...(capCutoff === undefined ? {} : { capCutoff }),
@@ -2196,7 +2199,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
                 `fuzz ${name}: summaryMessage`,
               );
               // ROADMAP V3 Override 6: JeonGu supersedes same-family no-verdict runs when a cross-family verdict exists.
-              const hasCrossVerdict = allRecords.some(
+              const hasCrossVerdict = reviews.some(
                 (r) =>
                   r.userText?.includes(`PROPOSAL_SHA256: ${ts.sha256}`) &&
                   ProposalGate.isCrossFamily(r) &&
@@ -2252,10 +2255,12 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
           work,
         );
         assert.isTrue(python.drafts.ready!.out!.startsWith("BLOCKED: DB_UNAVAILABLE"));
-        const result = yield* ProposalGate.checkDraftBytes(Buffer.from(draft("Ready")), () =>
-          withFixtureDb(dbPath, (sql) =>
-            ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: "),
-          ).pipe(Effect.mapError((cause) => new ProposalGate.ProposalGateDbError({ cause }))),
+        const result = yield* ProposalGate.checkDraftBytes(
+          Buffer.from(draft("Ready")),
+          (reviewed) =>
+            withFixtureDb(dbPath, (sql) => ProposalGate.sqlReviewLookup(sql)(reviewed)).pipe(
+              Effect.mapError((cause) => new ProposalGate.ProposalGateDbError({ cause })),
+            ),
         );
         assert.strictEqual(result.code, "DB_UNAVAILABLE");
         assert.strictEqual(result.exitCode, 2);
@@ -2351,7 +2356,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
         const tsResult = yield* withFixtureDb(pyLive.dbPath, (sql) =>
           ProposalGate.checkDraftBytes(
             Buffer.from(r3Text, "utf8"),
-            () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: "),
+            ProposalGate.sqlReviewLookup(sql),
             { draftPath: pyLive.drafts.r3!.draftPath },
           ),
         );
@@ -2592,7 +2597,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
           const ts = yield* withFixtureDb(py.dbPath, (sql) =>
             ProposalGate.checkDraftBytes(
               Buffer.from(r3, "utf8"),
-              () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: "),
+              ProposalGate.sqlReviewLookup(sql),
               { draftPath: py.drafts.r3!.draftPath },
             ),
           );
@@ -2658,7 +2663,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
           const ts = yield* withFixtureDb(py.dbPath, (sql) =>
             ProposalGate.checkDraftBytes(
               Buffer.from(r3, "utf8"),
-              () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: "),
+              ProposalGate.sqlReviewLookup(sql),
               { draftPath: py.drafts.r3!.draftPath },
             ),
           );
@@ -2768,7 +2773,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
             ([name, text, expectedCode]) =>
               ProposalGate.checkDraftBytes(
                 Buffer.from(text, "utf8"),
-                () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: "),
+                ProposalGate.sqlReviewLookup(sql),
                 { draftPath: py.drafts[name]!.draftPath },
               ).pipe(Effect.map((ts) => [name, expectedCode, ts] as const)),
           ),
@@ -2880,7 +2885,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
             ([name, text]) =>
               ProposalGate.checkDraftBytes(
                 Buffer.from(text, "utf8"),
-                () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: "),
+                ProposalGate.sqlReviewLookup(sql),
                 { draftPath: py.drafts[name]!.draftPath },
               ).pipe(Effect.map((ts) => [name, ts] as const)),
           ),
@@ -2938,7 +2943,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
           const ts = yield* withFixtureDb(py.dbPath, (sql) =>
             ProposalGate.checkDraftBytes(
               Buffer.from(r2, "utf8"),
-              () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: "),
+              ProposalGate.sqlReviewLookup(sql),
               { draftPath: py.drafts.r2!.draftPath },
             ),
           );
@@ -3002,11 +3007,9 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
         ]);
         const py = runPython({ db, drafts: { r3: b64(r3) } }, work);
         const ts = yield* withFixtureDb(py.dbPath, (sql) =>
-          ProposalGate.checkDraftBytes(
-            Buffer.from(r3, "utf8"),
-            () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: "),
-            { draftPath: py.drafts.r3!.draftPath },
-          ),
+          ProposalGate.checkDraftBytes(Buffer.from(r3, "utf8"), ProposalGate.sqlReviewLookup(sql), {
+            draftPath: py.drafts.r3!.draftPath,
+          }),
         );
         assert.strictEqual(ts.code, "TWO_ROUND_CAP_REACHED", label);
         assert.strictEqual(ts.exitCode, py.drafts.r3!.rc, label);
@@ -3116,7 +3119,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
 
         yield* withFixtureDb(py.dbPath, (sql) =>
           Effect.gen(function* () {
-            const lookup = () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: ");
+            const lookup = ProposalGate.sqlReviewLookup(sql);
             for (const [name, entry] of Object.entries(cases)) {
               const encoded = typeof entry.spec === "string" ? entry.spec : entry.spec.b64;
               const schemaCutoff =

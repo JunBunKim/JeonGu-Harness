@@ -1,8 +1,7 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import * as Atom from "effect/reactivity/Atom";
-import { useMessages } from "gt-react-native";
+import { msg, useMessages } from "gt-react-native";
 import { useContext } from "react";
 import { View } from "react-native";
 
@@ -44,11 +43,12 @@ function useBotComputers() {
 /** Opens the sheet below. Hidden while no connected computer has bots on. */
 export function StartBotMissionButton() {
   const navigation = useNavigation();
+  const m = useMessages();
   if (useBotComputers().size === 0) return null;
   return (
     <View className="px-5 pt-3">
       <Button
-        label="Start Bot mission"
+        label={m(msg("Start Bot mission"))}
         icon="plus"
         fullWidth
         onPress={() => navigation.navigate("BotMissionStart")}
@@ -93,15 +93,15 @@ export function BotMissionStartSheet() {
   const blocked =
     picked === undefined
       ? projects.length === 0
-        ? "No computer with Bots on has an open project."
-        : "Pick a project first."
+        ? m(msg("No computer with Bots on has an open project."))
+        : m(msg("Pick a project first."))
       : !canStart
-        ? "You don't have permission to start missions on this computer."
+        ? m(msg("You don't have permission to start missions on this computer."))
         : team.error !== null
           ? team.error
           : verification === null
-            ? "Checking the project's bot team…"
-            : botTeamProblem(verification);
+            ? m(msg("Checking the project's bot team…"))
+            : botTeamProblem(verification, m);
   const submit = async () => {
     const run = await startBotMission(registry, uuidv4, start, m);
     // Closed meanwhile: the run is in the Workflows list behind it.
@@ -112,10 +112,12 @@ export function BotMissionStartSheet() {
     <FitSheet
       avoidsKeyboard
       keyboardShouldPersistTaps="handled"
-      header={<SheetHeader title="Start Bot mission" onClose={() => navigation.goBack()} />}
+      header={
+        <SheetHeader title={m(msg("Start Bot mission"))} onClose={() => navigation.goBack()} />
+      }
       footer={
         <Button
-          label="Start mission"
+          label={m(msg("Start mission"))}
           tone="primary"
           fullWidth
           disabled={blocked !== null || draft.prompt.trim() === "" || draft.sending}
@@ -126,8 +128,8 @@ export function BotMissionStartSheet() {
     >
       <TextInput
         multiline
-        accessibilityLabel="What should the team do?"
-        placeholder="What should the team do?"
+        accessibilityLabel={m(msg("What should the team do?"))}
+        placeholder={m(msg("What should the team do?"))}
         className="max-h-48 min-h-24"
         textAlignVertical="top"
         value={draft.prompt}
@@ -142,15 +144,17 @@ export function BotMissionStartSheet() {
       <Text className="px-1 text-sm text-foreground-muted">
         {blocked ??
           (verification?.status === "accepted"
-            ? `Team: ${verification.settings.makers.map(({ name }) => name).join(", ")}`
+            ? m(
+                msg`Team: ${{ names: verification.settings.makers.map(({ name }) => name).join(", ") }}`,
+              )
             : null)}
       </Text>
       {/* A team can be accepted on another device while this is open. */}
       {picked === undefined || team.isPending || verification?.status === "accepted" ? null : (
-        <Button label="Check again" size="compact" onPress={team.refresh} />
+        <Button label={m(msg("Check again"))} size="compact" onPress={team.refresh} />
       )}
       {projects.length === 0 ? null : (
-        <ListSection title="Project" separated>
+        <ListSection title={m(msg("Project"))} separated>
           {projects.map((project) => (
             <ListChoiceRow
               key={`${project.environmentId}:${project.id}`}

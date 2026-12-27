@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
 import {
@@ -17,7 +16,7 @@ import type {
 import type { ProposalCardAnswerInput } from "@t3tools/contracts/proposalCard";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Atom from "effect/reactivity/Atom";
-import { useMessages } from "gt-react-native";
+import { msg, useMessages } from "gt-react-native";
 import { useContext, useEffect, useEffectEvent } from "react";
 import { Pressable, View } from "react-native";
 
@@ -75,17 +74,20 @@ function ProposalCardContent(props: ProposalCardProps) {
     serverEnvironment.answerProposalCard.permissionAtom(environmentId),
   );
   const isInherited = props.projectedItem.visibility === "inherited";
-  const display = resolveProposalCardDisplay({
-    card,
-    isInherited,
-    serverSupportsTypedReplies: useAtomValue(
-      serverEnvironment.configValueAtom(environmentId),
-      (config) => config?.proposalTypedReplies === true,
-    ),
-    isConnected,
-    canOperate,
-    formatTime: props.formatTime,
-  });
+  const display = resolveProposalCardDisplay(
+    {
+      card,
+      isInherited,
+      serverSupportsTypedReplies: useAtomValue(
+        serverEnvironment.configValueAtom(environmentId),
+        (config) => config?.proposalTypedReplies === true,
+      ),
+      isConnected,
+      canOperate,
+      formatTime: props.formatTime,
+    },
+    m,
+  );
   const stateAtom = answerStateAtom(`${environmentId}:${turnItemId}`);
   const { submitting, error, note } = useAtomValue(stateAtom);
   const setState = (next: Partial<typeof IDLE>) =>
@@ -144,15 +146,20 @@ function ProposalCardContent(props: ProposalCardProps) {
       <View className="gap-2">
         <TextInput
           multiline
-          accessibilityLabel="What should change?"
-          placeholder="What should change?"
+          accessibilityLabel={m(msg("What should change?"))}
+          placeholder={m(msg("What should change?"))}
           className="max-h-40"
           value={note}
           onChangeText={(next) => setState({ note: next })}
           editable={!submitting}
         />
-        <Button label="Send" tone="primary" disabled={!ready} onPress={press("request_changes")} />
-        <Button label="Cancel" tone="text" disabled={submitting} onPress={reset} />
+        <Button
+          label={m(msg("Send"))}
+          tone="primary"
+          disabled={!ready}
+          onPress={press("request_changes")}
+        />
+        <Button label={m(msg("Cancel"))} tone="text" disabled={submitting} onPress={reset} />
       </View>
     );
 
@@ -180,7 +187,9 @@ function ProposalCardContent(props: ProposalCardProps) {
         {/* The card was answered elsewhere, or before the connection dropped. */}
         {isInherited || submitting || !note?.trim() ? null : (
           <>
-            <Text className="font-sans text-xs text-foreground-muted">Your note was not sent.</Text>
+            <Text className="font-sans text-xs text-foreground-muted">
+              {m(msg("Your note was not sent."))}
+            </Text>
             {noteEditor}
           </>
         )}
@@ -208,21 +217,21 @@ function ProposalCardContent(props: ProposalCardProps) {
         : (noteEditor ?? (
             <>
               <Button
-                label="Approve"
+                label={m(msg("Approve"))}
                 tone="primary"
                 fullWidth
                 disabled={!ready || !display.canApprove}
                 onPress={press("approve")}
               />
               <Button
-                label="Request changes"
+                label={m(msg("Request changes"))}
                 fullWidth
                 disabled={!ready}
                 onPress={() => setState({ note: "", error: null })}
               />
               {display.showClose ? (
                 <Button
-                  label="Close"
+                  label={m(msg("Close"))}
                   tone="text"
                   fullWidth
                   disabled={!ready}
@@ -238,8 +247,9 @@ function ProposalCardContent(props: ProposalCardProps) {
 /** Review status, links, "Where it works", the Summary, and the rest behind its own toggle. */
 function ProposalDetails(props: ProposalCardProps) {
   const { card, environmentId, renderMarkdown } = props;
-  const review = proposalGateStatus(card.gate);
-  const where = proposalWhereItWorks(card.gate);
+  const m = useMessages();
+  const review = proposalGateStatus(card.gate, m);
+  const where = proposalWhereItWorks(card.gate, m);
   const split = splitProposalSummary(card.body);
   const rest = split?.rest ?? card.body;
   const rowId = `proposal-full:${props.projectedItem.item.id}`;
@@ -275,7 +285,7 @@ function ProposalDetails(props: ProposalCardProps) {
       {rest.trim() === "" ? null : (
         <>
           <Button
-            label={open ? "Hide full proposal" : "Show full proposal"}
+            label={open ? m(msg("Hide full proposal")) : m(msg("Show full proposal"))}
             tone="text"
             size="compact"
             onPress={() => props.onToggleRow(rowId)}

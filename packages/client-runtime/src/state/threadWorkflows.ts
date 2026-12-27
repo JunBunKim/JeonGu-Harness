@@ -56,6 +56,8 @@ export interface ThreadQueueWorkflowState {
   readonly queuedRuns: ReadonlyArray<QueuedThreadRun>;
   readonly isHeld: boolean;
   readonly canPromoteToSteer: boolean;
+  /** A new message can join the active run. During a compaction only a promoted one gets through. */
+  readonly canSteer: boolean;
   /** The active run is a compaction, so promoting a queued message stops it instead of steering. */
   readonly promoteSkipsCompaction: boolean;
   readonly canSendNow: boolean;
@@ -171,10 +173,25 @@ export function runStopRequested(
   );
 }
 
+/** In Interrogate the server queues a message instead of adding it to a turn that can edit. */
+function interrogateHoldsMessages(
+  projection: Pick<Projection, "runs" | "attempts">,
+  runId: Run["id"],
+  interactionMode: Projection["thread"]["interactionMode"],
+): boolean {
+  if (interactionMode !== "plan") return false;
+  const run = projection.runs.find((candidate) => candidate.id === runId);
+  // A turn keeps the mode it started in. One still starting has recorded none, so it holds too.
+  const attempt = projection.attempts.find((candidate) => candidate.id === run?.activeAttemptId);
+  return attempt?.startedModes?.interactionMode !== "plan";
+}
+
 interface ThreadSteerInput {
   readonly compactCommandIsActive: boolean;
   readonly compactionRunning: boolean;
   readonly activeRunId: Run["id"] | null | undefined;
+  /** The mode a send would save first. Defaults to the thread's saved mode. */
+  readonly interactionMode?: Projection["thread"]["interactionMode"];
 }
 
 export function threadCanSteer(projection: Projection | null, input: ThreadSteerInput): boolean;
@@ -190,6 +207,17 @@ export function threadCanSteer(
   const turns = projection && resolveThreadProviderSession(projection)?.capabilities.turns;
   // A steer submitted before the session attaches can wait for its provider turn.
   if (turns && !supportsSteering(turns)) return false;
+  if (
+    projection &&
+    input.activeRunId != null &&
+    interrogateHoldsMessages(
+      projection,
+      input.activeRunId,
+      input.interactionMode ?? projection.thread.interactionMode,
+    )
+  ) {
+    return false;
+  }
   const turnItems = projection?.turnItems;
   if (
     input.stopRequested ??
@@ -249,11 +277,13 @@ export function getUserQueuedThreadRuns(
 export function deriveThreadQueueWorkflowState(
   projection: Projection,
   resolve: M = mSource,
+  /** The mode "Send now" would save first. */
+  interactionMode = projection.thread.interactionMode,
 ): ThreadQueueWorkflowState {
   const activeRun = resolveActiveThreadRun(projection);
   const session = resolveThreadProviderSession(projection, activeRun);
   const capabilities = session?.capabilities.turns;
-  const canSteer = capabilities !== undefined && supportsSteering(capabilities);
+  const supportsSteer = capabilities !== undefined && supportsSteering(capabilities);
   const activeMessage =
     activeRun === null
       ? undefined
@@ -266,6 +296,12 @@ export function deriveThreadQueueWorkflowState(
     projection.providerTurns.some(
       (turn) => turn.runAttemptId === activeRun.activeAttemptId && turn.status === "running",
     );
+  const joinsActiveRun =
+    activeRun !== null &&
+    !interrogateHoldsMessages(projection, activeRun.id, interactionMode) &&
+    (((activeRun.status === "preparing" || activeRun.status === "starting") &&
+      (capabilities === undefined || supportsSteer)) ||
+      (hasSteerableProviderTurn && supportsSteer));
   const stopRequested = runStopRequested(projection, activeRun?.id) && !promoteSkipsCompaction;
   const queuedRuns = copySorted(
     getUserQueuedThreadRuns(projection),
@@ -295,11 +331,8 @@ export function deriveThreadQueueWorkflowState(
       activeRun === null &&
       projection.thread.archivedAt == null &&
       projection.thread.deletedAt == null,
-    canPromoteToSteer:
-      promoteSkipsCompaction ||
-      ((activeRun?.status === "preparing" || activeRun?.status === "starting") &&
-        (capabilities === undefined || canSteer)) ||
-      (hasSteerableProviderTurn && canSteer),
+    canPromoteToSteer: promoteSkipsCompaction || joinsActiveRun,
+    canSteer: joinsActiveRun && !promoteSkipsCompaction,
     promoteSkipsCompaction,
   };
 }

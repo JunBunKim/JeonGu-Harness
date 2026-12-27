@@ -1,29 +1,26 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type HostResourcesReading,
   type HostStorageSummary,
   percentOf,
   summarizeHostStorage,
 } from "@t3tools/client-runtime/host-storage";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type {
-  HostPressureLevel,
-  HostResourcesSnapshot,
-} from "@t3tools/contracts/resourceTelemetry";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type { HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, plural, part } from "gt-react";
-import { use, useState, useSyncExternalStore } from "react";
+import { use, useSyncExternalStore } from "react";
 
 import { formatBytes } from "../../lib/formatBytes";
-import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
+import { environmentHostPressureAtom } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { HiddenThreadContext } from "./backgroundThread";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { UsageRow, type UsageTone } from "./ThreadDetailsUsage";
 
-const IDLE_HOST_RESOURCES_ATOM = Atom.make(
-  AsyncResult.initial<HostResourcesSnapshot, never>(),
-).pipe(Atom.withLabel("thread-details:machine-load:idle"));
+const IDLE_READING_ATOM = Atom.make<HostResourcesReading | null>(null).pipe(
+  Atom.withLabel("thread-details:machine-load:idle"),
+);
 
 function subscribeDocumentVisibility(onStoreChange: () => void): () => void {
   if (typeof document === "undefined") return () => {};
@@ -163,25 +160,14 @@ export function ThreadDetailsMachineLoad({
     readServerDocumentVisible,
   );
   const pollingActive = !hiddenThread && documentVisible;
-  const result = useAtomValue(
-    pollingActive
-      ? serverEnvironment.liveHostResources({ environmentId, input: {} })
-      : IDLE_HOST_RESOURCES_ATOM,
+  const reading = useAtomValue(
+    pollingActive ? serverEnvironment.liveHostResourcesReading(environmentId) : IDLE_READING_ATOM,
   );
   const pressure = useAtomValue(environmentHostPressureAtom, (pressures) =>
     pressures.get(environmentId),
   );
-  const connected = useAtomValue(
-    environmentPresentations.presentationsAtom,
-    (presentations) => presentations.get(environmentId)?.connection.phase === "connected",
-  );
-  // A reconnecting query keeps its last sample, also briefly after it reconnects. Live gauges
-  // stay hidden until a sample newer than the one held when the connection dropped arrives.
-  const sample = result._tag === "Success" ? result.value : null;
-  const [staleSample, setStaleSample] = useState<typeof sample>(null);
-  if (!connected && sample !== null && sample !== staleSample) setStaleSample(sample);
-  if (!connected || sample === null || sample === staleSample) return null;
-  const snapshot = sample;
+  if (reading === null) return null;
+  const { snapshot, stale } = reading;
   const usedMemory = snapshot.totalMemoryBytes - snapshot.availableMemoryBytes;
   const storage = summarizeHostStorage(snapshot);
   const cpuTone = toneOf(pressure?.cpu);
@@ -195,61 +181,76 @@ export function ThreadDetailsMachineLoad({
       data-thread-details-compact-rows
     >
       <div className="grid grid-cols-[auto_minmax(1.5rem,1fr)_auto] gap-x-3 text-xs">
-        <UsageRow
-          label={gt({ context: "machine load row label" })`CPU`}
-          fill={snapshot.cpuUtilization === null ? null : percentOf(snapshot.cpuUtilization)}
-          tone={cpuTone}
-          muted
-          value={
-            snapshot.cpuUtilization === null
-              ? gt`Unavailable`
-              : `${percentOf(snapshot.cpuUtilization)}%`
-          }
-          tooltip={
-            <span className="text-foreground">
-              {cpuTone === null
-                ? gt`${plural(
-                    { count: snapshot.cpuCount },
-                    {
-                      one: part`${{ count: snapshot.cpuCount }} CPU`,
-                      other: part`${{ count: snapshot.cpuCount }} CPUs`,
-                    },
-                  )}`
-                : gt`Some tasks are waiting for a free CPU.`}
-            </span>
-          }
-        />
-        <UsageRow
-          label={gt({ context: "machine load row label" })`Memory`}
-          fill={
-            snapshot.totalMemoryBytes > 0 ? percentOf(usedMemory / snapshot.totalMemoryBytes) : null
-          }
-          tone={toneOf(pressure?.memory)}
-          muted
-          value={`${formatBytes(usedMemory)} / ${formatBytes(snapshot.totalMemoryBytes)}`}
-          tooltip={
-            <span className="text-foreground">
-              {pressure?.memory === undefined || pressure.memory === "none"
-                ? gt`${{ available: formatBytes(snapshot.availableMemoryBytes) }} available`
-                : gt`Agents keep waiting while the system frees up memory.`}
-            </span>
-          }
-        />
-        {storage !== null ? (
+        <div className={stale ? "col-span-3 grid grid-cols-subgrid opacity-50" : "contents"}>
           <UsageRow
-            label={gt({ context: "machine load row label" })`Disk`}
-            fill={storage.primary.usedPercent}
-            tone={toneOf(pressure?.disk)}
+            label={gt({ context: "machine load row label" })`CPU`}
+            fill={snapshot.cpuUtilization === null ? null : percentOf(snapshot.cpuUtilization)}
+            tone={cpuTone}
             muted
-            value={`${formatBytes(storage.primary.usedBytes)} / ${formatBytes(storage.primary.totalBytes)}`}
-            ariaValue={gt`${{ used: formatBytes(storage.primary.usedBytes) }} of ${{ total: formatBytes(storage.primary.totalBytes) }} used, ${{ free: formatBytes(storage.primary.freeBytes) }} free`}
-            tooltip={
-              <DiskTooltip
-                storage={storage}
-                diskPressure={pressure?.disk}
-                pressureFreeBytes={pressure?.diskFreeBytes}
-              />
+            value={
+              snapshot.cpuUtilization === null
+                ? gt`Unavailable`
+                : `${percentOf(snapshot.cpuUtilization)}%`
             }
+            tooltip={
+              <span className="text-foreground">
+                {cpuTone === null
+                  ? gt`${plural(
+                      { count: snapshot.cpuCount },
+                      {
+                        one: part`${{ count: snapshot.cpuCount }} CPU`,
+                        other: part`${{ count: snapshot.cpuCount }} CPUs`,
+                      },
+                    )}`
+                  : gt`Some tasks are waiting for a free CPU.`}
+              </span>
+            }
+          />
+          <UsageRow
+            label={gt({ context: "machine load row label" })`Memory`}
+            fill={
+              snapshot.totalMemoryBytes > 0
+                ? percentOf(usedMemory / snapshot.totalMemoryBytes)
+                : null
+            }
+            tone={toneOf(pressure?.memory)}
+            muted
+            value={`${formatBytes(usedMemory)} / ${formatBytes(snapshot.totalMemoryBytes)}`}
+            tooltip={
+              <span className="text-foreground">
+                {pressure?.memory === undefined || pressure.memory === "none"
+                  ? gt`${{ available: formatBytes(snapshot.availableMemoryBytes) }} available`
+                  : gt`Agents keep waiting while the system frees up memory.`}
+              </span>
+            }
+          />
+          {storage !== null ? (
+            <UsageRow
+              label={gt({ context: "machine load row label" })`Disk`}
+              fill={storage.primary.usedPercent}
+              tone={toneOf(pressure?.disk)}
+              muted
+              value={`${formatBytes(storage.primary.usedBytes)} / ${formatBytes(storage.primary.totalBytes)}`}
+              ariaValue={gt`${{ used: formatBytes(storage.primary.usedBytes) }} of ${{ total: formatBytes(storage.primary.totalBytes) }} used, ${{ free: formatBytes(storage.primary.freeBytes) }} free`}
+              tooltip={
+                <DiskTooltip
+                  storage={storage}
+                  diskPressure={pressure?.disk}
+                  pressureFreeBytes={pressure?.diskFreeBytes}
+                />
+              }
+            />
+          ) : null}
+        </div>
+        {stale ? (
+          <UsageRow
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
+            label="Status"
+            fill={null}
+            tone={null}
+            value="Delayed · last reading"
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
+            tooltip="This machine is slow to answer. These are the last numbers it sent."
           />
         ) : null}
         {ioTone !== null ? (

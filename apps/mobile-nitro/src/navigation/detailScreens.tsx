@@ -286,8 +286,7 @@ export function detailScreens(m: MessageResolver) {
       <DetailStack.Screen
         name="BotMission"
         component={BotMissionScreen}
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md
-        options={{ title: "Start Bot mission" }}
+        options={{ title: m(msg("Start Bot mission")) }}
       />
       <DetailStack.Screen
         name="WorkflowRun"

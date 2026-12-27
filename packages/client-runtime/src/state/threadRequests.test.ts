@@ -29,6 +29,7 @@ import {
   type PendingThreadRequests,
   derivePendingThreadRequests,
   approvalTextParts,
+  approvalsAnsweredByText,
   declinePendingApprovals,
   sendApprovalFeedback,
   makeThreadRequestsResolvedAnnouncer,
@@ -115,12 +116,44 @@ describe("declining approvals before sending", () => {
         { ...projection.runtimeRequests[0]!, id: second.requestId, kind: "command" },
       ],
       turnItems: [],
+      nodes: [],
+      attempts: [],
     });
     expect(await sendApprovalFeedback(pending.approvals[0]!, "  Safer please.  ", respond)).toBe(
       true,
     );
     expect(respond.mock.calls).toEqual([[approval.requestId, "decline", "Safer please."]]);
   });
+});
+
+it("lets text sent in Interrogate answer only the approvals of a turn that started in it", () => {
+  // Restarted in Interrogate, the Guarded run keeps the approval its first attempt asked for.
+  const asked = ["guarded", "interrogate", "unrecorded", "background"];
+  const { approvals } = derivePendingThreadRequests({
+    runtimeRequests: asked.map((id) => ({
+      ...projection.runtimeRequests[0]!,
+      id,
+      nodeId: id,
+      kind: "command",
+    })),
+    turnItems: [],
+    nodes: asked.map((id) => ({
+      id,
+      runId: id === "background" ? null : "run",
+      rootNodeId: `root-${id === "background" ? "interrogate" : id}`,
+    })),
+    attempts: [
+      { runId: "run", rootNodeId: "root-guarded", startedModes: { interactionMode: "default" } },
+      { runId: "run", rootNodeId: "root-unrecorded" },
+      { runId: "run", rootNodeId: "root-interrogate", startedModes: { interactionMode: "plan" } },
+    ],
+  } as never);
+  const answered = (mode: "default" | "plan", shown = approvals) =>
+    approvalsAnsweredByText(shown, mode).map(({ requestId }) => requestId);
+  expect(answered("default")).toEqual(asked);
+  // The card shows the Guarded approval, so text must not decline the one behind it.
+  expect(answered("plan")).toEqual([]);
+  expect(answered("plan", approvals.slice(1))).toEqual(["interrogate"]);
 });
 
 describe("pruning resolved user input drafts", () => {

@@ -1,13 +1,13 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import { useAtomValue } from "@effect/atom-react";
 import { makeRoomDrafts } from "@t3tools/client-runtime/state/jeongu-drafts";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { msg } from "gt-i18n";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { View } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
+import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { randomUUID } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { commandError } from "../../state/forge.ts";
@@ -31,6 +31,7 @@ const missionDrafts = makeRoomDrafts(() => memoryOnly, randomUUID);
 
 /** Starts a mission for a project's accepted bot team, then shows its run. */
 export function BotMissionScreen() {
+  const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const projects = useAtomValue(botMissionProjectsAtom);
   const canStart = useAtomValue(canStartBotMissionAtom);
@@ -65,7 +66,7 @@ export function BotMissionScreen() {
         navigation.replace("WorkflowRun", {
           environmentId,
           runId: result.value.runId,
-          title: "Bot mission",
+          title: mNow(msg("Bot mission")),
         });
       return;
     }
@@ -80,19 +81,27 @@ export function BotMissionScreen() {
       {projects.length === 0 ? (
         <Note key="none">
           {canStart
-            ? "There is no project to start a mission in. Add one on a computer with Bots on first."
-            : "No connected computer can start a Bot mission. Bots must be on there, in Settings → Labs → Bots."}
+            ? m(
+                msg(
+                  "There is no project to start a mission in. Add one on a computer with Bots on first.",
+                ),
+              )
+            : m(
+                msg(
+                  "No connected computer can start a Bot mission. Bots must be on there, in Settings → Labs → Bots.",
+                ),
+              )}
         </Note>
       ) : (
         <GroupedSection key="project">
           <ValueRow
-            label="Project"
-            value={project?.title ?? "Choose project"}
+            label={m(msg("Project"))}
+            value={project?.title ?? m(msg("Choose project"))}
             chevron="down"
             disabled={startingKey !== null}
             menu={
               <MenuOverlay
-                accessibilityTitle="Choose project"
+                accessibilityTitle={m(msg("Choose project"))}
                 items={projects.map(({ key, label }) => ({
                   id: key,
                   title: label,
@@ -139,23 +148,31 @@ function MissionForm(props: {
         {failed !== null ? (
           <>
             <Note tone="danger">{failed}</Note>
-            <Button tone="text" label="Retry" onPress={() => appAtomRegistry.refresh(teamAtom)} />
+            <Button
+              tone="text"
+              label={m(msg("Retry"))}
+              onPress={() => appAtomRegistry.refresh(teamAtom)}
+            />
           </>
         ) : team === undefined ? (
-          <Note>Checking its bot team…</Note>
+          <Note>{m(msg("Checking its bot team…"))}</Note>
         ) : team.status === "accepted" ? (
-          <Note>{`Bots: ${team.settings.makers.map(({ name }) => name).join(", ")}`}</Note>
+          <Note>
+            {m(msg`Bots: ${{ names: team.settings.makers.map(({ name }) => name).join(", ") }}`)}
+          </Note>
         ) : (
           <Note tone="danger">
             {team.status === "none"
-              ? "This project has no accepted bot team. Accept one in a setup chat first."
-              : `The bot team changed since it was accepted. Review it in a setup chat. ${team.reasons.join(" ")}`}
+              ? m(msg("This project has no accepted bot team. Accept one in a setup chat first."))
+              : m(
+                  msg`The bot team changed since it was accepted. Review it in a setup chat. ${{ reasons: team.reasons.join(" ") }}`,
+                )}
           </Note>
         )}
       </View>
       <GroupedSection>
         <FieldRow
-          placeholder="What should the team do?"
+          placeholder={m(msg("What should the team do?"))}
           defaultValue={text}
           multiline
           disabled={props.starting}
@@ -164,7 +181,7 @@ function MissionForm(props: {
       </GroupedSection>
       {props.error === null ? null : <Note tone="danger">{props.error}</Note>}
       <Button
-        label={props.starting ? "Starting…" : "Start mission"}
+        label={props.starting ? m(msg("Starting…")) : m(msg("Start mission"))}
         tone="primary"
         fullWidth
         disabled={props.starting || !accepted || text.trim() === ""}

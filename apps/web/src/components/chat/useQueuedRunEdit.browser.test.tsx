@@ -5,6 +5,7 @@ import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useImperativeHandle, useLayoutEffect, useRef, type RefObject } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -379,7 +380,13 @@ describe("useQueuedRunEdit", () => {
       ]);
       await using _screen = await render(view(THREAD_A, "queued", hook));
       await beginChangedEdit(hook);
-      await act(() => requireHook(hook).saveEdit(savedContent("changed"), () => {}, submission));
+      await act(() =>
+        requireHook(hook).saveEdit(savedContent("changed"), () => {}, {
+          ...submission,
+          interactionMode: "default",
+          saveInteractionMode: async () => AsyncResult.success(undefined),
+        }),
+      );
       expect(mocks.editQueuedRun).toHaveBeenCalledOnce();
       if (!submission.steers) {
         expect(mocks.promoteQueuedRun).not.toHaveBeenCalled();

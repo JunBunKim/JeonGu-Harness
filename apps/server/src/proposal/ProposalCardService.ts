@@ -26,6 +26,8 @@ import {
   type ProposalCardRefreshResult,
   type StaleProposalCard,
 } from "@t3tools/contracts/proposalCard";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { readProposalReply } from "@t3tools/shared/proposalReply";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -165,8 +167,9 @@ const make = Effect.gen(function* () {
   const pathService = yield* Path.Path;
   // Serialize concurrent propose calls across duplicate lookup through card persistence.
   const proposing = yield* Semaphore.make(1);
-  // One answer at a time, from the live check through recording it.
-  const answering = yield* Semaphore.make(1);
+  // One answer at a time in a thread, from the live check through recording it. Dispatching takes
+  // the thread's command lock inside this one, so the two must stay separate.
+  const answering = yield* KeyedLock.make<ThreadId>();
   /** Closed cards are left out: showing the same text again is how a close is undone. */
   const findExistingCardsBySha = (sha256: string) =>
     sql<{
@@ -184,8 +187,7 @@ const make = Effect.gen(function* () {
         AND json_extract(payload_json, '$.proposalCard.decision') IS NOT 'closed'
       ORDER BY turn_item_id ASC
     `;
-  const lookup: ProposalGate.ReviewLookup = () =>
-    ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: ");
+  const lookup = ProposalGate.sqlReviewLookup(sql);
   const allowSameFamily = () =>
     serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.proposalReviewPolicy === "fresh-context"),
@@ -380,7 +382,8 @@ const make = Effect.gen(function* () {
   const refresh = Effect.fn("ProposalCardService.refresh")(function* (
     input: ProposalCardRefreshInput,
   ) {
-    return yield* answering.withPermit(
+    return yield* answering.withLock(
+      input.threadId,
       Effect.gen(function* () {
         const { card, target } = yield* loadCard(input);
         if (card.decision !== "pending") return { gateCode: card.gate.code };
@@ -412,7 +415,8 @@ const make = Effect.gen(function* () {
     // The card's id in it keeps a press from replaying the receipt of any other command.
     const press = input.commandId ?? (yield* random.uuidV7().pipe(Effect.orDie));
     const answerId = `proposal-answer:${input.turnItemId}:${press}`;
-    yield* answering.withPermit(
+    yield* answering.withLock(
+      input.threadId,
       Effect.gen(function* () {
         const { card, target } = yield* loadCard(input);
         // A press sent again after a lost connection was already saved.
@@ -551,7 +555,7 @@ const make = Effect.gen(function* () {
       Effect.flatMap((sent) => (sent ? Effect.succeed(command) : readReply(command))),
       Effect.flatMap(threads.dispatch),
       Effect.retry({ times: 1, while: cardsChanged }),
-      answering.withPermit,
+      (sending) => answering.withLock(command.threadId, sending),
     );
   });
 
@@ -610,7 +614,7 @@ const make = Effect.gen(function* () {
         AND json_extract(t.payload_json, '$.settledAt') IS NULL
         AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
       ORDER BY started_at DESC, c.turn_item_id ASC
-    `.pipe(Effect.mapError(loadFailed));
+    `.pipe(NodeSqliteClient.readOnly, Effect.mapError(loadFailed));
 
     if (cards.length === 0) return { items: [] };
 
@@ -664,7 +668,7 @@ const make = Effect.gen(function* () {
         AND u.type = 'user_message' AND json_valid(u.payload_json)
         AND (json_extract(u.payload_json, '$.threadId') IS NULL OR json_extract(u.payload_json, '$.threadId') = u.thread_id)
         AND (ur.run_id IS NULL OR ur.status <> 'rolled_back')
-    `.pipe(Effect.mapError(loadFailed));
+    `.pipe(NodeSqliteClient.readOnly, Effect.mapError(loadFailed));
 
     const maxHumanOrdinalByThread = new Map<string, number>();
     for (const row of replies) {

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
+import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import * as ProposalGate from "./ProposalGate.ts";
 
 const HASH_A = "a".repeat(64);
@@ -172,6 +173,62 @@ const scenario = <E>(setup: Effect.Effect<unknown, E, SqlClient.SqlClient>) =>
     yield* setup;
     return yield* status;
   }).pipe(Effect.provide(Sqlite.layerMemory));
+
+describe("sqlReviewLookup", () => {
+  it.effect("reads only the draft's lineage, with each review's whole brief, off the writer", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map((digit) => digit.repeat(64));
+      const hashLine = (hash: string | undefined) => `PROPOSAL_SHA256: ${hash}`;
+      const first = `${hashLine(a)}\nPROPOSAL_PATH: C:/x.md`;
+      yield* parent;
+      // One review thread was given two hashes, with an unhashed follow-up between them.
+      const reused = yield* child({ id: "reused", created: 10, brief: first });
+      yield* message("reused-3", reused, "reused-run", "user", at(14), { text: hashLine(b) });
+      yield* message("reused-2", reused, "reused-run", "user", at(12), { text: "Look again." });
+      const next = yield* child({
+        id: "next",
+        created: 16,
+        brief: `${hashLine(c)}\nPRIOR_${hashLine(b)}`,
+        reply: "VERDICT: ACCEPT",
+      });
+      // A child that never ran is no review, so it links nothing either.
+      const neverRan = "thread:delegated-task:never-ran";
+      yield* thread(neverRan, { createdAt: at(17), lineage: { parentThreadId: PARENT } });
+      yield* message("never-ran-brief", neverRan, null, "user", at(17), {
+        text: `${hashLine(c)}\nPRIOR_${hashLine(d)}`,
+      });
+      yield* child({ id: "beyond-it", created: 18, brief: hashLine(d) });
+
+      const { queries, trace } = traceSqlRouting();
+      const lookup = (sha256: string, path?: string) =>
+        trace(
+          ProposalGate.sqlReviewLookup(sql)({
+            sha256,
+            canonPath: ProposalGate.canonicalPathKey(path),
+          }),
+        ).pipe(
+          Effect.map((records) => records.map((record) => [record.threadId, record.userText])),
+        );
+      const lineage = [
+        [next, `${hashLine(c)}\nPRIOR_${hashLine(b)}`],
+        [reused, `${first}\nLook again.\n${hashLine(b)}`],
+      ];
+      assert.deepStrictEqual(yield* lookup(c!), lineage);
+      const alone = queries.length;
+      for (const id of ["old-1", "old-2", "old-3"]) {
+        yield* child({ id, created: 5, brief: `${hashLine(e)}\nPROPOSAL_PATH: C:/old.md` });
+      }
+      assert.deepStrictEqual(yield* lookup(c!), lineage);
+      assert.strictEqual(queries.length, alone * 2, "unrelated reviews add no reads");
+      // No review names this revision yet; its path finds the ones before it.
+      assert.deepStrictEqual(yield* lookup("f".repeat(64), "C:/x.md"), lineage);
+      assert.deepStrictEqual(yield* lookup("f".repeat(64), "C:/new.md"), []);
+      yield* trace(ProposalGate.turnReviewStatus(sql, PARENT));
+      assert.deepStrictEqual([...new Set(queries.map((query) => query.connection))], ["reader"]);
+    }).pipe(Effect.provide(layerReaderDatabase)),
+  );
+});
 
 describe("turnReviewStatus", () => {
   it.effect("2a: no review child this turn shows none", () =>
@@ -765,7 +822,7 @@ describe("turnReviewStatus", () => {
           payload_json: { model: "gemini-4-carbon" },
         });
 
-        const lookup = () => ProposalGate.reviewChildrenMatching(sql, "PROPOSAL_SHA256: ");
+        const lookup = ProposalGate.sqlReviewLookup(sql);
         const blocked = yield* ProposalGate.checkDraftText(draftBody, lookup);
         assert.strictEqual(blocked.ok, false);
         assert.strictEqual(blocked.code, "MODEL_MISMATCH");
