@@ -18,6 +18,7 @@ import {
   linkedThreadSurface,
   type LinkedThreadSurface,
 } from "./linkedThreadSurface";
+import { isProjectFolderRef } from "./projectFolderRef";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
 import type { ChatFileAttachment } from "./types";
 
@@ -1905,7 +1906,8 @@ useRightPanelStore.subscribe((next, previous) => {
     if (revision === previous.closeRevisionByThreadKey[threadKey]) continue;
     if (isBotsPanelKey(threadKey)) continue;
     const threadRef = parseScopedThreadKey(threadKey);
-    if (!threadRef) continue;
+    // Reopening a view goes to its thread, which a project folder does not have.
+    if (!threadRef || isProjectFolderRef(threadRef)) continue;
     const before = previous.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
     const after = next.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
     const removed = before.surfaces.filter(
