@@ -2,11 +2,7 @@ import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/threa
 import type { EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection as Projection } from "@t3tools/contracts/orchestrationV2";
-import type {
-  WorkflowEnforcementStatus,
-  WorkflowEnforcementTier,
-  WorkflowQuestion,
-} from "@t3tools/contracts/workflow";
+import type { WorkflowEnforcementTier, WorkflowQuestion } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { type M, mSource, msg } from "gt-react";
 
@@ -173,18 +169,6 @@ export function formatDirectModeRoomNote(
       : `Owner exited direct mode with @${botId}: `;
   const avail = Math.max(32, MAX_ROOM_NOTE_CHARS - prefix.length);
   return `${prefix}${clean.length <= avail ? clean : `${clean.slice(0, avail - 1)}…`}`;
-}
-
-export function buildEnforcementPolicyTags(
-  enf: WorkflowEnforcementStatus,
-  resolve: M = mSource,
-): string[] {
-  return [
-    ...(enf.readOnly ? ["readOnly"] : []),
-    ...enf.writeRoots.map((w) => `writeRoot: ${w}`),
-    ...enf.disallowedTools.map((tool) => resolve(msg`disallowed: ${{ tool }}`)),
-    ...(!enf.allowWorkflowControl ? [resolve(msg("no workflow control"))] : []),
-  ];
 }
 
 type Checkout = { readonly environmentId: string; readonly workspaceRoot: string };

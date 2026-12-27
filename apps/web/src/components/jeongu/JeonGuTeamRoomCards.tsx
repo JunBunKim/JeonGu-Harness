@@ -1,3 +1,4 @@
+import { projectTileMonogram, type Bot } from "@t3tools/client-runtime/bot-team";
 import {
   readWorkflowQuestion,
   workflowCoordinatorReply,
@@ -10,13 +11,12 @@ import { useState, type ReactNode, type ReactElement } from "react";
 import { observeIntersection } from "../../lib/observeIntersection";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import type { Bot } from "../team/team.logic";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import * as Review from "../workflows/reviewCard.logic";
 import type { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
 import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
-import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
+import { scopeAccent } from "./jeonguScopeRail.logic";
 
 const pill = "max-w-full rounded-xl wrap-anywhere bg-muted px-3 py-1";
 const row = "flex flex-wrap items-center gap-1.5";

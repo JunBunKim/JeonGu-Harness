@@ -96,18 +96,8 @@ describe("jeonguBotsHome.logic", () => {
     );
   });
 
-  it("scopes runs, filters project threads across handoffs, and skips parked threads on next", () => {
+  it("filters project threads across handoffs, and skips parked threads on next", () => {
     const [T, SN] = ["2026-12-20T00:00:00Z", { snoozedUntil: "2099-01-01T00:00:00Z" }];
-    const sc = Home.scopeWorkflowsToWorkspace(
-      [
-        { runId: "m", tags: ["project:C:/Work/IG/"] },
-        { runId: "u", tags: [] },
-        { runId: "o", tags: ["project:C:/Work/Shorts"] },
-      ] as never,
-      [{ runId: "m" }, { runId: "u" }, { runId: "o" }] as never,
-      "c:\\work\\ig",
-    );
-    expect([sc.runs.map((r) => r.runId), sc.questions.map((q) => q.runId)]).toEqual([["m"], ["m"]]);
     const th = (id: string, environmentId: EnvironmentId, projectId: string, x = {}) => ({
       id,
       environmentId,

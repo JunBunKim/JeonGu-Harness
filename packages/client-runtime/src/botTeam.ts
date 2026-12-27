@@ -1,4 +1,14 @@
-import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type {
+  WorkflowEnforcementStatus,
+  WorkflowQuestion,
+  WorkflowRun,
+} from "@t3tools/contracts/workflow";
+import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
+import { type M, mSource, msg } from "gt-i18n";
+
+import type { EnvironmentThreadState } from "./state/threadState.ts";
 
 /**
  * A bot of a project's team, as its `team/<id>/profile.json` describes it. The bot team workflows
@@ -205,4 +215,138 @@ export function sortTeam<T extends Pick<Bot, "id" | "primary" | "order">>(
     (a, b) =>
       Number(b.primary) - Number(a.primary) || a.order - b.order || a.id.localeCompare(b.id),
   );
+}
+
+/** The runs of the project in this folder, and the questions they ask. */
+export const scopeWorkflowsToWorkspace = (
+  runs: ReadonlyArray<WorkflowRun>,
+  questions: ReadonlyArray<WorkflowQuestion>,
+  workspaceRoot: string,
+) => {
+  const target = normPath(workspaceRoot);
+  const r = runs.filter((x) =>
+    (x.tags ?? []).some((t) => t.startsWith("project:") && normPath(t.slice(8)) === target),
+  );
+  const ids = new Set(r.map((x) => x.runId));
+  return { runs: r, questions: questions.filter((q) => ids.has(q.runId)) };
+};
+
+export const BOT_STATE_LABEL = {
+  waiting: msg({ context: "what a bot is doing: it waits on a person" })`Needs you`,
+  working: msg({ context: "what a bot is doing" })`Working`,
+  idle: msg({ context: "what a bot is doing" })`Idle`,
+} as const satisfies Record<TeamStateName, unknown>;
+
+/** What a bot is doing, or that its runs are not known. */
+export function botStateText(
+  p: { readonly status: TeamState | null; readonly runsFailed: boolean },
+  resolve: M = mSource,
+): string {
+  if (p.status !== null) return resolve(BOT_STATE_LABEL[p.status.state]);
+  return p.runsFailed
+    ? resolve(msg("Could not load its runs"))
+    : resolve(msg("Checking its runs…"));
+}
+
+export function buildEnforcementPolicyTags(
+  enf: WorkflowEnforcementStatus,
+  resolve: M = mSource,
+): string[] {
+  return [
+    ...(enf.readOnly ? ["readOnly"] : []),
+    ...enf.writeRoots.map((w) => `writeRoot: ${w}`),
+    ...enf.disallowedTools.map((tool) => resolve(msg`disallowed: ${{ tool }}`)),
+    ...(!enf.allowWorkflowControl ? [resolve(msg("no workflow control"))] : []),
+  ];
+}
+
+/** A project's or a bot's initials. */
+export function projectTileMonogram(displayName: string): string {
+  const words = displayName
+    .trim()
+    .split(/[\s/_-]+/u)
+    .map((w) => w.replace(/^[^\p{L}\p{N}]+/u, ""))
+    .filter(Boolean);
+  if (words.length >= 2)
+    return `${[...words[0]!][0] ?? ""}${[...words[1]!][0] ?? ""}`.toUpperCase();
+  return [...(words[0] ?? "")].slice(0, 2).join("").toUpperCase() || "?";
+}
+
+/**
+ * Whether bots can be shown from a computer. Bots need Workflows on: while it is off the server
+ * sends an empty run list, which would read as every bot being idle.
+ */
+export const hasBotsOn = (computer: {
+  readonly connection: { readonly phase: string };
+  readonly serverConfig: {
+    readonly settings: { readonly botsEnabled: boolean; readonly workflowsEnabled: boolean };
+  } | null;
+}): boolean =>
+  computer.connection.phase === "connected" &&
+  computer.serverConfig?.settings.botsEnabled === true &&
+  computer.serverConfig.settings.workflowsEnabled;
+
+export type BotThread = Pick<
+  OrchestrationV2ThreadProjection["thread"],
+  "projectId" | "archivedAt" | "deletedAt"
+>;
+
+/** What is known of the thread a bot's pointer names. Only `confirmed` may be opened or asked about. */
+export type BotThreadCheck =
+  | "unreadable"
+  | "none"
+  | "deleted"
+  | "other-project"
+  | "archived"
+  | "checking"
+  | "confirmed";
+
+export function checkBotThread(p: {
+  /** The bot may have a thread that `threadId` does not show. */
+  readonly pointerUnreadable: boolean;
+  readonly threadId: string | null;
+  readonly state: Pick<EnvironmentThreadState, "status" | "confirmed">;
+  readonly thread: BotThread | undefined;
+  readonly projectId: ProjectId;
+}): BotThreadCheck {
+  const { state, thread } = p;
+  if (p.pointerUnreadable) return "unreadable";
+  if (p.threadId === null) return "none";
+  if (state.status === "deleted" || thread?.deletedAt) return "deleted";
+  if (thread && thread.projectId !== p.projectId) return "other-project";
+  if (thread?.archivedAt) return "archived";
+  return thread && state.status === "live" && state.confirmed ? "confirmed" : "checking";
+}
+
+/** Why a bot's chat can't be opened, or null when it can. */
+export function botChatLock(
+  p: {
+    readonly connected: boolean;
+    /** The bot's files are being read again, so its pointer may be about to change. */
+    readonly refreshing: boolean;
+    readonly check: BotThreadCheck;
+    /** Reading the thread failed, so `checking` will not settle by itself. */
+    readonly failed: boolean;
+  },
+  resolve: M = mSource,
+): string | null {
+  if (!p.connected) return resolve(msg("This computer is offline."));
+  switch (p.check) {
+    case "unreadable":
+      return resolve(msg("Could not read which chat is this bot's."));
+    case "none":
+      return resolve(msg("No chat yet. This bot's first mission starts one."));
+    case "deleted":
+      return resolve(msg("This bot's chat no longer exists."));
+    case "other-project":
+      return resolve(msg("This bot's chat belongs to another project."));
+    case "archived":
+      return resolve(msg("This bot's chat is archived."));
+    case "checking":
+      return p.failed
+        ? resolve(msg("Could not check this bot's chat."))
+        : resolve(msg("Checking this bot's chat…"));
+    case "confirmed":
+      return p.refreshing ? resolve(msg("Checking this bot's chat…")) : null;
+  }
 }

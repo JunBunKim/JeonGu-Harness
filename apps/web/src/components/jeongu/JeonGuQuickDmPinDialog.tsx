@@ -1,3 +1,10 @@
+import {
+  isBotProfileProblem,
+  parseBotProfile,
+  projectTileMonogram,
+  sortTeam,
+} from "@t3tools/client-runtime/bot-team";
+import { listTeamFolders, type TeamPlace } from "@t3tools/client-runtime/state/bot-team";
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import { awaitAtomResult } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -15,8 +22,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
-import { isBotProfileProblem, parseBotProfile, sortTeam } from "../team/team.logic";
-import { LIVE_TEAM_FILES, listTeamFolders, type TeamPlace } from "../team/useProjectTeams";
+import { LIVE_TEAM_FILES } from "../team/useProjectTeams";
 import { Button } from "../ui/button";
 import {
   DialogAction,
@@ -29,7 +35,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import * as Home from "./jeonguBotsHome.logic";
-import { projectTileMonogram, scopeAccent } from "./jeonguScopeRail.logic";
+import { scopeAccent } from "./jeonguScopeRail.logic";
 import { SpecialistErrRow } from "./JeonGuSpecialistReadOnlyThread";
 import { useBotComputers } from "./useBotsEnabled";
 

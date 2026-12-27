@@ -1,14 +1,19 @@
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  botChatLock,
+  checkBotThread,
+  hasBotsOn,
   isBotProfileProblem,
   parseBotProfile,
   parseThreadPointer,
   sortTeam,
   teamState,
   type Bot,
-} from "./team.logic";
+} from "./botTeam.ts";
+import { botStatus, recentBotRuns } from "./state/botTeam.ts";
 
 const profile = {
   id: "coordinator",
@@ -349,5 +354,59 @@ describe("sortTeam", () => {
   it("puts the primary bot first, then the others by order", () => {
     const sorted = sortTeam([bot("b", false, 2), bot("a", false, 1), bot("coordinator", true, 5)]);
     expect(sorted.map((each) => each.id)).toEqual(["coordinator", "a", "b"]);
+  });
+});
+
+describe("a bot in one project", () => {
+  const reviewer = bot("reviewer", false, 1);
+  const here = "project:C:/Work/Site/";
+  const started = (each: WorkflowRun, startedAt: string): WorkflowRun => ({ ...each, startedAt });
+  const live = {
+    workflows: [],
+    runs: [
+      started(run("old", "completed", ["bot:reviewer", here]), "2026-12-08T10:00:00.000Z"),
+      started(run("new", "waiting", ["bot:reviewer", here]), "2026-12-08T12:00:00.000Z"),
+      run("other-bot", "running", ["now:maker", here]),
+      run("elsewhere", "running", ["now:reviewer", "project:C:/Work/Shorts"]),
+    ],
+    questions: [],
+  };
+
+  it("counts only the runs of its own folder", () => {
+    expect(botStatus(reviewer, live, "C:/Work/Shorts")).toEqual({ state: "working" });
+    expect(botStatus(reviewer, live, "c:\\work\\site")).toEqual({ state: "idle" });
+    const recent = recentBotRuns(reviewer, live, "c:\\work\\site");
+    expect(recent.map((node) => node.run.runId)).toEqual(["new", "old"]);
+  });
+
+  it("is never called idle without its runs, nor listed while Workflows is off", () => {
+    expect(botStatus(reviewer, null, "C:/Work/Site")).toBeNull();
+    const computer = (workflowsEnabled: boolean) => ({
+      connection: { phase: "connected" },
+      serverConfig: { settings: { botsEnabled: true, workflowsEnabled } },
+    });
+    expect([hasBotsOn(computer(true)), hasBotsOn(computer(false))]).toEqual([true, false]);
+  });
+
+  it("opens its chat only once the server confirms it, while the computer is connected", () => {
+    const projectId = ProjectId.make("site");
+    const thread = { projectId, archivedAt: null, deletedAt: null };
+    const lock = (confirmed: boolean, connected = true, refreshing = false) =>
+      botChatLock({
+        connected,
+        refreshing,
+        failed: false,
+        check: checkBotThread({
+          pointerUnreadable: false,
+          threadId: "chat",
+          state: { status: "live", confirmed },
+          thread,
+          projectId,
+        }),
+      });
+    expect(lock(true)).toBeNull();
+    expect(lock(false)).toMatch(/checking/i);
+    expect(lock(true, true, true)).toMatch(/checking/i);
+    expect(lock(true, false)).toMatch(/offline/i);
   });
 });

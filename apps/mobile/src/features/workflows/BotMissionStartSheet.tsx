@@ -1,5 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
+import { hasBotsOn } from "@t3tools/client-runtime/bot-team";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, useMessages } from "gt-react-native";
 import { useContext } from "react";
@@ -30,13 +31,9 @@ const notPermittedAtom = Atom.make(false);
 function useBotComputers() {
   const { environments } = useEnvironments();
   return new Map(
-    environments.flatMap(({ environmentId, label, connection, serverConfig }) =>
-      connection.phase === "connected" &&
-      serverConfig?.settings.botsEnabled === true &&
-      serverConfig.settings.workflowsEnabled
-        ? [[environmentId, label] as const]
-        : [],
-    ),
+    environments
+      .filter(hasBotsOn)
+      .map(({ environmentId, label }) => [environmentId, label] as const),
   );
 }
 
