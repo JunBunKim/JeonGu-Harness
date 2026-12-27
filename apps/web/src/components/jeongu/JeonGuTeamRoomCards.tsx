@@ -100,7 +100,7 @@ export const assignedBot = ({ tags }: WorkflowRun) =>
   (tags?.find((t) => t.startsWith("now:")) ?? tags?.find((t) => t.startsWith("bot:")))?.slice(4);
 
 const CHECK_VARIANT = { pass: "success", fail: "error", warn: "warning" } as const;
-const RUN_STATUS = {
+export const RUN_STATUS = {
   running: msg({ context: "workflow run status" })`Working`,
   waiting: msg({ context: "workflow run status" })`Waiting`,
   paused: msg({ context: "workflow run status" })`Paused`,

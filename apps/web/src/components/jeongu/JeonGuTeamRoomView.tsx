@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 Team Room defers gt-react translations until post-release
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentRpcQueryAtomFamily,
@@ -26,6 +25,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import * as Equal from "effect/Equal";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { type Msg, msg, T, useGT, useMessages } from "gt-react";
 import { AlertTriangleIcon, SendIcon } from "lucide-react";
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { connectionAtomRuntime } from "../../connection/runtime";
@@ -46,7 +46,7 @@ import * as Review from "../workflows/reviewCard.logic";
 import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
 import { WorkflowInbox } from "../workflows/WorkflowInbox";
 import type { WorkflowPaneTab } from "../workflows/workflowPane.logic";
-import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
+import { BOARD_COLUMN_LABEL, scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
 import type { BotPanelContext } from "./BotPanelTab";
 import { type BotDetailsTools, BotWorkspaceShell } from "./BotWorkspaceShell";
 import { BotTeamStatus } from "./JeonGuBotTeamStatus";
@@ -54,7 +54,7 @@ import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
 import { showBotRun } from "./jeonguPanelCoordination";
 import { JeonGuWorkspaceDetailsCard } from "./JeonGuWorkspaceDetailsCard";
 import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
-import { assignedBot, ReadyCard, RunCard, TeamHeading } from "./JeonGuTeamRoomCards";
+import { assignedBot, ReadyCard, RUN_STATUS, RunCard, TeamHeading } from "./JeonGuTeamRoomCards";
 import * as Room from "./jeonguTeamRoom.logic";
 import { roomDrafts, useJeonGuDraft } from "./useJeonGuDrafts";
 
@@ -118,16 +118,25 @@ const roomPagesAtom = Atom.family(
       return { queries, pages, merged, blocked: null };
     }),
 );
-const LENSES: ReadonlyArray<readonly [Room.ProjectBotLens, string]> = [
-  ["room", "Room"],
-  ["needs-you", "Needs You"],
-  ["board", "Board"],
-];
+const LENSES = [
+  ["room", msg({ context: "short tab name for the Team Room" })`Room`],
+  ["needs-you", msg({ context: "runs that wait for the user" })`Needs You`],
+  ["board", msg({ context: "a board of the project's runs" })`Board`],
+] as const;
+const BOARD_STATUS = {
+  ...RUN_STATUS,
+  running: msg({ context: "workflow run status" })`Running`,
+} as const;
+const STEP_STATUS = new Map<string, string | Msg>([
+  ["running", msg({ context: "workflow step status" })`running`],
+  ["completed", msg({ context: "workflow step status" })`completed`],
+  ["failed", msg({ context: "workflow step status" })`failed`],
+]);
 const ErrBar = (p: { err: string; onRetry: () => void }) => (
   <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
     <span>{p.err}</span>
     <Button size="xs" variant="outline" onClick={p.onRetry}>
-      Retry
+      <T>Retry</T>
     </Button>
   </div>
 );
@@ -148,6 +157,7 @@ function ProjectInbox({
   onShownRunChange: (runId: string | null) => void;
   onLens: OpenLens;
 }) {
+  const gt = useGT();
   const navigate = useNavigate();
   // A repeated sidebar link reloads the same history entry. Reselect without remounting drafts.
   const loadedAt = useRouterState({ select: (s) => s.loadedAt });
@@ -166,10 +176,10 @@ function ProjectInbox({
     <>
       {pausedRuns.length > 0 && (
         <section
-          aria-label="Paused runs"
+          aria-label={gt`Paused runs`}
           className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-warning/5 px-4 py-1.5"
         >
-          <Badge variant="warning">{pausedRuns.length} paused</Badge>
+          <Badge variant="warning">{gt`${{ count: pausedRuns.length }} paused`}</Badge>
           {pausedRuns.map((run) => (
             <Button
               key={run.runId}
@@ -226,24 +236,24 @@ function ProjectBoardCard({
   environmentId: EnvironmentId;
   onLens?: OpenLens | undefined;
 }) {
+  const m = useMessages();
   const question = onLens && node?.questions[0];
   const step = run.progress?.step;
+  const stepLabel = step && STEP_STATUS.get(step.status);
   const card = (
     <>
       <span className="line-clamp-2 text-sm font-medium break-words">
         {run.title || run.workflow}
       </span>
       <span className="flex flex-wrap items-center gap-2">
-        <Badge variant={onLens ? "warning" : "outline"}>
-          {run.status.charAt(0).toUpperCase() + run.status.slice(1)}
-        </Badge>
+        <Badge variant={onLens ? "warning" : "outline"}>{m(BOARD_STATUS[run.status])}</Badge>
       </span>
       {question && (
         <span className="line-clamp-2 break-words">{Room.roomQuestionTitle(question)}</span>
       )}
       {(step || run.detail) && (
         <span className="line-clamp-2 break-words text-muted-foreground">
-          {step ? `${step.name} · ${step.status}` : run.detail}
+          {step ? `${step.name} · ${stepLabel ? m(stepLabel) : step.status}` : run.detail}
         </span>
       )}
     </>
@@ -266,11 +276,11 @@ function ProjectBoardCard({
 const runAction = (run: WorkflowRun, env: EnvironmentId, open?: OpenLens) =>
   open ? (
     <Button size="xs" onClick={() => open("needs-you", run.runId)}>
-      Review &amp; Decide
+      <T>Review &amp; Decide</T>
     </Button>
   ) : (
     <Button size="xs" variant="outline" render={runLink(env, run.runId)}>
-      Open in Workflows
+      <T>Open in Workflows</T>
     </Button>
   );
 
@@ -289,6 +299,8 @@ function TeamRoomBody({
   initialRun: string | undefined;
   onLens: OpenLens;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, id: projectId, workspaceRoot } = member;
   const tag = Room.roomTagForWorkspace(workspaceRoot);
   const registry = useContext(RegistryContext);
@@ -391,7 +403,7 @@ function TeamRoomBody({
   const nodes = allWorkflowRunNodes(groupWorkflowRuns([], allRuns, allQs));
   const byId = new Map(nodes.map((n) => [n.run.runId, n]));
   const failure = blocked && !isPending && (
-    <ErrBar err={error || "Could not load older runs."} onRetry={refresh} />
+    <ErrBar err={error || gt`Could not load older runs.`} onRetry={refresh} />
   );
   const pageError = pageQueries.length === 1 && failure;
   const olderFooter =
@@ -407,7 +419,7 @@ function TeamRoomBody({
             }
             className="self-center"
           >
-            {isPending ? "Loading…" : "Load older runs"}
+            {isPending ? <T>Loading…</T> : <T>Load older runs</T>}
           </Button>
         );
   const sendingRef = useRef(false);
@@ -424,7 +436,7 @@ function TeamRoomBody({
     sendingRef.current = false;
     if (res._tag === "Failure") {
       const e = squashAtomCommandFailure(res);
-      const err = e instanceof Error && e.message ? e.message : "Could not start room run.";
+      const err = e instanceof Error && e.message ? e.message : gt`Could not start room run.`;
       accepted.refresh();
       return setComp({ sending: false, err });
     }
@@ -436,7 +448,8 @@ function TeamRoomBody({
   const bots = team.members.flatMap((m) => (m.kind === "bot" ? [m.bot] : []));
   const unreadable = team.members.flatMap((m) => (m.kind === "problem" ? [m.file] : []));
   const teamError =
-    team.error ?? (unreadable.length ? `Profile unreadable: ${unreadable.join(", ")}` : null);
+    team.error ??
+    (unreadable.length ? gt`Profile unreadable: ${{ files: unreadable.join(", ") }}` : null);
   const { isReviewCoverageInvalidated: stale } = useLiveReviewCoverage(environmentId);
   const [target, setTarget] = useState<Target>();
   const [inboxRunId, setInboxRunId] = useState<string | null>(null);
@@ -506,7 +519,9 @@ function TeamRoomBody({
         {pageError}
         {older.size > 0 && (
           <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-4 py-1.5">
-            <span className="shrink-0 text-xs text-muted-foreground">Older questions</span>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              <T>Older questions</T>
+            </span>
             {[...older.values()].map((q) => (
               <Button
                 key={q.runId}
@@ -553,24 +568,32 @@ function TeamRoomBody({
           {columns.map(([title, xs]) => (
             <section key={title} className="flex min-w-0 flex-col gap-2">
               <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {`${title} (${xs.length})`}
+                {`${m(BOARD_COLUMN_LABEL[title])} (${xs.length})`}
               </h2>
               {xs.length ? (
                 cards(xs, title === "Working" ? undefined : onLens)
               ) : (
-                <p className="text-xs text-muted-foreground">None.</p>
+                <p className="text-xs text-muted-foreground">
+                  <T context="no runs in this column">None.</T>
+                </p>
               )}
             </section>
           ))}
         </div>
         <details className="border-t pt-3">
-          <summary className="cursor-pointer text-xs font-semibold">Ended ({ended.length})</summary>
+          <summary className="cursor-pointer text-xs font-semibold">{gt`Ended (${{ count: ended.length }})`}</summary>
           <div className="mt-2 grid gap-3 @2xl:grid-cols-3">{cards(ended)}</div>
         </details>
         {olderFooter}
       </div>,
     );
   }
+  const holdText = [
+    holds.waitingCount > 0 && gt`${{ count: holds.waitingCount }} waiting on you`,
+    holds.pausedRuns.length > 0 && gt`${{ count: holds.pausedRuns.length }} paused`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const search = { project: projectKey, env: environmentId, root: workspaceRoot };
   const { sending } = comp;
   // Unknown while it loads: the server decides when a mission starts.
@@ -598,7 +621,9 @@ function TeamRoomBody({
         {room.runs.length ? (
           room.runs.map(mission)
         ) : isPending && !data ? (
-          <p className="text-xs text-muted-foreground">Loading runs…</p>
+          <p className="text-xs text-muted-foreground">
+            <T>Loading runs…</T>
+          </p>
         ) : (
           !pageError &&
           (bots.length > 0 || !teamError) &&
@@ -614,18 +639,18 @@ function TeamRoomBody({
         {olderFooter}
       </div>
       <div className="shrink-0 border-t px-4 py-3">
-        {holds.holdText && (
+        {holdText && (
           <ComposerBanner.Root detached variant="warning" role="alert" className="mb-2">
             <ComposerBanner.Row>
               <ComposerBanner.Icon>
                 <AlertTriangleIcon />
               </ComposerBanner.Icon>
               <ComposerBanner.Content>
-                <span className="truncate font-medium">{holds.holdText}</span>
+                <span className="truncate font-medium">{holdText}</span>
               </ComposerBanner.Content>
               <ComposerBanner.Actions>
                 <Button size="xs" variant="outline" onClick={() => onLens("needs-you")}>
-                  Needs You
+                  <T context="button that opens the runs that wait for the user">Needs You</T>
                 </Button>
               </ComposerBanner.Actions>
             </ComposerBanner.Row>
@@ -635,7 +660,7 @@ function TeamRoomBody({
           <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-xs">
             <span className="min-w-0 text-destructive wrap-anywhere">{comp.err}</span>
             <Button size="xs" variant="outline" render={setupLink}>
-              Open Setup
+              <T>Open Setup</T>
             </Button>
           </div>
         ) : (
@@ -646,7 +671,7 @@ function TeamRoomBody({
                 team={accepted}
                 action={
                   <Button size="xs" variant="outline" render={setupLink}>
-                    Review in Setup
+                    <T>Review in Setup</T>
                   </Button>
                 }
               />
@@ -655,15 +680,17 @@ function TeamRoomBody({
         )}
         {bots.length > 0 && (
           <div className="mb-2 flex items-center gap-1 overflow-x-auto text-xs">
-            <span className="shrink-0 text-muted-foreground">Route @:</span>
+            <span className="shrink-0 text-muted-foreground">
+              <T context="label before buttons that send the prompt to one bot">Route @:</T>
+            </span>
             {bots.map((b) => chip(`@${b.id} `))}
           </div>
         )}
         <div className="flex items-end gap-2">
           <Textarea
             ref={input}
-            aria-label="Team Room prompt"
-            placeholder="Start a Team Room mission run…"
+            aria-label={gt`Team Room prompt`}
+            placeholder={gt`Start a Team Room mission run…`}
             disabled={comp.sending}
             value={text}
             onChange={(e) => roomDrafts.edit(draftKey, e.target.value)}
@@ -682,7 +709,7 @@ function TeamRoomBody({
             onClick={() => void submit()}
           >
             <SendIcon className="size-3.5" />
-            Send
+            <T>Send</T>
           </Button>
         </div>
       </div>
@@ -710,10 +737,17 @@ export function JeonGuTeamRoomView(p: {
   readonly initialEnv?: string | undefined;
   readonly initialRoot?: string | undefined;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const checkout = resolveSpecialistCheckout(p.members, p.initialEnv, p.initialRoot);
   const { member } = checkout;
   const { name, place } = p.label;
-  const title = p.lens === "room" ? "Team Room" : p.lens === "board" ? "Board" : "Needs You";
+  const title =
+    p.lens === "room"
+      ? gt`${{ project: name }} Team Room`
+      : p.lens === "board"
+        ? gt({ context: "a board of the project's runs" })`${{ project: name }} Board`
+        : gt({ context: "runs that wait for the user" })`${{ project: name }} Needs You`;
   const shell = (page: RoomPage) => (
     <BotWorkspaceShell
       workspace={{
@@ -728,7 +762,7 @@ export function JeonGuTeamRoomView(p: {
       headerClassName={cn(place && "h-auto! max-h-none! py-1.5")}
       heading={
         <>
-          <TeamHeading bots={page.bots} title={`${name} ${title}`} place={place} />
+          <TeamHeading bots={page.bots} title={title} place={place} />
           <span className="flex-1" />
           <Button
             className="shrink-0"
@@ -745,7 +779,7 @@ export function JeonGuTeamRoomView(p: {
               />
             }
           >
-            Edit
+            <T context="button that opens the project's team setup">Edit</T>
           </Button>
         </>
       }
@@ -760,7 +794,7 @@ export function JeonGuTeamRoomView(p: {
                 aria-pressed={p.lens === l}
                 onClick={() => p.onLens(l)}
               >
-                {label}
+                {m(label)}
               </Button>
             ))}
           </div>
@@ -797,8 +831,8 @@ export function JeonGuTeamRoomView(p: {
       body: (
         <p className="p-4 text-xs text-muted-foreground">
           {checkout.status === "choose"
-            ? "This project is open in more than one place. Choose a computer to see its team."
-            : "The selected workspace checkout is not currently active."}
+            ? gt`This project is open in more than one place. Choose a computer to see its team.`
+            : gt`The selected workspace checkout is not currently active.`}
         </p>
       ),
     })
