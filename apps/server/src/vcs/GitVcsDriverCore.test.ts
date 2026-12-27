@@ -1333,9 +1333,10 @@ it.effect("resolves a branch's base once while its refs and branch config are un
         cwd,
         completionToken: tracked.completionToken!,
       });
+      // Windows reads the Git version once per driver before choosing the listing command.
       assert.deepStrictEqual(
-        spawnedArgs.map((args) => args.find((arg) => !arg.startsWith("-") && !arg.includes("="))),
-        ["ls-files"],
+        spawnedArgs.filter((args) => !args.includes("version")).map(listsUntracked),
+        [true],
       );
       assert.isUndefined(complete.incomplete);
       assert.deepStrictEqual(complete.sources, tracked.sources);
