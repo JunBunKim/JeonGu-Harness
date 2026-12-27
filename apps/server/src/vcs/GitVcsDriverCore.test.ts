@@ -497,14 +497,14 @@ const initRepoWithCommit = (
     const empty =
       !(yield* fileSystem.exists(cwd)) || (yield* fileSystem.readDirectory(cwd)).length === 0;
     if (empty) {
-      if (!repoTemplate) {
+      if (repoTemplates.length === 0) {
         const template = yield* fileSystem.makeTempDirectory({
           prefix: "git-vcs-driver-template-",
         });
         yield* commitInitialRepo(template);
-        repoTemplate = template;
+        repoTemplates.push(template);
       }
-      yield* fileSystem.copy(repoTemplate, cwd);
+      yield* fileSystem.copy(repoTemplates[0]!, cwd);
     } else {
       yield* commitInitialRepo(cwd);
     }
@@ -529,9 +529,10 @@ const commitInitialRepo = (cwd: string, initArgs: ReadonlyArray<string> = []) =>
   });
 
 // Most tests start from the same one-commit repository; they copy it instead of spawning git.
-let repoTemplate: string | undefined;
+// Tests that start together can each build one.
+const repoTemplates: Array<string> = [];
 afterAll(() => {
-  if (repoTemplate) NodeFS.rmSync(repoTemplate, { recursive: true, force: true });
+  for (const template of repoTemplates) NodeFS.rmSync(template, { recursive: true, force: true });
 });
 
 it.effect.each(["root", "nested", "worktree"] as const)(
@@ -1405,7 +1406,7 @@ it.effect("resolves a branch's base once while its refs and branch config are un
   ).pipe(Effect.provide(layerTest)),
 );
 
-describe("pullCurrentBranch", () => {
+describe.concurrent("pullCurrentBranch", () => {
   // A fast-forward that prints over 1 MB takes thousands of files, so the real pull's output is
   // padded past the cap instead.
   const withPaddedPull = (
@@ -2974,7 +2975,11 @@ describe("rejected git refs", () => {
   );
 });
 
-it.layer(layerTest)("GitVcsDriver core integration", (it) => {
+// Tests mostly wait for Git to start, so they overlap. Each builds its own TestClock and driver:
+// on a shared clock, one test's `TestClock.adjust` times out another's Git command.
+const overlapping = { buildPerTest: true, concurrent: true };
+
+it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
   // regression: #26577 a timed-out git that outlives its timeout holds a process permit
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "kills a timed-out git command that ignores SIGTERM",
@@ -6594,116 +6599,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect("saves stale index stats and leaves byte-identical refreshes alone", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        yield* initRepoWithCommit(cwd);
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        yield* writeTextFile(cwd, "tracked.txt", "same content\n");
-        yield* git(cwd, ["add", "tracked.txt"]);
-        yield* git(cwd, ["commit", "-m", "add tracked file"]);
-        yield* fileSystem.utimes(path.join(cwd, "tracked.txt"), 1_000_000_000, 1_000_000_000);
-        // diff-files never refreshes, so it lists every entry whose stat data is stale.
-        assert.include(yield* git(cwd, ["diff-files", "--name-only"]), "tracked.txt");
-
-        const status = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
-
-        assert.strictEqual(status.branchChanges?.insertions, 0);
-        assert.strictEqual(status.branchChanges?.deletions, 0);
-        assert.strictEqual(yield* git(cwd, ["diff-files", "--name-only"]), "");
-
-        const indexPath = path.join(cwd, ".git", "index");
-        // Git rewrites an index with racily clean entries even if the refreshed bytes match.
-        yield* fileSystem.utimes(indexPath, 1_000_000_000, 1_000_000_000);
-        const before = NodeFS.statSync(indexPath, { bigint: true });
-        // A slow project disk must hold up this read, not the server's event loop. The driver's
-        // node:fs calls follow this object.
-        const nodeFs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
-        const syncCalls = yield* Effect.acquireUseRelease(
-          Effect.sync(() => {
-            const spies = [vi.spyOn(nodeFs, "statSync"), vi.spyOn(nodeFs, "utimesSync")];
-            NodeModule.syncBuiltinESMExports();
-            return spies;
-          }),
-          (spies) =>
-            driver
-              .statusDetailsLocal(cwd, { includeBranchChanges: true })
-              .pipe(Effect.map(() => spies.flatMap((spy) => spy.mock.calls.map(([file]) => file)))),
-          (spies) =>
-            Effect.sync(() => {
-              for (const spy of spies) spy.mockRestore();
-              NodeModule.syncBuiltinESMExports();
-            }),
-        );
-        assert.deepStrictEqual(
-          syncCalls.filter((file) => String(file).startsWith(indexPath)),
-          [],
-        );
-        const after = NodeFS.statSync(indexPath, { bigint: true });
-        assert.strictEqual(after.mtimeNs, before.mtimeNs);
-        assert.strictEqual(after.ino, before.ino);
-        assert.deepStrictEqual(
-          (yield* fileSystem.readDirectory(path.join(cwd, ".git"))).filter((name) =>
-            name.startsWith("index."),
-          ),
-          [],
-        );
-      }),
-    );
-
-    it.effect.each([
-      { scenario: "removes its index lock once another program lets go of it", replaced: false },
-      { scenario: "keeps a lock that replaced its own after a failed removal", replaced: true },
-    ])("$scenario", ({ replaced }) =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        yield* initRepoWithCommit(cwd);
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const lockPath = path.join(cwd, ".git", "index.lock");
-        yield* fileSystem.utimes(path.join(cwd, "README.md"), 1_000_000_000, 1_000_000_000);
-
-        const nodeFs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
-        const sharingViolation = () =>
-          Object.assign(new Error("sharing violation"), { code: "EPERM" });
-        let retries = 0;
-        yield* Effect.acquireUseRelease(
-          Effect.sync(() => {
-            const { rmSync } = nodeFs;
-            const { rm } = nodeFs.promises;
-            const spies = [
-              vi.spyOn(nodeFs, "rmSync").mockImplementation((file, options) => {
-                if (file !== lockPath) return rmSync(file, options);
-                if (replaced) {
-                  nodeFs.renameSync(lockPath, `${lockPath}.original`);
-                  nodeFs.writeFileSync(lockPath, "another writer");
-                }
-                throw sharingViolation();
-              }),
-              vi.spyOn(nodeFs.promises, "rm").mockImplementation(async (file, options) => {
-                if (file !== lockPath || ++retries > 2) return rm(file, options);
-                throw sharingViolation();
-              }),
-            ];
-            NodeModule.syncBuiltinESMExports();
-            return spies;
-          }),
-          () => TestClock.withLive(driver.statusDetailsLocal(cwd)),
-          (spies) =>
-            Effect.sync(() => {
-              for (const spy of spies) spy.mockRestore();
-              NodeModule.syncBuiltinESMExports();
-            }),
-        );
-
-        assert.equal(retries, replaced ? 0 : 3);
-        assert.equal(yield* fileSystem.exists(lockPath), replaced);
-      }),
-    );
-
     it.effect("reads status and the numstat from the refreshed index", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -7774,16 +7669,16 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.notEqual(yield* snapshot, fetched);
 
         const head = yield* git(cwd, ["rev-parse", "HEAD"]);
-        yield* driver.execute({
-          operation: "GitVcsDriver.test.git",
-          cwd,
-          args: ["update-ref", "--stdin"],
-          stdin: Array.from(
-            { length: 16_000 },
-            (_, index) => `create refs/heads/snapshot-${String(index).padStart(5, "0")} ${head}\n`,
-          ).join(""),
-        });
         yield* git(cwd, ["pack-refs", "--all"]);
+        const fs = yield* FileSystem.FileSystem;
+        const packedRefs = (yield* Path.Path).join(cwd, ".git", "packed-refs");
+        // Git creates one file per new ref, which takes Windows a minute for this many.
+        const manyRefs = Array.from(
+          { length: 16_000 },
+          (_, index) => `${head} refs/heads/snapshot-${String(index).padStart(5, "0")}\n`,
+        );
+        const packed = (yield* fs.readFileString(packedRefs)).replace(" sorted", "");
+        yield* fs.writeFileString(packedRefs, packed + manyRefs.join(""));
         const large = yield* snapshot;
         assert.isNotNull(large);
         assert.isAbove(Buffer.byteLength(large ?? "", "utf8"), 1_000_000);
@@ -9982,106 +9877,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             "SECRET=1\n",
           );
           assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "");
-        }),
-    );
-
-    it.effect("keeps a file written again while a failed removal had moved the older copy", () =>
-      Effect.gen(function* () {
-        const pathService = yield* Path.Path;
-        const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "busy");
-        const logs = pathService.join(worktreePath, "logs");
-        const log = pathService.join(logs, "dev.log");
-        yield* writeTextFile(worktreePath, "logs/dev.log", "older\n");
-        yield* writeTextFile(worktreePath, "logs/cache/entry", "older\n");
-        yield* writeTextFile(worktreePath, "logs/untouched.log", "older\n");
-        yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
-        const outside = yield* makeTmpDir("git-worktree-link-target-");
-        yield* writeTextFile(outside, "entry", "outside\n");
-        const fs = process.getBuiltinModule("node:fs");
-        const rmdirSync = fs.rmdirSync;
-        // A dev server writes its log between the move out of `logs` and the removal of `logs`.
-        const rmdir = vi.spyOn(fs, "rmdirSync").mockImplementation((path, options) => {
-          if (path === logs && !fs.existsSync(log)) {
-            fs.writeFileSync(log, "newer\n");
-            fs.symlinkSync(outside, pathService.join(logs, "cache"), "junction");
-          }
-          rmdirSync(path, options);
-        });
-        yield* Effect.addFinalizer(() => Effect.sync(() => rmdir.mockRestore()));
-
-        assert.throws(() => removeWorktreeContents(worktreePath), /older copies are in/);
-
-        const read = (...parts: string[]) => fs.readFileSync(pathService.join(...parts), "utf8");
-        assert.equal(fs.readFileSync(log, "utf8"), "newer\n");
-        assert.equal(read(outside, "entry"), "outside\n");
-        assert.equal(read(logs, "untouched.log"), "older\n");
-        assert.equal(read(worktreePath, ".git"), "gitdir: elsewhere\n");
-        const parent = pathService.dirname(worktreePath);
-        const aside = fs.readdirSync(parent).find((name) => name.startsWith("busy.removing-"))!;
-        assert.equal(read(parent, aside, "logs", "dev.log"), "older\n");
-        assert.equal(read(parent, aside, "logs", "cache", "entry"), "older\n");
-      }),
-    );
-
-    it.effect("removes a worktree on a disk with no room for a new folder", () =>
-      Effect.gen(function* () {
-        const pathService = yield* Path.Path;
-        const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "finished");
-        const files = [".git", "README.md", "src/index.ts"];
-        for (const file of files) yield* writeTextFile(worktreePath, file, "content\n");
-        const fs = process.getBuiltinModule("node:fs");
-        const { mkdirSync, mkdtempSync } = fs;
-        // A new folder needs a free block, and there is none until a file is gone.
-        const needBlock = () => {
-          if (files.every((file) => fs.existsSync(pathService.join(worktreePath, file))))
-            throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
-        };
-        const mkdir = vi.spyOn(fs, "mkdirSync").mockImplementation((path, options) => {
-          needBlock();
-          return mkdirSync(path, options);
-        });
-        const mkdtemp = vi.spyOn(fs, "mkdtempSync").mockImplementation((prefix) => {
-          needBlock();
-          return mkdtempSync(prefix);
-        });
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            mkdir.mockRestore();
-            mkdtemp.mockRestore();
-          }),
-        );
-
-        removeWorktreeContents(worktreePath);
-
-        assert.deepEqual(fs.readdirSync(pathService.dirname(worktreePath)), []);
-      }),
-    );
-
-    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
-      "loses nothing when the disk fills during a removal that cannot finish",
-      () =>
-        Effect.gen(function* () {
-          const pathService = yield* Path.Path;
-          const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "busy");
-          const files = [".git", "README.md", "build/out.txt", "src/index.ts"];
-          for (const file of files) yield* writeTextFile(worktreePath, file, "content\n");
-          const fs = process.getBuiltinModule("node:fs");
-          const blocked = pathService.join(worktreePath, "build");
-          fs.chmodSync(blocked, 0o555);
-          const { mkdirSync } = fs;
-          const mkdir = vi.spyOn(fs, "mkdirSync").mockImplementation((path, options) => {
-            if (/removing-[^/]+\/./.test(String(path)))
-              throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
-            return mkdirSync(path, options);
-          });
-          yield* Effect.addFinalizer(() => Effect.sync(() => mkdir.mockRestore()));
-
-          assert.throws(() => removeWorktreeContents(worktreePath), /EACCES/);
-          fs.chmodSync(blocked, 0o755);
-
-          for (const file of files)
-            assert.isTrue(fs.existsSync(pathService.join(worktreePath, file)), file);
-          assert.deepEqual(fs.readdirSync(pathService.dirname(worktreePath)), ["busy"]);
         }),
     );
 
@@ -12404,7 +12199,7 @@ describe("Windows long path configuration", () => {
   );
 });
 
-it.layer(layerTest)("branch change totals after a failed read", (it) => {
+it.layer(layerTest, overlapping)("branch change totals after a failed read", (it) => {
   it.effect("do not list untracked files again on every status read", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -12689,3 +12484,216 @@ it.effect("PR discovery follows HEAD and remote defaults without scanning the in
     }),
   ).pipe(Effect.provide(layerTest)),
 );
+
+// These replace node:fs functions for the whole process, so no other test may run beside them.
+it.layer(layerTest)("GitVcsDriver core integration with a patched file system", (it) => {
+  it.effect("saves stale index stats and leaves byte-identical refreshes alone", () =>
+    Effect.gen(function* () {
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* writeTextFile(cwd, "tracked.txt", "same content\n");
+      yield* git(cwd, ["add", "tracked.txt"]);
+      yield* git(cwd, ["commit", "-m", "add tracked file"]);
+      yield* fileSystem.utimes(path.join(cwd, "tracked.txt"), 1_000_000_000, 1_000_000_000);
+      // diff-files never refreshes, so it lists every entry whose stat data is stale.
+      assert.include(yield* git(cwd, ["diff-files", "--name-only"]), "tracked.txt");
+
+      const status = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+
+      assert.strictEqual(status.branchChanges?.insertions, 0);
+      assert.strictEqual(status.branchChanges?.deletions, 0);
+      assert.strictEqual(yield* git(cwd, ["diff-files", "--name-only"]), "");
+
+      const indexPath = path.join(cwd, ".git", "index");
+      // Git rewrites an index with racily clean entries even if the refreshed bytes match.
+      yield* fileSystem.utimes(indexPath, 1_000_000_000, 1_000_000_000);
+      const before = NodeFS.statSync(indexPath, { bigint: true });
+      // A slow project disk must hold up this read, not the server's event loop. The driver's
+      // node:fs calls follow this object.
+      const nodeFs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
+      const syncCalls = yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const spies = [vi.spyOn(nodeFs, "statSync"), vi.spyOn(nodeFs, "utimesSync")];
+          NodeModule.syncBuiltinESMExports();
+          return spies;
+        }),
+        (spies) =>
+          driver
+            .statusDetailsLocal(cwd, { includeBranchChanges: true })
+            .pipe(Effect.map(() => spies.flatMap((spy) => spy.mock.calls.map(([file]) => file)))),
+        (spies) =>
+          Effect.sync(() => {
+            for (const spy of spies) spy.mockRestore();
+            NodeModule.syncBuiltinESMExports();
+          }),
+      );
+      assert.deepStrictEqual(
+        syncCalls.filter((file) => String(file).startsWith(indexPath)),
+        [],
+      );
+      const after = NodeFS.statSync(indexPath, { bigint: true });
+      assert.strictEqual(after.mtimeNs, before.mtimeNs);
+      assert.strictEqual(after.ino, before.ino);
+      assert.deepStrictEqual(
+        (yield* fileSystem.readDirectory(path.join(cwd, ".git"))).filter((name) =>
+          name.startsWith("index."),
+        ),
+        [],
+      );
+    }),
+  );
+
+  it.effect.each([
+    { scenario: "removes its index lock once another program lets go of it", replaced: false },
+    { scenario: "keeps a lock that replaced its own after a failed removal", replaced: true },
+  ])("$scenario", ({ replaced }) =>
+    Effect.gen(function* () {
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const lockPath = path.join(cwd, ".git", "index.lock");
+      yield* fileSystem.utimes(path.join(cwd, "README.md"), 1_000_000_000, 1_000_000_000);
+
+      const nodeFs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
+      const sharingViolation = () =>
+        Object.assign(new Error("sharing violation"), { code: "EPERM" });
+      let retries = 0;
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const { rmSync } = nodeFs;
+          const { rm } = nodeFs.promises;
+          const spies = [
+            vi.spyOn(nodeFs, "rmSync").mockImplementation((file, options) => {
+              if (file !== lockPath) return rmSync(file, options);
+              if (replaced) {
+                nodeFs.renameSync(lockPath, `${lockPath}.original`);
+                nodeFs.writeFileSync(lockPath, "another writer");
+              }
+              throw sharingViolation();
+            }),
+            vi.spyOn(nodeFs.promises, "rm").mockImplementation(async (file, options) => {
+              if (file !== lockPath || ++retries > 2) return rm(file, options);
+              throw sharingViolation();
+            }),
+          ];
+          NodeModule.syncBuiltinESMExports();
+          return spies;
+        }),
+        () => TestClock.withLive(driver.statusDetailsLocal(cwd)),
+        (spies) =>
+          Effect.sync(() => {
+            for (const spy of spies) spy.mockRestore();
+            NodeModule.syncBuiltinESMExports();
+          }),
+      );
+
+      assert.equal(retries, replaced ? 0 : 3);
+      assert.equal(yield* fileSystem.exists(lockPath), replaced);
+    }),
+  );
+
+  it.effect("keeps a file written again while a failed removal had moved the older copy", () =>
+    Effect.gen(function* () {
+      const pathService = yield* Path.Path;
+      const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "busy");
+      const logs = pathService.join(worktreePath, "logs");
+      const log = pathService.join(logs, "dev.log");
+      yield* writeTextFile(worktreePath, "logs/dev.log", "older\n");
+      yield* writeTextFile(worktreePath, "logs/cache/entry", "older\n");
+      yield* writeTextFile(worktreePath, "logs/untouched.log", "older\n");
+      yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+      const outside = yield* makeTmpDir("git-worktree-link-target-");
+      yield* writeTextFile(outside, "entry", "outside\n");
+      const fs = process.getBuiltinModule("node:fs");
+      const rmdirSync = fs.rmdirSync;
+      // A dev server writes its log between the move out of `logs` and the removal of `logs`.
+      const rmdir = vi.spyOn(fs, "rmdirSync").mockImplementation((path, options) => {
+        if (path === logs && !fs.existsSync(log)) {
+          fs.writeFileSync(log, "newer\n");
+          fs.symlinkSync(outside, pathService.join(logs, "cache"), "junction");
+        }
+        rmdirSync(path, options);
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmdir.mockRestore()));
+
+      assert.throws(() => removeWorktreeContents(worktreePath), /older copies are in/);
+
+      const read = (...parts: string[]) => fs.readFileSync(pathService.join(...parts), "utf8");
+      assert.equal(fs.readFileSync(log, "utf8"), "newer\n");
+      assert.equal(read(outside, "entry"), "outside\n");
+      assert.equal(read(logs, "untouched.log"), "older\n");
+      assert.equal(read(worktreePath, ".git"), "gitdir: elsewhere\n");
+      const parent = pathService.dirname(worktreePath);
+      const aside = fs.readdirSync(parent).find((name) => name.startsWith("busy.removing-"))!;
+      assert.equal(read(parent, aside, "logs", "dev.log"), "older\n");
+      assert.equal(read(parent, aside, "logs", "cache", "entry"), "older\n");
+    }),
+  );
+
+  it.effect("removes a worktree on a disk with no room for a new folder", () =>
+    Effect.gen(function* () {
+      const pathService = yield* Path.Path;
+      const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "finished");
+      const files = [".git", "README.md", "src/index.ts"];
+      for (const file of files) yield* writeTextFile(worktreePath, file, "content\n");
+      const fs = process.getBuiltinModule("node:fs");
+      const { mkdirSync, mkdtempSync } = fs;
+      // A new folder needs a free block, and there is none until a file is gone.
+      const needBlock = () => {
+        if (files.every((file) => fs.existsSync(pathService.join(worktreePath, file))))
+          throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      };
+      const mkdir = vi.spyOn(fs, "mkdirSync").mockImplementation((path, options) => {
+        needBlock();
+        return mkdirSync(path, options);
+      });
+      const mkdtemp = vi.spyOn(fs, "mkdtempSync").mockImplementation((prefix) => {
+        needBlock();
+        return mkdtempSync(prefix);
+      });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          mkdir.mockRestore();
+          mkdtemp.mockRestore();
+        }),
+      );
+
+      removeWorktreeContents(worktreePath);
+
+      assert.deepEqual(fs.readdirSync(pathService.dirname(worktreePath)), []);
+    }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+    "loses nothing when the disk fills during a removal that cannot finish",
+    () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "busy");
+        const files = [".git", "README.md", "build/out.txt", "src/index.ts"];
+        for (const file of files) yield* writeTextFile(worktreePath, file, "content\n");
+        const fs = process.getBuiltinModule("node:fs");
+        const blocked = pathService.join(worktreePath, "build");
+        fs.chmodSync(blocked, 0o555);
+        const { mkdirSync } = fs;
+        const mkdir = vi.spyOn(fs, "mkdirSync").mockImplementation((path, options) => {
+          if (/removing-[^/]+\/./.test(String(path)))
+            throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+          return mkdirSync(path, options);
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => mkdir.mockRestore()));
+
+        assert.throws(() => removeWorktreeContents(worktreePath), /EACCES/);
+        fs.chmodSync(blocked, 0o755);
+
+        for (const file of files)
+          assert.isTrue(fs.existsSync(pathService.join(worktreePath, file)), file);
+        assert.deepEqual(fs.readdirSync(pathService.dirname(worktreePath)), ["busy"]);
+      }),
+  );
+});

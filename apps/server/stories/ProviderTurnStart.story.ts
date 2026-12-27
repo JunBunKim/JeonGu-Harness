@@ -31,7 +31,7 @@ import {
   Thread,
 } from "../testkit/story/Story.ts";
 
-describe("Spec: Provider turn startup", () => {
+describe.concurrent("Spec: Provider turn startup", () => {
   const story = Story.make({
     name: "provider-turn-start",
     providers: { codex: { supportsResumeTurn: true } },
@@ -341,7 +341,7 @@ const assertStartupFailure = (thread: ThreadId, title: string) =>
     assert.equal(turnItems.findLast((item) => item.type === "error")?.title, title);
   });
 
-describe("Spec: Turns wait for a setup the agent waits for", () => {
+describe.concurrent("Spec: Turns wait for a setup the agent waits for", () => {
   const first = Thread.ref("first");
   const second = Thread.ref("second");
   type Outcome = WorktreeSetupTracker.WaitingSetupOutcome;
@@ -518,7 +518,7 @@ describe("Spec: Turns wait for a setup the agent waits for", () => {
   );
 });
 
-describe("Regressions: Provider turn startup", () => {
+describe.concurrent("Regressions: Provider turn startup", () => {
   it.effect(
     "[#59997] a failed native resume restores prompts before the latest completed run",
     () => {
@@ -851,7 +851,7 @@ const damages = [
   ["damaged", (file: string) => NodeFS.writeFileSync(file, "{bad")],
 ] as const;
 
-describe("Spec: Antigravity Interrogate protection", () => {
+describe.concurrent("Spec: Antigravity Interrogate protection", () => {
   it.effect("refuses an Interrogate turn it cannot save and holds the queue until Resume", () =>
     Effect.gen(function* () {
       const { story, guards, diskFull } = yield* openGuardedStory();

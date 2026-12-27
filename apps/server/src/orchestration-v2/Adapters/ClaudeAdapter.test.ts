@@ -581,7 +581,7 @@ it.effect("keeps the newer MCP catalog across sessions and excludes echoed crede
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () => {
+describe.concurrent("query policy, launch args, MCP config & redaction", () => {
   it.each([
     {
       name: "an interrupted reply",
@@ -2047,7 +2047,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
   );
 });
 
-describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mode", () => {
+describe.concurrent("approvals, permissions, settings restrictions & plan mode", () => {
   it("marks asks that full access could not auto-allow and strips ANSI from the CLI's reason", () => {
     const presentation = ClaudeAdapter.claudeApprovalPresentation({
       permissionMode: "bypassPermissions",
@@ -3283,7 +3283,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
   );
 });
 
-describe("ClaudeAdapter attachments, native fork & background compaction", () => {
+describe.concurrent("attachments, native fork & background compaction", () => {
   const MINIMAL_PDF = Buffer.from(
     "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [3 0 R] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n%%EOF",
   );
@@ -4686,7 +4686,7 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
   );
 });
 
-describe("ClaudeAdapter skills, steering & model/selection updates", () => {
+describe.concurrent("skills, steering & model/selection updates", () => {
   it.effect("carries earlier user-only skill instructions on sends with attachments", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -5657,7 +5657,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
   );
 });
 
-describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
+describe.concurrent("MCP apps, startup status & elicitations", () => {
   const MCP_APP_CAPABILITIES = [
     "mcp_tool_ui_meta_v1",
     "mcp_read_resource_v1",
@@ -6637,7 +6637,7 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
   });
 });
 
-describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compaction", () => {
+describe.concurrent("streaming, thinking, tool outputs, errors, usage & compaction", () => {
   it.effect.each(["completed", "interrupted"] as const)(
     "projects Claude thinking blocks when %s",
     (status) =>
@@ -8518,7 +8518,7 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
   );
 });
 
-describe("ClaudeAdapter rollback", () => {
+describe.concurrent("rollback", () => {
   it.effect.each([
     { kind: "fork with inherited head", fork: true, headMessageId: "remapped-inherited-head" },
     { kind: "ordinary thread", fork: false, headMessageId: undefined },
@@ -9057,7 +9057,7 @@ describe("ClaudeAdapter rollback", () => {
   );
 });
 
-describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop & recovery", () => {
+describe.concurrent("background tasks, wakes, ScheduleWakeup, Monitor, Stop & recovery", () => {
   const scheduleWakeupFrames = (input: {
     readonly toolUseId: string;
     readonly toolInput: Record<string, unknown>;
@@ -11390,7 +11390,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
   );
 });
 
-describe("ClaudeAdapter subagents, workflows & native goals", () => {
+describe.concurrent("subagents, workflows & native goals", () => {
   const subagentStarted = (input: {
     readonly taskId: string;
     readonly toolUseId?: string;
