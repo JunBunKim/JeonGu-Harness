@@ -1,4 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Tests run the native status fixture on a loopback HTTP server and sqlite step logs.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests run the native status fixture on a loopback HTTP server and sqlite step logs, and link folders with junctions.
+import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeSqlite from "node:sqlite";
 
@@ -35,6 +36,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import {
   compactDynamicToolOutput,
   htmlRenderFromToolItem,
@@ -88,6 +90,8 @@ import {
 const layerSession = AdapterHarness.testLayer();
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const SESSION_ID = "mock-session-1";
+// Any Windows account can create a junction; a symlink needs Developer Mode or elevation.
+const linkFolder = (target: string, link: string) => NodeFS.symlinkSync(target, link, "junction");
 const END_TURN = { stopReason: "end_turn" as const };
 const AGY_USAGE = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
 const AGY_MODELS = [
@@ -1284,13 +1288,24 @@ describe("AntigravityAdapter client file system", () => {
         assert.propertyVal(yield* read(binaryPath).pipe(Effect.flip), "code", -32602);
       }
 
+      const outsideFolderLink = path.join(workspace, "linked-outside");
+      linkFolder(outside, outsideFolderLink);
+      assert.isTrue(
+        Exit.isFailure(yield* read(path.join(outsideFolderLink, "secret.txt")).pipe(Effect.exit)),
+      );
+      const insideFolderLink = path.join(workspace, "linked-src");
+      linkFolder(path.dirname(insidePath), insideFolderLink);
+      assert.equal((yield* read(path.join(insideFolderLink, "inside.ts"))).content, "inside");
+
       assert.isTrue(Exit.isFailure(yield* read(outsideFile).pipe(Effect.exit)));
-      const linkPath = path.join(workspace, "linked-secret.txt");
-      yield* fileSystem.symlink(outsideFile, linkPath);
-      assert.isTrue(Exit.isFailure(yield* read(linkPath).pipe(Effect.exit)));
-      const insideLink = path.join(workspace, "inside-link.ts");
-      yield* fileSystem.symlink(insidePath, insideLink);
-      assert.equal((yield* read(insideLink)).content, "inside");
+      if (symlinksSupported) {
+        const linkPath = path.join(workspace, "linked-secret.txt");
+        yield* fileSystem.symlink(outsideFile, linkPath);
+        assert.isTrue(Exit.isFailure(yield* read(linkPath).pipe(Effect.exit)));
+        const insideLink = path.join(workspace, "inside-link.ts");
+        yield* fileSystem.symlink(insidePath, insideLink);
+        assert.equal((yield* read(insideLink)).content, "inside");
+      }
       assert.equal((yield* read(path.join("src", "inside.ts"))).content, "inside");
       const dotDotFile = path.join(workspace, "..notes.txt");
       yield* fileSystem.writeFileString(dotDotFile, "dotdot");
@@ -1394,9 +1409,11 @@ describe("AntigravityAdapter workspace changes", () => {
         yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-links-" }),
         "linked",
       );
-      yield* fileSystem.symlink(linkTarget.folder, linkedFolder);
-      const escapingLink = path.join(added.folder, "escape.txt");
-      yield* fileSystem.symlink(unrelated.file, escapingLink);
+      linkFolder(linkTarget.folder, linkedFolder);
+      const escapingLink = path.join(added.folder, "escape");
+      linkFolder(unrelated.folder, escapingLink);
+      const escapingFileLinks = symlinksSupported ? [path.join(added.folder, "escape.txt")] : [];
+      for (const link of escapingFileLinks) yield* fileSystem.symlink(unrelated.file, link);
 
       const workspacePolicy = (
         extraRoots: ReadonlyArray<string>,
@@ -1425,11 +1442,12 @@ describe("AntigravityAdapter workspace changes", () => {
           .pipe(Effect.match({ onFailure: (e) => e.message, onSuccess: (r) => r.content }));
       const outside = (filePath: string) => `Path '${filePath}' is outside the session workspace.`;
       const viaLinked = path.join(linkedFolder, "note.txt");
+      const viaEscaping = path.join(escapingLink, "note.txt");
 
       assert.equal(yield* read(added.file), "from added");
       assert.equal(yield* read(viaLinked), "from link-target");
       assert.equal(yield* read(linkTarget.file), "from link-target");
-      for (const denied of [escapingLink, unrelated.file, replacement.file])
+      for (const denied of [viaEscaping, ...escapingFileLinks, unrelated.file, replacement.file])
         assert.equal(yield* read(denied), outside(denied));
 
       yield* agy.thread.turn("switch", { runtimePolicy: workspacePolicy([replacement.folder]) });
