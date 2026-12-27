@@ -245,7 +245,12 @@ export const reviewRound = Effect.fn("botMission.reviewRound")(function* (
     ...critic,
     model,
     excludeFamily: makerFamily,
-    rolePolicy: { readOnly: true, allowDelegation: false, allowWorkflowControl: false },
+    rolePolicy: {
+      readOnly: true,
+      allowDelegation: false,
+      allowWorkflowControl: false,
+      disableAutoMemory: true,
+    },
     returns: CriticVerdictSchema,
   });
   return value;

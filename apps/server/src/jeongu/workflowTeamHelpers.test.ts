@@ -188,6 +188,8 @@ it.live("BU-6a: Coordinator, RunContext-bound Warm Maker, and Gated Critic", () 
       ["t:m1", undefined, "claude"],
     );
     assert.isTrue(crStep.launch?.rolePolicy?.readOnly);
+    assert.isTrue(crStep.launch?.rolePolicy?.disableAutoMemory);
+    assert.isUndefined(by("coord").launch?.rolePolicy?.disableAutoMemory);
     eq(
       (yield* run("cross-run", "h2")).result,
       "RUN_MISMATCH RUN_MISMATCH RUN_MISMATCH MISSING_CHECK".split(" "),

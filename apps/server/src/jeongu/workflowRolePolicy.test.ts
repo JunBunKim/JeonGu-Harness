@@ -29,11 +29,32 @@ describe("workflowRolePolicy", () => {
       const p = { readOnly: true, allowDelegation: false, allowWorkflowControl: false };
       const c = { readOnly: false, allowDelegation: true, allowWorkflowControl: true };
       const m = RP.intersectRolePolicies(
-        { ...p, writeRoots: ["drafts/ko"], disallowedTools: ["Bash"] },
-        { ...c, writeRoots: ["drafts"], disallowedTools: ["WebFetch"] },
+        { ...p, writeRoots: ["drafts/ko"], disallowedTools: ["Bash"], disableAutoMemory: true },
+        { ...c, writeRoots: ["drafts"], disallowedTools: ["WebFetch"], disableAutoMemory: false },
       );
-      const exp = { ...p, writeRoots: ["drafts/ko"], disallowedTools: ["Bash", "WebFetch"] };
+      const exp = {
+        ...p,
+        writeRoots: ["drafts/ko"],
+        disallowedTools: ["Bash", "WebFetch"],
+        disableAutoMemory: true,
+      };
       assert.deepStrictEqual(m, exp);
+      assert.deepStrictEqual(RP.intersectRolePolicies({}, { disableAutoMemory: true }), {
+        disableAutoMemory: true,
+      });
+      const blindThread = ThreadId.make("t:blind");
+      const boundBlind = yield* store.bindImmutable(blindThread, {
+        readOnly: true,
+        disableAutoMemory: true,
+      });
+      assert.deepStrictEqual(boundBlind, { readOnly: true, disableAutoMemory: true });
+      assert.deepStrictEqual(yield* store.get(blindThread), {
+        readOnly: true,
+        disableAutoMemory: true,
+      });
+      assert.isFalse(
+        RP.requiresClaudeRolePolicyEnforcement({ readOnly: true, disableAutoMemory: true }),
+      );
       const empty = RP.intersectRolePolicies({ writeRoots: ["drafts"] }, { writeRoots: ["x"] });
       assert.deepStrictEqual(empty, { writeRoots: [] });
     }).pipe(Effect.provide(storeLayer)),

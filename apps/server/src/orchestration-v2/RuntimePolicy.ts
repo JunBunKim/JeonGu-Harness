@@ -218,12 +218,17 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        const disableAutoMemory =
+          (input.thread.lineage.relationshipToParent === "subagent" &&
+            input.thread.lineage.delegatedRole === "review") ||
+          rolePolicy?.disableAutoMemory === true;
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: rolePolicy?.readOnly === true ? "plan" : input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(rolePolicy === undefined ? {} : { rolePolicy }),
+          ...(disableAutoMemory ? { disableAutoMemory: true } : {}),
         };
         if (input.includeWorkspace === false)
           return ProviderAdapter.ProviderAdapterRuntimePolicy.make(policy);

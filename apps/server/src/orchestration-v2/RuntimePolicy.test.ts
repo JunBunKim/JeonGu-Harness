@@ -411,4 +411,68 @@ it.layer(
       yield* policy.resolve({ thread: ordinaryRole, modelSelection: codex });
     }),
   );
+
+  it.effect(
+    "disables auto-memory on blind review subagents and disableAutoMemory role policies",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* RuntimePolicy.RuntimePolicyV2;
+        const store = yield* WorkflowRolePolicyStore;
+        const now = yield* DateTime.now;
+        const base = makeThread({ now, worktreePath: null });
+        const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "any" };
+        const codex = { instanceId: providerInstanceId, model: "any" };
+
+        const normal = yield* policy.resolve({ thread: base, modelSelection: claude });
+        assert.isUndefined(normal.disableAutoMemory);
+
+        const implSubagent: OrchestrationV2AppThread = {
+          ...base,
+          id: ThreadId.make("thread:impl-subagent"),
+          lineage: {
+            parentThreadId: base.id,
+            relationshipToParent: "subagent",
+            rootThreadId: base.id,
+            delegatedRole: "implementation",
+          },
+        };
+        const resolvedImpl = yield* policy.resolve({
+          thread: implSubagent,
+          modelSelection: claude,
+        });
+        assert.isUndefined(resolvedImpl.disableAutoMemory);
+
+        const reviewSubagent: OrchestrationV2AppThread = {
+          ...base,
+          id: ThreadId.make("thread:review-subagent"),
+          lineage: {
+            parentThreadId: base.id,
+            relationshipToParent: "subagent",
+            rootThreadId: base.id,
+            delegatedRole: "review",
+          },
+        };
+        const resolvedReview = yield* policy.resolve({
+          thread: reviewSubagent,
+          modelSelection: claude,
+          includeWorkspace: false,
+        });
+        assert.isTrue(resolvedReview.disableAutoMemory);
+
+        const criticId = ThreadId.make("thread:workflow-blind-critic");
+        yield* store.bindImmutable(criticId, { readOnly: true, disableAutoMemory: true });
+        const criticThread = { ...base, id: criticId };
+        const resolvedClaudeCritic = yield* policy.resolve({
+          thread: criticThread,
+          modelSelection: claude,
+        });
+        assert.isTrue(resolvedClaudeCritic.disableAutoMemory);
+        // Non-Claude workflow critics keep running without failing closed.
+        const resolvedCodexCritic = yield* policy.resolve({
+          thread: criticThread,
+          modelSelection: codex,
+        });
+        assert.isTrue(resolvedCodexCritic.disableAutoMemory);
+      }),
+  );
 });

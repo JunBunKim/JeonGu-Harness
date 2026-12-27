@@ -76,6 +76,7 @@ export const WorkflowRolePolicy = Schema.Struct({
   disallowedTools: Schema.optional(Schema.Array(Schema.String)),
   allowDelegation: Schema.optional(Schema.Boolean),
   allowWorkflowControl: Schema.optional(Schema.Boolean),
+  disableAutoMemory: Schema.optional(Schema.Boolean),
 });
 export type WorkflowRolePolicy = typeof WorkflowRolePolicy.Type;
 
@@ -92,6 +93,8 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterRuntimeWorkspace),
   rolePolicy: Schema.optional(WorkflowRolePolicy),
+  /** Suppresses Claude startup auto-memory/auto-dream on blind review threads. */
+  disableAutoMemory: Schema.optional(Schema.Boolean),
   /**
    * Variables the workspace adds to the agent's processes, such as `GH_TOKEN` for the GitHub
    * login Settings chose for its repository. Secret until the adapter hands them to a process.
