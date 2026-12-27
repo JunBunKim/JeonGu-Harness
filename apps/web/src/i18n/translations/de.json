@@ -13969,5 +13969,6 @@
   "b662bc75c0cd4757": "Bot pausieren",
   "6817331e0f37edea": "Bot ausmustern…",
   "b06ab86d47e40e16": "Team im Setup bearbeiten…",
-  "f0e55f77ff90cf3c": [["mention"], " konnte nicht kopiert werden"]
+  "f0e55f77ff90cf3c": [["mention"], " konnte nicht kopiert werden"],
+  "2ad0cb92159583a2": "Der ursprüngliche Projekt-Checkout ist für diesen Entwurf nicht mehr verfügbar. Kopiere die fehlgeschlagene Nachricht, um sie erneut zu senden."
 }

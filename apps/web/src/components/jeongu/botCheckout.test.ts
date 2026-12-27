@@ -13,6 +13,7 @@ import type { Project } from "../../types";
 import {
   captureBotCheckout,
   captureCandidateBotCheckout,
+  isCapturedBotCheckoutSame,
   isCapturedBotCheckoutUsable,
 } from "./botCheckout";
 
@@ -99,25 +100,39 @@ describe("a Bot checkout captured before a menu, dialog or command", () => {
       after: "its folder is respelled",
       change: withStudio({ workspaceRoot: "/studio/site/" }),
       usable: true,
+      same: true,
     },
     {
       after: "its folder moves",
       change: withStudio({ workspaceRoot: "/studio/new" }),
       usable: false,
+      same: false,
     },
-    { after: "its project is archived", change: withStudio({ archivedAt: "x" }), usable: false },
-    { after: "its computer disconnects", change: { connected: [LAPTOP] }, usable: false },
+    {
+      after: "its project is archived",
+      change: withStudio({ archivedAt: "x" }),
+      usable: false,
+      same: false,
+    },
+    {
+      after: "its computer disconnects",
+      change: { connected: [LAPTOP] },
+      usable: false,
+      same: true,
+    },
     {
       after: "its folder is ungrouped from the project",
       change: { overrides: { "studio:/studio/site": "separate" as const } },
       usable: false,
+      same: false,
     },
-  ])("is usable: $usable once $after", ({ change, usable }) => {
+  ])("is usable: $usable, the same: $same once $after", ({ change, usable, same }) => {
     using computers = openComputers();
     const captured = captureBotCheckout(A, refOf(aOnStudio));
     expect(isCapturedBotCheckoutUsable(captured)).toBe(true);
     computers.change(change);
     expect(isCapturedBotCheckoutUsable(captured)).toBe(usable);
+    expect(isCapturedBotCheckoutSame(captured)).toBe(same);
   });
 
   it("is never usable for another project's checkout", () => {

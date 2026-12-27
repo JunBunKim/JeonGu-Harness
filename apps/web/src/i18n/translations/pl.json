@@ -14546,5 +14546,6 @@
   "b662bc75c0cd4757": "Wstrzymaj bota",
   "6817331e0f37edea": "Wycofaj bota…",
   "b06ab86d47e40e16": "Edytuj zespół w konfiguracji…",
-  "f0e55f77ff90cf3c": ["Nie udało się skopiować ", ["mention"]]
+  "f0e55f77ff90cf3c": ["Nie udało się skopiować ", ["mention"]],
+  "2ad0cb92159583a2": "Pierwotny checkout projektu nie jest już dostępny dla tej wersji roboczej. Skopiuj nieudaną wiadomość, aby wysłać ją ponownie."
 }

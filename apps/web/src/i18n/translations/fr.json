@@ -13774,5 +13774,6 @@
   "b662bc75c0cd4757": "Mettre le bot en pause",
   "6817331e0f37edea": "Retirer le bot…",
   "b06ab86d47e40e16": "Modifier l’équipe dans Configuration…",
-  "f0e55f77ff90cf3c": ["Impossible de copier ", ["mention"]]
+  "f0e55f77ff90cf3c": ["Impossible de copier ", ["mention"]],
+  "2ad0cb92159583a2": "Le checkout d’origine du projet n’est plus disponible pour ce brouillon. Copiez le message en échec pour le renvoyer."
 }

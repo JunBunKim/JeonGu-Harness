@@ -13715,5 +13715,6 @@
   "b662bc75c0cd4757": "Pausar bot",
   "6817331e0f37edea": "Retirar bot…",
   "b06ab86d47e40e16": "Editar equipo en Configuración…",
-  "f0e55f77ff90cf3c": ["No se pudo copiar ", ["mention"]]
+  "f0e55f77ff90cf3c": ["No se pudo copiar ", ["mention"]],
+  "2ad0cb92159583a2": "El checkout original del proyecto ya no está disponible para este borrador. Copia el mensaje fallido para volver a enviarlo."
 }

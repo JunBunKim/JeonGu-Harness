@@ -13455,5 +13455,6 @@
   "b662bc75c0cd4757": "Pausa bot",
   "6817331e0f37edea": "Pensionera bot…",
   "b06ab86d47e40e16": "Redigera teamet i konfigurationen…",
-  "f0e55f77ff90cf3c": ["Kunde inte kopiera ", ["mention"]]
+  "f0e55f77ff90cf3c": ["Kunde inte kopiera ", ["mention"]],
+  "2ad0cb92159583a2": "Projektets ursprungliga utcheckning är inte längre tillgänglig för det här utkastet. Kopiera det misslyckade meddelandet för att skicka det igen."
 }

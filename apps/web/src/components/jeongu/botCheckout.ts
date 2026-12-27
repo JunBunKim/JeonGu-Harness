@@ -68,20 +68,16 @@ function isBotProjectMember(
 }
 
 /**
- * The project `ref` names, if its own computer can run it now. Null never means "use another
- * computer": the caller stays on the checkout's page or refuses. With `openedRoot`, the project
+ * The active project `ref` names, even while its computer is away. With `openedRoot`, the project
  * must also still be in the folder it had when the user was offered the action. With `projectKey`,
  * it must still belong to that Bot project.
  */
-export function readUsableCheckout(
+function readSameCheckout(
   registry: AtomRegistry.AtomRegistry,
   { environmentId, projectId }: ScopedProjectRef,
   openedRoot?: string,
   projectKey?: string,
 ): EnvironmentProject | null {
-  if (!registry.get(environmentSummaries.connectedEnvironmentIdsAtom).includes(environmentId)) {
-    return null;
-  }
   const project = registry
     .get(environmentProjects.projectsAtom)
     .find((p) => p.environmentId === environmentId && p.id === projectId);
@@ -92,6 +88,19 @@ export function readUsableCheckout(
     normalizeProjectPathForComparison(project.workspaceRoot) !==
       normalizeProjectPathForComparison(openedRoot);
   return moved ? null : project;
+}
+
+/**
+ * `readSameCheckout`, if its own computer can run it now. Null never means "use another computer":
+ * the caller stays on the checkout's page or refuses.
+ */
+export function readUsableCheckout(
+  ...[registry, ref, ...expected]: Parameters<typeof readSameCheckout>
+): EnvironmentProject | null {
+  const connected = registry.get(environmentSummaries.connectedEnvironmentIdsAtom);
+  return connected.includes(ref.environmentId)
+    ? readSameCheckout(registry, ref, ...expected)
+    : null;
 }
 
 /**
@@ -262,19 +271,21 @@ export function captureAddressBotCheckout(
   return scope ? captureBotCheckout(scope, projectRef) : null;
 }
 
+const isCapturedCheckout = (
+  { inScopeAtCapture, projectRef, openedRoot, projectKey }: CapturedBotCheckout,
+  read: typeof readSameCheckout,
+): boolean =>
+  inScopeAtCapture &&
+  openedRoot !== undefined &&
+  read(appAtomRegistry, projectRef, openedRoot, projectKey) !== null;
+
+/** Whether a captured checkout is still active, in its folder and in its Bot project, connected or not. */
+export const isCapturedBotCheckoutSame = (checkout: CapturedBotCheckout): boolean =>
+  isCapturedCheckout(checkout, readSameCheckout);
+
 /** Whether a captured checkout is still connected, active, in its folder and in its Bot project. */
-export function isCapturedBotCheckoutUsable(checkout: CapturedBotCheckout): boolean {
-  return (
-    checkout.inScopeAtCapture &&
-    checkout.openedRoot !== undefined &&
-    readUsableCheckout(
-      appAtomRegistry,
-      checkout.projectRef,
-      checkout.openedRoot,
-      checkout.projectKey,
-    ) !== null
-  );
-}
+export const isCapturedBotCheckoutUsable = (checkout: CapturedBotCheckout): boolean =>
+  isCapturedCheckout(checkout, readUsableCheckout);
 
 /** The `?scope=` that keeps a captured Bot checkout's thread or draft inside its project. */
 export function botCheckoutSearch(checkout: CapturedBotCheckout | null | undefined) {
