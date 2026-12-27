@@ -510,7 +510,6 @@ export function useThreadActions() {
             : router.navigate(botCheckout.page),
         );
       }
-      if (!confirmed) return result;
       return settlePromise(() =>
         router.navigate({
           to: "/$environmentId/$threadId",
