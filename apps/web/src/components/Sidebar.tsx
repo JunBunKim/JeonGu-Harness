@@ -53,6 +53,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-list";
 import { activeSortKeys, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import {
+  adjacentGroupMembers,
   pinnedThreadsByGroup,
   threadGroupPinTargets,
 } from "@t3tools/client-runtime/state/thread-groups";
@@ -451,6 +452,20 @@ type SidebarOptimisticDrop = {
   readonly group?: { readonly from: string | null; readonly to: ThreadGroup | null };
 };
 
+/**
+ * The listed Active rows as a drag found them, in order. The rows and the keys a drop reads stay
+ * put under the pointer, and activity seen meanwhile shows when the drag ends.
+ */
+type SidebarHeldRows = ReadonlyMap<
+  string,
+  {
+    /** The key the row sorts by, and the one its own activity gives it. */
+    readonly sortKey: string;
+    readonly ownKey: string;
+    readonly working: boolean;
+  }
+>;
+
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
@@ -461,6 +476,7 @@ interface SidebarThreadPartitionInput {
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   /** The Working setting: null while it is off, else which rows the two controls show. */
   readonly activityExpanded: { readonly inbox: boolean; readonly working: boolean } | null;
+  readonly heldRows: SidebarHeldRows | null;
   readonly routeRowThreadKey: string | null;
   /** Boring mode: folders list active threads by the user's latest message or newest activity. */
   readonly sortActiveBySend: boolean;
@@ -472,6 +488,7 @@ interface SidebarThreadPartitionInput {
 
 const EMPTY_ORDER_KEYS: ReadonlyMap<string, string | null> = new Map();
 const EMPTY_REORDERABLE_KEYS: ReadonlySet<string> = new Set();
+const NO_MOVED_KEYS: ReadonlySet<string> = new Set();
 
 function deriveSidebarReorderKeys(input: {
   readonly enabled: boolean;
@@ -551,6 +568,7 @@ function useSidebarThreads(input: {
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
+  readonly heldRows: SidebarHeldRows | null;
   readonly threads: readonly EnvironmentThreadShell[];
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
@@ -566,6 +584,7 @@ function useSidebarThreads(input: {
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
+    heldRows,
     threads,
     delegatedUnderParent,
     routeRowThreadKey,
@@ -627,6 +646,7 @@ function useSidebarThreads(input: {
     activityExpanded: activityControlsEnabled
       ? { inbox: inboxExpanded, working: workingExpanded }
       : null,
+    heldRows,
     routeRowThreadKey,
     sortActiveBySend: folderGroups !== null,
     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
@@ -637,7 +657,7 @@ function useSidebarThreads(input: {
     activeThreads,
     listedActiveThreads,
     activity,
-    isWorking,
+    isWorkingNow,
     snoozedThreads,
     settledThreads,
   } = partition;
@@ -716,7 +736,7 @@ function useSidebarThreads(input: {
   if (activity?.orderKeys) {
     // A lone working thread takes no manual place. It only drags out as chat context.
     for (const thread of activeThreads)
-      if (!thread.group && isWorking(thread))
+      if (!thread.group && isWorkingNow(thread))
         sectionByThreadKey.set(threadShellKey(thread), "working");
   }
   return {
@@ -775,10 +795,18 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     optimisticDrop,
     activityExpanded,
+    heldRows,
     sortActiveBySend,
   } = input;
   const preciseNow = new Date().toISOString();
-  const inboxObservation = inboxReturns.observe(activityExpanded ? threads : null);
+  const observed = inboxReturns.observe(activityExpanded ? threads : null);
+  const droppedKeys = optimisticDrop?.section === "active" ? optimisticDrop.assignedKeys : null;
+  const inboxObservation: typeof observed = droppedKeys
+    ? {
+        ...observed,
+        orderKey: (thread) => droppedKeys.get(threadShellKey(thread)) ?? observed.orderKey(thread),
+      }
+    : observed;
   // Availability gates dragging only; sorting stays consistent across clients.
   const partition = partitionThreadList({
     threads,
@@ -837,6 +865,38 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
+  let { activity, listedActiveThreads } = partition;
+  let movedKeys = NO_MOVED_KEYS;
+  if (activity?.orderKeys) {
+    if (heldRows) {
+      const live = new Map(
+        partition.activeThreads.map((thread) => [threadShellKey(thread), thread]),
+      );
+      const held = [...heldRows].flatMap(([key, row]) => {
+        const thread = live.get(key);
+        return thread ? [{ key, row, thread }] : [];
+      });
+      listedActiveThreads = adjacentGroupMembers(held.map(({ thread }) => thread));
+      activity = {
+        ...activity,
+        orderKeys: new Map([
+          ...activity.orderKeys,
+          ...held.map(({ row, thread }) => [thread, row.sortKey] as const),
+        ]),
+      };
+      movedKeys = new Set(
+        held.flatMap(({ key, row, thread }) =>
+          observed.orderKey(thread) === row.ownKey ? [] : [key],
+        ),
+      );
+    }
+  } else if (optimisticDrop?.section === "active" && optimisticDrop.order !== null) {
+    listedActiveThreads = orderItemsByPreferredIds({
+      items: listedActiveThreads,
+      preferredIds: optimisticDrop.order,
+      getId: threadShellKey,
+    });
+  }
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
@@ -848,17 +908,15 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
           }),
     draggableThreadKeys,
     activeThreads: partition.activeThreads,
-    listedActiveThreads:
-      optimisticDrop?.section !== "active" || optimisticDrop.order === null
-        ? partition.listedActiveThreads
-        : orderItemsByPreferredIds({
-            items: partition.listedActiveThreads,
-            preferredIds: optimisticDrop.order,
-            getId: threadShellKey,
-          }),
-    activity: partition.activity,
-    isWorking: inboxObservation.isWorking,
-    activityKeyOf: inboxObservation.orderKey,
+    listedActiveThreads,
+    activity,
+    isWorkingNow: observed.isWorking,
+    isWorking: (thread: EnvironmentThreadShell) =>
+      heldRows?.get(threadShellKey(thread))?.working ?? observed.isWorking(thread),
+    activityKeyOf: (thread: EnvironmentThreadShell) =>
+      heldRows?.get(threadShellKey(thread))?.ownKey ?? inboxObservation.orderKey(thread),
+    /** The held rows that activity or another client has since given a new place. */
+    movedKeys,
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
     visibleThreads: partition.visibleThreads,
@@ -872,6 +930,8 @@ function isOptimisticDropReleased(input: {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly pinnedKeys: readonly string[];
   readonly activeKeys: readonly string[];
+  /** Active sorts by activity, so a drop there holds the keys it writes and no list order. */
+  readonly byActivity: boolean;
   readonly now: string;
 }): boolean {
   const { optimisticDrop, threads, pinnedKeys, activeKeys, now } = input;
@@ -919,7 +979,13 @@ function isOptimisticDropReleased(input: {
   }
   if (canonicalSection !== optimisticDrop.section) return false;
   if (optimisticDrop.clearsSnooze && thread.snoozedUntil != null) return false;
-  const destinationKeys = optimisticDrop.section === "pinned" ? pinnedKeys : activeKeys;
+  const holdsKeysOnly = input.byActivity && optimisticDrop.section === "active";
+  const destinationKeys =
+    optimisticDrop.section === "pinned"
+      ? pinnedKeys
+      : holdsKeysOnly
+        ? activeKeys.filter((key) => optimisticDrop.assignedKeys.has(key))
+        : activeKeys;
   const canonicalDestination = destinationKeys.flatMap((key) => {
     const canonical = canonicalByKey.get(key);
     return canonical === undefined ? [] : [canonical];
@@ -930,7 +996,7 @@ function isOptimisticDropReleased(input: {
       (optimisticDrop.section === "pinned" ? thread.pinOrderKey : thread.activeOrderKey) ?? null,
     ]),
   );
-  const heldOrder = optimisticDrop.order;
+  const heldOrder = holdsKeysOnly ? [...optimisticDrop.assignedKeys.keys()] : optimisticDrop.order;
   const heldKeys = new Set(heldOrder);
   const membershipChanged =
     destinationKeys.length !== heldOrder.length ||
@@ -1223,6 +1289,7 @@ export default function Sidebar({
     readonly contextDrag: boolean;
     /** How far drop hints and a row turning into a card can reach past the list end. */
     readonly reach: number;
+    readonly heldRows: SidebarHeldRows | null;
   } | null>(null);
   const dragSensorRef = useRef<SidebarPointerSensor | null>(null);
   const contextDragKeyRef = useRef<string | null>(null);
@@ -1540,6 +1607,7 @@ export default function Sidebar({
     activity,
     activityKeyOf,
     isWorking,
+    movedKeys,
     snoozedThreads,
     settledThreads,
     visibleThreads,
@@ -1577,6 +1645,7 @@ export default function Sidebar({
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
+    heldRows: dragState?.heldRows ?? null,
     threads: listedThreads,
     delegatedUnderParent,
     routeRowThreadKey,
@@ -2480,7 +2549,8 @@ export default function Sidebar({
       optimisticDrop,
       threads,
       pinnedKeys,
-      activeKeys,
+      activeKeys: activity ? activeThreads.map(threadShellKey) : activeKeys,
+      byActivity: activity !== null,
       now: snoozeNow,
     })
   ) {
@@ -2619,6 +2689,7 @@ export default function Sidebar({
         renderedSettledThreads.length === 0 ||
           (activeSection === "settled" && renderedSettledThreads.length === 1),
       );
+    const orderKeys = activity?.orderKeys;
     setDragState({
       activeKey,
       activeSection,
@@ -2639,6 +2710,18 @@ export default function Sidebar({
             )
           : 0),
       occurredAt: new Date().toISOString(),
+      heldRows: orderKeys
+        ? new Map(
+            listedActiveThreads.map((thread) => [
+              threadShellKey(thread),
+              {
+                sortKey: orderKeys.get(thread)!,
+                ownKey: activityKeyOf(thread),
+                working: isWorking(thread),
+              },
+            ]),
+          )
+        : null,
       activationY:
         event.activatorEvent instanceof PointerEvent ? event.activatorEvent.clientY : null,
     });
@@ -2882,7 +2965,7 @@ export default function Sidebar({
     if (thread === undefined || listed === undefined) return null;
     // An unpinned member of a pinned group lists under Pinned. A drop there pins it.
     const source = listed === "pinned" && thread.pinnedAt == null ? "active" : listed;
-    const plan = planSidebarThreadDrop({
+    const planned = planSidebarThreadDrop({
       activeKey,
       activeSection: source,
       activePinned: thread.pinnedAt != null,
@@ -2895,6 +2978,16 @@ export default function Sidebar({
       activeOrder: activeKeys,
       activeKeysById,
     });
+    // A row with a new place keeps it. The key planned for it here would put its group back.
+    const plan =
+      planned.kind === "move-active"
+        ? {
+            ...planned,
+            assignments: planned.assignments.filter(
+              ({ id }) => id === activeKey || !movedKeys.has(id),
+            ),
+          }
+        : planned;
     // A pin with no key goes to the top of Pinned, and the thread's group would go with it.
     if (
       (listed === "pinned" || target.group !== null) &&
@@ -2939,7 +3032,8 @@ export default function Sidebar({
   const handleThreadDragEnd = (event: DragEndEvent) => {
     const botCheckout = dragBotCheckoutRef.current;
     dragBotCheckoutRef.current = null;
-    if (projectFolders !== null) return;
+    // A thread lifted as chat context stays that way, even if it stops running before the release.
+    if (projectFolders !== null || dragState?.activeSection === "working") return;
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
     const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));

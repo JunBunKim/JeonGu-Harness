@@ -704,6 +704,7 @@ describe("Inbox and Working threads", () => {
           apart: ["O 55", "P 40 H", "X 30"],
           closed: ["O 55", "P 40 H", "X 30"],
           tied: ["P 50 G", "O 55 G", "Q 40 G", "P2 50", "X 30"],
+          level: ["N 50 G", "O 50 G", "X 30"],
         };
 
         it.each([
@@ -723,6 +724,7 @@ describe("Inbox and Working threads", () => {
             lands: "Q O P2 X P",
           },
           { why: "join above the lead", from: "two", drag: "X", over: "P", lands: "X O P Q" },
+          { why: "join above a level lead", from: "level", drag: "X", over: "N", lands: "X N O" },
           { why: "join to an open group", from: "apart", drag: "O", over: "H", lands: "P O X" },
           { why: "join to a closed group", from: "closed", drag: "O", over: "H", lands: "P O X" },
           { why: "pin", from: "two", drag: "P", over: "pinned-divider", lands: "pin" },

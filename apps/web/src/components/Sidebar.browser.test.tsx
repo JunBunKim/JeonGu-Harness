@@ -45,7 +45,12 @@ import {
   useServerConfigEnvironmentIds,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
-import { useEnvironmentIdentities } from "../state/environments";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  useEnvironmentsWithScope,
+} from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -1835,6 +1840,134 @@ describe("sidebar Inbox and Working controls", () => {
     await expect.element(working).toHaveAttribute("aria-expanded", "false");
     await expect.poll(listed).not.toContain("local:thread-0");
     expect(listed()[0]).toBe("local:thread-7");
+  });
+});
+
+describe("sidebar drag during activity", () => {
+  it("keeps targets under the pointer and shows the new activity after the drop", async () => {
+    using stack = new DisposableStack();
+    await using _viewport = await useDesktopViewport();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: false });
+    window.localStorage.removeItem("t3code:sidebar:inbox-expanded");
+    window.localStorage.setItem("t3code:sidebar:working-expanded", "false");
+    stack.defer(() => window.localStorage.removeItem("t3code:sidebar:working-expanded"));
+    const proj = project("app");
+    const env = proj.environmentId;
+    const idle = (id: string, day: number): EnvironmentThreadShell => ({
+      ...threadShell(proj.id, day),
+      id: ThreadId.make(id),
+      createdAt: `2026-02-0${day}T00:00:00.000Z`,
+    });
+    const [a, b, c, d] = [idle("a", 9), idle("b", 8), idle("c", 7), idle("d", 6)] as const;
+    const running = (thread: EnvironmentThreadShell): EnvironmentThreadShell => ({
+      ...thread,
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-1"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-02-10T00:00:00.000Z",
+      },
+    });
+    const write = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([a, b, c, d]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([env]));
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([env]);
+    vi.mocked(useEnvironmentsWithScope).mockReturnValue(new Set([env]));
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    vi.mocked(useOrchestrationCommand).mockReturnValue(write);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    stack.defer(() => {
+      for (const mocked of [
+        useProjects,
+        useQuietThreadShells,
+        useServerConfigEnvironmentIds,
+        useConnectedEnvironmentIds,
+        useEnvironmentsWithScope,
+        useEnvironmentScope,
+        readEnvironmentScope,
+        readEnvironmentServerConfigLoaded,
+        useOrchestrationCommand,
+      ])
+        vi.mocked<(...args: never[]) => unknown>(mocked).mockReset();
+    });
+    const sidebar = () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>
+    );
+    await using screen = await render(sidebar());
+    const publish = (threads: readonly EnvironmentThreadShell[]) => {
+      vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+      return screen.rerender(sidebar());
+    };
+    const listed = () =>
+      [...screen.container.querySelectorAll<HTMLElement>("li[data-thread-item]")]
+        .map((row) => row.dataset.threadItem!.split(":")[1])
+        .join(" ");
+    const middleOf = (id: string) => {
+      const box = screen.container
+        .querySelector(`li[data-thread-item="local:${id}"]`)!
+        .getBoundingClientRect();
+      return { clientX: box.x + 40, clientY: box.y + box.height / 2 };
+    };
+    const pointer = (type: string, at: { clientX: number; clientY: number }, target?: Element) =>
+      act(() => {
+        (target ?? document).dispatchEvent(
+          new PointerEvent(type, {
+            ...at,
+            bubbles: true,
+            cancelable: true,
+            isPrimary: true,
+            pointerId: 1,
+            buttons: type === "pointerup" ? 0 : 1,
+          }),
+        );
+      });
+    const lift = async (id: string) => {
+      const at = middleOf(id);
+      const row = screen.container.querySelector(`[data-sidebar-row="local:${id}"]`)!;
+      await pointer("pointerdown", at, row);
+      await pointer("pointermove", { ...at, clientY: at.clientY - 10 });
+      // Only a drag names the section a row would land in.
+      await expect.element(screen.getByText("Pinned", { exact: true })).toBeVisible();
+    };
+    expect(listed()).toBe("a b c d");
+
+    const target = middleOf("b");
+    await lift("d");
+    // Closed Working would fold the first away, and the second would go first.
+    const sent = { ...c, latestUserAuthoredMessageAt: "2026-02-10T00:00:00.000Z" };
+    await publish([running(a), b, sent, d]);
+    expect(listed()).toBe("a b c d");
+    await pointer("pointermove", target);
+    await pointer("pointerup", target);
+
+    expect(write).toHaveBeenCalledOnce();
+    const { input } = write.mock.calls[0]![0] as { input: { threadId: string; orderKey: string } };
+    expect(input.threadId).toBe("d");
+    await expect.poll(listed).toBe("c d b");
+
+    const activeOrderAt = "2026-02-11T00:00:00.000Z";
+    const moved = { ...d, activeOrderKey: input.orderKey, activeOrderAt };
+    await publish([running(a), b, sent, moved]);
+    expect(listed()).toBe("c d b");
+
+    // A thread that starts running only drags out as chat context.
+    const top = middleOf("c");
+    await lift("b");
+    await publish([running(a), running(b), sent, moved]);
+    expect(listed()).toBe("c d b");
+    await pointer("pointermove", top);
+    await pointer("pointerup", top);
+    expect(write).toHaveBeenCalledOnce();
+    await expect.poll(listed).toBe("c d");
   });
 });
 

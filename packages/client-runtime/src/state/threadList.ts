@@ -408,11 +408,10 @@ function listActiveByActivity<T extends PartitionableThread>(
       active.filter((thread) => thread.group?.id === groupId && passes(thread)),
       orderKeys,
     )[0];
-    const leadKey = lead && orderKeys.get(lead)!;
     // A closed control does not count this thread, so it lists below its group's newest listed
     // member instead of lifting the group. "n" sorts just after that member's key.
-    if (leadKey !== undefined && orderKeys.get(current)! <= leadKey) {
-      orderKeys.set(current, `${leadKey}n`);
+    if (lead && sortThreadsByKey([lead, current], orderKeys)[0] === current) {
+      orderKeys.set(current, `${orderKeys.get(lead)!}n`);
     }
   }
   const ordered = sortThreadsByKey(active, orderKeys);
