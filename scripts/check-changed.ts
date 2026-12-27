@@ -890,9 +890,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       ? [
           {
             ...command(`test (${vitestTests.length} files)`, [
-              "test",
               "run",
-              "--passWithNoTests",
+              "test:cached",
               ...vitestTests,
             ]),
             serial: true,
