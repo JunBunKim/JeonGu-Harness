@@ -23,6 +23,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { projectFileWriteRevision } from "./projectCommands.ts";
+import { finishBeforeRefetch } from "./revisionedQuery.ts";
 import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
@@ -278,7 +279,7 @@ export function createReviewEnvironmentAtoms<R, E>(
   const previewKey = (target: { readonly environmentId: string; readonly input: unknown }) =>
     JSON.stringify([target.environmentId, target.input]);
   const diffFileScheduler = createAtomCommandScheduler();
-  const diffPreview = createEnvironmentRpcQueryAtomFamily(runtime, {
+  const diffPreviews = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:review:diff-preview",
     tag: WS_METHODS.reviewGetDiffPreview,
     staleTimeMs: 5_000,
@@ -321,6 +322,9 @@ export function createReviewEnvironmentAtoms<R, E>(
     }),
     ...(options.onDiffPreviewAnswer === undefined ? {} : { onAnswer: options.onDiffPreviewAnswer }),
   });
+  // Agent steps change the workspace faster than Git reads it, so restarting would starve the diff.
+  const diffPreview: typeof diffPreviews = (target, mountScope) =>
+    finishBeforeRefetch(diffPreviews(target, mountScope));
   const requestPatch = Effect.fnUntraced(function* (
     { file, ...comparison }: ReviewDiffPreviewInput & { file: ReviewFile },
     preview: ReviewDiffPreviewInput | undefined,
