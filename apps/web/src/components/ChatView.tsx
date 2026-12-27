@@ -203,7 +203,7 @@ import {
   useState,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   assistantCitationFromLocation,
   selectAssistantCitationHref,
@@ -314,6 +314,7 @@ import { isPreviewFocused } from "../lib/previewFocus";
 import { getTerminalFocusOwner } from "../lib/terminalFocus";
 import { draftModelSelectionApplies, threadHasStarted } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
+import { captureAddressBotCheckout, isCapturedBotCheckoutUsable } from "./jeongu/botCheckout";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
@@ -864,6 +865,7 @@ export default function ChatView(props: ChatViewProps) {
   const clientSettingsHydrated = useClientSettingsHydrated();
   const timestampFormat = settings.timestampFormat;
   const navigate = useNavigate();
+  const router = useRouter();
   // Selects a quote link's location only: any other navigation would render the outgoing
   // thread once more before the route's params change.
   const routeCitationHref = useLocation({ select: selectAssistantCitationHref });
@@ -1451,6 +1453,13 @@ export default function ChatView(props: ChatViewProps) {
       ? draftFallback.selection
       : activeProjectSettings.settings.defaultModelSelection;
   const handleNewThreadInActiveProject = () => {
+    const botCheckout = activeProjectRef && captureAddressBotCheckout(router, activeProjectRef);
+    if (botCheckout) {
+      if (isCapturedBotCheckoutUsable(botCheckout)) {
+        void handleNewThread(botCheckout.projectRef, { scope: botCheckout.projectKey });
+      }
+      return;
+    }
     startNewThreadForProject(
       activeProjectRef && readNewThreadProjectRef(activeProjectRef),
       handleNewThread,
