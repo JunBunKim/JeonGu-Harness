@@ -585,5 +585,7 @@ export function createInboxReturnTracker() {
     returnedAt: (thread: ThreadKeyInput) => returns.get(keyOf(thread)),
     activityAt: (thread: ActivityThreadInput) =>
       Math.max(threadEventAt(thread), states.get(keyOf(thread))?.activity.at ?? 0),
+    orderKey: (thread: ActivityThreadInput & InboxThreadInput) =>
+      activityOrderKey(thread, states.get(keyOf(thread))?.activity),
   };
 }

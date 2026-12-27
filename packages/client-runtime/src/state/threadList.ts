@@ -373,6 +373,15 @@ export function partitionThreadList<T extends PartitionableThread>(
   };
 }
 
+/** The flat list's order with both activity controls open. `orderKey` comes from an inbox tracker. */
+export function sortActiveThreadsByActivity<T extends PartitionableThread>(
+  active: readonly T[],
+  orderKey: InboxObservation["orderKey"],
+): readonly T[] {
+  const orderKeys = new Map(active.map((thread) => [thread, orderKey(thread)]));
+  return adjacentGroupMembers(sortThreadsByKey(active, orderKeys));
+}
+
 /** Orders and filters the active threads, once a pinned group has taken its members out. */
 function listActiveByActivity<T extends PartitionableThread>(
   active: readonly T[],

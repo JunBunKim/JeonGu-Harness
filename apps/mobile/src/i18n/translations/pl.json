@@ -459,6 +459,9 @@
   "3869625fab56d674": [["count", "plural", { "few": ["Pokaż więcej (", ["count"], " dokończone ukryte)"], "many": ["Pokaż więcej (", ["count"], " dokończonych ukrytych)"], "one": ["Pokaż więcej (", ["count"], " dokończony ukryty)"], "other": ["Pokaż więcej (", ["count"], " dokończonych ukrytych)"] }]],
   "1f2a2df3d9d79339": [["section"], " (", ["count"], ")"],
   "d5b0e09ba936e07b": "Działające",
+  "95fa0dd526991b94": [["section"], ", ", ["count", "plural", { "few": [["count"], " wątki"], "many": [["count"], " wątków"], "one": [["count"], " wątek"], "other": [["count"], " wątku"] }], ", sekcja rozwinięta"],
+  "dd925993a1de783e": [["section"], ", ", ["count", "plural", { "few": [["count"], " wątki"], "many": [["count"], " wątków"], "one": [["count"], " wątek"], "other": [["count"], " wątku"] }], ", sekcja zwinięta, potrzebuje Ciebie"],
+  "9a44472e50dfa113": [["section"], ", ", ["count", "plural", { "few": [["count"], " wątki"], "many": [["count"], " wątków"], "one": [["count"], " wątek"], "other": [["count"], " wątku"] }], ", sekcja zwinięta"],
   "7a5fe3b80532692e": "Odłóż grupę",
   "9d9449dceadb1b2c": [["count", "plural", { "few": ["Pokaż ", ["count"], " więcej"], "many": ["Pokaż ", ["count"], " więcej"], "one": ["Pokaż ", ["count"], " więcej"], "other": ["Pokaż ", ["count"], " więcej"] }]],
   "9b51a3499fc09585": "Niestandardowe…",
@@ -8461,6 +8464,7 @@
     ]
   ],
   "5fb8231d1d42c797": [["count", "plural", { "one": ["Nie udało się usunąć ", ["count"], " wątku"], "few": ["Nie udało się usunąć ", ["count"], " wątków"], "many": ["Nie udało się usunąć ", ["count"], " wątków"], "other": ["Nie udało się usunąć ", ["count"], " wątków"] }]],
+  "4cde36c8a59cffd1": "Skrzynka odbiorcza",
   "2e7823c3a1ea0564": [["count", "plural", { "one": ["Dokończono ", ["count"], " wątek"], "few": ["Dokończono ", ["count"], " wątki"], "many": ["Dokończono ", ["count"], " wątków"], "other": ["Dokończono ", ["count"], " wątków"] }]],
   "665b0fefb5dad10b": [["count", "plural", { "one": ["Uśpiono ", ["count"], " wątek"], "few": ["Uśpiono ", ["count"], " wątki"], "many": ["Uśpiono ", ["count"], " wątków"], "other": ["Uśpiono ", ["count"], " wątków"] }]],
   "30592e2c1fb19357": [["count", "plural", { "one": ["Odpięto ", ["count"], " wątek"], "few": ["Odpięto ", ["count"], " wątki"], "many": ["Odpięto ", ["count"], " wątków"], "other": ["Odpięto ", ["count"], " wątków"] }]],

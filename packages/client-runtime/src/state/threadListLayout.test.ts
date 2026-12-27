@@ -25,11 +25,13 @@ import {
   partitionThreadList,
   resolveThreadGroupHeadingAction,
   resolveThreadSwipeButtons,
+  sortActiveThreadsByActivity,
   threadGroupHeadingsEqual,
   threadListRowsAreEqual,
   threadTitleActions,
   type ThreadListActivityControls,
   type ThreadListItem,
+  withThreadListActivityControls,
 } from "./threadList.ts";
 
 const NOW = "2026-06-02T00:00:00.000Z";
@@ -321,6 +323,51 @@ describe("Inbox and Working controls", () => {
       "(main+1) idle-8 idle-7 idle-6 idle-5 idle-4 idle-3 list-project-folder-more (other+0) other",
     );
     expect(show({ inboxExpanded: false })).toBe("(main+0) run (other+0)");
+  });
+
+  it("places the controls below pending tasks and folded pinned groups, also at zero", () => {
+    const mixed = { id: "mixed", name: "Mixed" };
+    const top = { id: "top", name: "Top" };
+    const threads = [
+      idle("pin", 1, { pinnedAt: at(1), group: top }),
+      idle("pin-loose", 1, { pinnedAt: at(2) }),
+      idle("older", 2, { group: mixed }),
+      running("newest", 9, { group: mixed }),
+      idle("loose", 5),
+    ];
+    const tracker = createInboxReturnTracker();
+    const show = (
+      listed: typeof threads,
+      extra: Parameters<typeof layoutOf>[2] = {},
+      pendingTasks = [{ key: "draft" }],
+    ) => {
+      const layout = layoutOf(listed, tracker, extra);
+      const rows = buildThreadListRowItems({ ...layout, pendingTasks });
+      return withThreadListActivityControls(rows, layout.activityControls);
+    };
+    const keysOf = (rows: ReturnType<typeof show>) => rows.map((row) => row.key.split(":").at(-1));
+    const folded = new Set(["top", "mixed"]);
+
+    const rows = show(threads, { toggledGroupKeys: folded });
+    const index = rows.findIndex((row) => row.type === "list-activity-controls");
+    expect(keysOf(rows.slice(0, index))).toEqual(["list-draft", "pin-loose", "top"]);
+    expect(keysOf(rows.slice(index + 1))).toEqual(["mixed", "loose"]);
+
+    const inFolders = show(threads, { projectFolders });
+    expect(keysOf(inFolders).slice(3, 6)).toEqual(["pin", "list-activity-controls", "main"]);
+    // The row above the controls draws no divider, though threads follow them.
+    expect(show([idle("loose", 5)])[0]).toMatchObject({ showTrailingDivider: false });
+    expect(show([], {}, [])).toMatchObject([{ inboxCount: 0, workingCount: 0 }]);
+    expect(keysOf(show(threads, { searchQuery: "loose" }))).not.toContain("list-activity-controls");
+
+    // The arrange sheet lists the same order while the list folds Inbox.
+    tracker.observe(threads);
+    const active = threads.filter((thread) => thread.pinnedAt == null);
+    expect(sortActiveThreadsByActivity(active, tracker.orderKey).map((row) => row.id)).toEqual([
+      "newest",
+      "older",
+      "loose",
+    ]);
   });
 });
 

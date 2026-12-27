@@ -911,6 +911,54 @@ export type ThreadListRowItem<P extends ThreadListPendingTask = ThreadListPendin
   | ThreadListSnoozedShelfListItem
   | ThreadListSettledShelfListItem;
 
+/** The Inbox and Working buttons, for clients that list them as a row of their own. */
+export interface ThreadListActivityControlsListItem {
+  readonly type: "list-activity-controls";
+  readonly key: "list-activity-controls";
+  readonly inboxCount: number;
+  readonly workingCount: number;
+  readonly inboxNeedsAttention: boolean;
+}
+
+/** Adds the controls' row below the pending tasks and the pinned rows and group headings. */
+export function withThreadListActivityControls<P extends ThreadListPendingTask>(
+  rows: ReadonlyArray<ThreadListRowItem<P>>,
+  controls: ThreadListLayout["activityControls"],
+): ReadonlyArray<ThreadListRowItem<P> | ThreadListActivityControlsListItem> {
+  if (controls === undefined) return rows;
+  let index = 0;
+  let pinnedRows = 0;
+  for (const row of rows) {
+    if (row.type === "list-thread") {
+      if (pinnedRows === controls.startIndex) break;
+      pinnedRows += 1;
+    } else if (
+      row.type !== "list-pending" &&
+      !(row.type === "list-group" && row.heading.section === "pinned")
+    ) {
+      break;
+    }
+    index += 1;
+  }
+  const { inboxCount, workingCount, inboxNeedsAttention } = controls;
+  const above = rows.slice(0, index);
+  const last = above.at(-1);
+  if ((last?.type === "list-thread" || last?.type === "list-pending") && last.showTrailingDivider) {
+    above[index - 1] = { ...last, showTrailingDivider: false };
+  }
+  return [
+    ...above,
+    {
+      type: "list-activity-controls",
+      key: "list-activity-controls",
+      inboxCount,
+      workingCount,
+      inboxNeedsAttention,
+    },
+    ...rows.slice(index),
+  ];
+}
+
 function spliceProjectFolderListItems<Item>(
   threadItems: ReadonlyArray<Item>,
   activeEnd: number,
