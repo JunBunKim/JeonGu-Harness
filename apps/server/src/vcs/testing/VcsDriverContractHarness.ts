@@ -1,4 +1,4 @@
-import { assert, describe } from "@effect/vitest";
+import { assert, it, describe } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -10,7 +10,6 @@ import * as Option from "effect/Option";
 
 import type { VcsDriverKind } from "@t3tools/contracts/vcs";
 import * as VcsDriver from "../VcsDriver.ts";
-import { it } from "../../testUtils/overlappingIt.ts";
 
 function normalizePathForComparison(value: string): string {
   return value.replaceAll("\\", "/");
@@ -51,7 +50,8 @@ export function runVcsDriverContractSuite<R, E>(input: VcsDriverContractSuiteInp
       return yield* fileSystem.makeTempDirectoryScoped({ prefix });
     });
 
-  it.layer(input.layer)(`${input.name} VCS driver contract`, (it) => {
+  const overlapping = { buildPerTest: true, concurrent: true };
+  it.layer(input.layer, overlapping)(`${input.name} VCS driver contract`, (it) => {
     describe("repository detection", () => {
       it.effect("returns null outside a repository", () =>
         Effect.gen(function* () {
