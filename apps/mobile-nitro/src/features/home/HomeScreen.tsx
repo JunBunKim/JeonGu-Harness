@@ -549,8 +549,7 @@ function observeInbox(
   return threadListInboxReturns.observe(threads);
 }
 
-const tracksInboxReturns = (preferences: Preferences) =>
-  preferences.workingShelfEnabled && !preferences.boringSidebarEnabled;
+const tracksInboxReturns = (preferences: Preferences) => preferences.workingShelfEnabled;
 
 /**
  * Covered Chats holds its rows, but a thread's place in the inbox is set when it is seen to stop
@@ -974,6 +973,7 @@ function ChatsContent() {
         workingShelfExpanded,
         projectFolders,
         inboxReturnAt: inbox.returnedAt,
+        ...(workingShelfEnabled ? { activityAt: inbox.activityAt } : {}),
         isWorking: inbox.isWorking,
         snoozedShelfExpanded,
         settledShelfExpanded,

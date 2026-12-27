@@ -1276,6 +1276,8 @@ export function buildThreadListItems(input: {
   readonly projectFolders?: ThreadListProjectFolders | null;
   readonly isWorking?: (thread: EnvironmentThreadShell) => boolean;
   readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
+  /** Ranks project-folder rows by newest activity; without it they list by last send. */
+  readonly activityAt?: (thread: EnvironmentThreadShell) => number;
   readonly snoozedShelfExpanded?: boolean;
   readonly settledShelfExpanded?: boolean;
   readonly selectedThreadKey?: string | null;
@@ -1317,6 +1319,7 @@ export function buildThreadListItems(input: {
     sortActiveBySend: projectFolders !== null,
     isWorking: input.isWorking,
     inboxReturnAt: input.inboxReturnAt,
+    activityAt: input.activityAt,
     sortSettled: sortSettledThreadsReusingLast,
     sortSections: sortSectionsReusingLast,
   });

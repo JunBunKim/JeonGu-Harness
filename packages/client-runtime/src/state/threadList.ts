@@ -14,6 +14,7 @@ import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
   isThreadWorking,
   sortInboxThreadsByReturn,
+  sortThreadsByActivity,
   sortWorkingThreadsBySend,
 } from "./threadInbox.ts";
 import {
@@ -197,7 +198,10 @@ export type PartitionableThread = Pick<
   | "updatedAt"
   | "activeOrderKey"
 > & {
-  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
+  readonly source?: Pick<
+    EnvironmentThreadShell["source"],
+    "pendingRuntimeRequest" | "latestRunCompletedAt"
+  >;
 };
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
@@ -211,6 +215,8 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly workingShelfEnabled?: boolean | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
+  /** With `sortActiveBySend`, ranks by newest activity instead. */
+  readonly activityAt?: ((thread: T) => number) | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
   readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
   readonly sortSettled?: ((threads: readonly T[]) => readonly T[]) | undefined;
@@ -289,9 +295,11 @@ export function partitionThreadList<T extends PartitionableThread>(
   const pinnedThreads = adjacentGroupMembers(
     input.sortSections?.pinned(pinned) ?? sortPinnedThreadsByOrderKey(pinned),
   );
-  // Project folders show flat rows, so hidden groups must not change send order.
+  // Project folders show flat rows, so hidden groups must not change their order.
   const activeThreads = input.sortActiveBySend
-    ? sortWorkingThreadsBySend(active)
+    ? input.activityAt
+      ? sortThreadsByActivity(active, input.activityAt)
+      : sortWorkingThreadsBySend(active)
     : adjacentGroupMembers(
         workingShelfEnabled
           ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)

@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   sortInboxThreadsByReturn,
+  sortThreadsByActivity,
   sortWorkingThreadsBySend,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import {
@@ -248,7 +249,9 @@ export function ThreadArrangementSheet() {
     return {
       pinned,
       active: boringSidebarEnabled
-        ? sortWorkingThreadsBySend(active)
+        ? workingShelfEnabled
+          ? sortThreadsByActivity(active, threadListInboxReturns.activityAt)
+          : sortWorkingThreadsBySend(active)
         : workingShelfEnabled
           ? sortInboxThreadsByReturn(active, threadListInboxReturns.returnedAt, threads)
           : active,

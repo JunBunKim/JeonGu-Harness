@@ -1,11 +1,13 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import { mSource, type M } from "gt-i18n";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { editedThreadGroup, groupDraft, threadGroupEdits } from "../threadGroupEditor.ts";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { threadGroupEditTargets } from "./threadGroups.ts";
+import { createInboxReturnTracker } from "./threadInbox.ts";
 import { sortActiveThreadsByOrderKey } from "./threadSort.ts";
 // Import through the same entry as the apps so threadList.ts initializes before threadListLayout.ts.
 import {
@@ -59,6 +61,98 @@ it("keeps flat project-folder rows in send order when threads share a hidden gro
     isWorking: () => false,
   });
   expect(activeThreads.map((row) => row.id)).toEqual(["latest", "middle-grouped", "older-grouped"]);
+});
+
+describe("project folders ranked by activity", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("previews the newest event first, at the time it happened", () => {
+    const at = (minute: number) => `2026-06-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+    vi.useFakeTimers({ now: Date.parse(at(8)) });
+    const quiet = (sentMinute: number) => ({
+      ...active!,
+      id: ThreadId.make(`sent-${sentMinute}`),
+      createdAt: at(0),
+      latestUserAuthoredMessageAt: at(sentMinute),
+      latestRun: null,
+      runtime: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      pendingUserInputAt: null,
+      source: { ...active!.source, pendingRuntimeRequest: null },
+    });
+    const running = (sentMinute: number) => ({
+      ...quiet(sentMinute),
+      runtime: { ...working!.runtime!, status: "running" as const },
+    });
+    const tracker = createInboxReturnTracker();
+    let rows: ThreadListItem["thread"][] = [running(1), running(2), quiet(3), running(4)];
+    rows.push(quiet(5), quiet(6), quiet(7));
+    const update = (minute: number, thread: ThreadListItem["thread"]) => {
+      vi.setSystemTime(Date.parse(at(minute)));
+      rows = rows.map((row) => (row.id === thread.id ? thread : row));
+    };
+    const preview = () =>
+      buildThreadListItems({
+        threads: rows,
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+        workingShelfEnabled: true,
+        projectFolders: {
+          groups: [{ key: "project", memberProjectRefs: [active!] }],
+          collapsedKeys: new Set(),
+          showAllKeys: new Set(),
+        },
+        activityAt: tracker.observe(rows).activityAt,
+      }).items.map((item) => Number(item.thread.id.slice("sent-".length)));
+    expect(preview()).toEqual([7, 6, 5, 4, 3, 2]);
+
+    // The oldest send, behind Show more, finishes.
+    const finished = {
+      ...quiet(1),
+      latestRun: {
+        runId: RunId.make("run"),
+        status: "completed" as const,
+        requestedAt: at(1),
+        startedAt: at(1),
+        completedAt: at(10),
+        assistantMessageId: null,
+      },
+      source: { ...quiet(1).source, latestRunCompletedAt: DateTime.makeUnsafe(at(10)) },
+    };
+    update(10, finished);
+    expect(preview()).toEqual([1, 7, 6, 5, 4, 3]);
+
+    // An approval asked before that finish reaches this client long after it.
+    update(30, {
+      ...running(2),
+      hasPendingApprovals: true,
+      source: {
+        ...quiet(2).source,
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("approval"),
+          kind: "command",
+          createdAt: DateTime.makeUnsafe(at(9)),
+        },
+      },
+    });
+    expect(preview()).toEqual([1, 2, 7, 6, 5, 4]);
+    // Answering it does not send the thread back to its last message.
+    update(31, running(2));
+    expect(preview()).toEqual([1, 2, 7, 6, 5, 4]);
+
+    update(32, { ...quiet(3), title: "Renamed", updatedAt: at(32) });
+    expect(preview()).toEqual([1, 2, 7, 6, 5, 4]);
+
+    // Work that ends without a run or request has only the time this client saw it stop.
+    update(33, quiet(4));
+    preview();
+    vi.advanceTimersByTime(2_000);
+    expect(preview()).toEqual([4, 1, 2, 7, 6, 5]);
+  });
 });
 
 it("swaps Snooze into full swipe without promoting the second button when snooze is gated", () => {
