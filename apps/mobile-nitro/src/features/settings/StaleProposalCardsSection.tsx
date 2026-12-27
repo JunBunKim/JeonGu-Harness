@@ -15,7 +15,7 @@ import { CommandId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { useRef, useState } from "react";
 import { View } from "nitro-ui-renderer";
 
-import { m as mNow } from "../../i18n/messages.ts";
+import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { randomUUID } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
@@ -61,6 +61,7 @@ function EnvironmentStaleProposalCardsContent(props: {
   readonly showEnvironmentLabel: boolean;
 }) {
   const { environmentId } = props.target;
+  const m = useMessages();
   const queryAtom = serverEnvironment.staleProposalCards({ environmentId, input: {} });
   const queryResult = useAtomValue(queryAtom);
   const refresh = useAtomRefresh(queryAtom);
@@ -70,7 +71,7 @@ function EnvironmentStaleProposalCardsContent(props: {
   const [outcome, setOutcome] = useState<StaleProposalCloseOutcome | null>(null);
   const closingRef = useRef(false);
 
-  const { items, loading, error: loadError } = readStaleProposalCardsQuery(queryResult, mNow);
+  const { items, loading, error: loadError } = readStaleProposalCardsQuery(queryResult, m);
   const currentItems = items ?? [];
   const selectedCount = selectedStaleProposalCards(currentItems, excludedIds).length;
 
@@ -100,8 +101,8 @@ function EnvironmentStaleProposalCardsContent(props: {
 
   const problem = loadError ?? (outcome?.tone === "error" ? outcome.message : undefined);
   const footerParts = [
-    STALE_PROPOSAL_CARDS_COPY.description,
-    !canClose && currentItems.length > 0 ? STALE_PROPOSAL_CARDS_COPY.readOnly : null,
+    m(STALE_PROPOSAL_CARDS_COPY.description),
+    !canClose && currentItems.length > 0 ? m(STALE_PROPOSAL_CARDS_COPY.readOnly) : null,
     outcome?.tone === "success" ? outcome.message : null,
   ].filter((part): part is string => part !== null);
 
@@ -110,21 +111,21 @@ function EnvironmentStaleProposalCardsContent(props: {
       separated
       title={
         props.showEnvironmentLabel
-          ? `${STALE_PROPOSAL_CARDS_COPY.title} · ${props.target.label}`
-          : STALE_PROPOSAL_CARDS_COPY.title
+          ? `${m(STALE_PROPOSAL_CARDS_COPY.title)} · ${props.target.label}`
+          : m(STALE_PROPOSAL_CARDS_COPY.title)
       }
       footer={footerParts.join(" ")}
       problem={problem}
     >
       {items === null ? (
         loading ? (
-          <GroupedRow title={STALE_PROPOSAL_CARDS_COPY.loading} disabled />
+          <GroupedRow title={m(STALE_PROPOSAL_CARDS_COPY.loading)} disabled />
         ) : null
       ) : items.length === 0 ? (
-        <GroupedRow title={STALE_PROPOSAL_CARDS_COPY.empty} disabled />
+        <GroupedRow title={m(STALE_PROPOSAL_CARDS_COPY.empty)} disabled />
       ) : (
         items.map((item) => {
-          const { cardTitle, threadTitle } = staleProposalCardTitles(item);
+          const { cardTitle, threadTitle } = staleProposalCardTitles(item, m);
           return (
             <ChoiceRow
               key={item.turnItemId}
@@ -143,7 +144,7 @@ function EnvironmentStaleProposalCardsContent(props: {
       )}
       {currentItems.length > 0 ? (
         <GroupedRow
-          title={staleProposalCloseButtonLabel(selectedCount, closing)}
+          title={staleProposalCloseButtonLabel(selectedCount, closing, m)}
           disabled={loading || closing || !canClose || selectedCount === 0}
           {...(closing ? { accessory: <ActivityIndicator layout={SPINNER_LAYOUT} /> } : {})}
           onPress={() => void closeSelected()}
@@ -151,7 +152,7 @@ function EnvironmentStaleProposalCardsContent(props: {
       ) : null}
       <GroupedRow
         icon="arrow.clockwise"
-        title={STALE_PROPOSAL_CARDS_COPY.refresh}
+        title={m(STALE_PROPOSAL_CARDS_COPY.refresh)}
         disabled={loading || closing}
         {...(loading ? { accessory: <ActivityIndicator layout={SPINNER_LAYOUT} /> } : {})}
         onPress={() => {

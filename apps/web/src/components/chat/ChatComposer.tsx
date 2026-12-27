@@ -3046,6 +3046,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           serverSupportsTypedReplies: takesTypedProposalReplies,
           isConnected: environmentUnavailable === null,
           canOperate: canOperateThread,
+          resolve: m,
         });
   const submitComposer = (
     event?: { preventDefault: () => void },

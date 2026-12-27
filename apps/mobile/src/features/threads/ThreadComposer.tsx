@@ -456,6 +456,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           serverSupportsTypedReplies: props.serverConfig?.proposalTypedReplies === true,
           isConnected: props.connectionState === "connected",
           canOperate: props.canOperateThread,
+          resolve: messages,
         });
   const proposalBanner = proposalBannerFor(draftMessage);
   const sendPresentation = resolveComposerSendPresentation(
@@ -735,7 +736,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const contextImports = useAtomValue(composerContextImportsAtom);
   const sendBlockedReason =
     (queuedEdit?.saving === true ? gt`Saving…` : null) ??
-    (approval?.status === "sending" ? ProposalBanner.WAITING_FOR_ANSWER : null) ??
+    (approval?.status === "sending" ? messages(ProposalBanner.WAITING_FOR_ANSWER) : null) ??
     props.sendBlockedReason ??
     (pendingPastedTextAttachmentCount > 0 ? gt`Attaching pasted text` : null) ??
     attachmentBlockReason;
@@ -856,7 +857,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     const refuses = approveCardId ? approveCardId !== cardId : banner?.blocksSend;
     if (refuses || question) inFlightThreadIdsRef.current.delete(threadKey);
     if (refuses)
-      return Dialog.alert(banner?.label ?? ProposalBanner.NOT_SENT, banner?.blockedReason ?? "");
+      return Dialog.alert(
+        banner?.label ?? messages(ProposalBanner.NOT_SENT),
+        banner?.blockedReason ?? "",
+      );
     if (question && cardId) {
       const answer = (approve?: TurnItemId) => () => {
         const { text } = getComposerDraftSnapshot(composerDraftKey);
@@ -864,7 +868,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         if (!approve) ProposalBanner.askedProposalCardIds.add(cardId);
         void sendLatest(followUp, approve);
       };
-      return ProposalBanner.askBeforeSending(question, answer(cardId), answer());
+      return ProposalBanner.askBeforeSending(question, answer(cardId), answer(), messages);
     }
     const reply = banner ? { cardIds: banner.attachCardIds, approveCardId } : undefined;
     const stillSendable = () => {

@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import {
   atomCommandFailureMessage,
   isAtomCommandOutcomeUnknown,
@@ -13,6 +12,7 @@ import type {
 import * as Equal from "effect/Equal";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { mSource, msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../i18n/messages";
 
@@ -69,20 +69,31 @@ export async function startBotMission(
     registry.set(botMissionDraftAtom, EMPTY);
     return { environmentId, runId: result.value.runId };
   }
+  const resolveMessage = resolve ?? mSource;
   const error = isAtomCommandOutcomeUnknown(result)
-    ? "Couldn't confirm before the connection dropped. Start it again: it won't run twice."
+    ? resolveMessage(
+        msg("Couldn't confirm before the connection dropped. Start it again: it won't run twice."),
+      )
     : atomCommandFailureMessage(result, resolve);
   registry.set(botMissionDraftAtom, { ...sent, sending: false, error });
   return null;
 }
 
 /** Why this team can't take a mission, or null when it can. The server checks again. */
-export function botTeamProblem(team: BotTeamVerification): string | null {
+export function botTeamProblem(
+  team: BotTeamVerification,
+  resolve: MessageResolver = mSource,
+): string | null {
   switch (team.status) {
     case "none":
-      return "This project has no accepted bot team. Accept one in its setup chat first.";
+      return resolve(
+        msg("This project has no accepted bot team. Accept one in its setup chat first."),
+      );
     case "changed":
-      return ["The bot team changed since it was accepted. Review it in Setup.", ...team.reasons]
+      return [
+        resolve(msg("The bot team changed since it was accepted. Review it in Setup.")),
+        ...team.reasons,
+      ]
         .join(" ")
         .trim();
     case "accepted":

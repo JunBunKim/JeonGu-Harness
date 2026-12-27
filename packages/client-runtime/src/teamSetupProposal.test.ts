@@ -1,5 +1,7 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BotTeamSettings, TeamSetupProposal } from "@t3tools/contracts/workflow";
+import { validateBotTeamSettings } from "@t3tools/shared/botTeamSettings";
+import { mSource, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildTeamSetupAnswerInput, buildTeamSetupProposalView } from "./teamSetupProposal.ts";
@@ -134,6 +136,108 @@ describe("buildTeamSetupProposalView", () => {
     expect(changes({ makers: [editor, writer] })).toEqual([order]);
     const model = { instanceId: "codex", model: "gpt-6.3-astra" };
     expect(changes({ reviewer: { enabled: false, model } })).toHaveLength(1);
+
+    const validated = (overrides: Partial<BotTeamSettings>): BotTeamSettings => {
+      const result = validateBotTeamSettings({ ...settings, ...overrides });
+      expect(result.ok).toBe(true);
+      return result.ok ? result.value : settings;
+    };
+    const validatedChanges = (
+      before: Partial<BotTeamSettings>,
+      after: Partial<BotTeamSettings>,
+      resolve?: M,
+    ) =>
+      view(
+        { beforeSettings: validated(before), proposedSettings: validated(after) },
+        resolve ? { resolve } : {},
+      ).changes;
+
+    expect(
+      validatedChanges(
+        {
+          reviewer: {
+            enabled: true,
+            model: { ...model, options: [{ id: "fastMode", value: "true" }] },
+          },
+        },
+        {
+          reviewer: {
+            enabled: true,
+            model: { ...model, options: [{ id: "fastMode", value: true }] },
+          },
+        },
+      ),
+    ).toEqual([
+      'Reviewer runs on: codex/gpt-6.3-astra (fastMode: "true") → codex/gpt-6.3-astra (fastMode: true)',
+    ]);
+    expect(
+      validatedChanges(
+        {
+          reviewer: {
+            enabled: true,
+            model: { ...model, options: [{ id: "a", value: "1, b: 2" }] },
+          },
+        },
+        {
+          reviewer: {
+            enabled: true,
+            model: {
+              ...model,
+              options: [
+                { id: "a", value: "1" },
+                { id: "b", value: "2" },
+              ],
+            },
+          },
+        },
+      ),
+    ).toEqual([
+      'Reviewer runs on: codex/gpt-6.3-astra (a: "1, b: 2") → codex/gpt-6.3-astra (a: 1, b: 2)',
+    ]);
+    expect(
+      validatedChanges(
+        {
+          reviewer: {
+            enabled: true,
+            model: { instanceId: "codex", model: "gpt-6.3-astra (effort: high)" },
+          },
+        },
+        {
+          reviewer: {
+            enabled: true,
+            model: { ...model, options: [{ id: "effort", value: "high" }] },
+          },
+        },
+      ),
+    ).toEqual([
+      'Reviewer runs on: codex/"gpt-6.3-astra (effort: high)" → codex/gpt-6.3-astra (effort: high)',
+    ]);
+    expect(
+      validatedChanges(
+        { reviewer: { enabled: true, model: { instanceId: "codex/a", model: "gpt-6.3-astra" } } },
+        { reviewer: { enabled: true, model: { instanceId: "codex", model: "a/gpt-6.3-astra" } } },
+      ),
+    ).toEqual(['Reviewer runs on: "codex/a"/gpt-6.3-astra → codex/"a/gpt-6.3-astra"']);
+
+    const ja: Record<string, string> = {
+      "not limited": "制限なし",
+      "Folders copied for the check": "チェック用にコピーするフォルダー",
+      "the default model": "codex/gpt-6.3-astra",
+    };
+    const jaResolve: M = (message, options) => {
+      const english = mSource(message, options);
+      return (ja[String(english)] ?? english) as typeof english;
+    };
+    expect(
+      validatedChanges({ check: { ...settings.check, roots: ["制限なし"] } }, {}, jaResolve),
+    ).toEqual(['チェック用にコピーするフォルダー: "制限なし" → 制限なし']);
+    expect(
+      validatedChanges(
+        { reviewer: { enabled: true } },
+        { reviewer: { enabled: true, model } },
+        jaResolve,
+      ),
+    ).toEqual(['Reviewer runs on: codex/gpt-6.3-astra → "codex"/"gpt-6.3-astra"']);
   });
 
   it("ranks how well each bot's limits hold and shortens check file hashes", () => {

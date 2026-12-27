@@ -1,10 +1,9 @@
-/* oxlint-disable t3code/no-untranslated-copy -- JeonGu-only copy deferred per AGENTS.md */
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { TeamSetupProposalView } from "@t3tools/client-runtime/team-setup-proposal";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { TeamSetupProposal } from "@t3tools/contracts/workflow";
-import { useMessages } from "gt-react-native";
+import { msg, useMessages } from "gt-react-native";
 import { useContext, type ReactNode } from "react";
 import { View } from "react-native";
 
@@ -65,6 +64,7 @@ function TeamSetupProposalContent(
     canAccept,
     botsEnabled,
     isConnected,
+    resolve: m,
   });
   const send = (action: TeamSetupAction) => () =>
     void sendTeamSetupAnswer(
@@ -80,7 +80,7 @@ function TeamSetupProposalContent(
     <View className="mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4">
       <View className="gap-1">
         <Text accessibilityRole="header" className="font-t3-bold text-base text-foreground">
-          Bot team proposal
+          {m(msg("Bot team proposal"))}
         </Text>
         <View className="self-start rounded-full bg-subtle-strong px-2.5 py-1">
           <Text className="font-t3-medium text-xs text-foreground-muted">{view.statusLabel}</Text>
@@ -95,14 +95,14 @@ function TeamSetupProposalContent(
           className="gap-1 rounded-2xl border border-warning-border bg-warning px-3.5 py-3"
         >
           <Text className="font-t3-bold text-sm text-warning-foreground">
-            This check may never look at the draft
+            {m(msg("This check may never look at the draft"))}
           </Text>
           <Text className="font-sans text-sm text-warning-foreground">
             {view.directDraftWarning}
           </Text>
         </View>
       )}
-      <Section title="What changes">
+      <Section title={m(msg("What changes"))}>
         {view.changes.map((line) => (
           <Text key={line} selectable className="font-sans text-sm text-foreground">
             {line}
@@ -110,7 +110,7 @@ function TeamSetupProposalContent(
         ))}
       </Section>
       {view.enforcementBadges.length === 0 ? null : (
-        <Section title="How limits are enforced">
+        <Section title={m(msg("How limits are enforced"))}>
           {view.enforcementBadges.map((badge, index) => (
             // oxlint-disable-next-line react/no-array-index-key -- A maker may also be called "reviewer", and a proposal's badges never change.
             <View key={`${badge.botId}:${index}`} className="gap-0.5">
@@ -126,7 +126,7 @@ function TeamSetupProposalContent(
         </Section>
       )}
       {view.checkFiles.length === 0 ? null : (
-        <Section title="Check files">
+        <Section title={m(msg("Check files"))}>
           {view.checkFiles.map((file) => (
             <Text key={file.path} selectable className="font-mono text-xs text-foreground">
               {file.path} <Text className="text-foreground-muted">{file.shortHash}</Text>
@@ -143,7 +143,7 @@ function TeamSetupProposalContent(
         <Text className="font-sans text-xs text-foreground-muted">{view.acceptDisabledReason}</Text>
       )}
       <Button
-        label="Accept & Save"
+        label={m(msg("Accept & Save"))}
         tone="primary"
         fullWidth
         disabled={view.acceptDisabledReason !== null || sending !== null}
@@ -151,7 +151,7 @@ function TeamSetupProposalContent(
         onPress={send("accept")}
       />
       <Button
-        label="Decline"
+        label={m(msg("Decline"))}
         fullWidth
         disabled={view.declineDisabledReason !== null || sending !== null}
         loading={sending === "decline"}
