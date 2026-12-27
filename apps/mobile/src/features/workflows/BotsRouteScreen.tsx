@@ -71,9 +71,7 @@ export function BotsRouteScreen() {
   const listed = sections.filter(({ members, failure }) => members.length > 0 || failure !== null);
   const loading =
     !isReady ||
-    (environmentIds.length > 0 &&
-      (projectsLoading ||
-        sections.some((section) => section.refreshing && !listed.includes(section))));
+    (environmentIds.length > 0 && (projectsLoading || sections.some(({ loaded }) => !loaded)));
   return (
     <View className="flex-1 bg-screen">
       <AppBar

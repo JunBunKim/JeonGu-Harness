@@ -116,7 +116,7 @@ describe("parseBotProfile", () => {
     expect(isBotProfileProblem(parseBotProfile(JSON.stringify(profile), "profile.json"))).toBe(
       true,
     );
-    expect(parseThreadPointer(JSON.stringify({ current: "t1", history: "bad" }))).toEqual({
+    expect(parseThreadPointer(JSON.stringify({ current: " t1 ", history: "bad" }))).toEqual({
       current: "t1",
       history: [],
     });

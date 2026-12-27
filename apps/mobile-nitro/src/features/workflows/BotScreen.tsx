@@ -174,9 +174,8 @@ function BotDetails(props: { readonly section: BotSection; readonly member: Team
       title: workflowRunTitle(runs?.runs.find((run) => run.runId === runId)?.workflow, m),
     });
 
-  // A thread id may not have space around it, and this one comes from a file.
-  const current = member.thread.current?.trim();
-  const threadId = current === undefined ? null : ThreadId.make(current);
+  const { current } = member.thread;
+  const threadId = current === null ? null : ThreadId.make(current);
   const threadAtom =
     threadId === null ? null : environmentThreads.stateAtom(environmentId, threadId);
   const threadResult = useOptionalAtomValue(threadAtom);

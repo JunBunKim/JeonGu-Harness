@@ -279,13 +279,6 @@ function BotButtons() {
     <View
       layout={{ flexDirection: "row", gap: 8, paddingLeft: 20, paddingRight: 20, paddingTop: 12 }}
     >
-      <View layout={canStart ? {} : { flex: 1 }}>
-        <Button
-          fullWidth
-          label={m(msg({ context: "page title and button, the bots of every project" })`Bots`)}
-          onPress={() => selectSplitDetail<DetailRoutes, "Bots">(navigation, splitRole, "Bots")}
-        />
-      </View>
       {canStart ? (
         <View layout={{ flex: 1 }}>
           <Button
@@ -295,6 +288,13 @@ function BotButtons() {
           />
         </View>
       ) : null}
+      <View layout={canStart ? {} : { flex: 1 }}>
+        <Button
+          fullWidth
+          label={m(msg({ context: "page title and button, the bots of every project" })`Bots`)}
+          onPress={() => selectSplitDetail<DetailRoutes, "Bots">(navigation, splitRole, "Bots")}
+        />
+      </View>
     </View>
   );
 }

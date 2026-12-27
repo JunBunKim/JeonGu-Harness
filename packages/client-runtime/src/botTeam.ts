@@ -115,7 +115,7 @@ export interface ThreadPointer {
   readonly history: ReadonlyArray<ThreadPointerEntry>;
 }
 
-const textOrNull = (value: unknown): string | null => (isText(value) ? value : null);
+const textOrNull = (value: unknown): string | null => (isText(value) ? value.trim() : null);
 
 /** Reads `thread.json` for display; `readThreadPointer` tells an unreadable file from no thread. */
 export function parseThreadPointer(text: string | null): ThreadPointer {

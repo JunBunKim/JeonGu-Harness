@@ -117,8 +117,7 @@ export function BotsScreen() {
 
   const listed = sections.filter(({ members, failure }) => members.length > 0 || failure !== null);
   // One line for the projects still being read: most have no bots, so their names would only flash.
-  const reading =
-    !projectsLoaded || sections.some((each) => each.refreshing && !listed.includes(each));
+  const reading = !projectsLoaded || sections.some((each) => !each.loaded);
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       <ScrollPage

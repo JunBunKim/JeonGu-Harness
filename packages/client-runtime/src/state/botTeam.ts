@@ -246,6 +246,8 @@ export interface BotSection {
   /** Why the last read failed. `members` may then be out of date, and so may their chats. */
   readonly failure: Cause.Cause<unknown> | null;
   readonly refreshing: boolean;
+  /** False until the first read ends, so an unread project is not taken for an empty one. */
+  readonly loaded: boolean;
 }
 
 const makeBotSectionsAtoms = (files: TeamFiles) =>
@@ -259,6 +261,7 @@ const makeBotSectionsAtoms = (files: TeamFiles) =>
           members: AsyncResult.getOrElse(result, () => []),
           failure: AsyncResult.isFailure(result) ? result.cause : null,
           refreshing: result.waiting,
+          loaded: !AsyncResult.isInitial(result),
         };
       }),
     ),
