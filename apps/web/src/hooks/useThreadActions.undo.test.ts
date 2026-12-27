@@ -1,9 +1,14 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useThreadActions } from "./useThreadActions";
+import { botsAvailabilityAtom } from "../components/jeongu/useBotsEnabled";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentSummaries } from "../state/presentation";
+import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { toastManager } from "../components/ui/toast";
 import { useThreadUndoNotice } from "./showThreadUndoNotice";
@@ -25,7 +30,10 @@ const router = vi.hoisted(() => {
   const listeners = new Set<(event: { action: { type: string } }) => void>();
   return {
     navigate: vi.fn(async () => {}),
-    state: { location: { href: "/" }, matches: [{ params: {} as Record<string, string> }] },
+    state: {
+      location: { href: "/", search: {} as Record<string, string> },
+      matches: [{ params: {} as Record<string, string> }],
+    },
     history: {
       listeners,
       subscribe: (listener: (event: { action: { type: string } }) => void) => {
@@ -83,9 +91,19 @@ const threadShell = vi.hoisted(() => ({
 // Archived rows have no loaded shell, so deleting one takes the unresolved path.
 const shellLoaded = vi.hoisted(() => ({ current: true }));
 const waitForThreadShell = vi.hoisted(() => vi.fn(async (_ref: unknown) => true));
+const projectRecord = vi.hoisted(() => ({
+  current: null as {
+    readonly id: ProjectId;
+    readonly environmentId: EnvironmentId;
+    readonly workspaceRoot: string;
+    readonly archivedAt?: null;
+    readonly isScratch?: false;
+  } | null,
+}));
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   readEnvironmentServerConfigLoaded: () => true,
+  readProject: () => projectRecord.current,
   readThreadShell: () => (shellLoaded.current ? threadShell : null),
   waitForThreadShell,
 }));
@@ -135,7 +153,9 @@ beforeEach(() => {
   }
   router.navigate.mockClear();
   router.state.location.href = "/";
+  router.state.location.search = {};
   router.state.matches[0]!.params = {};
+  projectRecord.current = null;
   threadShell.pinOrderKey = "a0";
   threadShell.pinnedAt = null;
   threadShell.activeOrderKey = null;
@@ -213,6 +233,48 @@ describe("archive Undo", () => {
       }
     },
   );
+
+  it("locks to the Bot project page when the unarchived thread shell never confirms", async () => {
+    const projectKey = "github.com/acme/render";
+    const project = {
+      id: ProjectId.make("project"),
+      environmentId: target.environmentId,
+      workspaceRoot: "/workspace/render",
+      archivedAt: null,
+      isScratch: false,
+    } as const;
+    projectRecord.current = project;
+    using stack = new DisposableStack();
+    const answer = (atom: Atom.Atom<unknown>, value: unknown) => {
+      const read = vi.spyOn(atom, "read").mockReturnValue(value);
+      appAtomRegistry.refresh(atom);
+      stack.defer(() => {
+        read.mockRestore();
+        appAtomRegistry.refresh(atom);
+      });
+    };
+    answer(botsAvailabilityAtom, "on");
+    answer(environmentSummaries.connectedEnvironmentIdsAtom, [target.environmentId]);
+    answer(environmentProjects.projectsAtom, [project]);
+
+    router.state.location.href = `/undo-env/thread?scope=${encodeURIComponent(projectKey)}`;
+    router.state.location.search = { scope: projectKey };
+    router.state.matches[0]!.params = {
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+    };
+
+    await useThreadActions().archiveThread(target);
+    router.navigate.mockClear();
+    waitForThreadShell.mockResolvedValueOnce(false);
+    await currentUndo()();
+
+    expect(router.navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/bots/$projectKey",
+      params: { projectKey },
+      search: { env: target.environmentId, root: "/workspace/render" },
+    });
+  });
 });
 
 describe("archive navigation", () => {

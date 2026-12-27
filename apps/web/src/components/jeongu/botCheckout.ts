@@ -65,19 +65,59 @@ export function botCheckoutPage(
   } as const;
 }
 
+export interface CapturedBotCheckout {
+  readonly projectKey: string;
+  readonly projectRef: ScopedProjectRef;
+  readonly openedRoot: string | undefined;
+  readonly page: ReturnType<typeof botCheckoutPage>;
+}
+
+/** Captures a Bot checkout's computer and folder before an async command so later navigation can fail closed. */
+export function captureBotCheckout(
+  projectKey: string,
+  projectRef: ScopedProjectRef,
+): CapturedBotCheckout {
+  const page = botCheckoutPage(projectKey, projectRef);
+  return {
+    projectKey,
+    projectRef,
+    openedRoot: page.search.root,
+    page,
+  };
+}
+
+/** Whether a checkout captured before an async command is still connected, active, and at the same folder. */
+export function isCapturedBotCheckoutUsable(checkout: CapturedBotCheckout): boolean {
+  return (
+    checkout.openedRoot !== undefined &&
+    readUsableCheckout(appAtomRegistry, checkout.projectRef, checkout.openedRoot) !== null
+  );
+}
+
+/** Whether `ref` currently names a connected, active, non-scratch checkout. */
+export function isBotCheckoutUsable(ref: ScopedProjectRef, openedRoot?: string): boolean {
+  return readUsableCheckout(appAtomRegistry, ref, openedRoot) !== null;
+}
+
 /**
- * Plans where a Bot project goes once its open thread is put away: a new thread in the same
- * checkout or, when that checkout cannot be used by then, its page.
+ * Plans where a Bot project goes once its open thread is put away: `whenUsable` while the captured
+ * checkout is still connected, active, and at the same folder, or its locked project page otherwise.
  */
 export function planBotCheckoutReturn(
   router: AnyRouter,
   projectKey: string,
   projectRef: ScopedProjectRef,
-  startThread: (projectRef: ScopedProjectRef) => Promise<unknown>,
+  whenUsable: (projectRef: ScopedProjectRef, checkout: CapturedBotCheckout) => unknown,
+  opts: { readonly replace?: boolean } = {},
 ): () => Promise<unknown> {
-  const page = botCheckoutPage(projectKey, projectRef);
-  return () =>
-    readUsableCheckout(appAtomRegistry, projectRef)
-      ? startThread(projectRef)
-      : router.navigate(page);
+  const checkout = captureBotCheckout(projectKey, projectRef);
+  return async () => {
+    if (isCapturedBotCheckoutUsable(checkout)) {
+      return await whenUsable(projectRef, checkout);
+    }
+    return await router.navigate({
+      ...checkout.page,
+      ...(opts.replace ? { replace: true } : {}),
+    });
+  };
 }

@@ -149,7 +149,7 @@ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
-import { botCheckoutPage, planBotCheckoutReturn } from "./jeongu/botCheckout";
+import { botCheckoutPage, isBotCheckoutUsable, planBotCheckoutReturn } from "./jeongu/botCheckout";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
@@ -1989,25 +1989,34 @@ export default function Sidebar({
           });
     const projectRef = shell && scopeProjectRef(shell.environmentId, shell.projectId);
     const threadRef = parseScopedThreadKey(threadKey);
-    const leaveBotThread =
-      embeddedProjectKey === undefined || !threadRef
-        ? null
-        : projectRef
-          ? planBotCheckoutReturn(router, embeddedProjectKey, projectRef, handleNewThread)
-          : () => router.navigate(botCheckoutPage(embeddedProjectKey, threadRef));
-    return () => {
+    const findNextThread = (requireUsableCheckout: boolean) => {
       // Another client can delete, settle or snooze a candidate while the park is pending.
       const now = new Date().toISOString();
-      const nextRef = nextCardRefs.find((ref) => {
+      return nextCardRefs.find((ref) => {
         const thread = readThreadShell(ref);
         return (
           thread !== null &&
           thread.settledOverride !== "settled" &&
-          !effectiveSnoozed(thread, { now })
+          !effectiveSnoozed(thread, { now }) &&
+          (!requireUsableCheckout ||
+            isBotCheckoutUsable(scopeProjectRef(thread.environmentId, thread.projectId)))
         );
       });
+    };
+    if (embeddedProjectKey !== undefined && threadRef) {
+      const leaveBotThread = projectRef
+        ? planBotCheckoutReturn(router, embeddedProjectKey, projectRef, (ref) => {
+            const nextRef = findNextThread(true);
+            return nextRef ? navigateToThread(nextRef) : handleNewThread(ref);
+          })
+        : () => router.navigate(botCheckoutPage(embeddedProjectKey, threadRef));
+      return () => {
+        void leaveBotThread();
+      };
+    }
+    return () => {
+      const nextRef = findNextThread(false);
       if (nextRef) navigateToThread(nextRef);
-      else if (leaveBotThread) void leaveBotThread();
       else if (projectRef) void handleNewThread(readNewThreadProjectRef(projectRef));
       else void router.navigate({ to: "/" });
     };

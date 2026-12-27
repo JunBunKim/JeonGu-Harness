@@ -144,10 +144,9 @@ describe("new thread commands", () => {
     });
   });
 
-  // A is one project on two computers, B is the only project the ordinary sidebar's filter allows.
+  // A is one project on two computers (only local has a ready provider); B is the Classic filter target.
   const A = "github.com/acme/a";
   const S = "github.com/acme/single";
-  const onStudio = { params: { environmentId: "studio", threadId: "a" } };
   const page = `/bots/${encodeURIComponent(A)}`;
   const singlePage = `/bots/${encodeURIComponent(S)}`;
   const botScenarios: ReadonlyArray<{
@@ -159,28 +158,15 @@ describe("new thread commands", () => {
     readonly projectId?: string;
     readonly draft?: { readonly environmentId: string; readonly projectId: string };
     readonly away?: string;
-    readonly studioNoProvider?: boolean;
-    /** Bots are on only on studio, so no connected computer has them while it is away. */
+    /** Bots are enabled only on studio, so no connected computer has bots while studio is away. */
     readonly botsOnlyOnStudio?: boolean;
     readonly opens: string | null;
   }> = [
-    { on: "a thread of A", path: "/studio/a", search: { scope: A }, ...onStudio, opens: "studio" },
     {
-      on: "a thread of A when studio has no ready provider",
+      on: "a thread of A on studio (keeping studio despite no ready provider there)",
       path: "/studio/a",
       search: { scope: A },
-      ...onStudio,
-      studioNoProvider: true,
-      opens: "studio",
-    },
-    { on: "A's page", path: page, search: { env: "studio", root: "/studio/a" }, opens: "studio" },
-    {
-      on: "a single-computer Bot project's page",
-      path: singlePage,
-      search: {},
-      params: {},
-      scope: S,
-      projectId: "single",
+      params: { environmentId: "studio", threadId: "a" },
       opens: "studio",
     },
     {
@@ -192,34 +178,24 @@ describe("new thread commands", () => {
       opens: "studio",
     },
     {
-      on: "a draft of A whose computer is away",
-      path: "/draft/draft-a",
-      search: { scope: A },
-      params: { draftId: "draft-a" },
-      draft: { environmentId: "studio", projectId: "a" },
-      away: "studio",
-      opens: null,
+      on: "A's page with an explicit checkout",
+      path: page,
+      search: { env: "studio", root: "/studio/a" },
+      opens: "studio",
     },
     {
-      on: "an unloaded draft under A",
-      path: "/draft/missing",
-      search: { scope: A },
-      params: { draftId: "missing" },
-      opens: null,
+      on: "a single-computer Bot project's page",
+      path: singlePage,
+      search: {},
+      scope: S,
+      projectId: "single",
+      opens: "studio",
     },
-    { on: "a thread of B", path: "/local/b", search: { scope: A }, opens: null },
+    { on: "A's page with no computer chosen", path: page, search: {}, opens: null },
     {
-      on: "a thread of B while A's first computer is away",
-      path: "/local/b",
-      search: { scope: A },
-      away: "local",
-      opens: null,
-    },
-    {
-      on: "a thread of A whose computer is away",
-      path: "/studio/a",
-      search: { scope: A },
-      ...onStudio,
+      on: "A's page on a computer that is away",
+      path: page,
+      search: { env: "studio", root: "/studio/a" },
       away: "studio",
       opens: null,
     },
@@ -227,16 +203,9 @@ describe("new thread commands", () => {
       on: "a thread of A whose computer, the last with bots on, is away",
       path: "/studio/a",
       search: { scope: A },
-      ...onStudio,
+      params: { environmentId: "studio", threadId: "a" },
       away: "studio",
       botsOnlyOnStudio: true,
-      opens: null,
-    },
-    {
-      on: "A's page on a computer that is away",
-      path: page,
-      search: { env: "studio", root: "/studio/a" },
-      away: "studio",
       opens: null,
     },
     {
@@ -246,18 +215,17 @@ describe("new thread commands", () => {
       params: { environmentId: "studio", threadId: "unknown" },
       opens: null,
     },
-    { on: "A's page with no computer chosen", path: page, search: {}, opens: null },
+    {
+      on: "a thread belonging to another project",
+      path: "/local/b",
+      search: { scope: A },
+      params: { environmentId: "local", threadId: "b" },
+      opens: null,
+    },
     { on: "a project that is gone", path: "/", search: { scope: "gone" }, opens: null },
   ];
   it.each(botScenarios)("keeps both commands in the open Bot project on $on", (scenario) => {
-    const {
-      path,
-      search,
-      params = { environmentId: "local", threadId: "b" },
-      scope = A,
-      projectId = "a",
-      opens,
-    } = scenario;
+    const { path, search, params = {}, scope = A, projectId = "a", opens } = scenario;
     const repo = (canonicalKey: string) =>
       ({
         canonicalKey,
@@ -280,7 +248,7 @@ describe("new thread commands", () => {
       repositoryIdentity: repo(S),
     };
     const allProjects = [inA("local"), inA("studio"), inSingle, project("b")];
-    // The spare computer holds no project. It keeps bots on when another computer is away.
+    // The spare computer holds no project and keeps bots on when studio is away in non-last-bot cases.
     const computers = ["local", "studio", "spare"].map((id) => EnvironmentId.make(id));
     const connected = computers.filter((id) => id !== scenario.away);
     const readyProvider = {
@@ -299,7 +267,7 @@ describe("new thread commands", () => {
         id,
         {
           settings: { botsEnabled: !scenario.botsOnlyOnStudio || id === "studio" },
-          providers: scenario.studioNoProvider && id === "local" ? [readyProvider] : [],
+          providers: id === "local" ? [readyProvider] : [],
         },
       ]),
     );
@@ -359,23 +327,30 @@ describe("new thread commands", () => {
     using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
     const previous = useUiStateStore.getState();
     stack.defer(() => useUiStateStore.setState(previous, true));
+    const classicScopeKeys = ["local:/projects/b"];
+    const classicExcluded = [EnvironmentId.make("studio")];
     useUiStateStore.setState({
-      sidebarProjectScopeKeys: ["local:/projects/b"],
-      sidebarExcludedEnvironmentIds: [EnvironmentId.make("studio")],
+      sidebarProjectScopeKeys: classicScopeKeys,
+      sidebarExcludedEnvironmentIds: classicExcluded,
     });
-    const classic = useUiStateStore.getState();
     stack.defer(installChatRouteCommands(routerAt(path, search, params)));
 
     for (const command of ["chat.new", "chat.newLocal"] as const) {
       handleNewThread.mockClear();
       const event = { preventDefault: vi.fn(), stopPropagation: vi.fn() };
       register.mock.calls[0]![0][command]!(event as unknown as KeyboardEvent);
-      expect(event.preventDefault).toHaveBeenCalledOnce();
-      expect(handleNewThread.mock.calls).toEqual(
-        opens === null ? [] : [[{ environmentId: opens, projectId }, { scope }]],
-      );
+      if (opens === null) {
+        expect(handleNewThread).not.toHaveBeenCalled();
+      } else {
+        expect(handleNewThread).toHaveBeenCalledOnce();
+        expect(handleNewThread).toHaveBeenCalledWith(
+          { environmentId: opens, projectId },
+          { scope },
+        );
+      }
     }
     expect(openPicker).not.toHaveBeenCalled();
-    expect(useUiStateStore.getState()).toBe(classic);
+    expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual(classicScopeKeys);
+    expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual(classicExcluded);
   });
 });

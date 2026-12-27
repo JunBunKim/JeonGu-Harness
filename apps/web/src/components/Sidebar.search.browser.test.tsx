@@ -216,6 +216,7 @@ async function openBotProject(
 
   // The fake server is the project's computer. A laptop with a project of its own stays connected.
   const studioOnline = Atom.make(true).pipe(Atom.keepAlive);
+  const studioRoot = Atom.make("/workspace/render").pipe(Atom.keepAlive);
   const laptopHasCheckout = Atom.make(false).pipe(Atom.keepAlive);
   const repositoryIdentity = {
     canonicalKey: projectKey,
@@ -269,10 +270,15 @@ async function openBotProject(
   );
   replaceRead(environmentSnapshotAtom(ENVIRONMENT_ID), (get, original) => {
     const snapshot = original(get);
+    const workspaceRoot = get(studioRoot);
     return (
       snapshot && {
         ...snapshot,
-        projects: snapshot.projects.map((project) => ({ ...project, repositoryIdentity })),
+        projects: snapshot.projects.map((project) => ({
+          ...project,
+          workspaceRoot,
+          repositoryIdentity,
+        })),
       }
     );
   });
@@ -304,7 +310,7 @@ async function openBotProject(
   const scope = encodeURIComponent(projectKey);
   const app = stack.use(await openApp(`/${ENVIRONMENT_ID}/${threads[0]!.id}?scope=${scope}`));
   const sidebar = app.getByRole("navigation", { name: "Threads", exact: true });
-  return { app, sidebar, studioOnline, studioShell, laptopHasCheckout, classicScope };
+  return { app, sidebar, studioOnline, studioRoot, studioShell, laptopHasCheckout, classicScope };
 }
 
 it("never moves a Bot project to another computer while its own is away", async () => {
@@ -397,7 +403,7 @@ const botProjectPage = {
 
 // The laptop has the same project and the only ready provider, which an ordinary thread moves to.
 async function openTwoCheckouts(stack: AsyncDisposableStack, threads: ReadonlyArray<typeof first>) {
-  let disconnectOn: string | null = null;
+  let onCommand: { readonly type: string; readonly run: () => void } | null = null;
   const opened = await openBotProject(stack, {
     threads,
     laptopThreads: false,
@@ -405,16 +411,30 @@ async function openTwoCheckouts(stack: AsyncDisposableStack, threads: ReadonlyAr
     laptopProviders: [CODEX_PROVIDER],
     acceptCommands: true,
     holdCommand: ({ type }) => {
-      if (type === disconnectOn) appAtomRegistry.set(opened.studioOnline, false);
+      if (onCommand?.type === type) onCommand.run();
       return false;
     },
   });
   await act(() => appAtomRegistry.set(opened.laptopHasCheckout, true));
+  const during = (command: string, action: "disconnect" | "move") => {
+    onCommand = {
+      type: command,
+      run: () =>
+        action === "disconnect"
+          ? appAtomRegistry.set(opened.studioOnline, false)
+          : appAtomRegistry.set(opened.studioRoot, "/workspace/replacement"),
+    };
+  };
   return {
     ...opened,
-    /** Picks `item` on the open thread; with `disconnects`, its computer drops while it answers. */
-    pick: async (item: RegExp, disconnects?: string) => {
-      disconnectOn = disconnects ?? null;
+    during,
+    /** Picks `item` on the open thread; optional `fault` triggers while that command answers. */
+    pick: async (
+      item: RegExp,
+      fault?: { readonly on: string; readonly action: "disconnect" | "move" },
+    ) => {
+      onCommand = null;
+      if (fault) during(fault.on, fault.action);
       await opened.sidebar.getByText(threads[0]!.title).click({ button: "right" });
       await page.getByRole("menuitem", { name: item }).click();
     },
@@ -425,41 +445,90 @@ const botDraft = { at: `draft on ${ENVIRONMENT_ID}`, search: { scope: projectKey
 
 // Settled, archived and deleted rows stay that way for the rest of the file, so each case has its own thread.
 it.each([
-  { ends: "in a new thread there", name: "settle-connected", expected: botDraft },
+  {
+    ends: "in a new thread there",
+    threads: [threadWithHistory("settle-connected", 1)],
+    expected: botDraft,
+  },
   {
     ends: "on the project page once that computer is away",
-    name: "settle-away",
-    disconnects: "thread.settle",
+    threads: [threadWithHistory("settle-away", 1)],
+    fault: { on: "thread.settle", action: "disconnect" as const },
     expected: botProjectPage,
   },
-])("settling a Bot project's last thread ends $ends", async ({ name, disconnects, expected }) => {
+  {
+    ends: "on the project page when a second thread exists and that computer is away",
+    threads: [threadWithHistory("settle-second-away", 1), second],
+    fault: { on: "thread.settle", action: "disconnect" as const },
+    expected: botProjectPage,
+  },
+  {
+    ends: "on the project page when its folder moved during settle",
+    threads: [threadWithHistory("settle-moved", 1)],
+    fault: { on: "thread.settle", action: "move" as const },
+    expected: botProjectPage,
+  },
+])("settling a Bot project's thread ends $ends", async ({ threads, fault, expected }) => {
   await using stack = new AsyncDisposableStack();
-  const { app, pick } = await openTwoCheckouts(stack, [threadWithHistory(name, 1)]);
-  await pick(/^Settle/, disconnects);
+  const { app, pick } = await openTwoCheckouts(stack, threads);
+  await pick(/^Settle/, fault);
   await expectPlace(app.router, expected);
 });
 
 it.each([
-  { from: "a new thread there", name: "archive-connected", expected: botDraft },
   {
-    from: "the project page once that computer is away",
-    name: "archive-away",
-    disconnects: "thread.archive",
-    expected: botProjectPage,
+    name: "returns from a new thread there",
+    thread: threadWithHistory("archive-connected", 1),
+    afterArchive: botDraft,
+    afterUndo: (threadId: ThreadId) => ({
+      at: `/${ENVIRONMENT_ID}/${threadId}`,
+      search: { scope: projectKey },
+    }),
   },
-])("Undo of an archive in a Bot project returns from $from", async (scenario) => {
+  {
+    name: "returns from the project page once that computer reconnects",
+    thread: threadWithHistory("archive-away", 1),
+    archiveFault: { on: "thread.archive", action: "disconnect" as const },
+    afterArchive: botProjectPage,
+    afterUndo: (threadId: ThreadId) => ({
+      at: `/${ENVIRONMENT_ID}/${threadId}`,
+      search: { scope: projectKey },
+    }),
+  },
+  {
+    name: "locks to the project page when its folder moved during archive",
+    thread: threadWithHistory("archive-moved", 1),
+    archiveFault: { on: "thread.archive", action: "move" as const },
+    afterArchive: botProjectPage,
+    afterUndo: null,
+  },
+  {
+    name: "locks to the project page when that computer disconnects during Undo",
+    thread: threadWithHistory("archive-undo-away", 1),
+    undoFault: { on: "thread.unarchive", action: "disconnect" as const },
+    afterArchive: botDraft,
+    afterUndo: () => botProjectPage,
+  },
+  {
+    name: "locks to the project page when its folder moved during Undo",
+    thread: threadWithHistory("archive-undo-moved", 1),
+    undoFault: { on: "thread.unarchive", action: "move" as const },
+    afterArchive: botDraft,
+    afterUndo: () => botProjectPage,
+  },
+])("Undo of an archive in a Bot project $name", async (scenario) => {
   await using stack = new AsyncDisposableStack();
-  const thread = threadWithHistory(scenario.name, 1);
-  const { app, sidebar, studioOnline, pick } = await openTwoCheckouts(stack, [thread]);
-  await pick(/^Archive/, scenario.disconnects);
-  await expectPlace(app.router, scenario.expected);
+  const { app, sidebar, studioOnline, during, pick } = await openTwoCheckouts(stack, [
+    scenario.thread,
+  ]);
+  await pick(/^Archive/, scenario.archiveFault);
+  await expectPlace(app.router, scenario.afterArchive);
+  if (scenario.afterUndo === null) return;
 
   await act(() => appAtomRegistry.set(studioOnline, true));
+  if (scenario.undoFault) during(scenario.undoFault.on, scenario.undoFault.action);
   await sidebar.getByRole("button", { name: /undo$/i }).click();
-  await expectPlace(app.router, {
-    at: `/${ENVIRONMENT_ID}/${thread.id}`,
-    search: { scope: projectKey },
-  });
+  await expectPlace(app.router, scenario.afterUndo(scenario.thread.id));
 });
 
 it.each([
@@ -469,20 +538,29 @@ it.each([
     expected: { at: `/${ENVIRONMENT_ID}/${second.id}`, search: { scope: projectKey } },
   },
   {
+    name: "the project page when another thread exists and its computer is away",
+    threads: [threadWithHistory("delete-second-away", 1), second],
+    fault: { on: "thread.delete", action: "disconnect" as const },
+    expected: botProjectPage,
+  },
+  {
     name: "the project page",
     threads: [threadWithHistory("delete-only", 1)],
     expected: botProjectPage,
   },
-])("deleting in a Bot project falls back to $name in its scope", async ({ threads, expected }) => {
-  await using stack = new AsyncDisposableStack();
-  // A delete first asks which agent sessions to stop.
-  stack.use(
-    answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, () =>
-      Effect.succeed({ providerSessions: [] }),
-    ),
-  );
-  const { app, pick } = await openTwoCheckouts(stack, threads);
-  await pick(/^Delete/);
-  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
-  await expectPlace(app.router, expected);
-});
+])(
+  "deleting in a Bot project falls back to $name in its scope",
+  async ({ threads, fault, expected }) => {
+    await using stack = new AsyncDisposableStack();
+    // A delete first asks which agent sessions to stop.
+    stack.use(
+      answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, () =>
+        Effect.succeed({ providerSessions: [] }),
+      ),
+    );
+    const { app, pick } = await openTwoCheckouts(stack, threads);
+    await pick(/^Delete/, fault);
+    await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+    await expectPlace(app.router, expected);
+  },
+);
