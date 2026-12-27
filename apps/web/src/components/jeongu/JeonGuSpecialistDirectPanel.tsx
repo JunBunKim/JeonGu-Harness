@@ -9,7 +9,7 @@ import { MessageId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { AlertTriangle, MessageSquareWarning, Send, ShieldAlert } from "lucide-react";
 import { useContext, useEffect, useState } from "react";
 import { randomUUID } from "../../lib/utils";
@@ -44,6 +44,7 @@ export function JeonGuSpecialistDirectPanel(p: DirectPanelProps) {
 
 function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
   const gt = useGT();
+  const m = useMessages();
   const { environmentId, projectId, botId, currentTid: threadId, liveData, draftKey } = p;
   const ref = threadId && scopeThreadRef(environmentId, threadId);
   const threadState = Threads.useEnvironmentThread(environmentId, threadId);
@@ -92,21 +93,24 @@ function DirectSession(p: DirectPanelProps & { readonly draftKey: string }) {
       ? (result.value.openQuestions ?? (hasUnlisted ? undefined : []))
       : undefined;
   const failed = result !== null && !result.waiting && questions === undefined;
-  const gate = Spec.detectThreadHumanGates({
-    environmentId,
-    threadId,
-    threadStatus: threadState.status,
-    projection,
-    shellHasPendingApprovals: shell?.hasPendingApprovals === true,
-    shellHasPendingRuntimeRequest:
-      shell?.hasPendingUserInput === true || shell?.source.pendingRuntimeRequest != null,
-    liveLoaded: liveData !== null,
-    liveQuestions: liveData?.questions ?? [],
-    hasUnlistedQuestions: hasUnlisted,
-    botQuestionsLoaded: questions !== undefined,
-    botQuestionsError: failed,
-    botQuestions: questions ?? [],
-  });
+  const gate = Spec.detectThreadHumanGates(
+    {
+      environmentId,
+      threadId,
+      threadStatus: threadState.status,
+      projection,
+      shellHasPendingApprovals: shell?.hasPendingApprovals === true,
+      shellHasPendingRuntimeRequest:
+        shell?.hasPendingUserInput === true || shell?.source.pendingRuntimeRequest != null,
+      liveLoaded: liveData !== null,
+      liveQuestions: liveData?.questions ?? [],
+      hasUnlistedQuestions: hasUnlisted,
+      botQuestionsLoaded: questions !== undefined,
+      botQuestionsError: failed,
+      botQuestions: questions ?? [],
+    },
+    m,
+  );
   const appendNote = async (note: string) => {
     const res = await appendNoteCmd({
       environmentId,

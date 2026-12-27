@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import type { EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -9,6 +8,7 @@ import type {
   WorkflowQuestion,
 } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
+import { type M, mSource, msg } from "gt-react";
 
 export interface HumanGateBlocker {
   readonly kind: "approval" | "user_input" | "proposal_card" | "human_only_wait";
@@ -32,30 +32,35 @@ export const isHumanOnlyWorkflowQuestion = (q: WorkflowQuestion): boolean =>
 type GateProjection = Pick<Projection, "runtimeRequests" | "turnItems"> & {
   readonly runs?: ReadonlyArray<Pick<Projection["runs"][number], "id" | "status">>;
 };
-export function detectThreadHumanGates(input: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId | null;
-  readonly threadStatus: EnvironmentThreadStatus;
-  readonly projection: GateProjection | null;
-  readonly shellHasPendingApprovals: boolean;
-  readonly shellHasPendingRuntimeRequest?: boolean;
-  readonly liveLoaded: boolean;
-  /** Only suppress older tag-page results. A fresh thread read can add waits to listed runs. */
-  readonly liveRunIds?: ReadonlySet<string>;
-  readonly liveQuestions: ReadonlyArray<WorkflowQuestion>;
-  readonly hasUnlistedQuestions: boolean;
-  readonly botQuestionsLoaded: boolean;
-  readonly botQuestionsError: boolean;
-  readonly botQuestionsHasMore?: boolean;
-  readonly botQuestions: ReadonlyArray<WorkflowQuestion>;
-}): DirectModeGateResult {
+export function detectThreadHumanGates(
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId | null;
+    readonly threadStatus: EnvironmentThreadStatus;
+    readonly projection: GateProjection | null;
+    readonly shellHasPendingApprovals: boolean;
+    readonly shellHasPendingRuntimeRequest?: boolean;
+    readonly liveLoaded: boolean;
+    /** Only suppress older tag-page results. A fresh thread read can add waits to listed runs. */
+    readonly liveRunIds?: ReadonlySet<string>;
+    readonly liveQuestions: ReadonlyArray<WorkflowQuestion>;
+    readonly hasUnlistedQuestions: boolean;
+    readonly botQuestionsLoaded: boolean;
+    readonly botQuestionsError: boolean;
+    readonly botQuestionsHasMore?: boolean;
+    readonly botQuestions: ReadonlyArray<WorkflowQuestion>;
+  },
+  resolve: M = mSource,
+): DirectModeGateResult {
   const { projection, threadId, threadStatus, hasUnlistedQuestions } = input;
   const blockers: HumanGateBlocker[] = [];
   const result = (state: GateState, detail: string | null) => ({ state, blockers, detail });
   if (threadId === null)
     return result(
       "no_thread",
-      "No active thread is bound to this bot yet. Start a mission in # Team Room first.",
+      resolve(
+        msg("No active thread is bound to this bot yet. Start a mission in # Team Room first."),
+      ),
     );
   const incomplete = input.botQuestionsError || input.botQuestionsHasMore;
   const loading = !input.liveLoaded || threadStatus !== "live" || !projection;
@@ -63,10 +68,14 @@ export function detectThreadHumanGates(input: {
     return result(
       "loading",
       threadStatus === "deleted"
-        ? "The bot's thread no longer exists on this environment."
+        ? resolve(msg("The bot's thread no longer exists on this environment."))
         : incomplete
-          ? "Could not verify workflow waits on this thread. Retry before sending."
-          : "Waiting for live thread and workflow gate status before allowing direct messages.",
+          ? resolve(msg("Could not verify workflow waits on this thread. Retry before sending."))
+          : resolve(
+              msg(
+                "Waiting for live thread and workflow gate status before allowing direct messages.",
+              ),
+            ),
     );
 
   const { approvals, userInputs } = derivePendingThreadRequests({
@@ -74,26 +83,29 @@ export function detectThreadHumanGates(input: {
     nodes: [],
     attempts: [],
   });
-  const pending = (
-    kind: HumanGateBlocker["kind"],
-    count: number,
-    noun: string,
-    suffix = "on this thread",
-  ) => {
-    const label = count > 1 ? `${count} pending ${noun}s` : `Pending ${noun}`;
-    blockers.push({ kind, label: `${label} ${suffix}` });
-  };
   if (approvals.length || input.shellHasPendingApprovals)
-    pending("approval", approvals.length, "approval request");
+    blockers.push({
+      kind: "approval",
+      label:
+        approvals.length > 1
+          ? resolve(msg`${{ count: approvals.length }} pending approval requests on this thread`)
+          : resolve(msg("Pending approval request on this thread")),
+    });
   const shellInput =
     input.shellHasPendingRuntimeRequest && !input.shellHasPendingApprovals && !approvals.length;
   if (
     shellInput ||
     projection.runtimeRequests.some((r) => r.status === "pending" && r.kind === "user_input")
-  ) {
-    const noun = userInputs.length > 1 ? "user-input question" : "user-input request";
-    pending("user_input", userInputs.length, noun);
-  }
+  )
+    blockers.push({
+      kind: "user_input",
+      label:
+        userInputs.length > 1
+          ? resolve(
+              msg`${{ count: userInputs.length }} pending user-input questions on this thread`,
+            )
+          : resolve(msg("Pending user-input request on this thread")),
+    });
   const proposals = projection.turnItems.filter(
     (item) =>
       item.type === "system_notice" &&
@@ -101,7 +113,15 @@ export function detectThreadHumanGates(input: {
       !projection.runs?.some((run) => run.id === item.runId && run.status === "rolled_back"),
   );
   if (proposals.length)
-    pending("proposal_card", proposals.length, "proposal card", "awaiting owner decision");
+    blockers.push({
+      kind: "proposal_card",
+      label:
+        proposals.length > 1
+          ? resolve(
+              msg`${{ count: proposals.length }} pending proposal cards awaiting owner decision`,
+            )
+          : resolve(msg("Pending proposal card awaiting owner decision")),
+    });
 
   const seen = new Set<string>();
   const extra = hasUnlistedQuestions
@@ -118,14 +138,16 @@ export function detectThreadHumanGates(input: {
     blockers.push({
       kind: "human_only_wait",
       questionKey: key,
-      label: `Open human-only workflow gate: ${title || q.name}`,
+      label: resolve(msg`Open human-only workflow gate: ${{ title: title || q.name }}`),
       runId: q.runId,
     });
   }
   return blockers.length
     ? result(
         "blocked",
-        "Resolve open human gates on this thread before messaging this specialist directly.",
+        resolve(
+          msg("Resolve open human gates on this thread before messaging this specialist directly."),
+        ),
       )
     : result("clear", null);
 }
@@ -153,12 +175,15 @@ export function formatDirectModeRoomNote(
   return `${prefix}${clean.length <= avail ? clean : `${clean.slice(0, avail - 1)}…`}`;
 }
 
-export function buildEnforcementPolicyTags(enf: WorkflowEnforcementStatus): string[] {
+export function buildEnforcementPolicyTags(
+  enf: WorkflowEnforcementStatus,
+  resolve: M = mSource,
+): string[] {
   return [
     ...(enf.readOnly ? ["readOnly"] : []),
     ...enf.writeRoots.map((w) => `writeRoot: ${w}`),
-    ...enf.disallowedTools.map((t) => `disallowed: ${t}`),
-    ...(!enf.allowWorkflowControl ? ["no workflow control"] : []),
+    ...enf.disallowedTools.map((tool) => resolve(msg`disallowed: ${{ tool }}`)),
+    ...(!enf.allowWorkflowControl ? [resolve(msg("no workflow control"))] : []),
   ];
 }
 
