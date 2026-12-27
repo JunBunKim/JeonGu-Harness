@@ -12,6 +12,8 @@ import {
 import {
   COMMANDS,
   DELETE_REASON,
+  REMOTE,
+  REMOTE_EXEC_REASON,
   UNKNOWN,
   asArg,
   asksForHelp,
@@ -22,6 +24,7 @@ import {
   checkPlacement,
   checkSecretStore,
   commandName,
+  hasRemote,
   joinPaths,
   on,
   optionArgs,
@@ -71,7 +74,9 @@ on("which where whereis get-command gcm", ({ args }) => valuesOf(args));
 on("date get-date uuidgen new-guid get-random hostname id whoami", () => ["x"]);
 on("pwd get-location", ({ st }) => (st.cwd ? [st.cwd] : undefined));
 on("cygpath realpath", ({ args }) => args.at(-1)?.vals);
-on("dirname", ({ args }) => args.at(-1)?.vals.map((v) => parentDir(slash(v)) || "."));
+on("dirname", ({ args }) =>
+  args.at(-1)?.vals.map((v) => (hasRemote(v) ? v : parentDir(slash(v)) || ".")),
+);
 on("basename", ({ args }) =>
   args.find((a) => !a.text.startsWith("-"))?.vals.map((v) => base(slash(v))),
 );
@@ -204,7 +209,7 @@ function search({ program = NONE, prose = NONE, paths = NONE, skip = 1, ps = fal
     const pattern = isInverted ? "" : (pos[0]?.text.replace(/[\\^$]/g, "") ?? "");
     const name = [pattern, `x${pattern}`].find((p) => isSecretName(base(p)));
     if (name === undefined) return input === UNKNOWN ? undefined : input;
-    const isOpen = (v) => v === UNKNOWN[0] || GLOB_RE.test(v);
+    const isOpen = (v) => v === UNKNOWN[0] || hasRemote(v) || GLOB_RE.test(v);
     return input.map((v) => (isOpen(v) ? v.replace(/[^/]*$/, () => name) : v));
   };
 }
@@ -270,13 +275,17 @@ on("gh glab", ({ args, st }) => {
   }
 });
 
-on("set-content sc add-content ac out-file tee-object export-csv export-clixml", ({ args, st }) => {
-  const { opts, pos } = parseArgs(args, NONE, true);
-  const named = optionValues(opts, "path", "literalpath", "filepath");
-  const files = named.length ? named : valuesOf(pos.slice(0, 1));
-  checkFiles([asArg(files)], st);
-  checkPlacement(files, st);
-});
+on(
+  "set-content sc add-content ac out-file tee-object export-csv export-clixml",
+  ({ name, args, st, input }) => {
+    const { opts, pos } = parseArgs(args, NONE, true);
+    const named = optionValues(opts, "path", "literalpath", "filepath");
+    const files = named.length ? named : valuesOf(pos.slice(0, 1));
+    checkFiles([asArg(files)], st);
+    checkPlacement(files, st);
+    return name === "tee-object" ? input : undefined;
+  },
+);
 on("new-item ni", ({ args, st }) => {
   const { opts, pos } = parseArgs(args, NONE, true);
   const named = [...optionValues(opts, "path"), ...valuesOf(pos)];
@@ -285,12 +294,20 @@ on("new-item ni", ({ args, st }) => {
   checkFiles([asArg([...files, ...optionValues(opts, "target")])], st);
   checkPlacement(files, st);
 });
-on("mkdir md touch tee truncate", ({ args, st }) => {
+on("mkdir md touch tee truncate", ({ name, args, st, input }) => {
   checkFiles(args, st);
   const valued = words("-m --mode -d --date -t -r --reference -s --size");
   const { opts, pos } = parseArgs(args, valued, st.ps);
   checkPlacement([...valuesOf(pos), ...optionValues(opts, "path")], st);
+  return name === "tee" ? input : undefined;
 });
+on(
+  "tr base64 gzip gunzip zcat xz xzcat bzip2 bzcat iconv dos2unix",
+  ({ name, args, st, input }) => {
+    runOther({ name, args, st, input });
+    return input?.some(hasRemote) ? REMOTE : undefined;
+  },
+);
 on(
   "cp mv copy move copy-item move-item cpi mi install ln rsync scp xcopy robocopy",
   ({ name, args, st, input }) => {
@@ -359,6 +376,9 @@ on(
         st,
       );
     }
+    if (name === "start-bitstransfer") return undefined;
+    if (name === "wget") return files.some((f) => f === "-") ? REMOTE : undefined;
+    return !usesRemoteName && (!files.length || files.some((f) => f === "-")) ? REMOTE : undefined;
   },
 );
 
@@ -538,7 +558,15 @@ on("bash sh zsh dash ksh ash", ({ args, st, input }) => {
     return runText("sh", args[i]?.vals ?? [], { ...st, vars, lists });
   }
   checkFiles(args, st);
-  return args[i] === undefined ? runText("sh", input ?? [], st) : undefined;
+  if (args[i] === undefined || args[i].text === "-" || args[i].text === "/dev/stdin") {
+    return runText("sh", input ?? [], st);
+  }
+  if (args[i].vals.some(hasRemote)) refuse(REMOTE_EXEC_REASON);
+  return undefined;
+});
+on("source .", ({ args, st }) => {
+  checkFiles(args, st);
+  if (args[0]?.vals.some(hasRemote)) refuse(REMOTE_EXEC_REASON);
 });
 on("powershell pwsh", ({ args, st, input }) => {
   let i = 0;
@@ -554,6 +582,7 @@ on("powershell pwsh", ({ args, st, input }) => {
     }
     if (/^-f(?:i\w*)?$/.test(flag)) {
       checkFiles(args.slice(i + 1), st);
+      if (args.slice(i + 1).some((a) => a.vals.some(hasRemote))) refuse(REMOTE_EXEC_REASON);
       return undefined;
     }
     if (/^-(?:ex\w*|ep|v\w*|o\w*|i[nf]\w*|w\w*|config\w*|cu\w*|settings\w*|psc\w*)$/.test(flag)) {
@@ -740,7 +769,10 @@ for (const [name, { lang, short, code, valued }] of Object.entries(INTERPRETERS)
         return runOther({ args: pos.slice(1), st });
       }
       if (name === "bun" && /^(?:x|exec)$/.test(text)) return runArgv(args.slice(i + 1), st, input);
-      if (!text.startsWith("-")) return runOther({ args: args.slice(i), st });
+      if (!text.startsWith("-")) {
+        if (args[i].vals.some(hasRemote)) refuse(REMOTE_EXEC_REASON);
+        return runOther({ args: args.slice(i), st });
+      }
       const cluster = short.exec(text);
       const [, option, attached] = cluster ?? /^(--[a-z][\w-]*)(?:=([\s\S]*))?$/i.exec(text) ?? [];
       const isCode = code.has(option);

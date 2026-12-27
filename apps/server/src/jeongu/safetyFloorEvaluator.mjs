@@ -30,6 +30,8 @@ export const DOCS_REASON =
   "Safety floor blocked creating a new entry directly in Documents root; place new folders under Documents/UNIFIED AI DOCUMENTS.";
 export const DELETE_REASON =
   "Safety floor blocked destructive deletion; archive files or target only a temp folder.";
+export const REMOTE_EXEC_REASON =
+  "Safety floor blocked executing uninspected remote content; download to a file and inspect it first.";
 export const UNREADABLE_REASON =
   "Safety floor could not read this command; split it into simpler commands.";
 
@@ -42,6 +44,9 @@ const MAX_TEXT = 4_000_000;
 const READING_COST = 30;
 export const newBudget = () => ({ left: 3_000_000 });
 export const UNKNOWN = ["$(unknown)"];
+export const REMOTE_TAG = "$(\u0003remote)";
+export const REMOTE = [REMOTE_TAG];
+export const hasRemote = (value) => typeof value === "string" && value.includes(REMOTE_TAG);
 export const asArg = (vals) => ({ vals, text: vals[0] ?? "" });
 export const tempRoot = (st) =>
   /^[a-zA-Z]:/.test(st.home) ? `${st.home}/AppData/Local/Temp` : "/tmp";
@@ -166,6 +171,7 @@ function partValues(part, st) {
       const assigned = lookup(part.raw.slice(1), st);
       if (assigned) return assigned;
       const vals = partValues(part.of, st);
+      if (vals.some(hasRemote)) return vals;
       if (/^name$/i.test(part.name)) return vals.map((v) => base(slash(v)));
       return part.index || /^(?:fullname|path|pspath|value)$/i.test(part.name) ? vals : [part.raw];
     }
@@ -315,6 +321,7 @@ function runMethod({ of, name, args: argCmds }, st) {
   if (receiver) {
     if (name === "delete") requireRemovable(receiver, st);
     else if (/^delete(?:file|folder)$/.test(name)) requireRemovable(first, st);
+    else if (/^download(?:string|data)(?:taskasync)?$/.test(name)) return REMOTE;
     return undefined;
   }
   const type = of.name.toLowerCase().split(".").at(-1);
@@ -342,6 +349,8 @@ function runMethod({ of, name, args: argCmds }, st) {
     case "environment::getfolderpath":
       if (/documents|personal/i.test(first[0])) return [`${st.home}/Documents`];
       return /userprofile/i.test(first[0]) ? [st.home] : undefined;
+    case "scriptblock::create":
+      return runText("ps", first, st);
     default:
       return name === "new" ? first : undefined;
   }
@@ -528,6 +537,7 @@ export function runArgv(args, st, input) {
 }
 
 export function runText(dialect, texts, st) {
+  if (texts.some(hasRemote)) refuse(REMOTE_EXEC_REASON);
   let out;
   for (const text of texts) {
     spend(st, text.length);
