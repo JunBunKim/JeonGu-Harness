@@ -1,10 +1,12 @@
 import { MAX_VALUES } from "./safetyFloorPaths.mjs";
 import {
+  REMOTE_EXEC_REASON,
   SECRET_REASON,
   asArg,
   builtinValue,
   checkPlacement,
   combine,
+  hasRemote,
   isSecretFile,
   joinPaths,
   refuse,
@@ -118,6 +120,7 @@ function foldCode(code, lang, st) {
 }
 
 export function runCode(code, lang, st) {
+  if (hasRemote(code)) refuse(REMOTE_EXEC_REASON);
   const { text, literals } = foldCode(code, lang, st);
   const literal = (index) => literals[Number(index)];
 

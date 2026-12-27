@@ -50,7 +50,8 @@ const threadId = ThreadId.make("idle-thread");
 const runId = RunId.make("run-1");
 const instanceId = ProviderInstanceId.make("claudeAgent");
 const providerThreadId = ProviderThreadId.make("provider-thread");
-const modelSelection = { instanceId, model: "claude-opus-5-5" };
+// Not an Opus: dispatch refuses any Opus when the provider lists no models, as in this harness.
+const modelSelection = { instanceId, model: "claude-sonnet-5-5" };
 
 function scheduledTaskLookupLayer(tasks: ReadonlyMap<ScheduledTaskId, ScheduledTask>) {
   const unsupported = () => Effect.die("Unexpected ScheduledTaskService call in IdleCompaction");
