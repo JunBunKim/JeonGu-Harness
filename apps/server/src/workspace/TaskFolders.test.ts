@@ -8,7 +8,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import type * as NodeNet from "node:net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { assert, it } from "@effect/vitest";
+import { assert } from "@effect/vitest";
 import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
@@ -37,6 +37,7 @@ import {
   taskFoldersTestProjectId as projectId,
   type TaskFoldersTestState,
 } from "./TaskFolders.testkit.ts";
+import { it } from "../testUtils/overlappingIt.ts";
 
 const threadId = ThreadId.make("thread:task-folders");
 
@@ -66,8 +67,11 @@ const fixture = Effect.gen(function* () {
     const folder = path.join(tmp, relative);
     yield* fileSystem.makeDirectory(folder, { recursive: true });
     yield* run(folder, "init", "-b", "main");
-    yield* run(folder, "config", "user.email", "task-folders@example.test");
-    yield* run(folder, "config", "user.name", "Task folders");
+    yield* fileSystem.writeFileString(
+      path.join(folder, ".git", "config"),
+      "[user]\n\temail = task-folders@example.test\n\tname = Task folders\n",
+      { flag: "a" },
+    );
     yield* fileSystem.writeFileString(path.join(folder, "README.md"), `${relative}\n`);
     yield* run(folder, "add", ".");
     yield* run(folder, "commit", "-m", "initial");

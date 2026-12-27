@@ -51,7 +51,7 @@ import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import * as Clock from "effect/Clock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { expect } from "vite-plus/test";
+import { afterAll, expect } from "vite-plus/test";
 
 import * as DateTime from "effect/DateTime";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -232,39 +232,55 @@ function runGit(
   });
 }
 
-/** A committed repository and an empty bare remote, built once and copied into each test. */
-class GitFixtureTemplates extends Context.Service<
-  GitFixtureTemplates,
-  { readonly repo: string; readonly bareRemote: string }
->()("t3/git/GitManager.test/GitFixtureTemplates") {}
+interface GitFixtureTemplates {
+  readonly repo: string;
+  readonly bareRemote: string;
+}
 
-const layerGitFixtureTemplates = Layer.effect(
-  GitFixtureTemplates,
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const repo = yield* makeTempDir("t3code-git-template-");
-    // An empty template skips copying git's sample hooks into every test repository.
-    yield* runGit(repo, ["init", "--initial-branch=main", "--template="]);
-    yield* runGit(repo, ["config", "user.email", "test@example.com"]);
-    yield* runGit(repo, ["config", "user.name", "Test User"]);
-    // Override global autocrlf on Windows for LF assertions, including linked worktrees.
-    yield* runGit(repo, ["config", "core.autocrlf", "false"]);
-    yield* fs.writeFileString(NodePath.join(repo, "README.md"), "hello\n");
-    yield* runGit(repo, ["add", "README.md"]);
-    yield* runGit(repo, ["commit", "-m", "Initial commit"]);
-    const bareRemote = yield* makeTempDir("t3code-git-remote-template-");
-    yield* runGit(bareRemote, ["init", "--bare", "--template="]);
-    yield* fs.makeDirectory(NodePath.join(bareRemote, "hooks"), { recursive: true });
-    return { repo, bareRemote };
-  }),
-);
+// Built once and copied into each test. Tests that start together can each build one.
+const fixtureTemplates: Array<GitFixtureTemplates> = [];
+const templateDirectories: Array<string> = [];
+afterAll(() => {
+  for (const directory of templateDirectories) {
+    NodeFS.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/** A committed repository and an empty bare remote. */
+const gitFixtureTemplates = Effect.gen(function* () {
+  const built = fixtureTemplates[0];
+  if (built !== undefined) return built;
+  const fs = yield* FileSystem.FileSystem;
+  const repo = yield* fs.makeTempDirectory({ prefix: "t3code-git-template-" });
+  templateDirectories.push(repo);
+  // An empty template skips copying git's sample hooks into every test repository.
+  yield* runGit(repo, ["init", "--initial-branch=main", "--template="]);
+  yield* runGit(repo, ["config", "user.email", "test@example.com"]);
+  yield* runGit(repo, ["config", "user.name", "Test User"]);
+  // Override global autocrlf on Windows for LF assertions, including linked worktrees.
+  yield* runGit(repo, ["config", "core.autocrlf", "false"]);
+  yield* fs.writeFileString(NodePath.join(repo, "README.md"), "hello\n");
+  yield* runGit(repo, ["add", "README.md"]);
+  yield* runGit(repo, ["commit", "-m", "Initial commit"]);
+  const bareRemote = yield* fs.makeTempDirectory({ prefix: "t3code-git-remote-template-" });
+  templateDirectories.push(bareRemote);
+  yield* runGit(bareRemote, ["init", "--bare", "--template="]);
+  yield* fs.makeDirectory(NodePath.join(bareRemote, "hooks"), { recursive: true });
+  const templates = { repo, bareRemote };
+  fixtureTemplates.push(templates);
+  return templates;
+});
 
 function initRepo(
   cwd: string,
-): Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem | GitFixtureTemplates> {
+): Effect.Effect<
+  void,
+  PlatformError.PlatformError | GitCommandError,
+  FileSystem.FileSystem | GitVcsDriver.GitVcsDriver
+> {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const templates = yield* GitFixtureTemplates;
+    const templates = yield* gitFixtureTemplates;
     for (const entry of [".git", "README.md"]) {
       yield* fs.copy(NodePath.join(templates.repo, entry), NodePath.join(cwd, entry));
     }
@@ -273,12 +289,12 @@ function initRepo(
 
 function createBareRemote(): Effect.Effect<
   string,
-  PlatformError.PlatformError,
-  FileSystem.FileSystem | Scope.Scope | GitFixtureTemplates
+  PlatformError.PlatformError | GitCommandError,
+  FileSystem.FileSystem | Scope.Scope | GitVcsDriver.GitVcsDriver
 > {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const templates = yield* GitFixtureTemplates;
+    const templates = yield* gitFixtureTemplates;
     const remoteDir = yield* makeTempDir("t3code-git-remote-");
     yield* fs.copy(templates.bareRemote, remoteDir, { overwrite: true });
     return remoteDir;
@@ -866,14 +882,13 @@ function makeManager(input?: {
 
 const asThreadId = (threadId: string) => threadId as ThreadId;
 
-const layerGitManagerTest = layerGitFixtureTemplates.pipe(
-  Layer.provideMerge(GitVcsDriver.layer),
+const layerGitManagerTest = GitVcsDriver.layer.pipe(
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-manager-test-" })),
   Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
-it.layer(layerGitManagerTest)("GitManager", (it) => {
+it.layer(layerGitManagerTest, { buildPerTest: true, concurrent: true })("GitManager", (it) => {
   it.effect("status reports the listed PR whose head is the branch", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");

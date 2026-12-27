@@ -1,4 +1,4 @@
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it as itAlone } from "@effect/vitest";
 import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import { CodexAppServerRequestError } from "effect-codex-app-server/errors";
 import { vi } from "vite-plus/test";
 import * as McpAppModelContext from "../src/mcpApps/McpAppModelContext.ts";
+import { it } from "../src/testUtils/overlappingIt.ts";
 
 const messageText = (projection: OrchestrationV2ThreadProjection, id: string) =>
   projection.messages.find((message) => message.id === id)?.text;
@@ -480,28 +481,30 @@ const errorText = (projection: OrchestrationV2ThreadProjection) =>
 describe("Regressions: Run Execution", () => {
   const story = Story.make({ name: "run-execution-regressions" });
 
-  it.effect("[#52467] Stop during the app context read releases the agent's browser focus", () =>
-    Effect.gen(function* () {
-      const thread = Thread.ref("stop-during-context");
-      using _context = vi
-        .spyOn(McpAppModelContext, "forProvider")
-        .mockReturnValueOnce(
-          Effect.flatMap(Quiescence.Quiescence, (tracker) => tracker.waiting(Effect.never)),
+  itAlone.effect(
+    "[#52467] Stop during the app context read releases the agent's browser focus",
+    () =>
+      Effect.gen(function* () {
+        const thread = Thread.ref("stop-during-context");
+        using _context = vi
+          .spyOn(McpAppModelContext, "forProvider")
+          .mockReturnValueOnce(
+            Effect.flatMap(Quiescence.Quiescence, (tracker) => tracker.waiting(Effect.never)),
+          );
+        yield* story(
+          Story.when(Thread.create(thread)),
+          Story.when(Thread.send(thread, "first")),
+          Story.browserFocus(thread, true),
+          Story.when(Thread.stop(thread)),
+          Story.runs(thread, ["interrupted"]),
+          Story.browserFocus(thread, false),
+          Story.when(Thread.send(thread, "follow-up")),
+          Story.turnStarts(thread, /follow-up$/),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.runs(thread, ["interrupted", "completed"]),
+          Story.browserFocus(thread, false),
         );
-      yield* story(
-        Story.when(Thread.create(thread)),
-        Story.when(Thread.send(thread, "first")),
-        Story.browserFocus(thread, true),
-        Story.when(Thread.stop(thread)),
-        Story.runs(thread, ["interrupted"]),
-        Story.browserFocus(thread, false),
-        Story.when(Thread.send(thread, "follow-up")),
-        Story.turnStarts(thread, /follow-up$/),
-        Story.emit(Provider.turnCompleted(thread)),
-        Story.runs(thread, ["interrupted", "completed"]),
-        Story.browserFocus(thread, false),
-      );
-    }),
+      }),
   );
 
   it.effect("[#25715] Stop wins over a provider start that is still in flight", () => {

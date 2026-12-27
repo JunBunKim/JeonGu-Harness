@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert } from "@effect/vitest";
 import {
   CommandId,
   EventId,
@@ -49,6 +49,7 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { makeProviderThread, makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
 import { makeRollbackAdapter, makeRootTurnNode } from "../../testkit/CheckpointFixtures.ts";
+import { it } from "../testUtils/overlappingIt.ts";
 
 const threadId = ThreadId.make("thread:task-folder-rewind");
 const providerThreadId = ProviderThreadId.make("provider-thread:task-folder-rewind");

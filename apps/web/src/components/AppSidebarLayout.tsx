@@ -507,7 +507,8 @@ export function AppSidebarLayout({
   const sidebarProviderStyle = {
     "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     "--scope-rail-width": `${scopeRailWidth}px`,
-    "--narrow-scope-switcher-offset": showScopes && isNarrowViewport ? "5.375rem" : "0px",
+    "--narrow-scope-switcher-offset":
+      showScopes && isNarrowViewport ? "var(--narrow-scope-switcher-size, 5.375rem)" : "0px",
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     ...windowControlsInsetStyle,
   } as CSSProperties;

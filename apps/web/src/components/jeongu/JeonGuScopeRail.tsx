@@ -565,7 +565,7 @@ export function JeonGuNarrowScopeSwitcher() {
           ? gt`Switch to Classic All-Code`
           : pipLabel(gt, gt`Open bot workspaces`, allAttention)
       }
-      className="pointer-events-auto relative w-20 shrink-0 [-webkit-app-region:no-drag] in-[[aria-hidden=true]]:invisible md:hidden"
+      className="pointer-events-auto relative w-20 shrink-0 wco:max-[30rem]:w-8 [-webkit-app-region:no-drag] in-[[aria-hidden=true]]:invisible md:hidden"
       data-scope-switcher-target={inBots ? "code" : "bots"}
       data-slot="jeongu-narrow-scope-switcher"
       onClick={inBots ? goToClassicCode : undefined}
@@ -574,7 +574,7 @@ export function JeonGuNarrowScopeSwitcher() {
       variant={inBots ? "secondary" : "outline"}
     >
       {inBots ? <Code2Icon className="size-3.5" /> : <BotIcon className="size-3.5" />}
-      <span>
+      <span className="wco:max-[30rem]:sr-only">
         {inBots
           ? gt({ context: "button to the code threads view" })`Code`
           : gt({ context: "button to the bot workspaces" })`Bots`}

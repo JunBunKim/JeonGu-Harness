@@ -1,3 +1,5 @@
+import * as NodeURL from "node:url";
+
 // Override inherited autocrlf, signing and init-branch settings through env so every git child gets stable fixtures.
 const entries: ReadonlyArray<readonly [key: string, value: string]> = [
   ["core.autocrlf", "false"],
@@ -14,3 +16,9 @@ entries.forEach(([key, value], index) => {
   process.env[`GIT_CONFIG_KEY_${existing + index}`] = key;
   process.env[`GIT_CONFIG_VALUE_${existing + index}`] = value;
 });
+
+// A commit leaves a detached `git maintenance run --auto` behind. It keeps the folder open, so Windows
+// cannot delete a test's temporary repository. A repository can still turn it back on.
+process.env.GIT_CONFIG_GLOBAL = NodeURL.fileURLToPath(
+  new URL("./global.gitconfig", import.meta.url),
+);

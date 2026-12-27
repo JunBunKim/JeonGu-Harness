@@ -489,6 +489,23 @@ const gitWithStdin = (
     driver.execute({ operation: "GitVcsDriver.test.git", cwd, args, stdin, timeoutMs: 10_000 }),
   ).pipe(Effect.map((result) => result.stdout.trim()));
 
+/**
+ * Leaves 51 packs of one empty commit each, as that many fetches of 100 objects or more would.
+ * One import does it; a commit and a repack per pack started hundreds of processes.
+ */
+const pileUpPacks = (cwd: string, branch: string) =>
+  Effect.gen(function* () {
+    const head = yield* git(cwd, ["rev-parse", "HEAD"]);
+    const message = `fetched after ${head}`;
+    const commit = (from: string) =>
+      `commit refs/heads/${branch}\ncommitter Test <test@test.com> 1700000000 +0000\ndata ${message.length}\n${message}\n${from}checkpoint\n`;
+    yield* gitWithStdin(
+      cwd,
+      ["-c", "fastimport.unpackLimit=0", "fast-import", "--quiet"],
+      commit(`from ${head}\n`) + commit("").repeat(50),
+    );
+  });
+
 // Git blocks file submodule transports (CVE-2022-39253) despite repo config; local fixtures need env permission.
 const withGitFileProtocol = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.flatMap(HostProcess.Environment, (env) =>
@@ -7766,12 +7783,6 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
         yield* git(remote, ["init", "--bare"]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "-u", "origin", initialBranch]);
-        // A fetch of 100 objects or more leaves a pack, as each of these commits does.
-        const pileUpPacks = Effect.forEach(Array.from({ length: 51 }), () =>
-          git(cwd, ["commit", "--allow-empty", "-m", "fetched"]).pipe(
-            Effect.andThen(git(cwd, ["repack", "-d", "-q"])),
-          ),
-        );
         const packCount = git(cwd, ["count-objects", "-v"]).pipe(
           Effect.map((stdout) => Number(stdout.match(/^packs: (\d+)$/m)?.[1])),
         );
@@ -7800,7 +7811,7 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         );
 
-        yield* pileUpPacks;
+        yield* pileUpPacks(cwd, initialBranch);
         yield* git(cwd, ["push", "origin", "HEAD"]);
         yield* git(cwd, ["reset", "--hard", "HEAD~1"]);
         yield* git(cwd, ["update-ref", `refs/remotes/origin/${initialBranch}`, "HEAD"]);
@@ -7813,7 +7824,7 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
         assert.isAtMost(yield* packCount, 2);
 
         // A repack that cannot get under the limit must not run again on every poll.
-        yield* pileUpPacks;
+        yield* pileUpPacks(cwd, initialBranch);
         yield* TestClock.adjust("1 minute");
         yield* driver.statusDetailsRemote(cwd);
         assert.isAtLeast(yield* packCount, 51);
@@ -7839,11 +7850,7 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
         yield* git(remote, ["init", "--bare"]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "-u", "origin", initialBranch]);
-        yield* Effect.forEach(Array.from({ length: 51 }), () =>
-          git(cwd, ["commit", "--allow-empty", "-m", "fetched"]).pipe(
-            Effect.andThen(git(cwd, ["repack", "-d", "-q"])),
-          ),
-        );
+        yield* pileUpPacks(cwd, initialBranch);
         yield* git(cwd, ["push", "origin", "HEAD"]);
         if (own !== null) yield* git(cwd, ["config", "core.bigFileThreshold", own]);
 
@@ -7906,11 +7913,7 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
         yield* git(remote, ["init", "--bare"]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "-u", "origin", initialBranch]);
-        yield* Effect.forEach(Array.from({ length: 51 }), () =>
-          git(cwd, ["commit", "--allow-empty", "-m", "fetched"]).pipe(
-            Effect.andThen(git(cwd, ["repack", "-d", "-q"])),
-          ),
-        );
+        yield* pileUpPacks(cwd, initialBranch);
         yield* git(cwd, ["push", "origin", "HEAD"]);
         yield* git(cwd, ["config", "remote.origin.promisor", "true"]);
 
@@ -7963,11 +7966,7 @@ it.layer(layerTest, overlapping)("GitVcsDriver core integration", (it) => {
           yield* git(remote, ["init", "--bare"]);
           yield* git(cwd, ["remote", "add", "origin", remote]);
           yield* git(cwd, ["push", "-u", "origin", initialBranch]);
-          yield* Effect.forEach(Array.from({ length: 51 }), () =>
-            git(cwd, ["commit", "--allow-empty", "-m", "fetched"]).pipe(
-              Effect.andThen(git(cwd, ["repack", "-d", "-q"])),
-            ),
-          );
+          yield* pileUpPacks(cwd, initialBranch);
           yield* git(cwd, ["push", "origin", "HEAD"]);
           yield* git(cwd, ["reset", "--hard", "HEAD~1"]);
           yield* git(cwd, ["update-ref", `refs/remotes/origin/${initialBranch}`, "HEAD"]);

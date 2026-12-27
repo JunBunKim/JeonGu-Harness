@@ -462,14 +462,20 @@ export function BotWorkspaceShell(p: {
           <WorkspacePageHeader
             electron={isElectron}
             reserveNativeControls={isElectron && !inlinePanelOpen}
-            className={cn("relative border-b", p.headerClassName)}
+            className={cn(
+              "relative border-b",
+              p.headerClassName,
+              // Windows draws its own buttons in the title bar, so a narrow window has no room for
+              // the heading beside them and the panel controls.
+              "max-sm:wco:h-auto! max-sm:wco:max-h-none! max-sm:wco:pt-(--workspace-topbar-height)! max-sm:wco:pr-(--workspace-gutter-end)! max-sm:wco:pb-1.5 max-sm:wco:pl-(--workspace-gutter-start)!",
+            )}
           >
             {!controlsAtRoot && !(sheet && panelOpen) ? titlebarControls : null}
             {inlinePanelOpen ? <ThreadPanelHeaderControl {...controlProps} /> : null}
             <div
               className={cn(
                 "flex min-w-0 flex-1 items-center gap-2",
-                inlinePanelOpen ? "pr-10" : "pr-24",
+                inlinePanelOpen ? "pr-10" : "pr-24 max-sm:wco:pr-0",
                 p.headingClassName,
               )}
             >
