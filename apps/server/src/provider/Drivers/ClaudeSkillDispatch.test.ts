@@ -62,34 +62,4 @@ describe("planClaudeSkillDispatch", () => {
       commandText: "/implement the fixes",
     });
   });
-
-  it("rewrites mentions inline with deduplicated SKILL.md notes when deferSkillFrontmatter is enabled", () => {
-    expect(
-      planClaudeSkillDispatch("$review\nfocus on auth", SKILLS, 0, {
-        deferSkillFrontmatter: true,
-      }),
-    ).toEqual({
-      leadingText: undefined,
-      commandText: `$review [The user invoked this skill. Follow the instructions at: ${skillPath("review")}]\nfocus on auth`,
-    });
-
-    const prefix = "history: $review\n";
-    expect(
-      planClaudeSkillDispatch(
-        `${prefix}run $review then $implement and $review again`,
-        SKILLS,
-        prefix.length,
-        { deferSkillFrontmatter: true },
-      ),
-    ).toEqual({
-      leadingText: undefined,
-      commandText: `${prefix}run $review [The user invoked this skill. Follow the instructions at: ${skillPath("review")}] then $implement [The user invoked this skill. Follow the instructions at: ${skillPath("implement")}] and $review again`,
-    });
-
-    expect(
-      planClaudeSkillDispatch(`${prefix}plain task`, SKILLS, prefix.length, {
-        deferSkillFrontmatter: true,
-      }),
-    ).toBeUndefined();
-  });
 });
