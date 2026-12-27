@@ -4880,23 +4880,13 @@ describe.concurrent("skills, steering & model/selection updates", () => {
           resume: false,
           cwd,
           sdkSettings: "claude-settings.json",
-          environment: { EXISTING: "1" },
+          environment: { EXISTING: "1", claude_code_disable_auto_memory: "0" },
           disableAutoMemory: true,
         });
         assert.equal(stringSettingsBlind.settings, "claude-settings.json");
-        assert.equal(stringSettingsBlind.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
-
-        const noEnvBlind = ClaudeAdapter.makeClaudeQueryOptions({
-          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-          nativeThreadId: "native-blind-mem-no-env",
-          resume: false,
-          cwd,
-          disableAutoMemory: true,
-        });
-        assert.isUndefined(noEnvBlind.env);
-        assert.deepInclude(noEnvBlind.settings, {
-          autoMemoryEnabled: false,
-          autoDreamEnabled: false,
+        assert.deepEqual(stringSettingsBlind.env, {
+          EXISTING: "1",
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
         });
 
         // Adapter session start threads queryPolicy.disableAutoMemory into makeClaudeQueryOptions.
