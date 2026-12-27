@@ -57,7 +57,7 @@ import {
 import type { ProposalReply } from "@t3tools/client-runtime/operations";
 import { createModelSelection } from "@t3tools/shared/model";
 import { type SetStateAction, useLayoutEffect, useRef } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -79,6 +79,13 @@ import {
 } from "@t3tools/shared/composerContextClipboard";
 import { newMessageId, newThreadId } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
+import {
+  botCheckoutSearch,
+  captureBotCheckout,
+  isCapturedBotCheckoutUsable,
+  navigateCapturedBotCheckoutReturn,
+  readAddressBotScope,
+} from "../jeongu/botCheckout";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -435,6 +442,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
+  const router = useRouter();
   const clientSettingsHydrated = useClientSettingsHydrated();
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
     reportFailure: false,
@@ -510,6 +518,23 @@ export function useComposerSend(input: ComposerSendInput) {
     proposalReply?: ProposalReply,
   ) => {
     e?.preventDefault();
+    // Read before any wait: a folder or computer lost while sending must not move the next thread.
+    const sendBotScope = readAddressBotScope(router);
+    const sendBotCheckout =
+      sendBotScope !== undefined && activeProject
+        ? captureBotCheckout(
+            sendBotScope,
+            scopeProjectRef(activeProject.environmentId, activeProject.id),
+          )
+        : null;
+    /** Null when the Bot project the user sent from can no longer take a thread there. */
+    const startThreadInBotProject = (options: Parameters<typeof handleNewThread>[1] = {}) =>
+      sendBotCheckout && isCapturedBotCheckoutUsable(sendBotCheckout)
+        ? handleNewThread(sendBotCheckout.projectRef, {
+            ...options,
+            scope: sendBotCheckout.projectKey,
+          })
+        : null;
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
@@ -1559,6 +1584,7 @@ export function useComposerSend(input: ComposerSendInput) {
       await sendToMultipleModels({
         threadId: threadIdForSend,
         project: activeProject,
+        botCheckout: sendBotCheckout,
         branch: activeThreadBranch!,
         selections: multipleModelSelections,
         targets: multipleTargets,
@@ -1669,8 +1695,18 @@ export function useComposerSend(input: ComposerSendInput) {
     // Snapshot the next thread now; starting a turn can move this thread in the list.
     const advanceToNextThread =
       submissionIntent === "next" && !isLocalDraftThread
-        ? (planAdvanceToNextThread(scopeThreadRef(environmentId, threadIdForSend)) ??
-          handleNewThreadInActiveProject)
+        ? (planAdvanceToNextThread(
+            scopeThreadRef(environmentId, threadIdForSend),
+            sendBotCheckout,
+          ) ??
+          (sendBotScope === undefined
+            ? handleNewThreadInActiveProject
+            : () => {
+                if (!sendBotCheckout) return;
+                void navigateCapturedBotCheckoutReturn(router, sendBotCheckout, (ref, checkout) =>
+                  handleNewThread(ref, { scope: checkout.projectKey }),
+                );
+              }))
         : null;
     const liveServerSettings =
       appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings ?? null;
@@ -1809,15 +1845,18 @@ export function useComposerSend(input: ComposerSendInput) {
       const startPromise = finishProjectCheck ? launch.finally(finishProjectCheck) : launch;
       if (backgroundThreadRef) {
         try {
+          const draftOptions = resolveBackgroundDraftWorkspaceOptions({
+            envMode: sendEnvMode,
+            branch: activeThreadBranch,
+            startFromOrigin,
+          });
           backgroundDraftOpened = Boolean(
-            await handleNewThread(
-              scopeProjectRef(activeProject.environmentId, activeProject.id),
-              resolveBackgroundDraftWorkspaceOptions({
-                envMode: sendEnvMode,
-                branch: activeThreadBranch,
-                startFromOrigin,
-              }),
-            ),
+            await (sendBotScope === undefined
+              ? handleNewThread(
+                  scopeProjectRef(activeProject.environmentId, activeProject.id),
+                  draftOptions,
+                )
+              : startThreadInBotProject(draftOptions)),
           );
         } catch (error) {
           clearBackgroundDraftSubmissionByRef(backgroundThreadRef);
@@ -1880,14 +1919,16 @@ export function useComposerSend(input: ComposerSendInput) {
                   void navigate({
                     to: "/$environmentId/$threadId",
                     params: buildThreadRouteParams(backgroundThreadRef),
+                    ...botCheckoutSearch(sendBotCheckout),
                   });
                 },
               },
             });
           }
         } else if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          if (submissionIntent === "background") handleNewThreadInActiveProject();
-          else advanceToNextThread?.();
+          if (submissionIntent !== "background") advanceToNextThread?.();
+          else if (sendBotScope === undefined) handleNewThreadInActiveProject();
+          else void startThreadInBotProject();
         }
         void recordPromptSent(environmentId);
       }
@@ -2056,7 +2097,11 @@ export function useComposerSend(input: ComposerSendInput) {
               actionProps: {
                 children: m(msg("Open draft")),
                 onClick: () => {
-                  void navigate({ to: "/draft/$draftId", params: { draftId } });
+                  void navigate({
+                    to: "/draft/$draftId",
+                    params: { draftId },
+                    ...botCheckoutSearch(sendBotCheckout),
+                  });
                 },
               },
             }),

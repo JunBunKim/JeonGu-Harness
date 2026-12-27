@@ -32,6 +32,7 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type JeonGuComposerMode, resolveJeonGuComposerMode } from "./jeonguMode.logic";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { botCheckoutSearch, type CapturedBotCheckout } from "../jeongu/botCheckout";
 import {
   boundAttachmentIds,
   type ComposerSendSnapshot,
@@ -108,6 +109,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
   return async ({
     threadId,
     project,
+    botCheckout,
     branch,
     selections,
     targets,
@@ -122,6 +124,8 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
   }: {
     readonly threadId: ThreadId;
     readonly project: EnvironmentProject;
+    /** The Bot checkout read when the user sent, or null in the ordinary app. */
+    readonly botCheckout: CapturedBotCheckout | null;
     readonly branch: string;
     readonly selections: ReadonlyArray<ModelSelection>;
     readonly targets: ReadonlyArray<MultipleModelTarget>;
@@ -257,6 +261,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
               void navigate({
                 to: "/$environmentId/$threadId",
                 params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
+                ...botCheckoutSearch(botCheckout),
               }),
           });
           if (started) startedCount += 1;
@@ -345,7 +350,11 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   return;
                 }
                 restoreFailedDraft();
-                void navigate({ to: "/draft/$draftId", params: { draftId } });
+                void navigate({
+                  to: "/draft/$draftId",
+                  params: { draftId },
+                  ...botCheckoutSearch(botCheckout),
+                });
                 toastManager.close(recoveryToastId);
               },
             },
