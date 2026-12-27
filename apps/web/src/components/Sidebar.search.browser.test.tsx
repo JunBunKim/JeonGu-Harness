@@ -400,7 +400,7 @@ it("opens a wide Team Room's locked details once its computer must be chosen or 
   await act(() => appAtomRegistry.set(laptopHasCheckout, true));
   const openPage = (search: object) =>
     app.router.navigate({ to: "/bots/$projectKey", params: { projectKey }, search });
-  const docked = page.getByRole("complementary", { name: "Workspace details" });
+  const docked = page.getByRole("region", { name: "Workspace details" });
   const locked = page.getByRole("dialog", { name: "Workspace details" });
   for (const search of [{}, { env: "gone", root: "/gone" }]) {
     // The open checkout measures the page wide enough to dock its details.
@@ -408,7 +408,7 @@ it("opens a wide Team Room's locked details once its computer must be chosen or 
     await expect.element(docked).toBeVisible();
     await openPage(search);
     await expect.element(docked).not.toBeInTheDocument();
-    await page.getByRole("button", { name: "Details", exact: true }).click();
+    await page.getByRole("button", { name: "Toggle thread details panel" }).click();
     await expect.element(locked).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(locked).not.toBeInTheDocument();
