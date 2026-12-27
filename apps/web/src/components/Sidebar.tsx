@@ -453,18 +453,22 @@ type SidebarOptimisticDrop = {
 };
 
 /**
- * The listed Active rows as a drag found them, in order. The rows and the keys a drop reads stay
- * put under the pointer, and activity seen meanwhile shows when the drag ends.
+ * The listed Active rows and project folders as a drag or settle sweep found them, in order. They
+ * and the keys a drop reads stay put under the pointer, and activity seen meanwhile shows when the
+ * gesture ends.
  */
-type SidebarHeldRows = ReadonlyMap<
-  string,
-  {
-    /** The key the row sorts by, and the one its own activity gives it. */
-    readonly sortKey: string;
-    readonly ownKey: string;
-    readonly working: boolean;
-  }
->;
+type SidebarHold = {
+  readonly rows: ReadonlyMap<
+    string,
+    {
+      /** The key the row sorts by, unset in project folders, and the one its own activity gives it. */
+      readonly sortKey: string | undefined;
+      readonly ownKey: string;
+      readonly working: boolean;
+    }
+  >;
+  readonly folderKeys: readonly string[] | null;
+};
 
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
@@ -476,7 +480,7 @@ interface SidebarThreadPartitionInput {
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   /** The Working setting: null while it is off, else which rows the two controls show. */
   readonly activityExpanded: { readonly inbox: boolean; readonly working: boolean } | null;
-  readonly heldRows: SidebarHeldRows | null;
+  readonly hold: SidebarHold | null;
   readonly routeRowThreadKey: string | null;
   /** Boring mode: folders list active threads by the user's latest message or newest activity. */
   readonly sortActiveBySend: boolean;
@@ -488,7 +492,7 @@ interface SidebarThreadPartitionInput {
 
 const EMPTY_ORDER_KEYS: ReadonlyMap<string, string | null> = new Map();
 const EMPTY_REORDERABLE_KEYS: ReadonlySet<string> = new Set();
-const NO_MOVED_KEYS: ReadonlySet<string> = new Set();
+const NO_HELD_KEYS: ReadonlySet<string> = new Set();
 
 function deriveSidebarReorderKeys(input: {
   readonly enabled: boolean;
@@ -568,7 +572,7 @@ function useSidebarThreads(input: {
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
-  readonly heldRows: SidebarHeldRows | null;
+  readonly hold: SidebarHold | null;
   readonly threads: readonly EnvironmentThreadShell[];
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
@@ -584,7 +588,7 @@ function useSidebarThreads(input: {
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
-    heldRows,
+    hold,
     threads,
     delegatedUnderParent,
     routeRowThreadKey,
@@ -646,7 +650,7 @@ function useSidebarThreads(input: {
     activityExpanded: activityControlsEnabled
       ? { inbox: inboxExpanded, working: workingExpanded }
       : null,
-    heldRows,
+    hold,
     routeRowThreadKey,
     sortActiveBySend: folderGroups !== null,
     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
@@ -690,10 +694,20 @@ function useSidebarThreads(input: {
   const { settledCount, hiddenSettledCount, renderedSettledThreads, visibleSnoozedThreads } =
     shelves;
   const listedActive = new Set(listedActiveThreads);
+  const heldFolderKeys = activity && hold?.folderKeys;
   const projectFolders =
     folderGroups === null
       ? null
-      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
+      : (heldFolderKeys
+          ? groupSidebarThreadsByProject(
+              heldFolderKeys.flatMap(
+                (key) => folderGroups.find((group) => group.projectKey === key) ?? [],
+              ),
+              listedActiveThreads,
+              () => true,
+            )
+          : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty)
+        ).map((folder) => {
           // Hidden rows keep their folder but take no place in its preview.
           const threads = folder.threads.filter((thread) => listedActive.has(thread));
           const collapsed = !resolveProjectExpanded(
@@ -795,7 +809,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     optimisticDrop,
     activityExpanded,
-    heldRows,
+    hold,
     sortActiveBySend,
   } = input;
   const preciseNow = new Date().toISOString();
@@ -866,31 +880,34 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
   let { activity, listedActiveThreads } = partition;
-  let movedKeys = NO_MOVED_KEYS;
-  if (activity?.orderKeys) {
-    if (heldRows) {
-      const live = new Map(
-        partition.activeThreads.map((thread) => [threadShellKey(thread), thread]),
-      );
-      const held = [...heldRows].flatMap(([key, row]) => {
-        const thread = live.get(key);
-        return thread ? [{ key, row, thread }] : [];
-      });
-      listedActiveThreads = adjacentGroupMembers(held.map(({ thread }) => thread));
-      activity = {
-        ...activity,
-        orderKeys: new Map([
-          ...activity.orderKeys,
-          ...held.map(({ row, thread }) => [thread, row.sortKey] as const),
-        ]),
-      };
+  let movedKeys = NO_HELD_KEYS;
+  let foldedKeys = NO_HELD_KEYS;
+  if (activity && hold) {
+    const live = new Map(partition.activeThreads.map((thread) => [threadShellKey(thread), thread]));
+    const held = [...hold.rows].flatMap(([key, row]) => {
+      const thread = live.get(key);
+      return thread ? [{ key, row, thread }] : [];
+    });
+    const listedNow = new Set(partition.listedActiveThreads);
+    foldedKeys = new Set(held.flatMap(({ key, thread }) => (listedNow.has(thread) ? [] : [key])));
+    listedActiveThreads = held.map(({ thread }) => thread);
+    if (activity.orderKeys) {
+      listedActiveThreads = adjacentGroupMembers(listedActiveThreads);
+      const orderKeys = new Map(activity.orderKeys);
+      for (const { row, thread } of held)
+        if (row.sortKey !== undefined) orderKeys.set(thread, row.sortKey);
+      activity = { ...activity, orderKeys };
       movedKeys = new Set(
         held.flatMap(({ key, row, thread }) =>
           observed.orderKey(thread) === row.ownKey ? [] : [key],
         ),
       );
     }
-  } else if (optimisticDrop?.section === "active" && optimisticDrop.order !== null) {
+  } else if (
+    !activity?.orderKeys &&
+    optimisticDrop?.section === "active" &&
+    optimisticDrop.order !== null
+  ) {
     listedActiveThreads = orderItemsByPreferredIds({
       items: listedActiveThreads,
       preferredIds: optimisticDrop.order,
@@ -912,11 +929,13 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     activity,
     isWorkingNow: observed.isWorking,
     isWorking: (thread: EnvironmentThreadShell) =>
-      heldRows?.get(threadShellKey(thread))?.working ?? observed.isWorking(thread),
+      hold?.rows.get(threadShellKey(thread))?.working ?? observed.isWorking(thread),
     activityKeyOf: (thread: EnvironmentThreadShell) =>
-      heldRows?.get(threadShellKey(thread))?.ownKey ?? inboxObservation.orderKey(thread),
+      hold?.rows.get(threadShellKey(thread))?.ownKey ?? inboxObservation.orderKey(thread),
     /** The held rows that activity or another client has since given a new place. */
     movedKeys,
+    /** The held rows a closed control has since hidden. */
+    foldedKeys,
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
     visibleThreads: partition.visibleThreads,
@@ -1289,8 +1308,8 @@ export default function Sidebar({
     readonly contextDrag: boolean;
     /** How far drop hints and a row turning into a card can reach past the list end. */
     readonly reach: number;
-    readonly heldRows: SidebarHeldRows | null;
   } | null>(null);
+  const [hold, setHold] = useState<SidebarHold | null>(null);
   const dragSensorRef = useRef<SidebarPointerSensor | null>(null);
   const contextDragKeyRef = useRef<string | null>(null);
   // Taken by the drop: the sensor finishes the drag before it reports the end.
@@ -1539,6 +1558,7 @@ export default function Sidebar({
         projectGroups.indexOf(target),
       );
     setDraggedProjectKey(null);
+    setHold(null);
   });
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
@@ -1608,6 +1628,7 @@ export default function Sidebar({
     activityKeyOf,
     isWorking,
     movedKeys,
+    foldedKeys,
     snoozedThreads,
     settledThreads,
     visibleThreads,
@@ -1645,7 +1666,7 @@ export default function Sidebar({
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
-    heldRows: dragState?.heldRows ?? null,
+    hold,
     threads: listedThreads,
     delegatedUnderParent,
     routeRowThreadKey,
@@ -1660,6 +1681,18 @@ export default function Sidebar({
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
+  // A header that goes away or stops being draggable mid-drag never reports its dragend.
+  if (
+    draggedProjectKey !== null &&
+    !(
+      showThreadList &&
+      manualProjectOrder &&
+      projectFolders?.some((folder) => folder.group.projectKey === draggedProjectKey)
+    )
+  ) {
+    setDraggedProjectKey(null);
+    setHold(null);
+  }
 
   const setThreadGroups = useSetThreadGroups();
   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
@@ -2323,11 +2356,33 @@ export default function Sidebar({
     if (started) {
       listMotionRef.current?.release(scroll && !scroll.outside ? scroll.labelHeight : 0);
       setDragState(null);
+      setHold(null);
     }
   };
   const attachDragSensor = (sensor: SidebarPointerSensor) => {
     dragSensorRef.current = sensor;
   };
+  const holdList = () => {
+    if (!activity) return;
+    setHold({
+      rows: new Map(
+        listedActiveThreads.map((thread) => [
+          threadShellKey(thread),
+          {
+            sortKey: activity.orderKeys?.get(thread),
+            ownKey: activityKeyOf(thread),
+            working: isWorking(thread),
+          },
+        ]),
+      ),
+      folderKeys: projectFolders?.map((folder) => folder.group.projectKey) ?? null,
+    });
+  };
+  const dragProjectFolder = useStableCallback((projectKey: string | null) => {
+    setDraggedProjectKey(projectKey);
+    if (projectKey === null) setHold(null);
+    else holdList();
+  });
   const cancelThreadDrag = () => {
     dragSensorRef.current?.cancel();
   };
@@ -2469,6 +2524,7 @@ export default function Sidebar({
   };
   const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
   const sectionByThreadKeyRef = useRef(sectionByThreadKey);
+  const foldedKeysRef = useRef(foldedKeys);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed list data to refs read by stable drag and sweep callbacks
   useLayoutEffect(() => {
     projectGroupsRef.current = projectGroups;
@@ -2477,6 +2533,7 @@ export default function Sidebar({
     settledThreadKeysRef.current = settledThreadKeys;
     snoozedThreadKeysRef.current = snoozedThreadKeys;
     sectionByThreadKeyRef.current = sectionByThreadKey;
+    foldedKeysRef.current = foldedKeys;
   });
   const startActionSweep = useStableCallback(
     (threadRef: ScopedThreadRef, action: SidebarSweepAction, event: PointerEvent) => {
@@ -2487,6 +2544,7 @@ export default function Sidebar({
         return (
           thread !== undefined &&
           sectionByThreadKeyRef.current.get(key) === originSection &&
+          !foldedKeysRef.current.has(key) &&
           serverConfigs.has(thread.environmentId)
         );
       };
@@ -2500,6 +2558,8 @@ export default function Sidebar({
         sweptKeys = resolveSidebarSweepKeys(orderedThreadKeysRef.current, originKey, key, canApply);
         setActionSweep({ action, keys: new Set(sweptKeys) });
       };
+      // From the press: a row that moves in before the sweep starts would join it.
+      holdList();
       dragSensorRef.current = new SidebarPointerSensor({
         active: originKey,
         event,
@@ -2508,6 +2568,7 @@ export default function Sidebar({
           onAttach: () => {},
           onFinish: () => {
             dragSensorRef.current = null;
+            setHold(null);
             setActionSweep(null);
           },
           // Leaving the list backs out of the press: show no sweep, and a release there applies nothing.
@@ -2689,7 +2750,7 @@ export default function Sidebar({
         renderedSettledThreads.length === 0 ||
           (activeSection === "settled" && renderedSettledThreads.length === 1),
       );
-    const orderKeys = activity?.orderKeys;
+    holdList();
     setDragState({
       activeKey,
       activeSection,
@@ -2710,18 +2771,6 @@ export default function Sidebar({
             )
           : 0),
       occurredAt: new Date().toISOString(),
-      heldRows: orderKeys
-        ? new Map(
-            listedActiveThreads.map((thread) => [
-              threadShellKey(thread),
-              {
-                sortKey: orderKeys.get(thread)!,
-                ownKey: activityKeyOf(thread),
-                working: isWorking(thread),
-              },
-            ]),
-          )
-        : null,
       activationY:
         event.activatorEvent instanceof PointerEvent ? event.activatorEvent.clientY : null,
     });
@@ -4657,7 +4706,7 @@ export default function Sidebar({
                               group={folder.group}
                               collapsed={folder.collapsed}
                               hiddenThreads={folder.hiddenThreads}
-                              onDragProject={manualProjectOrder ? setDraggedProjectKey : undefined}
+                              onDragProject={manualProjectOrder ? dragProjectFolder : undefined}
                               draggedProject={draggedProject}
                               onDropProject={dropProject}
                               onToggle={toggleProjectFolder}
