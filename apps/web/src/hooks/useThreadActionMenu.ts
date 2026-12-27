@@ -64,6 +64,7 @@ import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
+import { captureAddressBotCheckout } from "../components/jeongu/botCheckout";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
 function failureToast(title: string, error: unknown, m: M) {
@@ -133,6 +134,10 @@ export function useThreadActionMenu(input: {
     if (threadRef === null) return null;
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
+    const botCheckout = captureAddressBotCheckout(
+      router,
+      scopeProjectRef(thread.environmentId, thread.projectId),
+    );
     const now = new Date();
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
     const supports = {
@@ -397,6 +402,7 @@ export function useThreadActionMenu(input: {
             onArchived: () => {
               didArchive = true;
             },
+            botCheckout,
           });
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             failureToast(
@@ -422,7 +428,7 @@ export function useThreadActionMenu(input: {
             );
             if (confirmed._tag === "Failure" || !confirmed.value) return;
           }
-          const deleted = await deleteThread(threadRef);
+          const deleted = await deleteThread(threadRef, { botCheckout });
           if (
             deleted._tag === "Failure" &&
             !isAtomCommandInterrupted(deleted) &&

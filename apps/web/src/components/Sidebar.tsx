@@ -149,7 +149,13 @@ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
-import { botCheckoutPage, isBotCheckoutUsable, planBotCheckoutReturn } from "./jeongu/botCheckout";
+import {
+  botCheckoutPage,
+  captureAddressBotCheckout,
+  captureBotCheckout,
+  isCapturedBotCheckoutUsable,
+  planBotCheckoutReturn,
+} from "./jeongu/botCheckout";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
@@ -1972,7 +1978,7 @@ export default function Sidebar({
     const snoozedKeys = snoozedThreadKeysRef.current;
     const anchorKey = routeThreadKey === threadKey ? routeRowThreadKey : null;
     const currentIndex = orderedKeys.indexOf(anchorKey ?? threadKey);
-    const nextCardRefs =
+    const nextCandidates =
       currentIndex === -1
         ? []
         : [
@@ -1980,28 +1986,46 @@ export default function Sidebar({
             ...(wrap ? orderedKeys.slice(0, currentIndex) : []),
           ].flatMap((key) => {
             const thread = threadByKeyRef.current.get(key);
-            return thread &&
-              !settledKeys.has(key) &&
-              !snoozedKeys.has(key) &&
-              !coParkingKeys?.has(key)
-              ? [scopeThreadRef(thread.environmentId, thread.id)]
-              : [];
+            if (
+              !thread ||
+              settledKeys.has(key) ||
+              snoozedKeys.has(key) ||
+              coParkingKeys?.has(key)
+            ) {
+              return [];
+            }
+            const ref = scopeThreadRef(thread.environmentId, thread.id);
+            return [
+              {
+                ref,
+                checkout:
+                  embeddedProjectKey !== undefined
+                    ? captureBotCheckout(
+                        embeddedProjectKey,
+                        scopeProjectRef(thread.environmentId, thread.projectId),
+                      )
+                    : null,
+              },
+            ];
           });
     const projectRef = shell && scopeProjectRef(shell.environmentId, shell.projectId);
     const threadRef = parseScopedThreadKey(threadKey);
     const findNextThread = (requireUsableCheckout: boolean) => {
-      // Another client can delete, settle or snooze a candidate while the park is pending.
+      // Another client can delete, settle, snooze or move a candidate while the park is pending.
       const now = new Date().toISOString();
-      return nextCardRefs.find((ref) => {
+      return nextCandidates.find(({ ref, checkout }) => {
         const thread = readThreadShell(ref);
         return (
           thread !== null &&
           thread.settledOverride !== "settled" &&
           !effectiveSnoozed(thread, { now }) &&
           (!requireUsableCheckout ||
-            isBotCheckoutUsable(scopeProjectRef(thread.environmentId, thread.projectId)))
+            (checkout !== null &&
+              thread.environmentId === checkout.projectRef.environmentId &&
+              thread.projectId === checkout.projectRef.projectId &&
+              isCapturedBotCheckoutUsable(checkout)))
         );
-      });
+      })?.ref;
     };
     if (embeddedProjectKey !== undefined && threadRef) {
       const leaveBotThread = projectRef
@@ -3154,6 +3178,15 @@ export default function Sidebar({
         messages,
       );
       const groups = joinableGroups(selectedThreads);
+      const botCheckoutByThreadKey = new Map(
+        selectedThreads.map((thread) => [
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+          captureAddressBotCheckout(
+            router,
+            scopeProjectRef(thread.environmentId, thread.projectId),
+          ),
+        ]),
+      );
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           // Same groups as the single-thread menu: status, edit and organize, remove.
@@ -3363,6 +3396,7 @@ export default function Sidebar({
           if (!thread) return null;
           return deleteThread(scopeThreadRef(thread.environmentId, thread.id), {
             deletedThreadKeys,
+            botCheckout: botCheckoutByThreadKey.get(threadKey),
           });
         },
       });
@@ -3466,6 +3500,10 @@ export default function Sidebar({
           threadByKeyRef.current.get(threadKey) ??
           searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
         if (!thread) return;
+        const botCheckout = captureAddressBotCheckout(
+          router,
+          scopeProjectRef(thread.environmentId, thread.projectId),
+        );
         const threadWorkspacePath =
           thread.worktreePath ??
           projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.workspaceRoot ??
@@ -3667,6 +3705,7 @@ export default function Sidebar({
               onArchived: () => {
                 didArchive = true;
               },
+              botCheckout,
             });
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
@@ -3696,7 +3735,7 @@ export default function Sidebar({
               );
               if (confirmed._tag === "Failure" || !confirmed.value) return;
             }
-            const result = await deleteThread(threadRef);
+            const result = await deleteThread(threadRef, { botCheckout });
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
               toastManager.add(

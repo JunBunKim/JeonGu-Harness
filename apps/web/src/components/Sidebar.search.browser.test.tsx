@@ -22,6 +22,7 @@ import { useSearchQueryHistoryStore } from "~/searchQueryHistoryStore";
 import { serverEnvironment } from "~/state/server";
 import { environmentSession } from "~/state/session";
 import { environmentShell, environmentSnapshotAtom } from "~/state/shell";
+import { environmentThreadShells } from "~/state/threads";
 import { useUiStateStore } from "~/uiStateStore";
 import {
   answerRpc,
@@ -217,6 +218,7 @@ async function openBotProject(
   // The fake server is the project's computer. A laptop with a project of its own stays connected.
   const studioOnline = Atom.make(true).pipe(Atom.keepAlive);
   const studioRoot = Atom.make("/workspace/render").pipe(Atom.keepAlive);
+  const movedSecondThread = Atom.make(false).pipe(Atom.keepAlive);
   const laptopHasCheckout = Atom.make(false).pipe(Atom.keepAlive);
   const repositoryIdentity = {
     canonicalKey: projectKey,
@@ -271,17 +273,45 @@ async function openBotProject(
   replaceRead(environmentSnapshotAtom(ENVIRONMENT_ID), (get, original) => {
     const snapshot = original(get);
     const workspaceRoot = get(studioRoot);
-    return (
-      snapshot && {
-        ...snapshot,
-        projects: snapshot.projects.map((project) => ({
-          ...project,
-          workspaceRoot,
-          repositoryIdentity,
-        })),
-      }
-    );
+    const secondMoved = get(movedSecondThread);
+    if (!snapshot) return snapshot;
+    const baseProjects = snapshot.projects.map((project) => ({
+      ...project,
+      workspaceRoot,
+      repositoryIdentity,
+    }));
+    const otherProjectId = ProjectId.make("other-project");
+    return {
+      ...snapshot,
+      projects:
+        secondMoved && baseProjects[0]
+          ? [
+              ...baseProjects,
+              {
+                ...baseProjects[0],
+                id: otherProjectId,
+                title: "other",
+                workspaceRoot: "/workspace/other",
+                repositoryIdentity: null,
+              },
+            ]
+          : baseProjects,
+      threads: secondMoved
+        ? snapshot.threads.map((thread) =>
+            thread.id === second.id ? { ...thread, projectId: otherProjectId } : thread,
+          )
+        : snapshot.threads,
+    };
   });
+  replaceRead(
+    environmentThreadShells.threadShellAtom({ environmentId: ENVIRONMENT_ID, threadId: second.id }),
+    (get, original) => {
+      const thread = original(get);
+      return thread && get(movedSecondThread)
+        ? { ...thread, projectId: ProjectId.make("other-project") }
+        : thread;
+    },
+  );
   replaceRead(environmentShell.stateAtom(laptop), (get) =>
     AsyncResult.map(get(studioShell), (shell) => ({
       ...shell,
@@ -310,7 +340,16 @@ async function openBotProject(
   const scope = encodeURIComponent(projectKey);
   const app = stack.use(await openApp(`/${ENVIRONMENT_ID}/${threads[0]!.id}?scope=${scope}`));
   const sidebar = app.getByRole("navigation", { name: "Threads", exact: true });
-  return { app, sidebar, studioOnline, studioRoot, studioShell, laptopHasCheckout, classicScope };
+  return {
+    app,
+    sidebar,
+    studioOnline,
+    studioRoot,
+    movedSecondThread,
+    studioShell,
+    laptopHasCheckout,
+    classicScope,
+  };
 }
 
 it("never moves a Bot project to another computer while its own is away", async () => {
@@ -416,13 +455,15 @@ async function openTwoCheckouts(stack: AsyncDisposableStack, threads: ReadonlyAr
     },
   });
   await act(() => appAtomRegistry.set(opened.laptopHasCheckout, true));
-  const during = (command: string, action: "disconnect" | "move") => {
+  const during = (command: string, action: "disconnect" | "move" | "moveSecond") => {
     onCommand = {
       type: command,
       run: () =>
         action === "disconnect"
           ? appAtomRegistry.set(opened.studioOnline, false)
-          : appAtomRegistry.set(opened.studioRoot, "/workspace/replacement"),
+          : action === "move"
+            ? appAtomRegistry.set(opened.studioRoot, "/workspace/replacement")
+            : appAtomRegistry.set(opened.movedSecondThread, true),
     };
   };
   return {
@@ -431,7 +472,7 @@ async function openTwoCheckouts(stack: AsyncDisposableStack, threads: ReadonlyAr
     /** Picks `item` on the open thread; optional `fault` triggers while that command answers. */
     pick: async (
       item: RegExp,
-      fault?: { readonly on: string; readonly action: "disconnect" | "move" },
+      fault?: { readonly on: string; readonly action: "disconnect" | "move" | "moveSecond" },
     ) => {
       onCommand = null;
       if (fault) during(fault.on, fault.action);
@@ -467,6 +508,12 @@ it.each([
     threads: [threadWithHistory("settle-moved", 1)],
     fault: { on: "thread.settle", action: "move" as const },
     expected: botProjectPage,
+  },
+  {
+    ends: "in a new thread if next moved project",
+    threads: [threadWithHistory("settle-candidate-moved", 1), second],
+    fault: { on: "thread.settle", action: "moveSecond" as const },
+    expected: botDraft,
   },
 ])("settling a Bot project's thread ends $ends", async ({ threads, fault, expected }) => {
   await using stack = new AsyncDisposableStack();
@@ -544,13 +591,19 @@ it.each([
     expected: botProjectPage,
   },
   {
+    name: "the project page if moved before Confirm",
+    threads: [threadWithHistory("delete-moved-confirm", 1), second],
+    moveBeforeConfirm: true,
+    expected: botProjectPage,
+  },
+  {
     name: "the project page",
     threads: [threadWithHistory("delete-only", 1)],
     expected: botProjectPage,
   },
 ])(
   "deleting in a Bot project falls back to $name in its scope",
-  async ({ threads, fault, expected }) => {
+  async ({ threads, fault, moveBeforeConfirm, expected }) => {
     await using stack = new AsyncDisposableStack();
     // A delete first asks which agent sessions to stop.
     stack.use(
@@ -558,9 +611,14 @@ it.each([
         Effect.succeed({ providerSessions: [] }),
       ),
     );
-    const { app, pick } = await openTwoCheckouts(stack, threads);
+    const { app, pick, studioRoot } = await openTwoCheckouts(stack, threads);
     await pick(/^Delete/, fault);
-    await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+    const confirm = page.getByRole("alertdialog").getByRole("button", { name: "Confirm" });
+    await expect.element(confirm).toBeVisible();
+    if (moveBeforeConfirm) {
+      await act(() => appAtomRegistry.set(studioRoot, "/workspace/replacement"));
+    }
+    await confirm.click();
     await expectPlace(app.router, expected);
   },
 );

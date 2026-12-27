@@ -1,5 +1,5 @@
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { AnyRouter } from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -156,11 +156,14 @@ describe("new thread commands", () => {
     readonly params?: Record<string, string>;
     readonly scope?: string;
     readonly projectId?: string;
+    readonly localProjectId?: string;
     readonly draft?: { readonly environmentId: string; readonly projectId: string };
     readonly away?: string;
     /** Bots are enabled only on studio, so no connected computer has bots while studio is away. */
     readonly botsOnlyOnStudio?: boolean;
+    readonly botsOff?: boolean;
     readonly opens: string | null;
+    readonly expectedScope?: string | undefined;
   }> = [
     {
       on: "a thread of A on studio (keeping studio despite no ready provider there)",
@@ -223,9 +226,28 @@ describe("new thread commands", () => {
       opens: null,
     },
     { on: "a project that is gone", path: "/", search: { scope: "gone" }, opens: null },
+    {
+      on: "A's project page when Bots are off (falling through to Classic)",
+      path: page,
+      search: { env: "studio", root: "/studio/a" },
+      botsOff: true,
+      projectId: "b",
+      localProjectId: "a",
+      opens: "local",
+      expectedScope: undefined,
+    },
   ];
   it.each(botScenarios)("keeps both commands in the open Bot project on $on", (scenario) => {
-    const { path, search, params = {}, scope = A, projectId = "a", opens } = scenario;
+    const {
+      path,
+      search,
+      params = {},
+      scope = A,
+      projectId = "a",
+      localProjectId = projectId,
+      opens,
+    } = scenario;
+    const expectedScope = "expectedScope" in scenario ? scenario.expectedScope : scope;
     const repo = (canonicalKey: string) =>
       ({
         canonicalKey,
@@ -266,7 +288,10 @@ describe("new thread commands", () => {
       computers.map((id) => [
         id,
         {
-          settings: { botsEnabled: !scenario.botsOnlyOnStudio || id === "studio" },
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botsEnabled: !scenario.botsOff && (!scenario.botsOnlyOnStudio || id === "studio"),
+          },
           providers: id === "local" ? [readyProvider] : [],
         },
       ]),
@@ -341,11 +366,17 @@ describe("new thread commands", () => {
       register.mock.calls[0]![0][command]!(event as unknown as KeyboardEvent);
       if (opens === null) {
         expect(handleNewThread).not.toHaveBeenCalled();
+      } else if (expectedScope === undefined) {
+        expect(handleNewThread).toHaveBeenCalledOnce();
+        expect(handleNewThread).toHaveBeenCalledWith({
+          environmentId: opens,
+          projectId: command === "chat.newLocal" ? localProjectId : projectId,
+        });
       } else {
         expect(handleNewThread).toHaveBeenCalledOnce();
         expect(handleNewThread).toHaveBeenCalledWith(
           { environmentId: opens, projectId },
-          { scope },
+          { scope: expectedScope },
         );
       }
     }

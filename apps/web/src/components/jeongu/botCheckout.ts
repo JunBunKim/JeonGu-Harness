@@ -42,7 +42,7 @@ export function readUsableCheckout(
  * on is away, as the app shell does, so nothing the user starts then lands outside the project.
  */
 export function readAddressBotScope(router: AnyRouter): string | undefined {
-  const search = router.state.location.search as Record<string, unknown> | undefined;
+  const search = router.state?.location?.search as Record<string, unknown> | undefined;
   const scope = parseScopeSearchParam(search?.scope);
   if (scope === undefined || appAtomRegistry.get(botsAvailabilityAtom) === "off") return undefined;
   return scope;
@@ -86,6 +86,15 @@ export function captureBotCheckout(
   };
 }
 
+/** Captures the open address's Bot checkout if the current route is in a Bot scope. */
+export function captureAddressBotCheckout(
+  router: AnyRouter,
+  projectRef: ScopedProjectRef,
+): CapturedBotCheckout | null {
+  const scope = readAddressBotScope(router);
+  return scope ? captureBotCheckout(scope, projectRef) : null;
+}
+
 /** Whether a checkout captured before an async command is still connected, active, and at the same folder. */
 export function isCapturedBotCheckoutUsable(checkout: CapturedBotCheckout): boolean {
   return (
@@ -94,9 +103,24 @@ export function isCapturedBotCheckoutUsable(checkout: CapturedBotCheckout): bool
   );
 }
 
-/** Whether `ref` currently names a connected, active, non-scratch checkout. */
-export function isBotCheckoutUsable(ref: ScopedProjectRef, openedRoot?: string): boolean {
-  return readUsableCheckout(appAtomRegistry, ref, openedRoot) !== null;
+/**
+ * Navigates after an async command finishes on a previously captured Bot checkout: runs
+ * `whenUsable` while that checkout is still connected, active, and at the same folder, or locks to
+ * its project page otherwise.
+ */
+export async function navigateCapturedBotCheckoutReturn(
+  router: AnyRouter,
+  checkout: CapturedBotCheckout,
+  whenUsable: (projectRef: ScopedProjectRef, checkout: CapturedBotCheckout) => unknown,
+  opts: { readonly replace?: boolean } = {},
+): Promise<unknown> {
+  if (isCapturedBotCheckoutUsable(checkout)) {
+    return await whenUsable(checkout.projectRef, checkout);
+  }
+  return await router.navigate({
+    ...checkout.page,
+    ...(opts.replace ? { replace: true } : {}),
+  });
 }
 
 /**
@@ -111,13 +135,5 @@ export function planBotCheckoutReturn(
   opts: { readonly replace?: boolean } = {},
 ): () => Promise<unknown> {
   const checkout = captureBotCheckout(projectKey, projectRef);
-  return async () => {
-    if (isCapturedBotCheckoutUsable(checkout)) {
-      return await whenUsable(projectRef, checkout);
-    }
-    return await router.navigate({
-      ...checkout.page,
-      ...(opts.replace ? { replace: true } : {}),
-    });
-  };
+  return () => navigateCapturedBotCheckoutReturn(router, checkout, whenUsable, opts);
 }

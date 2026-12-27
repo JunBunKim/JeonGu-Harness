@@ -10,12 +10,13 @@ import { isPreviewAvailableFor } from "../browser/previewRuntime";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { dispatchPreviewAction, type PreviewAction } from "../components/preview/previewActionBus";
-import { readAddressBotScope } from "../components/jeongu/botCheckout";
 import {
   parseScopeSearchParam,
   resolveActiveScope,
+  resolveShellScope,
 } from "../components/jeongu/jeonguScopeRail.logic";
 import { resolveActiveCheckout } from "../components/jeongu/jeonguSpecialistView.logic";
+import { botsAvailabilityAtom } from "../components/jeongu/useBotsEnabled";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { isBrowserSurfaceFocused, isPanelFindAvailable } from "../lib/previewFocus";
 import {
@@ -143,14 +144,22 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
    */
   const readBotScope = () => {
     const { pathname, search } = router.state.location;
-    const scope = resolveActiveScope(pathname);
-    if (scope.kind === "project") {
-      const env = parseScopeSearchParam(search.env);
-      const root = parseScopeSearchParam(search.root);
-      return { projectKey: scope.projectKey, page: { env, root } };
-    }
-    const projectKey = readAddressBotScope(router);
-    return projectKey === undefined ? null : { projectKey, page: undefined };
+    const scope = resolveShellScope(
+      appAtomRegistry.get(botsAvailabilityAtom),
+      pathname,
+      parseScopeSearchParam(search.scope),
+    );
+    if (scope.kind !== "project") return null;
+    const isProjectPage = resolveActiveScope(pathname).kind === "project";
+    return {
+      projectKey: scope.projectKey,
+      page: isProjectPage
+        ? {
+            env: parseScopeSearchParam(search.env),
+            root: parseScopeSearchParam(search.root),
+          }
+        : undefined,
+    };
   };
   type BotScope = NonNullable<ReturnType<typeof readBotScope>>;
   /** Where a new thread in a Bot project goes. Null rather than another computer's checkout. */
