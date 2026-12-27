@@ -29,7 +29,12 @@ import {
   pickableProjectGroups,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import {
+  isRightPanelOpen,
+  selectActiveRightPanel,
+  shownInCodeThread,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   buildSidebarProjectSnapshots,
@@ -82,7 +87,11 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     // Store-only on purpose: the URL-aware arbitration lives in ChatView's
     // preview toggle, which the action bus reaches.
     return threadRef
-      ? selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, threadRef) === "preview"
+      ? selectActiveRightPanel(
+          useRightPanelStore.getState().byThreadKey,
+          threadRef,
+          shownInCodeThread,
+        ) === "preview"
       : false;
   };
   const readViewedThread = () => {
@@ -258,7 +267,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
                 threadRef,
               ).terminalOpen
             : false,
-          rightPanelOpen: isRightPanelOpen(threadRef),
+          rightPanelOpen: isRightPanelOpen(threadRef, shownInCodeThread),
           previewOpen: readPreviewOpen(),
           draftThreadRoute: readRouteTarget()?.kind === "draft",
         };

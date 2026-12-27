@@ -56,7 +56,12 @@ import { isPreviewFocused } from "../lib/previewFocus";
 import { isModelPickerOpen, subscribeToModelPickerVisibility } from "../modelPickerVisibility";
 import { shortcutModifierStore } from "../shortcutModifierState";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import {
+  isRightPanelOpen,
+  selectActiveRightPanel,
+  shownInCodeThread,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import {
   isRecentThreadSwitcherOpen,
   subscribeToRecentThreadSwitcherOpen,
@@ -911,9 +916,12 @@ export function threadShortcutContext(routeThreadRef: ScopedThreadRef | null) {
       ).terminalOpen,
     previewFocus: isPreviewFocused(),
     previewOpen:
-      selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, routeThreadRef) ===
-      "preview",
-    rightPanelOpen: isRightPanelOpen(routeThreadRef),
+      selectActiveRightPanel(
+        useRightPanelStore.getState().byThreadKey,
+        routeThreadRef,
+        shownInCodeThread,
+      ) === "preview",
+    rightPanelOpen: isRightPanelOpen(routeThreadRef, shownInCodeThread),
     modelPickerOpen: isModelPickerOpen(),
     isWeb: !isElectron,
     isDesktop: isElectron,
