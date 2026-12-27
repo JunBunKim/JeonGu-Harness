@@ -49,6 +49,16 @@ import { RunRow } from "./WorkflowsScreen.tsx";
 import { Card, workflowQueryError, workflowRunTitle } from "./WorkflowStepCard.tsx";
 import { useOpenWorkflowThread, useWorkflowSubjectOpener } from "./WorkflowSubject.tsx";
 
+/** Quiet text in a card, level with the card's other lines. */
+function CardText({ children }: { readonly children: string }) {
+  const theme = useTheme();
+  return (
+    <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
+      {children}
+    </Text>
+  );
+}
+
 function Part(props: { readonly title: string; readonly children: ReactNode }) {
   const theme = useTheme();
   return (
@@ -314,22 +324,22 @@ function BotDetails(props: { readonly section: BotSection; readonly member: Team
             items={bot.mayNot}
           />
           {enforcementAtom === null ? (
-            <Note>{m(msg("Shown once this bot's chat is confirmed."))}</Note>
+            <CardText>
+              {m(msg("How these rules are enforced appears once this bot's chat is confirmed."))}
+            </CardText>
           ) : enforcementResult?._tag === "Failure" ? (
             <ReadFailure
               message={workflowQueryError(enforcementResult.cause, m)}
               onRetry={() => appAtomRegistry.refresh(enforcementAtom)}
             />
           ) : enforcement === null ? (
-            <Note>{m(msg("Checking…"))}</Note>
+            <CardText>{m(msg("Checking…"))}</CardText>
           ) : (
             <>
               <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={0}>
                 {enforcement.label}
               </Text>
-              <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-                {enforcement.detail}
-              </Text>
+              <CardText>{enforcement.detail}</CardText>
               {policyTags.length === 0 ? null : (
                 <Text fontSize={12} color={theme.muted} numberOfLines={0}>
                   {policyTags.join(" · ")}
@@ -341,24 +351,26 @@ function BotDetails(props: { readonly section: BotSection; readonly member: Team
       </Part>
       <Part key="memory" title={m(msg("Memory"))}>
         <Card>
-          {memoryResult._tag === "Failure" ? (
+          {memoryResult._tag === "Failure" && connected ? (
             <ReadFailure
               message={workflowQueryError(memoryResult.cause, m)}
               onRetry={() => appAtomRegistry.refresh(memoryAtom)}
             />
           ) : null}
           {memory === null ? (
-            memoryResult._tag === "Failure" ? null : (
-              <Note>{m(msg("Loading memory…"))}</Note>
+            !connected ? (
+              <CardText>{m(msg("This computer is offline."))}</CardText>
+            ) : memoryResult._tag === "Failure" ? null : (
+              <CardText>{m(msg("Loading memory…"))}</CardText>
             )
           ) : memory.exists === false ? (
-            <Note>{m(msg("No memory yet."))}</Note>
+            <CardText>{m(msg("No memory yet."))}</CardText>
           ) : memory.contents.trim() === "" ? (
-            <Note>{m(msg({ context: "file without content" })`(empty)`)}</Note>
+            <CardText>{m(msg({ context: "file without content" })`(empty)`)}</CardText>
           ) : (
             <Markdown text={memory.contents} />
           )}
-          {memory?.truncated === true ? <Note>{m(msg("Preview truncated."))}</Note> : null}
+          {memory?.truncated === true ? <CardText>{m(msg("Preview truncated."))}</CardText> : null}
         </Card>
       </Part>
     </BotPage>
