@@ -63,9 +63,11 @@ const readQueued = (get: Atom.AtomContext, query: Atom.Atom<unknown>) => {
   if (queued.has(query) && !isWaiting(value)) {
     // Deferred for the same reason as the refresh below.
     queueMicrotask(() => {
-      if (!queued.delete(query) || !isCached(registry, query)) return;
-      // A fetch that began since, as another reader's refresh, reads the same workspace.
-      if (!isWaiting(registry.get(query))) registry.refresh(query);
+      if (!queued.has(query) || !isCached(registry, query)) return;
+      // Another reader started a fetch first: what is queued now is newer and waits for it.
+      if (isWaiting(registry.get(query))) return;
+      queued.delete(query);
+      registry.refresh(query);
     });
   }
   return value;
