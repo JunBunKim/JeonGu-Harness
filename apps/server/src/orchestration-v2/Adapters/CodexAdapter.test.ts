@@ -3641,6 +3641,7 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
           ?.params as {
           readonly config?: Record<string, unknown>;
         };
+        assert.notProperty(unreadStart.config, "model_auto_compact_token_limit");
         assert.equal(unreadStart.config?.["features.async_compaction"], true);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );

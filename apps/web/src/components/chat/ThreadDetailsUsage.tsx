@@ -429,9 +429,11 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
                   {gt`Output: ${{ tokens: outputTokens.toLocaleString(locale) }}`}
                 </span>
               ) : null}
-              <span className="text-muted-foreground">
-                {formatContextWindowCompactionMessage(threshold, m, locale)}
-              </span>
+              {threshold !== null && threshold > 0 ? (
+                <span className="text-muted-foreground">
+                  {formatContextWindowCompactionMessage(threshold, m, locale)}
+                </span>
+              ) : null}
             </>
           }
         />
