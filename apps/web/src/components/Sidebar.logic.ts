@@ -218,7 +218,6 @@ export type SidebarListMarker =
   | "active-placeholder"
   | "settled-placeholder"
   | "pinned-divider"
-  | "working-header"
   | "snoozed-header"
   | "settled-header";
 
@@ -244,7 +243,12 @@ export type SidebarListItem =
       readonly group: string;
       readonly collapsed?: true;
     }
-  | { readonly kind: "marker"; readonly marker: SidebarListMarker };
+  | {
+      readonly kind: "marker";
+      readonly marker: SidebarListMarker;
+      /** On the divider above Active: groups and lone threads share one order there. */
+      readonly mixed?: true;
+    };
 
 export function sidebarListItemId(item: SidebarListItem): string {
   return item.kind === "marker" ? sidebarMarkerId(item.marker) : item.key;
@@ -256,7 +260,6 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
     const item = items[i]!;
     if (item.kind !== "marker") continue;
     if (item.marker === "pinned-divider") section = "active";
-    else if (item.marker === "working-header") section = "working";
     else if (item.marker === "snoozed-header") section = "snoozed";
     else if (item.marker === "settled-header") section = "settled";
   }
@@ -294,7 +297,7 @@ const hiddenIn = (item: SidebarListItem | undefined, group: string) =>
  * Where a drag over `overId` puts the dragged row. A thread dropped under a group's heading or
  * between its members joins the group; dropped anywhere else in Pinned or Active, it leaves its
  * group. A heading moves with its members, within its section and never into another group.
- * In Active, groups list above ungrouped threads, so a drop across that line returns null.
+ * Unless Active is `mixed`, its groups list first, and a drop across that line returns null.
  */
 export function resolveSidebarDropTarget(
   items: readonly SidebarListItem[],
@@ -342,12 +345,7 @@ export function resolveSidebarDropTarget(
   for (const item of moved) {
     if (item.kind === "marker") {
       if (item.marker === "pinned-divider") currentSection = "active";
-      else if (
-        item.marker === "working-header" ||
-        item.marker === "snoozed-header" ||
-        item.marker === "settled-header"
-      )
-        break;
+      else if (item.marker === "snoozed-header" || item.marker === "settled-header") break;
       continue;
     }
     (currentSection === "pinned" ? pinnedRows : activeRows).push(item.key);
@@ -377,12 +375,14 @@ export function resolveSidebarDropTarget(
         ? !item.marker.endsWith("-placeholder")
         : item.kind === "thread" || inGroup(rest[index + 1], item.group),
     );
-  // Active lists groups before ungrouped threads, so a row cannot land on the other side of that line.
+  // Unless mixed, Active lists groups first, so a row cannot land on the other side of that line.
+  const groupsFirst =
+    section === "active" && !items.some((item) => item.kind === "marker" && item.mixed);
   const crosses =
     group === null
       ? below?.kind === "group" || (below?.kind === "thread" && !loose(below))
       : loose(before);
-  if (section === "active" && crosses) return null;
+  if (groupsFirst && crosses) return null;
   // The first member of a row's unit: the row itself, or the first member of its group.
   const lead = (index: number, step: 1 | -1): string | null => {
     const item = moved[index];
@@ -394,8 +394,8 @@ export function resolveSidebarDropTarget(
         ? lead(index + step, step)
         : null;
     }
-    // In Active, a unit is bounded only by units of its own kind.
-    if (section === "active" && loose(item) === (group !== null)) return lead(index + step, step);
+    // With groups first, a unit is bounded only by units of its own kind.
+    if (groupsFirst && loose(item) === (group !== null)) return lead(index + step, step);
     if (loose(item)) return item.key;
     let first = index;
     while (inGroup(moved[first - 1], item.group!)) first -= 1;

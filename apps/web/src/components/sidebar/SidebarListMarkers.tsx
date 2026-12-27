@@ -1,6 +1,9 @@
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import type { ThreadListActivity } from "@t3tools/client-runtime/state/thread-list";
+import { useGT } from "gt-react";
+import { ChevronDownIcon, InboxIcon } from "lucide-react";
 import { type ReactNode, useLayoutEffect } from "react";
 import { cn } from "~/lib/utils";
 import {
@@ -8,7 +11,8 @@ import {
   sidebarMarkerId,
   type SidebarListMarker,
 } from "../Sidebar.logic";
-import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
+import { Button } from "../ui/button";
+import { SIDEBAR_SORTABLE_DRAG_DISABLED, TopStatusIcon } from "./SidebarThreadRow";
 
 function SortableSidebarMarker(props: {
   marker: SidebarListMarker;
@@ -80,12 +84,14 @@ export function SidebarDragBoundary(props: {
   label: string;
   visible: boolean;
   isDropTarget: boolean;
+  /** Stays under the label, above the section's rows. */
+  children?: ReactNode;
 }) {
   return (
     <SortableSidebarMarker
       marker={props.marker}
       data-testid={`sidebar-${props.marker}`}
-      className={cn("pointer-events-none relative mx-0.5 -mb-px", props.visible ? "h-6" : "h-0")}
+      className={cn("pointer-events-none relative mx-0.5 -mb-px", props.visible && "pt-6")}
     >
       {props.visible ? (
         <div className="sidebar-drag-boundary-label absolute inset-x-2 top-1 flex h-4 items-center gap-2">
@@ -106,12 +112,88 @@ export function SidebarDragBoundary(props: {
           />
         </div>
       ) : null}
+      {props.children}
     </SortableSidebarMarker>
   );
 }
 
+// At the narrowest sidebar the labels need the icons' room.
+const ACTIVITY_ICON_CLASS_NAME = "@max-[13.5rem]:hidden";
+
+function ActivityControl(props: {
+  row: string;
+  icon: ReactNode;
+  label: string;
+  count: number;
+  /** Read after the count while the hidden threads need the user. */
+  attention?: string | null;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Button
+      variant="outline"
+      size="xs"
+      className="w-full min-w-0"
+      data-sidebar-row={props.row}
+      aria-expanded={props.expanded}
+      aria-label={`${props.label} ${props.count}${props.attention ?? ""}`}
+      onClick={props.onToggle}
+    >
+      {props.icon}
+      <span className="min-w-0 flex-1 truncate text-left">{props.label}</span>
+      {props.attention ? <TopStatusIcon icon="input" className="text-warning-foreground" /> : null}
+      <span className="tabular-nums text-sidebar-muted-foreground">{props.count}</span>
+      <ChevronDownIcon className={cn("size-3", !props.expanded && "-rotate-90")} />
+    </Button>
+  );
+}
+
+/** Two buttons above the active threads. Each shows how many it covers and folds their rows. */
+export function SidebarActivityControls(props: {
+  activity: Omit<ThreadListActivity<never>, "orderKeys">;
+  inboxExpanded: boolean;
+  onToggleInbox: () => void;
+  workingExpanded: boolean;
+  onToggleWorking: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <div className="@container pointer-events-auto py-1">
+      <div className="grid grid-cols-2 gap-1.5">
+        <ActivityControl
+          row="activity:inbox"
+          icon={<InboxIcon className={ACTIVITY_ICON_CLASS_NAME} />}
+          label={gt({ context: "sidebar section" })`Inbox`}
+          count={props.activity.inboxCount}
+          attention={
+            props.activity.inboxNeedsAttention && !props.inboxExpanded
+              ? gt({ context: "project folder status, read after its name" })`, needs you`
+              : null
+          }
+          expanded={props.inboxExpanded}
+          onToggle={props.onToggleInbox}
+        />
+        <ActivityControl
+          row="activity:working"
+          icon={
+            <TopStatusIcon
+              icon="working"
+              className={cn("text-info-foreground", ACTIVITY_ICON_CLASS_NAME)}
+            />
+          }
+          label={gt({ context: "sidebar section" })`Working`}
+          count={props.activity.workingCount}
+          expanded={props.workingExpanded}
+          onToggle={props.onToggleWorking}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function SidebarSectionHeader(props: {
-  marker: "working-header" | "snoozed-header" | "settled-header";
+  marker: "snoozed-header" | "settled-header";
   label: string;
   /** A muted trailing count. */
   count: number;
@@ -120,12 +202,7 @@ export function SidebarSectionHeader(props: {
   isDropTarget?: boolean;
   toggle: { expanded: boolean; onToggle: () => void };
 }) {
-  const shelf =
-    props.marker === "working-header"
-      ? "working"
-      : props.marker === "snoozed-header"
-        ? "snoozed"
-        : "settled";
+  const shelf = props.marker === "snoozed-header" ? "snoozed" : "settled";
   return (
     <SortableSidebarMarker
       marker={props.marker}

@@ -1773,6 +1773,71 @@ describe("sidebar thread group collapse", () => {
   });
 });
 
+describe("sidebar Inbox and Working controls", () => {
+  it.each([
+    { layout: "flat list", boring: false },
+    { layout: "project folders", boring: true },
+  ])("fold idle and running threads apart in the $layout", async ({ boring }) => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: boring });
+    for (const key of ["t3code:sidebar:inbox-expanded", "t3code:sidebar:working-expanded"]) {
+      window.localStorage.removeItem(key);
+      stack.defer(() => window.localStorage.removeItem(key));
+    }
+    const proj = project("app");
+    const group = { id: "mixed-group", name: "Mixed group" };
+    // Older than six idle threads, so an open Inbox leaves it below a folder's preview.
+    const runner = {
+      ...threadShell(proj.id, 0),
+      title: "Runner",
+      group,
+      runtime: {
+        status: "running" as const,
+        activeRunId: RunId.make("run-1"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    };
+    const idle = Array.from({ length: 7 }, (_, index) => ({
+      ...threadShell(proj.id, index + 1),
+      createdAt: `2026-02-0${index + 1}T00:00:00.000Z`,
+      ...(index === 0 ? { group } : {}),
+    }));
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([runner, ...idle]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const listed = () =>
+      [...screen.container.querySelectorAll<HTMLElement>("li[data-thread-item]")].map(
+        (row) => row.dataset.threadItem,
+      );
+    const inbox = screen.getByRole("button", { name: "Inbox 7", exact: true });
+    const working = screen.getByRole("button", { name: "Working 1", exact: true });
+    await expect.element(inbox).toHaveAttribute("aria-expanded", "true");
+    expect(listed()[0]).toBe("local:thread-7");
+
+    await inbox.click();
+    await expect.element(inbox).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(listed).toEqual(["local:thread-0"]);
+
+    await working.click();
+    await expect.poll(listed).toEqual([]);
+    await inbox.click();
+    await expect.element(working).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(listed).not.toContain("local:thread-0");
+    expect(listed()[0]).toBe("local:thread-7");
+  });
+});
+
 describe("sidebar thread group rows", () => {
   // regression: #62559 grouped rows drew the project icon after the layout hid it
   it("hides the project icon on a grouped row when the layout hides it", async () => {

@@ -500,7 +500,7 @@ describe("unseen completion with background work", () => {
   });
 });
 
-describe("Working shelf (beta)", () => {
+describe("Inbox and Working threads", () => {
   const runtime = {
     status: "running" as const,
     activeRunId: null,
@@ -587,14 +587,11 @@ describe("Working shelf (beta)", () => {
       marker("pinned-divider"),
       row("a1", "active"),
       row("a2", "active"),
-      marker("working-header"),
-      row("w1", "working"),
       marker("settled-header"),
       row("s1", "settled"),
     ];
 
-    it("never drops into the Working shelf, and keeps it out of the inbox order", () => {
-      expect(resolveSidebarDropTarget(items, "a1", "w1")).toBeNull();
+    it("unpins into the Active order and never offers a drop on working threads", () => {
       expect(resolveSidebarDropTarget(items, "p1", "a2")).toMatchObject({
         section: "active",
         pinnedOrder: [],
