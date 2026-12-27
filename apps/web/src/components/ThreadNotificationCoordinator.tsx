@@ -25,7 +25,11 @@ import {
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { isWindowsPlatform } from "../lib/utils";
-import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
+import {
+  selectActiveRightPanelSurface,
+  shownInCodeThread,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
@@ -129,6 +133,7 @@ export function startThreadNotifications(
     const surface = selectActiveRightPanelSurface(
       useRightPanelStore.getState().byThreadKey,
       activeRef,
+      shownInCodeThread,
     );
     return surface?.kind === "thread" && surface.threadId === thread.id;
   };
