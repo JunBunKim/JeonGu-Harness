@@ -163,6 +163,7 @@ const norm = (p: WorkflowRolePolicy, baseDir?: string): WorkflowRolePolicy => {
     ...(d.length ? { disallowedTools: d } : {}),
     ...(p.allowDelegation === false ? { allowDelegation: false } : {}),
     ...(p.allowWorkflowControl === false ? { allowWorkflowControl: false } : {}),
+    ...(p.disableAutoMemory ? { disableAutoMemory: true } : {}),
   };
 };
 const validate = (input: unknown, baseDir?: string) =>
@@ -189,6 +190,7 @@ export const intersectRolePolicies = (parent: WorkflowRolePolicy, child?: Workfl
     disallowedTools: [...(p.disallowedTools ?? []), ...(c.disallowedTools ?? [])],
     allowDelegation: p.allowDelegation !== false && c.allowDelegation !== false,
     allowWorkflowControl: p.allowWorkflowControl !== false && c.allowWorkflowControl !== false,
+    disableAutoMemory: Boolean(p.disableAutoMemory || c.disableAutoMemory),
   });
 };
 

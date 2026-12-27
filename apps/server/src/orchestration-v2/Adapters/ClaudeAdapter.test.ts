@@ -4796,6 +4796,119 @@ describe.concurrent("skills, steering & model/selection updates", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "disables auto-memory and auto-dream on blind review queries without changing normal threads",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-blind-mem-" });
+
+        const normalPolicy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy({
+          cwd,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const blindPolicy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy({
+          cwd,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          disableAutoMemory: true,
+        });
+        assert.isUndefined(normalPolicy.disableAutoMemory);
+        assert.isTrue(blindPolicy.disableAutoMemory);
+        assert.notEqual(
+          ClaudeAdapter.claudeEffectiveQueryPolicyKey(blindPolicy, {}),
+          ClaudeAdapter.claudeEffectiveQueryPolicyKey(normalPolicy, {}),
+        );
+
+        const normalOptions = ClaudeAdapter.makeClaudeQueryOptions({
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          nativeThreadId: "native-normal-mem",
+          resume: false,
+          cwd,
+          environment: { EXISTING: "1" },
+          systemPromptFileText: "# System",
+        });
+        assert.notProperty(normalOptions.settings, "autoMemoryEnabled");
+        assert.notProperty(normalOptions.settings, "autoDreamEnabled");
+        assert.isUndefined(
+          (normalOptions.settings as { readonly env?: Record<string, string> } | undefined)?.env
+            ?.CLAUDE_CODE_DISABLE_AUTO_MEMORY,
+        );
+        assert.isUndefined(normalOptions.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY);
+        assert.include(
+          (normalOptions.systemPrompt as { readonly prompt: ReadonlyArray<string> }).prompt[2]!,
+          ClaudeAdapter.CLAUDE_CUSTOM_SYSTEM_PROMPT_MEMORY_CUE,
+        );
+
+        const blindOptions = ClaudeAdapter.makeClaudeQueryOptions({
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          nativeThreadId: "native-blind-mem",
+          resume: false,
+          cwd,
+          sdkSettings: {
+            autoMemoryEnabled: true,
+            autoDreamEnabled: true,
+            env: { KEEP: "yes", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" },
+          } as NonNullable<
+            Parameters<typeof ClaudeAdapter.makeClaudeQueryOptions>[0]["sdkSettings"]
+          >,
+          environment: { EXISTING: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" },
+          systemPromptFileText: "# System",
+          disableAutoMemory: true,
+        });
+        assert.deepInclude(blindOptions.settings, {
+          autoMemoryEnabled: false,
+          autoDreamEnabled: false,
+        });
+        assert.deepEqual((blindOptions.settings as { readonly env?: Record<string, string> }).env, {
+          KEEP: "yes",
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+        });
+        assert.deepEqual(blindOptions.env, {
+          EXISTING: "1",
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+        });
+        assert.notInclude(
+          (blindOptions.systemPrompt as { readonly prompt: ReadonlyArray<string> }).prompt[2]!,
+          ClaudeAdapter.CLAUDE_CUSTOM_SYSTEM_PROMPT_MEMORY_CUE,
+        );
+
+        const stringSettingsBlind = ClaudeAdapter.makeClaudeQueryOptions({
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          nativeThreadId: "native-blind-mem-str",
+          resume: false,
+          cwd,
+          sdkSettings: "claude-settings.json",
+          environment: { EXISTING: "1", claude_code_disable_auto_memory: "0" },
+          disableAutoMemory: true,
+        });
+        assert.equal(stringSettingsBlind.settings, "claude-settings.json");
+        assert.deepEqual(stringSettingsBlind.env, {
+          EXISTING: "1",
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+        });
+
+        // Adapter session start threads queryPolicy.disableAutoMemory into makeClaudeQueryOptions.
+        const h = yield* makeClaudeHarness({
+          runtimePolicy: { cwd, disableAutoMemory: true },
+          environment: { EXISTING: "1" },
+        });
+        yield* h.startTurn("Review this diff blindly.");
+        const opened = h.claude.latestOptions();
+        assert.deepInclude(opened?.settings, {
+          autoMemoryEnabled: false,
+          autoDreamEnabled: false,
+        });
+        assert.equal(
+          (opened?.settings as { readonly env?: Record<string, string> } | undefined)?.env
+            ?.CLAUDE_CODE_DISABLE_AUTO_MEMORY,
+          "1",
+        );
+        assert.equal(opened?.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #48542 #34393 installed skills decline steering and ignore handoff history
   it.effect(
     "declines steering an installed skill and ignores skills inside inline handoff history",
