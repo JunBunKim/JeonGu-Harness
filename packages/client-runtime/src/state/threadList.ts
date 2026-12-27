@@ -12,11 +12,14 @@ import { threadKey as threadEntityKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
+  activityOrderKey,
   isThreadWorking,
   sortInboxThreadsByReturn,
   sortThreadsByActivity,
   sortWorkingThreadsBySend,
+  threadEventAt,
 } from "./threadInbox.ts";
+import { resolveProjectFolderDot } from "./threadListLayout.ts";
 import {
   insertLead,
   threadSearchMatchKey,
@@ -27,10 +30,12 @@ import {
 import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { isShownUnderParent, movedThreadCopyKeys } from "./threadShell.ts";
+import type { ThreadListRowStatusInput } from "./threadStatus.ts";
 import {
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
   sortSettledThreads,
+  sortThreadsByKey,
   type SettledThreadTimestampInput,
 } from "./threadSort.ts";
 
@@ -196,13 +201,33 @@ export type PartitionableThread = Pick<
   | "snoozedUntil"
   | "unsettledAt"
   | "updatedAt"
+  | "activeOrderAt"
   | "activeOrderKey"
-> & {
-  readonly source?: Pick<
-    EnvironmentThreadShell["source"],
-    "pendingRuntimeRequest" | "latestRunCompletedAt"
-  >;
-};
+> &
+  ThreadListRowStatusInput & {
+    readonly source?: Pick<
+      EnvironmentThreadShell["source"],
+      "pendingRuntimeRequest" | "latestRunCompletedAt"
+    >;
+  };
+
+/** The Inbox and Working buttons above the active threads. A control counts as open until closed. */
+export interface ThreadListActivityControls {
+  readonly inboxExpanded?: boolean | undefined;
+  readonly workingExpanded?: boolean | undefined;
+}
+
+export interface ThreadListActivity<T> {
+  /** Threads each control covers, open or closed. */
+  readonly inboxCount: number;
+  readonly workingCount: number;
+  readonly inboxNeedsAttention: boolean;
+  /**
+   * The keys every active thread sorts by, listed or not. Drop planners read these in place of
+   * `activeSortKeys`. Null in project folders, which take no manual order.
+   */
+  readonly orderKeys: ReadonlyMap<T, string> | null;
+}
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly threads: readonly T[];
@@ -213,9 +238,13 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   /** Settled threads with queued offline outbox messages stay out of Settled. */
   readonly queuedThreadKeys?: ReadonlySet<string> | undefined;
   readonly workingShelfEnabled?: boolean | undefined;
+  /** Lists active threads by newest activity under these controls, instead of a Working shelf. */
+  readonly activityControls?: ThreadListActivityControls | undefined;
+  /** The open thread, which stays listed under a closed activity control. */
+  readonly currentThreadKey?: string | null | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
-  /** With `sortActiveBySend`, ranks by newest activity instead. */
+  /** With `sortActiveBySend` or `activityControls`, ranks by newest activity instead. */
   readonly activityAt?: ((thread: T) => number) | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
   readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
@@ -233,6 +262,10 @@ export interface ThreadListPartition<T> {
   readonly visibleThreads: readonly T[];
   readonly pinnedThreads: readonly T[];
   readonly activeThreads: readonly T[];
+  /** The active threads to render, navigate and drag: those an activity control does not hide. */
+  readonly listedActiveThreads: readonly T[];
+  /** Null without `activityControls`. */
+  readonly activity: ThreadListActivity<T> | null;
   readonly workingThreads: readonly T[];
   readonly snoozedThreads: readonly T[];
   readonly settledThreads: readonly T[];
@@ -248,7 +281,8 @@ export function partitionThreadList<T extends PartitionableThread>(
     scopedProjectKeys: input.scopedProjectKeys,
     delegatedUnderParent: input.delegatedUnderParent,
   });
-  const workingShelfEnabled = input.workingShelfEnabled === true;
+  const controls = input.activityControls;
+  const workingShelfEnabled = input.workingShelfEnabled === true && controls === undefined;
   const checkWorking = input.isWorking ?? isThreadWorking;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
   const pinned: T[] = [];
@@ -295,18 +329,21 @@ export function partitionThreadList<T extends PartitionableThread>(
   const pinnedThreads = adjacentGroupMembers(
     input.sortSections?.pinned(pinned) ?? sortPinnedThreadsByOrderKey(pinned),
   );
+  const byActivity = controls ? listActiveByActivity(active, controls, input) : null;
   // Project folders show flat rows, so hidden groups must not change their order.
-  const activeThreads = input.sortActiveBySend
-    ? input.activityAt
-      ? sortThreadsByActivity(active, input.activityAt)
-      : sortWorkingThreadsBySend(active)
-    : adjacentGroupMembers(
-        workingShelfEnabled
-          ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)
-          : (input.sortSections?.active(active, visibleThreads) ??
-              sortActiveThreadsByOrderKey(active, undefined, visibleThreads)),
-        true,
-      );
+  const activeThreads = byActivity
+    ? byActivity.activeThreads
+    : input.sortActiveBySend
+      ? input.activityAt
+        ? sortThreadsByActivity(active, input.activityAt)
+        : sortWorkingThreadsBySend(active)
+      : adjacentGroupMembers(
+          workingShelfEnabled
+            ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)
+            : (input.sortSections?.active(active, visibleThreads) ??
+                sortActiveThreadsByOrderKey(active, undefined, visibleThreads)),
+          true,
+        );
   const workingThreads = adjacentGroupMembers(sortWorkingThreadsBySend(working), true);
   const snoozedByWake = sortSnoozedThreads(snoozed);
   const snoozedThreads = adjacentGroupMembers(snoozedByWake, true);
@@ -320,6 +357,8 @@ export function partitionThreadList<T extends PartitionableThread>(
     visibleThreads,
     pinnedThreads,
     activeThreads,
+    listedActiveThreads: byActivity?.listedActiveThreads ?? activeThreads,
+    activity: byActivity?.activity ?? null,
     workingThreads,
     snoozedThreads,
     settledThreads,
@@ -331,6 +370,62 @@ export function partitionThreadList<T extends PartitionableThread>(
       ...settledThreads,
     ],
     nextSnoozeWakeAt,
+  };
+}
+
+/** Orders and filters the active threads, once a pinned group has taken its members out. */
+function listActiveByActivity<T extends PartitionableThread>(
+  active: readonly T[],
+  controls: ThreadListActivityControls,
+  input: PartitionThreadListInput<T>,
+) {
+  const activityAt = input.activityAt ?? threadEventAt;
+  const working = new Set(active.filter(input.isWorking ?? isThreadWorking));
+  const inbox = active.filter((thread) => !working.has(thread));
+  const passes = (thread: T) =>
+    (working.has(thread) ? controls.workingExpanded : controls.inboxExpanded) !== false;
+  const current = active.find(
+    (thread) =>
+      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === input.currentThreadKey,
+  );
+  const isListed = (thread: T) => passes(thread) || thread === current;
+  const activity = {
+    inboxCount: inbox.length,
+    workingCount: working.size,
+    inboxNeedsAttention: resolveProjectFolderDot(inbox) === "attention",
+  };
+  if (input.sortActiveBySend) {
+    const activeThreads = sortThreadsByActivity(active, activityAt);
+    return {
+      activeThreads,
+      listedActiveThreads: activeThreads.filter(isListed),
+      activity: { ...activity, orderKeys: null },
+    };
+  }
+  const orderKeys = new Map(
+    active.map((thread) => [
+      thread,
+      activityOrderKey(thread, activityAt(thread), input.inboxReturnAt?.(thread)),
+    ]),
+  );
+  if (current?.group && !passes(current)) {
+    const groupId = current.group.id;
+    const lead = sortThreadsByKey(
+      active.filter((thread) => thread.group?.id === groupId && passes(thread)),
+      orderKeys,
+    )[0];
+    const leadKey = lead && orderKeys.get(lead)!;
+    // A closed control does not count this thread, so it lists below its group's newest listed
+    // member instead of lifting the group. "n" sorts just after that member's key.
+    if (leadKey !== undefined && orderKeys.get(current)! <= leadKey) {
+      orderKeys.set(current, `${leadKey}n`);
+    }
+  }
+  const ordered = sortThreadsByKey(active, orderKeys);
+  return {
+    activeThreads: adjacentGroupMembers(ordered),
+    listedActiveThreads: adjacentGroupMembers(ordered.filter(isListed)),
+    activity: { ...activity, orderKeys },
   };
 }
 

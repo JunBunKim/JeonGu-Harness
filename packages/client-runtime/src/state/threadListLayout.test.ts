@@ -1,4 +1,10 @@
-import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { mSource, type M } from "gt-i18n";
@@ -8,7 +14,7 @@ import { editedThreadGroup, groupDraft, threadGroupEdits } from "../threadGroupE
 import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { threadGroupEditTargets } from "./threadGroups.ts";
 import { createInboxReturnTracker } from "./threadInbox.ts";
-import { sortActiveThreadsByOrderKey } from "./threadSort.ts";
+import { pinOrderKeyBetween, sortActiveThreadsByOrderKey } from "./threadSort.ts";
 // Import through the same entry as the apps so threadList.ts initializes before threadListLayout.ts.
 import {
   buildThreadListItems,
@@ -152,6 +158,172 @@ describe("project folders ranked by activity", () => {
     preview();
     vi.advanceTimersByTime(2_000);
     expect(preview()).toEqual([4, 1, 2, 7, 6, 5]);
+  });
+});
+
+describe("Inbox and Working controls", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const at = (minute: number) => `2026-06-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+  const idle = (id: string, sentMinute: number, extra: Partial<ThreadListItem["thread"]> = {}) => ({
+    ...active!,
+    id: ThreadId.make(id),
+    title: id,
+    createdAt: at(0),
+    latestUserAuthoredMessageAt: at(sentMinute),
+    latestRun: null,
+    runtime: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    pendingUserInputAt: null,
+    source: { ...active!.source, pendingRuntimeRequest: null },
+    ...extra,
+  });
+  const running = (id: string, sentMinute: number, extra: Partial<ThreadListItem["thread"]> = {}) =>
+    idle(id, sentMinute, { runtime: { ...working!.runtime!, status: "running" }, ...extra });
+  const layoutOf = (
+    threads: ReadonlyArray<ThreadListItem["thread"]>,
+    tracker: ReturnType<typeof createInboxReturnTracker>,
+    extra: Partial<Parameters<typeof buildThreadListItems>[0]> = {},
+  ) => {
+    const inbox = tracker.observe(threads);
+    return buildThreadListItems({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      isWorking: inbox.isWorking,
+      inboxReturnAt: inbox.returnedAt,
+      activityAt: inbox.activityAt,
+      activityControls: {},
+      ...extra,
+    });
+  };
+  const rowsOf = (layout: ReturnType<typeof layoutOf>) =>
+    buildThreadListRowItems({ ...layout, pendingTasks: [] })
+      .map((row) =>
+        row.type === "list-thread"
+          ? row.item.thread.id
+          : row.type === "list-group"
+            ? `[${row.heading.group.name}]`
+            : row.type === "list-project-folder"
+              ? `(${row.folderKey}+${row.hiddenCount})`
+              : row.type,
+      )
+      .join(" ");
+  const keyOf = (id: string) => `${active!.environmentId}:${id}`;
+
+  it("lists loose and grouped threads by activity and hides only what a closed control covers", () => {
+    vi.useFakeTimers({ now: Date.parse(at(9)) });
+    const tracker = createInboxReturnTracker();
+    const mixed = { id: "mixed", name: "Mixed" };
+    const top = { id: "top", name: "Top" };
+    let threads: ThreadListItem["thread"][] = [
+      idle("pin", 1, { pinnedAt: at(1), group: top }),
+      running("pin-mate", 8, { group: top }),
+      running("group-run", 4, { group: mixed }),
+      idle("group-asks", 7, {
+        group: mixed,
+        hasPendingUserInput: true,
+        pendingUserInputAt: at(7),
+      }),
+      running("run", 6),
+      idle("done", 5),
+      idle("old", 3),
+      idle("settled", 8, { settledOverride: "settled", settledAt: at(8) }),
+    ];
+    const show = (extra?: Parameters<typeof layoutOf>[2]) => layoutOf(threads, tracker, extra);
+    const around = (rows: string) => `[Top] pin pin-mate ${rows}list-settled-shelf settled`;
+    const counts = { inboxCount: 3, workingCount: 2, inboxNeedsAttention: true, startIndex: 2 };
+
+    const open = show();
+    expect(open.activityControls).toMatchObject(counts);
+    expect(rowsOf(open)).toBe(around("[Mixed] group-asks group-run run done old "));
+
+    // The group drops to its newest member still listed, also when the open thread is newer.
+    const inboxClosed = { activityControls: { inboxExpanded: false } };
+    expect(rowsOf(show(inboxClosed))).toBe(around("run [Mixed] group-run "));
+    expect(rowsOf(show({ ...inboxClosed, selectedThreadKey: keyOf("group-asks") }))).toBe(
+      around("run [Mixed] group-run group-asks "),
+    );
+    expect(rowsOf(show({ activityControls: { workingExpanded: false } }))).toBe(
+      around("[Mixed] group-asks done old "),
+    );
+
+    const bothClosed = { activityControls: { inboxExpanded: false, workingExpanded: false } };
+    const closed = show(bothClosed);
+    expect(closed.activityControls).toMatchObject(counts);
+    expect(rowsOf(closed)).toBe(around(""));
+    expect(
+      rowsOf(show({ ...bothClosed, searchQuery: "group-" }))
+        .split(" ")
+        .sort(),
+    ).toEqual(["group-asks", "group-run"]);
+
+    // A grouped thread that stops still counts as working through the grace.
+    const update = (minute: number, thread: ThreadListItem["thread"]) => {
+      vi.setSystemTime(Date.parse(at(minute)));
+      threads = threads.map((row) => (row.id === thread.id ? thread : row));
+    };
+    const looseRows = () => rowsOf(show()).match(/(?<= )(run|done)(?= )/g);
+    update(20, idle("group-run", 4, { group: mixed }));
+    expect(rowsOf(show(inboxClosed))).toContain("group-run");
+    update(20, idle("run", 6));
+    show();
+    vi.advanceTimersByTime(2_000);
+    expect(rowsOf(show(inboxClosed))).toBe(around(""));
+    expect(looseRows()).toEqual(["run", "done"]);
+
+    // The exposed keys place a move. Its server's clock runs behind the finish this client saw.
+    const { orderKeys } = show().activityControls!;
+    const keyFor = (id: string) => orderKeys!.get(threads.find((row) => row.id === id)!)!;
+    const moved = {
+      activeOrderKey: pinOrderKeyBetween(keyFor("done"), keyFor("old")),
+      activeOrderAt: at(19),
+    };
+    update(21, idle("run", 6, moved));
+    expect(looseRows()).toEqual(["done", "run"]);
+    update(22, idle("run", 6, { ...moved, title: "Renamed", updatedAt: at(22) }));
+    expect(looseRows()).toEqual(["done", "run"]);
+    update(23, idle("run", 23, moved));
+    expect(looseRows()).toEqual(["run", "done"]);
+  });
+
+  it("filters project folders before the preview and keeps the heading of an emptied one", () => {
+    const other = ProjectId.make("other-project");
+    const threads = [
+      running("run", 1),
+      ...[2, 3, 4, 5, 6, 7, 8].map((minute) => idle(`idle-${minute}`, minute)),
+      idle("other", 9, { projectId: other }),
+    ];
+    const projectFolders = {
+      groups: [
+        { key: "main", memberProjectRefs: [active!] },
+        { key: "other", memberProjectRefs: [{ ...active!, projectId: other }] },
+        { key: "unused", memberProjectRefs: [] },
+      ],
+      collapsedKeys: new Set<string>(),
+      showAllKeys: new Set<string>(),
+    };
+    const tracker = createInboxReturnTracker();
+    expect(
+      rowsOf(
+        layoutOf(threads, tracker, {
+          projectFolders,
+          activityControls: { workingExpanded: false },
+        }),
+      ),
+    ).toBe(
+      "(main+1) idle-8 idle-7 idle-6 idle-5 idle-4 idle-3 list-project-folder-more (other+0) other",
+    );
+    expect(
+      rowsOf(
+        layoutOf(threads, tracker, { projectFolders, activityControls: { inboxExpanded: false } }),
+      ),
+    ).toBe("(main+0) run (other+0)");
   });
 });
 

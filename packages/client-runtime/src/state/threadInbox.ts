@@ -92,11 +92,20 @@ function computeInboxThreadSortKey(thread: InboxThreadInput, observedReturnAt?: 
     toSortableTimestamp(thread.latestRun?.requestedAt ?? undefined) ?? 0,
     toSortableTimestamp(thread.latestRun?.completedAt ?? undefined) ?? 0,
   );
+  return activityOrderKey(thread, Math.max(returnedAt, observedReturnAt ?? 0), observedReturnAt);
+}
+
+/** Sort key of a thread at `activityAt`, or at the place it was moved to since. */
+export function activityOrderKey(
+  thread: InboxThreadInput,
+  activityAt: number,
+  observedReturnAt: number | undefined,
+): string {
   // The tracker drops an observed return when it sees a later move, so one still here is newer
   // than the move. Comparing it to the stamp would mix two clocks.
   return (
-    (observedReturnAt === undefined ? arrangedInboxKey(thread, returnedAt) : null) ??
-    activeOrderKeyAt(Math.max(returnedAt, observedReturnAt ?? 0))
+    (observedReturnAt === undefined ? arrangedInboxKey(thread, activityAt) : null) ??
+    activeOrderKeyAt(activityAt)
   );
 }
 
@@ -187,7 +196,7 @@ function threadRequestAt(thread: ActivityThreadInput): number {
 const eventTimes = new WeakMap<ActivityThreadInput, number>();
 
 /** The newest send, finish, failure, request, creation or reopening the shell has a time for. */
-function threadEventAt(thread: ActivityThreadInput): number {
+export function threadEventAt(thread: ActivityThreadInput): number {
   const cached = eventTimes.get(thread);
   if (cached !== undefined) return cached;
   // Older servers omit the finish time, and the shell fills in `updatedAt`, which renames move.
@@ -463,6 +472,10 @@ export function createInboxReturnTracker() {
         const orderedAt = thread.activeOrderAt ?? null;
         if (previous !== undefined && previous.orderedAt !== orderedAt) {
           if (returns.delete(key)) returnsChanged = true;
+          activityAt = Math.max(
+            threadEventAt(thread),
+            Math.min(activityAt, toSortableTimestamp(orderedAt ?? undefined) ?? Infinity),
+          );
         }
         if (previous?.activityAt !== activityAt) activityChanged = true;
         const nextPending = working ? pending : null;
