@@ -1078,6 +1078,18 @@ export function workflowPausedBeat(
 }
 
 /**
+ * The open questions no step of the feed shows, because their step is not in it yet. A step that
+ * ended was answered: the list of questions only drops its question a moment later.
+ */
+export function workflowLooseQuestions<Question extends { readonly name: string }>(
+  rows: ReadonlyArray<WorkflowFeedRow>,
+  questions: ReadonlyArray<Question>,
+): ReadonlyArray<Question> {
+  const asks = beatsOf(rows).filter((beat) => beat.kind === "ask");
+  return questions.filter((question) => !asks.some((beat) => beat.name === question.name));
+}
+
+/**
  * Which part of a run's flow to open on: what waits on a person, then where it failed, then how
  * it ended, then what is under way. Keys are `step:<name>`, `question:<name>`, `pause` and `end`.
  */
@@ -1089,14 +1101,16 @@ export function workflowFlowFocus(input: {
   readonly questions: ReadonlyArray<string>;
 }): string | null {
   const beats = beatsOf(input.rows);
-  const asked = input.questions[0];
-  if (asked !== undefined) {
-    const at = beats.find(
-      (beat) =>
-        beat.kind === "ask" && beat.status === "running" && input.questions.includes(beat.name),
-    );
-    return at === undefined ? `question:${asked}` : `step:${at.name}`;
-  }
+  const asking = beats.find(
+    (beat) =>
+      beat.kind === "ask" && beat.status === "running" && input.questions.includes(beat.name),
+  );
+  if (asking !== undefined) return `step:${asking.name}`;
+  const [loose] = workflowLooseQuestions(
+    input.rows,
+    input.questions.map((name) => ({ name })),
+  );
+  if (loose !== undefined) return `question:${loose.name}`;
   if (input.status === "paused") {
     const failed = workflowPausedBeat(input.rows, input.status);
     return failed === null ? "pause" : `step:${failed.name}`;

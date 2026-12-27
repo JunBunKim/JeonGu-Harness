@@ -12,6 +12,7 @@ import {
   parseWorkflowReviewCardData,
   readWorkflowQuestion,
   workflowAnswer,
+  workflowLooseQuestions,
   workflowPausedBeat,
   workflowResultLines,
   workflowRunProjectFolder,
@@ -401,9 +402,7 @@ function RunBody(props: {
     beat.kind === "ask" && beat.status === "running"
       ? (node.questions.find((question) => question.name === beat.name) ?? null)
       : null;
-  const loose = node.questions.filter(
-    (question) => !beats.some((beat) => questionOf(beat) === question),
-  );
+  const loose = workflowLooseQuestions(feed ?? [], node.questions);
   const question = (asked: WorkflowOpenQuestion, inline = false) => {
     const thread = asked.thread === null ? null : threadTarget(asked.thread);
     return (

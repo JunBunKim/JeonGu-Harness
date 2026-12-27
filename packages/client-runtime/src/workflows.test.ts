@@ -28,6 +28,7 @@ import {
   workflowChip,
   workflowCoordinatorReply,
   workflowFlowFocus,
+  workflowLooseQuestions,
   workflowPausedBeat,
   workflowRunInvolves,
   workflowRunLists,
@@ -382,6 +383,31 @@ describe("buildWorkflowTimeline", () => {
     expect(workflowFlowFocus({ rows: caught, status: "paused", ended: false, questions: [] })).toBe(
       "pause",
     );
+  });
+
+  it("shows a question on its own only until its step arrives", () => {
+    const shown = (steps: ReadonlyArray<WorkflowStep>) => {
+      const rows = buildWorkflowFeed(
+        buildWorkflowTimeline({
+          run: run("r", { startedAt: at(0), status: "waiting" }),
+          children: [],
+          nowMs: Date.parse(at(10)),
+          steps,
+        }),
+      );
+      const names = ["approve"];
+      return [
+        workflowLooseQuestions(
+          rows,
+          names.map((name) => ({ name })),
+        ).map((question) => question.name),
+        workflowFlowFocus({ rows, status: "waiting", ended: false, questions: names }),
+      ];
+    };
+    expect(shown([])).toEqual([["approve"], "question:approve"]);
+    expect(shown([step("approve", "ask", at(1), null)])).toEqual([[], "step:approve"]);
+    // Answered: the step has ended, and the list of questions is a moment behind.
+    expect(shown([step("approve", "ask", at(1), at(2))])).toEqual([[], "step:approve"]);
   });
 });
 

@@ -70,6 +70,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   buildWorkflowFeed,
   buildWorkflowTimeline,
+  workflowLooseQuestions,
   workflowRunChildren,
   createWorkflowAnswerGuard,
   readWorkflowQuestion,
@@ -383,9 +384,7 @@ export function WorkflowRunFeed({
     beat.kind === "ask" && beat.status === "running"
       ? (node.questions.find((question) => question.name === beat.name) ?? null)
       : null;
-  const loose = node.questions.filter(
-    (question) => !beats.some((beat) => questionOf(beat) === question),
-  );
+  const loose = workflowLooseQuestions(feed ?? [], node.questions);
   const pausedAt = feed === null ? null : workflowPausedBeat(feed, run.status);
   const pause = (name: string | null, attempts: number, reason: string | null) => (
     <WorkflowPauseCard
