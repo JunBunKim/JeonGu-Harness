@@ -2,11 +2,12 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
-  sortInboxThreadsByReturn,
+  sortThreadsByActivity,
   sortWorkingThreadsBySend,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   getThreadListOrderedSection,
+  sortActiveThreadsByActivity,
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
   threadListInboxReturns,
@@ -19,7 +20,15 @@ import {
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import { msg, part, plural } from "gt-i18n";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import {
   AnimationCurve,
@@ -92,6 +101,17 @@ const SECTION_LABELS = {
   snoozed: msg({ context: "thread list section" })`Snoozed`,
   settled: msg({ context: "thread list section" })`Settled`,
 } as const;
+
+/** Takes the grace-expiry version so a memo keyed on it follows a finish only this phone saw. */
+function sortByActivity(
+  active: ReadonlyArray<EnvironmentThreadShell>,
+  inProjectFolders: boolean,
+  _expiredGraceVersion: number,
+) {
+  return inProjectFolders
+    ? sortThreadsByActivity(active, threadListInboxReturns.activityAt)
+    : sortActiveThreadsByActivity(active, threadListInboxReturns.orderKey);
+}
 
 function ArrangementRow(props: {
   readonly height: number;
@@ -219,6 +239,10 @@ export function ThreadArrangementSheet() {
   const dropBusy = useAtomValue(threadDropBusyAtom);
   const workingShelfEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.workingShelfEnabled);
   const boringSidebarEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.boringSidebarEnabled);
+  const inboxVersion = useSyncExternalStore(
+    threadListInboxReturns.subscribe,
+    threadListInboxReturns.getSnapshot,
+  );
   const now = useThreadListNow(threads);
   const [expanded, setExpanded] = useState({ snoozed: false, settled: false });
   const [settledVisibleCount, setSettledVisibleCount] = useState(THREAD_LIST_SETTLED_INITIAL_COUNT);
@@ -247,15 +271,15 @@ export function ThreadArrangementSheet() {
     );
     return {
       pinned,
-      active: boringSidebarEnabled
-        ? sortWorkingThreadsBySend(active)
-        : workingShelfEnabled
-          ? sortInboxThreadsByReturn(active, threadListInboxReturns.returnedAt, threads)
+      active: workingShelfEnabled
+        ? sortByActivity(active, boringSidebarEnabled, inboxVersion)
+        : boringSidebarEnabled
+          ? sortWorkingThreadsBySend(active)
           : active,
       snoozed: parked.filter((thread) => effectiveSnoozed(thread, { now })),
       settled: sortSettledThreads(parked.filter((thread) => !effectiveSnoozed(thread, { now }))),
     };
-  }, [threads, now, pendingOrder, workingShelfEnabled, boringSidebarEnabled]);
+  }, [threads, now, pendingOrder, workingShelfEnabled, boringSidebarEnabled, inboxVersion]);
 
   const { isListed: isListedSettled, unloadedCount: countUnloadedSettled } = olderSettledShelf;
   const listedSettled = useMemo(

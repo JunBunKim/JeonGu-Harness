@@ -32,8 +32,13 @@ import { ThreadGroupIcon, ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
 import { runThreadGroupHeadingAction, ungroupThreadGroup } from "./threadGroupActions.ts";
 import { chooseCustomSnooze } from "./threadListActions.ts";
 
-const SHELF_LABELS = {
+const ACTIVITY_LABELS = {
+  inbox: msg({ context: "thread list section" })`Inbox`,
   working: msg({ context: "thread list section" })`Working`,
+} as const;
+export type ActivityKind = keyof typeof ACTIVITY_LABELS;
+
+const SHELF_LABELS = {
   snoozed: msg({ context: "thread list section" })`Snoozed`,
   settled: msg({ context: "thread list section" })`Settled`,
 } as const;
@@ -81,6 +86,119 @@ export function ShelfHeader(props: {
       </Text>
       <Icon name={props.expanded ? "chevron.down" : "chevron.right"} size={12} color={color} />
     </Pressable>
+  );
+}
+
+const NOOP_SELECT = () => {};
+
+function ActivityControl(props: {
+  readonly kind: ActivityKind;
+  readonly count: number;
+  /** Hidden threads wait for the user. */
+  readonly needsAttention: boolean;
+  readonly expanded: boolean;
+  readonly onToggle: (kind: ActivityKind) => void;
+  readonly sidebarPane: boolean;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const { count } = props;
+  const label = m(ACTIVITY_LABELS[props.kind]);
+  const color = props.sidebarPane ? theme.drawerForeground : theme.foreground;
+  const mutedColor = props.sidebarPane ? theme.drawerForegroundMuted : theme.muted;
+  return (
+    <View
+      layout={{
+        flex: 1,
+        minHeight: GROUP_HEADER_MIN_HEIGHT,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingLeft: 12,
+        paddingRight: 10,
+        borderWidth: 1,
+      }}
+      style={{ background: theme.glassFallback, borderColor: theme.inputBorder, cornerRadius: 12 }}
+    >
+      <Text
+        fontSize={13}
+        fontWeight="medium"
+        color={color}
+        numberOfLines={2}
+        iosRenderer="label"
+        layout={{ flex: 1 }}
+      >
+        {label}
+      </Text>
+      {props.needsAttention ? (
+        <Icon name="exclamationmark.circle.fill" size={14} color={theme.warningForeground} />
+      ) : null}
+      <Text fontSize={13} color={mutedColor} numberOfLines={1} iosRenderer="core-text">
+        {String(count)}
+      </Text>
+      <Icon name={props.expanded ? "chevron.down" : "chevron.right"} size={12} color={mutedColor} />
+      {/* A native button over the control, whose label also carries what the icons show. */}
+      <MenuOverlay
+        items={[]}
+        onSelect={NOOP_SELECT}
+        onPress={() => props.onToggle(props.kind)}
+        accessibilityTitle={
+          props.expanded
+            ? m(
+                msg`${{ section: label }}, ${plural({ count }, { one: part`${{ count }} thread`, other: part`${{ count }} threads` })}, expanded`,
+              )
+            : props.needsAttention
+              ? m(
+                  msg`${{ section: label }}, ${plural({ count }, { one: part`${{ count }} thread`, other: part`${{ count }} threads` })}, collapsed, needs you`,
+                )
+              : m(
+                  msg`${{ section: label }}, ${plural({ count }, { one: part`${{ count }} thread`, other: part`${{ count }} threads` })}, collapsed`,
+                )
+        }
+      />
+    </View>
+  );
+}
+
+/** Two buttons above the active threads. Each shows how many it covers and folds their rows. */
+export function ActivityControls(props: {
+  readonly inboxCount: number;
+  readonly workingCount: number;
+  readonly inboxNeedsAttention: boolean;
+  readonly inboxExpanded: boolean;
+  readonly workingExpanded: boolean;
+  readonly onToggle: (kind: ActivityKind) => void;
+  readonly sidebarPane: boolean;
+}) {
+  const edge = props.sidebarPane ? SIDEBAR_EDGE_INSET : 20;
+  return (
+    <View
+      layout={{
+        flexDirection: "row",
+        gap: 8,
+        paddingTop: 6,
+        paddingBottom: 6,
+        paddingLeft: edge,
+        paddingRight: edge,
+      }}
+    >
+      <ActivityControl
+        kind="inbox"
+        count={props.inboxCount}
+        needsAttention={props.inboxNeedsAttention && !props.inboxExpanded}
+        expanded={props.inboxExpanded}
+        onToggle={props.onToggle}
+        sidebarPane={props.sidebarPane}
+      />
+      <ActivityControl
+        kind="working"
+        count={props.workingCount}
+        needsAttention={false}
+        expanded={props.workingExpanded}
+        onToggle={props.onToggle}
+        sidebarPane={props.sidebarPane}
+      />
+    </View>
   );
 }
 

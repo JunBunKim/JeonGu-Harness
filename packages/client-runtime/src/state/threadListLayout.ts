@@ -38,6 +38,8 @@ import {
   partitionThreadList,
   resolveThreadListSection,
   searchThreadList,
+  type ThreadListActivity,
+  type ThreadListActivityControls,
   type ThreadListMessageMatches,
   type ThreadListSection,
 } from "./threadList.ts";
@@ -523,6 +525,7 @@ export function resolveProjectFolderDot(
 function buildProjectFolderSections(input: {
   readonly projectFolders: ThreadListProjectFolders;
   readonly activeThreads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly listedActiveThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly startIndex: number;
   readonly selectedThreadKey: string | null;
 }): {
@@ -537,6 +540,7 @@ function buildProjectFolderSections(input: {
     }
   });
   const buckets = groups.map((): EnvironmentThreadShell[] => []);
+  const listed = new Set(input.listedActiveThreads);
   for (const thread of input.activeThreads) {
     const idx = groupIndexByProject.get(`${thread.environmentId}:${thread.projectId}`);
     if (idx !== undefined) buckets[idx]!.push(thread);
@@ -545,8 +549,9 @@ function buildProjectFolderSections(input: {
   const visibleThreads: EnvironmentThreadShell[] = [];
   for (let index = 0; index < groups.length; index += 1) {
     const group = groups[index]!;
-    const threads = buckets[index]!;
-    if (threads.length === 0 && !group.keepEmpty) continue;
+    // A folder an activity control empties keeps its heading.
+    if (buckets[index]!.length === 0 && !group.keepEmpty) continue;
+    const threads = buckets[index]!.filter((thread) => listed.has(thread));
     const collapsed = collapsedKeys.has(group.key);
     const showAll = !collapsed && showAllKeys.has(group.key);
     const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
@@ -804,6 +809,11 @@ export interface ThreadListLayout {
   readonly hiddenSettledCount: number;
   /** The settled rows the shelf may list, before its visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
+  /** Set with `activityControls`, except while searching. */
+  readonly activityControls?: ThreadListActivity<EnvironmentThreadShell> & {
+    /** The controls list before `items[startIndex]`, below the pinned rows. */
+    readonly startIndex: number;
+  };
   readonly workingCount: number;
   readonly workingShelfHeaderIndex: number | null;
   readonly snoozedCount: number;
@@ -900,6 +910,54 @@ export type ThreadListRowItem<P extends ThreadListPendingTask = ThreadListPendin
   | ThreadListWorkingShelfListItem
   | ThreadListSnoozedShelfListItem
   | ThreadListSettledShelfListItem;
+
+/** The Inbox and Working buttons, for clients that list them as a row of their own. */
+export interface ThreadListActivityControlsListItem {
+  readonly type: "list-activity-controls";
+  readonly key: "list-activity-controls";
+  readonly inboxCount: number;
+  readonly workingCount: number;
+  readonly inboxNeedsAttention: boolean;
+}
+
+/** Adds the controls' row below the pending tasks and the pinned rows and group headings. */
+export function withThreadListActivityControls<P extends ThreadListPendingTask>(
+  rows: ReadonlyArray<ThreadListRowItem<P>>,
+  controls: ThreadListLayout["activityControls"],
+): ReadonlyArray<ThreadListRowItem<P> | ThreadListActivityControlsListItem> {
+  if (controls === undefined) return rows;
+  let index = 0;
+  let pinnedRows = 0;
+  for (const row of rows) {
+    if (row.type === "list-thread") {
+      if (pinnedRows === controls.startIndex) break;
+      pinnedRows += 1;
+    } else if (
+      row.type !== "list-pending" &&
+      !(row.type === "list-group" && row.heading.section === "pinned")
+    ) {
+      break;
+    }
+    index += 1;
+  }
+  const { inboxCount, workingCount, inboxNeedsAttention } = controls;
+  const above = rows.slice(0, index);
+  const last = above.at(-1);
+  if ((last?.type === "list-thread" || last?.type === "list-pending") && last.showTrailingDivider) {
+    above[index - 1] = { ...last, showTrailingDivider: false };
+  }
+  return [
+    ...above,
+    {
+      type: "list-activity-controls",
+      key: "list-activity-controls",
+      inboxCount,
+      workingCount,
+      inboxNeedsAttention,
+    },
+    ...rows.slice(index),
+  ];
+}
 
 function spliceProjectFolderListItems<Item>(
   threadItems: ReadonlyArray<Item>,
@@ -1273,9 +1331,13 @@ export function buildThreadListItems(input: {
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
+  /** Replaces the Working shelf with the Inbox and Working controls, also over project folders. */
+  readonly activityControls?: ThreadListActivityControls | undefined;
   readonly projectFolders?: ThreadListProjectFolders | null;
   readonly isWorking?: (thread: EnvironmentThreadShell) => boolean;
   readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
+  /** Ranks project-folder rows by newest activity; without it they list by last send. */
+  readonly activityAt?: (thread: EnvironmentThreadShell) => number;
   readonly snoozedShelfExpanded?: boolean;
   readonly settledShelfExpanded?: boolean;
   readonly selectedThreadKey?: string | null;
@@ -1303,6 +1365,7 @@ export function buildThreadListItems(input: {
     ? new Set(input.projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`))
     : null;
   const projectFolders = input.projectFolders ?? null;
+  const selectedThreadKey = input.selectedThreadKey ?? null;
   const workingShelfEnabled = input.workingShelfEnabled === true && projectFolders === null;
   sortSettledThreadsReusingLast ??= createMemoizedSettledThreadSorter<EnvironmentThreadShell>();
   sortSectionsReusingLast ??= createMemoizedSectionThreadSorters<EnvironmentThreadShell>();
@@ -1314,9 +1377,12 @@ export function buildThreadListItems(input: {
     delegatedUnderParent: input.delegatedUnderParent,
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
     workingShelfEnabled,
+    activityControls: input.activityControls,
+    currentThreadKey: selectedThreadKey,
     sortActiveBySend: projectFolders !== null,
     isWorking: input.isWorking,
     inboxReturnAt: input.inboxReturnAt,
+    activityAt: input.activityAt,
     sortSettled: sortSettledThreadsReusingLast,
     sortSections: sortSectionsReusingLast,
   });
@@ -1380,13 +1446,12 @@ export function buildThreadListItems(input: {
     applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
   );
   const orderedActive =
-    projectFolders !== null || workingShelfEnabled
-      ? partition.activeThreads
+    projectFolders !== null || workingShelfEnabled || partition.activity
+      ? partition.listedActiveThreads
       : adjacentGroupMembers(
           applyPendingThreadOrder(partition.activeThreads, "active", pending),
           true,
         );
-  const selectedThreadKey = input.selectedThreadKey ?? null;
   const shelves = deriveThreadListShelves({
     workingThreads: partition.workingThreads,
     snoozedThreads: partition.snoozedThreads,
@@ -1439,18 +1504,25 @@ export function buildThreadListItems(input: {
     }
   };
   push("pinned", orderedPinned, { variant: "card", snoozed: false, pinned: true });
+  const activeStartIndex = items.length;
   let folders: ThreadListProjectFolder[] | null = null;
   if (projectFolders !== null) {
     const built = buildProjectFolderSections({
       projectFolders,
-      activeThreads: orderedActive,
+      activeThreads: partition.activeThreads,
+      listedActiveThreads: orderedActive,
       startIndex: items.length,
       selectedThreadKey,
     });
     folders = built.folders;
     push("active", built.visibleThreads, { variant: "folder", snoozed: false, pinned: false });
   } else {
-    push("active", orderedActive, { variant: "card", snoozed: false, pinned: false });
+    push(
+      "active",
+      orderedActive,
+      { variant: "card", snoozed: false, pinned: false },
+      partition.activity ? partition.activeThreads : orderedActive,
+    );
   }
   const workingShelfHeaderIndex = shelves.workingCount > 0 ? items.length : null;
   push(
@@ -1482,6 +1554,9 @@ export function buildThreadListItems(input: {
     projectFolders: folders,
     hiddenSettledCount: shelves.hiddenSettledCount,
     listedSettledThreads: shelves.listedSettledThreads,
+    ...(partition.activity
+      ? { activityControls: { ...partition.activity, startIndex: activeStartIndex } }
+      : {}),
     workingCount: shelves.workingCount,
     workingShelfHeaderIndex,
     snoozedCount: shelves.snoozedCount,

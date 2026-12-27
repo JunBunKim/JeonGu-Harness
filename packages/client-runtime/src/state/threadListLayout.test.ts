@@ -1,12 +1,20 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import { mSource, type M } from "gt-i18n";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { editedThreadGroup, groupDraft, threadGroupEdits } from "../threadGroupEditor.ts";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { threadGroupEditTargets } from "./threadGroups.ts";
-import { sortActiveThreadsByOrderKey } from "./threadSort.ts";
+import { createInboxReturnTracker } from "./threadInbox.ts";
+import { pinOrderKeyBetween, sortActiveThreadsByOrderKey } from "./threadSort.ts";
 // Import through the same entry as the apps so threadList.ts initializes before threadListLayout.ts.
 import {
   buildThreadListItems,
@@ -17,10 +25,13 @@ import {
   partitionThreadList,
   resolveThreadGroupHeadingAction,
   resolveThreadSwipeButtons,
+  sortActiveThreadsByActivity,
   threadGroupHeadingsEqual,
   threadListRowsAreEqual,
   threadTitleActions,
+  type ThreadListActivityControls,
   type ThreadListItem,
+  withThreadListActivityControls,
 } from "./threadList.ts";
 
 const NOW = "2026-06-02T00:00:00.000Z";
@@ -59,6 +70,305 @@ it("keeps flat project-folder rows in send order when threads share a hidden gro
     isWorking: () => false,
   });
   expect(activeThreads.map((row) => row.id)).toEqual(["latest", "middle-grouped", "older-grouped"]);
+});
+
+describe("project folders ranked by activity", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("previews the newest event first, at the time it happened", () => {
+    const at = (minute: number) => `2026-06-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+    vi.useFakeTimers({ now: Date.parse(at(8)) });
+    const quiet = (sentMinute: number) => ({
+      ...active!,
+      id: ThreadId.make(`sent-${sentMinute}`),
+      createdAt: at(0),
+      latestUserAuthoredMessageAt: at(sentMinute),
+      latestRun: null,
+      runtime: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      pendingUserInputAt: null,
+      source: { ...active!.source, pendingRuntimeRequest: null },
+    });
+    const running = (sentMinute: number) => ({
+      ...quiet(sentMinute),
+      runtime: { ...working!.runtime!, status: "running" as const },
+    });
+    const tracker = createInboxReturnTracker();
+    let rows: ThreadListItem["thread"][] = [running(1), running(2), quiet(3), running(4)];
+    rows.push(quiet(5), quiet(6), quiet(7));
+    const update = (minute: number, thread: ThreadListItem["thread"]) => {
+      vi.setSystemTime(Date.parse(at(minute)));
+      rows = rows.map((row) => (row.id === thread.id ? thread : row));
+    };
+    const preview = () =>
+      buildThreadListItems({
+        threads: rows,
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+        workingShelfEnabled: true,
+        projectFolders: {
+          groups: [{ key: "project", memberProjectRefs: [active!] }],
+          collapsedKeys: new Set(),
+          showAllKeys: new Set(),
+        },
+        activityAt: tracker.observe(rows).activityAt,
+      }).items.map((item) => Number(item.thread.id.slice("sent-".length)));
+    expect(preview()).toEqual([7, 6, 5, 4, 3, 2]);
+
+    // The oldest send, behind Show more, finishes.
+    const finished = {
+      ...quiet(1),
+      latestRun: {
+        runId: RunId.make("run"),
+        status: "completed" as const,
+        requestedAt: at(1),
+        startedAt: at(1),
+        completedAt: at(10),
+        assistantMessageId: null,
+      },
+      source: { ...quiet(1).source, latestRunCompletedAt: DateTime.makeUnsafe(at(10)) },
+    };
+    update(10, finished);
+    expect(preview()).toEqual([1, 7, 6, 5, 4, 3]);
+
+    // An approval asked before that finish reaches this client long after it.
+    update(30, {
+      ...running(2),
+      hasPendingApprovals: true,
+      source: {
+        ...quiet(2).source,
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("approval"),
+          kind: "command",
+          createdAt: DateTime.makeUnsafe(at(9)),
+        },
+      },
+    });
+    expect(preview()).toEqual([1, 2, 7, 6, 5, 4]);
+    // Answering it does not send the thread back to its last message.
+    update(31, running(2));
+    expect(preview()).toEqual([1, 2, 7, 6, 5, 4]);
+
+    update(32, { ...quiet(3), title: "Renamed", updatedAt: at(32) });
+    expect(preview()).toEqual([1, 2, 7, 6, 5, 4]);
+
+    // Work that ends without a run or request has only the time this client saw it stop.
+    update(33, quiet(4));
+    preview();
+    vi.advanceTimersByTime(2_000);
+    expect(preview()).toEqual([4, 1, 2, 7, 6, 5]);
+  });
+});
+
+describe("Inbox and Working controls", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const at = (minute: number) => `2026-06-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+  const idle = (id: string, sentMinute: number, extra: Partial<ThreadListItem["thread"]> = {}) => ({
+    ...active!,
+    id: ThreadId.make(id),
+    title: id,
+    createdAt: at(0),
+    latestUserAuthoredMessageAt: at(sentMinute),
+    latestRun: null,
+    runtime: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    pendingUserInputAt: null,
+    source: { ...active!.source, pendingRuntimeRequest: null },
+    ...extra,
+  });
+  const running = (id: string, sentMinute: number, extra: Partial<ThreadListItem["thread"]> = {}) =>
+    idle(id, sentMinute, { runtime: { ...working!.runtime!, status: "running" }, ...extra });
+  const layoutOf = (
+    threads: ReadonlyArray<ThreadListItem["thread"]>,
+    tracker: ReturnType<typeof createInboxReturnTracker>,
+    extra: Partial<Omit<Parameters<typeof buildThreadListItems>[0], "activityControls">> & {
+      activityControls?: Omit<ThreadListActivityControls, "inbox">;
+    } = {},
+  ) =>
+    buildThreadListItems({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      ...extra,
+      activityControls: { inbox: tracker.observe(threads), ...extra.activityControls },
+    });
+  const rowsOf = (layout: ReturnType<typeof layoutOf>) =>
+    buildThreadListRowItems({ ...layout, pendingTasks: [] })
+      .map((row) =>
+        row.type === "list-thread"
+          ? row.item.thread.id
+          : row.type === "list-group"
+            ? `[${row.heading.group.name}]`
+            : row.type === "list-project-folder"
+              ? `(${row.folderKey}+${row.hiddenCount})`
+              : row.type,
+      )
+      .join(" ");
+  const keyOf = (id: string) => `${active!.environmentId}:${id}`;
+  const other = ProjectId.make("other-project");
+  const projectFolders = {
+    groups: [
+      { key: "main", memberProjectRefs: [active!] },
+      { key: "other", memberProjectRefs: [{ ...active!, projectId: other }] },
+      { key: "unused", memberProjectRefs: [] },
+    ],
+    collapsedKeys: new Set<string>(),
+    showAllKeys: new Set<string>(),
+  };
+
+  it("lists loose and grouped threads by activity and hides only what a closed control covers", () => {
+    vi.useFakeTimers({ now: Date.parse(at(9)) });
+    const tracker = createInboxReturnTracker();
+    const mixed = { id: "mixed", name: "Mixed" };
+    const top = { id: "top", name: "Top" };
+    let threads: ThreadListItem["thread"][] = [
+      idle("pin", 1, { pinnedAt: at(1), group: top }),
+      running("pin-mate", 8, { group: top }),
+      running("group-run", 4, { group: mixed }),
+      idle("group-asks", 7, {
+        group: mixed,
+        hasPendingUserInput: true,
+        pendingUserInputAt: at(7),
+      }),
+      running("run", 6),
+      idle("done", 5),
+      idle("old", 3),
+      idle("settled", 8, { settledOverride: "settled", settledAt: at(8) }),
+    ];
+    const show = (extra?: Parameters<typeof layoutOf>[2]) => layoutOf(threads, tracker, extra);
+    const around = (rows: string) => `[Top] pin pin-mate ${rows}list-settled-shelf settled`;
+    const counts = { inboxCount: 3, workingCount: 2, inboxNeedsAttention: true, startIndex: 2 };
+
+    const open = show();
+    expect(open.activityControls).toMatchObject(counts);
+    expect(rowsOf(open)).toBe(around("[Mixed] group-asks group-run run done old "));
+
+    // The group drops to its newest member still listed, also when the open thread is newer.
+    const inboxClosed = { activityControls: { inboxExpanded: false } };
+    expect(rowsOf(show(inboxClosed))).toBe(around("run [Mixed] group-run "));
+    expect(rowsOf(show({ ...inboxClosed, selectedThreadKey: keyOf("group-asks") }))).toBe(
+      around("run [Mixed] group-run group-asks "),
+    );
+    expect(rowsOf(show({ activityControls: { workingExpanded: false } }))).toBe(
+      around("[Mixed] group-asks done old "),
+    );
+
+    const bothClosed = { activityControls: { inboxExpanded: false, workingExpanded: false } };
+    const closed = show(bothClosed);
+    expect(closed.activityControls).toMatchObject(counts);
+    expect(rowsOf(closed)).toBe(around(""));
+    expect(
+      rowsOf(show({ ...bothClosed, searchQuery: "group-" }))
+        .split(" ")
+        .sort(),
+    ).toEqual(["group-asks", "group-run"]);
+
+    // A grouped thread that stops still counts as working through the grace.
+    const update = (minute: number, thread: ThreadListItem["thread"]) => {
+      vi.setSystemTime(Date.parse(at(minute)));
+      threads = threads.map((row) => (row.id === thread.id ? thread : row));
+    };
+    const looseRows = () => rowsOf(show()).match(/(?<= )(run|done)(?= )/g);
+    update(20, idle("group-run", 4, { group: mixed }));
+    expect(rowsOf(show(inboxClosed))).toContain("group-run");
+    update(20, idle("run", 6));
+    show();
+    vi.advanceTimersByTime(2_000);
+    expect(rowsOf(show(inboxClosed))).toBe(around(""));
+    expect(looseRows()).toEqual(["run", "done"]);
+
+    // The exposed keys place a move. Its server's clock runs behind the finish this client saw.
+    const { orderKeys } = show().activityControls!;
+    const keyFor = (id: string) => orderKeys!.get(threads.find((row) => row.id === id)!)!;
+    const moved = {
+      activeOrderKey: pinOrderKeyBetween(keyFor("done"), keyFor("old")),
+      activeOrderAt: at(19),
+    };
+    update(21, idle("run", 6, moved));
+    expect(looseRows()).toEqual(["done", "run"]);
+    update(22, idle("run", 6, { ...moved, title: "Renamed", updatedAt: at(22) }));
+    expect(looseRows()).toEqual(["done", "run"]);
+    // A synced move must not backdate the live finish in project folders.
+    update(22, idle("old", 20));
+    expect.soft(rowsOf(show({ projectFolders }))).toContain(" run old ");
+    // This request arrived after the move, but was asked before it.
+    update(22, running("run", 6, moved));
+    show();
+    update(22, idle("run", 6, { ...moved, hasPendingUserInput: true, pendingUserInputAt: at(18) }));
+    expect(looseRows()).toEqual(["done", "run"]);
+    update(23, idle("run", 23, moved));
+    expect(looseRows()).toEqual(["run", "done"]);
+  });
+
+  it("filters project folders before the preview and keeps the heading of an emptied one", () => {
+    const threads = [
+      running("run", 1),
+      ...[2, 3, 4, 5, 6, 7, 8].map((minute) => idle(`idle-${minute}`, minute)),
+      idle("other", 9, { projectId: other }),
+    ];
+    const tracker = createInboxReturnTracker();
+    const show = (activityControls: Omit<ThreadListActivityControls, "inbox">) =>
+      rowsOf(layoutOf(threads, tracker, { projectFolders, activityControls }));
+    expect(show({ workingExpanded: false })).toBe(
+      "(main+1) idle-8 idle-7 idle-6 idle-5 idle-4 idle-3 list-project-folder-more (other+0) other",
+    );
+    expect(show({ inboxExpanded: false })).toBe("(main+0) run (other+0)");
+  });
+
+  it("places the controls below pending tasks and folded pinned groups, also at zero", () => {
+    const mixed = { id: "mixed", name: "Mixed" };
+    const top = { id: "top", name: "Top" };
+    const threads = [
+      idle("pin", 1, { pinnedAt: at(1), group: top }),
+      idle("pin-loose", 1, { pinnedAt: at(2) }),
+      idle("older", 2, { group: mixed }),
+      running("newest", 9, { group: mixed }),
+      idle("loose", 5),
+    ];
+    const tracker = createInboxReturnTracker();
+    const show = (
+      listed: typeof threads,
+      extra: Parameters<typeof layoutOf>[2] = {},
+      pendingTasks = [{ key: "draft" }],
+    ) => {
+      const layout = layoutOf(listed, tracker, extra);
+      const rows = buildThreadListRowItems({ ...layout, pendingTasks });
+      return withThreadListActivityControls(rows, layout.activityControls);
+    };
+    const keysOf = (rows: ReturnType<typeof show>) => rows.map((row) => row.key.split(":").at(-1));
+    const folded = new Set(["top", "mixed"]);
+
+    const rows = show(threads, { toggledGroupKeys: folded });
+    const index = rows.findIndex((row) => row.type === "list-activity-controls");
+    expect(keysOf(rows.slice(0, index))).toEqual(["list-draft", "pin-loose", "top"]);
+    expect(keysOf(rows.slice(index + 1))).toEqual(["mixed", "loose"]);
+
+    const inFolders = show(threads, { projectFolders });
+    expect(keysOf(inFolders).slice(3, 6)).toEqual(["pin", "list-activity-controls", "main"]);
+    // The row above the controls draws no divider, though threads follow them.
+    expect(show([idle("loose", 5)])[0]).toMatchObject({ showTrailingDivider: false });
+    expect(show([], {}, [])).toMatchObject([{ inboxCount: 0, workingCount: 0 }]);
+    expect(keysOf(show(threads, { searchQuery: "loose" }))).not.toContain("list-activity-controls");
+
+    // The arrange sheet lists the same order while the list folds Inbox.
+    tracker.observe(threads);
+    const active = threads.filter((thread) => thread.pinnedAt == null);
+    expect(sortActiveThreadsByActivity(active, tracker.orderKey).map((row) => row.id)).toEqual([
+      "newest",
+      "older",
+      "loose",
+    ]);
+  });
 });
 
 it("swaps Snooze into full swipe without promoting the second button when snooze is gated", () => {

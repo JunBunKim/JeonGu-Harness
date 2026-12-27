@@ -277,7 +277,8 @@ const Preferences = Schema.Struct({
   /** When `threadRowLayout` last changed here or by an agent; only newer agent sets apply. */
   threadRowLayoutSetAt: Schema.String,
   connectionTracesEnabled: Schema.Boolean,
-  threadListWorkingShelfExpanded: Schema.Boolean,
+  threadListInboxExpanded: Schema.Boolean,
+  threadListWorkingExpanded: Schema.Boolean,
   threadListCollapsedProjectFolders: Schema.Array(Schema.String),
   /** Thread groups collapsed or expanded away from how their section starts. */
   threadListToggledGroups: Schema.Array(Schema.String),
@@ -349,7 +350,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   threadRowLayout: {},
   threadRowLayoutSetAt: "",
   connectionTracesEnabled: true,
-  threadListWorkingShelfExpanded: false,
+  threadListInboxExpanded: true,
+  threadListWorkingExpanded: true,
   threadListCollapsedProjectFolders: [],
   threadListToggledGroups: [],
   threadListSnoozedShelfExpanded: false,
@@ -551,9 +553,14 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.connectionTracesEnabled,
       DEFAULT_PREFERENCES.connectionTracesEnabled,
     ),
-    threadListWorkingShelfExpanded: boolOr(
-      record.threadListWorkingShelfExpanded,
-      DEFAULT_PREFERENCES.threadListWorkingShelfExpanded,
+    threadListInboxExpanded: boolOr(
+      record.threadListInboxExpanded,
+      DEFAULT_PREFERENCES.threadListInboxExpanded,
+    ),
+    // Older versions saved `threadListWorkingShelfExpanded: false` unasked, so it is not read here.
+    threadListWorkingExpanded: boolOr(
+      record.threadListWorkingExpanded,
+      DEFAULT_PREFERENCES.threadListWorkingExpanded,
     ),
     threadListCollapsedProjectFolders: decodeUniqueKeys(
       record.threadListCollapsedProjectFolders,

@@ -21,6 +21,7 @@ import {
   type ThreadListGroupHeading,
   type ThreadListProjectFolders,
   type ThreadListThreadRow,
+  withThreadListActivityControls,
 } from "@t3tools/client-runtime/state/thread-list";
 import { toggleThreadGroupCollapse } from "@t3tools/client-runtime/state/thread-groups";
 import { threadJumpHintLabels } from "@t3tools/client-runtime/thread-jump-hints";
@@ -180,6 +181,8 @@ import {
 import { openPendingTask, PendingTaskRow } from "./PendingTaskRow.tsx";
 import { useScreenSize } from "../thread/embedWidth.ts";
 import {
+  ActivityControls,
+  type ActivityKind,
   HomeEmptyState,
   ListEmptyCard,
   ProjectFolderHeader,
@@ -203,7 +206,7 @@ import {
 import { useBottomInset, useListBottomPadding } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
-type ShelfKind = "working" | "snoozed" | "settled";
+type ShelfKind = "snoozed" | "settled";
 
 const SELECTION_DISMISS_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "back",
@@ -229,6 +232,7 @@ type Rows = {
     readonly sidebarPane: boolean;
     readonly jumpHint: string | undefined;
   };
+  activity: Parameters<typeof ActivityControls>[0];
   projectFolder: {
     readonly scope: HomeProjectScope;
     readonly collapsed: boolean;
@@ -262,8 +266,9 @@ type Rows = {
 
 const LIST_END_GAP = 16;
 
-const SHELF_PREFERENCE = {
-  working: "threadListWorkingShelfExpanded",
+const FOLD_PREFERENCE = {
+  inbox: "threadListInboxExpanded",
+  working: "threadListWorkingExpanded",
   snoozed: "threadListSnoozedShelfExpanded",
   settled: "threadListSettledShelfExpanded",
 } as const;
@@ -286,6 +291,7 @@ const chatRenderers: ListRenderers<Rows> = {
       jumpHint={item.data.jumpHint}
     />
   ),
+  activity: ({ item }) => <ActivityControls {...item.data} />,
   projectFolder: ({ item }) => {
     const { newThreadProjectKey: _, ...headerProps } = item.data;
     return <ProjectFolderHeader {...headerProps} />;
@@ -366,6 +372,7 @@ function measureChatRows(
     threadGroup: measured("threadGroup"),
     threadSlim: measured("threadSlim"),
     pending: measured("pending"),
+    activity: measured("activity"),
     projectFolder: measured("projectFolder"),
     projectFolderMore: measured("projectFolderMore"),
     shelf: measured("shelf"),
@@ -416,6 +423,13 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.machine === right.data.machine &&
     left.data.sidebarPane === right.data.sidebarPane &&
     sameProjects(left.data.projectIconFallbacks, right.data.projectIconFallbacks),
+  activity: (left, right) =>
+    left.data.inboxCount === right.data.inboxCount &&
+    left.data.workingCount === right.data.workingCount &&
+    left.data.inboxNeedsAttention === right.data.inboxNeedsAttention &&
+    left.data.inboxExpanded === right.data.inboxExpanded &&
+    left.data.workingExpanded === right.data.workingExpanded &&
+    left.data.sidebarPane === right.data.sidebarPane,
   projectFolder: (left, right) =>
     left.data.scope.key === right.data.scope.key &&
     left.data.scope.title === right.data.scope.title &&
@@ -549,8 +563,7 @@ function observeInbox(
   return threadListInboxReturns.observe(threads);
 }
 
-const tracksInboxReturns = (preferences: Preferences) =>
-  preferences.workingShelfEnabled && !preferences.boringSidebarEnabled;
+const tracksInboxReturns = (preferences: Preferences) => preferences.workingShelfEnabled;
 
 /**
  * Covered Chats holds its rows, but a thread's place in the inbox is set when it is seen to stop
@@ -914,7 +927,8 @@ function ChatsContent() {
     layoutTime,
   ]);
   const {
-    threadListWorkingShelfExpanded: workingShelfExpanded,
+    threadListInboxExpanded: inboxExpanded,
+    threadListWorkingExpanded: workingExpanded,
     threadListSnoozedShelfExpanded: snoozedShelfExpanded,
     threadListSettledShelfExpanded: settledShelfExpanded,
     threadListToggledGroups,
@@ -970,11 +984,10 @@ function ChatsContent() {
           : { environmentLabelById: searchEnvironmentLabelById }),
         settledLimit: settledVisibleCount,
         now: layoutTime,
-        workingShelfEnabled,
-        workingShelfExpanded,
+        activityControls: workingShelfEnabled
+          ? { inbox, inboxExpanded, workingExpanded }
+          : undefined,
         projectFolders,
-        inboxReturnAt: inbox.returnedAt,
-        isWorking: inbox.isWorking,
         snoozedShelfExpanded,
         settledShelfExpanded,
         selectedThreadKey,
@@ -995,7 +1008,8 @@ function ChatsContent() {
       settledVisibleCount,
       layoutTime,
       workingShelfEnabled,
-      workingShelfExpanded,
+      inboxExpanded,
+      workingExpanded,
       projectFolders,
       inbox,
       snoozedShelfExpanded,
@@ -1026,28 +1040,27 @@ function ChatsContent() {
   const snoozeLabelNow = `${now.slice(0, 16)}:00.000Z`;
   const items = useMemo(
     () =>
-      buildThreadListRowItems({
-        items: layout.items,
-        pendingTasks,
-        projectFolders: layout.projectFolders,
-        workingCount: layout.workingCount,
-        workingShelfExpanded,
-        workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
-        snoozedCount: layout.snoozedCount,
-        snoozedShelfExpanded,
-        snoozedShelfHeaderIndex: layout.snoozedShelfHeaderIndex,
-        settledCount: layout.settledCount,
-        settledShelfExpanded,
-        settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
-        snoozeLabelNow,
-        moveAvailability,
-        groupHeadings: layout.groupHeadings,
-        resolve: m,
-      }),
+      withThreadListActivityControls(
+        buildThreadListRowItems({
+          items: layout.items,
+          pendingTasks,
+          projectFolders: layout.projectFolders,
+          snoozedCount: layout.snoozedCount,
+          snoozedShelfExpanded,
+          snoozedShelfHeaderIndex: layout.snoozedShelfHeaderIndex,
+          settledCount: layout.settledCount,
+          settledShelfExpanded,
+          settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
+          snoozeLabelNow,
+          moveAvailability,
+          groupHeadings: layout.groupHeadings,
+          resolve: m,
+        }),
+        layout.activityControls,
+      ),
     [
       layout,
       pendingTasks,
-      workingShelfExpanded,
       snoozedShelfExpanded,
       settledShelfExpanded,
       snoozeLabelNow,
@@ -1307,8 +1320,8 @@ function ChatsContent() {
       syncingEnvironmentIds,
     ],
   );
-  const toggleShelf = useCallback((kind: ShelfKind) => {
-    const key = SHELF_PREFERENCE[kind];
+  const toggleFold = useCallback((kind: ActivityKind | ShelfKind) => {
+    const key = FOLD_PREFERENCE[kind];
     void savePreferences({ [key]: !readPreferences()[key] });
   }, []);
   const toggleProjectFolder = useCallback((folderKey: string) => {
@@ -1396,7 +1409,7 @@ function ChatsContent() {
   // avoiding re-renders at cold launch and on every navigation-bar collapse frame while scrolling.
   const mightFitShelves =
     items.length * SHELF_MIN_HEIGHT < height &&
-    (layout.workingCount > 0 || layout.snoozedCount > 0 || layout.settledCount > 0);
+    (layout.snoozedCount > 0 || layout.settledCount > 0);
   const topInset = useSafeArea(
     ...(Platform.OS === "ios" && mightFitShelves ? ["top" as const] : []),
   ).top;
@@ -1442,6 +1455,13 @@ function ChatsContent() {
       (projects.some((project) => project.pinnedAt != null && project.archivedAt == null) ||
         projectScope !== null ||
         (layout.projectFolders?.length ?? 0) > 0));
+  const emptyState = deriveHomeEmptyState(workspaceState, projects.length, m);
+  // Once threads have loaded, a workspace without any still lists the controls, at zero.
+  const showsList =
+    hasAnyThreads ||
+    (layout.activityControls !== undefined &&
+      !emptyState.loading &&
+      !emptyState.showsAddEnvironment);
   const preferredFolderProjectRef = useMemo(() => {
     if (selectedThreadKey === null) return null;
     const thread = threads.find(
@@ -1450,14 +1470,14 @@ function ChatsContent() {
     return thread ? { environmentId: thread.environmentId, projectId: thread.projectId } : null;
   }, [selectedThreadKey, threads]);
 
-  const { title: emptyTitle, detail: emptyDetail } = listEmpty;
+  const { title: emptyTitle, detail: emptyDetail } = hasAnyThreads ? listEmpty : emptyState;
   const hiddenSettledCount = layout.hiddenSettledCount;
 
   // Chats stays mounted under a thread. Submit rows only when Chats is visible. A layout effect
   // hands rows known at mount to the list in the commit that mounts it; the list applies them in
   // a microtask, so they draw in the same frame instead of a scheduler turn later.
   useLayoutEffect(() => {
-    if (!focused || !hasAnyThreads) return;
+    if (!focused || !showsList) return;
     // Android keeps Environment/Project filters in the header's funnel menu like apps/mobile.
     const shownChips = Platform.OS === "android" ? [] : rowChips;
     const chips =
@@ -1524,6 +1544,20 @@ function ChatsContent() {
             jumpHint: jumpHintByKey?.get(entry.key),
           },
         });
+      } else if (entry.type === "list-activity-controls") {
+        listRows.push({
+          type: "activity",
+          key: entry.key,
+          data: {
+            inboxCount: entry.inboxCount,
+            workingCount: entry.workingCount,
+            inboxNeedsAttention: entry.inboxNeedsAttention,
+            inboxExpanded,
+            workingExpanded,
+            onToggle: toggleFold,
+            sidebarPane: inSidebar,
+          },
+        });
       } else if (entry.type === "list-project-folder") {
         const scope = folderScopeByKey.get(entry.folderKey);
         if (scope === undefined) continue;
@@ -1560,13 +1594,8 @@ function ChatsContent() {
             onPress: () => toggleProjectFolderShowAll(entry.folderKey),
           },
         });
-      } else {
-        const kind: ShelfKind =
-          entry.type === "list-working-shelf"
-            ? "working"
-            : entry.type === "list-snoozed-shelf"
-              ? "snoozed"
-              : "settled";
+      } else if (entry.type !== "list-working-shelf") {
+        const kind: ShelfKind = entry.type === "list-snoozed-shelf" ? "snoozed" : "settled";
         listRows.push({
           type: "shelf",
           key: entry.key,
@@ -1574,13 +1603,18 @@ function ChatsContent() {
             kind,
             count: entry.count,
             expanded: entry.expanded,
-            onToggle: () => toggleShelf(kind),
+            onToggle: () => toggleFold(kind),
             sidebarPane: inSidebar,
           },
         });
       }
     }
-    if (listRows.length === 0)
+    // Controls that fold threads away are not an empty list.
+    if (
+      listRows.every(
+        (row) => row.type === "activity" && row.data.inboxCount + row.data.workingCount === 0,
+      )
+    )
       listRows.push({
         type: "empty",
         key: "empty",
@@ -1629,7 +1663,7 @@ function ChatsContent() {
     submit();
   }, [
     focused,
-    hasAnyThreads,
+    showsList,
     environmentCount,
     rowChipsKey,
     rowChips,
@@ -1650,7 +1684,9 @@ function ChatsContent() {
     toggleThreadGroup,
     toggleProjectFolderShowAll,
     startNewThreadInProject,
-    toggleShelf,
+    toggleFold,
+    inboxExpanded,
+    workingExpanded,
     emptyTitle,
     emptyDetail,
     settledShelfExpanded,
@@ -1676,7 +1712,6 @@ function ChatsContent() {
     openAppLink({ kind: "settings", screen: { name: "Environments" } });
   const openAddEnvironment = () =>
     openAppLink({ kind: "settings", screen: { name: "AddEnvironment" } });
-  const emptyState = deriveHomeEmptyState(workspaceState, projects.length, m);
 
   useHardwareKeyboardCommand(THREAD_JUMP_KEYBINDING_COMMANDS, (command) => {
     if (deletingSelection) return false;
@@ -1850,7 +1885,7 @@ function ChatsContent() {
           : {})}
         railCompose
       />
-      {hasAnyThreads ? (
+      {showsList ? (
         chatsList
       ) : (
         <HomeEmptyState

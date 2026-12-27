@@ -218,7 +218,6 @@ export type SidebarListMarker =
   | "active-placeholder"
   | "settled-placeholder"
   | "pinned-divider"
-  | "working-header"
   | "snoozed-header"
   | "settled-header";
 
@@ -235,6 +234,11 @@ export type SidebarListItem =
       readonly group?: string;
       /** A member of a collapsed group. It keeps its place in the order and draws no row. */
       readonly hidden?: true;
+      /**
+       * The open thread, under a closed activity control. It never leads a group's listed members.
+       * "held" when its own key would: it then follows whichever member leads.
+       */
+      readonly foldedCurrent?: "held" | "free";
     }
   | {
       /** A thread group's heading. Its members follow it. */
@@ -244,7 +248,12 @@ export type SidebarListItem =
       readonly group: string;
       readonly collapsed?: true;
     }
-  | { readonly kind: "marker"; readonly marker: SidebarListMarker };
+  | {
+      readonly kind: "marker";
+      readonly marker: SidebarListMarker;
+      /** On the divider above Active: groups and lone threads share one order there. */
+      readonly mixed?: true;
+    };
 
 export function sidebarListItemId(item: SidebarListItem): string {
   return item.kind === "marker" ? sidebarMarkerId(item.marker) : item.key;
@@ -256,7 +265,6 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
     const item = items[i]!;
     if (item.kind !== "marker") continue;
     if (item.marker === "pinned-divider") section = "active";
-    else if (item.marker === "working-header") section = "working";
     else if (item.marker === "snoozed-header") section = "snoozed";
     else if (item.marker === "settled-header") section = "settled";
   }
@@ -267,7 +275,9 @@ type SidebarDropTarget = {
   readonly section: "pinned" | "active" | "settled";
   readonly pinnedOrder: readonly string[];
   readonly activeOrder: readonly string[];
-  /** The headings and threads of the target section, in the order the drop gives them. */
+  /** Groups and lone threads share one order in Active, so their keys can tie. */
+  readonly mixed?: true;
+  /** The headings and threads of Pinned and Active, in the order the drop gives them. */
   readonly rows: readonly string[];
   /** The group the dropped thread ends in. */
   readonly group: string | null;
@@ -294,7 +304,7 @@ const hiddenIn = (item: SidebarListItem | undefined, group: string) =>
  * Where a drag over `overId` puts the dragged row. A thread dropped under a group's heading or
  * between its members joins the group; dropped anywhere else in Pinned or Active, it leaves its
  * group. A heading moves with its members, within its section and never into another group.
- * In Active, groups list above ungrouped threads, so a drop across that line returns null.
+ * Unless Active is `mixed`, its groups list first, and a drop across that line returns null.
  */
 export function resolveSidebarDropTarget(
   items: readonly SidebarListItem[],
@@ -333,30 +343,8 @@ export function resolveSidebarDropTarget(
   const section = sectionAtSidebarSlot(moved, at);
   if (section === "working" || section === "snoozed") return null;
   if (active.kind === "group" && (section !== active.section || section === "settled")) return null;
-  const pinnedOrder: string[] = [];
-  const activeOrder: string[] = [];
-  const pinnedRows: string[] = [];
-  const activeRows: string[] = [];
-  let listsGroup = active.kind === "group" || active.group !== undefined;
-  let currentSection: SidebarSection = "pinned";
-  for (const item of moved) {
-    if (item.kind === "marker") {
-      if (item.marker === "pinned-divider") currentSection = "active";
-      else if (
-        item.marker === "working-header" ||
-        item.marker === "snoozed-header" ||
-        item.marker === "settled-header"
-      )
-        break;
-      continue;
-    }
-    (currentSection === "pinned" ? pinnedRows : activeRows).push(item.key);
-    if (item.kind === "thread")
-      (currentSection === "pinned" ? pinnedOrder : activeOrder).push(item.key);
-    else if (currentSection === section) listsGroup = true;
-  }
-  const before = moved[at - 1];
-  const after = moved[at + block.length];
+  let before = moved[at - 1];
+  let after = moved[at + block.length];
   const own = active.kind === "group" ? active.group : (active.group ?? null);
   const group =
     active.kind === "group" || section === "settled" || overIndex === activeIndex
@@ -368,6 +356,47 @@ export function resolveSidebarDropTarget(
             (inGroup(after, before.group) || before.group === own)
           ? before.group
           : null;
+  // A folded open thread cannot lead its group: the next member does, and the open thread follows.
+  const open = moved.find(
+    (item): item is Extract<SidebarListItem, { kind: "thread" }> =>
+      item.kind === "thread" && item.foldedCurrent !== undefined,
+  );
+  const home = open === active ? group : open?.section === "active" ? open.group : undefined;
+  const headingAt = moved.findIndex(
+    (item) => item.kind === "group" && item.section === "active" && item.group === home,
+  );
+  if (active.kind === "thread" && open && home && headingAt !== -1) {
+    const openLeads = moved[headingAt + 1] === open;
+    const lead = moved[headingAt + (openLeads ? 2 : 1)];
+    const leadJoins = lead === active ? group === home : inGroup(lead, home);
+    if (leadJoins && (openLeads || (lead === active && open.foldedCurrent === "held"))) {
+      // Either end of a swap inside the group can be dragged. The controls would undo both.
+      const swaps = openLeads && (lead === active || open === active);
+      if (swaps && group === own && active.section === "active") return null;
+      moved.splice(moved.indexOf(open), 1);
+      moved.splice(headingAt + 2, 0, open);
+      at = moved.indexOf(active);
+      before = moved[at - 1];
+      after = moved[at + 1];
+    }
+  }
+  const pinnedOrder: string[] = [];
+  const activeOrder: string[] = [];
+  const pinnedRows: string[] = [];
+  const activeRows: string[] = [];
+  let listsGroup = active.kind === "group" || active.group !== undefined;
+  let currentSection: SidebarSection = "pinned";
+  for (const item of moved) {
+    if (item.kind === "marker") {
+      if (item.marker === "pinned-divider") currentSection = "active";
+      else if (item.marker === "snoozed-header" || item.marker === "settled-header") break;
+      continue;
+    }
+    (currentSection === "pinned" ? pinnedRows : activeRows).push(item.key);
+    if (item.kind === "thread")
+      (currentSection === "pinned" ? pinnedOrder : activeOrder).push(item.key);
+    else if (currentSection === section) listsGroup = true;
+  }
   const loose = (item: SidebarListItem | undefined) =>
     item?.kind === "thread" && item.group === undefined;
   const below = moved
@@ -377,12 +406,14 @@ export function resolveSidebarDropTarget(
         ? !item.marker.endsWith("-placeholder")
         : item.kind === "thread" || inGroup(rest[index + 1], item.group),
     );
-  // Active lists groups before ungrouped threads, so a row cannot land on the other side of that line.
+  // Unless mixed, Active lists groups first, so a row cannot land on the other side of that line.
+  const mixed = items.some((item) => item.kind === "marker" && item.mixed);
+  const groupsFirst = section === "active" && !mixed;
   const crosses =
     group === null
       ? below?.kind === "group" || (below?.kind === "thread" && !loose(below))
       : loose(before);
-  if (section === "active" && crosses) return null;
+  if (groupsFirst && crosses) return null;
   // The first member of a row's unit: the row itself, or the first member of its group.
   const lead = (index: number, step: 1 | -1): string | null => {
     const item = moved[index];
@@ -394,8 +425,8 @@ export function resolveSidebarDropTarget(
         ? lead(index + step, step)
         : null;
     }
-    // In Active, a unit is bounded only by units of its own kind.
-    if (section === "active" && loose(item) === (group !== null)) return lead(index + step, step);
+    // With groups first, a unit is bounded only by units of its own kind.
+    if (groupsFirst && loose(item) === (group !== null)) return lead(index + step, step);
     if (loose(item)) return item.key;
     let first = index;
     while (inGroup(moved[first - 1], item.group!)) first -= 1;
@@ -405,15 +436,20 @@ export function resolveSidebarDropTarget(
     return inGroup(member, item.group!) ? sidebarListItemId(member!) : lead(index + step, step);
   };
   const joins = active.kind === "thread" && group !== null;
-  const next = items[activeIndex + 1];
-  const heir =
+  const heading = items[activeIndex - 1];
+  const first =
     active.kind === "thread" &&
     active.group !== undefined &&
-    items[activeIndex - 1]?.kind === "group" &&
-    inGroup(next, active.group) &&
-    !(group === active.group && before?.kind === "group")
-      ? sidebarListItemId(next!)
+    heading?.kind === "group" &&
+    inGroup(items[activeIndex + 1], active.group)
+      ? moved[moved.indexOf(heading) + 1]
       : undefined;
+  const heir = first && first !== active ? sidebarListItemId(first) : undefined;
+  // A held thread moves under a new lead, so the lead's key is bounded by the member after it.
+  const next =
+    before?.kind === "group" && after?.kind === "thread" && after.foldedCurrent === "held"
+      ? moved[at + 2]
+      : after;
   let top = at;
   if (joins) while (inGroup(moved[top - 1], group)) top -= 1;
   return {
@@ -423,7 +459,8 @@ export function resolveSidebarDropTarget(
     section,
     pinnedOrder,
     activeOrder,
-    rows: section === "pinned" ? pinnedRows : section === "active" ? activeRows : [],
+    ...(mixed ? { mixed } : {}),
+    rows: [...pinnedRows, ...activeRows],
     group,
     ...(listsGroup && section !== "settled"
       ? {
@@ -431,8 +468,8 @@ export function resolveSidebarDropTarget(
             before:
               joins && before?.kind === "thread" ? before.key : lead(at - (joins ? 2 : 1), -1),
             after: joins
-              ? inGroup(after, group)
-                ? sidebarListItemId(after!)
+              ? inGroup(next, group)
+                ? sidebarListItemId(next!)
                 : null
               : lead(at + block.length, 1),
           },
@@ -547,7 +584,9 @@ function orderKeysWithin(
   const keys: string[] = [];
   while (keys.length < count) {
     let key = pinOrderKeyBetween(lower, after);
-    while (key !== null && taken.has(key)) key = pinOrderKeyBetween(key, after);
+    // A row held right below this one sorts at `key` + "n". That must stay above `after`.
+    while (key !== null && (taken.has(key) || after?.startsWith(key)))
+      key = pinOrderKeyBetween(key, after);
     if (key === null) return null;
     keys.push(key);
     lower = key;
@@ -579,7 +618,7 @@ export function planSidebarThreadDrop(input: {
   readonly supportsSettlement?: boolean;
   readonly target: Pick<
     SidebarDropTarget,
-    "section" | "pinnedOrder" | "activeOrder" | "bounds" | "heir" | "above" | "stays"
+    "section" | "pinnedOrder" | "activeOrder" | "mixed" | "bounds" | "heir" | "above" | "stays"
   >;
   readonly pinnedOrder: readonly string[];
   readonly pinnedKeysById: ReadonlyMap<string, string | null | undefined>;
@@ -624,7 +663,7 @@ export function planSidebarThreadDrop(input: {
           : null;
       // An heir on an offline machine cannot take the key, so the group would move with the thread.
       if (heir && !writable.has(heir.id)) return null;
-      if (heir && own != null && target.section === "pinned") {
+      if (heir && own != null && (target.section === "pinned" || target.mixed)) {
         // Machines choose pin keys alone, so a row next to the group can hold the same key. Equal
         // keys order by thread identity, and the heir's differs. It takes a key on its own side.
         const at = order.indexOf(heir.id);
@@ -632,7 +671,8 @@ export function planSidebarThreadDrop(input: {
         const above = order.slice(0, at).some(tied);
         const below = order.slice(at + 1).some(tied);
         if (above || below) {
-          let lower: string | null = null;
+          const topKey = target.section === "active" ? activeOrderKeyAt(Date.now()) : null;
+          let lower = topKey !== null && topKey < own ? topKey : null;
           let upper: string | null = null;
           for (const key of keysById.values()) {
             if (key == null) continue;

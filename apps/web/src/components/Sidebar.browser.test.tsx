@@ -45,7 +45,13 @@ import {
   useServerConfigEnvironmentIds,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
-import { useEnvironmentIdentities } from "../state/environments";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  useEnvironmentsWithScope,
+} from "../state/session";
+import { canMoveThreadWorkspace } from "../state/threadWorkspace";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -72,6 +78,7 @@ vi.mock("../hooks/useThreadRouteTarget", { spy: true });
 vi.mock("./sidebar/SidebarThreadRow", { spy: true });
 vi.mock("../state/session", { spy: true });
 vi.mock("../state/use-orchestration-command", { spy: true });
+vi.mock("../state/threadWorkspace", { spy: true });
 vi.mock("../localApi", { spy: true });
 vi.mock("../state/terminalSessions", { spy: true });
 vi.mock(import("../state/server"), async (original) => {
@@ -1195,10 +1202,28 @@ describe("sidebar settled placement", () => {
   });
 });
 
+// page.viewport resolves before Chromium delivers its DOM resize event, which cancels active
+// SidebarPointerSensor drags and sweeps if it lands mid-test.
+async function resizeViewport(width: number, height: number) {
+  if (window.innerWidth === width && window.innerHeight === height) return;
+  let onResize: (() => void) | undefined;
+  const resized = new Promise<void>((resolve) => {
+    onResize = () => resolve();
+    window.addEventListener("resize", onResize, { once: true });
+  });
+  try {
+    await page.viewport(width, height);
+    await resized;
+  } catch (error) {
+    if (onResize) window.removeEventListener("resize", onResize);
+    throw error;
+  }
+}
+
 async function useDesktopViewport() {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await page.viewport(1280, 800);
-  return { [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height) };
+  await resizeViewport(1280, 800);
+  return { [Symbol.asyncDispose]: () => resizeViewport(viewport.width, viewport.height) };
 }
 
 /** Elements that poke out of the card, which would paint over the card next to it. */
@@ -1770,6 +1795,321 @@ describe("sidebar thread group collapse", () => {
     await userEvent.click(heading("snoozed"));
     await expect.element(heading("snoozed")).toHaveAttribute("aria-expanded", "true");
     expect(heading("active").getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("sidebar Inbox and Working controls", () => {
+  it.each([
+    { layout: "flat list", boring: false },
+    { layout: "project folders", boring: true },
+  ])("fold idle and running threads apart in the $layout", async ({ boring }) => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: boring });
+    for (const key of ["t3code:sidebar:inbox-expanded", "t3code:sidebar:working-expanded"]) {
+      window.localStorage.removeItem(key);
+      stack.defer(() => window.localStorage.removeItem(key));
+    }
+    const proj = project("app");
+    const group = { id: "mixed-group", name: "Mixed group" };
+    // Older than six idle threads, so an open Inbox leaves it below a folder's preview.
+    const runner = {
+      ...threadShell(proj.id, 0),
+      title: "Runner",
+      group,
+      runtime: {
+        status: "running" as const,
+        activeRunId: RunId.make("run-1"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    };
+    const idle = Array.from({ length: 7 }, (_, index) => ({
+      ...threadShell(proj.id, index + 1),
+      createdAt: `2026-02-0${index + 1}T00:00:00.000Z`,
+      ...(index === 0 ? { group } : {}),
+    }));
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([runner, ...idle]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const listed = () =>
+      [...screen.container.querySelectorAll<HTMLElement>("li[data-thread-item]")].map(
+        (row) => row.dataset.threadItem,
+      );
+    const inbox = screen.getByRole("button", { name: "Inbox 7", exact: true });
+    const working = screen.getByRole("button", { name: "Working 1", exact: true });
+    await expect.element(inbox).toHaveAttribute("aria-expanded", "true");
+    expect(listed()[0]).toBe("local:thread-7");
+
+    await inbox.click();
+    await expect.element(inbox).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(listed).toEqual(["local:thread-0"]);
+
+    await working.click();
+    await expect.poll(listed).toEqual([]);
+    await inbox.click();
+    await expect.element(working).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(listed).not.toContain("local:thread-0");
+    expect(listed()[0]).toBe("local:thread-7");
+  });
+});
+
+describe("sidebar drag during activity", () => {
+  /** A sidebar with Working folded, pointer input at its rows, and a spy for thread writes. */
+  async function openSidebar(
+    boringSidebarEnabled: boolean,
+    projects: Project[],
+    threads: readonly EnvironmentThreadShell[],
+  ) {
+    await using resources = new AsyncDisposableStack();
+    const stack = resources.use(new DisposableStack());
+    resources.use(await useDesktopViewport());
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled,
+      sidebarProjectSortOrder: "manual",
+    });
+    const ui = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(ui, true));
+    window.localStorage.removeItem("t3code:sidebar:inbox-expanded");
+    window.localStorage.setItem("t3code:sidebar:working-expanded", "false");
+    stack.defer(() => window.localStorage.removeItem("t3code:sidebar:working-expanded"));
+    const write = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    const env = EnvironmentId.make("local");
+    vi.mocked(useProjects).mockReturnValue(projects);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([env]));
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([env]);
+    vi.mocked(useEnvironmentsWithScope).mockReturnValue(new Set([env]));
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    vi.mocked(useOrchestrationCommand).mockReturnValue(write);
+    vi.mocked(canMoveThreadWorkspace).mockReturnValue(true);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    stack.defer(() => {
+      for (const mocked of [
+        useProjects,
+        useQuietThreadShells,
+        useServerConfigEnvironmentIds,
+        useConnectedEnvironmentIds,
+        useEnvironmentsWithScope,
+        useEnvironmentScope,
+        readEnvironmentScope,
+        readEnvironmentServerConfigLoaded,
+        useOrchestrationCommand,
+        canMoveThreadWorkspace,
+      ])
+        vi.mocked<(...args: never[]) => unknown>(mocked).mockReset();
+    });
+    const sidebar = () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>
+    );
+    const screen = resources.use(await render(sidebar()));
+    const publish = (threads: readonly EnvironmentThreadShell[]) => {
+      vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+      return screen.rerender(sidebar());
+    };
+    const listed = () =>
+      [...screen.container.querySelectorAll<HTMLElement>("li[data-thread-item]")]
+        .map((row) => row.dataset.threadItem!.split(":")[1])
+        .join(" ");
+    const middleOf = (id: string) => {
+      const box = screen.container
+        .querySelector(`li[data-thread-item="local:${id}"]`)!
+        .getBoundingClientRect();
+      return { clientX: box.x + 40, clientY: box.y + box.height / 2 };
+    };
+    const pointer = (type: string, at: { clientX: number; clientY: number }, target?: Element) =>
+      act(() => {
+        (target ?? document).dispatchEvent(
+          new PointerEvent(type, {
+            ...at,
+            bubbles: true,
+            cancelable: true,
+            isPrimary: true,
+            pointerId: 1,
+            buttons: type === "pointerup" ? 0 : 1,
+          }),
+        );
+      });
+    const disposal = resources.move();
+    return {
+      screen,
+      write,
+      publish,
+      listed,
+      middleOf,
+      pointer,
+      [Symbol.asyncDispose]: () => disposal.disposeAsync(),
+    };
+  }
+
+  const app = project("app");
+  const idle = (id: string, day: number, projectId = app.id): EnvironmentThreadShell => ({
+    ...threadShell(projectId, day),
+    id: ThreadId.make(id),
+    createdAt: `2026-02-0${day}T00:00:00.000Z`,
+  });
+  const running = (thread: EnvironmentThreadShell): EnvironmentThreadShell => ({
+    ...thread,
+    runtime: {
+      status: "running",
+      activeRunId: RunId.make("run-1"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "Codex",
+      lastError: null,
+      updatedAt: "2026-02-10T00:00:00.000Z",
+    },
+  });
+
+  it("keeps targets under the pointer and shows the new activity after the drop", async () => {
+    const [a, b, c, d] = [idle("a", 9), idle("b", 8), idle("c", 7), idle("d", 6)] as const;
+    await using sidebar = await openSidebar(false, [app], [a, b, c, d]);
+    const { screen, write, publish, listed, middleOf, pointer } = sidebar;
+    const lift = async (id: string) => {
+      const at = middleOf(id);
+      const row = screen.container.querySelector(`[data-sidebar-row="local:${id}"]`)!;
+      await pointer("pointerdown", at, row);
+      await pointer("pointermove", { ...at, clientY: at.clientY - 10 });
+      // Only a drag names the section a row would land in.
+      await expect.element(screen.getByText("Pinned", { exact: true })).toBeVisible();
+    };
+    expect(listed()).toBe("a b c d");
+
+    const target = middleOf("b");
+    await lift("d");
+    // Closed Working would fold the first away, and the second would go first.
+    const sent = { ...c, latestUserAuthoredMessageAt: "2026-02-10T00:00:00.000Z" };
+    await publish([running(a), b, sent, d]);
+    expect(listed()).toBe("a b c d");
+    await pointer("pointermove", target);
+    await pointer("pointerup", target);
+
+    expect(write).toHaveBeenCalledOnce();
+    const { input } = write.mock.calls[0]![0] as { input: { threadId: string; orderKey: string } };
+    expect(input.threadId).toBe("d");
+    await expect.poll(listed).toBe("c d b");
+
+    const activeOrderAt = "2026-02-11T00:00:00.000Z";
+    const moved = { ...d, activeOrderKey: input.orderKey, activeOrderAt };
+    await publish([running(a), b, sent, moved]);
+    expect(listed()).toBe("c d b");
+
+    // A thread that starts running only drags out as chat context.
+    const top = middleOf("c");
+    await lift("b");
+    await publish([running(a), running(b), sent, moved]);
+    expect(listed()).toBe("c d b");
+    await pointer("pointermove", top);
+    await pointer("pointerup", top);
+    expect(write).toHaveBeenCalledOnce();
+    await expect.poll(listed).toBe("c d");
+  });
+
+  it.each([
+    // Fresh ids: the list still reads a thread the last case left running as working.
+    { layout: "flat list", boring: false, ids: ["e", "f", "g"] },
+    { layout: "project folders", boring: true, ids: ["x", "y", "z"] },
+  ])("settles only the swept rows when one starts running in the $layout", async (scenario) => {
+    const { boring, ids } = scenario;
+    const [a, b, c] = [idle(ids[0]!, 9), idle(ids[1]!, 8), idle(ids[2]!, 7)] as const;
+    await using sidebar = await openSidebar(boring, [app], [a, b, c]);
+    const { screen, write, publish, listed, middleOf, pointer } = sidebar;
+    using _undo = {
+      [Symbol.dispose]: () => {
+        for (const id of ids) ThreadUndo.invalidate("settle", `local:${id}`);
+      },
+    };
+    const button = screen.container.querySelector(
+      `[data-sidebar-row="local:${a.id}"] button[aria-label="Settle thread"]`,
+    )!;
+    const over = middleOf(b.id);
+    const previewed = () =>
+      ids.filter((id) =>
+        [
+          ...screen.container.querySelectorAll(`[data-sidebar-row="local:${id}"] [role="status"]`),
+        ].some((badge) => badge.textContent === "Settle"),
+      );
+
+    await pointer("pointerdown", middleOf(a.id), button);
+    await pointer("pointermove", over);
+    expect(previewed()).toEqual([a.id, b.id]);
+    // Closed Working would fold the second row away and put the third under the pointer.
+    await publish([a, running(b), c]);
+    // The pointer has not moved: only the row the release still settles keeps its preview.
+    expect(listed()).toBe(ids.join(" "));
+    expect(previewed()).toEqual([a.id]);
+    for (const row of screen.container.querySelectorAll("li[data-thread-item]"))
+      for (const motion of row.getAnimations()) motion.finish();
+    // Backing out of the list and returning must not let the rows move either.
+    await pointer("pointermove", { ...over, clientX: window.innerWidth + 100 });
+    expect(previewed()).toEqual([]);
+    await pointer("pointermove", { ...over, clientY: over.clientY + 1 });
+    expect(previewed()).toEqual([a.id]);
+    await pointer("pointerup", over);
+
+    expect(write.mock.calls.map(([call]) => call.input.threadId)).toEqual([a.id]);
+    await expect.poll(listed).toBe(`${a.id} ${c.id}`);
+  });
+
+  it("keeps project folders under the pointer when a hidden thread needs input", async () => {
+    const web = project("web");
+    const rows = [9, 8, 7, 6, 5, 4].map((day) => idle(`a${day}`, day));
+    const hidden = idle("hidden", 3);
+    const other = idle("w", 2, web.id);
+    await using sidebar = await openSidebar(true, [app, web], [...rows, running(hidden), other]);
+    const { screen, publish, listed, pointer } = sidebar;
+    const asking = {
+      ...hidden,
+      hasPendingUserInput: true,
+      pendingUserInputAt: "2026-02-10T00:00:00.000Z",
+    };
+    const header = screen.container.querySelector<HTMLElement>('[data-project-folder$="/web"]')!;
+    const box = header.getBoundingClientRect();
+    const at = { clientX: box.x + 40, clientY: box.y + box.height / 2 };
+    const row = screen.container.querySelector('[data-sidebar-row="local:a9"]')!;
+    expect(listed()).toBe("a9 a8 a7 a6 a5 a4 w");
+
+    await pointer("pointerdown", { clientX: at.clientX, clientY: 0 }, row);
+    await pointer("pointermove", at);
+    await expect.element(header).toHaveAttribute("data-thread-move-over");
+    // Listed, it goes first and pushes the sixth row behind Show more. The folders swap too.
+    await act(() => useUiStateStore.setState({ projectOrder: ["local:/projects/web"] }));
+    await publish([...rows, asking, other]);
+    expect(listed()).toBe("a9 a8 a7 a6 a5 a4 w");
+    await pointer("pointermove", { ...at, clientY: at.clientY + 1 });
+    await expect.element(header).toHaveAttribute("data-thread-move-over");
+    await act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    await expect.poll(listed).toBe("w hidden a9 a8 a7 a6 a5");
+
+    // A project header drag holds the same targets.
+    await publish([...rows, running(hidden), other]);
+    await expect.poll(listed).toBe("w a9 a8 a7 a6 a5 a4");
+    const drag = (type: string) =>
+      act(() => {
+        header.dispatchEvent(
+          new DragEvent(type, { bubbles: true, dataTransfer: new DataTransfer() }),
+        );
+      });
+    await drag("dragstart");
+    await publish([...rows, asking, other]);
+    expect(listed()).toBe("w a9 a8 a7 a6 a5 a4");
+    await drag("dragend");
+    await expect.poll(listed).toBe("w hidden a9 a8 a7 a6 a5");
   });
 });
 
