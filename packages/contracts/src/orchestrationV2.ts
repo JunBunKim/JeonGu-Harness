@@ -1568,8 +1568,12 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   usageLimitResume: Schema.optional(Schema.Boolean),
   /** Set when the text is a compaction command: false when it was sent with attachments. */
   compactionCommand: Schema.optional(Schema.Boolean),
+  /** Who sent a user message. Records stored without it count as the user's. */
+  sender: Schema.optional(OrchestrationV2Actor),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
+  /** The run's number, set for runs of the thread the handoff belongs to. */
+  runOrdinal: Schema.optional(PositiveInt),
   itemId: TurnItemId,
   providerThreadId: Schema.NullOr(ProviderThreadId),
   status: Schema.String,

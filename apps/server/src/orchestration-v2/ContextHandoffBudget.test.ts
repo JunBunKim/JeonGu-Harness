@@ -8,6 +8,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -506,6 +507,51 @@ describe("handoff budget", () => {
       assert.isAbove(selected.omittedItems, 0);
       for (const keep of [ownerRule, middleError, failedCmd])
         assert.include(selected.messages, keep);
+      assert.isAtMost(historyCost(selected.messages, selected.context), budget);
+    });
+
+    it("keeps the user's messages and assistant replies ahead of newer automated messages", () => {
+      const sent = (
+        run: number,
+        createdBy: "user" | "agent",
+        text: string,
+        scheduledTaskId?: ScheduledTaskId,
+      ) =>
+        historicalMessage({
+          ...item(`${createdBy}-${run}`, run),
+          type: "user_message",
+          messageId: MessageId.make(`message:${createdBy}-${run}`),
+          createdBy,
+          creationSource: createdBy === "user" ? "web" : "mcp",
+          inputIntent: "turn_start",
+          text,
+          attachments: [],
+          ...(scheduledTaskId === undefined ? {} : { scheduledTaskId }),
+        })!;
+      const conversation = Array.from({ length: 16 }, (_, i) => [
+        sent(i + 1, "user", `Instruction ${i}: ${"keep this ".repeat(20)}`),
+        assistant(i + 1, `Decision ${i}: ${"because ".repeat(60)}`),
+      ]).flat();
+      const automated = Array.from({ length: 60 }, (_, i) => [
+        sent(i * 2 + 100, "agent", `Child result ${i} ${"detail ".repeat(140)}`),
+        sent(
+          i * 2 + 101,
+          "user",
+          `Scheduled check ${i} ${"poll ".repeat(200)}`,
+          ScheduledTaskId.make("scheduled-task:poll"),
+        ),
+      ]).flat();
+      const selected = selectHistory({
+        messages: [...conversation, ...automated],
+        coverage: "runs 1-219",
+        budget,
+      });
+      const keptIds = new Set(selected.messages.map((entry) => entry.itemId));
+      assert.deepEqual(
+        conversation.map((entry) => entry.itemId).filter((id) => !keptIds.has(id)),
+        [],
+      );
+      assert.isAbove(selected.omittedItems, 0);
       assert.isAtMost(historyCost(selected.messages, selected.context), budget);
     });
   });

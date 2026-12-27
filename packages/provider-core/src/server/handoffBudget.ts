@@ -302,6 +302,10 @@ export function historicalMessage(
     providerThreadId: item.providerThreadId,
     status: item.status,
     kind: item.type,
+    // A scheduled prompt keeps its creator, but it repeats without the user writing it again.
+    ...(item.type === "user_message"
+      ? { sender: item.scheduledTaskId === undefined ? item.createdBy : ("system" as const) }
+      : {}),
     // History drops attachments, so classify now; a /compact with files is an ordinary prompt.
     ...(item.type === "user_message" &&
     isCompactionCommandMessage({ role: "user", text: item.text })
@@ -319,9 +323,13 @@ function renderHistoricalMessage(
     previous?.runId === message.runId &&
     previous.threadId === message.threadId &&
     previous.providerThreadId === message.providerThreadId;
-  const source = sameRun
-    ? "same thread and run"
-    : `thread=${message.threadId}; run=${message.runId ?? "imported"}; provider-thread=${message.providerThreadId ?? "none"}`;
+  // The number comes first so an item costs the same wherever selection places it.
+  const source =
+    message.runOrdinal !== undefined
+      ? `run ${message.runOrdinal}`
+      : sameRun
+        ? "same thread and run"
+        : `thread=${message.threadId}; run=${message.runId ?? "imported"}; provider-thread=${message.providerThreadId ?? "none"}`;
   return `[Historical ${message.role}; ${message.kind}; ${source}; item=${message.itemId}; status=${message.status}${message.runStatus === undefined ? "" : `; run-status=${message.runStatus}`}]\n${message.text}`;
 }
 
@@ -381,6 +389,9 @@ const isFailureItem = (message: OrchestrationV2HistoricalMessage): boolean =>
     (message.status === "failed" || hasNonZeroExitCode(message.text)));
 // These carry only a name and an item ID, so they never stand in for the newest outcome.
 const REFERENCE_KINDS = new Set(["dynamic_tool", "web_search"]);
+// Shares of the budget, so neither can crowd out the agent's own recent work.
+const USER_MESSAGE_SHARE = 0.55;
+const FAILURE_SHARE = 0.125;
 
 export function selectHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
@@ -420,17 +431,30 @@ export function selectHistory(input: {
     input.budget -
     // Reserve both counters and the ID list at maximum width so the final context cannot exceed the budget.
     historyCost([], contextFor(messages.length, maxOmitted, widestIds, true));
-  const tryAdd = (index: number) => {
+  let userMessageBytes = 0;
+  const tryAdd = (index: number, share = remaining): number => {
     const message = messages[index];
-    if (message === undefined || selected.has(index) || message.text.length > remaining) return;
+    const limit = Math.min(share, remaining);
+    if (message === undefined || selected.has(index) || message.text.length > limit) return 0;
     // Selection visits items out of order. Reserve full IDs until we know which items are adjacent.
     const cost = Math.max(
       Buffer.byteLength(JSON.stringify(historyResponseItems([message], "")[1])) + 1,
       Buffer.byteLength(JSON.stringify(renderHistoricalMessage(message))) + 4,
     );
-    if (cost > remaining) return;
+    if (cost > limit) return 0;
     selected.add(index);
     remaining -= cost;
+    if (isFromUser(message)) userMessageBytes += cost;
+    return cost;
+  };
+  const addNewestFirst = (
+    matches: (message: OrchestrationV2HistoricalMessage) => boolean,
+    share = remaining,
+  ) => {
+    let left = share;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      if (matches(messages[index]!)) left -= tryAdd(index, left);
+    }
   };
   // Tool items also carry role "assistant", so priority goes by kind. Conversation fills before
   // tool activity, except the latest activity item (the newest outcome) and the latest file change.
@@ -439,23 +463,23 @@ export function selectHistory(input: {
   // A usage-limit resume or a bare /compact is still history, but it carries no new user instruction.
   const isInstruction = (message: OrchestrationV2HistoricalMessage) =>
     message.kind === "user_message" && !message.usageLimitResume && !isCompactionCommand(message);
+  // Other agents' messages also arrive as user messages, so the user's own rank by sender.
+  const isFromUser = (message: OrchestrationV2HistoricalMessage) =>
+    isInstruction(message) && (message.sender ?? "user") === "user";
   tryAdd(messages.findLastIndex(isInstruction));
+  tryAdd(messages.findLastIndex(isFromUser));
   tryAdd(messages.findLastIndex((message) => message.kind === "assistant_message"));
   tryAdd(messages.findIndex(isInstruction));
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (isInstruction(messages[index]!)) tryAdd(index);
-  }
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (isFailureItem(messages[index]!)) tryAdd(index);
-  }
   tryAdd(
     messages.findLastIndex((message) => !isTurn(message) && !REFERENCE_KINDS.has(message.kind)),
   );
   tryAdd(messages.findLastIndex((message) => message.kind === "file_change"));
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (isTurn(messages[index]!)) tryAdd(index);
-  }
-  for (let index = messages.length - 1; index >= 0; index--) tryAdd(index);
+  addNewestFirst(isFromUser, Math.max(0, input.budget * USER_MESSAGE_SHARE - userMessageBytes));
+  addNewestFirst(isFailureItem, input.budget * FAILURE_SHARE);
+  // Replies go before the remaining turns; over-allowance user messages wait for the final pass.
+  addNewestFirst((message) => message.kind === "assistant_message");
+  addNewestFirst((message) => isTurn(message) && !isFromUser(message));
+  addNewestFirst(() => true);
   const omittedItemIds = messages
     .filter((_, index) => !selected.has(index))
     .map((message) => message.itemId);
