@@ -283,7 +283,7 @@ describe("PreviewView", () => {
   const renderWithComposer = (handle: Partial<ChatComposerHandle>) =>
     render(
       <ComposerHandleContext value={{ current: handle as ChatComposerHandle }}>
-        <ToastProvider timeout={0}>{view()}</ToastProvider>
+        <ToastProvider timeout={0}>{view(vi.fn())}</ToastProvider>
       </ComposerHandleContext>,
     );
 

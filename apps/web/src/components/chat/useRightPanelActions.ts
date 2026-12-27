@@ -28,6 +28,7 @@ import {
   selectThreadRightPanelState,
   type FileTabMode,
   type RightPanelSurface,
+  type SurfaceFilter,
   useRightPanelStore,
   withPullRequestUrlHost,
 } from "../../rightPanelStore";
@@ -51,6 +52,8 @@ interface RightPanelActionsInput {
   readonly activeThreadRef: ScopedThreadRef | null;
   readonly activeProject: EnvironmentProject | null;
   readonly activeRightPanelSurface: RightPanelSurface | null;
+  /** The tabs this view shows; opening a panel that stores only others shows the launcher. */
+  readonly isShown: SurfaceFilter;
   readonly serverSettings: ServerSettings | null;
   readonly pullRequestPanelTarget: ReturnType<typeof threadPullRequestPanelTarget> | null;
   readonly threadPanelPresentation: ThreadPanelPresentation;
@@ -93,6 +96,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     activeThreadRef,
     activeProject,
     activeRightPanelSurface,
+    isShown,
     serverSettings,
     pullRequestPanelTarget,
     threadPanelPresentation,
@@ -280,7 +284,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       closePreviewPanel();
       return;
     }
-    useRightPanelStore.getState().toggleVisibility(activeThreadRef, view !== window);
+    useRightPanelStore.getState().toggleVisibility(activeThreadRef, isShown);
     dockFloatingPreviewInPanel(activeThreadRef);
     focusActivePanelTerminal(activeThreadRef);
   };

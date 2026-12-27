@@ -565,7 +565,7 @@ export function JeonGuNarrowScopeSwitcher() {
           ? gt`Switch to Classic All-Code`
           : pipLabel(gt, gt`Open bot workspaces`, allAttention)
       }
-      className="pointer-events-auto relative w-20 shrink-0 [-webkit-app-region:no-drag] md:hidden"
+      className="pointer-events-auto relative w-20 shrink-0 [-webkit-app-region:no-drag] in-[[aria-hidden=true]]:invisible md:hidden"
       data-scope-switcher-target={inBots ? "code" : "bots"}
       data-slot="jeongu-narrow-scope-switcher"
       onClick={inBots ? goToClassicCode : undefined}

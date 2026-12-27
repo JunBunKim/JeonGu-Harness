@@ -144,6 +144,7 @@ interface Props {
   tabId?: string | null;
   configuredUrls?: ReadonlyArray<string> | undefined;
   visible: boolean;
+  /** Absent on a page without a composer, which then offers no annotating and no attaching. */
   onSendAnnotation?: (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -715,11 +716,15 @@ export function PreviewView({
         type: status.type,
         title: status.title,
         description: status.description,
-        actionProps: {
-          children: gt`Attach to chat`,
-          disabled: attaching,
-          onClick: attachToChat,
-        },
+        ...(onSendAnnotation
+          ? {
+              actionProps: {
+                children: gt`Attach to chat`,
+                disabled: attaching,
+                onClick: attachToChat,
+              },
+            }
+          : {}),
         data: {
           threadRef: captureThreadRef,
           additionalActions: [
@@ -1083,7 +1088,9 @@ export function PreviewView({
         pictureInPictureDisabled={
           showEmptyState || isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
         }
-        onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
+        onPickElement={
+          onSendAnnotation && previewBridge && tabId && !isServerTab ? handlePickElement : undefined
+        }
         pickActive={pickActive}
         pickDisabled={!tabId || isUnreachable}
         pickDisabledReason={

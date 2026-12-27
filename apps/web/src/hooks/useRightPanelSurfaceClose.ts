@@ -22,6 +22,7 @@ import {
   selectThreadRightPanelState,
   useRightPanelStore,
   type RightPanelSurface,
+  type SurfaceFilter,
 } from "../rightPanelStore";
 import { readThreadShell, waitForThreadShellRemoval } from "../state/entities";
 import { previewEnvironment } from "../state/preview";
@@ -38,9 +39,11 @@ import { useStableCallback } from "./useStableCallback";
 export function useRightPanelSurfaceClose(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly terminalLabelsById: ReadonlyMap<string, string>;
+  /** Closing several tabs acts only on those this view shows. */
+  readonly isShown: SurfaceFilter;
 }) {
   const m = useMessages();
-  const { threadRef, terminalLabelsById } = input;
+  const { threadRef, terminalLabelsById, isShown } = input;
   const view = useOwnerWindow();
   const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
   const deleteThread = useAtomCommand(threadEnvironment.delete, "side chat delete");
@@ -50,9 +53,10 @@ export function useRightPanelSurfaceClose(input: {
   );
   const terminalActions = useThreadTerminalActions(threadRef);
   const storeCloseTerminal = useTerminalUiStateStore((state) => state.closeTerminal);
-  const surfaces = useRightPanelStore(
+  const storedSurfaces = useRightPanelStore(
     (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces,
   );
+  const surfaces = storedSurfaces.filter(isShown);
 
   const releaseSurfaceResources = (ref: ScopedThreadRef, surface: RightPanelSurface) => {
     // Without preview access, server state remains until an authorized close or restart.
@@ -127,6 +131,7 @@ export function useRightPanelSurfaceClose(input: {
     store.closeSurfaces(
       threadRef,
       closingSurfaces.map((surface) => surface.id),
+      isShown,
     );
     // The active tab's session closes last so reopening restores it first.
     const releaseOrder = closingSurfaces.toSorted(
@@ -138,6 +143,7 @@ export function useRightPanelSurfaceClose(input: {
     const nextActiveSurface = selectActiveRightPanelSurface(
       useRightPanelStore.getState().byThreadKey,
       threadRef,
+      isShown,
     );
     if (nextActiveSurface?.kind === "preview" && nextActiveSurface.resourceId) {
       setActivePreviewTab(threadRef, nextActiveSurface.resourceId);

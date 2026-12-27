@@ -18,12 +18,12 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
+import type { ProjectScript } from "@t3tools/contracts/project";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Cause from "effect/Cause";
-import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -75,17 +75,18 @@ import {
   THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
 } from "../chat/threadDetailsPanelStyles";
 import { useProjectScriptEditing } from "../chat/useProjectScriptEditing";
+import {
+  LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
+  LastInvokedScriptByProjectSchema,
+} from "../ChatView.logic";
 import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl from "../ProjectScriptsControl";
-import { Button } from "../ui/button";
 import { ComboboxTrigger } from "../ui/combobox";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
 import { MiddleTruncate } from "../ui/middle-truncate";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import type { useJeonGuPanel } from "./jeonguPanelCoordination";
 import {
   resolveQuotaAccount,
   workspaceLocks,
@@ -95,7 +96,6 @@ import {
 
 const NO_SOURCES: UsageLimitSourceSnapshots = [];
 const NO_PREFERENCES: readonly QuotaPreference[] = [];
-const DOCK_MIN_STAGE_WIDTH = 960;
 
 function InfoRow({ icon: Icon, text }: { icon: typeof MonitorIcon; text: string }) {
   return (
@@ -228,33 +228,47 @@ function WorkspaceScripts(p: {
   environmentId: EnvironmentId;
   projectId: ProjectId;
   cwd: string;
-  lock: string | null;
+  locks: ReturnType<typeof workspaceLocks>;
+  onRunScript: ((script: ProjectScript) => void) | undefined;
 }) {
-  const { environmentId } = p;
+  const { environmentId, locks, onRunScript } = p;
   const gt = useGT();
   const m = useMessages();
-  const lock = p.lock === null ? null : m(p.lock);
+  // As in thread details, a connection that cannot change scripts can still run them.
+  const inert = (onRunScript ? locks.tools : locks.scripts) !== null;
+  const [lastInvoked] = useLocalStorage(
+    LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
+    {},
+    LastInvokedScriptByProjectSchema,
+  );
   const project = useProject(scopeProjectRef(environmentId, p.projectId));
   const settings = useEnvironmentSettings(environmentId);
   const editing = useProjectScriptEditing({ environmentId, project, settings });
   const file = useT3ProjectFileState(environmentId, p.cwd);
   if (!project) return null;
-  // An editor opened before the lock stays open with its text, so saving has to check again.
+  // A menu or editor opened before the lock stays open, so its actions have to check again.
   const unlessLocked =
     <A extends readonly unknown[], R>(run: (...args: A) => Promise<R>) =>
     async (...args: A) => {
-      if (lock === null) return run(...args);
-      toastManager.add({ type: "error", title: lock });
-      return AsyncResult.failure<never, Error>(Cause.fail(new Error(lock)));
+      if (locks.scripts === null) return run(...args);
+      const title = m(locks.scripts);
+      toastManager.add({ type: "error", title });
+      return AsyncResult.failure<never, Error>(Cause.fail(new Error(title)));
     };
+  const runScript = (script: ProjectScript) => {
+    if (locks.tools === null) onRunScript?.(script);
+    else toastManager.add({ type: "error", title: m(locks.tools) });
+  };
   return (
-    <div inert={lock !== null} className={cn(lock && "opacity-64")}>
+    <div inert={inert} className={cn(inert && "opacity-64")}>
       <ProjectScriptsControl
         environmentId={environmentId}
         displayMode="panel"
         scripts={resolveProjectScripts(settings, project)}
         fileScripts={file.scripts}
         onActionsMenuOpen={file.refresh}
+        preferredScriptId={lastInvoked[p.projectId] ?? null}
+        onRunScript={onRunScript && runScript}
         runDisabledLabel={gt`Open a Code thread to run scripts.`}
         onAddScript={unlessLocked(editing.saveProjectScript)}
         onUpdateScript={unlessLocked(editing.updateProjectScript)}
@@ -350,6 +364,8 @@ function CheckoutBlocks(p: {
   connected: boolean;
   threadRef: ScopedThreadRef | null;
   locks: ReturnType<typeof workspaceLocks>;
+  onRunScript: JeonGuWorkspaceDetails["onRunScript"];
+  onOpenChanges: JeonGuWorkspaceDetails["onOpenChanges"];
   children: (blocks: Partial<Record<ThreadDetailsBlockId, ReactNode>>) => ReactNode;
 }) {
   const { environmentId, cwd, locks } = p;
@@ -404,7 +420,8 @@ function CheckoutBlocks(p: {
         environmentId={environmentId}
         projectId={p.project.id}
         cwd={cwd}
-        lock={locks.scripts}
+        locks={locks}
+        onRunScript={p.onRunScript}
       />
     ),
     branch: visible.branch && status.data?.isRepo && (
@@ -425,6 +442,7 @@ function CheckoutBlocks(p: {
         readOnlyReason={locks.sourceControl === null ? null : m(locks.sourceControl)}
         showActions={visible.gitActions}
         showChanges={visible.changes}
+        {...(p.onOpenChanges && locks.tools === null ? { onOpenChanges: p.onOpenChanges } : {})}
       />
     ),
   });
@@ -451,6 +469,10 @@ export interface JeonGuWorkspaceDetails {
       }
     | null
     | undefined;
+  /** Runs a script in the page's terminal drawer; without it scripts can only be edited. */
+  readonly onRunScript?: ((script: ProjectScript) => void) | undefined;
+  /** Opens the checkout's diff. */
+  readonly onOpenChanges?: (() => void) | undefined;
 }
 
 /** Thread details for a Bot page, which may have a checkout but no thread. */
@@ -537,6 +559,8 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
           connected={connected}
           threadRef={p.threadRef ?? null}
           locks={locks}
+          onRunScript={p.onRunScript}
+          onOpenChanges={p.onOpenChanges}
         >
           {render}
         </CheckoutBlocks>
@@ -557,87 +581,5 @@ export function JeonGuWorkspaceDetailsCard(p: JeonGuWorkspaceDetails) {
         </Menu>
       </div>
     </div>
-  );
-}
-
-/** Docks the card beside the page while there is room and the panel is closed. */
-export function useJeonGuDetails(
-  panel: Pick<ReturnType<typeof useJeonGuPanel>, "open" | "containerWidth">,
-  canDock: boolean,
-) {
-  const [wanted, setWanted] = useLocalStorage("t3code:jeongu-details-docked", true, Schema.Boolean);
-  const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
-  const fits = canDock && !panel.open && panel.containerWidth >= DOCK_MIN_STAGE_WIDTH;
-  return {
-    anchor,
-    setAnchor,
-    fits,
-    docked: fits && wanted,
-    panelOpen: panel.open,
-    setDocked: setWanted,
-  };
-}
-
-/** The full-width line the popover hangs from, above the content it may cover. */
-export function JeonGuDetailsAnchor({
-  onChange,
-}: {
-  readonly onChange: (anchor: HTMLDivElement | null) => void;
-}) {
-  return <div ref={onChange} />;
-}
-
-/** Shows and hides the docked card, or opens it as a popover under `anchor` when it can't dock. */
-export function JeonGuDetailsButton(p: {
-  readonly anchor: HTMLDivElement | null;
-  readonly fits: boolean;
-  readonly docked: boolean;
-  readonly panelOpen: boolean;
-  readonly setDocked: (docked: boolean) => void;
-  readonly children: ReactNode;
-}) {
-  const gt = useGT();
-  const label = gt({ context: "button that shows workspace details" })`Details`;
-  if (p.fits)
-    return (
-      <Button
-        size="xs"
-        variant="outline"
-        aria-pressed={p.docked}
-        onClick={() => p.setDocked(!p.docked)}
-      >
-        {label}
-      </Button>
-    );
-  return (
-    // Remounted when the panel opens or closes, so an open popover never ends up over the panel.
-    <Popover key={String(p.panelOpen)}>
-      <PopoverTrigger render={<Button size="xs" variant="outline" />}>{label}</PopoverTrigger>
-      <PopoverPopup
-        anchor={p.anchor}
-        side="bottom"
-        align="end"
-        collisionAvoidance={{ side: "shift", align: "shift", fallbackAxisSide: "none" }}
-        variant="panel"
-        padding="none"
-        aria-label={gt`Workspace details`}
-      >
-        <div className="max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))] overflow-y-auto rounded-2xl">
-          {p.children}
-        </div>
-      </PopoverPopup>
-    </Popover>
-  );
-}
-
-export function JeonGuDetailsDock({ children }: { readonly children: ReactNode }) {
-  const gt = useGT();
-  return (
-    <aside
-      aria-label={gt`Workspace details`}
-      className="min-h-0 w-(--thread-details-panel-width) shrink-0 py-3 pe-3"
-    >
-      {children}
-    </aside>
   );
 }

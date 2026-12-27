@@ -16,6 +16,8 @@ import {
   selectActiveRightPanelSurface,
   selectThreadPanelOpen,
   selectThreadRightPanelState,
+  shownInCodeThread,
+  shownRightPanelState,
   showPanelOnPage,
   startPanelOpen,
   useRightPanelStore,
@@ -1085,6 +1087,31 @@ describe("rightPanelStore", () => {
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).surfaces,
     ).toMatchObject([{ id: "terminal:term-1" }]);
+  });
+
+  it("keeps a Bot page's tabs out of the Code thread that shares its panel", () => {
+    const store = useRightPanelStore.getState();
+    const stored = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    const shown = () => shownRightPanelState(stored(), shownInCodeThread);
+    store.open(refA, "diff");
+    store.open(refA, "files");
+    store.openBotTab(refA, "checks");
+    expect(stored()).toMatchObject({ isOpen: true, activeSurfaceId: "bot:checks" });
+    expect(shown()).toMatchObject({ isOpen: true, activeSurfaceId: "diff" });
+    expect(shown().surfaces.map((surface) => surface.id)).toEqual(["diff", "files"]);
+
+    store.activateSurface(refA, "files");
+    const closing = shown().surfaces.map((surface) => surface.id);
+    store.closeSurfaces(refA, closing, shownInCodeThread);
+    expect(stored().surfaces.map((surface) => surface.id)).toEqual(["bot:checks"]);
+    expect(stored().isOpen).toBe(false);
+
+    store.openBotTab(refA, "checks");
+    expect(shown()).toMatchObject({ isOpen: false, surfaces: [] });
+    store.toggleVisibility(refA, shownInCodeThread);
+    expect(shown()).toMatchObject({ isOpen: true, activeSurfaceId: null, surfaces: [] });
+    expect(stored().surfaces).toHaveLength(1);
   });
 
   it("moves a surface to a new index and keeps it there through browser reconciliation", () => {

@@ -126,6 +126,7 @@ import {
 } from "./ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { isProjectFolderRef } from "../projectFolderRef";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { serverEnvironment } from "../state/server";
@@ -276,7 +277,8 @@ interface DiffPanelProps {
    * passes its own thread: the route names the main window's, and a thread pop-out is off it.
    */
   threadRef: ScopedThreadRef | null;
-  composerDraftTarget: ScopedThreadRef | DraftId;
+  /** Null on a page without a composer, where the diff takes no comments. */
+  composerDraftTarget: ScopedThreadRef | DraftId | null;
   workspaceMutationId: string | null;
   visible: boolean;
 }
@@ -377,11 +379,13 @@ export default function DiffPanel({
   const storedDiffSelection = useDiffPanelStore((state) =>
     selectThreadDiffPanelSelection(state, panelThreadRef),
   );
+  // A project folder has no thread behind it, so no history or turns to load.
+  const historyRef = threadRef && isProjectFolderRef(threadRef) ? null : threadRef;
   const threadFolderIsRepo = gitStatusData?.isRepo ?? true;
   // The checkout the Git scopes read: the thread's folder, or a repository the thread changed.
   // A plain folder has no history of its own, so it starts on the latest one changed.
   const repositoryStructure = useQuietThreadProjection(
-    visible || storedDiffSelection.kind === "tool-call" ? threadRef : null,
+    visible || storedDiffSelection.kind === "tool-call" ? historyRef : null,
   );
   const tracksFolders = (activeProject?.trackedFolders?.length ?? 0) > 0;
   const threadWorktreePath = activeThread?.worktreePath ?? null;
@@ -445,7 +449,7 @@ export default function DiffPanel({
     savedGitRepository ?? (threadFolderIsRepo ? null : (gitRepositories[0] ?? null));
   const gitCwd = gitRepositoryResolving ? null : (gitRepository?.cwd ?? activeCwd);
   const isGitRepo = threadFolderIsRepo || gitRepository !== null;
-  const turnDiffSummaries = useThreadCheckpointSummaries(threadRef);
+  const turnDiffSummaries = useThreadCheckpointSummaries(historyRef);
   const orderedTurnDiffSummaries = turnDiffSummaries.toSorted((left, right) => {
     if (left.checkpointTurnCount !== right.checkpointTurnCount) {
       return right.checkpointTurnCount - left.checkpointTurnCount;
@@ -1190,7 +1194,7 @@ export default function DiffPanel({
     const resource = workspaceAssetResource({
       kind: "workspace-file",
       threadRef: panelThreadRef,
-      draft: threadRef === null,
+      draft: historyRef === null,
       workspaceRoot: activeCwd,
       absolutePath,
     });

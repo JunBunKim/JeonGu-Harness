@@ -30,7 +30,12 @@ import { isEditableFocused } from "../lib/editableFocus";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
-import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import {
+  isRightPanelOpen,
+  selectActiveRightPanel,
+  useRightPanelStore,
+  shownInCodeThread,
+} from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { cn, isMacPlatform } from "../lib/utils";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -43,7 +48,6 @@ import {
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { JeonGuAllHomeSidebar } from "./jeongu/JeonGuAllHomeSidebar";
-import { JeonGuPanelCoordination } from "./jeongu/jeonguPanelCoordination";
 import { JeonGuProjectSidebar } from "./jeongu/JeonGuProjectSidebar";
 import {
   JeonGuNarrowScopeSwitcher,
@@ -156,9 +160,12 @@ function readRoutePanelsOpen(router: AnyRouter) {
       routeThreadRef,
     ).terminalOpen,
     previewOpen:
-      selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, routeThreadRef) ===
-      "preview",
-    rightPanelOpen: isRightPanelOpen(routeThreadRef),
+      selectActiveRightPanel(
+        useRightPanelStore.getState().byThreadKey,
+        routeThreadRef,
+        shownInCodeThread,
+      ) === "preview",
+    rightPanelOpen: isRightPanelOpen(routeThreadRef, shownInCodeThread),
   };
 }
 
@@ -514,7 +521,6 @@ export function AppSidebarLayout({
         storageKey="chat_thread_sidebar_open"
         style={sidebarProviderStyle}
       >
-        <JeonGuPanelCoordination scope={activeScope} />
         {showSidebar ? (
           <>
             {showScopes ? (

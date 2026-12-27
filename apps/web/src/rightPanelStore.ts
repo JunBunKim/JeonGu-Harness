@@ -18,6 +18,7 @@ import {
   linkedThreadSurface,
   type LinkedThreadSurface,
 } from "./linkedThreadSurface";
+import { isProjectFolderRef } from "./projectFolderRef";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
 import type { ChatFileAttachment } from "./types";
 
@@ -36,8 +37,12 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "bot",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
+
+const BOT_PANEL_TABS = ["preview", "bot", "checks", "runs"] as const;
+export type BotPanelTab = (typeof BOT_PANEL_TABS)[number];
 
 export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code" | "artifacts";
 
@@ -126,7 +131,19 @@ export type RightPanelSurface =
       environmentId: string;
       runId: string;
       title: string;
-    };
+    }
+  /** What a Bot page inspects. A Code thread can share the panel state, and never shows these. */
+  | { readonly id: `bot:${BotPanelTab}`; readonly kind: "bot"; readonly tab: BotPanelTab };
+
+/** Whether one view of a panel shows a stored tab; a tab it hides does not count there. */
+export type SurfaceFilter = (surface: RightPanelSurface) => boolean;
+
+export const shownInCodeThread: SurfaceFilter = (surface) => surface.kind !== "bot";
+/** A pop-out has one conversation, so tabs that hold another wait for the thread to return. */
+export const shownInThreadPopout: SurfaceFilter = (surface) =>
+  surface.kind !== "bot" && surface.kind !== "thread" && surface.kind !== "linked-thread";
+export const shownOnBotPage: SurfaceFilter = () => true;
+export const shownOnLockedBotPage: SurfaceFilter = (surface) => surface.kind === "bot";
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
@@ -147,7 +164,7 @@ export function decodeThreadSurface(surface: object): ThreadSurface | null {
 }
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 17;
+const RIGHT_PANEL_STORAGE_VERSION = 18;
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -239,9 +256,17 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
+      | "file"
+      | "terminal"
+      | "pull-request"
+      | "issue"
+      | "thread"
+      | "linked-thread"
+      | "workflow-run"
+      | "bot"
     >,
   ) => void;
+  openBotTab: (ref: ScopedThreadRef, tab: BotPanelTab) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
   openLinkedThread: (ref: ScopedThreadRef, target: LinkedThreadTarget) => void;
@@ -316,7 +341,12 @@ interface RightPanelStoreState {
   /** Agent-driven activation. Not a user action, so it does not move keyboard focus. */
   revealSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
-  closeSurfaces: (ref: ScopedThreadRef, surfaceIds: readonly string[]) => void;
+  /** With `isShown`, a panel left with only tabs that view hides closes. */
+  closeSurfaces: (
+    ref: ScopedThreadRef,
+    surfaceIds: readonly string[],
+    isShown?: SurfaceFilter,
+  ) => void;
   closeOtherSurfaces: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurfacesToRight: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeAllSurfaces: (ref: ScopedThreadRef) => void;
@@ -339,7 +369,7 @@ interface RightPanelStoreState {
   show: (ref: ScopedThreadRef) => void;
   close: (ref: ScopedThreadRef) => void;
   setMaximized: (ref: ScopedThreadRef, maximized: boolean) => void;
-  toggleVisibility: (ref: ScopedThreadRef, inPopout?: boolean) => void;
+  toggleVisibility: (ref: ScopedThreadRef, isShown: SurfaceFilter) => void;
   setThreadPanelOpen: (
     ref: ScopedThreadRef,
     presentation: ThreadPanelPresentation,
@@ -376,6 +406,7 @@ const singletonSurface = (
     | "thread"
     | "linked-thread"
     | "workflow-run"
+    | "bot"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -393,6 +424,12 @@ const singletonSurface = (
       return { id: "device", kind };
   }
 };
+
+const botSurface = (tab: BotPanelTab): RightPanelSurface => ({
+  id: `bot:${tab}`,
+  kind: "bot",
+  tab,
+});
 
 const browserSurface = (tabId: string | null): RightPanelSurface =>
   tabId
@@ -771,20 +808,23 @@ const userActionOnThread = (
 const withoutSurfaces = (
   current: ThreadRightPanelState,
   closing: ReadonlySet<string>,
+  isShown: SurfaceFilter = shownOnBotPage,
 ): ThreadRightPanelState => {
   const surfaces = current.surfaces.filter((surface) => !closing.has(surface.id));
   if (surfaces.length === current.surfaces.length) return current;
+  const shown = surfaces.filter(isShown);
   let activeSurfaceId = current.activeSurfaceId;
   if (activeSurfaceId !== null && closing.has(activeSurfaceId)) {
     const activeIndex = current.surfaces.findIndex((surface) => surface.id === activeSurfaceId);
     const fallbackIndex = current.surfaces
       .slice(0, activeIndex)
-      .filter((surface) => !closing.has(surface.id)).length;
-    activeSurfaceId = surfaces[Math.min(fallbackIndex, surfaces.length - 1)]?.id ?? null;
+      .filter((surface) => !closing.has(surface.id) && isShown(surface)).length;
+    const fallback = shown[Math.min(fallbackIndex, shown.length - 1)] ?? surfaces[0];
+    activeSurfaceId = fallback?.id ?? null;
   }
   return {
     ...current,
-    isOpen: surfaces.length > 0 && current.isOpen,
+    isOpen: shown.length > 0 && current.isOpen,
     surfaces,
     activeSurfaceId,
   };
@@ -879,6 +919,10 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     if (surface.kind === "linked-thread") {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
+                    }
+                    if (surface.kind === "bot") {
+                      const { tab } = surface;
+                      return BOT_PANEL_TABS.includes(tab) ? [botSurface(tab)] : [];
                     }
                     if (
                       (surface.kind === "file" || surface.kind === "files") &&
@@ -1214,6 +1258,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             }
             return upsertSurface(current, singletonSurface(kind));
           }),
+        ),
+      openBotTab: (ref, tab) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, botSurface(tab)),
+          ),
         ),
       openDevice: (ref, target, automatic = false) =>
         set((state) =>
@@ -1575,10 +1625,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           automaticUpdate(state, scopedThreadKey(ref), (current) => activated(current, surfaceId)),
         ),
       closeSurface: (ref, surfaceId) => get().closeSurfaces(ref, [surfaceId]),
-      closeSurfaces: (ref, surfaceIds) => {
+      closeSurfaces: (ref, surfaceIds, isShown) => {
         const closing = new Set(surfaceIds);
         set((state) =>
-          closeAction(state, scopedThreadKey(ref), (current) => withoutSurfaces(current, closing)),
+          closeAction(state, scopedThreadKey(ref), (current) =>
+            withoutSurfaces(current, closing, isShown),
+          ),
         );
       },
       closeOtherSurfaces: (ref, surfaceId) =>
@@ -1785,15 +1837,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return maximized ? { ...rest, maximized: true } : rest;
           }),
         ),
-      toggleVisibility: (ref, inPopout) =>
+      toggleVisibility: (ref, isShown) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
             // With only hidden tabs, explicitly opening the panel shows the launcher.
-            if (
-              inPopout &&
-              current.activeSurfaceId !== null &&
-              current.surfaces.every(isConversationSurface)
-            ) {
+            if (current.activeSurfaceId !== null && !current.surfaces.some(isShown)) {
               const { maximized: _maximized, ...rest } = current;
               return { ...rest, isOpen: true, activeSurfaceId: null };
             }
@@ -1905,7 +1953,8 @@ useRightPanelStore.subscribe((next, previous) => {
     if (revision === previous.closeRevisionByThreadKey[threadKey]) continue;
     if (isBotsPanelKey(threadKey)) continue;
     const threadRef = parseScopedThreadKey(threadKey);
-    if (!threadRef) continue;
+    // Reopening a view goes to its thread, which a project folder does not have.
+    if (!threadRef || isProjectFolderRef(threadRef)) continue;
     const before = previous.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
     const after = next.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
     const removed = before.surfaces.filter(
@@ -1918,6 +1967,7 @@ useRightPanelStore.subscribe((next, previous) => {
     for (const surface of closedInOrder.map(withoutReveal)) {
       if (
         surface.kind === "terminal" ||
+        surface.kind === "bot" ||
         (surface.kind === "preview" && surface.resourceId !== null)
       )
         continue;
@@ -1933,16 +1983,12 @@ useRightPanelStore.subscribe(() => {
   show?.();
 });
 
-function isConversationSurface(surface: RightPanelSurface) {
-  return surface.kind === "thread" || surface.kind === "linked-thread";
-}
-
-/**
- * A panel as a thread pop-out shows it: without the tabs that hold another conversation. A
- * pop-out has one conversation, and the stored tabs wait for the thread to return.
- */
-export function withoutConversationSurfaces(state: ThreadRightPanelState): ThreadRightPanelState {
-  const surfaces = state.surfaces.filter((surface) => !isConversationSurface(surface));
+/** A panel as one view shows it. Tabs it hides stay stored for the views that show them. */
+export function shownRightPanelState(
+  state: ThreadRightPanelState,
+  isShown: SurfaceFilter,
+): ThreadRightPanelState {
+  const surfaces = state.surfaces.filter(isShown);
   if (surfaces.length === state.surfaces.length) return state;
   if (
     state.activeSurfaceId === null ||
@@ -1962,8 +2008,9 @@ export function selectThreadRightPanelState(
   return byThreadKey[scopedThreadKey(ref)] ?? EMPTY_THREAD_STATE;
 }
 
-export function isRightPanelOpen(ref: ScopedThreadRef | null): boolean {
-  return selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen;
+export function isRightPanelOpen(ref: ScopedThreadRef | null, isShown: SurfaceFilter): boolean {
+  const stored = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+  return shownRightPanelState(stored, isShown).isOpen;
 }
 
 function selectThreadPanelVisibility(
@@ -1986,19 +2033,20 @@ export function selectThreadPanelOpen(
 export function selectActiveRightPanel(
   byThreadKey: Record<string, ThreadRightPanelState>,
   ref: ScopedThreadRef | null | undefined,
+  isShown?: SurfaceFilter,
 ): RightPanelKind | null {
-  const state = selectThreadRightPanelState(byThreadKey, ref);
-  if (!state.isOpen) return null;
-  return state.surfaces.find((surface) => surface.id === state.activeSurfaceId)?.kind ?? null;
+  return selectActiveRightPanelSurface(byThreadKey, ref, isShown)?.kind ?? null;
 }
 
+/** Reads every stored tab unless `isShown` names the view that asks. */
 export function selectActiveRightPanelSurface(
   byThreadKey: Record<string, ThreadRightPanelState>,
   ref: ScopedThreadRef | null | undefined,
+  isShown: SurfaceFilter = shownOnBotPage,
 ): RightPanelSurface | null {
-  const state = selectThreadRightPanelState(byThreadKey, ref);
+  const state = shownRightPanelState(selectThreadRightPanelState(byThreadKey, ref), isShown);
   if (!state.isOpen) return null;
-  return selectSelectedRightPanelSurface(byThreadKey, ref);
+  return state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
 }
 
 export function selectSelectedRightPanelSurface(

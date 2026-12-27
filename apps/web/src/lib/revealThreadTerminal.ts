@@ -2,8 +2,10 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import {
   selectThreadRightPanelState,
+  shownInCodeThread,
+  shownInThreadPopout,
+  shownRightPanelState,
   useRightPanelStore,
-  withoutConversationSurfaces,
 } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { isThreadPoppedOut } from "../threadPopoutStore";
@@ -27,9 +29,12 @@ export function revealThreadTerminal(
     focusTerminalOnNavigation(threadRef, terminalId);
     return;
   }
-  // The drawer is in the chat column: a maximized panel hides it and a sheet covers it. A pop-out
-  // draws no conversation tabs, so a stored panel that holds only those is not in the way.
-  const shown = isThreadPoppedOut(threadRef) ? withoutConversationSurfaces(stored) : stored;
+  // The drawer is in the chat column: a maximized panel hides it and a sheet covers it. A stored
+  // panel that holds only tabs this view does not draw is not in the way.
+  const shown = shownRightPanelState(
+    stored,
+    isThreadPoppedOut(threadRef) ? shownInThreadPopout : shownInCodeThread,
+  );
   if (shown.isOpen) {
     if (options.sheetLayout) {
       closeRightPanel(

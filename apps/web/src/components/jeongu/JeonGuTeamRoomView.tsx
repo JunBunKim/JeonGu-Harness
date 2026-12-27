@@ -20,45 +20,39 @@ import type {
   WorkflowRun,
   WorkflowRunDetail,
 } from "@t3tools/contracts/workflow";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import * as Equal from "effect/Equal";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import { AlertTriangleIcon, ChevronRightIcon, SendIcon } from "lucide-react";
+import { AlertTriangleIcon, SendIcon } from "lucide-react";
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { connectionAtomRuntime } from "../../connection/runtime";
-import { isElectron } from "../../env";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { projectFolderRef } from "../../projectFolderRef";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import type { Bot } from "../team/team.logic";
 import { useProjectTeamQuery } from "../team/useProjectTeams";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { SidebarInset, useSidebar } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import * as Review from "../workflows/reviewCard.logic";
 import { useLiveReviewCoverage } from "../workflows/useReviewCoverageTracker";
 import { WorkflowInbox } from "../workflows/WorkflowInbox";
 import type { WorkflowPaneTab } from "../workflows/workflowPane.logic";
-import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { scopeWorkflowsToWorkspace } from "./jeonguBotsHome.logic";
-import { clearSidebarAutoTuck, useJeonGuPanel } from "./jeonguPanelCoordination";
+import type { BotPanelContext } from "./BotPanelTab";
+import { type BotDetailsTools, BotWorkspaceShell } from "./BotWorkspaceShell";
 import { BotTeamStatus } from "./JeonGuBotTeamStatus";
 import { JeonGuCheckoutPicker } from "./JeonGuCheckoutPicker";
-import { JeonGuRightPanel } from "./JeonGuRightPanel";
-import {
-  JeonGuDetailsAnchor,
-  JeonGuDetailsButton,
-  JeonGuDetailsDock,
-  JeonGuWorkspaceDetailsCard,
-  useJeonGuDetails,
-} from "./JeonGuWorkspaceDetailsCard";
+import { showBotRun } from "./jeonguPanelCoordination";
+import { JeonGuWorkspaceDetailsCard } from "./JeonGuWorkspaceDetailsCard";
 import { checkoutKey, resolveSpecialistCheckout } from "./jeonguSpecialistView.logic";
 import { assignedBot, ReadyCard, RunCard, TeamHeading } from "./JeonGuTeamRoomCards";
 import * as Room from "./jeonguTeamRoom.logic";
@@ -167,11 +161,13 @@ function ProjectInbox({
   member: { environmentId, workspaceRoot },
   initialRun,
   pausedRuns,
+  onShownRunChange,
   onLens,
 }: {
   member: Member;
   initialRun: string | undefined;
   pausedRuns: ReadonlyArray<WorkflowRun>;
+  onShownRunChange: (runId: string | null) => void;
   onLens: OpenLens;
 }) {
   const navigate = useNavigate();
@@ -217,6 +213,7 @@ function ProjectInbox({
         selectedRunNonce={loadedAt}
         runOpen={view.runOpen}
         shownTab={view.tab}
+        onShownRunChange={onShownRunChange}
         onOpenRunDetail={(runId) => setView((v) => ({ ...v, runId, runOpen: true }))}
         onCloseRunDetail={() => setView((v) => ({ ...v, runOpen: false }))}
         onOpenRun={openRun}
@@ -301,18 +298,14 @@ const runAction = (run: WorkflowRun, env: EnvironmentId, open?: OpenLens) =>
 
 function TeamRoomBody({
   projectKey,
-  panel,
-  details,
-  header,
+  shell,
   member,
   lens,
   initialRun,
   onLens,
 }: {
   projectKey: string;
-  panel: ReturnType<typeof useJeonGuPanel>;
-  details: ReturnType<typeof useJeonGuDetails>;
-  header: (bots: Bot[], card: ReactNode) => ReactNode;
+  shell: (page: RoomPage) => ReactNode;
   member: Member;
   lens: Room.ProjectBotLens;
   initialRun: string | undefined;
@@ -468,29 +461,31 @@ function TeamRoomBody({
     team.error ?? (unreadable.length ? `Profile unreadable: ${unreadable.join(", ")}` : null);
   const { isReviewCoverageInvalidated: stale } = useLiveReviewCoverage(environmentId);
   const [target, setTarget] = useState<Target>();
-  const current = target && byId.get(target.runId);
+  const [inboxRunId, setInboxRunId] = useState<string | null>(null);
+  const inbox = lens === "needs-you";
+  const currentRunId = inbox ? inboxRunId : target?.runId;
+  const current = currentRunId ? byId.get(currentRunId) : undefined;
   const asks = current?.questions;
   const question =
     asks?.find((q) => askKey(q) === target?.ask) ??
     asks?.find((q) => Review.parseReviewCardData(q.request)?.items.length) ??
     asks?.[0];
+  const panelRef = projectFolderRef({ environmentId, projectId }, workspaceRoot);
   const select = ({ runId }: WorkflowRun, preview?: WorkflowOpenQuestion, id?: string) => {
     const nonce = (target?.nonce ?? 0) + 1;
     const ask = preview && askKey(preview);
     setTarget({ runId, nonce, ask, ...(id && { id }) });
-    if (preview || !panel.open) panel.onTabChange("preview");
+    showBotRun(panelRef, preview !== undefined);
   };
   const input = useRef<HTMLTextAreaElement>(null);
-  const append = (added: string) => {
+  const append = useStableCallback((added: string) => {
     if (sendingRef.current) return;
     roomDrafts.edit(draftKey, [text.trimEnd(), added].filter(Boolean).join(" "));
     input.current?.focus();
-  };
-  const { measure, open, activeTab, onTabChange, onClose, containerWidth } = panel;
-  const inbox = lens === "needs-you";
-  const measureStage = (el: HTMLDivElement | null) => (el ? measure(el) : undefined);
-  const card = (
+  });
+  const renderDetails = (tools: BotDetailsTools) => (
     <JeonGuWorkspaceDetailsCard
+      {...tools}
       status="resolved"
       environmentId={environmentId}
       project={{ id: projectId, root: workspaceRoot }}
@@ -498,40 +493,29 @@ function TeamRoomBody({
       preferred={[bots.find((b) => b.primary)?.model ?? null]}
     />
   );
-  const stage = (body: ReactNode) => (
-    <>
-      {header(bots, card)}
-      <div ref={inbox ? undefined : measureStage} className="flex min-h-0 min-w-0 flex-1">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <JeonGuDetailsAnchor onChange={details.setAnchor} />
-          {body}
-        </div>
-        {details.docked && <JeonGuDetailsDock>{card}</JeonGuDetailsDock>}
-        {!inbox && (
-          <JeonGuRightPanel
-            open={open}
-            activeTab={activeTab}
-            onTabChange={onTabChange}
-            onClose={onClose}
-            containerWidth={containerWidth}
-            environmentId={environmentId}
-            workspaceRoot={workspaceRoot}
-            projectId={member.id}
-            runId={current?.run.runId ?? null}
-            botId={current ? assignedBot(current.run) || null : null}
-            question={question ?? null}
-            {...(current &&
-              (question || current.run.status === "paused") && {
-                onOpenDecide: () => onLens("needs-you", current.run.runId),
-              })}
-            itemRequest={question && target?.ask === askKey(question) ? target : null}
-            {...(lens === "room" &&
-              !comp.sending && { onTagItem: (label: string) => append(`[item: ${label}] `) })}
-          />
-        )}
-      </div>
-    </>
-  );
+  const stage = (body: ReactNode) =>
+    shell({
+      bots,
+      body,
+      renderDetails,
+      panelRef,
+      botContext: {
+        environmentId,
+        workspaceRoot,
+        projectId,
+        runId: current?.run.runId ?? null,
+        botId: current ? assignedBot(current.run) || null : null,
+        question: question ?? null,
+        ...(current &&
+          !inbox &&
+          (question || current.run.status === "paused") && {
+            onOpenDecide: () => onLens("needs-you", current.run.runId),
+          }),
+        itemRequest: question && target?.ask === askKey(question) ? target : null,
+        ...(lens === "room" &&
+          !comp.sending && { onTagItem: (label: string) => append(`[item: ${label}] `) }),
+      },
+    });
   if (lens === "needs-you") {
     // Tagged history can reach beyond the live inbox. Naming an older run loads it on demand.
     const listed = new Set(ld?.runs.map((r) => r.runId));
@@ -561,6 +545,7 @@ function TeamRoomBody({
           member={member}
           initialRun={initialRun}
           pausedRuns={holds.pausedRuns}
+          onShownRunChange={setInboxRunId}
           onLens={onLens}
         />
         {olderFooter && (
@@ -728,6 +713,15 @@ function TeamRoomBody({
   );
 }
 
+/** What the frame shows for an open checkout; without one its tools stay locked. */
+type RoomPage = {
+  readonly bots: Bot[];
+  readonly body: ReactNode;
+  readonly panelRef?: ScopedThreadRef;
+  readonly botContext?: BotPanelContext;
+  readonly renderDetails?: (tools: BotDetailsTools) => ReactNode;
+};
+
 export function JeonGuTeamRoomView(p: {
   readonly projectKey: string;
   readonly label: ProjectLabel;
@@ -739,103 +733,97 @@ export function JeonGuTeamRoomView(p: {
   readonly initialEnv?: string | undefined;
   readonly initialRoot?: string | undefined;
 }) {
-  const sidebar = useSidebar();
   const checkout = resolveSpecialistCheckout(p.members, p.initialEnv, p.initialRoot);
   const { member } = checkout;
   const { name, place } = p.label;
-  const panel = useJeonGuPanel(false);
-  const details = useJeonGuDetails(panel, p.lens !== "needs-you");
-  const restore = () => {
-    clearSidebarAutoTuck();
-    sidebar.setOpen(true);
-  };
-  const toggle = () => (panel.open ? panel.onClose() : panel.onTabChange(panel.activeTab));
   const title = p.lens === "room" ? "Team Room" : p.lens === "board" ? "Board" : "Needs You";
-  const header = (bots: Bot[], card: ReactNode) => (
-    <>
-      <WorkspacePageHeader
-        electron={isElectron}
-        className={cn("gap-2 border-b", place && "h-auto! max-h-none! py-1.5")}
-      >
-        {(!sidebar.open || panel.tucked) && !sidebar.isMobile && (
-          <Button size="xs" variant="ghost" onClick={restore}>
-            <ChevronRightIcon className="size-3.5" />
-            Sidebar
-          </Button>
-        )}
-        <TeamHeading bots={bots} title={`${name} ${title}`} place={place} />
-        <span className="flex-1" />
-        <JeonGuDetailsButton {...details} fits={details.fits && member !== null}>
-          {card}
-        </JeonGuDetailsButton>
-        {member && p.lens !== "needs-you" && (
-          <Button size="xs" variant="outline" aria-pressed={panel.open} onClick={toggle}>
-            Panel: {panel.open ? "ON" : "OFF"}
-          </Button>
-        )}
-        <Button
-          className="shrink-0"
-          size="xs"
-          variant="outline"
-          render={
-            <Link
-              to="/bots/setup"
-              search={{
-                project: p.projectKey,
-                env: member?.environmentId ?? p.initialEnv,
-                root: member?.workspaceRoot ?? p.initialRoot,
-              }}
-            />
-          }
-        >
-          Edit
-        </Button>
-      </WorkspacePageHeader>
-      <div className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-muted/15 px-4 py-1.5 md:hidden">
-        {LENSES.map(([l, label]) => (
+  const shell = (page: RoomPage) => (
+    <BotWorkspaceShell
+      workspace={{
+        panelRef: page.panelRef ?? null,
+        threadRef: null,
+        environmentId: member?.environmentId ?? null,
+        projectId: member?.id ?? null,
+        worktreePath: null,
+        access: { status: checkout.status, historical: false, checkoutLock: null },
+      }}
+      botContext={page.botContext ?? { environmentId: null }}
+      headerClassName={cn(place && "h-auto! max-h-none! py-1.5")}
+      heading={
+        <>
+          <TeamHeading bots={page.bots} title={`${name} ${title}`} place={place} />
+          <span className="flex-1" />
           <Button
-            key={l}
+            className="shrink-0"
             size="xs"
-            variant={p.lens === l ? "secondary" : "ghost"}
-            aria-pressed={p.lens === l}
-            onClick={() => p.onLens(l)}
+            variant="outline"
+            render={
+              <Link
+                to="/bots/setup"
+                search={{
+                  project: p.projectKey,
+                  env: member?.environmentId ?? p.initialEnv,
+                  root: member?.workspaceRoot ?? p.initialRoot,
+                }}
+              />
+            }
           >
-            {label}
+            Edit
           </Button>
-        ))}
-      </div>
-      <JeonGuCheckoutPicker
-        label={p.label}
-        members={p.members}
-        checkout={checkout}
-        onCheckout={p.onCheckout}
-      />
-    </>
+        </>
+      }
+      belowHeader={
+        <>
+          <div className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-muted/15 px-4 py-1.5 md:hidden">
+            {LENSES.map(([l, label]) => (
+              <Button
+                key={l}
+                size="xs"
+                variant={p.lens === l ? "secondary" : "ghost"}
+                aria-pressed={p.lens === l}
+                onClick={() => p.onLens(l)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          <JeonGuCheckoutPicker
+            label={p.label}
+            members={p.members}
+            checkout={checkout}
+            onCheckout={p.onCheckout}
+          />
+        </>
+      }
+      renderDetails={
+        page.renderDetails ??
+        (() => <JeonGuWorkspaceDetailsCard status={checkout.status} environmentId={null} />)
+      }
+      canDockDetails={member !== null && p.lens !== "needs-you"}
+    >
+      {page.body}
+    </BotWorkspaceShell>
   );
-  return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden">
-      {!member &&
-        header([], <JeonGuWorkspaceDetailsCard status={checkout.status} environmentId={null} />)}
-      {!member && <JeonGuDetailsAnchor onChange={details.setAnchor} />}
-      {member ? (
-        <TeamRoomBody
-          key={`${checkoutKey(member)}:${member.id}`}
-          header={header}
-          panel={panel}
-          details={details}
-          projectKey={p.projectKey}
-          member={member}
-          lens={p.lens}
-          initialRun={p.initialRun}
-          onLens={p.onLens}
-        />
-      ) : (
+  return member ? (
+    <TeamRoomBody
+      key={`${checkoutKey(member)}:${member.id}`}
+      shell={shell}
+      projectKey={p.projectKey}
+      member={member}
+      lens={p.lens}
+      initialRun={p.initialRun}
+      onLens={p.onLens}
+    />
+  ) : (
+    shell({
+      bots: [],
+      body: (
         <p className="p-4 text-xs text-muted-foreground">
           {checkout.status === "choose"
             ? "This project is open in more than one place. Choose a computer to see its team."
             : "The selected workspace checkout is not currently active."}
         </p>
-      )}
-    </SidebarInset>
+      ),
+    })
   );
 }

@@ -301,6 +301,7 @@ function SessionInbox({
   onCloseLinked,
   onOpenThread,
   onOpenDefinitions,
+  onShownRunChange,
 }: {
   readonly session: InboxSession;
   readonly environmentId: EnvironmentId;
@@ -327,6 +328,8 @@ function SessionInbox({
   /** Shows an agent step's thread in place of the detail, on the environment it runs in. */
   readonly onOpenThread: (runId: string, thread: WorkflowThreadTarget) => void;
   readonly onOpenDefinitions: () => void;
+  /** Hears which run the detail is about, picked by the person or by the list. */
+  readonly onShownRunChange?: ((runId: string | null) => void) | undefined;
 }) {
   const reasonsAtom = workflowReasonsAtom(session);
   const attemptsAtom = workflowAttemptsAtom(session);
@@ -687,6 +690,8 @@ function SessionInbox({
   const runShown = selected !== null && (ask === null || runOpen);
   const runNode = selected === null ? undefined : nodeById.get(selected.runId);
   const detailRunId = ask?.question.runId ?? selected?.runId ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the shown run also moves with answers, filters and links, so the page's tools follow it here
+  useEffect(() => onShownRunChange?.(detailRunId), [detailRunId, onShownRunChange]);
   const detail = useEnvironmentQuery(
     detailRunId === null
       ? null
