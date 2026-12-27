@@ -184,6 +184,8 @@ const REVIEW_FILE_FINGERPRINT_MAX_BYTES = 128 * 1024;
 const REVIEW_FILE_FINGERPRINT_TOTAL_BYTES = 1024 * 1024;
 const REVIEW_FILE_FINGERPRINT_READ_CHUNK_BYTES = 32 * 1024;
 const ZERO_GIT_OID_PATTERN = /^0+$/;
+// Git knows this SHA-1 tree without storing it. A SHA-256 repository rejects it.
+const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 // Git's ident clean step (convert.c ident_to_git): `$Id:` up to the next `$` on the same line.
 const GIT_IDENT_KEYWORD = /\$Id:[^$\n]*\$/g;
 const REVIEW_BRANCH_COMMIT_LIMIT = 100;
@@ -7738,12 +7740,51 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return stdout.trim();
   });
 
-  const listUntrackedReviewPaths = (
+  const listUntrackedReviewPaths = Effect.fn("listUntrackedReviewPaths")(function* (
     cwd: string,
     pathArgs: ReadonlyArray<string>,
     isolated: boolean,
-    gitConfigArgs: ReadonlyArray<string> = [],
-  ) => {
+    callerConfigArgs: ReadonlyArray<string> = [],
+  ) {
+    const gitConfigArgs =
+      callerConfigArgs.length > 0 ? callerConfigArgs : WORKSPACE_GIT_HARDENED_CONFIG_ARGS;
+    // Git for Windows walks the tree several times faster in `status`, which always lists the whole
+    // repository from its root. That is the ls-files list only in a folder with its own .git.
+    if (
+      hostPlatform === "win32" &&
+      !isolated &&
+      pathArgs.length === 0 &&
+      (yield* fileSystem.exists(path.join(cwd, ".git")).pipe(Effect.orElseSucceed(() => false))) &&
+      (yield* gitAtLeast(cwd, 41))
+    ) {
+      const status = yield* executeGit(
+        "GitVcsDriver.review.listUntrackedStatus",
+        cwd,
+        [
+          "--no-optional-locks",
+          // Without attributes, checking tracked files never runs the project's clean filters.
+          `--attr-source=${EMPTY_TREE_OID}`,
+          ...gitConfigArgs,
+          "-c",
+          `core.attributesFile=${isolatedConfig.GIT_CONFIG_GLOBAL}`,
+          "status",
+          "--porcelain=v2",
+          "--untracked-files=all",
+          "--no-renames",
+          "--ignore-submodules=all",
+          "-z",
+        ],
+        {
+          maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
+          env: { GIT_ATTR_NOSYSTEM: isolatedConfig.GIT_ATTR_NOSYSTEM },
+        },
+      ).pipe(Effect.option);
+      if (Option.isSome(status) && !status.value.stdoutTruncated) {
+        return splitNullSeparatedGitStdoutPaths(status.value).flatMap((record) =>
+          record.startsWith("? ") ? [record.slice(2)] : [],
+        );
+      }
+    }
     const listUntracked = (withTree: boolean) =>
       executeGit(
         "GitVcsDriver.review.listUntracked",
@@ -7762,7 +7803,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     // An isolated index skips prepareReviewIndex's staged-deletion read, so --with-tree drops them
     // here. It fails only without a HEAD, where nothing can be a staged deletion.
-    return (
+    return yield* (
       isolated
         ? listUntracked(true).pipe(
             Effect.filterOrElse(
@@ -7772,7 +7813,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           )
         : listUntracked(false)
     ).pipe(Effect.map(splitNullSeparatedGitStdoutPaths));
-  };
+  });
 
   const prepareUntrackedReviewIndexOrReason = Effect.fn("prepareUntrackedReviewIndex")(function* (
     cwd: string,

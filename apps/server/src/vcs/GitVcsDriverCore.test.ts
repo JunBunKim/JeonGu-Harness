@@ -135,6 +135,10 @@ const makeFailedHandle = (stderr: string) =>
     stderr: Stream.encodeText(Stream.make(stderr)),
   });
 
+// Git for Windows lists a worktree's untracked files with `status` and falls back to `ls-files`.
+const listsUntracked = (args: ReadonlyArray<unknown>) =>
+  args.includes("--others") || args.includes("--porcelain=v2");
+
 // Releases the lock as soon as a matching git command fails on it, before the driver retries.
 const makeDriverReleasingLock = (
   matches: (args: ReadonlyArray<string>) => boolean,
@@ -3497,6 +3501,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const spawner = ChildProcessSpawner.make((command) => {
             if (ChildProcess.isStandardCommand(command)) {
               if (command.args.includes("--numstat")) numstatReads += 1;
+              if (command.args.includes("--porcelain=v2")) {
+                return Effect.succeed(makeNonRepositoryHandle());
+              }
               if (command.args.includes("ls-files") && command.args.includes("--others")) {
                 return Effect.succeed(makeSuccessfulHandle(untracked));
               }
@@ -3576,7 +3583,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
           const spawner = ChildProcessSpawner.make((command) =>
             Effect.gen(function* () {
-              if (ChildProcess.isStandardCommand(command) && command.args.includes("--others")) {
+              if (ChildProcess.isStandardCommand(command) && listsUntracked(command.args)) {
                 assert.equal(
                   ++untrackedReads,
                   1,
@@ -5460,8 +5467,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    // A driver whose Git runs `afterListing` as soon as `ls-files --others` has listed the
-    // untracked files, like a build changing its own output while the review reads it.
+    // A driver whose Git runs `afterListing` as soon as it has listed the untracked files, like a
+    // build changing its own output while the review reads it.
     const makeDriverChangingAfterListing = (
       afterListing: Effect.Effect<void, PlatformError.PlatformError>,
     ) =>
@@ -5471,7 +5478,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
             const args = ChildProcess.isStandardCommand(command) ? command.args.map(String) : [];
-            if (!args.includes("ls-files") || !args.includes("--others")) return handle;
+            if (!listsUntracked(args)) return handle;
             return ChildProcessSpawner.makeHandle({
               ...handle,
               exitCode: handle.exitCode.pipe(
@@ -5486,6 +5493,48 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           Effect.provide(layerServerConfig),
         );
       });
+
+    it.effect("lists new files that the project's fsmonitor program and untracked cache hide", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const monitor = NodePath.join(cwd, ".git", "monitor");
+        const launched = NodePath.join(cwd, ".git", "launched");
+        // Reports that nothing changed since Git last asked.
+        yield* fileSystem.writeFileString(
+          monitor,
+          `#!/bin/sh\necho launched >> .git/launched\nprintf 'token\\0'\n`,
+        );
+        yield* fileSystem.chmod(monitor, 0o755);
+        yield* writeTextFile(cwd, "dir/first.txt", "first\n");
+        yield* git(cwd, ["config", "status.showUntrackedFiles", "all"]);
+        yield* git(cwd, ["config", "core.untrackedCache", "true"]);
+        yield* git(cwd, ["config", "core.fsmonitor", ".git/monitor"]);
+        const status = ["status", "--porcelain", "--untracked-files=all"];
+        yield* git(cwd, status, { GIT_OPTIONAL_LOCKS: "1" });
+        yield* git(cwd, status, { GIT_OPTIONAL_LOCKS: "1" });
+        yield* writeTextFile(cwd, "dir/second.txt", "second\n");
+        assert.notInclude(yield* git(cwd, status), "second.txt", "the project's settings hide it");
+        yield* fileSystem.remove(launched);
+        let launchedByListing: boolean | undefined;
+        const driver = yield* makeDriverChangingAfterListing(
+          fileSystem.exists(launched).pipe(
+            Effect.map((exists) => {
+              launchedByListing = exists;
+            }),
+          ),
+        );
+
+        const preview = yield* driver.getReviewDiffPreview({ cwd, sourceKind: "working-tree" });
+
+        assert.isFalse(launchedByListing);
+        assert.deepStrictEqual(
+          preview.sources[0]?.files?.map((file) => file.path),
+          ["dir/first.txt", "dir/second.txt"],
+        );
+      }),
+    );
 
     it.effect("keeps the review working when an untracked file vanishes after it is listed", () =>
       Effect.gen(function* () {
@@ -5660,7 +5709,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             if (!ChildProcess.isStandardCommand(command)) {
               return Effect.die("expected a standard Git command");
             }
-            if (command.args[0] !== "ls-files" || command.args[1] !== "--others") {
+            if (!listsUntracked(command.args)) {
               return delegate.spawn(command);
             }
             return Effect.succeed(
@@ -7063,16 +7112,18 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               if (indexCommand !== undefined) {
                 // The index refresh writes the user's index, so it keeps their untracked cache.
                 const untrackedCache = command.args.includes("--refresh") ? "keep" : "false";
+                const config = command.args.indexOf("-c");
                 assert.deepStrictEqual(
-                  command.args.slice(0, 4),
+                  command.args.slice(config, config + 4),
                   ["-c", "core.fsmonitor=false", "-c", `core.untrackedCache=${untrackedCache}`],
                   indexCommand,
                 );
                 indexCommands.add(indexCommand);
               }
-              if (indexCommand === "ls-files" && command.args.includes("--others")) {
+              if (listsUntracked(command.args)) {
+                const separator = command.args.indexOf("--");
                 untrackedScanRoots.push(
-                  command.args.slice(command.args.indexOf("--") + 1).map(String),
+                  separator === -1 ? [] : command.args.slice(separator + 1).map(String),
                 );
               }
             }
