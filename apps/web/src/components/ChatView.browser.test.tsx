@@ -1995,26 +1995,19 @@ it("Setup changes Bots and a chat's protection only as confirmed, and says what 
 
 it("new threads and background sends from a Bot thread stay in its project", async () => {
   await page.viewport(1400, 900);
+  // A new thread reuses the project's unsent draft, and an earlier test's still waits on t3.json.
+  // A set workspace keeps this one from waiting on it too.
+  useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
   const thread = threadWithHistory("bot-scope", 1);
   const scope = `${ENVIRONMENT_ID}:/workspace/render`;
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
-    settings: { botsEnabled: true },
+    settings: { botsEnabled: true, defaultThreadEnvMode: "local" },
   });
   using _launch = answerRpc(
     ORCHESTRATION_V2_WS_METHODS.launchThread,
     ({ threadId }: OrchestrationV2ThreadLaunchInput) =>
       Effect.succeed({ threadId, resumed: false }),
-  );
-  // A new draft's first send waits for the project's t3.json.
-  using _projectFile = answerRpc(WS_METHODS.projectsReadFile, () =>
-    Effect.succeed({
-      relativePath: "t3.json",
-      contents: "",
-      byteLength: 0,
-      truncated: false,
-      exists: false,
-    }),
   );
   const path = `/${ENVIRONMENT_ID}/${thread.id}`;
   await using app = await openApp(`${path}?scope=${encodeURIComponent(scope)}`);

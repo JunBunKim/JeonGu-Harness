@@ -81,10 +81,10 @@ import { newMessageId, newThreadId } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
 import {
   botCheckoutSearch,
-  captureBotCheckout,
+  captureAddressBotCheckout,
+  type CapturedBotCheckout,
   isCapturedBotCheckoutUsable,
   navigateCapturedBotCheckoutReturn,
-  readAddressBotScope,
 } from "../jeongu/botCheckout";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
@@ -503,7 +503,16 @@ export function useComposerSend(input: ComposerSendInput) {
     composer.resetCursorState({ prompt, ...cursorState });
     return true;
   };
+  /** Null in the ordinary app. */
+  const captureSendBotCheckout = () =>
+    activeProject
+      ? captureAddressBotCheckout(
+          router,
+          scopeProjectRef(activeProject.environmentId, activeProject.id),
+        )
+      : null;
   const onSend = async (
+    sendBotCheckout: CapturedBotCheckout | null,
     e?: { preventDefault: () => void },
     dispatchMode: ComposerDispatchMode = "auto",
     submissionIntent: ComposerSubmissionIntent = "foreground",
@@ -518,15 +527,6 @@ export function useComposerSend(input: ComposerSendInput) {
     proposalReply?: ProposalReply,
   ) => {
     e?.preventDefault();
-    // Read before any wait: a folder or computer lost while sending must not move the next thread.
-    const sendBotScope = readAddressBotScope(router);
-    const sendBotCheckout =
-      sendBotScope !== undefined && activeProject
-        ? captureBotCheckout(
-            sendBotScope,
-            scopeProjectRef(activeProject.environmentId, activeProject.id),
-          )
-        : null;
     /** Null when the Bot project the user sent from can no longer take a thread there. */
     const startThreadInBotProject = (options: Parameters<typeof handleNewThread>[1] = {}) =>
       sendBotCheckout && isCapturedBotCheckoutUsable(sendBotCheckout)
@@ -1699,14 +1699,12 @@ export function useComposerSend(input: ComposerSendInput) {
             scopeThreadRef(environmentId, threadIdForSend),
             sendBotCheckout,
           ) ??
-          (sendBotScope === undefined
+          (sendBotCheckout === null
             ? handleNewThreadInActiveProject
-            : () => {
-                if (!sendBotCheckout) return;
+            : () =>
                 void navigateCapturedBotCheckoutReturn(router, sendBotCheckout, (ref, checkout) =>
                   handleNewThread(ref, { scope: checkout.projectKey }),
-                );
-              }))
+                )))
         : null;
     const liveServerSettings =
       appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings ?? null;
@@ -1851,7 +1849,7 @@ export function useComposerSend(input: ComposerSendInput) {
             startFromOrigin,
           });
           backgroundDraftOpened = Boolean(
-            await (sendBotScope === undefined
+            await (sendBotCheckout === null
               ? handleNewThread(
                   scopeProjectRef(activeProject.environmentId, activeProject.id),
                   draftOptions,
@@ -1927,7 +1925,7 @@ export function useComposerSend(input: ComposerSendInput) {
           }
         } else if (currentRouteThreadKeyRef.current === routeThreadKey) {
           if (submissionIntent !== "background") advanceToNextThread?.();
-          else if (sendBotScope === undefined) handleNewThreadInActiveProject();
+          else if (sendBotCheckout === null) handleNewThreadInActiveProject();
           else void startThreadInBotProject();
         }
         void recordPromptSent(environmentId);
@@ -2151,9 +2149,11 @@ export function useComposerSend(input: ComposerSendInput) {
     if (draftStatus === "edited") reportDraftChangedBeforeSend();
     return { result, draftReady: draftStatus === "ready", sameRoute };
   };
-  const sendWithEnvironmentRefresh = async (...args: Parameters<typeof onSend>) => {
+  type SendArgs = Parameters<typeof onSend>;
+  type ComposerSendArgs = SendArgs extends [unknown, ...infer Rest] ? Rest : never;
+  const sendWithEnvironmentRefresh = async (...args: SendArgs) => {
     const refresh =
-      args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
+      args[4] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
         ? null
         : refreshBeforeSend(isGitRepo);
     if (refresh === null) return onSend(...args);
@@ -2163,8 +2163,10 @@ export function useComposerSend(input: ComposerSendInput) {
     if (result) return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
-  const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
-    args[0]?.preventDefault();
+  const onSendWithRouting = async (...composerArgs: ComposerSendArgs) => {
+    composerArgs[0]?.preventDefault();
+    // Read before any wait: a project left or lost while sending must not move the next thread.
+    const args: SendArgs = [captureSendBotCheckout(), ...composerArgs];
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
@@ -2175,6 +2177,9 @@ export function useComposerSend(input: ComposerSendInput) {
   };
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
-  const captureDetachedSend = useStableCallback(() => onSend);
+  const captureDetachedSend = useStableCallback(() => {
+    const botCheckout = captureSendBotCheckout();
+    return (...composerArgs: ComposerSendArgs) => onSend(botCheckout, ...composerArgs);
+  });
   return { onSend: onSendWithRouting, captureDetachedSend };
 }
