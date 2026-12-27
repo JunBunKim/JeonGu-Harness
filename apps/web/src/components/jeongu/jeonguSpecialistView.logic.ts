@@ -189,20 +189,36 @@ type ProjectCheckout = Checkout & {
   readonly archivedAt?: string | null | undefined;
   readonly isScratch?: boolean | undefined;
 };
-/** The checkout in use on a Bot page (`page`) or a code thread, and what links to it must carry. */
+/**
+ * The checkout in use on a Bot page (`page`) or a code thread, and what links to it must carry.
+ * `group.members` holds one record per folder, so a thread is looked up in `projects` instead: its
+ * own record may have lost its folder to a newer duplicate.
+ */
 export function resolveActiveCheckout<M extends ProjectCheckout>(
-  projects: ReadonlyArray<M>,
+  projects: ReadonlyArray<ProjectCheckout>,
+  group:
+    | {
+        readonly members: ReadonlyArray<M>;
+        readonly refs: ReadonlyArray<{
+          readonly environmentId: string;
+          readonly projectId: string;
+        }>;
+      }
+    | undefined,
   page: { readonly env?: string | undefined; readonly root?: string | undefined } | undefined,
   thread: { readonly environmentId: string; readonly projectId: string | null } | null,
   connectedIds: ReadonlyArray<string>,
 ) {
-  const home = projects.find(
-    (m) => m.environmentId === thread?.environmentId && m.id === thread.projectId,
-  );
+  const isHome = (environmentId: string, projectId: string) =>
+    environmentId === thread?.environmentId && projectId === thread.projectId;
+  const home = group?.refs.some((ref) => isHome(ref.environmentId, ref.projectId))
+    ? projects.find((p) => isHome(p.environmentId, p.id))
+    : undefined;
   const { env, root } = page ?? { env: thread?.environmentId, root: home?.workspaceRoot };
-  const live = projects.filter((m) => m.archivedAt == null && !m.isScratch);
+  const isLive = (p: ProjectCheckout) => p.archivedAt == null && !p.isScratch;
+  const live = group?.members.filter(isLive) ?? [];
   // A thread must be known to be in this project, never matched to it by computer alone.
-  const confirmed = page !== undefined || thread === null || (home && live.includes(home));
+  const confirmed = page !== undefined || thread === null || (home && isLive(home));
   const { status, member: named } = resolveSpecialistCheckout(confirmed ? live : [], env, root);
   const search = { env: named?.environmentId ?? env, root: named?.workspaceRoot ?? root };
   // Checked after resolving, so an offline checkout is refused and never narrows the choice to another.

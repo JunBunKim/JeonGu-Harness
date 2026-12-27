@@ -34,6 +34,12 @@ const gate = (overrides: Partial<Parameters<typeof detectThreadHumanGates>[0]>) 
     ...overrides,
   });
 
+type Checkout = { id: string; environmentId: string; workspaceRoot: string };
+const groupOf = <P extends Checkout>(members: ReadonlyArray<P>, refs = members) => ({
+  members,
+  refs: refs.map(({ id, environmentId }) => ({ environmentId, projectId: id })),
+});
+
 describe("jeonguSpecialistView.logic", () => {
   it("never picks a computer silently and never swaps a disconnected one for another", () => {
     const pc = { environmentId: EnvironmentId.make("env-pc"), workspaceRoot: "C:\\work\\site" };
@@ -77,11 +83,46 @@ describe("jeonguSpecialistView.logic", () => {
       [[pc], undefined, otherFolder, "disconnected", null, { env: "env-pc" }],
     ] as const;
     for (const [projects, page, at, status, member, search] of cases)
-      expect(resolveActiveCheckout(projects, page, at, online)).toEqual({ status, member, search });
+      expect(resolveActiveCheckout(projects, groupOf(projects), page, at, online)).toEqual({
+        status,
+        member,
+        search,
+      });
+    const away = (page: typeof onLaptop | {} | undefined, at: typeof thread | null) =>
+      resolveActiveCheckout(both, groupOf(both), page, at, ["env-pc"]);
     const offline = { status: "disconnected", member: null, search: onLaptop };
-    expect(resolveActiveCheckout(both, onLaptop, null, ["env-pc"])).toEqual(offline);
-    expect(resolveActiveCheckout(both, undefined, thread, ["env-pc"])).toEqual(offline);
-    expect(resolveActiveCheckout(both, {}, null, ["env-pc"]).status).toBe("choose");
+    expect(away(onLaptop, null)).toEqual(offline);
+    expect(away(undefined, thread)).toEqual(offline);
+    expect(away({}, null).status).toBe("choose");
+  });
+
+  it("opens a thread's folder through any live record of it, never an archived or scratch one", () => {
+    const winner = { id: "p1", environmentId: "env-pc", workspaceRoot: "C:\\work\\site" };
+    const duplicate = { ...winner, id: "p2", workspaceRoot: "c:/work/site/" };
+    const online = ["env-pc"];
+    const thread = { environmentId: "env-pc", projectId: "p2" };
+    const folder = { env: "env-pc", root: winner.workspaceRoot };
+    const resolved = { status: "resolved", member: winner, search: folder };
+    const locked = { status: "disconnected", member: null };
+    const cases = [
+      [duplicate, resolved],
+      [{ ...duplicate, archivedAt: "x" }, locked],
+      [{ ...duplicate, isScratch: true }, locked],
+    ] as const;
+    for (const [record, expected] of cases) {
+      const records = [winner, record];
+      const group = groupOf([winner], records);
+      expect(resolveActiveCheckout(records, group, undefined, thread, online)).toMatchObject(
+        expected,
+      );
+      // The page has one folder to open, so its two records never ask which one to use.
+      expect(resolveActiveCheckout(records, group, {}, null, online)).toEqual(resolved);
+    }
+    // A record of the same folder that is grouped elsewhere is another project's.
+    const alone = groupOf([winner]);
+    expect(
+      resolveActiveCheckout([winner, duplicate], alone, undefined, thread, online),
+    ).toMatchObject(locked);
   });
 
   it("fails closed when thread or workflow gate state is unavailable or unlisted questions are incomplete", () => {

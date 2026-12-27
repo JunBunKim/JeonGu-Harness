@@ -765,7 +765,7 @@ export function JeonGuTeamRoomView(p: {
         )}
         <TeamHeading bots={bots} title={`${name} ${title}`} place={place} />
         <span className="flex-1" />
-        <JeonGuDetailsButton {...details} fits={details.fits && member !== undefined}>
+        <JeonGuDetailsButton {...details} fits={details.fits && member !== null}>
           {card}
         </JeonGuDetailsButton>
         {member && p.lens !== "needs-you" && (

@@ -1,7 +1,7 @@
 import { useMatch, useParams } from "@tanstack/react-router";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
-import { useThreadWorkspace } from "../../state/entities";
+import { useProjects, useThreadWorkspace } from "../../state/entities";
 import { useConnectedEnvironmentIds } from "../../state/environments";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "../../threadRoutes";
 import { resolveActiveCheckout } from "./jeonguSpecialistView.logic";
@@ -23,7 +23,9 @@ export function useActiveCheckout(project: SidebarProjectSnapshot | undefined) {
   const ref = resolveActiveThreadRouteRef(target, null, redirect);
   const projectId = useThreadWorkspace(ref)?.projectId ?? null;
   const connectedIds = useConnectedEnvironmentIds();
+  const projects = useProjects();
   const thread = draft ?? (ref && { environmentId: ref.environmentId, projectId });
   if (target && !thread) return { status: "disconnected" as const, member: null, search: {} };
-  return resolveActiveCheckout(project?.memberProjects ?? [], page, thread, connectedIds);
+  const group = project && { members: project.memberProjects, refs: project.memberProjectRefs };
+  return resolveActiveCheckout(projects, group, page, thread, connectedIds);
 }

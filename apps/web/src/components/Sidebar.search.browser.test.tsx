@@ -381,6 +381,40 @@ const botProjectPage = {
 };
 const botDraft = { at: `manual draft on ${ENVIRONMENT_ID}`, search: { scope: projectKey } };
 
+it("starts a new thread in a Bot thread's folder when a newer record of that folder exists", async () => {
+  await using stack = new AsyncDisposableStack();
+  const newer = { id: ProjectId.make("project-newer"), updatedAt: "2099-01-01T00:00:00.000Z" };
+  const { app, sidebar } = await openBotProject(stack, {
+    extraProjects: [{ ...newer, title: "render" }],
+  });
+  await expect.element(sidebar.getByText(first.title)).toBeVisible();
+  const newThread = sidebar.getByRole("button", { name: "New thread", exact: true });
+  await expect.element(newThread).toBeEnabled();
+  await newThread.click();
+  await expectPlace(app.router, botDraft);
+});
+
+it("opens a wide Team Room's locked details once its computer must be chosen or is gone", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { app, laptopHasCheckout } = await openBotProject(stack);
+  await act(() => appAtomRegistry.set(laptopHasCheckout, true));
+  const openPage = (search: object) =>
+    app.router.navigate({ to: "/bots/$projectKey", params: { projectKey }, search });
+  const docked = page.getByRole("complementary", { name: "Workspace details" });
+  const locked = page.getByRole("dialog", { name: "Workspace details" });
+  for (const search of [{}, { env: "gone", root: "/gone" }]) {
+    // The open checkout measures the page wide enough to dock its details.
+    await openPage(botProjectPage.search);
+    await expect.element(docked).toBeVisible();
+    await openPage(search);
+    await expect.element(docked).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Details", exact: true }).click();
+    await expect.element(locked).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(locked).not.toBeInTheDocument();
+  }
+});
+
 // The laptop has the same project and the only ready provider, which an ordinary thread moves to.
 it("keeps Bot scope across command palette, archive Undo, thread groups, and pre-menu settle moves", async () => {
   await using stack = new AsyncDisposableStack();

@@ -165,7 +165,11 @@ export function readBotNewThreadTarget(
     preferredEnvironmentId: primaryEnvironmentId,
   }).find((candidate) => candidate.key === projectKey);
   const { member } = resolveActiveCheckout(
-    group?.members.map(({ project }) => project) ?? [],
+    projects,
+    group && {
+      members: group.members.map(({ project }) => project),
+      refs: group.memberProjectRefs,
+    },
     resolveActiveScope(pathname).kind === "project"
       ? { env: parseScopeSearchParam(search.env), root: parseScopeSearchParam(search.root) }
       : undefined,

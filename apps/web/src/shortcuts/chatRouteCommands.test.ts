@@ -158,7 +158,11 @@ describe("new thread commands", () => {
   /** Where each command lands from `router`: the draft it opened, or null when it opened nothing. */
   function openWithBothCommands(
     router: AnyRouter,
-    { away, botsOn = ["local", "studio", "spare"] }: { away?: string; botsOn?: string[] } = {},
+    {
+      away,
+      botsOn = ["local", "studio", "spare"],
+      duplicate,
+    }: { away?: string; botsOn?: string[]; duplicate?: Partial<Project> } = {},
   ) {
     using stack = new DisposableStack();
     // Stubs the read itself, so atoms derived from these see the same computers.
@@ -212,6 +216,8 @@ describe("new thread commands", () => {
     answer(environmentProjects.projectsAtom, [
       onComputer("local"),
       onComputer("studio"),
+      // A second record of studio's folder, whose threads name it instead of the first.
+      ...(duplicate ? [{ ...onComputer("studio"), id: ProjectId.make("a2"), ...duplicate }] : []),
       project("b"),
     ]);
     answer(
@@ -234,7 +240,7 @@ describe("new thread commands", () => {
     using _threads = vi
       .spyOn(entities, "readThreadShell")
       .mockImplementation(({ environmentId, threadId }) =>
-        threadId === "a" || threadId === "b"
+        ["a", "a2", "b"].includes(threadId)
           ? ({ environmentId, projectId: threadId } as never)
           : null,
       );
@@ -272,14 +278,17 @@ describe("new thread commands", () => {
     return landed;
   }
 
-  it("keeps a Bot thread's new thread on its own computer, ready provider or not", () => {
+  it.each([
+    { thread: "a", computers: undefined },
+    { thread: "a2", computers: { duplicate: { updatedAt: "2025-01-01T00:00:00.000Z" } } },
+  ])("keeps a Bot thread's new thread on its own computer (project $thread)", (from) => {
     const onStudio = {
       to: "/draft/$draftId",
       search: { scope: A },
       environmentId: "studio",
       projectId: "a",
     };
-    expect(openWithBothCommands(inBotThread("studio", "a"))).toEqual({
+    expect(openWithBothCommands(inBotThread("studio", from.thread), from.computers)).toEqual({
       new: onStudio,
       newLocal: onStudio,
     });
@@ -290,6 +299,16 @@ describe("new thread commands", () => {
       from: "a thread whose computer, the last with bots on, is away",
       router: () => inBotThread("studio", "a"),
       computers: { away: "studio", botsOn: ["studio"] },
+    },
+    {
+      from: "a thread of an archived record of the same folder",
+      router: () => inBotThread("studio", "a2"),
+      computers: {
+        duplicate: {
+          archivedAt: "2026-01-02T00:00:00.000Z",
+          updatedAt: "2025-01-01T00:00:00.000Z",
+        },
+      },
     },
     { from: "another project's thread", router: () => inBotThread("local", "b") },
     { from: "a thread not loaded yet", router: () => inBotThread("studio", "unknown") },
