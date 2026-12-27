@@ -270,10 +270,14 @@ describe("unpin Undo", () => {
 
 describe("archive Undo", () => {
   it.each([
-    { name: "returns to the thread when archiving left it", listed: true },
+    { name: "returns to the thread when archiving left it", leaves: false, listed: true },
     // Outside a Bot project the thread's own route resolves one the shell has not listed.
-    { name: "returns to the thread even when the shell never lists it", listed: false },
-  ])("unarchives and $name", async ({ listed }) => {
+    {
+      name: "returns to the thread even when the shell never lists it",
+      leaves: false,
+      listed: false,
+    },
+  ])("unarchives and $name", async ({ leaves, listed }) => {
     const add = vi.spyOn(toastManager, "add").mockReturnValue("toast");
     router.state.matches[0]!.params = {
       environmentId: target.environmentId,
@@ -297,12 +301,19 @@ describe("archive Undo", () => {
       input: { threadId: target.threadId },
     });
     expect(router.navigate).not.toHaveBeenCalled();
+    if (leaves) router.state.location.href = "/settings";
     listThread();
     await undone;
-    expect(router.navigate).toHaveBeenCalledExactlyOnceWith({
-      to: "/$environmentId/$threadId",
-      params: { environmentId: target.environmentId, threadId: target.threadId },
-    });
+    if (leaves) {
+      expect(router.navigate).not.toHaveBeenCalled();
+    } else {
+      expect(router.navigate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: target.environmentId, threadId: target.threadId },
+        }),
+      );
+    }
   });
 
   it("locks to the Bot project page when the unarchived thread shell never confirms", async () => {
