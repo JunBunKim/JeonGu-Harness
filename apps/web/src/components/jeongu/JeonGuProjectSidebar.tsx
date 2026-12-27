@@ -1,8 +1,8 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 sidebar defers gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, LayoutGridIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { isElectron } from "../../env";
@@ -35,9 +35,17 @@ import { useJeonGuProjectContextMenu } from "./useJeonGuProjectContextMenu";
 const SECTION_LABEL =
   "px-2 text-2xs font-semibold uppercase tracking-wide text-sidebar-muted-foreground";
 const LENSES = [
-  { lens: "room", title: "Team Room", icon: "#" },
-  { lens: "needs-you", title: "Needs You", icon: "!" },
-  { lens: "board", title: "Board", icon: <LayoutGridIcon className="size-3.5" /> },
+  { lens: "room", title: msg("Team Room"), icon: "#" },
+  {
+    lens: "needs-you",
+    title: msg({ context: "runs that wait for the user" })`Needs You`,
+    icon: "!",
+  },
+  {
+    lens: "board",
+    title: msg({ context: "a board of the project's runs" })`Board`,
+    icon: <LayoutGridIcon className="size-3.5" />,
+  },
 ] as const;
 
 function ProjectLenses({
@@ -51,6 +59,8 @@ function ProjectLenses({
   readonly envKey: string;
   readonly close: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { projectKey } = project;
   const counts = useAtomValue(jeonguWorkflowCountsAcross(envKey));
   const { status, member, search } = checkout;
@@ -68,7 +78,7 @@ function ProjectLenses({
     },
   });
   return (
-    <nav aria-label="Project views" className="flex flex-col gap-0.5">
+    <nav aria-label={gt`Project views`} className="flex flex-col gap-0.5">
       {LENSES.map(({ lens, title, icon }) => (
         <Link
           key={lens}
@@ -97,10 +107,10 @@ function ProjectLenses({
             {icon}
           </span>
           <span className="min-w-0 flex-1 truncate">
-            {title}
+            {m(title)}
             {lens === "room" && (
               <span className="block text-2xs font-normal text-sidebar-muted-foreground">
-                1× router
+                <T>1× router</T>
               </span>
             )}
           </span>
@@ -172,7 +182,7 @@ function ProjectHeader({
               <Link to="/bots/setup" search={{ project: project.projectKey, ...checkout.search }} />
             }
           >
-            + Bot
+            <T context="button that adds a bot">+ Bot</T>
           </Button>
         </div>
         <JeonGuProjectPlace place={place} />
@@ -194,6 +204,7 @@ function ProjectBots({
   readonly envIds: ReturnType<typeof useWorkflowEnvironmentIds>;
   readonly close: () => void;
 }) {
+  const gt = useGT();
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState(true);
   return (
@@ -209,13 +220,13 @@ function ProjectBots({
           )}
         >
           <ChevronRightIcon className="size-3.5 group-aria-expanded:rotate-90" />
-          Bots
+          <T context="heading above a project's bots">Bots</T>
         </button>
       </h3>
       {checkout.member ? (
         <>
           <ul
-            aria-label="Bots"
+            aria-label={gt({ context: "heading above a project's bots" })`Bots`}
             className={cn(
               "order-last flex w-full flex-col gap-0.5 [&>[data-team-bot]]:[counter-increment:bots]",
               // Closed rows stay laid out, because the count beside the label counts them.
@@ -248,8 +259,8 @@ function ProjectBots({
       ) : expanded ? (
         <p className="w-full px-2 text-xs text-sidebar-muted-foreground">
           {checkout.status === "choose"
-            ? "Choose a computer to see its bots"
-            : "This checkout is disconnected."}
+            ? gt`Choose a computer to see its bots`
+            : gt`This checkout is disconnected.`}
         </p>
       ) : null}
     </section>
@@ -257,6 +268,8 @@ function ProjectBots({
 }
 
 export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: string }) {
+  const gt = useGT();
+  const m = useMessages();
   const envIds = useWorkflowEnvironmentIds();
   const { isMobile, setOpenMobile } = useSidebar();
   const { groups, labels } = useBotProjects();
@@ -280,11 +293,11 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
         <SidebarChromeHeader isElectron={isElectron} />
         <div className="flex-1 p-3 text-xs text-sidebar-muted-foreground">
           {project
-            ? (H.computersNotice(computers) ??
-              "This project is offline. Reconnect its computer to view or start threads.")
-            : (H.missingProjectNotice(computers) ?? "Project not found.")}{" "}
+            ? (H.computersNotice(computers, m) ??
+              gt`This project is offline. Reconnect its computer to view or start threads.`)
+            : (H.missingProjectNotice(computers, m) ?? gt`Project not found.`)}{" "}
           <Link to="/bots" onClick={close} className="text-sidebar-foreground underline">
-            Back to All Bots
+            <T>Back to All Bots</T>
           </Link>
         </div>
         <SidebarChromeFooter isElectron={isElectron} />
@@ -320,7 +333,9 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
               envIds={envIds}
               close={close}
             />
-            <h3 className={cn(SECTION_LABEL, "px-4")}>Code Threads</h3>
+            <h3 className={cn(SECTION_LABEL, "px-4")}>
+              <T>Code Threads</T>
+            </h3>
           </>
         ),
       }}

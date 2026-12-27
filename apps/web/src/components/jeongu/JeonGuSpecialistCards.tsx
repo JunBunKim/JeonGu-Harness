@@ -1,7 +1,7 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectReadFileResult } from "@t3tools/contracts/project";
 import type { WorkflowEnforcementStatus } from "@t3tools/contracts/workflow";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import type { Bot } from "../team/team.logic";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -23,11 +23,12 @@ export function SpecialistGuardrailsCard(p: {
   };
 }) {
   const gt = useGT();
+  const m = useMessages();
   const enf =
     p.enforcement.error || p.enforcement.isSuccess === false || p.enforcement.isPending
       ? null
       : p.enforcement.data;
-  const enfTags = enf ? Spec.buildEnforcementPolicyTags(enf) : [];
+  const enfTags = enf ? Spec.buildEnforcementPolicyTags(enf, m) : [];
   const enfLabel =
     enf?.label ??
     (p.currentTid ? (p.enforcement.error ? gt`Unavailable` : gt`Checking…`) : gt`No thread yet`);

@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 specialist view defers gt-react translations until post-release
 import {
   deriveLatestContextWindowSnapshot,
   keptProviderTurns,
@@ -8,6 +7,7 @@ import type { ProjectLabel } from "@t3tools/client-runtime/state/project-groupin
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
+import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { isElectron } from "../../env";
@@ -43,7 +43,11 @@ import { resolveBotCheckout, selectInspectedBotThread } from "./jeonguWorkspaceD
 import { useBotLifecycle } from "./useBotLifecycle";
 
 type Member = { id: ProjectId; environmentId: EnvironmentId; workspaceRoot: string };
-const STATUS_LABEL = { waiting: "Needs you", working: "Working", idle: "Idle" } as const;
+const STATUS_LABEL = {
+  waiting: msg({ context: "what a bot is doing: it waits on a person" })`Needs you`,
+  working: msg({ context: "what a bot is doing" })`Working`,
+  idle: msg({ context: "what a bot is doing" })`Idle`,
+} as const;
 
 function SpecialistSummary(p: {
   member: Member;
@@ -51,6 +55,7 @@ function SpecialistSummary(p: {
   threadId: ThreadId | null;
   onInspect: () => void;
 }) {
+  const gt = useGT();
   const { environmentId, id: projectId, workspaceRoot: cwd } = p.member;
   const { threadId, bot } = p;
   const thread = useEnvironmentThread(environmentId, threadId);
@@ -69,19 +74,19 @@ function SpecialistSummary(p: {
   const tier = policy.isSuccess && !policy.error && !policy.isPending ? policy.data : null;
   const unavailable = policy.error || thread.status === "deleted" || Option.isSome(thread.error);
   const label = !threadId
-    ? "No thread yet"
+    ? gt`No thread yet`
     : owner && owner !== projectId
-      ? "Guardrails unavailable for another project's thread."
+      ? gt`Guardrails unavailable for another project's thread.`
       : unavailable
-        ? "Guardrails unavailable"
-        : "Checking guardrails…";
+        ? gt`Guardrails unavailable`
+        : gt`Checking guardrails…`;
   const memoryStatus = memory.error
-    ? "unavailable"
+    ? gt`MEMORY.md unavailable`
     : memory.isPending || !memory.data
-      ? "loading…"
+      ? gt`MEMORY.md loading…`
       : memory.data.exists === false
-        ? "missing"
-        : "available";
+        ? gt`MEMORY.md missing`
+        : gt`MEMORY.md available`;
   const count = new Set(bot.mayNot).size;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -89,11 +94,14 @@ function SpecialistSummary(p: {
         {tier?.label ?? label}
       </Badge>
       <span>
-        {count} {count === 1 ? "anti-job" : "anti-jobs"}
+        {gt`${plural(
+          { count },
+          { one: part`${{ count }} anti-job`, other: part`${{ count }} anti-jobs` },
+        )}`}
       </span>
-      <span>MEMORY.md {memoryStatus}</span>
+      <span>{memoryStatus}</span>
       <Button size="xs" variant="ghost" onClick={p.onInspect}>
-        Inspect in Panel
+        <T>Inspect in Panel</T>
       </Button>
     </div>
   );
@@ -152,6 +160,8 @@ function SpecialistBody(
     header: (content?: ReactNode, card?: ReactNode) => ReactNode;
   },
 ) {
+  const gt = useGT();
+  const m = useMessages();
   const { panel, details, header } = p;
   const navigate = useNavigate();
   const { environmentId, id: projectId, workspaceRoot: cwd } = p.member;
@@ -176,21 +186,23 @@ function SpecialistBody(
         {header()}
         <JeonGuDetailsAnchor onChange={details.setAnchor} />
         {team.isPending && team.members.length === 0 ? (
-          <Preview.SpecialistMsg text="Loading bot profile…" pad />
+          <Preview.SpecialistMsg text={gt`Loading bot profile…`} pad />
         ) : team.error && !entry ? (
           <Preview.SpecialistErrRow msg={team.error} onRetry={team.refresh} cls="p-4" />
         ) : entry?.kind === "problem" ? (
           <Preview.SpecialistErrRow
-            msg={`Profile unreadable: ${profile}`}
+            msg={gt`Profile unreadable: ${{ files: profile }}`}
             onRetry={team.refresh}
             cls="p-4"
           />
         ) : (
           <div className="flex flex-col items-start gap-2 p-4">
             <BotLifecycleNotice lifecycle={lifecycle} />
-            <Preview.SpecialistMsg text={`Bot @${p.botId} is not in this project's team.`} />
+            <Preview.SpecialistMsg
+              text={gt`Bot @${{ bot: p.botId }} is not in this project's team.`}
+            />
             <Button size="xs" variant="outline" render={setupLink}>
-              Open Setup
+              <T>Open Setup</T>
             </Button>
           </div>
         )}
@@ -201,8 +213,12 @@ function SpecialistBody(
   const scoped = scopeWorkflowsToWorkspace(data?.runs ?? [], data?.questions ?? [], cwd);
   const { state, pendingRunId } = Team.teamState(bot, scoped.runs, scoped.questions);
   const subtitle = `${bot.model.model} · ${bot.job}`;
-  const liveLabel = live.isSuccess ? STATUS_LABEL[state] : live.error ? "Unavailable" : "Loading…";
-  const statusLabel = bot.paused ? "Paused" : liveLabel;
+  const liveLabel = live.isSuccess
+    ? m(STATUS_LABEL[state])
+    : live.error
+      ? gt`Unavailable`
+      : gt`Loading…`;
+  const statusLabel = bot.paused ? gt({ context: "what a bot is doing" })`Paused` : liveLabel;
   const pendingQuestion = scoped.questions
     .filter((q) => q.runId === pendingRunId)
     .toSorted((a, b) => a.askedAt.localeCompare(b.askedAt))[0];
@@ -240,7 +256,7 @@ function SpecialistBody(
       </div>
       {decide && (
         <Button size="xs" variant="warning-outline" render={<Link {...decide} />}>
-          Needs You
+          <T context="button that opens the question a bot asked">Needs You</T>
         </Button>
       )}
       <BotLifecycleButtons bot={bot} lifecycle={lifecycle} />
@@ -250,7 +266,7 @@ function SpecialistBody(
         aria-pressed={panel.open}
         onClick={panel.open ? panel.onClose : inspect}
       >
-        Panel: {panel.open ? "ON" : "OFF"}
+        {panel.open ? gt`Panel: ON` : gt`Panel: OFF`}
       </Button>
     </>
   );
@@ -274,7 +290,9 @@ function SpecialistBody(
         onBack={currentTid ? () => setPickedTid(null) : undefined}
       />
       {isEarlier ? (
-        <Preview.SpecialistMsg text="Historical threads are read-only. Direct Mode is unavailable." />
+        <Preview.SpecialistMsg
+          text={gt`Historical threads are read-only. Direct Mode is unavailable.`}
+        />
       ) : (
         <JeonGuSpecialistDirectPanel
           {...scope}
@@ -287,7 +305,9 @@ function SpecialistBody(
       )}
       {history.size > 0 && (
         <details className="border-t pt-3">
-          <summary className="cursor-pointer text-xs font-semibold">Earlier threads</summary>
+          <summary className="cursor-pointer text-xs font-semibold">
+            <T>Earlier threads</T>
+          </summary>
           <ul className="mt-2 flex flex-col gap-1">
             {[...history.values()].map((h) => (
               <li key={h.threadId} className="flex items-center justify-between gap-2 text-xs">
@@ -297,7 +317,7 @@ function SpecialistBody(
                   variant={inspectedTid === h.threadId ? "default" : "ghost"}
                   onClick={() => setPickedTid(h.threadId)}
                 >
-                  Inspect
+                  <T context="button that shows an earlier thread">Inspect</T>
                 </Button>
               </li>
             ))}
@@ -352,6 +372,7 @@ type SpecialistProps = {
 };
 
 export function JeonGuSpecialistView(p: SpecialistProps) {
+  const gt = useGT();
   const sidebar = useSidebar();
   const panel = useJeonGuPanel(false);
   const details = useJeonGuDetails(panel, true);
@@ -384,7 +405,7 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
         {(!sidebar.open || panel.tucked) && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={restore}>
             <ChevronRightIcon className="size-3.5" />
-            Sidebar
+            <T context="button that opens the sidebar">Sidebar</T>
           </Button>
         )}
         {content ?? (
@@ -398,7 +419,9 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
         </JeonGuDetailsButton>
         <Button size="xs" variant="ghost" render={backLink}>
           <ArrowLeftIcon className="size-3.5" />
-          <span className="@max-md:sr-only">Back to Team Room</span>
+          <span className="@max-md:sr-only">
+            <T>Back to Team Room</T>
+          </span>
         </Button>
       </WorkspacePageHeader>
       <JeonGuCheckoutPicker
@@ -426,8 +449,8 @@ export function JeonGuSpecialistView(p: SpecialistProps) {
         <Preview.SpecialistMsg
           text={
             checkout.status === "choose"
-              ? "This project is open in more than one place. Choose a computer to see this bot."
-              : "The pinned workspace checkout is not currently active in this project."
+              ? gt`This project is open in more than one place. Choose a computer to see this bot.`
+              : gt`The pinned workspace checkout is not currently active in this project.`
           }
           pad
         />

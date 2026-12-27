@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 shell defers gt-react translations until post-release
 import {
   closestCenter,
   DndContext,
@@ -15,6 +14,7 @@ import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { Link, useLocation, useMatch, useNavigate, useRouter } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { BotIcon, Code2Icon, PlusIcon } from "lucide-react";
 import {
   cloneElement,
@@ -73,8 +73,12 @@ import {
 } from "./useJeonGuProjectContextMenu";
 
 type Attention = { readonly needsYou: number; readonly active: number };
-const pipLabel = (base: string, { needsYou, active }: Attention) =>
-  needsYou > 0 ? `${base} · ${needsYou} waiting` : active > 0 ? `${base} · ${active} active` : base;
+const pipLabel = (gt: ReturnType<typeof useGT>, name: string, { needsYou, active }: Attention) =>
+  needsYou > 0
+    ? gt`${{ name }} · ${{ needsYou }} waiting`
+    : active > 0
+      ? gt`${{ name }} · ${{ active }} active`
+      : name;
 
 function ScopePip({ needsYou, active }: Attention) {
   if (needsYou <= 0 && active <= 0) return null;
@@ -195,14 +199,24 @@ function RailFavicon({ group, className }: { group: SidebarProjectSnapshot; clas
   );
 }
 
-function projectTile(p: Project, active: boolean, header?: ReactElement, expanded?: boolean) {
+function ProjectTile({
+  project: p,
+  active,
+  header,
+  expanded,
+}: {
+  readonly project: Project;
+  readonly active: boolean;
+  readonly header?: ReactElement<Record<string, unknown>> | undefined;
+  readonly expanded?: boolean;
+}) {
+  const gt = useGT();
   const link = <Link to="/bots/$projectKey" params={{ projectKey: p.projectKey }} />;
   return (
     <RailItem
-      key={p.projectKey}
       active={active}
       itemKey={`project:${p.projectKey}`}
-      label={pipLabel(p.displayName, p)}
+      label={pipLabel(gt, p.displayName, p)}
       expanded={expanded}
       render={header ?? link}
     >
@@ -226,7 +240,7 @@ function ActiveProject({ project, member }: { project: Project; member: Member }
   ) : (
     <Link to="/bots/$projectKey" params={params} search={search} />
   );
-  const header = projectTile(project, true, action, open);
+  const header = <ProjectTile project={project} active header={action} expanded={open} />;
   if (!open) return header;
   return (
     <div className="flex flex-col items-center gap-1 rounded-(--tile-radius) border border-sidebar-border bg-muted/60 p-0.75">
@@ -348,6 +362,7 @@ function ManageRailMenu({
   readonly hiddenKeys: ReadonlyArray<string>;
   readonly hasOrder: boolean;
 }) {
+  const gt = useGT();
   const setHidden = useSetBotRailProjectHidden();
   const anyHidden = projects.some((p) => hiddenKeys.includes(p.projectKey));
   return (
@@ -355,17 +370,21 @@ function ManageRailMenu({
       <RailItem
         active={active}
         itemKey="manage"
-        label="Manage rail projects"
+        label={gt`Manage rail projects`}
         render={<MenuTrigger />}
       >
         <PlusIcon />
       </RailItem>
       <MenuPopup side="right" align="end" className="w-64">
-        <MenuItem onClick={addProject}>Add project…</MenuItem>
+        <MenuItem onClick={addProject}>
+          <T>Add project…</T>
+        </MenuItem>
         <MenuSeparator />
         {projects.length > 0 && (
           <MenuGroup>
-            <MenuGroupLabel>Show on rail</MenuGroupLabel>
+            <MenuGroupLabel>
+              <T>Show on rail</T>
+            </MenuGroupLabel>
             {projects.map(({ projectKey, displayName, group }) => (
               <MenuCheckboxItem
                 key={projectKey}
@@ -380,10 +399,20 @@ function ManageRailMenu({
             ))}
           </MenuGroup>
         )}
-        {anyHidden && <MenuItem onClick={showAllProjects}>Show all</MenuItem>}
-        {hasOrder && <MenuItem onClick={resetRailOrder}>Reset rail order</MenuItem>}
+        {anyHidden && (
+          <MenuItem onClick={showAllProjects}>
+            <T context="show every hidden project again">Show all</T>
+          </MenuItem>
+        )}
+        {hasOrder && (
+          <MenuItem onClick={resetRailOrder}>
+            <T>Reset rail order</T>
+          </MenuItem>
+        )}
         {projects.length > 0 && <MenuSeparator />}
-        <MenuItem render={<Link to="/bots/setup" />}>Setup Architect</MenuItem>
+        <MenuItem render={<Link to="/bots/setup" />}>
+          <T context="the assistant that builds a bot team with you">Setup Architect</T>
+        </MenuItem>
       </MenuPopup>
     </Menu>
   );
@@ -394,6 +423,7 @@ export function JeonGuScopeRail({
 }: {
   readonly reserveTrafficLights?: boolean;
 }) {
+  const gt = useGT();
   const { activeScope, allAttention, goToClassicCode, projects, groups } = useRailModel();
   const activeKey = activeScope.kind === "project" ? activeScope.projectKey : null;
   const checkout = useActiveCheckout(groups.find((g) => g.projectKey === activeKey));
@@ -423,9 +453,9 @@ export function JeonGuScopeRail({
     const clicked = await settlePromise(() =>
       api.contextMenu.show(
         [
-          { id: "add", label: "Add project…" },
-          ...(anyHidden ? [{ id: "show-all", label: "Show hidden projects" }] : []),
-          ...(order.length > 0 ? [{ id: "reset", label: "Reset rail order" }] : []),
+          { id: "add", label: gt`Add project…` },
+          ...(anyHidden ? [{ id: "show-all", label: gt`Show hidden projects` }] : []),
+          ...(order.length > 0 ? [{ id: "reset", label: gt`Reset rail order` }] : []),
         ],
         position,
         source,
@@ -451,20 +481,22 @@ export function JeonGuScopeRail({
         {place ? (
           <ActiveProject project={p} member={place} />
         ) : (
-          projectTile(
-            p,
-            active,
-            active ? (
-              <Link to="/bots/$projectKey" params={{ projectKey }} search={search} />
-            ) : undefined,
-          )
+          <ProjectTile
+            project={p}
+            active={active}
+            header={
+              active ? (
+                <Link to="/bots/$projectKey" params={{ projectKey }} search={search} />
+              ) : undefined
+            }
+          />
         )}
       </RailTileSlot>
     );
   };
   return (
     <nav
-      aria-label="Workspace scope"
+      aria-label={gt`Workspace scope`}
       data-slot="jeongu-scope-rail"
       className={cn(
         "relative z-30 hidden h-full w-(--scope-rail-width) shrink-0 flex-col items-center border-r border-sidebar-border bg-sidebar surface-grain pb-2 [-webkit-app-region:no-drag] md:flex",
@@ -476,7 +508,7 @@ export function JeonGuScopeRail({
         <RailItem
           active={activeScope.kind === "code"}
           itemKey="code"
-          label="Classic All-Code"
+          label={gt`Classic All-Code`}
           onClick={goToClassicCode}
         >
           <Code2Icon />
@@ -484,10 +516,12 @@ export function JeonGuScopeRail({
         <RailItem
           active={activeScope.kind === "all"}
           itemKey="all"
-          label={pipLabel("All bot workspaces", allAttention)}
+          label={pipLabel(gt, gt`All bot workspaces`, allAttention)}
           render={<Link to="/bots" activeOptions={{ exact: true }} />}
         >
-          <span className="text-2xs font-semibold leading-none">All</span>
+          <span className="text-2xs font-semibold leading-none">
+            <T context="short tile for every bot workspace">All</T>
+          </span>
           <ScopePip {...allAttention} />
         </RailItem>
       </div>
@@ -520,13 +554,16 @@ export function JeonGuScopeRail({
 }
 
 export function JeonGuNarrowScopeSwitcher() {
+  const gt = useGT();
   const { activeScope, allAttention, goToClassicCode } = useRailModel();
   const inBots =
     activeScope.kind === "all" || activeScope.kind === "project" || activeScope.kind === "setup";
   return (
     <Button
       aria-label={
-        inBots ? "Switch to Classic All-Code" : pipLabel("Open bot workspaces", allAttention)
+        inBots
+          ? gt`Switch to Classic All-Code`
+          : pipLabel(gt, gt`Open bot workspaces`, allAttention)
       }
       className="pointer-events-auto relative w-20 shrink-0 [-webkit-app-region:no-drag] md:hidden"
       data-scope-switcher-target={inBots ? "code" : "bots"}
@@ -537,7 +574,11 @@ export function JeonGuNarrowScopeSwitcher() {
       variant={inBots ? "secondary" : "outline"}
     >
       {inBots ? <Code2Icon className="size-3.5" /> : <BotIcon className="size-3.5" />}
-      <span>{inBots ? "Code" : "Bots"}</span>
+      <span>
+        {inBots
+          ? gt({ context: "button to the code threads view" })`Code`
+          : gt({ context: "button to the bot workspaces" })`Bots`}
+      </span>
       {inBots ? null : <ScopePip {...allAttention} />}
     </Button>
   );

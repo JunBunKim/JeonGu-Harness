@@ -99,11 +99,7 @@ export function ReadyCard(p: {
 export const assignedBot = ({ tags }: WorkflowRun) =>
   (tags?.find((t) => t.startsWith("now:")) ?? tags?.find((t) => t.startsWith("bot:")))?.slice(4);
 
-const CHECK = {
-  pass: { variant: "success", label: msg({ context: "result of a check" })`pass` },
-  fail: { variant: "error", label: msg({ context: "result of a check" })`fail` },
-  warn: { variant: "warning", label: msg({ context: "result of a check" })`warn` },
-} as const;
+const CHECK_VARIANT = { pass: "success", fail: "error", warn: "warning" } as const;
 const RUN_STATUS = {
   running: msg({ context: "workflow run status" })`Working`,
   waiting: msg({ context: "workflow run status" })`Waiting`,
@@ -225,8 +221,8 @@ export function RunCard(p: {
                 Review.REVIEW_COVERAGE_META[Review.effectiveReviewCoverage(check, hash, stale)];
               return (
                 <div key={key} className={row}>
-                  <Badge variant={CHECK[check.status].variant}>
-                    {m(CHECK[check.status].label)}
+                  <Badge variant={CHECK_VARIANT[check.status]}>
+                    {m(Review.REVIEW_CHECK_STATUS_LABEL[check.status])}
                   </Badge>
                   {check.label}
                   <Badge variant={source.variant}>{m(source.label)}</Badge>

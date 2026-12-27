@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowOpenQuestion } from "@t3tools/contracts/workflow";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { Maximize2Icon } from "lucide-react";
 import { useState } from "react";
 import { DraftId } from "../../composerDraftStore";
@@ -31,11 +31,6 @@ const empty = (
     <T>Select a run with review files to preview them here.</T>
   </p>
 );
-const ITEM_STATUS = {
-  changed: msg({ context: "review file status since the last review" })`changed`,
-  unchanged: msg({ context: "review file status since the last review" })`unchanged`,
-  flagged: msg({ context: "review file status since the last review" })`flagged`,
-} as const;
 
 export function JeonGuRightPanelPreviewTab(p: PreviewContext) {
   const { environmentId, question: q, itemRequest } = p;
@@ -120,7 +115,7 @@ function LivePreview(p: PreviewContext & { environmentId: EnvironmentId }) {
             }}
           >
             <span className="block truncate font-medium">{`#${index + 1} ${i.label}`}</span>
-            {m(ITEM_STATUS[i.status])}
+            {m(Review.REVIEW_ITEM_STATUS_LABEL[i.status])}
           </button>
         ))}
       </div>
