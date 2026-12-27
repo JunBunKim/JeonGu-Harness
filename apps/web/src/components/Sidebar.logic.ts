@@ -234,6 +234,8 @@ export type SidebarListItem =
       readonly group?: string;
       /** A member of a collapsed group. It keeps its place in the order and draws no row. */
       readonly hidden?: true;
+      /** Listed only because this is the open thread. It cannot lead a mixed group. */
+      readonly foldedCurrent?: true;
     }
   | {
       /** A thread group's heading. Its members follow it. */
@@ -366,6 +368,16 @@ export function resolveSidebarDropTarget(
             (inGroup(after, before.group) || before.group === own)
           ? before.group
           : null;
+  if (active.kind === "thread") {
+    const open = moved.findIndex((item) => item.kind === "thread" && item.foldedCurrent);
+    const heading = moved[open - 1];
+    if (heading?.kind === "group" && heading.section === "active") {
+      const joinsHeading = (item: SidebarListItem | undefined) =>
+        item === active ? group === heading.group : inGroup(item, heading.group);
+      // Either end of the swap can be dragged. Reject a position the controls would undo.
+      if (joinsHeading(moved[open]) && joinsHeading(moved[open + 1])) return null;
+    }
+  }
   const loose = (item: SidebarListItem | undefined) =>
     item?.kind === "thread" && item.group === undefined;
   const below = moved

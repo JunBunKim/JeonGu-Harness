@@ -480,6 +480,7 @@ function deriveSidebarReorderKeys(input: {
   readonly visibleThreads: readonly EnvironmentThreadShell[];
   readonly activity: ThreadListActivity<EnvironmentThreadShell> | null;
   readonly draggableThreadKeys: ReadonlySet<string>;
+  readonly sectionByThreadKey: ReadonlyMap<string, SidebarSection>;
   readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
   readonly operableEnvironments: ReadonlySet<EnvironmentId>;
 }) {
@@ -502,6 +503,8 @@ function deriveSidebarReorderKeys(input: {
   }
   const reorderableKeys = new Set<string>();
   for (const key of input.draggableThreadKeys) {
+    // A context-only runner bounds a drop but cannot take a key to break a tie.
+    if (input.sectionByThreadKey.get(key) === "working") continue;
     const thread = input.threadByKey.get(key);
     if (thread && input.operableEnvironments.has(thread.environmentId)) {
       reorderableKeys.add(key);
@@ -1534,6 +1537,7 @@ export default function Sidebar({
     activeThreads,
     listedActiveThreads,
     activity,
+    isWorking,
     snoozedThreads,
     settledThreads,
     visibleThreads,
@@ -2666,7 +2670,18 @@ export default function Sidebar({
       list.flatMap((thread): SidebarListItem[] => {
         const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
         const outline = outlines.get(key);
-        if (!outline) return [{ kind: "thread", key, section }];
+        const row = {
+          kind: "thread" as const,
+          key,
+          section,
+          ...(section === "active" &&
+          activity &&
+          key === routeRowThreadKey &&
+          !(isWorking(thread) ? workingExpanded : inboxExpanded)
+            ? { foldedCurrent: true as const }
+            : {}),
+        };
+        if (!outline) return [row];
         const group = outline.group.id;
         return [
           ...(outline.members[0] === thread
@@ -2681,9 +2696,7 @@ export default function Sidebar({
               ]
             : []),
           {
-            kind: "thread",
-            key,
-            section,
+            ...row,
             group,
             // A collapsed group keeps the open thread's row, so the user can see where they are.
             ...(outline.collapsed && key !== routeRowThreadKey ? { hidden: true } : {}),
@@ -2728,6 +2741,7 @@ export default function Sidebar({
         : item.section +
           ":" +
           item.key +
+          (item.kind === "thread" && item.foldedCurrent ? ":folded" : "") +
           (item.kind === "thread" && item.group
             ? ":" + item.group + (item.hidden ? ":hidden" : "")
             : item.kind === "group" && item.collapsed
@@ -2814,6 +2828,7 @@ export default function Sidebar({
     visibleThreads,
     activity,
     draggableThreadKeys,
+    sectionByThreadKey,
     threadByKey,
     operableEnvironments,
   });

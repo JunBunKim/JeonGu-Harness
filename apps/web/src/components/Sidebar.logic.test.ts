@@ -641,6 +641,23 @@ describe("Inbox and Working threads", () => {
       ]);
       const writable = new Set(keysById.keys());
 
+      it("cannot promote the open thread past a member passing the controls", () => {
+        const rows: SidebarListItem[] = [
+          { kind: "marker", marker: "pinned-divider", mixed: true },
+          heading("G"),
+          member("runner", "G"),
+          { kind: "thread", section: "active", group: "G", key: "open", foldedCurrent: true },
+          member("second", "G"),
+        ];
+        expect(resolveSidebarDropTarget(rows, "open", "runner")).toBeNull();
+        expect(resolveSidebarDropTarget(rows, "runner", "open")).toBeNull();
+        expect(resolveSidebarDropTarget(rows, "open", "second")?.activeOrder).toEqual([
+          "runner",
+          "second",
+          "open",
+        ]);
+      });
+
       it.each([
         { name: "under a heading", drag: "a", over: "g1", group: "G", order: "a g1 g2" },
         { name: "between members", drag: "a", over: "g2", group: "G", order: "g1 a g2" },
