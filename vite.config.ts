@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
 import { cachedTestInclude, cachedTestTasks } from "./scripts/lib/cached-tests.ts";
-import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
+import { cliTestFiles, severalServerTests } from "./scripts/lib/cli-test-files.ts";
 import { testWorkerLimit } from "./packages/shared/src/testing/workerLimit.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
 import legacyWebTimerAllowlist from "./oxlint-plugin-t3code/legacy-web-timer-allowlist.json" with { type: "json" };
@@ -29,6 +29,16 @@ const TEST_CONFIG_PACKAGES = [
   "apps/web",
   "packages/client-runtime",
 ];
+
+// Server test files take minutes, and only the task cache knows which of them an edit reached.
+if (!process.env.CI && process.env.T3_CACHED_TEST_INCLUDE !== "1") {
+  const tests = await severalServerTests();
+  if (tests) {
+    throw new Error(
+      `Run several server test files through the cache, which repeats only those that failed or whose inputs changed:\n\n  vp run -w test:cached ${tests.join(" ")}\n\nA folder works too. Add --fresh to repeat passing files on purpose. One file, or -t "<name>", runs directly.`,
+    );
+  }
+}
 
 // `vp test run <file>` from the repo root hands each file to its package's
 // config. Packages that borrow this config (`--config ../../vite.config.ts`) run

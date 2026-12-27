@@ -619,6 +619,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const { vitestTests, nodeTests } = splitTests(tests, platform);
+  const serverTests = vitestTests.filter((file) => file.startsWith("apps/server/"));
+  const otherTests = vitestTests.filter((file) => !file.startsWith("apps/server/"));
 
   // React Compiler coverage compiles every client source file, so run only the
   // changed files' cases, in one extra step: a -t filter in the main test step
@@ -885,15 +887,28 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(affected.includes("@t3tools/marketing")
       ? [command("astro check", ["run", "--filter", "@t3tools/marketing", "typecheck"])]
       : []),
-    // From the repo root, the root vite.config.ts hands each file to its package's config.
-    ...(!input.noTests && vitestTests.length > 0
+    // Repeats only the server test files that failed or whose inputs changed since they passed here.
+    ...(!input.noTests && serverTests.length > 0
       ? [
           {
-            ...command(`test (${vitestTests.length} files)`, [
+            ...command(`server test (${serverTests.length} files)`, [
+              "run",
+              "test:cached",
+              ...serverTests,
+            ]),
+            serial: true,
+          },
+        ]
+      : []),
+    // From the repo root, the root vite.config.ts hands each file to its package's config.
+    ...(!input.noTests && otherTests.length > 0
+      ? [
+          {
+            ...command(`test (${otherTests.length} files)`, [
               "test",
               "run",
               "--passWithNoTests",
-              ...vitestTests,
+              ...otherTests,
             ]),
             serial: true,
           },

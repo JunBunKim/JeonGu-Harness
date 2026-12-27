@@ -12,8 +12,11 @@ import * as Path from "effect/Path";
 
 import { matchesTestPath, readRunSummary } from "./lib/cached-tests.ts";
 import { shardedTestFiles } from "./lib/sharded-tests.ts";
+import { enterWorkload } from "./lib/windows-workload.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "..");
+// `.bin/vp` is a shell script, which Windows cannot start.
+const vp = NodePath.join(root, "node_modules/vite-plus/bin/vp");
 const { values, positionals } = NodeUtil.parseArgs({
   args: process.argv[2] === "--" ? process.argv.slice(3) : process.argv.slice(2),
   allowPositionals: true,
@@ -21,6 +24,7 @@ const { values, positionals } = NodeUtil.parseArgs({
     "group-size": { type: "string", default: "1" },
     concurrency: { type: "string", default: "1" },
     shard: { type: "string" },
+    fresh: { type: "boolean", default: false },
     "verify-hits": { type: "string", default: "0" },
     uncached: { type: "string", multiple: true, default: [] },
     help: { type: "boolean", short: "h" },
@@ -28,7 +32,7 @@ const { values, positionals } = NodeUtil.parseArgs({
 });
 if (values.help) {
   console.log(
-    "vp run test:cached [--group-size 1] [--concurrency 1] [--shard index/count] [--uncached file] [test files or directories]",
+    "vp run test:cached [--fresh] [--group-size 1] [--concurrency 1] [--shard index/count] [--uncached file] [test files or directories]",
   );
   process.exit(0);
 }
@@ -43,16 +47,19 @@ if (![groupSize, concurrency].every((value) => Number.isSafeInteger(value) && va
 if (values.shard && positionals.length !== 1) {
   throw new Error("Sharding requires exactly one test project directory");
 }
+// Git lists files with forward slashes on every platform.
+const repoPath = (path: string) =>
+  NodePath.relative(root, NodePath.resolve(path)).replaceAll("\\", "/");
 const candidates = values.shard
   ? (await shardedTestFiles(NodePath.resolve(positionals[0]!), values.shard)).map((file) =>
-      NodePath.relative(root, file),
+      repoPath(file),
     )
   : NodeChildProcess.execFileSync(
       "git",
       ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
       { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
     ).split("\0");
-const filters = positionals.map((path) => NodePath.relative(root, NodePath.resolve(path)));
+const filters = positionals.map(repoPath);
 const isSelectable = (file: string) =>
   /\.(?:test|spec|story)\.[cm]?[jt]sx?$/.test(file) &&
   !file.startsWith(".repos/") &&
@@ -64,10 +71,16 @@ if (values.shard) {
     throw new Error(`Discovered tests cannot be selected: ${rejected.join(", ")}`);
 }
 const files = [...new Set(candidates)].filter(isSelectable);
-if (files.length === 0) {
-  console.error("No test files matched");
+const unmatched = values.shard
+  ? []
+  : filters.filter((filter) => !files.some((file) => matchesTestPath(file, [filter])));
+if (files.length === 0 || unmatched.length > 0) {
+  console.error(`No test files matched ${unmatched.join(", ")}`.trimEnd());
   process.exit(values.shard ? 0 : 1);
 }
+// The cached tasks start in their package folders, where the test config does not queue them itself.
+const budget = await enterWorkload("test");
+budget?.begin("vitest", files);
 console.log(
   `Cached tests: ${files.length} files, ${groupSize} per task, concurrency ${concurrency}`,
 );
@@ -76,14 +89,14 @@ const request = JSON.stringify({
   run,
   files,
   groupSize,
-  uncached: values.uncached.map((file) => NodePath.relative(root, NodePath.resolve(file))),
+  uncached: values.fresh ? files : values.uncached.map(repoPath),
 });
 function runCachedTests(requestFile: string) {
   const env = { ...process.env, T3_CACHED_TESTS_FILE: requestFile };
   const started = performance.now();
   const result = NodeChildProcess.spawnSync(
-    NodePath.join(root, "node_modules/.bin/vp"),
-    ["run", "--concurrency-limit", String(concurrency), "test-cache"],
+    process.execPath,
+    [vp, "run", "--concurrency-limit", String(concurrency), "test-cache"],
     {
       cwd: root,
       env,
@@ -119,8 +132,8 @@ function runCachedTests(requestFile: string) {
         console.log(`Verifying cached result without cache: ${task.task_name}`);
         const start = performance.now();
         const audit = NodeChildProcess.spawnSync(
-          NodePath.join(root, "node_modules/.bin/vp"),
-          ["run", "--no-cache", "--remote-cache", "off", task.task_name],
+          process.execPath,
+          [vp, "run", "--no-cache", "--remote-cache", "off", task.task_name],
           { cwd: root, env, stdio: "inherit" },
         );
         if (audit.error) throw audit.error;
