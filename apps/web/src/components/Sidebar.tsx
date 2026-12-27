@@ -2354,6 +2354,13 @@ export default function Sidebar({
     dragState?.contextDrag === true ||
     dragState?.activeSection === "working";
   const dragTargetSection = isContextDrag ? null : (dragState?.targetSection ?? null);
+  // Declared before finishThreadDrag: a hook call between them breaks React Compiler caching of pointerSensorOptions.
+  const showFolderMoveTarget = (row: HTMLElement | null) => {
+    if (folderMoveRowRef.current === row) return;
+    folderMoveRowRef.current?.removeAttribute("data-thread-move-over");
+    row?.setAttribute("data-thread-move-over", "");
+    folderMoveRowRef.current = row;
+  };
   const finishThreadDrag = (started: boolean) => {
     dragSensorRef.current = null;
     contextDragKeyRef.current = null;
@@ -2445,12 +2452,6 @@ export default function Sidebar({
     if (!row || !members || members.some((member) => member.id === thread.projectId)) return null;
     const project = members.find((member) => !member.archivedAt && !member.isScratch);
     return project ? { row, thread, projectId: project.id } : null;
-  };
-  const showFolderMoveTarget = (row: HTMLElement | null) => {
-    if (folderMoveRowRef.current === row) return;
-    folderMoveRowRef.current?.removeAttribute("data-thread-move-over");
-    row?.setAttribute("data-thread-move-over", "");
-    folderMoveRowRef.current = row;
   };
   const pointerOutsideThreadList = (point: { x: number; y: number }) => {
     // Search results replace the thread list, so only one of them is mounted.

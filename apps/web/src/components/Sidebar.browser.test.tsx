@@ -1202,10 +1202,28 @@ describe("sidebar settled placement", () => {
   });
 });
 
+// page.viewport resolves before Chromium delivers its DOM resize event, which cancels active
+// SidebarPointerSensor drags and sweeps if it lands mid-test.
+async function resizeViewport(width: number, height: number) {
+  if (window.innerWidth === width && window.innerHeight === height) return;
+  let onResize: (() => void) | undefined;
+  const resized = new Promise<void>((resolve) => {
+    onResize = () => resolve();
+    window.addEventListener("resize", onResize, { once: true });
+  });
+  try {
+    await page.viewport(width, height);
+    await resized;
+  } catch (error) {
+    if (onResize) window.removeEventListener("resize", onResize);
+    throw error;
+  }
+}
+
 async function useDesktopViewport() {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await page.viewport(1280, 800);
-  return { [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height) };
+  await resizeViewport(1280, 800);
+  return { [Symbol.asyncDispose]: () => resizeViewport(viewport.width, viewport.height) };
 }
 
 /** Elements that poke out of the card, which would paint over the card next to it. */
