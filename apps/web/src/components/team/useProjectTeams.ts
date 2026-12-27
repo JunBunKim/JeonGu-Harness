@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { useGT } from "gt-react";
 
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -68,7 +69,6 @@ export const LIVE_TEAM_FILES: TeamFiles = {
   listEntries: projectEnvironment.listEntries,
 };
 
-export const TEAM_READ_FAILED = "Could not read this project’s bot team.";
 /** How often an open sidebar reads the team folders again, besides on window focus. */
 const TEAM_REFRESH_MS = 15_000;
 /** A picture is an SVG file in the bot's own folder: `readFile` returns text only. */
@@ -196,6 +196,7 @@ function projectTeamAtom(files: TeamFiles, key: string) {
 
 /** The project's team query with loading, error, and manual refresh controls. */
 export function useProjectTeamQuery(place: TeamPlace, files: TeamFiles = LIVE_TEAM_FILES) {
+  const gt = useGT();
   const key = teamKey(place);
   const query = useEnvironmentQuery(projectTeamAtom(files, key));
   useLiveRefresh(() => query.refresh(), { key: `team:${key}`, intervalMs: TEAM_REFRESH_MS });
@@ -203,7 +204,7 @@ export function useProjectTeamQuery(place: TeamPlace, files: TeamFiles = LIVE_TE
     members: query.data ?? [],
     /** Only until the first answer, so a refresh never hides what it found. */
     isPending: query.isPending && query.data === null,
-    error: query.error && `${TEAM_READ_FAILED} ${query.error}`,
+    error: query.error && gt`Could not read this project’s bot team. ${{ reason: query.error }}`,
     refresh: query.refresh,
   };
 }

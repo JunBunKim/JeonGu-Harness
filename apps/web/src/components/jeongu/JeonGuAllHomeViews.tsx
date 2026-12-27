@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu Bot UX translations are deferred until after release
 import { useAtomValue } from "@effect/atom-react";
 import {
   checkoutComputer,
@@ -12,6 +11,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { normalizeProjectPathForComparison as normPath } from "@t3tools/shared/path";
 import { Link, useNavigate } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useState, type ReactNode } from "react";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { serverEnvironment } from "../../state/server";
@@ -26,6 +26,20 @@ import { ReviewCheckBadges } from "./JeonGuRightPanelTabs";
 import { JeonGuDetailsAnchor } from "./JeonGuWorkspaceDetailsCard";
 import type { BotComputers } from "./useBotsEnabled";
 
+const RUN_STATUS = {
+  running: msg({ context: "workflow run status" })`running`,
+  waiting: msg({ context: "workflow run status" })`waiting`,
+  completed: msg({ context: "workflow run status" })`completed`,
+  stopped: msg({ context: "workflow run status" })`stopped`,
+  skipped: msg({ context: "workflow run status" })`skipped`,
+  cancelled: msg({ context: "workflow run status" })`cancelled`,
+} as const;
+/** Keyed by the `column` that `homeStage` gives a row. */
+const COLUMNS = {
+  Working: msg({ context: "board column for runs in progress" })`Working`,
+  "Needs You": msg({ context: "runs that wait for the user" })`Needs You`,
+  Held: msg({ context: "board column for paused runs" })`Held`,
+} as const;
 type Row = ReturnType<typeof homeStage>["rows"][number];
 type Ask = Row["open"][number];
 type Target = { key: string; ask: string | undefined; id?: string; nonce: number };
@@ -88,6 +102,8 @@ export function JeonGuAllHomeViews(p: {
   /** Hangs the details popover from the stage, so it never covers the panel beside it. */
   onDetailsAnchor: (anchor: HTMLDivElement | null) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const live = useAtomValue(
     serverEnvironment.workflowsLiveAcross(JSON.stringify(p.envIds.toSorted())),
@@ -132,10 +148,16 @@ export function JeonGuAllHomeViews(p: {
     const place = (project && checkoutPlace(names, env, project.root)) ?? inFull;
     return (
       <span className={line}>
-        <Badge variant="info">{label(project?.displayName ?? "Unassigned")}</Badge>
+        <Badge variant="info">
+          {label(project?.displayName ?? gt({ context: "a run without a project" })`Unassigned`)}
+        </Badge>
         {place && <span className="text-muted-foreground">{place}</span>}
         {!place && showComputer && <Badge variant="outline">{label(computer)}</Badge>}
-        {run.status === "paused" ? <Badge variant="warning">Paused</Badge> : run.status}
+        {run.status === "paused" ? (
+          <Badge variant="warning">{gt({ context: "workflow run status" })`Paused`}</Badge>
+        ) : (
+          m(RUN_STATUS[run.status])
+        )}
         <strong>{run.title || run.workflow}</strong>
       </span>
     );
@@ -168,7 +190,7 @@ export function JeonGuAllHomeViews(p: {
         {items?.length ? (
           <div className="relative flex min-w-0 gap-1 overflow-x-auto">
             <Button size="xs" variant="outline" onClick={() => preview()}>
-              Preview
+              <T context="opens a run's files in the panel">Preview</T>
             </Button>
             {items.map((i) => (
               <Button key={i.id} size="xs" variant="ghost" onClick={() => preview(i.id)}>
@@ -179,7 +201,7 @@ export function JeonGuAllHomeViews(p: {
         ) : null}
         {waitsOnYou(row) ? (
           <Button size="xs" render={decide}>
-            Review &amp; Decide
+            <T>Review &amp; Decide</T>
           </Button>
         ) : (
           !target && (
@@ -188,13 +210,13 @@ export function JeonGuAllHomeViews(p: {
               variant="outline"
               render={<Link to="/workflows" search={{ env, run: runId }} />}
             >
-              Open in Workflows
+              <T>Open in Workflows</T>
             </Button>
           )
         )}
         {target && (
           <Button size="xs" variant="outline" render={<Link {...target} search={search} />}>
-            Open Project
+            <T>Open Project</T>
           </Button>
         )}
       </div>
@@ -230,43 +252,63 @@ export function JeonGuAllHomeViews(p: {
     <div className="@container min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs wrap-anywhere">
       {visible.map(({ environmentId: id, result }) => {
         if (result._tag === "Success") return null;
-        const state = result._tag === "Failure" ? "Unavailable" : "Loading…";
-        return <p key={id}>{`${p.envLabel(id)} · ${state}`}</p>;
+        const name = p.envLabel(id);
+        return (
+          <p key={id}>
+            {result._tag === "Failure" ? gt`${{ name }} · Unavailable` : gt`${{ name }} · Loading…`}
+          </p>
+        );
       })}
       {away.map((id) => (
-        <p key={id}>{`${p.envLabel(id)} is offline`}</p>
+        <p key={id}>{gt`${{ name: p.envLabel(id) }} is offline`}</p>
       ))}
-      {p.checks && <h2 className="font-semibold">Open review checks</h2>}
+      {p.checks && (
+        <h2 className="font-semibold">
+          <T>Open review checks</T>
+        </h2>
+      )}
       <div className="space-y-2">
         {p.envIds.map((env) => {
           const runs = p.checks ? rows.filter((r) => r.env === env) : [];
           return <LiveReviews key={env} env={env} rows={runs} heading={actions} />;
         })}
-        {p.checks && ready && <p className="hidden only:block">No open review checks</p>}
+        {p.checks && ready && (
+          <p className="hidden only:block">
+            <T>No open review checks</T>
+          </p>
+        )}
       </div>
-      {p.checks && <h2 className="font-semibold">Active and recent runs</h2>}
-      {p.checks && ready && !rows.length && idle.length > 0 && <p>No active or recent runs.</p>}
+      {p.checks && (
+        <h2 className="font-semibold">
+          <T>Active and recent runs</T>
+        </h2>
+      )}
+      {p.checks && ready && !rows.length && idle.length > 0 && (
+        <p>
+          <T>No active or recent runs.</T>
+        </p>
+      )}
       {p.checks ? (
         rows.map(runCard)
       ) : (
         <>
           <div className="grid gap-3 @2xl:grid-cols-3">
-            {["Working", "Needs You", "Held"].map((name) => (
+            {Object.entries(COLUMNS).map(([name, heading]) => (
               <section key={name} className="min-w-0 space-y-2 rounded-lg bg-muted/30 p-2">
-                <h2 className="font-semibold">{name}</h2>
+                <h2 className="font-semibold">{m(heading)}</h2>
                 {rows.filter((r) => r.column === name).map(runCard)}
               </section>
             ))}
           </div>
           <details className="space-y-2">
-            <summary className="cursor-pointer">Ended ({ended.length})</summary>
+            <summary className="cursor-pointer">{gt`Ended (${{ count: ended.length }})`}</summary>
             {ended.map(runCard)}
           </details>
           <div className={line}>
             {idle.map(({ displayName, search, ...params }) => (
               <Link key={params.projectKey} to={to} params={params} search={search}>
                 <span className="block rounded-lg border p-3 hover:bg-muted">
-                  {p.labels.get(params.projectKey)?.text ?? displayName} · Idle
+                  {gt`${{ name: p.labels.get(params.projectKey)?.text ?? displayName }} · Idle`}
                 </span>
               </Link>
             ))}
@@ -277,13 +319,14 @@ export function JeonGuAllHomeViews(p: {
         !idle.length &&
         ready &&
         (p.computers.projects === "loading" ? (
-          <p>Loading your projects…</p>
+          <p>
+            <T>Loading your projects…</T>
+          </p>
         ) : (
           <Link to="/bots/setup" className="underline">
             {away.length
-              ? "No projects or runs on the connected computers."
-              : "No projects or runs yet."}{" "}
-            Open Setup
+              ? gt`No projects or runs on the connected computers. Open Setup`
+              : gt`No projects or runs yet. Open Setup`}
           </Link>
         ))}
     </div>

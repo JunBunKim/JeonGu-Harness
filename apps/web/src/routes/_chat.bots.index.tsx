@@ -1,8 +1,8 @@
-// oxlint-disable t3code/no-untranslated-copy -- JeonGu-owned Bot UX V1 All Home defers gt-react translations until post-release
 import { useAtomValue } from "@effect/atom-react";
 import { workflowReferenceThreadId } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link, Navigate, createFileRoute, useNavigate } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, PanelRightIcon } from "lucide-react";
 import { useState } from "react";
 import { JeonGuAllHomeViews } from "../components/jeongu/JeonGuAllHomeViews";
@@ -44,9 +44,15 @@ const EMPTY = {
   tab: null as WorkflowPaneTab | null,
 };
 type View = typeof EMPTY;
-const titles = { board: "All Board", needs: "Needs You", checks: "Checks & Runs" };
+const titles = {
+  board: msg("All Board"),
+  needs: msg({ context: "runs that wait for the user" })`Needs You`,
+  checks: msg("Checks & Runs"),
+};
 
 function BotsIndexPage() {
+  const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const sidebar = useSidebar();
   const { view: requested } = Route.useSearch();
@@ -100,12 +106,14 @@ function BotsIndexPage() {
         {(!sidebar.open || panel.tucked) && !sidebar.isMobile && (
           <Button size="xs" variant="ghost" onClick={restoreSidebar}>
             <ChevronRightIcon className="size-3.5" />
-            Sidebar
+            <T context="button that opens the sidebar">Sidebar</T>
           </Button>
         )}
         <h1 className="min-w-0 flex-1 truncate text-sm font-medium">
-          <span className="hidden text-muted-foreground sm:inline">Bots / All Projects / </span>
-          {titles[activeTab]}
+          <span className="hidden text-muted-foreground sm:inline">
+            {gt`Bots / All Projects / `}
+          </span>
+          {m(titles[activeTab])}
         </h1>
         {showEnvPicker && (
           <Select
@@ -114,11 +122,19 @@ function BotsIndexPage() {
               (inbox ? setSelectedEnv : setFilter)(envIds.find((id) => id === v) ?? null)
             }
           >
-            <SelectTrigger size="sm" className="w-auto max-w-48 min-w-0" aria-label="Environment">
-              <SelectValue>{activeEnv ? envLabel(activeEnv) : "All environments"}</SelectValue>
+            <SelectTrigger
+              size="sm"
+              className="w-auto max-w-48 min-w-0"
+              aria-label={gt({ context: "picks which computer the page shows" })`Environment`}
+            >
+              <SelectValue>{activeEnv ? envLabel(activeEnv) : gt`All environments`}</SelectValue>
             </SelectTrigger>
             <SelectPopup alignItemWithTrigger={false}>
-              {!inbox && <SelectItem value="">All environments</SelectItem>}
+              {!inbox && (
+                <SelectItem value="">
+                  <T>All environments</T>
+                </SelectItem>
+              )}
               {envIds.map((id) => {
                 const n = counts.get(id)?.needsYou ?? 0;
                 return (
@@ -143,11 +159,11 @@ function BotsIndexPage() {
             aria-pressed={panel.open}
             onClick={() => (panel.open ? panel.onClose() : panel.onTabChange(panel.activeTab))}
           >
-            <PanelRightIcon /> Panel
+            <PanelRightIcon /> <T context="button that opens the side panel">Panel</T>
           </Button>
         )}
         <Button size="xs" variant="outline" render={<Link to="/bots/setup" />}>
-          Setup
+          <T context="the page that builds a bot team">Setup</T>
         </Button>
       </WorkspacePageHeader>
       {!showHome && <JeonGuDetailsAnchor onChange={details.setAnchor} />}
@@ -174,12 +190,12 @@ function BotsIndexPage() {
           {pausedRuns.length > 0 && (
             <div
               role="region"
-              aria-label="Paused runs"
+              aria-label={gt`Paused runs`}
               className="flex max-h-24 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto border-b bg-warning/5 px-4 py-1.5 text-xs"
             >
-              <Badge variant="warning">{pausedRuns.length} paused</Badge>
+              <Badge variant="warning">{gt`${{ count: pausedRuns.length }} paused`}</Badge>
               <span className="text-muted-foreground">
-                Needs resume · {openQuestions} open questions
+                {gt`Needs resume · ${{ openQuestions }} open questions`}
               </span>
               {pausedRuns.map((r) => (
                 <Button
@@ -228,17 +244,19 @@ function BotsIndexPage() {
       ) : (
         <p className="p-6 text-sm text-muted-foreground">
           {awayOffline
-            ? `${envLabel(awayEnv)} is offline. ${envIds.length > 0 ? "Pick another connected environment above or wait for it to reconnect." : "This page fills in when it reconnects."}`
+            ? envIds.length > 0
+              ? gt`${{ name: envLabel(awayEnv) }} is offline. Pick another connected environment above or wait for it to reconnect.`
+              : gt`${{ name: envLabel(awayEnv) }} is offline. This page fills in when it reconnects.`
             : awayEnv && envIds.length > 0
-              ? `Workflows are off on ${envLabel(awayEnv)}. Pick another connected environment above.`
-              : (Home.computersNotice(computers) ?? (
-                  <>
+              ? gt`Workflows are off on ${{ name: envLabel(awayEnv) }}. Pick another connected environment above.`
+              : (Home.computersNotice(computers, m) ?? (
+                  <T>
                     Workflows are off on every connected computer. Turn them on in{" "}
                     <Link to="/settings/labs" hash="workflows-beta" className="underline">
                       Settings → Labs → Workflows
                     </Link>
                     .
-                  </>
+                  </T>
                 ))}
         </p>
       )}
