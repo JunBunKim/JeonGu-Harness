@@ -100,7 +100,7 @@ export function JeonGuModeControl({
       data-jeongu-mode-active={activeStop}
       data-jeongu-mode-oneshot-active={oneShot ? "true" : "false"}
       data-jeongu-mode-direct-pinned={directPinned ? "true" : "false"}
-      className="ms-1.5 flex shrink-0 items-center gap-1"
+      className="ms-1.5 flex shrink-0 items-center gap-1 @max-md/composer-surface:order-first @max-md/composer-surface:ms-0 @max-md/composer-surface:basis-full"
     >
       <ToggleGroup
         variant="segmented"
