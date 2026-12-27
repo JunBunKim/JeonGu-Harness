@@ -28,6 +28,7 @@ import {
   threadGroupHeadingsEqual,
   threadListRowsAreEqual,
   threadTitleActions,
+  type ThreadListActivityControls,
   type ThreadListItem,
 } from "./threadList.ts";
 
@@ -186,22 +187,19 @@ describe("Inbox and Working controls", () => {
   const layoutOf = (
     threads: ReadonlyArray<ThreadListItem["thread"]>,
     tracker: ReturnType<typeof createInboxReturnTracker>,
-    extra: Partial<Parameters<typeof buildThreadListItems>[0]> = {},
-  ) => {
-    const inbox = tracker.observe(threads);
-    return buildThreadListItems({
+    extra: Partial<Omit<Parameters<typeof buildThreadListItems>[0], "activityControls">> & {
+      activityControls?: Omit<ThreadListActivityControls, "inbox">;
+    } = {},
+  ) =>
+    buildThreadListItems({
       threads,
       environmentId: null,
       searchQuery: "",
       now: NOW,
       workingShelfEnabled: true,
-      isWorking: inbox.isWorking,
-      inboxReturnAt: inbox.returnedAt,
-      activityAt: inbox.activityAt,
-      activityControls: {},
       ...extra,
+      activityControls: { inbox: tracker.observe(threads), ...extra.activityControls },
     });
-  };
   const rowsOf = (layout: ReturnType<typeof layoutOf>) =>
     buildThreadListRowItems({ ...layout, pendingTasks: [] })
       .map((row) =>
@@ -215,6 +213,16 @@ describe("Inbox and Working controls", () => {
       )
       .join(" ");
   const keyOf = (id: string) => `${active!.environmentId}:${id}`;
+  const other = ProjectId.make("other-project");
+  const projectFolders = {
+    groups: [
+      { key: "main", memberProjectRefs: [active!] },
+      { key: "other", memberProjectRefs: [{ ...active!, projectId: other }] },
+      { key: "unused", memberProjectRefs: [] },
+    ],
+    collapsedKeys: new Set<string>(),
+    showAllKeys: new Set<string>(),
+  };
 
   it("lists loose and grouped threads by activity and hides only what a closed control covers", () => {
     vi.useFakeTimers({ now: Date.parse(at(9)) });
@@ -288,42 +296,31 @@ describe("Inbox and Working controls", () => {
     expect(looseRows()).toEqual(["done", "run"]);
     update(22, idle("run", 6, { ...moved, title: "Renamed", updatedAt: at(22) }));
     expect(looseRows()).toEqual(["done", "run"]);
+    // A synced move must not backdate the live finish in project folders.
+    update(22, idle("old", 20));
+    expect.soft(rowsOf(show({ projectFolders }))).toContain(" run old ");
+    // This request arrived after the move, but was asked before it.
+    update(22, running("run", 6, moved));
+    show();
+    update(22, idle("run", 6, { ...moved, hasPendingUserInput: true, pendingUserInputAt: at(18) }));
+    expect(looseRows()).toEqual(["done", "run"]);
     update(23, idle("run", 23, moved));
     expect(looseRows()).toEqual(["run", "done"]);
   });
 
   it("filters project folders before the preview and keeps the heading of an emptied one", () => {
-    const other = ProjectId.make("other-project");
     const threads = [
       running("run", 1),
       ...[2, 3, 4, 5, 6, 7, 8].map((minute) => idle(`idle-${minute}`, minute)),
       idle("other", 9, { projectId: other }),
     ];
-    const projectFolders = {
-      groups: [
-        { key: "main", memberProjectRefs: [active!] },
-        { key: "other", memberProjectRefs: [{ ...active!, projectId: other }] },
-        { key: "unused", memberProjectRefs: [] },
-      ],
-      collapsedKeys: new Set<string>(),
-      showAllKeys: new Set<string>(),
-    };
     const tracker = createInboxReturnTracker();
-    expect(
-      rowsOf(
-        layoutOf(threads, tracker, {
-          projectFolders,
-          activityControls: { workingExpanded: false },
-        }),
-      ),
-    ).toBe(
+    const show = (activityControls: Omit<ThreadListActivityControls, "inbox">) =>
+      rowsOf(layoutOf(threads, tracker, { projectFolders, activityControls }));
+    expect(show({ workingExpanded: false })).toBe(
       "(main+1) idle-8 idle-7 idle-6 idle-5 idle-4 idle-3 list-project-folder-more (other+0) other",
     );
-    expect(
-      rowsOf(
-        layoutOf(threads, tracker, { projectFolders, activityControls: { inboxExpanded: false } }),
-      ),
-    ).toBe("(main+0) run (other+0)");
+    expect(show({ inboxExpanded: false })).toBe("(main+0) run (other+0)");
   });
 });
 

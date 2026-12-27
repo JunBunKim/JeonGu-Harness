@@ -92,20 +92,11 @@ function computeInboxThreadSortKey(thread: InboxThreadInput, observedReturnAt?: 
     toSortableTimestamp(thread.latestRun?.requestedAt ?? undefined) ?? 0,
     toSortableTimestamp(thread.latestRun?.completedAt ?? undefined) ?? 0,
   );
-  return activityOrderKey(thread, Math.max(returnedAt, observedReturnAt ?? 0), observedReturnAt);
-}
-
-/** Sort key of a thread at `activityAt`, or at the place it was moved to since. */
-export function activityOrderKey(
-  thread: InboxThreadInput,
-  activityAt: number,
-  observedReturnAt: number | undefined,
-): string {
   // The tracker drops an observed return when it sees a later move, so one still here is newer
   // than the move. Comparing it to the stamp would mix two clocks.
   return (
-    (observedReturnAt === undefined ? arrangedInboxKey(thread, activityAt) : null) ??
-    activeOrderKeyAt(activityAt)
+    (observedReturnAt === undefined ? arrangedInboxKey(thread, returnedAt) : null) ??
+    activeOrderKeyAt(Math.max(returnedAt, observedReturnAt ?? 0))
   );
 }
 
@@ -196,7 +187,7 @@ function threadRequestAt(thread: ActivityThreadInput): number {
 const eventTimes = new WeakMap<ActivityThreadInput, number>();
 
 /** The newest send, finish, failure, request, creation or reopening the shell has a time for. */
-export function threadEventAt(thread: ActivityThreadInput): number {
+function threadEventAt(thread: ActivityThreadInput): number {
   const cached = eventTimes.get(thread);
   if (cached !== undefined) return cached;
   // Older servers omit the finish time, and the shell fills in `updatedAt`, which renames move.
@@ -288,14 +279,24 @@ interface InboxTrackState {
   endedAt: number | null;
   orderedAt: string | null;
   /** Newest activity seen: it outlives an answered request and the finish a new run replaces. */
-  activityAt: number;
+  activity: ThreadActivity;
   epoch: number;
 }
 
-interface InboxObservation {
+// A move is stamped on the server. Only untimestamped returns use observation order instead.
+type ThreadActivity = { at: number; eventAt: number; liveAfterMove: boolean };
+
+export interface InboxObservation {
   readonly isWorking: (thread: WorkingThreadInput & ThreadKeyInput) => boolean;
   readonly returnedAt: (thread: ThreadKeyInput) => number | undefined;
   readonly activityAt: (thread: ActivityThreadInput) => number;
+  readonly orderKey: (thread: ActivityThreadInput & InboxThreadInput) => string;
+}
+
+function activityOrderKey(thread: ActivityThreadInput & InboxThreadInput, seen?: ThreadActivity) {
+  const eventAt = Math.max(threadEventAt(thread), seen?.eventAt ?? 0);
+  const moved = seen?.liveAfterMove ? null : arrangedInboxKey(thread, eventAt);
+  return moved ?? activeOrderKeyAt(Math.max(eventAt, seen?.at ?? 0));
 }
 
 const EMPTY_INBOX_RETURNS: ReadonlyMap<string, number> = new Map();
@@ -310,7 +311,7 @@ export function createInboxReturnTracker() {
   let observeEpoch = 0;
   let lastObservedWorking: ReadonlyMap<string, boolean> | null = null;
   let lastObservedReturns: ReadonlyMap<string, number> | null = null;
-  let lastObservedActivity: ReadonlyMap<string, number> | null = null;
+  let lastObservedActivity: ReadonlyMap<string, ThreadActivity> | null = null;
   let lastObserved: InboxObservation | null = null;
   const now = () => {
     // oxlint-disable-next-line effecttsgo/global-date -- The grace deadline is wall-clock time shared by web and native clients.
@@ -340,7 +341,11 @@ export function createInboxReturnTracker() {
             state.working = false;
             const returnTime = state.pending.completedAt ?? at;
             returns.set(key, returnTime);
-            state.activityAt = Math.max(state.activityAt, returnTime);
+            state.activity = {
+              ...state.activity,
+              at: Math.max(state.activity.at, returnTime),
+              liveAfterMove: state.activity.liveAfterMove || state.pending.completedAt === null,
+            };
             state.pending = null;
           }
         }
@@ -377,6 +382,7 @@ export function createInboxReturnTracker() {
           isWorking: isThreadWorking,
           returnedAt: () => undefined,
           activityAt: threadEventAt,
+          orderKey: activityOrderKey,
         };
       }
       observeEpoch += 1;
@@ -458,11 +464,16 @@ export function createInboxReturnTracker() {
           }
         }
         const working = actual || (pending !== null && pending.deadline > at);
-        let activityAt = Math.max(previous?.activityAt ?? 0, threadEventAt(thread));
+        const seen = previous?.activity;
+        const eventAt = Math.max(seen?.eventAt ?? 0, threadEventAt(thread));
+        let activityAt = Math.max(seen?.at ?? 0, eventAt);
+        let liveAfterMove = seen?.liveAfterMove ?? false;
         if (previous?.working && !working) {
           const returnTime = completedAt ?? at;
-          // A request can arrive long after it was asked, such as after a reconnect.
-          activityAt = Math.max(activityAt, completedAt ?? (threadRequestAt(thread) || at));
+          if (completedAt === null && !threadRequestAt(thread)) {
+            activityAt = Math.max(activityAt, at);
+            liveAfterMove = true;
+          }
           if (returns.get(key) !== returnTime) {
             returns.set(key, returnTime);
             returnsChanged = true;
@@ -472,12 +483,15 @@ export function createInboxReturnTracker() {
         const orderedAt = thread.activeOrderAt ?? null;
         if (previous !== undefined && previous.orderedAt !== orderedAt) {
           if (returns.delete(key)) returnsChanged = true;
-          activityAt = Math.max(
-            threadEventAt(thread),
-            Math.min(activityAt, toSortableTimestamp(orderedAt ?? undefined) ?? Infinity),
-          );
+          liveAfterMove = false;
         }
-        if (previous?.activityAt !== activityAt) activityChanged = true;
+        const activity =
+          seen?.at === activityAt &&
+          seen.eventAt === eventAt &&
+          seen.liveAfterMove === liveAfterMove
+            ? seen
+            : { at: activityAt, eventAt, liveAfterMove };
+        if (seen !== activity) activityChanged = true;
         const nextPending = working ? pending : null;
         if (nextPending !== null && nextPending.deadline < nextDeadline) {
           nextDeadline = nextPending.deadline;
@@ -499,7 +513,7 @@ export function createInboxReturnTracker() {
             endedAtIso: completedAtIso,
             endedAt,
             orderedAt,
-            activityAt,
+            activity,
             epoch,
           });
         } else {
@@ -518,7 +532,7 @@ export function createInboxReturnTracker() {
           previous.endedAtIso = completedAtIso;
           previous.endedAt = endedAt;
           previous.orderedAt = orderedAt;
-          previous.activityAt = activityAt;
+          previous.activity = activity;
           previous.epoch = epoch;
         }
       }
@@ -553,7 +567,7 @@ export function createInboxReturnTracker() {
       const observedActivity =
         lastObservedActivity !== null && !activityChanged
           ? lastObservedActivity
-          : new Map(Array.from(states, ([key, state]) => [key, state.activityAt]));
+          : new Map(Array.from(states, ([key, state]) => [key, state.activity]));
       lastObservedWorking = observedWorking;
       lastObservedReturns = observedReturns;
       lastObservedActivity = observedActivity;
@@ -561,7 +575,8 @@ export function createInboxReturnTracker() {
         isWorking: (thread) => observedWorking.get(keyOf(thread)) ?? isThreadWorking(thread),
         returnedAt: (thread) => observedReturns.get(keyOf(thread)),
         activityAt: (thread) =>
-          Math.max(threadEventAt(thread), observedActivity.get(keyOf(thread)) ?? 0),
+          Math.max(threadEventAt(thread), observedActivity.get(keyOf(thread))?.at ?? 0),
+        orderKey: (thread) => activityOrderKey(thread, observedActivity.get(keyOf(thread))),
       };
       return lastObserved;
     },
@@ -569,6 +584,6 @@ export function createInboxReturnTracker() {
       states.get(keyOf(thread))?.working ?? isThreadWorking(thread),
     returnedAt: (thread: ThreadKeyInput) => returns.get(keyOf(thread)),
     activityAt: (thread: ActivityThreadInput) =>
-      Math.max(threadEventAt(thread), states.get(keyOf(thread))?.activityAt ?? 0),
+      Math.max(threadEventAt(thread), states.get(keyOf(thread))?.activity.at ?? 0),
   };
 }

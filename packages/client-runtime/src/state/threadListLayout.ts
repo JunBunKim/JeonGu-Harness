@@ -1288,7 +1288,7 @@ export function buildThreadListItems(input: {
   readonly projectFolders?: ThreadListProjectFolders | null;
   readonly isWorking?: (thread: EnvironmentThreadShell) => boolean;
   readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
-  /** Ranks rows by newest activity in project folders or under `activityControls`. */
+  /** Ranks project-folder rows by newest activity; without it they list by last send. */
   readonly activityAt?: (thread: EnvironmentThreadShell) => number;
   readonly snoozedShelfExpanded?: boolean;
   readonly settledShelfExpanded?: boolean;

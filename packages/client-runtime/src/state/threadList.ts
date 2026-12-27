@@ -12,12 +12,11 @@ import { threadKey as threadEntityKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
-  activityOrderKey,
+  type InboxObservation,
   isThreadWorking,
   sortInboxThreadsByReturn,
   sortThreadsByActivity,
   sortWorkingThreadsBySend,
-  threadEventAt,
 } from "./threadInbox.ts";
 import { resolveProjectFolderDot } from "./threadListLayout.ts";
 import {
@@ -213,6 +212,7 @@ export type PartitionableThread = Pick<
 
 /** The Inbox and Working buttons above the active threads. A control counts as open until closed. */
 export interface ThreadListActivityControls {
+  readonly inbox: InboxObservation;
   readonly inboxExpanded?: boolean | undefined;
   readonly workingExpanded?: boolean | undefined;
 }
@@ -244,7 +244,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly currentThreadKey?: string | null | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
-  /** With `sortActiveBySend` or `activityControls`, ranks by newest activity instead. */
+  /** With `sortActiveBySend`, ranks by newest activity instead. */
   readonly activityAt?: ((thread: T) => number) | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
   readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
@@ -379,8 +379,7 @@ function listActiveByActivity<T extends PartitionableThread>(
   controls: ThreadListActivityControls,
   input: PartitionThreadListInput<T>,
 ) {
-  const activityAt = input.activityAt ?? threadEventAt;
-  const working = new Set(active.filter(input.isWorking ?? isThreadWorking));
+  const working = new Set(active.filter(controls.inbox.isWorking));
   const inbox = active.filter((thread) => !working.has(thread));
   const passes = (thread: T) =>
     (working.has(thread) ? controls.workingExpanded : controls.inboxExpanded) !== false;
@@ -395,19 +394,14 @@ function listActiveByActivity<T extends PartitionableThread>(
     inboxNeedsAttention: resolveProjectFolderDot(inbox) === "attention",
   };
   if (input.sortActiveBySend) {
-    const activeThreads = sortThreadsByActivity(active, activityAt);
+    const activeThreads = sortThreadsByActivity(active, controls.inbox.activityAt);
     return {
       activeThreads,
       listedActiveThreads: activeThreads.filter(isListed),
       activity: { ...activity, orderKeys: null },
     };
   }
-  const orderKeys = new Map(
-    active.map((thread) => [
-      thread,
-      activityOrderKey(thread, activityAt(thread), input.inboxReturnAt?.(thread)),
-    ]),
-  );
+  const orderKeys = new Map(active.map((thread) => [thread, controls.inbox.orderKey(thread)]));
   if (current?.group && !passes(current)) {
     const groupId = current.group.id;
     const lead = sortThreadsByKey(
