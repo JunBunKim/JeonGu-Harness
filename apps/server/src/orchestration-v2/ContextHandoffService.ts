@@ -718,6 +718,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
             {
               ...message,
               runStatus: run.status,
+              ...(item.threadId === input.threadId ? { runOrdinal: run.ordinal } : {}),
               ...(usageLimitResume ? { usageLimitResume: true } : {}),
             },
           ];
