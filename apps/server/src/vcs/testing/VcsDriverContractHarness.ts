@@ -1,4 +1,4 @@
-import { assert, it, describe } from "@effect/vitest";
+import { assert, describe } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 
 import type { VcsDriverKind } from "@t3tools/contracts/vcs";
 import * as VcsDriver from "../VcsDriver.ts";
+import { it } from "../../testUtils/overlappingIt.ts";
 
 function normalizePathForComparison(value: string): string {
   return value.replaceAll("\\", "/");

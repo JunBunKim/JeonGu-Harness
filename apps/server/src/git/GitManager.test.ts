@@ -239,10 +239,10 @@ interface GitFixtureTemplates {
 
 // Built once and copied into each test. Tests that start together can each build one.
 const fixtureTemplates: Array<GitFixtureTemplates> = [];
+const templateDirectories: Array<string> = [];
 afterAll(() => {
-  for (const { repo, bareRemote } of fixtureTemplates) {
-    NodeFS.rmSync(repo, { recursive: true, force: true });
-    NodeFS.rmSync(bareRemote, { recursive: true, force: true });
+  for (const directory of templateDirectories) {
+    NodeFS.rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -252,6 +252,7 @@ const gitFixtureTemplates = Effect.gen(function* () {
   if (built !== undefined) return built;
   const fs = yield* FileSystem.FileSystem;
   const repo = yield* fs.makeTempDirectory({ prefix: "t3code-git-template-" });
+  templateDirectories.push(repo);
   // An empty template skips copying git's sample hooks into every test repository.
   yield* runGit(repo, ["init", "--initial-branch=main", "--template="]);
   yield* runGit(repo, ["config", "user.email", "test@example.com"]);
@@ -262,6 +263,7 @@ const gitFixtureTemplates = Effect.gen(function* () {
   yield* runGit(repo, ["add", "README.md"]);
   yield* runGit(repo, ["commit", "-m", "Initial commit"]);
   const bareRemote = yield* fs.makeTempDirectory({ prefix: "t3code-git-remote-template-" });
+  templateDirectories.push(bareRemote);
   yield* runGit(bareRemote, ["init", "--bare", "--template="]);
   yield* fs.makeDirectory(NodePath.join(bareRemote, "hooks"), { recursive: true });
   const templates = { repo, bareRemote };
