@@ -84,7 +84,7 @@ export function WorkflowChip(props: { readonly name: string }) {
   );
 }
 
-function RunRow(props: {
+export function RunRow(props: {
   readonly node: WorkflowRunNode;
   readonly onOpen: () => void;
   /** Null when the run has no subject, or one this device cannot open. */
