@@ -801,6 +801,7 @@ it.effect("stops plain reviews after two rounds, whatever their role, until the 
       yield* world.reviewerOf(yield* send(second));
       yield* world.answer(second, "Nothing changed.");
       assert.include(world.refusalOf(yield* ask("general")), limit);
+      assert.include(world.refusalOf(yield* send(first)), limit);
     }),
   ),
 );

@@ -1,9 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
+import { followUpRefusal } from "../jeongu/reviewRounds.ts";
 import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
 import { localTaskPrompt } from "./delegatedTaskModes.ts";
 import { assembleProposalReviewBrief } from "./proposalReviewBrief.ts";
@@ -80,6 +84,37 @@ it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
       const first = review("r1", blind, "VERDICT: REJECT");
       records = [first];
       assert.strictEqual((yield* gate(one)).code, "REVIEW_REJECTED");
+
+      // The gate reads the first answer only, so a message may not start the reviewer again.
+      const [parent, child] = [ThreadId.make("p"), ThreadId.make("r1")];
+      const task: OrchestrationV2Subagent = {
+        id: NodeId.make("task"),
+        threadId: parent,
+        runId: null,
+        parentNodeId: NodeId.make("root"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerThreadId: null,
+        childThreadId: child,
+        nativeTaskRef: null,
+        prompt: first.userText!,
+        title: null,
+        model: "gpt-6.3-astra",
+        status: "completed",
+        result: "No verdict yet.",
+        startedAt: DateTime.makeUnsafe(0),
+        completedAt: DateTime.makeUnsafe(1),
+        updatedAt: DateTime.makeUnsafe(1),
+      };
+      for (const [change, expected] of [
+        [{}, "Only the first answer"],
+        [{ status: "waiting", result: "VERDICT: ACCEPT" }, "still working"],
+      ] as const) {
+        const records = { subagents: [{ ...task, ...change }], messages: [] };
+        assert.include(followUpRefusal(parent, records, child), expected);
+      }
 
       const confirm = yield* assemble({ draftPath: second, priorDraftPath: draftPath });
       assert.include(confirm, "\n-Change one\n+Change two\n");

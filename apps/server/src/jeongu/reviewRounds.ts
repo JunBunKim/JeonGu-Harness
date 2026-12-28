@@ -9,18 +9,27 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { PLAIN_REVIEW_FORMAT, taskPrompt } from "../mcp/delegatedTaskModes.ts";
-import { parseVerdict } from "../orchestration-v2/ProposalGate.ts";
+import { parseVerdict, SERVER_BRIEF_HEADER_RE } from "../orchestration-v2/ProposalGate.ts";
 import { MAX_REVIEW_ROUNDS } from "./reviewTransfer.ts";
 
 type Tasks = ReadonlyArray<OrchestrationV2Subagent>;
-type Messages = ReadonlyArray<OrchestrationV2ConversationMessage>;
+type Prompted = Pick<OrchestrationV2Subagent, "prompt">;
+
+/** What the thread that asked for the reviews holds: its tasks, and its user messages. */
+interface ReviewRecords {
+  readonly subagents: Tasks;
+  readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+}
 
 const REVIEW_PROMPT_START = taskPrompt({ role: "review", task: "" });
 
-const isPlainReview = ({ prompt }: OrchestrationV2Subagent) => prompt.endsWith(PLAIN_REVIEW_FORMAT);
+export const isPlainReview = ({ prompt }: Prompted) => prompt.endsWith(PLAIN_REVIEW_FORMAT);
+
+const isProposalReview = ({ prompt }: Prompted) =>
+  /^PROPOSAL_SHA256: /mu.test(SERVER_BRIEF_HEADER_RE.exec(prompt)?.[1] ?? "");
 
 /** A review by its brief, for a child on a linked machine whose role is not recorded here. */
-export const isReviewTask = (task: OrchestrationV2Subagent) =>
+export const isReviewTask = (task: Prompted) =>
   task.prompt.startsWith(REVIEW_PROMPT_START) || isPlainReview(task);
 
 export const remoteChildKey = (child: {
@@ -50,7 +59,7 @@ export const standingTask = (tasks: Tasks) =>
   tasks.findLast(({ status }) => status === "completed");
 
 /** The tasks that still run or ended after the user last wrote in the thread. */
-function sinceUserWrote(threadId: ThreadId, messages: Messages, tasks: Tasks) {
+function sinceUserWrote(threadId: ThreadId, messages: ReviewRecords["messages"], tasks: Tasks) {
   const userWroteAt = messages.reduce(
     (latest, message) =>
       message.threadId === threadId &&
@@ -72,12 +81,14 @@ const isUnaccepted = (task: OrchestrationV2Subagent) => {
   return verdict === null ? task.status === "completed" : verdict !== "ACCEPT";
 };
 
-/** Why another plain review may not start. No slice names one, so the user's word resets them. */
+/**
+ * Why another plain review may not start. No slice names one, so the user's word resets them.
+ * `except` is a reviewer about to start again, whose own round must not count twice.
+ */
 export function plainReviewRefusal(
   threadId: ThreadId,
-  messages: Messages,
-  subagents: Tasks,
-  except: ThreadId | undefined,
+  { subagents, messages }: ReviewRecords,
+  except?: string,
 ): string | undefined {
   const spent = [...tasksByChild(threadId, subagents)].filter(([child, tasks]) => {
     if (child === except || !tasks.some(isPlainReview)) return false;
@@ -94,15 +105,20 @@ export function plainReviewRefusal(
 /** Why an agent's message may not start this reviewer again, or undefined when it may. */
 export function followUpRefusal(
   threadId: ThreadId,
-  messages: Messages,
-  tasks: Tasks,
+  records: ReviewRecords,
+  child: string,
 ): string | undefined {
-  const recent = sinceUserWrote(threadId, messages, tasks);
-  if (recent.some((task) => isActive(task) && task.result === null))
-    return "This reviewer is still working, so a message cannot start it again. Wait for its verdict.";
-  const unaccepted = recent.filter(isUnaccepted);
-  return unaccepted.length >= MAX_REVIEW_ROUNDS ||
+  const tasks = tasksByChild(threadId, records.subagents).get(child) ?? [];
+  if (tasks.some(isActive))
+    return "This reviewer is still working, so a message cannot start it again. Wait for it to finish, or cancel it.";
+  // The proposal gate reads a reviewer's first answer only, so a later one would be a round it misses.
+  if (tasks.some(isProposalReview))
+    return "Only the first answer of a proposal review counts, so a message cannot start it again. Ask for a new `proposalReview`.";
+  const unaccepted = sinceUserWrote(threadId, records.messages, tasks).filter(isUnaccepted);
+  if (
+    unaccepted.length >= MAX_REVIEW_ROUNDS ||
     unaccepted.some(({ result }) => parseVerdict(result) !== null)
-    ? "This review ended without an acceptance, so a message cannot start it again. Ask for a new review if a round is left, or take the open findings to the user. Once they reply in the thread that asked for it, this reviewer can go on."
-    : undefined;
+  )
+    return "This review ended without an acceptance, so a message cannot start it again. Ask for a new review if a round is left, or take the open findings to the user. Once they reply in the thread that asked for it, this reviewer can go on.";
+  return tasks.some(isPlainReview) ? plainReviewRefusal(threadId, records, child) : undefined;
 }

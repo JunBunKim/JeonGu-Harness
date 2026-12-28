@@ -250,12 +250,10 @@ const handlers = {
           const records = yield* threads
             .getThreadRecords(parentThreadId, ["subagents", "messages"], { messageRoles: ["user"] })
             .pipe(Effect.mapError(unavailable));
-          const rounds =
-            tasksByChild(parentThreadId, records.subagents).get(
-              remoteChildKey({ environmentId, threadId }),
-            ) ?? [];
-          if (!rounds.some(isReviewTask)) return;
-          const message = followUpRefusal(parentThreadId, records.messages, rounds);
+          const child = remoteChildKey({ environmentId, threadId });
+          const tasks = tasksByChild(parentThreadId, records.subagents).get(child) ?? [];
+          if (!tasks.some(isReviewTask)) return;
+          const message = followUpRefusal(parentThreadId, records, child);
           if (message !== undefined)
             return yield* new OrchestratorMcpFailure({ code: "thread_not_sendable", message });
         }),

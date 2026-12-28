@@ -183,7 +183,7 @@ import {
   shouldScheduleAutoRetitle,
 } from "../jeongu/autoRetitle.ts";
 import { getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
-import { followUpRefusal, tasksByChild } from "../jeongu/reviewRounds.ts";
+import { followUpRefusal, isPlainReview, plainReviewRefusal } from "../jeongu/reviewRounds.ts";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -437,9 +437,9 @@ export class OrchestratorSubagentThreadReadOnlyError extends Schema.TaggedError<
   }
 }
 
-/** An agent's message may not start this delegated reviewer again; `problem` says what may. */
-export class OrchestratorReviewerClosedError extends Schema.TaggedError<OrchestratorReviewerClosedError>()(
-  "OrchestratorReviewerClosedError",
+/** An agent may not start another round of review; `problem` says what may happen next. */
+export class OrchestratorReviewLimitError extends Schema.TaggedError<OrchestratorReviewLimitError>()(
+  "OrchestratorReviewLimitError",
   { commandId: CommandId, threadId: ThreadId, problem: Schema.String },
 ) {
   override get message(): string {
@@ -584,7 +584,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorCommandPreviouslyRejectedError,
   OrchestratorCommandIdConflictError,
   OrchestratorSubagentThreadReadOnlyError,
-  OrchestratorReviewerClosedError,
+  OrchestratorReviewLimitError,
   OrchestratorThreadMovedError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
@@ -12363,6 +12363,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  /** Read under the parent's lock, where new reviews and messages to old ones both start rounds. */
+  const readReviewRounds = (command: OrchestrationV2ServerCommand, parentThreadId: ThreadId) =>
+    projectionStore
+      .getThreadRecords(parentThreadId, ["subagents", "messages"], { messageRoles: ["user"] })
+      .pipe(mapDispatchError(command));
+
   const dispatchDelegatedTaskRequest = Effect.fn("orchestrationV2.dispatch.delegatedTaskRequest")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
@@ -12409,6 +12415,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: `Parent node ${command.parentNodeId} is not part of active run ${parentRun.id}.`,
         });
+      }
+      if (isPlainReview({ prompt: command.task })) {
+        const problem = plainReviewRefusal(
+          command.parentThreadId,
+          yield* readReviewRounds(command, command.parentThreadId),
+        );
+        if (problem !== undefined) {
+          return yield* new OrchestratorReviewLimitError({
+            commandId: command.commandId,
+            threadId: command.parentThreadId,
+            problem,
+          });
+        }
       }
 
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
@@ -12699,13 +12718,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
     )
       return;
-    const records = yield* projectionStore
-      .getThreadRecords(parentThreadId, ["subagents", "messages"], { messageRoles: ["user"] })
-      .pipe(mapDispatchError(command));
-    const rounds = tasksByChild(parentThreadId, records.subagents).get(command.threadId) ?? [];
-    const problem = followUpRefusal(parentThreadId, records.messages, rounds);
+    const problem = followUpRefusal(
+      parentThreadId,
+      yield* readReviewRounds(command, parentThreadId),
+      command.threadId,
+    );
     if (problem !== undefined) {
-      return yield* new OrchestratorReviewerClosedError({
+      return yield* new OrchestratorReviewLimitError({
         commandId: command.commandId,
         threadId: command.threadId,
         problem,
@@ -21135,7 +21154,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
             needsConsultationConsent(cause) ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
-            cause._tag === "OrchestratorReviewerClosedError" ||
+            cause._tag === "OrchestratorReviewLimitError" ||
             cause._tag === "OrchestratorOutdatedModelError"
           ) {
             return yield* cause;

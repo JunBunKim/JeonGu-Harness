@@ -3754,7 +3754,7 @@ const make = Effect.gen(function* () {
         });
         const { taskId } = yield* plainReview === undefined || isRetry
           ? delegate
-          : reviewHandoff.admitPlain({ threadId: scope.thread.threadId })(delegate);
+          : reviewHandoff.admitRemotePlain(scope.thread.threadId)(delegate);
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
@@ -4026,10 +4026,6 @@ const make = Effect.gen(function* () {
               'Git workspace reviews (`role: "review"`, or any task that asks for an ACCEPT or REJECT verdict) require structured `gitReview`, or `proposalReview` for a draft, instead of freeform `task`.',
             );
           }
-          admitReview = reviewHandoff.admitPlain({
-            threadId: scope.thread.threadId,
-            reviewThreadId: IdAllocator.derive.delegatedTaskThread({ commandId }),
-          });
         }
         dispatchedTask = localTaskPrompt({ task: input.task!, role: input.role });
       }
@@ -4076,10 +4072,12 @@ const make = Effect.gen(function* () {
                 ? error
                 : error._tag === "ThreadManagementProviderInstanceDisabledError"
                   ? threadManagementFailure(error)
-                  : failure(
-                      "orchestration_error",
-                      `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                    ),
+                  : error._tag === "OrchestratorReviewLimitError"
+                    ? failure("invalid_request", error.message)
+                    : failure(
+                        "orchestration_error",
+                        `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                      ),
             ),
           );
           const taskEvent = result.storedEvents.find(
@@ -4968,7 +4966,7 @@ const make = Effect.gen(function* () {
               ? threadManagementFailure(error)
               : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
                   error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
-                  error._tag === "OrchestratorReviewerClosedError"
+                  error._tag === "OrchestratorReviewLimitError"
                 ? failure("thread_not_sendable", error.message)
                 : failure(
                     "orchestration_error",

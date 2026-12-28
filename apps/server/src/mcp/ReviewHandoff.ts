@@ -88,12 +88,11 @@ export class ReviewHandoff extends Context.Service<
       /** The thread the review will run in, so a retry of the same call is not its own duplicate. */
       readonly reviewThreadId: ThreadId;
     }) => Effect.Effect<PreparedReview, OrchestratorMcpFailure>;
-    /** Runs the dispatch of a plain review unless the user has to step in first, one at a time. */
-    readonly admitPlain: (input: {
-      readonly threadId: ThreadId;
-      /** As in `prepare`. A review on a linked machine has no thread here. */
-      readonly reviewThreadId?: ThreadId;
-    }) => PreparedReview["admit"];
+    /**
+     * Sends a plain review to a linked machine unless the user has to step in first, one at a time.
+     * One here is checked by the orchestrator, which records this one only once it runs there.
+     */
+    readonly admitRemotePlain: (threadId: ThreadId) => PreparedReview["admit"];
     readonly handOver: (
       scope: McpInvocationScope,
       input: {
@@ -128,8 +127,8 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const sql = yield* SqlClient.SqlClient;
   const oneAtATime = yield* Semaphore.make(1);
-  // Its own lock: a dispatch to a linked machine holds it across the network.
-  const onePlainAtATime = yield* Semaphore.make(1);
+  // Its own lock, because it is held across the network.
+  const oneRemoteAtATime = yield* Semaphore.make(1);
 
   const stored = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
     effect.pipe(
@@ -310,15 +309,15 @@ const make = Effect.gen(function* () {
         admit: (dispatch) => oneAtATime.withPermits(1)(Effect.andThen(check, dispatch)),
       };
     }),
-    admitPlain: ({ threadId, reviewThreadId }) => {
+    admitRemotePlain: (threadId) => {
       const check = Effect.gen(function* () {
-        const { subagents, messages } = yield* threads
+        const records = yield* threads
           .getThreadRecords(threadId, ["subagents", "messages"], { messageRoles: ["user"] })
           .pipe(Effect.mapError(unavailable));
-        const refusal = plainReviewRefusal(threadId, messages, subagents, reviewThreadId);
+        const refusal = plainReviewRefusal(threadId, records);
         if (refusal !== undefined) return yield* refuse(refusal);
       });
-      return (dispatch) => onePlainAtATime.withPermits(1)(Effect.andThen(check, dispatch));
+      return (dispatch) => oneRemoteAtATime.withPermits(1)(Effect.andThen(check, dispatch));
     },
     handOver: Effect.fn("ReviewHandoff.handOver")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "t3_thread_transfer");
