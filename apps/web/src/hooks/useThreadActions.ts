@@ -34,6 +34,7 @@ import {
   navigateCapturedBotCheckoutReturn,
   type CapturedBotCheckout,
 } from "../components/jeongu/botCheckout";
+import { readChosenProject } from "../components/jeongu/projectScope";
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
@@ -551,13 +552,14 @@ export function useThreadActions() {
       opts.botCheckout !== undefined
         ? opts.botCheckout
         : captureAddressBotCheckout(router, projectRef);
+    const choose = !botCheckout && readChosenProject(router) !== undefined;
     const openNewThread = botCheckout
       ? () =>
           navigateCapturedBotCheckoutReturn(router, botCheckout, (ref, checkout) =>
             handleNewThread(ref, { scope: checkout.projectKey }),
           )
       : async () => {
-          await handleNewThread(readNewThreadProjectRef(projectRef));
+          await handleNewThread(readNewThreadProjectRef(projectRef), { choose });
         };
     let navigatedDuringArchive = false;
     // The missing-thread redirect can replace this entry before the reply arrives; any other
@@ -838,6 +840,7 @@ export function useThreadActions() {
     const shouldNavigateToFallback =
       currentRouteThreadRef?.threadId === threadRef.threadId &&
       currentRouteThreadRef.environmentId === threadRef.environmentId;
+    const chosenProject = botCheckout ? undefined : readChosenProject(router);
     const fallbackThreadId = getFallbackThreadIdAfterDelete({
       threads,
       deletedThreadId: threadRef.threadId,
@@ -926,9 +929,15 @@ export function useThreadActions() {
               params: buildThreadRouteParams(
                 scopeThreadRef(fallbackThread.environmentId, fallbackThread.id),
               ),
+              search: { scope: chosenProject },
               replace: true,
             })
-          : router.navigate({ to: "/", replace: true }));
+          : chosenProject === undefined
+            ? router.navigate({ to: "/", replace: true })
+            : handleNewThread(readNewThreadProjectRef(projectRef), {
+                choose: true,
+                replace: true,
+              }));
       });
     }
 

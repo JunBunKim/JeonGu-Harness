@@ -174,6 +174,7 @@ import {
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { readBotNewThreadTarget, readMovedDraftSearch } from "./jeongu/botCheckout";
 import { useActiveScope } from "./jeongu/useProjectScope";
+import { resolveScopedNewThreadProjectRef } from "./Sidebar.logic";
 import {
   appendBrowsePathSegment,
   findProjectByPath,
@@ -1635,9 +1636,13 @@ function OpenCommandPaletteDialog(props: {
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
 
   if (projects.length > 0) {
+    const chosenGroup =
+      activeScope.kind === "project"
+        ? projectGroups.find((group) => group.projectKey === activeScope.projectKey)
+        : undefined;
     const activeProjectTitle =
       activeScope.kind === "project"
-        ? projectGroups.find((group) => group.projectKey === activeScope.projectKey)?.displayName
+        ? chosenGroup?.displayName
         : (projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
           currentProject?.title);
 
@@ -1662,6 +1667,15 @@ function OpenCommandPaletteDialog(props: {
           if (botTarget) {
             const { projectKey, projectRef } = botTarget;
             if (projectRef) await handleNewThread(projectRef, { scope: projectKey });
+            return;
+          }
+          const chosenRef = resolveScopedNewThreadProjectRef({
+            shiftKey: false,
+            scopedProjectGroups: chosenGroup ? [chosenGroup] : [],
+            viewed: activeThread ?? activeDraftThread,
+          });
+          if (chosenRef) {
+            await handleNewThread(readNewThreadProjectRef(chosenRef));
             return;
           }
           await startNewThreadFromContext({

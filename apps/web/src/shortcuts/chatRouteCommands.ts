@@ -10,6 +10,7 @@ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { dispatchPreviewAction, type PreviewAction } from "../components/preview/previewActionBus";
 import { readBotNewThreadTarget } from "../components/jeongu/botCheckout";
+import { readChosenProject } from "../components/jeongu/projectScope";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { isBrowserSurfaceFocused, isPanelFindAvailable } from "../lib/previewFocus";
 import {
@@ -183,12 +184,16 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       "chat.new": keepInBotProject((event) => {
         const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys } =
           useUiStateStore.getState();
-        const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
+        // The sidebar's own filters are set aside while a project is chosen.
+        const chosenProject = readChosenProject(router);
+        const excludedEnvironmentIds = new Set(
+          chosenProject === undefined ? sidebarExcludedEnvironmentIds : [],
+        );
         const groups = readProjectGroups(excludedEnvironmentIds);
         const settings = getClientSettings();
         const scopeKeys = resolveSidebarProjectScopeKeys({
           groups,
-          keys: sidebarProjectScopeKeys,
+          keys: chosenProject === undefined ? sidebarProjectScopeKeys : [chosenProject],
           settings: selectProjectGroupingSettings(settings),
         });
         const { activeThread, activeDraftThread } = readThreadContext();
@@ -199,7 +204,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
           scopedProjectGroups:
             hasEnvironmentFilter && visibleGroups.length === 1
               ? visibleGroups
-              : settings.boringSidebarEnabled
+              : settings.boringSidebarEnabled && chosenProject === undefined
                 ? []
                 : visibleGroups.filter((group) => scopeKeys.includes(group.projectKey)),
           viewed: activeThread ?? activeDraftThread,
