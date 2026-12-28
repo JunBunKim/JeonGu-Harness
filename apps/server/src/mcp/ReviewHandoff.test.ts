@@ -229,16 +229,28 @@ const makeWorld = Effect.fn("makeWorld")(function* (
   const reviewerOf = (result: McpSchema.CallToolResult) =>
     worker.drain().pipe(Effect.as(succeed<{ childThreadId: ThreadId }>(result).childThreadId));
 
-  /** Ends the reviewer's turn with this answer and waits until its task records it. */
+  const answered = new Set<ProviderTurnId>();
+  const turnIdOf = ({ turn }: McpToolkitSupport.ScriptedStartedTurn) =>
+    ProviderTurnId.make(`provider-turn:${turn.attemptId}`);
+  /** Ends the reviewer's next turn with this answer and waits until its task records it. */
   const answer = Effect.fn("answer")(function* (reviewThreadId: ThreadId, text: string) {
+    const isNext = (id: ProviderTurnId) =>
+      !answered.has(id) &&
+      turns.some((started) => started.turn.threadId === reviewThreadId && turnIdOf(started) === id);
     yield* orchestrator.streamStoredEventsFrom({ threadId: reviewThreadId }).pipe(
       Stream.filter(
-        ({ event }) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ({ event }) =>
+          event.type === "provider-turn.updated" &&
+          event.payload.status === "running" &&
+          isNext(event.payload.id),
       ),
       Stream.take(1),
       Stream.runDrain,
     );
-    const { turn, events } = turns.find((started) => started.turn.threadId === reviewThreadId)!;
+    const next = turns.find((started) => isNext(turnIdOf(started)))!;
+    const { turn, events } = next;
+    const providerTurnId = turnIdOf(next);
+    answered.add(providerTurnId);
     const afterSequence = yield* eventSink.latestSequence();
     const recorded = yield* eventSink.stream({ afterSequence }).pipe(
       Stream.map((stored): OrchestrationV2DomainEvent => stored.event),
@@ -253,13 +265,12 @@ const makeWorld = Effect.fn("makeWorld")(function* (
       Effect.forkScoped,
     );
     const now = yield* DateTime.now;
-    const providerTurnId = ProviderTurnId.make(`provider-turn:${turn.attemptId}`);
     yield* Queue.offerAll(events, [
       {
         type: "turn_item.updated",
         driver,
         turnItem: {
-          id: TurnItemId.make(`answer:${reviewThreadId}`),
+          id: TurnItemId.make(`answer:${providerTurnId}`),
           threadId: reviewThreadId,
           runId: turn.runId,
           nodeId: turn.rootNodeId,
@@ -274,7 +285,7 @@ const makeWorld = Effect.fn("makeWorld")(function* (
           completedAt: now,
           updatedAt: now,
           type: "assistant_message",
-          messageId: MessageId.make(`answer:${reviewThreadId}`),
+          messageId: MessageId.make(`answer:${providerTurnId}`),
           text,
           streaming: false,
         },
@@ -644,7 +655,14 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       const first = yield* world.reviewerOf(started!);
       const { finishLinePath } = both[0] === started ? review : { finishLinePath: copy };
       const own = { ...review, finishLinePath };
+      const send = (threadId: ThreadId) =>
+        world.call(coordinator, "t3_thread_send", { threadId, message: "Check it again." });
+      const closed = "a message cannot start it again";
+      // A reviewer that gave no verdict can be asked for it, and what it then says is the round's.
+      yield* world.answer(first, "The checkout was locked.");
+      yield* world.reviewerOf(yield* send(first));
       yield* world.answer(first, "The guard is missing.\n\nVERDICT: REJECT");
+      assert.include(world.refusalOf(yield* send(first)), closed);
       assert.include(world.refusalOf(yield* world.request(coordinator, own)), "request round 2");
       const second = { ...own, round: 2, priorReview: first };
       const reviewer = yield* world.reviewerOf(yield* world.request(coordinator, second));
@@ -653,11 +671,8 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
         world.refusalOf(yield* world.request(coordinator, second)),
         "Both review rounds",
       );
-      const thirdRound = { threadId: reviewer, message: "I fixed it. Check again." };
-      assert.include(
-        world.refusalOf(yield* world.call(coordinator, "t3_thread_send", thirdRound)),
-        "Take the open findings to the user",
-      );
+      for (const spent of [first, reviewer])
+        assert.include(world.refusalOf(yield* send(spent)), closed);
       const plain = { role: "general", task: "Check my fix and return ACCEPT or REJECT." };
       assert.include(
         world.refusalOf(yield* world.call(coordinator, "delegate_task", plain)),
@@ -749,6 +764,9 @@ it.effect("stops plain reviews after two rounds, whatever their role, until the 
       const verdict = "Check the file and return ACCEPT or REJECT.";
       const ask = (role: string, task = verdict) =>
         world.call(author, "delegate_task", { role, task });
+      const send = (threadId: ThreadId, mode: string) =>
+        world.call(author, "t3_thread_send", { threadId, mode, message: "Check it again." });
+      const closed = "a message cannot start it again";
 
       const first = yield* world.reviewerOf(yield* ask("general"));
       const { thread } = yield* world.orchestrator.getThreadProjection(first);
@@ -757,12 +775,13 @@ it.effect("stops plain reviews after two rounds, whatever their role, until the 
       const second = yield* world.reviewerOf(yield* ask("review", "Check the file again."));
       const limit = "Take the open findings to the user";
       assert.include(world.refusalOf(yield* ask("research")), limit);
+      assert.include(world.refusalOf(yield* send(first, "auto")), closed);
+      assert.include(world.refusalOf(yield* send(second, "queue")), "still working");
       yield* world.answer(second, "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES");
 
       for (const role of ["general", "review", "research"])
         assert.include(world.refusalOf(yield* ask(role)), limit);
-      const again = { threadId: second, message: "I fixed it. Check again." };
-      assert.include(world.refusalOf(yield* world.call(author, "t3_thread_send", again)), limit);
+      assert.include(world.refusalOf(yield* send(second, "auto")), closed);
       world.succeed(yield* ask("implementation", "Make the gate print ACCEPT or REJECT."));
       world.succeed(yield* ask("general", "Summarize the file."));
 
@@ -778,6 +797,7 @@ it.effect("stops plain reviews after two rounds, whatever their role, until the 
         ...byUser,
       });
       world.succeed(yield* ask("general"));
+      world.succeed(yield* send(second, "auto"));
     }),
   ),
 );

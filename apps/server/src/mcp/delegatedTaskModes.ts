@@ -11,7 +11,7 @@ import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/session
 import { SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
-import { reviewIdentityText } from "../orchestration-v2/ProposalGate.ts";
+import { normalizeText, reviewIdentityText } from "../orchestration-v2/ProposalGate.ts";
 
 /** How much a runtime mode allows, narrowest first. */
 export function runtimeModeRank(mode: RuntimeMode): number {
@@ -165,7 +165,7 @@ const PROPOSAL_REVIEW_HEADER_RE = /^[ \t]*PROPOSAL_SHA256:[ \t]*[0-9a-f]{64}[ \t
 const BUILD_REVIEW_HEADER_RE =
   /^[ \t]*(?:PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
 
-/** Ends every review sent as plain text, which is how `ReviewHandoff` finds its rounds again. */
+/** Ends every review sent as plain text, which is how `reviewRounds` finds it again. */
 export const PLAIN_REVIEW_FORMAT = `Decision format: end, after a blank line and outside any code fence, with exactly one of these lines:
 VERDICT: ACCEPT
 VERDICT: ACCEPT WITH CHANGES
@@ -176,10 +176,9 @@ VERDICT: REJECT`;
  * quotes the same words, so `implementation` is exempt. A hash-bound brief has a gate of its own.
  */
 export function asPlainReview(input: OrchestratorMcpDelegateTaskInput) {
-  const task = input.task?.replace(/^\ufeff+/u, "");
+  if (input.task === undefined || input.role === "implementation") return undefined;
+  const task = normalizeText(input.task);
   if (
-    task === undefined ||
-    input.role === "implementation" ||
     PROPOSAL_REVIEW_HEADER_RE.test(task) ||
     BUILD_REVIEW_HEADER_RE.test(task) ||
     (input.role !== "review" && !(/\bACCEPT\b/u.test(task) && /\bREJECT\b/u.test(task)))

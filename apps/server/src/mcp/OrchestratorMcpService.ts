@@ -375,6 +375,7 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
         `${error.message} Send with mode: "auto" or "queue" to start a new turn there.`,
       );
     case "ThreadManagementRunOutputRejectedError":
+    case "ThreadManagementReviewerClosedError":
       return failure("invalid_request", error.message);
     case "ThreadManagementThreadNotInterruptibleError":
       return failure("thread_not_interruptible", error.message);
@@ -3745,16 +3746,16 @@ const make = Effect.gen(function* () {
           (yield* threadManagement.hasReceipt(
             RemoteDelegation.delegateCommandId(scope, clientRequestId),
           ));
-        if (plainReview !== undefined && !isRetry) {
-          yield* reviewHandoff.checkPlain({ threadId: scope.thread.threadId });
-        }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId } = yield* remoteDelegation.delegate(scope, {
+        const delegate = remoteDelegation.delegate(scope, {
           ...input,
           task: input.task!,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
+        const { taskId } = yield* plainReview === undefined || isRetry
+          ? delegate
+          : reviewHandoff.admitPlain({ threadId: scope.thread.threadId })(delegate);
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
@@ -4939,19 +4940,14 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
-      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
-      const { delegatedRole, parentThreadId } = target.thread.lineage;
-      if (
-        delegatedRole === "review" &&
-        parentThreadId !== null &&
-        !(yield* threadManagement.hasReceipt(commandId))
-      ) {
-        yield* reviewHandoff.checkPlain({ threadId: parentThreadId, followUpTo: target.thread.id });
-      }
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId,
+          commandId: stableCommandId({
+            scope,
+            requestKey: key,
+            operation: "thread-send",
+          }),
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.

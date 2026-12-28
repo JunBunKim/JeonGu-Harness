@@ -11,7 +11,6 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -35,10 +34,10 @@ import {
   reviewRoundRefusal,
   transferMismatch,
 } from "../jeongu/reviewTransfer.ts";
+import { plainReviewRefusal, standingTask, tasksByChild } from "../jeongu/reviewRounds.ts";
 import { parseVerdict } from "../orchestration-v2/ProposalGate.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { PLAIN_REVIEW_FORMAT } from "./delegatedTaskModes.ts";
 import {
   assembleGitReviewBrief,
   isAncestorCommit,
@@ -77,15 +76,6 @@ export interface PreparedReview {
   ) => Effect.Effect<A, E | OrchestratorMcpFailure, R>;
 }
 
-interface PlainReviewRound {
-  /** The thread that asked for the review. */
-  readonly threadId: ThreadId;
-  /** The thread a new review will run in, as in `prepare`. */
-  readonly reviewThreadId?: ThreadId;
-  /** The reviewer that a message would start again. */
-  readonly followUpTo?: ThreadId;
-}
-
 export class ReviewHandoff extends Context.Service<
   ReviewHandoff,
   {
@@ -98,10 +88,12 @@ export class ReviewHandoff extends Context.Service<
       /** The thread the review will run in, so a retry of the same call is not its own duplicate. */
       readonly reviewThreadId: ThreadId;
     }) => Effect.Effect<PreparedReview, OrchestratorMcpFailure>;
-    /** Refuses another plain review, or follow-up to a reviewer, once the user has to step in. */
-    readonly checkPlain: (input: PlainReviewRound) => Effect.Effect<void, OrchestratorMcpFailure>;
-    /** Runs the dispatch of a plain review if `checkPlain` allows it, one at a time. */
-    readonly admitPlain: (input: PlainReviewRound) => PreparedReview["admit"];
+    /** Runs the dispatch of a plain review unless the user has to step in first, one at a time. */
+    readonly admitPlain: (input: {
+      readonly threadId: ThreadId;
+      /** As in `prepare`. A review on a linked machine has no thread here. */
+      readonly reviewThreadId?: ThreadId;
+    }) => PreparedReview["admit"];
     readonly handOver: (
       scope: McpInvocationScope,
       input: {
@@ -136,6 +128,8 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const sql = yield* SqlClient.SqlClient;
   const oneAtATime = yield* Semaphore.make(1);
+  // Its own lock: a dispatch to a linked machine holds it across the network.
+  const onePlainAtATime = yield* Semaphore.make(1);
 
   const stored = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
     effect.pipe(
@@ -214,21 +208,18 @@ const make = Effect.gen(function* () {
         transfers.set(past.id, past);
         holders.add(past.originThreadId).add(past.fromThreadId).add(past.toThreadId);
       }
-      for (const task of yield* readTasks(holder)) {
-        if (task.origin !== "app_owned" || task.childThreadId === null) continue;
-        const brief = readServerReviewBrief(task.prompt);
-        if (brief === undefined || !(yield* overlaps(brief))) continue;
-        const active = isOrchestrationV2WorkActive(task.status);
-        const verdict = parseVerdict(task.result);
+      for (const tasks of tasksByChild(holder, yield* readTasks(holder)).values()) {
+        const brief = tasks.map(({ prompt }) => readServerReviewBrief(prompt)).find(Boolean);
         // An interrupted reviewer that gave no verdict spends no round.
-        if (!active && task.status !== "completed" && verdict === null) continue;
+        const standing = standingTask(tasks);
+        if (brief === undefined || !standing?.childThreadId || !(yield* overlaps(brief))) continue;
         attempts.push({
-          reviewThreadId: task.childThreadId,
+          reviewThreadId: standing.childThreadId,
           sameSlice: brief.baseSha === review.baseSha && isSameSlice(brief, review),
           round: brief.round,
           headSha: brief.headSha,
-          active,
-          verdict,
+          active: isOrchestrationV2WorkActive(standing.status),
+          verdict: parseVerdict(standing.result),
         });
       }
     }
@@ -236,49 +227,6 @@ const make = Effect.gen(function* () {
       attempts,
       transfers: [...transfers.values()].toSorted((left, right) => left.id - right.id),
     } satisfies ReviewHistory;
-  });
-
-  /** No slice names a plain review, so its rounds count from the user's last message instead. */
-  const checkPlain = Effect.fn("ReviewHandoff.checkPlain")(function* (input: PlainReviewRound) {
-    const { threadId, reviewThreadId, followUpTo } = input;
-    const { subagents, messages } = yield* threads
-      .getThreadRecords(threadId, ["subagents", "messages"], { messageRoles: ["user"] })
-      .pipe(Effect.mapError(unavailable));
-    const tasks = subagents.filter(
-      (task) => task.threadId === threadId && task.origin === "app_owned",
-    );
-    const reviewerOf = (task: (typeof tasks)[number]) => task.childThreadId ?? task.id;
-    const plain = new Set<string>(
-      tasks.filter(({ prompt }) => prompt.endsWith(PLAIN_REVIEW_FORMAT)).map(reviewerOf),
-    );
-    const counted =
-      followUpTo === undefined || plain.has(followUpTo) ? plain : new Set<string>([followUpTo]);
-    const userWroteAt = Math.max(
-      0,
-      ...messages
-        .filter(
-          (message) =>
-            message.threadId === threadId &&
-            message.createdBy === "user" &&
-            message.scheduledTaskId === undefined,
-        )
-        .map(({ createdAt }) => DateTime.toEpochMillis(createdAt)),
-    );
-    const rounds = tasks.flatMap((task) => {
-      const reviewer = reviewerOf(task);
-      if (!counted.has(reviewer) || reviewer === reviewThreadId) return [];
-      // A message to a running reviewer joins its round.
-      if (isOrchestrationV2WorkActive(task.status)) return followUpTo === undefined ? [1] : [];
-      const verdict = parseVerdict(task.result);
-      if (verdict === "ACCEPT" || (verdict === null && task.status !== "completed")) return [];
-      if (task.completedAt !== null && DateTime.toEpochMillis(task.completedAt) < userWroteAt)
-        return [];
-      return [verdict === null ? 1 : (readServerReviewBrief(task.prompt)?.round ?? 1)];
-    });
-    if (Math.max(rounds.length, ...rounds) >= MAX_REVIEW_ROUNDS)
-      return yield* refuse(
-        "Two reviews since the user last wrote in this thread were not accepted or are still running, which is the limit whatever their role. Take the open findings to the user. The next round can start once they reply here.",
-      );
   });
 
   const readProject = (projectId: ProjectId) =>
@@ -362,9 +310,16 @@ const make = Effect.gen(function* () {
         admit: (dispatch) => oneAtATime.withPermits(1)(Effect.andThen(check, dispatch)),
       };
     }),
-    checkPlain,
-    admitPlain: (input) => (dispatch) =>
-      oneAtATime.withPermits(1)(Effect.andThen(checkPlain(input), dispatch)),
+    admitPlain: ({ threadId, reviewThreadId }) => {
+      const check = Effect.gen(function* () {
+        const records = yield* threads
+          .getThreadRecords(threadId, ["subagents", "messages"], { messageRoles: ["user"] })
+          .pipe(Effect.mapError(unavailable));
+        const refusal = plainReviewRefusal(threadId, records, reviewThreadId);
+        if (refusal !== undefined) return yield* refuse(refusal);
+      });
+      return (dispatch) => onePlainAtATime.withPermits(1)(Effect.andThen(check, dispatch));
+    },
     handOver: Effect.fn("ReviewHandoff.handOver")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "t3_thread_transfer");
       const [caller, target] = yield* Effect.all([

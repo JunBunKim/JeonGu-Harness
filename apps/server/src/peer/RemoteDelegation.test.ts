@@ -2947,7 +2947,7 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       );
 
       // A reply longer than one read, then a later run's reply on the same thread.
-      const long = "x".repeat(45_000);
+      const long = `${"x".repeat(45_000)}\n\nVERDICT: REJECT`;
       yield* Ref.set(thread.reply, long);
       yield* Ref.set(thread.laterReply, "Someone else asked a follow-up.");
       yield* Ref.set(thread.executedModel, "gpt-5.4-mini");
@@ -2967,6 +2967,14 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       const waits = yield* Ref.get(thread.waitedFor);
       expect(waits.length).toBeGreaterThan(0);
       expect(waits.every((runId) => runId === boxRunId)).toBe(true);
+
+      // Only this side knows the review was not accepted, so it stops the send before the box.
+      const again = yield* a.call("t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: yield* Ref.get(thread.launched),
+        message: "Check it again.",
+      });
+      expect(JSON.stringify(again.content)).toContain("a message cannot start it again");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
