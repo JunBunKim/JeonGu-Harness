@@ -77,6 +77,11 @@ const isAccepted = ({ result, outstandingWork }: OrchestrationV2Subagent) =>
   parseVerdict(result) === "ACCEPT" &&
   (outstandingWork === undefined || outstandingWork.state === "completed");
 
+/** What settles a review: its last verdict, or without one the last answer it finished with. */
+const answerOf = (tasks: Tasks) =>
+  tasks.findLast(({ result }) => parseVerdict(result) !== null) ??
+  tasks.findLast(({ status, result }) => status === "completed" && !!result?.trim());
+
 type Commits = Pick<ReviewTarget, "checkout" | "baseSha">;
 const loopOfCommits = ({ checkout, baseSha }: Commits) =>
   `${normalizeWorkspacePath(checkout) ?? checkout}|${baseSha}`;
@@ -125,9 +130,9 @@ export function nextReviewRound(
   if (reviews.some((tasks) => tasks.some(isActive)))
     return "Another review of this is still running. Read its result, or cancel it, before you start the next.";
   // A review that ended without an answer was no round.
-  const answered = reviews.filter((tasks) => standingTask(tasks) !== undefined);
+  const answered = reviews.filter((tasks) => answerOf(tasks) !== undefined);
   const last = answered.at(-1);
-  const answer = last && standingTask(last);
+  const answer = last && answerOf(last);
   const round = last && roundOf(threadId, messages, last);
   if (
     answer === undefined ||
@@ -143,22 +148,27 @@ export function nextReviewRound(
   return { inARow: round.inARow + 1, sinceRethink: isNew ? 1 : round.sinceRethink + 1 };
 }
 
+/** Whether a recorded answer ends with what `reviewNotice` adds, which its own thread lacks. */
+export const carriesReviewNotice = (result: string | null): boolean =>
+  result !== null && (result.includes(RETHINK_FIRST) || result.includes(TAKE_TO_USER));
+
 /** What a review's answer has to tell the agent that asked for it. */
 export function reviewNotice(
   threadId: ThreadId,
   { subagents, messages }: ReviewRecords,
   answered: OrchestrationV2Subagent,
 ): string | undefined {
-  const review = tasksByChild(threadId, subagents).get(answered.childThreadId);
+  const review = tasksByChild(threadId, subagents)
+    .get(answered.childThreadId)
+    ?.map((task) => (task.id === answered.id ? answered : task));
   const loop = review?.[0] && loopOf(review[0]);
-  const verdict = parseVerdict(answered.result);
   if (
     review === undefined ||
     loop === undefined ||
     reviewsOf(threadId, subagents, loop).at(-1)?.[0]?.id !== review[0]?.id ||
-    verdict === null ||
+    answerOf(review)?.id !== answered.id ||
     isAccepted(answered) ||
-    (verdict === "ACCEPT" && answered.outstandingWork?.state === "pending")
+    (parseVerdict(answered.result) === "ACCEPT" && answered.outstandingWork?.state === "pending")
   )
     return undefined;
   const { inARow, sinceRethink } = roundOf(threadId, messages, review) ?? FIRST;

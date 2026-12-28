@@ -863,6 +863,11 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
         assert.include(world.refusalOf(yield* send(second, startsTurn)), "still working");
       yield* world.answer(second, "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES");
       assert.include(yield* world.resultOf(author, second), rethink);
+      // The reviewer's own thread lacks the instruction, so reading it there delivers nothing.
+      world.succeed(yield* world.call(author, "t3_thread_read", { threadId: second, limit: 20 }));
+      const { subagents } = yield* world.orchestrator.getThreadProjection(author);
+      const { completionDelivery } = subagents.find((task) => task.childThreadId === second)!;
+      assert.notEqual(completionDelivery?.state, "acknowledged");
 
       for (const role of ["general", "review", "research"])
         assert.include(world.refusalOf(yield* ask(role)), rethink);
@@ -893,7 +898,10 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
       yield* world.userWrites(stated);
       assert.include(world.refusalOf(yield* ask("general")), "still running");
       yield* world.answer(stated, "Still broken.\n\nVERDICT: REJECT");
-      assert.include(yield* reject(yield* ask("general")), rethink);
+      // An answer without a verdict is not an acceptance, and says so like any other.
+      const mute = yield* world.reviewerOf(yield* ask("general"));
+      yield* world.answer(mute, "Please move the guard.");
+      assert.include(yield* world.resultOf(author, mute), rethink);
     }),
   ),
 );

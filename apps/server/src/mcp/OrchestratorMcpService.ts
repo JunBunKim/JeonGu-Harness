@@ -113,6 +113,7 @@ import {
   inheritRolePolicyForChild,
   WorkflowRolePolicyStore,
 } from "../jeongu/workflowRolePolicy.ts";
+import { carriesReviewNotice } from "../jeongu/reviewRounds.ts";
 import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
@@ -967,7 +968,8 @@ function pageIncludesTerminalTaskResult(input: {
   >;
 }): boolean {
   const transfer = taskResultTransfer(input.parentThreadId, input.target, input.task);
-  if (transfer === undefined) return false;
+  // The page shows the child's own words, so it never shows what the record adds for its parent.
+  if (transfer === undefined || carriesReviewNotice(input.task.result)) return false;
   const run =
     transfer.sourcePoint.runId === undefined
       ? delegatedTaskRun(input.target, input.task)
@@ -2552,12 +2554,16 @@ const make = Effect.gen(function* () {
           : delegatedTaskAwaitsWork(followupRuns, childControls)
             ? "waiting_for_children"
             : "result_available";
+    // A review's answer may call for a rethink, which only its record in this thread says.
+    const isUnrecordedReview =
+      task.reviewRound !== undefined && isOrchestrationV2WorkActive(task.status);
     const heldForRestart =
       task.result === null &&
       taskWorkState === "result_available" &&
-      (yield* threadManagement
-        .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
-        .pipe(Effect.mapError(threadManagementFailure)));
+      (isUnrecordedReview ||
+        (yield* threadManagement
+          .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
+          .pipe(Effect.mapError(threadManagementFailure))));
     const recoveredQuestion =
       taskResultRun !== undefined &&
       (yield* threadManagement
