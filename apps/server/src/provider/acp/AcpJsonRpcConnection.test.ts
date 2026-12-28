@@ -193,6 +193,75 @@ describe("AcpSessionRuntime", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("revalidates beforeDispatch when a queued prompt reaches dispatch", () =>
+    Effect.gen(function* () {
+      const toolStarted = yield* Deferred.make<void>();
+      const cancelReceived = yield* Deferred.make<void>();
+      const blocked = new EffectAcpErrors.AcpTransportError({
+        detail: "Blocked before dispatch.",
+        cause: undefined,
+      });
+      let allowed = true;
+      let promptRequests = 0;
+      const runtime = yield* AcpSessionRuntime.make({
+        ...mockRuntimeOptions,
+        spawn: {
+          ...mockRuntimeOptions.spawn,
+          env: { T3_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL: "1" },
+        },
+        cancelBehavior: "wait-for-prompt",
+        beforeDispatch: Effect.suspend(() => (allowed ? Effect.void : Effect.fail(blocked))),
+        requestLogger: (event) =>
+          Effect.sync(() => {
+            if (event.method === "session/prompt" && event.status === "started")
+              promptRequests += 1;
+          }),
+      });
+      yield* runtime.getEvents().pipe(
+        Stream.runForEach((event) =>
+          event._tag === "EventStreamBarrier"
+            ? Deferred.succeed(event.acknowledge, undefined)
+            : Effect.void,
+        ),
+        Effect.forkChild,
+      );
+      yield* runtime.handleSessionUpdate(({ update }) => {
+        if (update.sessionUpdate === "tool_call_update" && update.status === "in_progress") {
+          return Deferred.succeed(toolStarted, undefined).pipe(Effect.asVoid);
+        }
+        if (update.sessionUpdate === "agent_thought_chunk") {
+          return Deferred.succeed(cancelReceived, undefined).pipe(Effect.asVoid);
+        }
+        return Effect.void;
+      });
+      yield* runtime.start();
+      const first = yield* runtime
+        .prompt({ prompt: [{ type: "text", text: "first" }] })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(toolStarted);
+      const cancellation = yield* runtime.cancel.pipe(Effect.forkChild);
+      yield* Deferred.await(cancelReceived);
+      const queued = yield* runtime
+        .prompt({ prompt: [{ type: "text", text: "second" }] })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+
+      expect(promptRequests).toBe(1);
+      allowed = false;
+      yield* runtime.request("_test/finish-cancel", {});
+      yield* Fiber.join(cancellation);
+      yield* Fiber.join(first);
+
+      expect(yield* Fiber.join(queued).pipe(Effect.flip)).toBe(blocked);
+      expect(promptRequests).toBe(1);
+
+      allowed = true;
+      expect(yield* runtime.prompt({ prompt: [{ type: "text", text: "third" }] })).toMatchObject({
+        stopReason: "end_turn",
+      });
+      expect(promptRequests).toBe(2);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("reports an idle child exit and rejects later prompts", () =>
     Effect.gen(function* () {
       const stopped = yield* Deferred.make<string>();

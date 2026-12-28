@@ -831,24 +831,32 @@ export const AntigravityDriver: ProviderDriver<
           (cause) => new AcpErrors.AcpTransportError({ detail: cause.detail, cause }),
         ),
       );
-      // Guard at the OS-spawn boundary itself so no async step inside AcpSessionRuntime can race past it.
+      // Guard before and immediately after spawner.spawn: ChildProcessSpawner performs async
+      // cwd/worker/proxy work before OS spawn, so any transition during spawn kills the idle
+      // child before AcpSessionRuntime attaches or sends any ACP request.
+      const toSpawnDenied = (cause: ProviderSetupError) =>
+        PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "ChildProcess",
+          method: "spawn",
+          description: cause.detail,
+          cause,
+        });
       const guardedSpawner = ChildProcessSpawner.make((command) =>
-        requireDocumentsWorkFolder.pipe(
-          Effect.mapError((cause) =>
-            PlatformError.systemError({
-              _tag: "PermissionDenied",
-              module: "ChildProcess",
-              method: "spawn",
-              description: cause.detail,
-              cause,
-            }),
-          ),
-          Effect.andThen(() => spawner.spawn(command)),
-        ),
+        Effect.gen(function* () {
+          yield* requireDocumentsWorkFolder.pipe(Effect.mapError(toSpawnDenied));
+          const handle = yield* spawner.spawn(command);
+          yield* requireDocumentsWorkFolder.pipe(
+            Effect.mapError(toSpawnDenied),
+            Effect.tapError(() => handle.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore)),
+          );
+          return handle;
+        }),
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
         authMethod: auth.authMethod,
+        beforeDispatch: requireDocumentsWorkFolderAcp,
         childProcessSpawner: guardedSpawner,
         spawn,
         profileMcpNames,
@@ -877,8 +885,6 @@ export const AntigravityDriver: ProviderDriver<
         ...runtime,
         initialize: () =>
           requireDocumentsWorkFolderAcp.pipe(Effect.andThen(() => runtime.initialize())),
-        prompt: (...args: Parameters<typeof runtime.prompt>) =>
-          requireDocumentsWorkFolderAcp.pipe(Effect.andThen(() => runtime.prompt(...args))),
         setMode: (modeId: string) =>
           runtime.getModeState.pipe(
             Effect.flatMap((modeState) =>

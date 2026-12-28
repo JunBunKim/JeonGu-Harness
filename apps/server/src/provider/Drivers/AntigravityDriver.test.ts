@@ -226,10 +226,13 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
     spawnErrorCode: string | undefined;
+    /** Runs inside spawner.spawn before returning the child handle. */
+    onAgentSpawn: Effect.Effect<void>;
   } = {
     selected: first,
     failResolution: false,
     spawnErrorCode: undefined,
+    onAgentSpawn: Effect.void,
   };
   if (options.usageVersion !== undefined) {
     controls.selected = { ...controls.selected, version: options.usageVersion };
@@ -319,6 +322,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
           ? ChildProcess.make(nodePath, [mockAgentPath, ...command.args], command.options)
           : command,
       );
+      if (isAgent) yield* controls.onAgentSpawn;
       const environment = command.options.env ?? {};
       const env = (name: string) => {
         const value = environment[name];
@@ -511,7 +515,18 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       expect(agents().length).toBe(0);
       onScopeWrap = Effect.void;
 
-      // 3. Confirmed through openSession + initialize, then unconfirmed before prompt.
+      // 3. Confirmed until inside spawner.spawn: kills the child before any ACP traffic.
+      yield* save(live);
+      h.controls.onAgentSpawn = save(other);
+      expect(String(yield* Effect.exit(open("during-spawn")))).toMatch(
+        /could not confirm the Documents work folder/,
+      );
+      h.controls.onAgentSpawn = Effect.void;
+      expect(agents().length).toBe(1);
+      expect(yield* agents()[0]!.handle.isRunning).toBe(false);
+      expect(yield* h.readRequests).toEqual([]);
+
+      // 4. Confirmed through openSession + initialize, then unconfirmed before prompt.
       yield* save(live);
       const session = yield* open("live");
       const providerThread = yield* session.ensureThread({
@@ -519,8 +534,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         modelSelection,
         runtimePolicy,
       });
-      expect(agents()).toHaveLength(1);
-      expect(agents()[0]?.environment.JEONGU_SAFETY_FLOOR_STATE).toBe(mirror);
+      expect(agents()).toHaveLength(2);
+      expect(agents()[1]?.environment.JEONGU_SAFETY_FLOOR_STATE).toBe(mirror);
       expect(yield* prompts).toBe(0);
 
       const now = yield* DateTime.now;
@@ -584,7 +599,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
 
       yield* save(live);
       yield* runTurn(2);
-      expect(agents()).toHaveLength(1);
+      expect(agents()).toHaveLength(2);
       expect(yield* prompts).toBe(1);
     }),
   );
