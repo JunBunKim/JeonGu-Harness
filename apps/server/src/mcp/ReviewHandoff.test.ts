@@ -898,10 +898,11 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
       yield* world.userWrites(stated);
       assert.include(world.refusalOf(yield* ask("general")), "still running");
       yield* world.answer(stated, "Still broken.\n\nVERDICT: REJECT");
-      // An answer without a verdict is not an acceptance, and says so like any other.
+      // Without a verdict there was no round: the next review takes its place.
       const mute = yield* world.reviewerOf(yield* ask("general"));
       yield* world.answer(mute, "Please move the guard.");
-      assert.include(yield* world.resultOf(author, mute), rethink);
+      assert.notInclude(yield* world.resultOf(author, mute), rethink);
+      assert.include(yield* reject(yield* ask("general")), rethink);
     }),
   ),
 );

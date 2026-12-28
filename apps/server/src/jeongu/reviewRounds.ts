@@ -77,10 +77,8 @@ const isAccepted = ({ result, outstandingWork }: OrchestrationV2Subagent) =>
   parseVerdict(result) === "ACCEPT" &&
   (outstandingWork === undefined || outstandingWork.state === "completed");
 
-/** What settles a review: its last verdict, or without one the last answer it finished with. */
-const answerOf = (tasks: Tasks) =>
-  tasks.findLast(({ result }) => parseVerdict(result) !== null) ??
-  tasks.findLast(({ status, result }) => status === "completed" && !!result?.trim());
+/** What settles a review: its last verdict. Without one there was no round, so it can be asked for. */
+const answerOf = (tasks: Tasks) => tasks.findLast(({ result }) => parseVerdict(result) !== null);
 
 type Commits = Pick<ReviewTarget, "checkout" | "baseSha">;
 const loopOfCommits = ({ checkout, baseSha }: Commits) =>

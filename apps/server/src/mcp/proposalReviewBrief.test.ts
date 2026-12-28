@@ -127,6 +127,19 @@ it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
       for (const state of ["failed", "cancelled"] as const)
         assert.include(nextAfter(state) as string, "stop and rethink");
 
+      // A reviewer that says nothing is recorded with a text of its own, which is no answer.
+      const silent = {
+        ...task,
+        prompt,
+        reviewRound,
+        result: "Child task completed without an assistant result.",
+      };
+      const afterSilence = { subagents: [silent], messages: [] };
+      assert.deepStrictEqual(nextReviewRound(parent, afterSilence, reviewRequestOf({ prompt })!), {
+        inARow: 1,
+        sinceRethink: 1,
+      });
+
       const confirm = yield* assemble({ draftPath: second, priorDraftPath: draftPath });
       assert.include(confirm, "\n-Change one\n+Change two\n");
       const reply = "WHERE_IT_WORKS: BUILT IN | For everyone.\n\nVERDICT: ACCEPT";
