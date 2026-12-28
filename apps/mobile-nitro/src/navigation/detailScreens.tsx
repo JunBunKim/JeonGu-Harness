@@ -52,9 +52,6 @@ import { ThreadHandoffSheet } from "../features/thread/ThreadHandoffSheet.tsx";
 import { ThreadPullRequestsScreen } from "../features/thread/ThreadPullRequestsScreen.tsx";
 import { ThreadScreen } from "../features/thread/ThreadScreen.tsx";
 import { ThreadWorkspaceSheet } from "../features/thread/ThreadWorkspaceSheet.tsx";
-import { BotMissionScreen } from "../features/workflows/BotMissionScreen.tsx";
-import { BotScreen } from "../features/workflows/BotScreen.tsx";
-import { BotsScreen } from "../features/workflows/BotsScreen.tsx";
 import { WorkflowsScreen } from "../features/workflows/WorkflowsScreen.tsx";
 import { WorkflowRunScreen } from "../features/workflows/WorkflowRunScreen.tsx";
 import { WorkflowStepScreen } from "../features/workflows/WorkflowStepScreen.tsx";
@@ -284,24 +281,6 @@ export function detailScreens(m: MessageResolver) {
         options={{
           title: m(msg({ context: "navigation tab, durable workflow runs" })`Workflows`),
         }}
-      />
-      <DetailStack.Screen
-        name="BotMission"
-        component={BotMissionScreen}
-        options={{ title: m(msg("Start Bot mission")) }}
-      />
-      <DetailStack.Screen
-        name="Bots"
-        component={BotsScreen}
-        options={{
-          title: m(msg({ context: "page title and button, the bots of every project" })`Bots`),
-        }}
-      />
-      <DetailStack.Screen
-        name="Bot"
-        component={BotScreen}
-        getId={({ params }) => `${params.environmentId}:${params.projectId}:${params.botId}`}
-        options={({ route }) => ({ title: route.params.title })}
       />
       <DetailStack.Screen
         name="WorkflowRun"

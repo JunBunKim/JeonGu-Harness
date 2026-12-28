@@ -246,6 +246,8 @@ export function parseAppLink(href: string): AppLink | null {
 
   switch (segments[0]) {
     case undefined:
+    // The bot pages are gone; their old links open the list.
+    case "bots":
       return { kind: "chats" };
     case "new": {
       if (segments.length !== 1 && !(segments.length === 2 && segments[1] === "project")) {
