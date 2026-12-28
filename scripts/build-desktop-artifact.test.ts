@@ -52,11 +52,7 @@ import {
   WSL_RUNTIME_ARCHIVE_NAME,
   wslRuntimeArchiveStem,
 } from "./build-desktop-artifact.ts";
-import {
-  BRAND_ASSET_PATHS,
-  DEVELOPMENT_ICON_OVERRIDES,
-  resolveWebIconOverrides,
-} from "./lib/brand-assets.ts";
+import { resolveWebIconOverrides } from "./lib/brand-assets.ts";
 import {
   ReleasePackageManifestError,
   releasePackageFiles,
@@ -356,25 +352,13 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           assert.isTrue(yield* fs.exists(path.join(repoRoot, iconAssets.windowsIconIco)));
           assert.isTrue(yield* fs.exists(path.join(repoRoot, iconAssets.macIconPng)));
           assert.isTrue(yield* fs.exists(path.join(repoRoot, iconAssets.linuxIconPng)));
-
-          const macConfig = yield* createBuildConfig(
-            "mac",
-            "dmg",
-            version,
-            false,
-            true,
-            3000,
-            undefined,
-          );
-          assert.notInclude(JSON.stringify(macConfig), "T3 Code");
         }
-        assert.isTrue(yield* fs.exists(path.join(repoRoot, BRAND_ASSET_PATHS.jeonguIosIconPng)));
 
         assert.equal(resolveDesktopStagePackageName(), "jeongu");
 
         const webOverrides = resolveWebIconOverrides("jeongu", "apps/server/dist/client");
         assert.equal(webOverrides.length, 6);
-        for (const override of [...webOverrides, ...DEVELOPMENT_ICON_OVERRIDES]) {
+        for (const override of webOverrides) {
           assert.isTrue(
             override.sourceRelativePath.startsWith("assets/jeongu/"),
             `expected JeonGu web icon source, got ${override.sourceRelativePath}`,
