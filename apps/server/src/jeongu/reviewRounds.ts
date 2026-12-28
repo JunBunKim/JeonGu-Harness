@@ -9,8 +9,9 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { PLAIN_REVIEW_FORMAT, taskPrompt } from "../mcp/delegatedTaskModes.ts";
-import { readServerReviewBrief } from "../mcp/gitReviewBrief.ts";
+import { readServerReviewBrief, type ResolvedGitReview } from "../mcp/gitReviewBrief.ts";
 import {
+  extractSection,
   parseVerdict,
   SERVER_BRIEF_HEADER_RE,
   validatePremiseCheckBody,
@@ -46,6 +47,9 @@ const isActive = (task: OrchestrationV2Subagent) => isOrchestrationV2WorkActive(
 const startOf = ({ startedAt }: OrchestrationV2Subagent) =>
   startedAt === null ? Infinity : DateTime.toEpochMillis(startedAt);
 
+const endOf = ({ completedAt, updatedAt }: OrchestrationV2Subagent) =>
+  DateTime.toEpochMillis(completedAt ?? updatedAt);
+
 /** The thread's own tasks by the child that ran them, oldest first with queued ones last. */
 export const tasksByChild = (threadId: ThreadId, subagents: Tasks) =>
   Map.groupBy(
@@ -72,10 +76,7 @@ function sinceUserWrote(threadId: ThreadId, messages: ReviewRecords["messages"],
         : latest,
     0,
   );
-  return tasks.filter(
-    (task) =>
-      isActive(task) || DateTime.toEpochMillis(task.completedAt ?? task.updatedAt) >= userWroteAt,
-  );
+  return tasks.filter((task) => isActive(task) || endOf(task) >= userWroteAt);
 }
 
 /**
@@ -94,54 +95,69 @@ type Commits = Pick<ReviewTarget, "checkout" | "baseSha">;
 const loopOfCommits = ({ checkout, baseSha }: Commits) =>
   `${normalizeWorkspacePath(checkout) ?? checkout}|${baseSha}`;
 
+const PLAIN = "plain";
 /** What a review goes round about: the same commits, or for plain reviews the whole thread. */
 function loopOf(task: Prompted): string | undefined {
   const brief = readServerReviewBrief(task.prompt);
-  return brief !== undefined ? loopOfCommits(brief) : isPlainReview(task) ? "plain" : undefined;
+  return brief !== undefined ? loopOfCommits(brief) : isPlainReview(task) ? PLAIN : undefined;
 }
 
-const statesRethink = ({ prompt }: Prompted) =>
-  readServerReviewBrief(prompt)?.statesRethink ?? validatePremiseCheckBody(prompt).ok;
+/** What names the rethink a review states. Reviews that repeat it still belong to that one rethink. */
+function rethinkOf({ prompt }: Prompted): string | undefined {
+  const brief = readServerReviewBrief(prompt);
+  if (brief !== undefined) return brief.statesRethink ? brief.anchorPath : undefined;
+  if (!validatePremiseCheckBody(prompt).ok) return undefined;
+  return extractSection(prompt, "Premise check")
+    ?.match(/(?:Assumed|Alternative|Why stay\/pivot):.*/giu)
+    ?.join("\n");
+}
 
-/** The reviews of one loop since the user last wrote or one was accepted, counted by child. */
+/** The reviews of one loop since the user last wrote or one was accepted, as their answers came. */
 function unacceptedReviews(
   threadId: ThreadId,
   { subagents, messages }: ReviewRecords,
   loop: string,
   except?: ThreadId,
 ) {
-  let [inARow, sinceRethink, running] = [0, 0, 0];
-  for (const [child, tasks] of tasksByChild(threadId, subagents)) {
+  const latest = [...tasksByChild(threadId, subagents)].flatMap(([child, tasks]) => {
     const review = tasks.find((task) => loopOf(task) === loop);
-    if (child === null || child === except || review === undefined) continue;
-    const latest = sinceUserWrote(threadId, messages, tasks).findLast(
-      (task) => isActive(task) || isUnaccepted(task) || parseVerdict(task.result) !== null,
+    if (child === null || child === except || review === undefined) return [];
+    const task = sinceUserWrote(threadId, messages, tasks).findLast(
+      (candidate) =>
+        isActive(candidate) ||
+        parseVerdict(candidate.result) !== null ||
+        (loop === PLAIN && isUnaccepted(candidate)),
     );
-    if (latest === undefined) continue;
-    const brief = readServerReviewBrief(review.prompt);
-    if (isActive(latest)) running += 1;
-    else if (!isUnaccepted(latest)) [inARow, sinceRethink] = [0, 0];
-    else if (brief === undefined || parseVerdict(latest.result) !== null) {
-      if (statesRethink(review)) sinceRethink = 0;
-      // A declared second round counts the first, which may have been a task written by hand.
-      sinceRethink = Math.max(sinceRethink + 1, brief?.round ?? 1);
-      inARow = Math.max(inARow + 1, sinceRethink);
+    return task === undefined ? [] : [{ task, rethink: rethinkOf(review) }];
+  });
+  const ended = latest
+    .filter(({ task }) => !isActive(task))
+    .toSorted((left, right) => endOf(left.task) - endOf(right.task));
+  let [inARow, sinceRethink] = [0, 0];
+  let lastRethink: string | undefined;
+  for (const { task, rethink } of ended) {
+    if (!isUnaccepted(task)) {
+      [inARow, sinceRethink] = [0, 0];
+      continue;
     }
+    const isNew = rethink !== undefined && rethink !== lastRethink;
+    [inARow, sinceRethink] = [inARow + 1, isNew ? 1 : sinceRethink + 1];
+    lastRethink = rethink ?? lastRethink;
   }
-  return { inARow, sinceRethink, running };
+  return { inARow, sinceRethink, lastRethink, running: latest.length - ended.length };
 }
 
 /** Why another review of this loop may not start, or undefined when it may. */
 function loopRefusal(
-  { inARow, sinceRethink, running }: ReturnType<typeof unacceptedReviews>,
-  rethought: boolean,
+  { inARow, sinceRethink, lastRethink, running }: ReturnType<typeof unacceptedReviews>,
+  rethink: string | undefined,
   where: string,
 ): string | undefined {
   if (inARow >= MAX_UNACCEPTED_REVIEWS) return TAKE_TO_USER;
   if (sinceRethink + running < MAX_REVIEW_ROUNDS) return undefined;
   if (running > 0)
     return "Two reviews of this are out, and at least one is still running. Read its result before you start another.";
-  return rethought ? undefined : rethinkFirst(where);
+  return rethink !== undefined && rethink !== lastRethink ? undefined : rethinkFirst(where);
 }
 
 const IN_THE_TASK = "in the task";
@@ -155,19 +171,19 @@ export const plainReviewRefusal = (
   except?: ThreadId,
 ) =>
   loopRefusal(
-    unacceptedReviews(threadId, records, "plain", except),
-    request !== undefined && statesRethink(request),
+    unacceptedReviews(threadId, records, PLAIN, except),
+    request && rethinkOf(request),
     IN_THE_TASK,
   );
 
 export const gitReviewRefusal = (
   threadId: ThreadId,
   records: ReviewRecords,
-  review: Commits & { readonly statesRethink: boolean },
+  review: Pick<ResolvedGitReview, "checkout" | "baseSha" | "anchorPath" | "statesRethink">,
 ) =>
   loopRefusal(
     unacceptedReviews(threadId, records, loopOfCommits(review)),
-    review.statesRethink,
+    review.statesRethink ? review.anchorPath : undefined,
     IN_A_FINISH_LINE,
   );
 
@@ -188,7 +204,7 @@ export function rethinkNotice(
   if (inARow >= MAX_UNACCEPTED_REVIEWS) return TAKE_TO_USER;
   return sinceRethink < MAX_REVIEW_ROUNDS
     ? undefined
-    : rethinkFirst(loop === "plain" ? IN_THE_TASK : IN_A_FINISH_LINE);
+    : rethinkFirst(loop === PLAIN ? IN_THE_TASK : IN_A_FINISH_LINE);
 }
 
 /** Why an agent's message may not start this reviewer again, or undefined when it may. */

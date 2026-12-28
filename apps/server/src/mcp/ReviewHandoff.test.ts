@@ -311,9 +311,24 @@ const makeWorld = Effect.fn("makeWorld")(function* (
     return subagents.findLast((task) => task.childThreadId === reviewThreadId)?.result ?? "";
   });
 
+  const userWrites = Effect.fn("userWrites")(function* (threadId: ThreadId) {
+    yield* TestClock.adjust("1 second");
+    yield* dispatch({
+      type: "message.dispatch",
+      commandId: commandId(),
+      threadId,
+      messageId: MessageId.make(`message:${threadId}:go-on`),
+      text: "Go on.",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      ...byUser,
+    });
+  });
+
   return {
     ...repo,
     resultOf,
+    userWrites,
     orchestrator,
     drain: worker.drain(),
     dispatch,
@@ -725,6 +740,27 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       yield* world.answer(accepted, "Good.\n\nVERDICT: ACCEPT");
       assert.include(world.refusalOf(yield* send(accepted)), closed);
       yield* world.reviewerOf(yield* world.request(coordinator, other));
+
+      // The user wrote between these two rounds, so the second is the first of a new count.
+      const talked = world.reviewOf(yield* world.startWorker("talked"));
+      const early = yield* world.reviewerOf(yield* world.request(coordinator, talked));
+      yield* world.answer(early, "Missing.\n\nVERDICT: REJECT");
+      yield* world.userWrites(coordinator);
+      const later = yield* world.reviewerOf(
+        yield* world.request(coordinator, { ...talked, round: 2, priorReview: early }),
+      );
+      yield* world.answer(later, "Still missing.\n\nVERDICT: REJECT");
+      assert.notInclude(yield* world.resultOf(coordinator, later), rethink);
+      // Both rounds of a finish line belong to the one rethink it states.
+      const fresh = { ...talked, finishLinePath: next };
+      const one = yield* world.reviewerOf(yield* world.request(coordinator, fresh));
+      yield* world.answer(one, "Close.\n\nVERDICT: REJECT");
+      assert.notInclude(yield* world.resultOf(coordinator, one), rethink);
+      const two = yield* world.reviewerOf(
+        yield* world.request(coordinator, { ...fresh, round: 2, priorReview: one }),
+      );
+      yield* world.answer(two, "Closer.\n\nVERDICT: REJECT");
+      assert.include(yield* world.resultOf(coordinator, two), rethink);
     }),
   ),
 );
@@ -824,26 +860,22 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
       world.succeed(yield* ask("general", "Summarize the file."));
 
       const reconsidered = `${verdict}\n\n${premiseCheck}`;
+      const again = reconsidered.replace("the caller", "the wrapper");
       assert.notInclude(yield* reject(yield* ask("general", reconsidered)), rethink);
       assert.include(yield* reject(yield* ask("general")), rethink);
-      assert.include(world.refusalOf(yield* ask("general")), rethink);
-      yield* reject(yield* ask("general", reconsidered));
+      for (const repeated of [verdict, `${reconsidered}Please look again.`])
+        assert.include(world.refusalOf(yield* ask("general", repeated)), rethink);
+      yield* reject(yield* ask("general", again));
       const limit = "take the open findings to the user";
       assert.include(yield* reject(yield* ask("general")), limit);
       assert.include(world.refusalOf(yield* ask("general", reconsidered)), limit);
 
-      yield* TestClock.adjust("1 second");
-      yield* world.dispatch({
-        type: "message.dispatch",
-        commandId: world.commandId(),
-        threadId: author,
-        messageId: MessageId.make("message:go-on"),
-        text: "Review it once more.",
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        ...byUser,
-      });
-      yield* reject(yield* ask("general"));
+      yield* world.userWrites(author);
+      // Answers count in the order they arrive, so this acceptance does not clear the later rejection.
+      const slow = yield* ask("general");
+      const quick = yield* world.reviewerOf(yield* ask("general"));
+      yield* world.answer(quick, "Good.\n\nVERDICT: ACCEPT");
+      yield* reject(slow);
       yield* world.reviewerOf(yield* send(second));
       yield* world.answer(second, "Nothing changed.");
       assert.include(world.refusalOf(yield* ask("general")), rethink);
