@@ -854,7 +854,7 @@ export function useThreadActions() {
           navigateCapturedBotCheckoutReturn(
             router,
             botCheckout,
-            (_ref, checkout) => {
+            (ref, checkout) => {
               const fallbackThread = fallbackThreadId
                 ? readThreadShell(scopeThreadRef(threadRef.environmentId, fallbackThreadId))
                 : null;
@@ -869,7 +869,7 @@ export function useThreadActions() {
                     search: { scope: checkout.projectKey },
                     replace: true,
                   })
-                : router.navigate({ ...checkout.page, replace: true });
+                : handleNewThread(ref, { scope: checkout.projectKey, replace: true });
             },
             { replace: true },
           )

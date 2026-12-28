@@ -253,7 +253,13 @@ function ProjectBots({
   );
 }
 
-export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: string }) {
+export function JeonGuProjectSidebar({
+  projectKey,
+  routeReveal,
+}: {
+  readonly projectKey: string;
+  readonly routeReveal: SidebarRouteReveal;
+}) {
   const gt = useGT();
   const m = useMessages();
   const envIds = useWorkflowEnvironmentIds();
@@ -268,10 +274,6 @@ export function JeonGuProjectSidebar({ projectKey }: { readonly projectKey: stri
     (m) => !m.archivedAt && !m.isScratch && connectedIds.includes(m.environmentId),
   );
   const { member } = checkout;
-  const [routeReveal] = useState<SidebarRouteReveal>(() => ({
-    observedKey: null,
-    pendingKey: null,
-  }));
   const close = () => isMobile && setOpenMobile(false);
   if (!project || !reachable)
     return (

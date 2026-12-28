@@ -72,6 +72,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import {
   type Attention,
+  botRulesApply,
   partitionRailProjects,
   reorderRailProjects,
   scopeAccent,
@@ -81,6 +82,7 @@ import {
 import { chooseProject, readChosenProject } from "./projectScope";
 import { useActiveCheckout } from "./useActiveCheckout";
 import { useBotProjects } from "./useBotProjects";
+import { useBotsAvailability } from "./useBotsEnabled";
 import {
   useJeonGuProjectContextMenu,
   useSetBotRailProjectHidden,
@@ -506,10 +508,12 @@ export function JeonGuScopeRail({
   const threadAttention = useProjectThreadAttention();
   const { showEveryThread, openProject } = useRailNavigation();
   const activeKey = activeScope.kind === "project" ? activeScope.projectKey : null;
+  // The open project's menu stays on its checkout also while Bots are away and show nothing.
+  const keepsCheckout = botRulesApply(useBotsAvailability()) || bots;
   const activeCheckout = useActiveCheckout(
-    bots ? groups.find((g) => g.projectKey === activeKey) : undefined,
+    keepsCheckout ? groups.find((g) => g.projectKey === activeKey) : undefined,
   );
-  const checkout = bots ? activeCheckout : undefined;
+  const checkout = keepsCheckout ? activeCheckout : undefined;
   const hiddenKeys = useClientSettings((s) => s.botRailHiddenProjectKeys);
   const order = useClientSettings((s) => s.botRailProjectOrder);
   const { openProjectMenu, projectMenuDialog } = useJeonGuProjectContextMenu();
@@ -554,12 +558,14 @@ export function JeonGuScopeRail({
   const slot = (p: Project) => {
     const { projectKey } = p;
     const active = projectKey === activeKey;
-    const botPage = active ? checkout : undefined;
+    const botPage = active && bots ? checkout : undefined;
     return (
       <RailTileSlot
         key={projectKey}
         id={projectKey}
-        onContextMenu={(event) => void openProjectMenu(event, p.group, botPage)}
+        onContextMenu={(event) =>
+          void openProjectMenu(event, p.group, active ? checkout : undefined)
+        }
       >
         {botPage?.member ? (
           <ActiveProject project={p} member={botPage.member} />

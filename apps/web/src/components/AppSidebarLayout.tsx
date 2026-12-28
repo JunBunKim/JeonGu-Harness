@@ -552,7 +552,10 @@ export function AppSidebarLayout({
                 <JeonGuAllHomeSidebar />
               ) : activeScope.kind === "project" ? (
                 showBots ? (
-                  <JeonGuProjectSidebar projectKey={activeScope.projectKey} />
+                  <JeonGuProjectSidebar
+                    projectKey={activeScope.projectKey}
+                    routeReveal={sidebarRouteReveal}
+                  />
                 ) : (
                   <JeonGuProjectThreads
                     projectKey={activeScope.projectKey}

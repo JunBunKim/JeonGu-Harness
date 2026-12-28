@@ -347,6 +347,14 @@ it("keeps a Bot project offline without touching Classic filters or switching co
   await expectOpen();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).toBe(classicScope);
 
+  // Back on every thread, the user's own filter is as they left it and still hides the open one.
+  await app.getByRole("button", { name: "Classic All-Code" }).click();
+  await expect.element(sidebar.getByText("Laptop thread")).toBeVisible();
+  await expect.element(thread).not.toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual(classicScope);
+  await app.getByRole("button", { name: "render", exact: true }).click();
+  await expectOpen();
+
   // With a checkout on the laptop too, disconnecting studio disables actions instead of switching.
   await act(() => appAtomRegistry.set(laptopHasCheckout, true));
   await expect.element(sidebar.getByText("Laptop thread")).toBeVisible();

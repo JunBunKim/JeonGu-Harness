@@ -1130,7 +1130,7 @@ interface EmbeddedProjectScope {
    * For a Bot project, whose threads stay on their checkout: the one "+ New thread" starts in. Null,
    * while none is open, disables it. Without this, threads act as in the ordinary sidebar.
    */
-  readonly newThreadTarget?: ScopedProjectRef | null;
+  readonly newThreadTarget?: ScopedProjectRef | null | undefined;
 }
 
 export default function Sidebar({
