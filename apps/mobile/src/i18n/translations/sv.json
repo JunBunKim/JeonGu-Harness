@@ -8118,8 +8118,6 @@
   "90fc5f40ed8b2f39": "Av",
   "1cc8fef50064a1d3": ["Ange en färg med sex hexadecimala siffror, till exempel ", ["example"], "."],
   "f519bcbce1926760": "Om du vill använda ett konto som redan är inloggat anger du dess konfigurationsmapp nedan.",
-  "f62a7e44228d0c53": "JeonGu laddar ned och hanterar Codex åt dig.",
-  "76b43259ce12e1d7": "T3 Code laddar ned och hanterar Codex åt dig.",
   "2d890d714a3dec23": ["När du lägger till agenten laddas den ned till ", ["environment"], ", vilket kan ta några minuter."],
   "e99d1c1b9af739ef": "När du lägger till agenten laddas den ned till varje miljö du valt, vilket kan ta några minuter.",
   "92dc35c84197a455": "Accentfärg",

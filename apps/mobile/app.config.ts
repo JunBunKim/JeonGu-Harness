@@ -40,7 +40,7 @@ if (
 
 const DEVELOPMENT_ASSETS = {
   appIcon: fromRepoRoot(BRAND_ASSET_PATHS.jeonguLinuxIconPng),
-  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.jeonguLinuxIconPng),
+  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.jeonguIosIconPng),
   androidAdaptiveForeground,
   androidAdaptiveBackgroundColor: "#347FF8",
   androidAdaptiveBackgroundImage: "./assets/android-icon-background-dev.png",
@@ -51,7 +51,7 @@ const DEVELOPMENT_ASSETS = {
 
 const PREVIEW_ASSETS = {
   appIcon: fromRepoRoot(BRAND_ASSET_PATHS.jeonguLinuxIconPng),
-  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.jeonguLinuxIconPng),
+  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.jeonguIosIconPng),
   androidAdaptiveForeground,
   androidAdaptiveBackgroundColor: "#111533",
   androidAdaptiveBackgroundImage: "./assets/android-icon-background-nightly.png",
@@ -62,7 +62,7 @@ const PREVIEW_ASSETS = {
 
 const RELEASE_ASSETS = {
   appIcon: fromRepoRoot(BRAND_ASSET_PATHS.jeonguLinuxIconPng),
-  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.jeonguLinuxIconPng),
+  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.jeonguIosIconPng),
   androidAdaptiveForeground,
   androidAdaptiveBackgroundColor: "#000000",
   androidAdaptiveBackgroundImage: undefined,

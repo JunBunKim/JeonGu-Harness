@@ -7866,8 +7866,6 @@
   "90fc5f40ed8b2f39": "Off",
   "1cc8fef50064a1d3": ["Enter a color as six hex digits, such as ", ["example"], "."],
   "f519bcbce1926760": "To use an account that is already signed in, enter its config folder below.",
-  "f62a7e44228d0c53": "JeonGu downloads and manages Codex for you.",
-  "76b43259ce12e1d7": "T3 Code downloads and manages Codex for you.",
   "2d890d714a3dec23": ["Adding it downloads the agent onto ", ["environment"], ", which can take a few minutes."],
   "e99d1c1b9af739ef": "Adding it downloads the agent onto each environment you chose, which can take a few minutes.",
   "92dc35c84197a455": "Accent color",
