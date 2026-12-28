@@ -352,7 +352,6 @@ export function makeAntigravityAcpAdapterFlavor(
             Effect.gen(function* () {
               // Stop cancels a prompt that waited for its turn as well as the one ahead of it.
               if (cancels !== cancelsBefore) {
-                yield* Deferred.succeed(dispatched, undefined);
                 return undefined;
               }
               if (!profileMcpChecked) {
@@ -370,7 +369,6 @@ export function makeAntigravityAcpAdapterFlavor(
                 );
                 if (!ready) {
                   // Stop came before the prompt reached agy, so its cancel had nothing to target.
-                  yield* Deferred.succeed(dispatched, undefined);
                   return undefined;
                 }
                 profileMcpChecked = true;

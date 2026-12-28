@@ -944,7 +944,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
         if (outcome === "stopped") {
           yield* runtime.cancel;
           assert.deepEqual(yield* Fiber.join(prompt), { stopReason: "cancelled" });
-          assert.isTrue(yield* Deferred.isDone(dispatched));
+          assert.isFalse(yield* Deferred.isDone(dispatched));
           assert.deepEqual(calls, ["cancel"]);
         } else {
           serverReady = true;
@@ -1181,7 +1181,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
       yield* runtime.cancel;
 
       assert.deepEqual(yield* Fiber.join(steer), { stopReason: "cancelled" });
-      assert.isTrue(yield* Deferred.isDone(steerDispatched));
+      assert.isFalse(yield* Deferred.isDone(steerDispatched));
       assert.deepEqual(yield* Fiber.join(first), { stopReason: "cancelled" });
       assert.deepEqual(sent, ["A"]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
