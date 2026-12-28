@@ -1,8 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the canonical hash must match Python's hashlib synchronously.
-// The server's proposal gate: the same answers as T3 Setup's pinned `proposal_gate.py` and
+// The server's proposal gate: the same decisions as T3 Setup's pinned `proposal_gate.py` and
 // `t3_registry.review_children_matching`, read from T3's own database. ProposalGate.parity.test.ts
-// runs both on the same fixtures. Python's `re` treats only "\n" as a line break and has its own
-// whitespace and word classes, so lines are split by hand and those classes are spelled out here.
+// runs both on the same fixtures and lists the wording and path pins that differ.
+// Python's `re` treats only "\n" as a line break and has its own whitespace and word classes, so
+// lines are split by hand and those classes are spelled out here.
 import { reportsRequestedModel } from "@t3tools/provider-core/server/subagentProjection";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeCrypto from "node:crypto";
@@ -23,15 +24,10 @@ export const MAX_PROPOSAL_REJECTED_ROUNDS = 2;
 export const MAX_BUILD_REJECTED_ROUNDS = 5;
 export const PROPOSAL_CAP_CUTOFF_UTC = "2026-12-12T20:00:00Z";
 export const SCHEMA_CUTOFF_UTC = "2026-12-17T21:49:45Z";
-export const LEGACY_PINNED_DRAFT_PATHS = [
-  "t3-setup/reports/obligation-gap-20261212/finish-line-stage3.md",
-  "t3-setup/reports/bot-teams-redesign-20261211/proposal-jbk-bots-hmas-v1-20261213.md",
-  "research_notes/blind-trial-records-20261215/successor-fixed-input.md",
-] as const;
 export const CHAT_REPLY_REMINDER =
   "CHAT_REPLY: End your chat reply at the bottom with ## Summary " +
-  "(You want: jbk's goal/problem in your own words, not what you did; Changes:; Decision:).";
-/** The em dash `proposal_gate.py` prints between a code and its reason; its lines must match byte for byte. */
+  "(You want: the user's goal/problem in your own words, not what you did; Changes:; Decision:).";
+/** The em dash between a code and its reason, as `proposal_gate.py` prints it. */
 const DASH = String.fromCharCode(0x2014);
 export const PROPOSAL_DRAFT_MAX_BYTES = 256 * 1024;
 export const PROPOSAL_SUMMARY_MAX_BYTES = 4 * 1024;
@@ -212,7 +208,7 @@ export const PROPOSAL_GATE_PATTERNS = {
   LABEL_LINES,
 } as const;
 const SUMMARY_FORM =
-  "`## Summary` with `You want:` (jbk's goal and the problem behind it, in your own words, not what " +
+  "`## Summary` with `You want:` (the user's goal and the problem behind it, in your own words, not what " +
   "you did), `Changes:` and `Decision:`";
 const PREMISE_FORM =
   "`## Premise check` with `Assumed:`, `Alternative:`, and `Why stay/pivot:` " +
@@ -613,23 +609,6 @@ export function validateFactualSchema(body: string): {
   return { ok: true, message: null };
 }
 
-export function isLegacyPinnedDraft(draftPath: string | null | undefined): boolean {
-  if (!draftPath) return false;
-  const norm = pyCasefold(draftPath.replaceAll("\\", "/"));
-  const resolvedNorm = pyCasefold(pyNtNormpath(draftPath).replaceAll("\\", "/"));
-  for (const key of LEGACY_PINNED_DRAFT_PATHS) {
-    if (
-      norm === key ||
-      norm.endsWith(`/${key}`) ||
-      resolvedNorm === key ||
-      resolvedNorm.endsWith(`/${key}`)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function validatePremiseCheckBody(body: string): {
   readonly ok: boolean;
   readonly message: string | null;
@@ -825,19 +804,17 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
   const lineage = isRecord(tpayload.lineage) ? tpayload.lineage : {};
   const parentThreadId = asText(or(lineage.parentThreadId, tpayload.parentThreadId));
   const childCreated = asText(or(tpayload.createdAt, "")) ?? "";
-  const [run] = yield* query(
+  const runs = yield* query(
     sql,
     `
                 SELECT run_id, status, payload_json
                 FROM orchestration_v2_projection_runs
                 WHERE thread_id = ?
-                ORDER BY ordinal DESC LIMIT 1
+                ORDER BY ordinal ASC
             `,
     [childId],
   );
-  if (run === undefined) return undefined;
-  const rpayload = parseJson(run.payload_json);
-  const rprov = asText(or(rpayload.providerInstanceId, rpayload.provider));
+  if (runs.length === 0) return undefined;
   const userRows = yield* query(
     sql,
     `
@@ -848,6 +825,26 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
             `,
     [childId],
   );
+  const userText = joinUserText(userRows);
+  const isServerBrief = SERVER_BRIEF_HEADER_RE.test(normalizeText(userText));
+  let run = isServerBrief ? runs[0]! : runs.at(-1)!;
+  let rpayload = parseJson(run.payload_json);
+  // A follow-up run has its own task, which neither holds nor repairs the review decided before it.
+  const followUpTasks = new Set<string | null>();
+  for (const next of isServerBrief ? runs.slice(1) : []) {
+    const payload = parseJson(next.payload_json);
+    const continued = String(run.run_id);
+    if (
+      asText(payload.restartContinuationOfRunId) === continued ||
+      asText(payload.usageLimitContinuationOfRunId) === continued
+    ) {
+      run = next;
+      rpayload = payload;
+    } else {
+      followUpTasks.add(asText(payload.delegatedTaskId));
+    }
+  }
+  const rprov = asText(or(rpayload.providerInstanceId, rpayload.provider));
   const [assistant] = yield* query(
     sql,
     `
@@ -897,14 +894,14 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
   }
   const tasks =
     truthy(parentThreadId) && tables.has("orchestration_v2_projection_subagents")
-      ? yield* query(
+      ? (yield* query(
           sql,
-          `SELECT status, started_at, completed_at
+          `SELECT subagent_id, status, started_at, completed_at
            FROM orchestration_v2_projection_subagents
            WHERE thread_id = ? AND child_thread_id = ? AND origin = 'app_owned'
            ORDER BY rowid DESC`,
           [parentThreadId, childId],
-        )
+        )).filter((task) => !followUpTasks.has(asText(task.subagent_id)))
       : [];
   // Any task of this child may still change what it reported. Only a task that began after another
   // one failed or was cancelled, and completed, can make up for it.
@@ -936,10 +933,11 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
        ORDER BY COALESCE(json_extract(payload_json, '$.ordinal'), rowid) DESC`,
       [childId],
     );
+    // The newest turn can belong to a later follow-up run.
     const matchedRow =
-      activeAttemptId !== null
-        ? (turnRows.find((row) => asText(row.run_attempt_id) === activeAttemptId) ?? turnRows[0])
-        : turnRows[0];
+      turnRows.find(
+        (row) => activeAttemptId !== null && asText(row.run_attempt_id) === activeAttemptId,
+      ) ?? (run === runs.at(-1) ? turnRows[0] : undefined);
     executedModel = asText(matchedRow?.model) ?? executedModel;
   }
   const record: ReviewRecord = {
@@ -957,7 +955,7 @@ const reviewRecordFor = Effect.fn("ProposalGate.reviewRecordFor")(function* (
     ...(executedModel === null ? {} : { executedModel }),
     requestedAt: asText(rpayload.requestedAt),
     completedAt: asText(rpayload.completedAt),
-    userText: joinUserText(userRows),
+    userText,
     assistantText: assistant === undefined ? "" : (asText(or(assistant.text, "")) ?? ""),
     ...(childWork === undefined ? {} : { childWork }),
   };
@@ -995,7 +993,7 @@ export const sqlReviewLookup =
 
 const reviewChildrenForDraft = Effect.fn("ProposalGate.reviewChildrenForDraft")(function* (
   sql: SqlClient.SqlClient,
-  { sha256, canonPath }: ReviewedDraft,
+  { sha256, canonPath, priorSha256, includePathLineage }: ReviewedDraft,
 ) {
   // CROSS JOIN fixes the join order: left to choose, SQLite walks every stored message to skip a sort.
   const rows = yield* query(
@@ -1028,7 +1026,13 @@ const reviewChildrenForDraft = Effect.fn("ProposalGate.reviewChildrenForDraft")(
       userText: joinUserText(messages),
     }),
   );
-  const lineage = proposalLineageRecords(briefs, sha256, canonPath);
+  const lineage = proposalLineageRecords(
+    briefs,
+    sha256,
+    canonPath,
+    priorSha256 ?? null,
+    includePathLineage,
+  );
   return yield* reviewRecordsFor(
     sql,
     lineage.map((meta) => meta.rec.threadId),
@@ -1109,7 +1113,12 @@ const turnReviewRecords = Effect.fn("ProposalGate.turnReviewRecords")(function* 
   return yield* reviewRecordsFor(
     sql,
     children
-      .filter((child) => BRIEF_HASH.test(String(child.brief ?? "")))
+      .filter((child) => {
+        const brief = String(child.brief ?? "");
+        return SERVER_BRIEF_HEADER_RE.test(normalizeText(brief))
+          ? extractProposalShas(brief).length > 0
+          : BRIEF_HASH.test(brief);
+      })
       .map((child) => String(child.thread_id)),
   );
 });
@@ -1150,8 +1159,18 @@ export const withReviewStatus = Effect.fn("ProposalGate.withReviewStatus")(funct
   };
 });
 
+/** Opens every brief this server assembles; group 1 is the rest of its header block. */
+export const SERVER_BRIEF_HEADER_RE =
+  /^(?:Act as the review sub-agent for this task\.\n\n)?BRIEF_SOURCE: server-assembled\n(.*?)\n\n/su;
+
+/** What may name the reviewed proposal: in a server-assembled brief, only the header block. */
+export function reviewIdentityText(prompt: string): string {
+  const norm = normalizeText(prompt);
+  return SERVER_BRIEF_HEADER_RE.exec(norm)?.[1] ?? norm;
+}
+
 function extractProposalShas(userText: string): Array<string> {
-  const norm = normalizeText(userText);
+  const norm = reviewIdentityText(userText);
   const shas: Array<string> = [];
   for (const found of lineMatches(norm, PROPOSAL_SHA_LINE_RE)) {
     shas.push(found.match[1]!.toLowerCase());
@@ -1355,7 +1374,7 @@ interface ProposalMeta<Rec extends ReviewBrief = ReviewRecord> {
 }
 
 function extractProposalMeta<Rec extends ReviewBrief>(rec: Rec): ProposalMeta<Rec> {
-  const utext = normalizeText(rec.userText ?? "");
+  const utext = reviewIdentityText(rec.userText ?? "");
   const shas = extractProposalShas(utext);
   const priors = new Set<string>();
   for (const found of lineMatches(utext, PRIOR_PROPOSAL_SHA_LINE_RE)) {
@@ -1385,6 +1404,7 @@ function proposalLineageRecords<Rec extends ReviewBrief>(
   targetSha: string,
   targetCanonPath: string | null = null,
   seedPriorSha: string | null = null,
+  includePathLineage = false,
 ): Array<ProposalMeta<Rec>> {
   const metas = allRecords.map((rec) => extractProposalMeta(rec)).filter((m) => m.sha !== null);
   if (metas.length === 0) return [];
@@ -1394,7 +1414,7 @@ function proposalLineageRecords<Rec extends ReviewBrief>(
     if (targetSha && m.allShas.has(targetSha)) seedIndices.add(i);
     if (seedPriorSha && m.allShas.has(seedPriorSha)) seedIndices.add(i);
   });
-  if (seedIndices.size === 0 && targetCanonPath) {
+  if ((includePathLineage || seedIndices.size === 0 || seedPriorSha) && targetCanonPath) {
     metas.forEach((m, i) => {
       if (m.canonPath === targetCanonPath) seedIndices.add(i);
     });
@@ -1423,6 +1443,16 @@ function proposalLineageRecords<Rec extends ReviewBrief>(
     }
   }
   return [...visited].sort((a, b) => a - b).map((i) => metas[i]!);
+}
+
+function recordsByHash(metas: ReadonlyArray<ProposalMeta>): Map<string, Array<ReviewRecord>> {
+  const byHash = new Map<string, Array<ReviewRecord>>();
+  for (const m of metas) {
+    const list = byHash.get(m.sha!);
+    if (list === undefined) byHash.set(m.sha!, [m.rec]);
+    else list.push(m.rec);
+  }
+  return byHash;
 }
 
 function isPostCutoffLineage(lineageMetas: ReadonlyArray<ProposalMeta>, cutoffUs: bigint): boolean {
@@ -1499,7 +1529,7 @@ function formatProposalCapMessage(nonAcceptRuns: ReadonlyArray<NonAcceptRun>): s
   return (
     `BLOCKED: TWO_ROUND_CAP_REACHED ${DASH} ${nonAcceptRuns.length} completed non-accepted proposal review runs ` +
     `reached the ${MAX_PROPOSAL_REJECTED_ROUNDS}-round cap [${details}]. ` +
-    "Stop and escalate as SPLIT after Round 2 or return to jbk with a different approach."
+    "Stop and escalate as SPLIT after Round 2 or return to the user with a different approach."
   );
 }
 
@@ -1513,7 +1543,7 @@ function formatFiveRoundCapMessage(
   return (
     `BLOCKED: FIVE_ROUND_CAP_REACHED ${DASH} ${nonAccepted.size} distinct non-accepted review rounds ` +
     `reached the ${MAX_BUILD_REJECTED_ROUNDS}-round cap [${details}]. ` +
-    "Stop and return to jbk with what kept failing and a different approach."
+    "Stop and return to the user with what kept failing and a different approach."
   );
 }
 
@@ -1570,12 +1600,12 @@ function missingVerdictLine(cls: Classified): string {
   if (cls.unretriedAborts.length === cls.missingVerdict.length) {
     return (
       `BLOCKED: MISSING_VERDICT_LINE ${DASH} Aborted/failed review(s) ${missingIds} did not finish with a verdict. ` +
-      "Way out: retry the cross-family review on the same hash, or revise and re-hash with `proposal_gate.py brief <draft>`."
+      "Way out: retry the cross-family review on the same hash, or revise the draft and dispatch a fresh `delegate_task` `proposalReview`."
     );
   }
   return (
     `BLOCKED: MISSING_VERDICT_LINE ${DASH} Completed/stopped review(s) ${missingIds} lack a standalone \`VERDICT:\` line. ` +
-    "Way out: edit the draft, re-hash with `proposal_gate.py brief <draft>`, and run a fresh review."
+    "Way out: edit the draft and dispatch a fresh `delegate_task` `proposalReview`."
   );
 }
 
@@ -1608,6 +1638,10 @@ interface ReviewedDraft {
   readonly sha256: string;
   /** `canonicalPathKey` of the draft; finds its lineage while no review names `sha256`. */
   readonly canonPath: string | null;
+  /** Hash of the reviewed draft that a confirmation round follows. */
+  readonly priorSha256?: string | undefined;
+  /** Also finds the lineage of `canonPath` when a review names `sha256`, perhaps at another path. */
+  readonly includePathLineage?: boolean | undefined;
 }
 
 export type ReviewLookup = (
@@ -1625,6 +1659,31 @@ const ids = (records: ReadonlyArray<ReviewRecord>) => records.map((record) => re
 const uniqueFamilies = (records: ReadonlyArray<ReviewRecord>) => [
   ...new Set(records.flatMap((record) => reviewerFamily(record) ?? [])),
 ];
+
+/**
+ * Why no further review of this draft may start, if so. Neither a cutoff nor `## Split positions`
+ * allows a third round: a split settles finished reviews and never adds one.
+ */
+export const reviewDispatchRefusal = Effect.fn("ProposalGate.reviewDispatchRefusal")(function* (
+  draft: ReviewedDraft,
+  lookup: ReviewLookup,
+  allowSameFamily: boolean,
+) {
+  const { sha256, canonPath, priorSha256 } = draft;
+  const records = yield* lookup({ ...draft, includePathLineage: true });
+  const byHash = recordsByHash(
+    proposalLineageRecords(records, sha256, canonPath, priorSha256 ?? null, true),
+  );
+  const nonAccepted = countCompletedNonAcceptedRuns(byHash, allowSameFamily);
+  if (nonAccepted.length >= MAX_PROPOSAL_REJECTED_ROUNDS) {
+    return formatProposalCapMessage(nonAccepted);
+  }
+  if (priorSha256 === undefined) return undefined;
+  const prior = classifyRecords(byHash.get(priorSha256) ?? [], allowSameFamily);
+  return prior.crossCompleted.length > 0
+    ? undefined
+    : `BLOCKED: NO_REVIEW ${DASH} No finished qualifying review is recorded for the prior draft ${priorSha256}. Pass the exact draft that review read, or leave out the prior draft for a blind review.`;
+});
 
 /** `proposal_gate.py check` on a draft's bytes. Never fails: an unreadable database is DB_UNAVAILABLE. */
 export const checkDraftBytes = (
@@ -1718,16 +1777,9 @@ export const checkDraftText: (
   if (reviews._tag === "Failure") return unavailable(reviews.failure);
 
   const lineageMetas = proposalLineageRecords(reviews.success, sha, canonPath);
-  const byHash = new Map<string, Array<ReviewRecord>>();
-  for (const m of lineageMetas) {
-    const list = byHash.get(m.sha!);
-    if (list === undefined) byHash.set(m.sha!, [m.rec]);
-    else list.push(m.rec);
-  }
+  const byHash = recordsByHash(lineageMetas);
   const postCutoff = isPostCutoffLineage(lineageMetas, cutoffUs);
-  const schemaApplies =
-    !isLegacyPinnedDraft(options?.draftPath) && isPostCutoffLineage(lineageMetas, schemaCutoffUs);
-  if (schemaApplies) {
+  if (isPostCutoffLineage(lineageMetas, schemaCutoffUs)) {
     const schema = validateFactualSchema(body);
     if (!schema.ok) {
       return blocked(
@@ -1822,7 +1874,7 @@ export const checkDraftText: (
     return blocked(
       "NO_REVIEW",
       `BLOCKED: NO_REVIEW ${DASH} No delegated review child found for PROPOSAL_SHA256 ${sha}. ` +
-        "Run `proposal_gate.py brief <draft>` and dispatch a cross-family review.",
+        "Dispatch a cross-family review with `delegate_task` (`proposalReview.draftPath`).",
     );
   }
   const cls = classifyRecords(records, allowSameFamily);
@@ -1871,7 +1923,7 @@ export const checkDraftText: (
     return blocked(
       "REVIEW_REJECTED",
       `BLOCKED: REVIEW_REJECTED ${DASH} Review(s) ${ids(cls.rejected).join(",")} returned VERDICT: REJECT. ` +
-        "Revise the draft, re-run `proposal_gate.py brief <draft>`, and run Round 2 (or add `## Split positions` after Round 2).",
+        "Save the revision as a new draft and run Round 2 with `delegate_task` (`proposalReview.priorDraftPath` = the reviewed draft), or include `## Split positions` citing the prior draft's full SHA-256 before running Round 2.",
       cls.rejected,
     );
   }
@@ -1879,7 +1931,7 @@ export const checkDraftText: (
     return blocked(
       "CHANGES_NEED_CONFIRMATION",
       `BLOCKED: CHANGES_NEED_CONFIRMATION ${DASH} Review(s) ${ids(cls.changesNeeded).join(",")} returned VERDICT: ACCEPT WITH CHANGES. ` +
-        "Adopt the changes and run `proposal_gate.py brief <new-draft> --confirm <old-draft>` for cross-family confirmation.",
+        "Save the adopted changes as a new draft and confirm them cross-family with `delegate_task` (`proposalReview.priorDraftPath` = the reviewed draft).",
       cls.changesNeeded,
     );
   }

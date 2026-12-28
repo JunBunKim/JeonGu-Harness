@@ -125,8 +125,10 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -134,6 +136,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
+import { sqlReviewLookup } from "../orchestration-v2/ProposalGate.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -198,6 +201,7 @@ import {
   containsReservedBriefSourceHeader,
   containsReservedPreReviewHeader,
 } from "./gitReviewBrief.ts";
+import { assembleProposalReviewBrief } from "./proposalReviewBrief.ts";
 import * as ReviewHandoff from "./ReviewHandoff.ts";
 import {
   interactionModeRank,
@@ -1798,6 +1802,8 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const reviewHandoff = yield* ReviewHandoff.ReviewHandoff;
+  const reviewLookup = sqlReviewLookup(yield* SqlClient.SqlClient);
+  const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const dispatchPolicyReader = yield* DispatchPolicyReader;
   const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
   const rolePolicies = Option.getOrUndefined(yield* Effect.serviceOption(WorkflowRolePolicyStore));
@@ -3700,14 +3706,13 @@ const make = Effect.gen(function* () {
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, raw) {
       const input = yield* prepareCheck(raw);
-      const hasTask = input.task !== undefined;
-      const hasGitReview = input.gitReview !== undefined;
-      if (hasTask === hasGitReview) {
+      const [kind, another] = (["task", "gitReview", "proposalReview"] as const).filter(
+        (key) => input[key] !== undefined,
+      );
+      if (kind === undefined || another !== undefined) {
         return yield* failure(
           "invalid_request",
-          hasTask
-            ? "Pass either `task` or `gitReview`, not both."
-            : "Missing task input: pass either `task` or `gitReview`.",
+          "Pass exactly one of `task`, `gitReview` or `proposalReview`.",
         );
       }
       if (input.task !== undefined && containsReservedBriefSourceHeader(input.task)) {
@@ -3727,10 +3732,10 @@ const make = Effect.gen(function* () {
         input.target === undefined
           ? undefined
           : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
-      if (input.gitReview !== undefined && environmentId !== undefined) {
+      if (kind !== "task" && environmentId !== undefined) {
         return yield* failure(
           "invalid_request",
-          "`gitReview` is supported only for local workspaces and cannot target a remote `environmentId`.",
+          `\`${kind}\` is supported only for local workspaces and cannot target a remote \`environmentId\`.`,
         );
       }
       if (input.target !== undefined && environmentId !== undefined) {
@@ -3748,17 +3753,17 @@ const make = Effect.gen(function* () {
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
       }
-      if (input.gitReview !== undefined) {
+      if (kind !== "task") {
         if (input.role !== undefined && input.role !== "review") {
           return yield* failure(
             "invalid_request",
-            '`gitReview` requires `role: "review"` (or omitted `role`, which defaults to `"review"`).',
+            `\`${kind}\` requires \`role: "review"\` (or omitted \`role\`, which defaults to \`"review"\`).`,
           );
         }
         if (input.isolation !== undefined && input.isolation !== "shared") {
           return yield* failure(
             "invalid_request",
-            '`gitReview` requires `isolation: "shared"` (or omitted `isolation`); `isolation: "worktree"` is not allowed.',
+            `\`${kind}\` requires \`isolation: "shared"\` (or omitted \`isolation\`); \`isolation: "worktree"\` is not allowed.`,
           );
         }
       }
@@ -3979,6 +3984,24 @@ const make = Effect.gen(function* () {
           admitReview = review.admit;
           dispatchedTask = taskPrompt({ task: review.brief, role: "review" });
         }
+      } else if (input.proposalReview !== undefined) {
+        dispatchedTask = "";
+        if (!isRetryOfAcceptedDelegation) {
+          const project = yield* requireProject(parent.thread.projectId);
+          const brief = yield* assembleProposalReviewBrief(input.proposalReview, {
+            roots: [project.workspaceRoot, parent.thread.worktreePath].filter(
+              (root): root is string => !!root,
+            ),
+            lookup: reviewLookup,
+            allowSameFamily: yield* serverSettings.getSettings.pipe(
+              Effect.map((settings) => settings.proposalReviewPolicy === "fresh-context"),
+              Effect.orElseSucceed(() => false),
+            ),
+            author: parentRun.modelSelection,
+            reviewer: target.modelSelection,
+          }).pipe(Effect.provideContext(files));
+          dispatchedTask = localTaskPrompt({ task: brief, role: "review" });
+        }
       } else {
         if (
           !isRetryOfAcceptedDelegation &&
@@ -4003,7 +4026,7 @@ const make = Effect.gen(function* () {
         }
         dispatchedTask = localTaskPrompt({ task: input.task!, role: input.role });
       }
-      const effectiveRole = input.gitReview !== undefined ? "review" : input.role;
+      const effectiveRole = kind === "task" ? input.role : "review";
       const parentNodeId = parentRun.rootNodeId;
       if (input.repositoryCheck) yield* verifyLocalCheckout;
       // The command commits the child's preparing run, which only this call
@@ -5195,6 +5218,8 @@ export const layer: Layer.Layer<
   OrchestratorMcpService,
   never,
   | ServerConfig.ServerConfig
+  | FileSystem.FileSystem
+  | Path.Path
   | SecureRandom.SecureRandom
   | Digest.Digest
   | ThreadManagementService.ThreadManagementService

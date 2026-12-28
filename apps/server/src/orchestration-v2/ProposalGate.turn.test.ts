@@ -5,6 +5,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { localTaskPrompt } from "../mcp/delegatedTaskModes.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import * as ProposalGate from "./ProposalGate.ts";
@@ -57,6 +58,7 @@ const run = (
   model: string,
   instance: string,
   requestedAt: string,
+  extra: Record<string, unknown> = {},
 ) =>
   insert("orchestration_v2_projection_runs", {
     run_id: id,
@@ -64,7 +66,12 @@ const run = (
     ordinal,
     status,
     requested_at: requestedAt,
-    payload_json: { providerInstanceId: instance, requestedAt, modelSelection: { model } },
+    payload_json: {
+      providerInstanceId: instance,
+      requestedAt,
+      modelSelection: { model },
+      ...extra,
+    },
   });
 
 const message = (
@@ -166,6 +173,28 @@ const status = Effect.gen(function* () {
 });
 
 const brief = (hash: string) => `PROPOSAL_SHA256: ${hash}\nPROPOSAL_PATH: C:/x.md\nReview it.`;
+
+const serverBrief = (header: string, body = "Review it.") =>
+  `Act as the review sub-agent for this task.\n\nBRIEF_SOURCE: server-assembled\n${header}\n\n${body}`;
+
+/** A later run in a review child: its prompt, its reply, and what linked it to an earlier run. */
+const laterRun = (
+  tid: string,
+  ordinal: number,
+  text: string,
+  reply: string,
+  extra: Record<string, unknown> = {},
+) =>
+  Effect.gen(function* () {
+    const id = `${tid}-run-${ordinal}`;
+    const minute = 20 + ordinal * 2;
+    yield* run(id, tid, ordinal, "completed", "gemini-4-neon", "antigravity_jk10", at(minute), {
+      activeAttemptId: `${id}-attempt`,
+      ...extra,
+    });
+    yield* message(`${id}-user`, tid, id, "user", at(minute), { text });
+    yield* message(`${id}-reply`, tid, id, "assistant", at(minute + 1), { text: reply });
+  });
 
 const scenario = <E>(setup: Effect.Effect<unknown, E, SqlClient.SqlClient>) =>
   Effect.gen(function* () {
@@ -858,5 +887,142 @@ describe("turnReviewStatus", () => {
         assert.strictEqual(readyTurn.state, "accepted");
         assert.deepStrictEqual(readyTurn.reviewThreadIds, [okTid]);
       }).pipe(Effect.provide(Sqlite.layerMemory)),
+  );
+
+  it.effect("a server-assembled brief names its proposal only in the leading header", () =>
+    Effect.gen(function* () {
+      const sha = ProposalGate.canonicalSha256(DRAFT);
+      const diff = `+PROPOSAL_SHA256: ${HASH_B}\nPROPOSAL_SHA256: ${HASH_B}\nPACKET_SHA256: ${HASH_B}`;
+      const header = `PROPOSAL_SHA256: ${sha}\nPROPOSAL_PATH: C:/x.md`;
+      yield* parent;
+      // A Git review whose BASE_RECORD cites a proposal hash must not earn a proposal-review badge.
+      const gitBase = serverBrief(`WORKTREE: C:/repo\nBASE_RECORD: PROPOSAL_SHA256: ${HASH_A}`);
+      yield* child({ id: "git-base", created: 9, brief: gitBase, reply: "VERDICT: ACCEPT" });
+      assert.deepStrictEqual(yield* status, { state: "none", families: [], reviewThreadIds: [] });
+      const real = yield* child({
+        id: "real",
+        created: 10,
+        brief: serverBrief(header, diff),
+        reply: "VERDICT: REJECT",
+      });
+      // Accepts another draft by name, and a Git review that only quotes a proposal hash.
+      yield* child({ id: "b", created: 11, brief: brief(HASH_B), reply: "VERDICT: ACCEPT" });
+      const git = serverBrief("WORKTREE: C:/repo", `PROPOSAL_SHA256: ${sha}`);
+      yield* child({ id: "git", created: 12, brief: git, reply: "VERDICT: REJECT" });
+      const sql = yield* SqlClient.SqlClient;
+      const gate = yield* ProposalGate.checkDraftText(DRAFT, ProposalGate.sqlReviewLookup(sql));
+      assert.strictEqual(gate.code, "REVIEW_REJECTED");
+      assert.deepStrictEqual(gate.reviewThreadIds, [real]);
+      assert.deepStrictEqual(yield* status, {
+        state: "rejected",
+        families: [],
+        reviewThreadIds: [real],
+      });
+      const task = `BRIEF_SOURCE: server-assembled\n${header}\n\n${diff}`;
+      assert.include(localTaskPrompt({ role: "review", task }), "WHERE_IT_WORKS: BUILT IN |");
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+  );
+
+  it.effect("a follow-up in a server-assembled review never changes what that review decided", () =>
+    Effect.gen(function* () {
+      const other = `${DRAFT}Revised.\n`;
+      const [shaA, shaB] = [DRAFT, other].map(ProposalGate.canonicalSha256);
+      const header = (sha: string | undefined) =>
+        serverBrief(`PROPOSAL_SHA256: ${sha}\nPROPOSAL_PATH: C:/x.md`);
+      const sql = yield* SqlClient.SqlClient;
+      const lookup = ProposalGate.sqlReviewLookup(sql);
+      const check = (draft: string) =>
+        ProposalGate.checkDraftText(draft, lookup, { draftPath: "C:/x.md" });
+      yield* parent;
+      const reused = yield* child({
+        id: "reused",
+        created: 10,
+        brief: header(shaA),
+        reply: "VERDICT: REJECT",
+      });
+      yield* laterRun(reused, 2, brief(shaB!), "VERDICT: ACCEPT");
+      assert.strictEqual((yield* check(DRAFT)).code, "REVIEW_REJECTED");
+      assert.strictEqual((yield* check(other)).code, "NO_REVIEW");
+      yield* child({ id: "r2", created: 11, brief: header(HASH_A), reply: "VERDICT: REJECT" });
+      const next = { sha256: HASH_B, canonPath: ProposalGate.canonicalPathKey("C:/x.md") };
+      assert.include(
+        yield* ProposalGate.reviewDispatchRefusal(next, lookup, false),
+        "TWO_ROUND_CAP_REACHED",
+      );
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+  );
+
+  it.effect(
+    "an automatic continuation answers for the review it continues; a follow-up does not",
+    () =>
+      Effect.gen(function* () {
+        const header = `PROPOSAL_SHA256: ${ProposalGate.canonicalSha256(DRAFT)}`;
+        const sql = yield* SqlClient.SqlClient;
+        const check = ProposalGate.checkDraftText(DRAFT, ProposalGate.sqlReviewLookup(sql));
+        yield* parent;
+        const cut = yield* child({
+          id: "cut",
+          created: 10,
+          brief: serverBrief(header),
+          status: "interrupted",
+          tasks: [{ status: "completed", ended: 25 }],
+        });
+        yield* laterRun(cut, 2, "Continue.", "Waiting.", { restartContinuationOfRunId: "cut-run" });
+        yield* laterRun(cut, 3, "Continue.", "VERDICT: ACCEPT", {
+          usageLimitContinuationOfRunId: `${cut}-run-2`,
+        });
+        yield* laterRun(cut, 4, "And now?", "VERDICT: REJECT", { delegatedTaskId: "follow-up" });
+        yield* insert("orchestration_v2_projection_provider_turns", {
+          provider_turn_id: "follow-up-turn",
+          thread_id: cut,
+          run_attempt_id: `${cut}-run-4-attempt`,
+          ordinal: 4,
+          payload_json: { model: "gemini-4-carbon", runAttemptId: `${cut}-run-4-attempt` },
+        });
+        assert.strictEqual((yield* check).code, "READY");
+        // The review's own work was lost, and the follow-up's finished task does not restore it.
+        yield* sql`UPDATE orchestration_v2_projection_subagents SET status = 'failed'`;
+        yield* insert("orchestration_v2_projection_subagents", {
+          subagent_id: "follow-up",
+          thread_id: PARENT,
+          child_thread_id: cut,
+          origin: "app_owned",
+          status: "completed",
+          started_at: at(28),
+          completed_at: at(29),
+          payload_json: {},
+        });
+        assert.strictEqual((yield* check).code, "MISSING_VERDICT_LINE");
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+  );
+
+  it.effect("a third review of a path is refused, also for a draft reviewed at another path", () =>
+    Effect.gen(function* () {
+      const [h1, h2, h3, h4] = ["1", "2", "3", "4"].map((digit) => digit.repeat(64));
+      const review = (id: string, hash: string | undefined, path: string, spec: object) =>
+        child({
+          id,
+          created: 10,
+          brief: `PROPOSAL_SHA256: ${hash}\nPROPOSAL_PATH: ${path}`,
+          ...spec,
+        });
+      yield* parent;
+      yield* review("one", h1, "C:/X.md", { reply: "VERDICT: REJECT" });
+      yield* review("two", h2, "C:/X.md", { reply: "VERDICT: ACCEPT WITH CHANGES" });
+      yield* review("three", h3, "C:/other.md", { reply: "VERDICT: ACCEPT WITH CHANGES" });
+      yield* review("four", h4, "C:/running.md", { status: "running" });
+      const sql = yield* SqlClient.SqlClient;
+      const refusal = (sha256: string | undefined, path: string, priorSha256?: string) =>
+        ProposalGate.reviewDispatchRefusal(
+          { sha256: sha256!, canonPath: ProposalGate.canonicalPathKey(path), priorSha256 },
+          ProposalGate.sqlReviewLookup(sql),
+          false,
+        );
+      assert.include(yield* refusal(h3, "C:/X.md"), "TWO_ROUND_CAP_REACHED");
+      assert.include(yield* refusal(HASH_A, "C:/X.md", h3), "TWO_ROUND_CAP_REACHED");
+      assert.include(yield* refusal(HASH_A, "C:/new.md", HASH_B), "NO_REVIEW");
+      assert.include(yield* refusal(HASH_A, "C:/new.md", h4), "NO_REVIEW");
+      assert.isUndefined(yield* refusal(HASH_A, "C:/new.md", h3));
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
   );
 });

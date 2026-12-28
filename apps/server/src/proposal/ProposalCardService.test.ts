@@ -34,6 +34,7 @@ import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { DIRECT_DIRECTIVE, GUARDED_DIRECTIVE } from "../jeongu/JeonGuModeStore.ts";
 import * as SettlementHolds from "../jeongu/settlementHolds.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as ServerConfig from "../config.ts";
@@ -47,6 +48,7 @@ import {
   canonicalSha256,
   checkDraftText,
   splitHashedBody,
+  sqlReviewLookup,
 } from "../orchestration-v2/ProposalGate.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { restartSteerPrompt } from "../orchestration-v2/restartSteerPrompt.ts";
@@ -547,6 +549,107 @@ describe("t3_propose cards", () => {
         const shown = yield* propose(world, "draft.md", current);
         assert.strictEqual(shown.gate, "SPLIT");
         assert.strictEqual(yield* answer(shown.turnItemId, "approve"), "ok");
+      }),
+    ),
+  );
+
+  it.effect("checkOnly reports READY and SPLIT with no running turn and records no card", () =>
+    Effect.gen(function* () {
+      const world = yield* makeWorld;
+      yield* parentRun;
+      const idle = Layer.succeed(Threads.ThreadManagementService, {
+        getThreadShell: (id: ThreadId) =>
+          Effect.succeed(liveThreadShell(id, { activeRunId: null })),
+        dispatch: () => Effect.die("checkOnly must not dispatch"),
+      } as unknown as Threads.ThreadManagementService["Service"]);
+      const split = `${VALID}\n## Split positions\nRound 1 (${shaOf(VALID)}) accepted; round 2 disagrees.\n`;
+      yield* review(shaOf(VALID), { reply: "VERDICT: ACCEPT" });
+      yield* review(shaOf(split), { reply: "VERDICT: REJECT", priorHash: shaOf(VALID) });
+      yield* Effect.gen(function* () {
+        const service = yield* ProposalCards.ProposalCardService;
+        for (const [text, gate] of [
+          [VALID, "READY"],
+          [split, "SPLIT"],
+        ] as const) {
+          const draftPath = writeDraft(world, `${gate}.md`, text);
+          const { note, ...checked } = yield* service.propose(
+            { draftPath, checkOnly: true },
+            THREAD,
+          );
+          assert.deepStrictEqual(checked, {
+            status: "checked",
+            sha256: shaOf(text),
+            gate,
+            approvalLocked: false,
+          });
+          assert.include(note, "No card");
+          assert.strictEqual(yield* refusalAt(draftPath), "NO_ACTIVE_TURN");
+        }
+      }).pipe(Effect.provide(servicesFor(world, undefined, idle)));
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+  );
+
+  it.effect("checkOnly refuses with the same errors as showing the card", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const service = yield* ProposalCards.ProposalCardService;
+        const noDecision = VALID.replace(/(\*\*Decision:\*\*).*/u, "$1 None.");
+        const tooLarge = `${VALID}${"a".repeat(4096)}\n`;
+        for (const text of [noDecision, tooLarge]) {
+          yield* review(shaOf(text), { reply: "VERDICT: ACCEPT" });
+        }
+        for (const [code, text] of [
+          ["NO_REVIEW", `${VALID}\nUnreviewed.\n`],
+          ["MISSING_SUMMARY", "# P\n\nNo summary here at all.\n"],
+          ["MISSING_FACTUAL_SCHEMA", SUMMARY_ONLY],
+          ["HEADING_AFTER_REVIEW_HISTORY", `${VALID}\n## Review History\n- r1\n## Later\n`],
+          ["SUMMARY_TOO_LARGE", tooLarge],
+          ["NO_DECISION_REQUIRED", noDecision],
+        ] as const) {
+          const draftPath = writeDraft(world, `${code}.md`, text);
+          const refusal = (checkOnly: boolean) =>
+            service.propose({ draftPath, checkOnly }, THREAD).pipe(Effect.flip);
+          const checked = yield* refusal(true);
+          assert.strictEqual(checked.code, code);
+          assert.strictEqual(checked.message, (yield* refusal(false)).message);
+        }
+        assert.strictEqual(yield* Ref.get(world.dispatched), 0);
+      }),
+    ),
+  );
+
+  it.effect("gate messages and mode directives name no personal script or owner", () =>
+    run(() =>
+      Effect.gen(function* () {
+        const lookup = sqlReviewLookup(yield* SqlClient.SqlClient);
+        const messages = [GUARDED_DIRECTIVE, DIRECT_DIRECTIVE];
+        const post = { createdAt: iso(10, 14), completedAt: iso(11, 14) };
+        const reject = { reply: "VERDICT: REJECT" };
+        for (const [code, reviews] of [
+          ["NO_REVIEW", []],
+          ["REVIEW_REJECTED", [reject]],
+          ["CHANGES_NEED_CONFIRMATION", [{ reply: "VERDICT: ACCEPT WITH CHANGES" }]],
+          ["MISSING_VERDICT_LINE", [{ status: "failed" }]],
+          ["MISSING_VERDICT_LINE", [{ reply: "Looks fine." }]],
+          ["TWO_ROUND_CAP_REACHED", Array.from({ length: 3 }, () => ({ ...reject, ...post }))],
+          ["READY", [{ reply: "VERDICT: ACCEPT" }]],
+        ] as const) {
+          const text = `${VALID}\nCase ${messages.length}.\n`;
+          for (const spec of reviews) yield* review(shaOf(text), spec);
+          const gate = yield* checkDraftText(text, lookup);
+          assert.strictEqual(gate.code, code);
+          messages.push(gate.line);
+        }
+        let prior = "";
+        for (const round of [1, 2, 3, 4, 5]) {
+          const text = `${VALID}\nRound ${round}.\n`;
+          yield* review(shaOf(text), { ...reject, ...(prior && { priorHash: prior }) });
+          prior = shaOf(text);
+        }
+        const fiveRounds = yield* checkDraftText(`${VALID}\nRound 5.\n`, lookup);
+        assert.strictEqual(fiveRounds.code, "FIVE_ROUND_CAP_REACHED");
+        messages.push(fiveRounds.line, (yield* checkDraftText("# P\n", lookup)).line);
+        for (const message of messages) assert.notMatch(message, /proposal_gate|\bjbk\b/iu);
       }),
     ),
   );
@@ -1163,7 +1266,7 @@ describe("t3_propose cards", () => {
   );
 
   it.effect(
-    "3d: post-cutoff summary-only draft is refused even when reviewed; pre-cutoff and legacy-pinned drafts stay exempt",
+    "3d: post-cutoff summary-only draft is refused even when reviewed, at any path; pre-cutoff stays exempt",
     () =>
       run((world) =>
         Effect.gen(function* () {
@@ -1206,7 +1309,7 @@ describe("t3_propose cards", () => {
             "PROPOSAL-JBK-BOTS-HMAS-V1-20261213.md",
           );
           NodeFS.mkdirSync(NodePath.dirname(pinPath), { recursive: true });
-          const pinOnly = `${SUMMARY_ONLY}\nLegacy pinned draft.\n`;
+          const pinOnly = `${SUMMARY_ONLY}\nFormerly pinned draft.\n`;
           NodeFS.writeFileSync(pinPath, pinOnly);
           yield* review(shaOf(pinOnly), {
             reply: "VERDICT: ACCEPT",
@@ -1214,9 +1317,7 @@ describe("t3_propose cards", () => {
             createdAt: "2026-12-18T10:05:00Z",
             completedAt: "2026-12-18T10:06:00Z",
           });
-          const pinShown = yield* service.propose({ draftPath: pinPath }, THREAD);
-          assert.strictEqual(pinShown.gate, "READY");
-          assert.isFalse(pinShown.approvalLocked);
+          assert.strictEqual(yield* refusalAt(pinPath), "MISSING_FACTUAL_SCHEMA");
         }),
       ),
   );
@@ -1699,6 +1800,10 @@ describe("t3_propose cards", () => {
             .pipe(Effect.flip);
           assert.strictEqual(secondAttempt._tag, "ProposalProposeError");
           assert.strictEqual(secondAttempt.code, "DUPLICATE_PROPOSAL_CARD");
+          const checkedDuplicate = yield* service
+            .propose({ draftPath: pA, checkOnly: true }, otherThread)
+            .pipe(Effect.flip);
+          assert.strictEqual(checkedDuplicate.message, secondAttempt.message);
 
           yield* orch.dispatch({
             type: "thread.delete",

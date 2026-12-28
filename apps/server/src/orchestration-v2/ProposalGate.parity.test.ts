@@ -1,7 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- fixtures are written and the pinned Python is run outside Effect.
 // Cross-language parity: every fixture goes through the pinned T3 Setup proposal_gate.py and
 // t3_registry.py and through ProposalGate.ts against the same SQLite file, and both must agree
-// byte for byte on hashes, verdicts, timestamps, paths, error codes and the gate's printed line.
+// byte for byte on hashes, verdicts, timestamps, paths, error codes and the gate's printed line,
+// except for RETIRED_WORDING and RETIRED_PINNED_PATHS.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -17,7 +18,48 @@ import * as ProposalGate from "./ProposalGate.ts";
 
 const STORE =
   process.env.T3_PROPOSAL_GATE_STORE ?? "C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-memory";
+const GATE_SCRIPT = NodePath.join(STORE, "t3-setup", "proposal-gate", "proposal_gate.py");
 const HARNESS = NodePath.join(import.meta.dirname, "..", "..", "testkit", "proposalGateParity.py");
+
+/** Python names the owner and its own script where JeonGu names the user and `delegate_task`. */
+const RETIRED_WORDING = [
+  ["(You want: jbk's goal/problem", "(You want: the user's goal/problem"],
+  ["(jbk's goal and the problem", "(the user's goal and the problem"],
+  ["return to jbk with", "return to the user with"],
+  [
+    "or revise and re-hash with `proposal_gate.py brief <draft>`.",
+    "or revise the draft and dispatch a fresh `delegate_task` `proposalReview`.",
+  ],
+  [
+    "edit the draft, re-hash with `proposal_gate.py brief <draft>`, and run a fresh review.",
+    "edit the draft and dispatch a fresh `delegate_task` `proposalReview`.",
+  ],
+  [
+    "Run `proposal_gate.py brief <draft>` and dispatch a cross-family review.",
+    "Dispatch a cross-family review with `delegate_task` (`proposalReview.draftPath`).",
+  ],
+  [
+    "Revise the draft, re-run `proposal_gate.py brief <draft>`, and run Round 2 (or add `## Split positions` after Round 2).",
+    "Save the revision as a new draft and run Round 2 with `delegate_task` (`proposalReview.priorDraftPath` = the reviewed draft), or include `## Split positions` citing the prior draft's full SHA-256 before running Round 2.",
+  ],
+  [
+    "Adopt the changes and run `proposal_gate.py brief <new-draft> --confirm <old-draft>` for cross-family confirmation.",
+    "Save the adopted changes as a new draft and confirm them cross-family with `delegate_task` (`proposalReview.priorDraftPath` = the reviewed draft).",
+  ],
+] as const;
+
+/** Python still exempts these finished drafts from the factual schema; JeonGu does not. */
+const RETIRED_PINNED_PATHS = [
+  "t3-setup/reports/obligation-gap-20261212/finish-line-stage3.md",
+  "t3-setup/reports/bot-teams-redesign-20261211/proposal-jbk-bots-hmas-v1-20261213.md",
+  "research_notes/blind-trial-records-20261215/successor-fixed-input.md",
+] as const;
+
+/** Reads the harness's JSON with only the retired wording replaced. */
+const parsePython = (stdout: string) =>
+  JSON.parse(
+    RETIRED_WORDING.reduce((text, [python, jeongu]) => text.replaceAll(python, jeongu), stdout),
+  ) as PythonResult;
 
 const sha256File = (file: string) =>
   NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(file)).digest("hex");
@@ -96,7 +138,7 @@ function runPython(spec: unknown, work: string, storeDir = STORE): PythonResult 
     ],
     { encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 },
   );
-  return JSON.parse(stdout) as PythonResult;
+  return parsePython(stdout);
 }
 
 function rleRanges(codePointsList: ReadonlyArray<number>): Array<readonly [number, number]> {
@@ -1540,7 +1582,7 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-describe("ProposalGate parity with live proposal_gate.py", () => {
+describe.skipIf(!NodeFS.existsSync(GATE_SCRIPT))("ProposalGate matches proposal_gate.py", () => {
   it.effect(
     "matches hashes, structure checks, verdicts, timestamps, paths, families and every gate line",
     () =>
@@ -1710,13 +1752,13 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
           }),
           "utf8",
         );
-        const python = JSON.parse(
+        const python = parsePython(
           NodeChildProcess.execFileSync(
             "py",
             ["-I", "-B", "-X", "utf8", HARNESS, STORE, specPath, runDirPath],
             { encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 },
           ),
-        ) as PythonResult;
+        );
 
         const results = yield* withFixtureDb(python.dbPath, (sql) =>
           Effect.forEach(Object.entries(allDrafts), ([name, spec]) => {
@@ -2279,10 +2321,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
         const mutatedGateDir = NodePath.join(mutatedStore, "t3-setup", "proposal-gate");
         NodeFS.mkdirSync(mutatedGateDir, { recursive: true });
 
-        const liveGateSrc = NodeFS.readFileSync(
-          NodePath.join(STORE, "t3-setup", "proposal-gate", "proposal_gate.py"),
-          "utf8",
-        );
+        const liveGateSrc = NodeFS.readFileSync(GATE_SCRIPT, "utf8");
         const needle = "MAX_PROPOSAL_REJECTED_ROUNDS = 2";
         assert.include(liveGateSrc, needle);
         const mutatedGatePath = NodePath.join(mutatedGateDir, "proposal_gate.py");
@@ -2298,9 +2337,7 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
 
         // Step 1: Confirm the mutated Python copy differs in SHA-256 from live proposal_gate.py
         // while t3_registry.py remains byte-identical.
-        const liveGateHash = sha256File(
-          NodePath.join(STORE, "t3-setup", "proposal-gate", "proposal_gate.py"),
-        );
+        const liveGateHash = sha256File(GATE_SCRIPT);
         const liveRegistryHash = sha256File(NodePath.join(STORE, "t3_registry.py"));
         assert.notStrictEqual(sha256File(mutatedGatePath), liveGateHash);
         assert.strictEqual(
@@ -3018,12 +3055,11 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
   );
 
   it.effect(
-    "matches proposal_gate.py on factual schema validation, SCHEMA_CUTOFF_UTC, pre-cutoff and legacy-pin exemptions",
+    "matches proposal_gate.py on factual schema validation, SCHEMA_CUTOFF_UTC and pre-cutoff exemptions, without its retired path pins",
     () =>
       Effect.gen(function* () {
         assert.strictEqual(ProposalGate.SCHEMA_CUTOFF_UTC, "2026-12-17T21:49:45Z");
         assert.strictEqual(ProposalGate.FACTUAL_SCHEMA_SECTIONS.length, 5);
-        assert.strictEqual(ProposalGate.LEGACY_PINNED_DRAFT_PATHS.length, 3);
 
         const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "pgate-factual-"));
         const summaryOnly = `# Proposal: Summary Only\n\n${summary()}`;
@@ -3080,7 +3116,11 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
 
         const cases: Record<
           string,
-          { readonly spec: DraftSpec; readonly expected: ProposalGate.GateCode }
+          {
+            readonly spec: DraftSpec;
+            readonly expected: ProposalGate.GateCode;
+            readonly retiredPin?: true;
+          }
         > = {
           emptySummaryOnly: { spec: b64(summaryOnly), expected: "MISSING_FACTUAL_SCHEMA" },
           missingOne: { spec: b64(missingOne), expected: "MISSING_FACTUAL_SCHEMA" },
@@ -3103,14 +3143,13 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
             expected: "INVALID_SCHEMA_CUTOFF",
           },
         };
-        ProposalGate.LEGACY_PINNED_DRAFT_PATHS.forEach((relPin, idx) => {
-          cases[`legacyPin_${idx}`] = {
+        RETIRED_PINNED_PATHS.forEach((relPin, idx) => {
+          cases[`retiredPin_${idx}`] = {
             spec: { b64: b64(postPinOnly), pathName: `legacy-root/${relPin}` },
-            expected: "READY",
+            expected: "MISSING_FACTUAL_SCHEMA",
+            retiredPin: true,
           };
-          assert.isTrue(ProposalGate.isLegacyPinnedDraft(`C:/store/${relPin}`));
         });
-        assert.isFalse(ProposalGate.isLegacyPinnedDraft("C:/store/other/PROPOSAL.md"));
 
         const draftSpecs = Object.fromEntries(
           Object.entries(cases).map(([name, entry]) => [name, entry.spec]),
@@ -3141,6 +3180,10 @@ describe("ProposalGate parity with live proposal_gate.py", () => {
                 ...(schemaCutoff === undefined ? {} : { schemaCutoff }),
               });
               assert.strictEqual(ts.code, entry.expected, `${name}: code`);
+              if (entry.retiredPin) {
+                assert.isTrue(pyDraft.out?.startsWith("GATE_STAMP: READY"), name);
+                continue;
+              }
               assert.strictEqual(ts.exitCode, pyDraft.rc, `${name}: exitCode`);
               assert.strictEqual(ts.line, pyDraft.out, `${name}: gate line`);
             }

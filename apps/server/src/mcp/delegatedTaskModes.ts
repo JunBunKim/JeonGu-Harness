@@ -11,6 +11,8 @@ import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/session
 import { SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
+import { reviewIdentityText } from "../orchestration-v2/ProposalGate.ts";
+
 /** How much a runtime mode allows, narrowest first. */
 export function runtimeModeRank(mode: RuntimeMode): number {
   switch (mode) {
@@ -176,7 +178,7 @@ If parts of the change differ, answer for the main lasting effect and name the p
 /** `taskPrompt`, plus the approval card's question when the task reviews a proposal. */
 export function localTaskPrompt(input: Parameters<typeof taskPrompt>[0]): string {
   const prompt = taskPrompt(input);
-  const task = input.task.replace(/^\ufeff+/u, "");
+  const task = reviewIdentityText(input.task);
   return input.role === "review" &&
     PROPOSAL_REVIEW_HEADER_RE.test(task) &&
     !BUILD_REVIEW_HEADER_RE.test(task)
