@@ -33,9 +33,9 @@ import {
   useContext,
 } from "react";
 import { openCommandPalette } from "../../commandPaletteBus";
-import { useComposerDraftStore } from "../../composerDraftStore";
+import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
-import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { draftHasContent, useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import {
   getClientSettings,
   persistClientSettingsPatch,
@@ -115,6 +115,14 @@ function useRailNavigation() {
   // From the address: matches still name the page being left while the next one loads.
   const readTarget = () =>
     resolveThreadRouteTarget(router.getMatchedRoutes(router.latestLocation.pathname).routeParams);
+  const readDraft = (draftId: DraftId) => useComposerDraftStore.getState().getDraftSession(draftId);
+  /** No thread is open, or only a new one the user has not written in or sent. */
+  const isPageBlank = () => {
+    const target = readTarget();
+    if (target?.kind !== "draft") return target === null;
+    const draft = readDraft(target.draftId);
+    return draft !== null && draft.promotedTo == null && !draftHasContent(target.draftId);
+  };
   /**
    * The thread last used in `projects`, or anywhere for null, also one the thread list leaves out.
    * Once that one is gone, the most recent one there.
@@ -149,6 +157,7 @@ function useRailNavigation() {
     openWithoutThread: () => void,
   ) => {
     const isLatestClick = startRailClick();
+    const wasBlank = isPageBlank();
     // The app replaces entries itself; any other history action is the user moving on, which wins.
     let movedOn = false;
     const stopWatchingHistory = router.history.subscribe(({ action }) => {
@@ -156,7 +165,8 @@ function useRailNavigation() {
     });
     const last = await findLastThread(projects);
     stopWatchingHistory();
-    if (movedOn || !isLatestClick()) return;
+    const startedWriting = wasBlank && !isPageBlank();
+    if (movedOn || startedWriting || !isLatestClick()) return;
     if (last === null) return openWithoutThread();
     void router.navigate({
       to: "/$environmentId/$threadId",
@@ -176,17 +186,18 @@ function useRailNavigation() {
     const target = readTarget();
     const open =
       target?.kind === "draft"
-        ? useComposerDraftStore.getState().getDraftSession(target.draftId)
+        ? readDraft(target.draftId)
         : target && readThreadShell(target.threadRef);
     const isOpen = group.memberProjectRefs.some(
       (ref) => ref.environmentId === open?.environmentId && ref.projectId === open.projectId,
     );
-    if (isOpen) {
+    if (isOpen) chooseProject(router, group.projectKey);
+    if (isOpen && !isPageBlank()) {
       startRailClick();
-      chooseProject(router, group.projectKey);
       return;
     }
     void openLastThread(group.memberProjectRefs, group.projectKey, () => {
+      if (isOpen) return;
       const first = resolveScopedNewThreadProjectRef({
         shiftKey: false,
         scopedProjectGroups: [group],

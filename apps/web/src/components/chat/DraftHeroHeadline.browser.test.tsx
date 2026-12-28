@@ -324,4 +324,25 @@ it("opens the thread last used in the project clicked on the bar, and the most r
   } as const;
   expect(await clickOther([here, newer, older], here)).toBe(`/${ENVIRONMENT_ID}/${newer.id}`);
   expect(asked).toBe(0);
+
+  // The app starts on a blank draft, which is not a thread used there. One with text stays open.
+  const draftId = DraftId.make("draft-last-used");
+  for (const [prompt, opened] of [
+    ["", `/${ENVIRONMENT_ID}/${newer.id}`],
+    ["Keep this text", `/draft/${draftId}`],
+  ] as const) {
+    using _environment = installFakeEnvironment([here, newer], { extraProjects });
+    drafts().setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, otherId), draftId);
+    drafts().setPrompt(draftId, prompt);
+    await using app = await openApp(`/draft/${draftId}`);
+    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+    await page
+      .getByRole("navigation", { name: "Workspace scope" })
+      .getByRole("button", { name: "other", exact: true })
+      .click();
+    await vi.waitFor(() => {
+      const { pathname, search } = app.router.state.location;
+      expect({ pathname, search }).toEqual({ pathname: opened, search: { scope: otherScope } });
+    });
+  }
 });

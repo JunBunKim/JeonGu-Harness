@@ -73,6 +73,15 @@ export function readLastUsedProjectKey(): string | null {
   }
 }
 
+/** Whether a draft holds anything the user wrote, added or is still attaching. */
+export function draftHasContent(id: DraftId): boolean {
+  return (
+    hasPendingKeys(id) ||
+    countPreparingComposerImages(id) > 0 ||
+    composerDraftHasUserContent(useComposerDraftStore.getState().getComposerDraft(id))
+  );
+}
+
 interface NewThreadWorkspaceOptions {
   branch?: string | null;
   worktreePath?: string | null;
@@ -141,14 +150,10 @@ export function createNewThreadHandler(router: AnyRouter) {
       setModelSelection,
       setPrompt,
     } = useComposerDraftStore.getState();
-    const hasContent = (id: DraftId) =>
-      hasPendingKeys(id) ||
-      countPreparingComposerImages(id) > 0 ||
-      composerDraftHasUserContent(getComposerDraft(id));
     // Never over text the user wrote: a draft can gain some while this awaits.
     const seedPrompt = (draftId: DraftId) => {
       if (options?.prompt === undefined) return;
-      if (hasContent(draftId)) return;
+      if (draftHasContent(draftId)) return;
       setPrompt(draftId, options.prompt);
     };
     const currentRouteTarget = getCurrentRouteTarget();
@@ -301,7 +306,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       markPromotedDraftThreadByRef(storedDraftThreadRef);
     }
     const emptyStoredDraftThread =
-      reusableStoredDraftThread && !hasContent(reusableStoredDraftThread.draftId)
+      reusableStoredDraftThread && !draftHasContent(reusableStoredDraftThread.draftId)
         ? reusableStoredDraftThread
         : null;
     const latestActiveDraftThread: DraftThreadState | null = currentRouteTarget
@@ -397,7 +402,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       // An open group draft stays that group's draft; an ordinary draft does not become one.
       latestActiveDraftThread.group?.id === group?.id &&
       latestActiveDraftThread.promotedTo == null &&
-      !hasContent(currentRouteTarget.draftId)
+      !draftHasContent(currentRouteTarget.draftId)
     ) {
       if (
         hasBranchOption ||
