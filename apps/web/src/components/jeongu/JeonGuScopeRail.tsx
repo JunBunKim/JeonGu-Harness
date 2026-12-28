@@ -13,6 +13,7 @@ import { RegistryContext } from "@effect/atom-react";
 import {
   parseScopedThreadKey,
   scopedThreadKey,
+  scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
@@ -44,7 +45,7 @@ import { readNewThreadProjectRef } from "../../lib/newThreadProject";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
-import { readThreadShell } from "../../state/entities";
+import { readProjects, readThreadShell } from "../../state/entities";
 import { readLastUsedThread } from "../../state/lastUsedThreads";
 import { readWithOlderSettled, readWithUnlistedThread } from "../../state/olderSettledShelf";
 import { useProjectThreadAttention } from "../../state/projectThreadAttention";
@@ -115,13 +116,13 @@ function useRailNavigation() {
   const readTarget = () =>
     resolveThreadRouteTarget(router.getMatchedRoutes(router.latestLocation.pathname).routeParams);
   /**
-   * The thread last used in `projects`, or anywhere for null, also one the thread list leaves out.
-   * Once that one is gone, the most recent one there.
+   * The thread last used in `projects`, also one the thread list leaves out. Once that one is gone,
+   * the most recent one there. Only then are the older settled threads asked for.
    */
-  const findLastThread = async (projects: ReadonlyArray<ScopedProjectRef> | null) => {
+  const findLastThread = async (projects: ReadonlyArray<ScopedProjectRef>) => {
     const { visibleThreadShellsAtom, liveNavigationThreadShellsAtom } = environmentThreadShells;
     const isThere = ({ environmentId, projectId }: EnvironmentThreadShell) =>
-      projects?.some((p) => p.environmentId === environmentId && p.projectId === projectId) ?? true;
+      projects.some((p) => p.environmentId === environmentId && p.projectId === projectId);
     const readOpenable = () =>
       openableThreadKeys(registry.get(visibleThreadShellsAtom).filter(isThere));
     const lastUsed = readLastUsedThread(projects);
@@ -138,12 +139,11 @@ function useRailNavigation() {
     return (
       readLastUsed() ??
       (lastUsed && (await readWithUnlistedThread(lastUsed, readLastUsed))) ??
-      readMostRecent() ??
-      (projects && (await readWithOlderSettled(projects, readMostRecent)))
+      (await readWithOlderSettled(projects, readMostRecent))
     );
   };
   const openLastThread = async (
-    projects: ReadonlyArray<ScopedProjectRef> | null,
+    projects: ReadonlyArray<ScopedProjectRef>,
     scope: string | undefined,
     openWithoutThread: () => void,
   ) => {
@@ -165,7 +165,8 @@ function useRailNavigation() {
   };
   const showEveryThread = () => {
     if (readTarget() === null) {
-      void openLastThread(null, undefined, () => void router.navigate({ to: "/" }));
+      const everyProject = readProjects().map((p) => scopeProjectRef(p.environmentId, p.id));
+      void openLastThread(everyProject, undefined, () => void router.navigate({ to: "/" }));
       return;
     }
     startRailClick();
