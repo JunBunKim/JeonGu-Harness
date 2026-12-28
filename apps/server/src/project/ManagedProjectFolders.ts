@@ -206,6 +206,32 @@ function namedProjectReadme(name: string): string {
   ].join("\n");
 }
 
+const NAMED_PROJECT_INSTRUCTIONS = [
+  "# Project instructions",
+  "",
+  "`NOTES.md` holds this project's goal, the user's decisions, what's done, what's open and lessons learned.",
+  "",
+  "- Leading or continuing work here: read `NOTES.md` before you start. Update it in the same turn when the user decides something or the state of the work changes. Date each decision.",
+  "- Given a review or one assigned task: follow your brief. Don't use `NOTES.md` to guess which answer is wanted.",
+  "- Keep `NOTES.md` to about one page. Never put passwords, keys or other secrets in it.",
+  "",
+].join("\n");
+
+const NAMED_PROJECT_NOTES = [
+  "# Notes",
+  "",
+  "## Goal",
+  "",
+  "## Decisions",
+  "",
+  "## Done",
+  "",
+  "## Open",
+  "",
+  "## Lessons",
+  "",
+].join("\n");
+
 function describeCommitFailure(stderr: string): string {
   if (/identity unknown|tell me who you are|no (name|email) was given/i.test(stderr)) {
     return "Git has no name or email on this machine. Set user.name and user.email, then commit.";
@@ -465,18 +491,23 @@ const make = Effect.gen(function* () {
       args: ["init", `--initial-branch=${branch}`],
       timeoutMs: 10_000,
     });
-    yield* fileSystem.writeFileString(path.join(cwd, "README.md"), namedProjectReadme(name));
+    const files = [
+      ["AGENTS.md", NAMED_PROJECT_INSTRUCTIONS],
+      ["CLAUDE.md", "@AGENTS.md\n"],
+      ["NOTES.md", NAMED_PROJECT_NOTES],
+      ["README.md", namedProjectReadme(name)],
+      ["assets/icon.svg", namedProjectIconSvg(name)],
+    ] as const;
     yield* fileSystem.makeDirectory(path.join(cwd, "assets"));
-    yield* fileSystem.writeFileString(
-      path.join(cwd, "assets", "icon.svg"),
-      namedProjectIconSvg(name),
-    );
+    for (const [file, contents] of files) {
+      yield* fileSystem.writeFileString(path.join(cwd, file), contents);
+    }
     // Force explicit filenames so global ignore rules cannot drop them, and keep
     // core.safecrlf=true from refusing the LF files under CRLF conversion.
     yield* git.execute({
       operation: "ManagedProjectFolders.add",
       cwd,
-      args: ["-c", "core.safecrlf=false", "add", "--force", "--", "README.md", "assets/icon.svg"],
+      args: ["-c", "core.safecrlf=false", "add", "--force", "--", ...files.map(([file]) => file)],
       timeoutMs: 10_000,
     });
     return yield* git
