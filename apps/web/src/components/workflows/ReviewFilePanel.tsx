@@ -106,7 +106,7 @@ export function useReviewSheetState(
   const t = useAtomValue(activeReviewPanelTargetAtom);
   const byPanel = useAtomValue(reviewItemByPanelPathAtom);
   const cwd = qKey && t?.environmentId === envId && t.questionKey === qKey ? t.cwd : null;
-  const ref = cwd && qKey ? RightPanel.makeBotsPanelRef(envId, `${cwd}:${qKey}`) : null;
+  const ref = cwd && qKey ? RightPanel.makeReviewPanelRef(envId, `${cwd}:${qKey}`) : null;
   const { isOpen, surfaces, activeSurfaceId } = RightPanel.useRightPanelStore((s) =>
     RightPanel.selectThreadRightPanelState(s.byThreadKey, ref),
   );
@@ -211,7 +211,7 @@ export function ReviewFilePanel(p: {
           cwd={cwd}
           projectName={cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd}
           threadRef={ref}
-          composerDraftTarget={DraftId.make(`bots-review:${e}:${qk}`)}
+          composerDraftTarget={DraftId.make(`review-file:${e}:${qk}`)}
           keybindings={keybindings}
           availableEditors={editors?.availableEditors ?? []}
           openInShortcutEnabled

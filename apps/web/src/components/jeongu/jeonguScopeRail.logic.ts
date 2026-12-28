@@ -1,5 +1,3 @@
-import { projectTileMonogram } from "@t3tools/client-runtime/bot-team";
-import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   effectiveSnoozed,
@@ -10,37 +8,10 @@ import {
   type ThreadListStatus,
   type ThreadListStatusInput,
 } from "@t3tools/client-runtime/state/thread-status";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { WorkflowCounts } from "@t3tools/contracts/workflow";
-import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import type { SearchMiddleware } from "@tanstack/react-router";
 
 export const JEONGU_SCOPE_RAIL_WIDTH_PX = 48;
-const accents = ["bg-info", "bg-success", "bg-warning", "bg-primary"];
-export function scopeAccent(key: string) {
-  let hash = 0;
-  for (const c of key) hash = (Math.imul(hash, 31) + c.charCodeAt(0)) >>> 0;
-  return `${accents[hash % accents.length]} text-primary-foreground`;
-}
-
 const MAX_SCOPE_PARAM_LENGTH = 4_096;
-export type ActiveScope =
-  | { readonly kind: "code" | "all" | "setup" | "settings" }
-  | { readonly kind: "project"; readonly projectKey: string };
-
-export interface ScopeRailProjectSource {
-  readonly projectKey: string;
-  readonly displayName: string;
-  readonly archived: boolean;
-  readonly isScratch?: boolean | undefined;
-  readonly memberProjects: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly workspaceRoot: string;
-    readonly archivedAt?: string | null | undefined;
-    readonly isScratch?: boolean | undefined;
-  }>;
-}
-
 export function parseScopeSearchParam(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const s = raw.trim();
@@ -73,86 +44,13 @@ export function carryProjectScope<S extends object>({
 }
 
 /**
- * An explicit `?scope=` always names a project, known or not, so a missing or disconnected one
- * shows its notice instead of widening to every project.
+ * The project an address names, known or not, so a missing or disconnected one shows its notice
+ * instead of widening to every project.
  */
-export function resolveActiveScope(pathname: string, searchScope?: string): ActiveScope {
-  const path = pathname.replace(/\/+$/, "") || "/";
-  if (path === "/bots/setup") return { kind: "setup" };
-  if (path === "/bots") return { kind: "all" };
-  if (path.startsWith("/bots/")) {
-    const seg = path.slice(6);
-    if (!seg.includes("/")) {
-      try {
-        const key = parseScopeSearchParam(decodeURIComponent(seg));
-        if (key !== undefined) return { kind: "project", projectKey: key };
-      } catch {
-        return { kind: "code" };
-      }
-    }
-    return { kind: "code" };
-  }
+export function resolveNamedProject(pathname: string, search: unknown): string | undefined {
   // The issues page has a `scope` of its own: a tracker's.
-  const scope = path === "/issues" ? undefined : parseScopeSearchParam(searchScope);
-  if (scope) return { kind: "project", projectKey: scope };
-  return { kind: path === "/settings" || path.startsWith("/settings/") ? "settings" : "code" };
-}
-
-/** `away` while a computer that has Bots on is not connected, `unknown` while one has not said. */
-export type BotsAvailability = "on" | "away" | "unknown" | "off";
-
-export function resolveBotsAvailability(
-  computers: ReadonlyArray<{
-    readonly connected: boolean;
-    readonly botsEnabled: boolean | undefined;
-  }>,
-  starting: boolean,
-): BotsAvailability {
-  if (computers.some((c) => c.connected && c.botsEnabled)) return "on";
-  if (computers.some((c) => c.botsEnabled)) return "away";
-  return starting || computers.some((c) => c.botsEnabled === undefined) ? "unknown" : "off";
-}
-
-/** Whether a thread in a chosen project follows Bot rules: it stays on its checkout or refuses. */
-export const botRulesApply = (bots: BotsAvailability) => bots === "on" || bots === "away";
-
-const isBotPath = (pathname: string) => pathname === "/bots" || pathname.startsWith("/bots/");
-
-/** Whether bot buttons, lists and counts show. An open bot page keeps them while Bots are away. */
-export const botsShown = (bots: BotsAvailability, pathname: string) =>
-  bots === "on" || (bots !== "off" && isBotPath(pathname));
-
-/** What can put a project in charge of the sidebar: the project bar while it shows, and Bots. */
-export interface ShellScopes {
-  readonly projectBar: boolean;
-  readonly bots: BotsAvailability;
-}
-
-/**
- * The scope the app shell shows. While Bots are away, an address that names a scope keeps it, so
- * losing the computer never widens it to every project. The bar shows a thread's project without
- * them, and never opens a page of theirs.
- */
-export function resolveShellScope(
-  { projectBar, bots }: ShellScopes,
-  pathname: string,
-  searchScope?: string,
-): ActiveScope {
-  const shows = isBotPath(pathname) ? bots !== "off" : projectBar || botRulesApply(bots);
-  if (!shows) return { kind: "code" };
-  const scope = resolveActiveScope(pathname, searchScope);
-  return bots !== "on" && scope.kind === "settings" ? { kind: "code" } : scope;
-}
-
-/**
- * The checkout a project's menu acts on. `checkout` is undefined for a project that is not open,
- * which may use `fallback`. An open one whose checkout is missing or not chosen has none.
- */
-export function resolveMenuCheckout<M, F>(
-  checkout: { readonly member: M | null } | undefined,
-  fallback: F,
-): M | F | null {
-  return checkout ? checkout.member : fallback;
+  if (/^\/issues\/?$/.test(pathname)) return undefined;
+  return parseScopeSearchParam((search as Record<string, unknown> | undefined)?.scope);
 }
 
 interface RailProject {
@@ -280,65 +178,4 @@ export function sumAttention(
     active += counted?.active ?? 0;
   }
   return { needsYou, active };
-}
-
-export function summarizeScopeRail(
-  groups: ReadonlyArray<ScopeRailProjectSource>,
-  countsByEnv: ReadonlyMap<EnvironmentId, WorkflowCounts>,
-  labels?: ReadonlyMap<string, ProjectLabel>,
-) {
-  const hidden = new Set<string>();
-  for (const g of groups) {
-    for (const m of g.memberProjects) {
-      if (g.archived || g.isScratch || m.archivedAt != null || m.isScratch) {
-        hidden.add(`${m.environmentId}\0${normalizeProjectPathForComparison(m.workspaceRoot)}`);
-      }
-    }
-  }
-  const byEnvCanon = new Map<EnvironmentId, Map<string, { needsYou: number; active: number }>>();
-  const allAttention = { needsYou: 0, active: 0 };
-  for (const [envId, c] of countsByEnv) {
-    const m = new Map<string, { needsYou: number; active: number }>();
-    for (const [root, entry] of Object.entries(c.byProject ?? {})) {
-      const canonical = normalizeProjectPathForComparison(root);
-      if (hidden.has(`${envId}\0${canonical}`)) continue;
-      allAttention.needsYou += entry.needsYou;
-      allAttention.active += entry.active;
-      const prev = m.get(canonical);
-      m.set(canonical, {
-        needsYou: (prev?.needsYou ?? 0) + entry.needsYou,
-        active: (prev?.active ?? 0) + entry.active,
-      });
-    }
-    byEnvCanon.set(envId, m);
-  }
-  const projects = groups
-    .filter((g) => !g.archived && !g.isScratch)
-    .map((g) => {
-      let needsYou = 0;
-      let active = 0;
-      const seen = new Set<string>();
-      for (const m of g.memberProjects) {
-        if (m.archivedAt != null || m.isScratch) continue;
-        const canonical = normalizeProjectPathForComparison(m.workspaceRoot);
-        const key = `${m.environmentId}\0${canonical}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const entry = byEnvCanon.get(m.environmentId)?.get(canonical);
-        if (entry) {
-          needsYou += entry.needsYou;
-          active += entry.active;
-        }
-      }
-      const label = labels?.get(g.projectKey);
-      const monogram = projectTileMonogram(g.displayName);
-      return {
-        projectKey: g.projectKey,
-        displayName: label?.text ?? g.displayName,
-        monogram: label?.number ? `${[...monogram][0]}${label.number}` : monogram,
-        needsYou,
-        active,
-      };
-    });
-  return { allAttention, projects };
 }

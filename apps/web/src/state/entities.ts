@@ -35,15 +35,10 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import * as Atom from "effect/reactivity/Atom";
-import {
-  isProjectFolderRef,
-  projectFolderProjectId,
-  projectFolderWorkspace,
-} from "../projectFolderRef";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentProjects } from "./projects";
 import { useEnvironmentQuery } from "./query";
-import { environmentPresentations, environmentSummaries } from "./presentation";
+import { environmentPresentations } from "./presentation";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import {
   allEnvironmentProjectSnapshotsReadyAtom,
@@ -271,36 +266,15 @@ export function useThreadModelSelection(
   return family.data?.threads.find((row) => row.id === ref?.threadId)?.modelSelection ?? null;
 }
 
-const projectFolderWorkspaceAtom = Atom.family((key: string) => {
-  const ref = parseThreadKey(key);
-  const project = environmentProjects.projectAtom({
-    environmentId: ref.environmentId,
-    projectId: projectFolderProjectId(ref),
-  });
-  return Atom.make((get) =>
-    projectFolderWorkspace(
-      ref,
-      get(project),
-      get(environmentSummaries.connectedEnvironmentIdsAtom).includes(ref.environmentId),
-    ),
-  ).pipe(Atom.withEquality(Equal.equals), Atom.withLabel(`web-project-folder-workspace:${key}`));
-});
-
-const threadWorkspaceAtom = (ref: ScopedThreadRef) =>
-  isProjectFolderRef(ref)
-    ? projectFolderWorkspaceAtom(threadKey(ref))
-    : environmentThreadShells.threadWorkspaceAtom(ref);
-
-/**
- * The `{ projectId, worktreePath }` of a thread, or of a project folder shown without one. Holds
- * through non-workspace shell changes.
- */
+/** The thread's `{ projectId, worktreePath }`, holding through non-workspace shell changes. */
 export function useThreadWorkspace(ref: ScopedThreadRef | null) {
-  return useAtomValue(ref === null ? EMPTY_THREAD_WORKSPACE_ATOM : threadWorkspaceAtom(ref));
+  return useAtomValue(
+    ref === null ? EMPTY_THREAD_WORKSPACE_ATOM : environmentThreadShells.threadWorkspaceAtom(ref),
+  );
 }
 
 export const readThreadWorkspace = (ref: ScopedThreadRef) =>
-  appAtomRegistry.get(threadWorkspaceAtom(ref));
+  appAtomRegistry.get(environmentThreadShells.threadWorkspaceAtom(ref));
 
 const EMPTY_THREAD_ISSUES: ReadonlyArray<ThreadIssueLink> = Object.freeze([]);
 

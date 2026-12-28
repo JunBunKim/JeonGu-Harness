@@ -54,7 +54,6 @@ export function LabsSettingsPanel() {
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
-        <BotsRow />
         <BackgroundCompactionRow />
         <FastWorktreeCheckoutRow />
         <DeleteOldToolCallsRow />
@@ -368,29 +367,6 @@ function WorkflowSkippedRunsRow() {
             </NumberFieldGroup>
           </NumberField>
         </div>
-      }
-    />
-  );
-}
-
-function BotsRow() {
-  const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  const gt = useGT();
-  return (
-    <SettingsRow
-      serverScoped
-      {...searchableSetting("bots-beta")}
-      settingKeys={["botsEnabled"]}
-      description={gt`Give a project a team of bots, with its own Setup and Team Room. Needs Workflows on. While off, the bot screens stay closed and this server refuses team changes, new missions and room notes.`}
-      control={
-        <ScopedSwitch
-          settingKeys={["botsEnabled"]}
-          checked={settings.botsEnabled}
-          onCheckedChange={(checked) => updateSettings({ botsEnabled: Boolean(checked) })}
-          aria-label={gt`Bots`}
-        />
       }
     />
   );

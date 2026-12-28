@@ -36,8 +36,6 @@ import {
   type WorkflowStep,
   WorkflowRequestError,
 } from "@t3tools/contracts/workflow";
-import { normalizeProjectPathForComparison as normalize } from "@t3tools/shared/path";
-import { Link } from "@tanstack/react-router";
 import { useMessages, part, plural, T, useGT, Var } from "gt-react";
 import {
   ArrowLeftIcon,
@@ -78,7 +76,6 @@ import { environmentSession } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
-import { useBotsEnabled } from "../jeongu/useBotsEnabled";
 import { threadShortcutContext } from "../Sidebar.logic";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -107,13 +104,7 @@ import { DecisionCard } from "./DecisionCard";
 import { parseDecisionCardData } from "./decisionCard.logic";
 import { ReviewCard } from "./ReviewCard";
 import * as ReviewPanel from "./ReviewFilePanel";
-import {
-  appendReviewCheckReviseNote,
-  appendReviewItemTag,
-  parseReviewCardData,
-  pickDefaultTagItem,
-  reviewReviseRequestAtom,
-} from "./reviewCard.logic";
+import { appendReviewItemTag, parseReviewCardData, pickDefaultTagItem } from "./reviewCard.logic";
 import * as Sn from "./reviewItemPreview.logic";
 import { useCardSources } from "./workflowCardSources";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
@@ -125,7 +116,6 @@ import {
   prepareInboxAnswer,
   workflowChoiceLabel,
   retargetWorkflowDraft,
-  workflowInboxAsk,
   workflowInboxLinks,
   workflowInboxNext,
   workflowInboxPrimaryLink,
@@ -278,20 +268,14 @@ const showsReference = (tab: WorkflowPaneTab | null, reference: WorkflowRunSubje
 export function WorkflowInbox(props: Omit<React.ComponentProps<typeof SessionInbox>, "session">) {
   const session = useAtomValue(inboxSession(props.environmentId));
   const key = typeof session === "string" ? session : (session?.key ?? props.environmentId);
-  const scopeKey = JSON.stringify([
-    key,
-    props.workspaceRoot === undefined ? null : normalize(props.workspaceRoot),
-  ]);
-  return <SessionInbox key={scopeKey} {...props} session={session} />;
+  return <SessionInbox key={key} {...props} session={session} />;
 }
 
 function SessionInbox({
   session,
   environmentId,
   scope,
-  workspaceRoot,
   selectedRunId,
-  selectedRunNonce,
   runOpen,
   onOpenRunDetail,
   onCloseRunDetail,
@@ -301,15 +285,12 @@ function SessionInbox({
   onCloseLinked,
   onOpenThread,
   onOpenDefinitions,
-  onShownRunChange,
 }: {
   readonly session: InboxSession;
   readonly environmentId: EnvironmentId;
   readonly scope: WorkflowsScope;
-  readonly workspaceRoot?: string;
   /** The run the address names: the list opens on it, and moves to it when it changes. */
   readonly selectedRunId: string | null;
-  readonly selectedRunNonce?: number;
   /** The picked question's run shows in place of the question, with the decision below. */
   readonly runOpen: boolean;
   readonly onOpenRunDetail: (runId: string) => void;
@@ -328,8 +309,6 @@ function SessionInbox({
   /** Shows an agent step's thread in place of the detail, on the environment it runs in. */
   readonly onOpenThread: (runId: string, thread: WorkflowThreadTarget) => void;
   readonly onOpenDefinitions: () => void;
-  /** Hears which run the detail is about, picked by the person or by the list. */
-  readonly onShownRunChange?: ((runId: string | null) => void) | undefined;
 }) {
   const reasonsAtom = workflowReasonsAtom(session);
   const attemptsAtom = workflowAttemptsAtom(session);
@@ -338,15 +317,6 @@ function SessionInbox({
   const gt = useGT();
   const resolveMessages = useMessages();
   const wide = useMediaQuery("md");
-  const botsOn = useBotsEnabled();
-  const rootPath = workspaceRoot === undefined ? undefined : normalize(workspaceRoot);
-  const matches = (run: WorkflowRun) =>
-    rootPath === undefined ||
-    (run.tags ?? []).some(
-      (tag) =>
-        (tag.startsWith("project:") || tag.startsWith("room:")) &&
-        normalize(tag.slice(tag.indexOf(":") + 1)) === rootPath,
-    );
   const snoozedMap = CS.useClientSettings((s) => s.snoozedWorkflowQuestions);
   const restoredMap = CS.useClientSettings((s) => s.restoredWorkflowRuns);
   const restoredIds = Sn.restoredWorkflowRunIds(restoredMap, environmentId);
@@ -367,23 +337,8 @@ function SessionInbox({
   const [workflow, setWorkflow] = useState(EVERY_WORKFLOW);
   const [showSkipped, setShowSkipped] = useState(false);
   const registry = useContext(RegistryContext);
-  // Revise pressed in the Bots panel opens the review it was on, not the run's first question.
-  const [revise] = useState(() => {
-    const request = session ? registry.get(reviewReviseRequestAtom) : null;
-    if (request?.environmentId !== environmentId) return null;
-    return request.question.runId === selectedRunId ? request : null;
-  });
-  const reviseAsk = revise && workflowInboxAsk(revise.question);
   // The row itself, not its key: one closed elsewhere stays shown where it was.
-  const [picked, setPicked] = useState<WorkflowInboxRow | null>(
-    reviseAsk && {
-      key: reviseAsk.key,
-      runId: reviseAsk.question.runId,
-      run: null,
-      ask: reviseAsk,
-      item: "other",
-    },
-  );
+  const [picked, setPicked] = useState<WorkflowInboxRow | null>(null);
   // On narrow screens the list and the detail take turns; a link to a run opens on the run.
   const [reading, setReading] = useState(selectedRunId !== null || shownTab !== null);
   const [answers, setAnswers] = useState<ReadonlyMap<string, LocalAnswer>>(() => new Map());
@@ -426,15 +381,13 @@ function SessionInbox({
 
   // A run the address comes to name, as from a link, shows as itself, whatever the list holds:
   // a run another invoked, or one this scope does not list. Picking a row leaves it.
-  const runSelectionKey =
-    selectedRunId === null ? null : `${selectedRunId}:${selectedRunNonce ?? 0}`;
   const [named, setNamed] = useState(selectedRunId);
-  const [seenRunId, setSeenRunId] = useState(runSelectionKey);
+  const [seenRunId, setSeenRunId] = useState(selectedRunId);
   const [seenScope, setSeenScope] = useState(scope);
   const [navSeq, setNavSeq] = useState(0);
-  if (runSelectionKey !== seenRunId || scope !== seenScope) {
-    if (runSelectionKey !== seenRunId) {
-      setSeenRunId(runSelectionKey);
+  if (selectedRunId !== seenRunId || scope !== seenScope) {
+    if (selectedRunId !== seenRunId) {
+      setSeenRunId(selectedRunId);
       setNamed(selectedRunId);
       if (selectedRunId !== null) setReading(true);
     }
@@ -486,18 +439,12 @@ function SessionInbox({
     (named !== null && lookUp && unlisted.data === null && unlisted.error === null)
       ? undefined
       : withWorkflowRun(live.data, unlisted.data);
-  const unfiltered = baseSnap
+  const snapshot = baseSnap
     ? restoredTracked.reduce((a, id) => {
         const d = id === uId ? null : readSynced(id).data;
         return d ? withWorkflowRun(a, d) : a;
       }, baseSnap)
     : undefined;
-  let snapshot = unfiltered;
-  if (snapshot && rootPath !== undefined) {
-    const runs = snapshot.runs.filter(matches);
-    const ids = new Set(runs.map((run) => run.runId));
-    snapshot = { ...snapshot, runs, questions: snapshot.questions.filter((q) => ids.has(q.runId)) };
-  }
   const open = snapshot === undefined ? [] : workflowInboxRows(snapshot);
   const openByKey = new Map(open.map((row) => [row.key, row]));
   const answered = new Map<string, LocalAnswer>();
@@ -527,7 +474,7 @@ function SessionInbox({
     const refresh = () => registry.refresh(wfRunQuery(environmentId, u.runId));
     if (!res || (!data && !error && !gone))
       return [{ u, loading: true, rows: [] as WorkflowInboxRow[], error, refresh }];
-    if (gone || (data && !matches(data.run))) return [];
+    if (gone) return [];
     const rows = data
       ? workflowInboxRows({
           workflows: [],
@@ -690,8 +637,6 @@ function SessionInbox({
   const runShown = selected !== null && (ask === null || runOpen);
   const runNode = selected === null ? undefined : nodeById.get(selected.runId);
   const detailRunId = ask?.question.runId ?? selected?.runId ?? null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the shown run also moves with answers, filters and links, so the page's tools follow it here
-  useEffect(() => onShownRunChange?.(detailRunId), [detailRunId, onShownRunChange]);
   const detail = useEnvironmentQuery(
     detailRunId === null
       ? null
@@ -953,7 +898,7 @@ function SessionInbox({
     const result = syncedById.get(id);
     return result?._tag === "Success" && !result.waiting ? result.timestamp : null;
   };
-  const questions = (unfiltered ?? live.data)?.questions ?? [];
+  const questions = (snapshot ?? live.data)?.questions ?? [];
   const coverage = Coverage.useReviewCoverageTracker(environmentId, questions, reviewSnapshot);
   const reviewSavePending = (req: unknown) => coverage.pending(parseReviewCardData(req));
   const review = parseReviewCardData(ask?.question.request);
@@ -1488,14 +1433,6 @@ function SessionInbox({
       document.removeEventListener("focusout", later);
     };
   }, []);
-  const addRevise = useEffectEvent(() => {
-    if (!revise || !reviseAsk) return;
-    registry.set(reviewReviseRequestAtom, null);
-    const note = reasonFor(reviseAsk.askingKey);
-    writeReason(reviseAsk, appendReviewCheckReviseNote(note, revise.check, revise.items));
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- takes the check picked in another screen's panel into this session's notes, which live outside React
-  useEffect(() => addRevise(), []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- times the answer guard from when an answered question leaves the screen, which only a commit can tell
   useLayoutEffect(() => {
     if (snapshot !== undefined)
@@ -1605,30 +1542,9 @@ function SessionInbox({
     );
   const leaveNamed = () => {
     picks.current += 1;
-    if (rootPath !== undefined && shownTab) onCloseLinked();
-    if (rootPath !== undefined && runOpen) onCloseRunDetail();
     setNamed(null);
     setReading(false);
   };
-  if (rootPath !== undefined && namedMissing && unfiltered?.runs.some((r) => r.runId === named)) {
-    return (
-      <WorkflowsEmpty
-        title={gt`This run belongs to another workspace.`}
-        description={
-          <span className="mt-2 inline-flex items-center gap-2">
-            <Button size="sm" variant="ghost" onClick={leaveNamed}>
-              <T>Back to the runs</T>
-            </Button>
-            {botsOn ? (
-              <Button size="sm" variant="outline" render={<Link to="/bots" />}>
-                <T>All Bots</T>
-              </Button>
-            ) : null}
-          </span>
-        }
-      />
-    );
-  }
   const notHere = (
     <WorkflowsEmpty
       title={gt`This run is not here`}
@@ -1659,12 +1575,7 @@ function SessionInbox({
       }
     />
   );
-  if (
-    snapshot !== undefined &&
-    snapshot.runs.length === 0 &&
-    snapshot.workflows.length === 0 &&
-    (rootPath === undefined || !snoozedTotal)
-  ) {
+  if (snapshot !== undefined && snapshot.runs.length === 0 && snapshot.workflows.length === 0) {
     // A link to an item or a run still shows, saying why it cannot, rather than vanishing.
     if (viewer !== null) {
       return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{viewer}</div>;
@@ -1738,7 +1649,6 @@ function SessionInbox({
       belongs={(id) => id === selected.runId || rootOf(id) === selected.runId}
       open={new Set(open.flatMap(({ ask }) => (askOpen(ask) ? [ask.askingKey] : [])))}
       onRetry={canAnswer ? retry : null}
-      revised={reviseAsk?.askingKey ?? null}
     />
   );
 
@@ -2305,11 +2215,9 @@ function RetainedNotes(props: {
   readonly belongs: (id: string) => boolean;
   readonly open: ReadonlySet<string>;
   readonly onRetry: ((attempt: InboxAttempt) => void) | null;
-  /** The review Revise was pressed on from the Bots panel. */
-  readonly revised: string | null;
 }) {
   const gt = useGT();
-  const { reasonsAtom, attempts, belongs, open, onRetry, revised } = props;
+  const { reasonsAtom, attempts, belongs, open, onRetry } = props;
   const drafts = useAtomValue(reasonsAtom);
   const held = [...attempts.values()].filter((a) => belongs(a.input.runId));
   const unsent = [...drafts].filter(
@@ -2361,9 +2269,6 @@ function RetainedNotes(props: {
       {unsent.map(([key, draft]) => (
         <div key={key}>
           <strong>{gt`Unsent note`}</strong>
-          {key === revised && (
-            <p>{gt`The review you chose Revise on has closed or changed, so this note wasn't added to any other review.`}</p>
-          )}
           <p dir="auto" className="select-text whitespace-pre-wrap">
             {draft.reason}
           </p>

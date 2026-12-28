@@ -659,13 +659,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("workflow history retention delete old skipped runs webhook")],
   },
   {
-    id: "bots-beta",
-    title: msg("Bots"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("beta bot team room setup mission coordinator maker project rail")],
-  },
-  {
     id: "background-compaction-beta",
     title: msg("Background compaction"),
     to: "/settings/labs",

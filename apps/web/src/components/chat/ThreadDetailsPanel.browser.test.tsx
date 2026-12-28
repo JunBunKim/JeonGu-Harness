@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   commitHook: Promise.withResolvers<{ createdBranch?: string }>(),
   statusReads: [] as { includeRemote?: boolean }[],
   statusRefreshes: [] as { localOnly?: boolean }[],
+  canWriteSourceControl: true,
 }));
 
 // The read of t3.json is a cache: a re-read is the only way to see what is on disk now.
@@ -154,8 +155,10 @@ vi.mock(import("~/state/session"), async (importOriginal) => {
       ...actual.environmentSession,
       sessionStateAtom: (() => session) as never,
     },
-    useEnvironmentScope: (_environmentId, scope) => scope === AuthSourceControlWriteScope,
-    readEnvironmentScope: (_environmentId, scope) => scope === AuthSourceControlWriteScope,
+    useEnvironmentScope: (_environmentId, scope) =>
+      scope === AuthSourceControlWriteScope && state.canWriteSourceControl,
+    readEnvironmentScope: (_environmentId, scope) =>
+      scope === AuthSourceControlWriteScope && state.canWriteSourceControl,
   };
 });
 // Neither folder is a repository by default, which is what the server reports for both.
@@ -237,7 +240,6 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { vcsActionManager } from "../../state/vcs";
 import ThreadGitActionsControl, { GitActionsControl } from "../GitActionsControl";
-import { JeonGuWorkspaceDetailsCard } from "../jeongu/JeonGuWorkspaceDetailsCard";
 import { PopoverCreateHandle } from "../ui/popover";
 import { toastManager } from "../ui/toast";
 import { ChatCanvasContext } from "./ChatCanvasContext";
@@ -547,7 +549,13 @@ it("keeps the message and left-out files of a commit that fails after you left t
   await expect.element(message).toHaveValue("");
 });
 
-it("lets only a writable view cancel the push its folder shares with other threads", async () => {
+/** Connects without permission to change source control, until disposed. */
+function connectReadOnly(): Disposable {
+  state.canWriteSourceControl = false;
+  return { [Symbol.dispose]: () => (state.canWriteSourceControl = true) };
+}
+
+it("lets only a connection that may change source control cancel a push", async () => {
   const folder = "/work/shared-push";
   using _fixture = setup({
     workspaceRoot: folder,
@@ -560,28 +568,29 @@ it("lets only a writable view cancel the push its folder shares with other threa
     ...beginVcsActionState({ operation: "run_change_request", label: "Pushing" }),
     cancel,
   });
-  const gitActions = (readOnlyReason: string | null) => (
+  const gitActions = () => (
     <RegistryContext.Provider value={appAtomRegistry}>
       <GitActionsControl
         target={{ key: folder, cwd: folder, name: "repo" }}
         threadRef={threadRef}
-        readOnlyReason={readOnlyReason}
       />
     </RegistryContext.Provider>
   );
   const button = page.getByRole("button", { name: "Cancel", exact: true });
 
-  await using screen = await render(gitActions("Read-only while you view an earlier thread."));
+  using _connection = connectReadOnly();
+  await using screen = await render(gitActions());
   await expect.element(page.getByText("Pushing")).toBeInTheDocument();
   await expect.element(button).not.toBeInTheDocument();
 
-  await screen.rerender(gitActions(null));
+  state.canWriteSourceControl = true;
+  await screen.rerender(gitActions());
   await button.click();
   expect(cancel).toHaveBeenCalledOnce();
 });
 
 // The server may pull a clean checkout that is behind whenever a client asks about its remote.
-it("never asks about the remote of a folder it shows read-only", async () => {
+it("never asks about the remote of a folder its connection may not change", async () => {
   const folder = "/work/read-only";
   using _fixture = setup({
     workspaceRoot: folder,
@@ -613,16 +622,10 @@ it("never asks about the remote of a folder it shows read-only", async () => {
 
   state.statusReads.length = 0;
   {
-    await using _card = await render(
+    using _connection = connectReadOnly();
+    await using _view = await render(
       <RegistryContext.Provider value={appAtomRegistry}>
-        <JeonGuWorkspaceDetailsCard
-          status="resolved"
-          environmentId={threadRef.environmentId}
-          project={{ id: ProjectId.make("project"), root: folder }}
-          cwd={folder}
-          threadRef={threadRef}
-          historical
-        />
+        <ThreadGitActionsControl gitCwd={folder} name="repo" activeThreadRef={threadRef} />
       </RegistryContext.Provider>,
     );
     const group = page.getByRole("group", { name: /^Git actions/ });

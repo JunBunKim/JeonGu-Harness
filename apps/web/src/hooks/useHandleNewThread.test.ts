@@ -285,7 +285,11 @@ vi.mock("../uiStateStore", () => ({
   useUiStateStore: () => [],
 }));
 vi.mock("./useSettings", () => ({ getClientSettings: () => ({}) }));
-vi.mock("../components/jeongu/projectScope", () => ({ readChosenProject: () => undefined }));
+vi.mock("../components/jeongu/projectScope", () => ({
+  readChosenProject: () => testState.router.state.location.search.scope,
+  projectScopeOf: () => "project-remote-scope",
+  readGrouping: () => ({}),
+}));
 
 import {
   addPreparingComposerImages,
@@ -306,15 +310,15 @@ describe.each([
     },
   ],
 ])("useNewThreadHandler with a %s draft", (_, draft) => {
-  it("opens the draft in its project scope before the project file is read, then applies its workspace default", async () => {
+  it("opens the draft in the project chosen on the bar before the project file is read, then applies its workspace default", async () => {
     testState.reset(draft, { envMode: null, startFromOrigin: false });
     const opened = await useNewThreadHandler()(
       { environmentId: "environment-ssh", projectId: "project-remote" } as never,
-      { scope: "bot-project" },
+      { choose: true },
     );
 
     expect(testState.router.navigate).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ search: { scope: "bot-project" } }),
+      expect.objectContaining({ search: { scope: "project-remote-scope" } }),
     );
     expect(testState.draftStore.setLogicalProjectDraftThreadId).toHaveBeenCalledWith(
       "remote-project",
@@ -393,24 +397,24 @@ describe("useNewThreadHandler", () => {
     ],
     ["active empty draft", null],
   ])(
-    "updates the URL scope when reusing an already-open %s for a scoped Bot project",
+    "names the project chosen on the bar when it reuses an already-open %s",
     async (_, storedDraft) => {
       const projectRef = { environmentId: "environment-ssh", projectId: "project-remote" } as never;
       testState.reset(storedDraft);
       testState.openEmptyDraft("draft-open");
 
-      const opened = await useNewThreadHandler()(projectRef, { scope: "bot-project" });
+      const opened = await useNewThreadHandler()(projectRef, { choose: true });
       expect(opened?.draftId).toBe("draft-open");
       expect(testState.router.navigate).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           params: { draftId: "draft-open" },
-          search: { scope: "bot-project" },
+          search: { scope: "project-remote-scope" },
         }),
       );
 
-      // Calling again with the same scope or with no scope leaves the scoped draft in place.
+      // Asking again, from the bar or not, leaves the draft in place.
       testState.router.navigate.mockClear();
-      await useNewThreadHandler()(projectRef, { scope: "bot-project" });
+      await useNewThreadHandler()(projectRef, { choose: true });
       await useNewThreadHandler()(projectRef);
       expect(testState.router.navigate).not.toHaveBeenCalled();
     },

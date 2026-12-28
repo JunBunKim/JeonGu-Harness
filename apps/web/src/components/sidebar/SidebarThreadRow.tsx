@@ -9,7 +9,6 @@ import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
 import { projectIconTintClassName } from "../../projectIconColors";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
-import type { CapturedBotCheckout } from "../jeongu/botCheckout";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
@@ -496,19 +495,13 @@ function SidebarThreadTooltip({
 function SnoozeMenuButton(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSnooze: (
-    preset: Pick<SnoozePreset, "snoozedUntil">,
-    botCheckout: CapturedBotCheckout | null,
-  ) => void;
-  /** Read when the menu opens, so a folder or computer lost while it is open is noticed. */
-  captureBotCheckout: () => CapturedBotCheckout | null;
+  onSnooze: (preset: Pick<SnoozePreset, "snoozedUntil">) => void;
   timestampFormat: TimestampFormat;
   environmentId: EnvironmentId;
   /** Set while the thread shows Woke: the button turns into the Woke alarm and the menu leads with Dismiss. */
   onDismissWoke: (() => void) | null;
 }) {
   const { open, onOpenChange, onSnooze, timestampFormat, environmentId, onDismissWoke } = props;
-  const openedBotCheckoutRef = useRef<CapturedBotCheckout | null>(null);
   const gt = useGT();
   const messages = useMessages();
   const presets = open
@@ -516,13 +509,7 @@ function SnoozeMenuButton(props: {
       resolveSnoozePresets(new Date(), timestampFormat, environmentId, messages)
     : [];
   return (
-    <Menu
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (nextOpen) openedBotCheckoutRef.current = props.captureBotCheckout();
-        onOpenChange(nextOpen);
-      }}
-    >
+    <Menu open={open} onOpenChange={onOpenChange}>
       <SharedTooltipTrigger
         render={
           <MenuTrigger
@@ -576,7 +563,7 @@ function SnoozeMenuButton(props: {
                 environmentId,
                 messages,
               );
-              if (picked) onSnooze(picked, openedBotCheckoutRef.current);
+              if (picked) onSnooze(picked);
             }}
           >
             {preset.label}
@@ -587,9 +574,8 @@ function SnoozeMenuButton(props: {
         <MenuItem
           onClick={async (event) => {
             event.stopPropagation();
-            const botCheckout = openedBotCheckoutRef.current;
             const choice = await requestCustomSnooze();
-            if (choice) onSnooze(choice, botCheckout);
+            if (choice) onSnooze(choice);
           }}
         >
           <T>Custom…</T>
@@ -958,13 +944,7 @@ type SidebarThreadRowProps = {
     event: PointerEvent,
   ) => void;
   onUnsettle: (threadRef: ScopedThreadRef) => void;
-  onSnooze: (
-    threadRef: ScopedThreadRef,
-    preset: Pick<SnoozePreset, "snoozedUntil">,
-    opts: { readonly botCheckout: CapturedBotCheckout | null },
-  ) => void;
-  /** The Bot checkout a menu on this row starts on. Null outside a Bot project. */
-  captureBotCheckout?: ((threadRef: ScopedThreadRef) => CapturedBotCheckout | null) | undefined;
+  onSnooze: (threadRef: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => void;
   onUnsnooze: (threadRef: ScopedThreadRef) => void;
   onUnpin: (threadRef: ScopedThreadRef) => void;
   onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
@@ -1273,13 +1253,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     event.stopPropagation();
     onUnpin(threadRef);
   };
-  const handleSnoozePreset = (
-    preset: Pick<SnoozePreset, "snoozedUntil">,
-    botCheckout: CapturedBotCheckout | null,
-  ) => {
-    onSnooze(threadRef, preset, { botCheckout });
+  const handleSnoozePreset = (preset: Pick<SnoozePreset, "snoozedUntil">) => {
+    onSnooze(threadRef, preset);
   };
-  const captureBotCheckout = () => props.captureBotCheckout?.(threadRef) ?? null;
   const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
   // If the turn isn't queued even at zero message age, no clock reading
   // could make it queued. Skip the clock reset and its extra render as the
@@ -2156,7 +2132,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         open={snoozeMenuOpen}
                         onOpenChange={setSnoozeMenuOpen}
                         onSnooze={handleSnoozePreset}
-                        captureBotCheckout={captureBotCheckout}
                         timestampFormat={props.timestampFormat}
                         environmentId={thread.environmentId}
                         onDismissWoke={handleDismissWoke}
@@ -2330,7 +2305,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         open={snoozeMenuOpen}
                         onOpenChange={setSnoozeMenuOpen}
                         onSnooze={handleSnoozePreset}
-                        captureBotCheckout={captureBotCheckout}
                         timestampFormat={props.timestampFormat}
                         environmentId={thread.environmentId}
                         onDismissWoke={handleDismissWoke}

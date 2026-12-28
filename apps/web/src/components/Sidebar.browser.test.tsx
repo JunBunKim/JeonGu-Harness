@@ -334,11 +334,7 @@ it("keeps an embedded sidebar in its own project and leaves the project filter a
     <SidebarProvider>
       <Sidebar
         routeReveal={{ observedKey: null, pendingKey: null }}
-        embeddedProjectScope={{
-          projectKey: key,
-          // The open checkout, or none once the project is gone.
-          newThreadTarget: key === projectKey ? scopeProjectRef(own.environmentId, own.id) : null,
-        }}
+        embeddedProjectScope={{ projectKey: key }}
       />
     </SidebarProvider>
   );
@@ -356,9 +352,7 @@ it("keeps an embedded sidebar in its own project and leaves the project filter a
   await userEvent.click(screen.getByRole("button", { name: "New thread", exact: true }), {
     modifiers: ["Shift"],
   });
-  expect(startThread).toHaveBeenCalledExactlyOnceWith(scopeProjectRef(own.environmentId, own.id), {
-    scope: projectKey,
-  });
+  expect(startThread).toHaveBeenCalledExactlyOnceWith(scopeProjectRef(own.environmentId, own.id));
   await act(() => (thread(0).element() as HTMLElement).click());
   await vi.waitFor(() =>
     expect(screen.router!.state.location.search).toEqual({ scope: projectKey }),

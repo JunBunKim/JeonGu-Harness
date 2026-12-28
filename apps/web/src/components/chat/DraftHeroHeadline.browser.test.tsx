@@ -1,4 +1,4 @@
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -9,11 +9,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 // The draft route loads ChatView lazily; importing it here keeps its first transform out of the test's timeout.
 import "~/components/ChatView";
-import {
-  DraftId,
-  finalizePromotedDraftThreadByRef,
-  useComposerDraftStore,
-} from "~/composerDraftStore";
+import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { persistClientSettingsPatch } from "~/hooks/useSettings";
 import { useUiStateStore } from "~/uiStateStore";
 import {
@@ -120,7 +116,7 @@ const olderRecord = (title: string) => ({
 });
 const drafts = () => useComposerDraftStore.getState();
 
-it("moves a Bot project's draft to the project it is given, with the address following it", async () => {
+it("moves a draft to the project it is given, which the bar then chooses", async () => {
   const otherId = ProjectId.make("project-other");
   const scratchId = ProjectId.make("project-scratch");
   using _environment = installFakeEnvironment([], {
@@ -130,27 +126,21 @@ it("moves a Bot project's draft to the project it is given, with the address fol
       { id: scratchId, title: "scratch" },
     ],
     scratchWorkspaceRoot: "/workspace/scratch",
-    settings: { botsEnabled: true },
   });
   using _scratchRpc = answerRpc(WS_METHODS.projectsEnsureScratch, () =>
     Effect.succeed({ projectId: scratchId }),
   );
-  const draftId = DraftId.make("draft-bot-scope-move");
-  drafts().setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
-    environmentSelection: "auto",
-  });
+  const draftId = DraftId.make("draft-bar-move");
+  drafts().setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
   drafts().setPrompt(draftId, "Keep this text");
+  await page.viewport(1400, 900);
   await using app = await openApp(`/draft/${draftId}?scope=${encodeURIComponent(renderScope)}`);
 
   const openDraftId = () => DraftId.make(app.router.state.location.pathname.split("/").at(-1)!);
   const expectDraft = (projectId: ProjectId, search: object) =>
     vi.waitFor(() => {
       expect(app.router.state.location.search).toEqual(search);
-      expect(drafts().getDraftSession(openDraftId())).toMatchObject({
-        projectId,
-        environmentSelection: "manual",
-        loadBalancedEnvironmentId: null,
-      });
+      expect(drafts().getDraftSession(openDraftId())?.projectId).toBe(projectId);
     });
   const pick = async (from: string, to: string) => {
     await page.getByRole("combobox", { name: from, exact: true }).click();
@@ -168,40 +158,17 @@ it("moves a Bot project's draft to the project it is given, with the address fol
   await expectDraft(PROJECT_ID, { scope: renderScope });
   expect(openDraftId()).not.toBe(draftId);
 
-  // Bots has no page for work without a project.
+  // The bar has no tile for work without a project.
   await act(() => drafts().setPrompt(openDraftId(), "No project needed"));
   await page.getByRole("button", { name: "or start without a project" }).click();
   await expectDraft(scratchId, {});
-});
 
-it("keeps a sent draft's thread in the open Bot project only when the thread is that project's", async () => {
-  const otherId = ProjectId.make("project-other");
-  const [here, unlisted] = [threadWithHistory("sent-here", 1), threadWithHistory("unlisted", 1)];
-  const elsewhere = { ...threadWithHistory("sent-elsewhere", 1), projectId: otherId };
-  using _environment = installFakeEnvironment([here, elsewhere], {
-    extraProjects: [{ id: otherId, title: "other" }, olderRecord("render")],
-    settings: { botsEnabled: true },
-  });
-  const project = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
-  await using app = await openApp("/bots");
-  const scope = repositoryScope;
-  for (const [thread, search] of [
-    [unlisted, {}],
-    [here, { scope }],
-    [elsewhere, {}],
-  ] as const) {
-    const draftId = DraftId.make(`draft-${thread.id}`);
-    drafts().setLogicalProjectDraftThreadId(scope, project, draftId, { threadId: thread.id });
-    await act(() =>
-      app.router.navigate({ to: "/draft/$draftId", params: { draftId }, search: { scope } }),
-    );
-    await act(() => finalizePromotedDraftThreadByRef(scopeThreadRef(ENVIRONMENT_ID, thread.id)));
+  // Addresses of the pages bots had open the home page, which starts a draft.
+  for (const href of ["/bots", "/bots/setup", `/bots/${encodeURIComponent(renderScope)}?bot=a`]) {
+    await act(() => app.router.navigate({ href }));
     await vi.waitFor(() => {
-      const { pathname, search: opened } = app.router.state.location;
-      expect({ pathname, search: opened }).toEqual({
-        pathname: `/${ENVIRONMENT_ID}/${thread.id}`,
-        search,
-      });
+      expect(app.router.state.location.pathname).toMatch(/^\/(draft\/.+)?$/);
+      expect(app.router.state.location.search).toEqual({});
     });
   }
 });
@@ -253,9 +220,8 @@ it("keeps ordinary threads in the project chosen on the bar, which follows the o
       });
     });
 
-  // With every thread shown, opening one chooses no project. Bots are off, so nothing of theirs is.
+  // With every thread shown, opening one chooses no project.
   await expect.element(tile("Every thread")).toHaveAttribute("aria-current", "page");
-  expect(bar.getByRole("link").elements()).toHaveLength(0);
   await open(elsewhere);
   await expectOpen(elsewhere, {});
   await act(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [otherScope] }));

@@ -2570,7 +2570,7 @@ export function partializeComposerDraftStoreState(
     ...Object.keys(state.sendingDraftsByThreadKey),
   ]);
   for (const threadKey of draftKeys) {
-    if (threadKey.length === 0 || threadKey.startsWith("bots-review:")) {
+    if (threadKey.length === 0 || threadKey.startsWith("review-file:")) {
       continue;
     }
     const live = state.draftsByThreadKey[threadKey];
@@ -5175,7 +5175,7 @@ function computeUnsentDraftKeys(
   const drafts = state.draftsByThreadKey;
   const sessions = state.draftThreadsByThreadKey;
   for (const key in drafts) {
-    if (!Object.hasOwn(drafts, key) || key.startsWith("bots-review:")) continue;
+    if (!Object.hasOwn(drafts, key) || key.startsWith("review-file:")) continue;
     const draft = drafts[key];
     if (!composerDraftHasUserContent(draft)) continue;
     keys ??= new Set();
@@ -5306,15 +5306,6 @@ export function restoreFailedDraftThread(
       },
     },
   }));
-}
-
-/**
- * Ends a failed send on a draft whose message must not come back to it. The draft stays where it is
- * now, and one that is gone stays gone, but until this the newer text in it is hidden as sent.
- */
-export function releaseFailedDraftThread(draftId: DraftId, threadId: ThreadId): void {
-  const current = useComposerDraftStore.getState().getDraftSession(draftId);
-  if (current) restoreFailedDraftThread(draftId, current, threadId);
 }
 
 export function finalizePromotedDraftThreadByRef(threadRef: ScopedThreadRef): void {

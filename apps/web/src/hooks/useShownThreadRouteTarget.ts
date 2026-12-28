@@ -2,12 +2,8 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useMatches } from "@tanstack/react-router";
 import { useState } from "react";
 
-import {
-  botRulesApply,
-  parseScopeSearchParam,
-  resolveShellScope,
-} from "../components/jeongu/jeonguScopeRail.logic";
-import { useShellScopes } from "../components/jeongu/useProjectScope";
+import { resolveNamedProject } from "../components/jeongu/jeonguScopeRail.logic";
+import { useProjectBarShown } from "../components/jeongu/useProjectScope";
 import { getAppModalReturnThread, isAppModalPage } from "../components/sidebar/mainAppLocation";
 import type { ThreadRouteTarget } from "../threadRoutes";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
@@ -24,14 +20,13 @@ export function useShownThreadRouteTarget() {
   const modalOpen = useMatches({
     select: (matches) => matches.some((match) => isAppModalPage(match.pathname)),
   });
-  const shell = useShellScopes();
-  const pathname = useMatches({ select: (matches) => matches.at(-1)?.pathname ?? "/" });
-  const rawRouteScope = useMatches({
-    select: (matches) =>
-      parseScopeSearchParam((matches.at(-1)?.search as Record<string, unknown> | undefined)?.scope),
+  const projectBarShown = useProjectBarShown();
+  const routeScope = useMatches({
+    select: (matches) => {
+      const match = matches.at(-1);
+      return match && resolveNamedProject(match.pathname, match.search);
+    },
   });
-  const resolvedScope = resolveShellScope(shell, pathname, rawRouteScope);
-  const routeScope = resolvedScope.kind === "project" ? resolvedScope.projectKey : undefined;
   const [background, setBackground] = useState(() =>
     modalOpen ? getAppModalReturnThread() : { target: routeTarget, scope: routeScope },
   );
@@ -42,11 +37,11 @@ export function useShownThreadRouteTarget() {
   ) {
     setBackground({ target: routeTarget, scope: routeScope });
   }
+  const shownScope = modalOpen ? background.scope : routeScope;
   return {
     shownTarget: modalOpen ? background.target : routeTarget,
-    /** The project chosen while `shownTarget` is open; none while nothing can show one. */
-    shownScope:
-      modalOpen && (shell.projectBar || botRulesApply(shell.bots)) ? background.scope : routeScope,
+    /** The project chosen while `shownTarget` is open; none while no bar can show it. */
+    shownScope: projectBarShown ? shownScope : undefined,
     modalOpen,
   };
 }

@@ -10,7 +10,6 @@ import {
   pullRequestSurface,
   useRightPanelStore,
   withPullRequestUrlHost,
-  shownInCodeThread,
 } from "../rightPanelStore";
 import { readThreadShell } from "../state/entities";
 import { isThreadPoppedOut } from "../threadPopoutStore";
@@ -109,11 +108,7 @@ export function useProactivePanels(input: {
       subagentsKey: previousSubagentsKey,
       userActionRevision,
     } = observation;
-    const openSurface = selectActiveRightPanelSurface(
-      panels.byThreadKey,
-      threadRef,
-      shownInCodeThread,
-    );
+    const openSurface = selectActiveRightPanelSurface(panels.byThreadKey, threadRef);
     const previousPullRequest = observedThreadPullRequests.get(threadKey) ?? null;
     // A missing link during loading must not erase the last observed one.
     if (linkedThreadPullRequest !== null || !threadDetailLoading) {

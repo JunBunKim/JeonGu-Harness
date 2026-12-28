@@ -7,37 +7,19 @@ import type { AnyRouter } from "@tanstack/react-router";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { getClientSettings } from "../../hooks/useSettings";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { buildPhysicalToLogicalProjectKeyMap } from "../../sidebarProjectGrouping";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { environmentProjects } from "../../state/projects";
-import {
-  botRulesApply,
-  parseScopeSearchParam,
-  resolveShellScope,
-  type ShellScopes,
-} from "./jeonguScopeRail.logic";
-import { botsAvailabilityAtom } from "./useBotsEnabled";
+import { resolveNamedProject } from "./jeonguScopeRail.logic";
 
 export const TOO_NARROW_FOR_BAR = "(max-width: 767px)";
-
-function readShellScopes(): ShellScopes {
-  const bots = appAtomRegistry.get(botsAvailabilityAtom);
-  const projectBar =
-    // Otherwise a named project shows whatever the bar does.
-    !botRulesApply(bots) &&
-    getClientSettings().sidebarProjectBarEnabled &&
-    !window.matchMedia(TOO_NARROW_FOR_BAR).matches;
-  return { projectBar, bots };
-}
 
 /** The project the open address names, or undefined while every thread shows. */
 export function readChosenProject(router: AnyRouter): string | undefined {
   const { pathname, search } = router.state.location;
-  const named = parseScopeSearchParam((search as Record<string, unknown> | undefined)?.scope);
-  if (named === undefined) return undefined;
-  const scope = resolveShellScope(readShellScopes(), pathname, named);
-  return scope.kind === "project" ? scope.projectKey : undefined;
+  const named = resolveNamedProject(pathname, search);
+  if (named === undefined || !getClientSettings().sidebarProjectBarEnabled) return undefined;
+  return window.matchMedia(TOO_NARROW_FOR_BAR).matches ? undefined : named;
 }
 
 /** Chooses a project, or every thread for undefined, and keeps the open page. */

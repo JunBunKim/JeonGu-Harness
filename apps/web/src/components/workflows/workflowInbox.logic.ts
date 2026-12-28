@@ -49,7 +49,7 @@ export const ignoreHeldEnter = (event: {
 };
 
 /** Draft key includes `askedAt` so a re-asked step starts with a clean note. */
-export const workflowInboxDraftKey = (question: {
+const workflowInboxDraftKey = (question: {
   readonly runId: string;
   readonly name: string;
   readonly askedAt: string;
