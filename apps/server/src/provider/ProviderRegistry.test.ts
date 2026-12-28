@@ -1,3 +1,4 @@
+import { layerSafetyFloorSettingsTest } from "../../testkit/SafetyFloorSettingsTest.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
@@ -3552,6 +3553,7 @@ it.layer(
                 Layer.mergeAll(
                   PortScanner.layerTest,
                   ProviderInstallationGate.layer,
+                  layerSafetyFloorSettingsTest,
                   SqlitePersistence.layerMemory,
                 ),
               ),

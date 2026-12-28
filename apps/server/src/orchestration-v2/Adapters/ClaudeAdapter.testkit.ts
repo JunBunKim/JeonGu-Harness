@@ -28,6 +28,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { layerSafetyFloorSettingsTest } from "../../../testkit/SafetyFloorSettingsTest.ts";
 import * as ServerConfig from "../../config.ts";
 import {
   isWindowsClaudeLauncherShimPath,
@@ -1058,6 +1059,7 @@ function layerClaudeProviderAdapterRegistryReplay(
         layerClaudeAgentSdkReplay(transcript, options),
         IdAllocator.layer,
         ProviderInstallationGate.layer,
+        layerSafetyFloorSettingsTest.pipe(Layer.provide(layerServerConfig)),
         layerServerConfig,
       ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),

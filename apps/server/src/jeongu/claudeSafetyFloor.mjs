@@ -4,18 +4,19 @@ import {
   isPathWithinRoot,
   isSecretGlob,
   isSecretPath,
+  normalizeDocumentsWorkFolder,
   resolvePath,
   winLike,
   words,
 } from "./safetyFloorPaths.mjs";
 import {
-  DOCS_REASON,
   SECRET_REASON,
   UNREADABLE_REASON,
   Violation,
   asArg,
   checkPlacement,
   checkSecretStore,
+  docsReason,
   isSecretFile,
   newBudget,
   refuse,
@@ -26,7 +27,7 @@ import {
 import "./safetyFloorCommands.mjs";
 
 export { isPathWithinRoot, resolvePath } from "./safetyFloorPaths.mjs";
-export { normalizeDocumentsWorkFolder } from "./safetyFloorPaths.mjs";
+export { normalizeDocumentsWorkFolder, readSafetyFloorMirror } from "./safetyFloorPaths.mjs";
 
 const FILE_TOOLS = words("Read Write Edit MultiEdit NotebookEdit Glob Grep");
 const WRITE_TOOLS = words("Write Edit MultiEdit NotebookEdit");
@@ -133,6 +134,8 @@ export function evaluateClaudeSafetyFloor(input) {
 
   const normHome = input.userHome ? resolvePath(input.userHome, "").replace(/\/+$/, "") : "";
   const ci = winLike(input.userHome);
+  // A caller that leaves the folder out must not turn the Documents rule off.
+  const folder = normalizeDocumentsWorkFolder(input.documentsWorkFolder);
 
   if (FILE_TOOLS.has(input.toolName)) {
     const paths = ["file_path", "notebook_path", "path"]
@@ -161,9 +164,11 @@ export function evaluateClaudeSafetyFloor(input) {
     }
     if (WRITE_TOOLS.has(input.toolName) && normHome) {
       if (
-        paths.some((p) => isDocumentsPlacementViolation(p, normHome, input.cwd, ci || winLike(p)))
+        paths.some((p) =>
+          isDocumentsPlacementViolation(p, normHome, input.cwd, ci || winLike(p), folder),
+        )
       ) {
-        return { reason: DOCS_REASON };
+        return { reason: docsReason(folder) };
       }
     }
     const roots = rp?.writeRoots;
@@ -173,7 +178,15 @@ export function evaluateClaudeSafetyFloor(input) {
     return null;
   }
 
-  const st = { home: normHome, ci, cwd: input.cwd, moved: false, ps: false, budget: newBudget() };
+  const st = {
+    home: normHome,
+    ci,
+    cwd: input.cwd,
+    moved: false,
+    ps: false,
+    budget: newBudget(),
+    documentsWorkFolder: folder,
+  };
   try {
     if (SHELL_TOOLS.has(input.toolName)) {
       const command = str(input.toolInput, "command");

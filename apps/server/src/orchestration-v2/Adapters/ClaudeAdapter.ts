@@ -115,6 +115,7 @@ import { AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import { INTERROGATE_DENY_MESSAGE, isInterrogateMode } from "../../jeongu/interrogatePolicy.ts";
 import { evaluateClaudeSafetyFloor } from "../../jeongu/claudeSafetyFloor.mjs";
+import { makeDocumentsWorkFolderReader } from "../../jeongu/documentsWorkFolder.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -7247,6 +7248,7 @@ export interface ClaudeAdapterOptions {
   readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
   readonly environment: NodeJS.ProcessEnv;
   readonly attachmentsDir: string;
+  readonly documentsWorkFolder: () => string | null;
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
   readonly random: SecureRandom.SecureRandom["Service"];
@@ -16156,6 +16158,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { cwd: context.input.runtimePolicy.cwd }),
             rolePolicy: context.input.runtimePolicy.rolePolicy,
+            documentsWorkFolder: adapterOptions.documentsWorkFolder(),
           });
           if (safety !== null) {
             return {
@@ -16807,6 +16810,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               userHome: hostHome,
               ...(cwd === undefined ? {} : { cwd }),
               rolePolicy: turnInput.runtimePolicy.rolePolicy,
+              documentsWorkFolder: adapterOptions.documentsWorkFolder(),
             });
             return Promise.resolve(
               safety === null
@@ -19963,6 +19967,7 @@ export const createClaudeAdapter = Effect.fn("ClaudeAdapterDriver.create")(
       settings: { ...config, enabled, binaryPath },
       environment: claudeEnvironment,
       attachmentsDir: serverConfig.attachmentsDir,
+      documentsWorkFolder: yield* makeDocumentsWorkFolderReader(serverConfig.stateDir),
       fileSystem,
       path,
       random,

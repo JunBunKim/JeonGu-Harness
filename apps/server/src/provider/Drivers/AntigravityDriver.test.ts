@@ -30,8 +30,10 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { layerSafetyFloorSettingsTest } from "../../../testkit/SafetyFloorSettingsTest.ts";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../../background/HostPowerMonitor.ts";
 import * as ServerConfig from "../../config.ts";
@@ -223,10 +225,13 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
     spawnErrorCode: string | undefined;
+    /** Runs once the agent process exists, before anything is sent to it. */
+    onAgentSpawn: Effect.Effect<void>;
   } = {
     selected: first,
     failResolution: false,
     spawnErrorCode: undefined,
+    onAgentSpawn: Effect.void,
   };
   if (options.usageVersion !== undefined) {
     controls.selected = { ...controls.selected, version: options.usageVersion };
@@ -309,7 +314,14 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
           }),
         });
       }
-      const handle = yield* spawner.spawn(command);
+      const isAgent = agentExecutables.has(command.command);
+      // Windows cannot start the fixture's shell script, so it runs the agent behind it.
+      const handle = yield* spawner.spawn(
+        windowsHost && isAgent
+          ? ChildProcess.make(nodePath, [mockAgentPath, ...command.args], command.options)
+          : command,
+      );
+      if (isAgent) yield* controls.onAgentSpawn;
       const environment = command.options.env ?? {};
       const env = (name: string) => {
         const value = environment[name];
@@ -326,7 +338,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         credentialKeys: Object.keys(environment).filter((key) =>
           blockedCredentialKeys.has(key.toUpperCase()),
         ),
-        agent: agentExecutables.has(command.command),
+        agent: isAgent,
         handle,
       });
       return handle;
@@ -436,11 +448,56 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 const layerTest = ProviderHostLive.layer.pipe(
-  Layer.provideMerge(ServerSecretStore.layer),
+  Layer.provideMerge(Layer.merge(ServerSecretStore.layer, layerSafetyFloorSettingsTest)),
   Layer.provideMerge(layerDeps),
 );
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
+  it.effect("runs agy only while the saved Documents folder matches the live one", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        environment: [
+          { name: "T3_ACP_AGENT_VERSION", value: "1.5.12" },
+          { name: "T3_ACP_SESSION_ID", value: "00000000-0000-4000-8000-000000000001" },
+        ],
+      });
+      const mirror = h.path.join(
+        (yield* ServerConfig.ServerConfig).stateDir,
+        "jeongu-safety-floor.json",
+      );
+      const live = '{"status":"ok","documentsWorkFolder":""}';
+      const other = '{"status":"ok","documentsWorkFolder":"Other"}';
+      const save = (contents: string) => h.fs.writeFileString(mirror, contents).pipe(Effect.orDie);
+      yield* Effect.addFinalizer(() => save(live));
+      const generate = h.instance.textGeneration
+        .generateThreadTitle({
+          cwd: h.profileDirectory,
+          message: "Name this thread",
+          modelSelection: { instanceId: h.instance.instanceId, model: "gemini-test-low" },
+        })
+        .pipe(Effect.exit);
+      const agents = () => h.launches.filter((launch) => launch.agent);
+      const prompts = Effect.map(
+        h.readRequests,
+        (requests) => requests.filter((request) => request.method === "session/prompt").length,
+      );
+
+      yield* save(other);
+      expect(String(yield* generate)).toMatch(/could not confirm the Documents work folder/);
+      expect(agents()).toEqual([]);
+
+      yield* save(live);
+      yield* generate;
+      expect(agents()[0]?.environment.JEONGU_SAFETY_FLOOR_STATE).toBe(mirror);
+      expect(yield* prompts).toBe(1);
+
+      h.controls.onAgentSpawn = save(other);
+      expect(String(yield* generate)).toMatch(/could not confirm the Documents work folder/);
+      expect(agents()).toHaveLength(2);
+      expect(yield* prompts).toBe(1);
+    }),
+  );
+
   it.effect.skipIf(windowsHost)(
     "refreshes the selected executable and limits form capabilities to chat",
     () =>

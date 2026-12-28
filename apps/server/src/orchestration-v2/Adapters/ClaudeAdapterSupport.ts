@@ -33,6 +33,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import type { SafetyFloorSettingsService } from "../../jeongu/SafetyFloorSettingsService.ts";
 import { catalogMaxAgeMs } from "../../mcp/StdioCatalog.ts";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -331,6 +332,7 @@ export type ClaudeAdapterDriverEnv =
   | McpProviderSessions.McpProviderSessions
   | Path.Path
   | ProviderInstallationGate.ProviderInstallationGate
+  | SafetyFloorSettingsService
   | ServerConfig.ServerConfig;
 
 const cleanClaudeCatalogs = Effect.fn("ClaudeAdapter.cleanCatalogs")(

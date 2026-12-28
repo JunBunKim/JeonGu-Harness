@@ -152,13 +152,30 @@ export function normalizeDocumentsWorkFolder(raw) {
   return /[\\/:]|\.$/.test(folder) ? null : folder;
 }
 
-// The one folder in Documents that may gain new projects.
-export const WORK_FOLDER = "UNIFIED AI DOCUMENTS";
+/** The folder in the mirror SafetyFloorSettingsService writes, or null unless it is exactly that. */
+export function readSafetyFloorMirror(mirrorPath) {
+  try {
+    const bytes = NodeFS.readFileSync(mirrorPath);
+    const mirror = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (Object.keys(mirror).sort().join() !== "documentsWorkFolder,status") return null;
+    const folder = mirror.documentsWorkFolder;
+    return mirror.status === "ok" && normalizeDocumentsWorkFolder(folder) === folder
+      ? folder
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export const pathExists = (path) => NodeFS.existsSync(path);
 export const samePath = (a, b, ci) => (ci ? a.toLowerCase() === b.toLowerCase() : a === b);
 
-export function isDocumentsPlacementViolation(raw, normHome, cwd, ci) {
-  if (!stripQ(raw)) return false;
+// Only the work folder may be created in Documents. A folder of null was not confirmed, so nothing
+// is exempt, while "" turns the rule off.
+export const isWorkFolder = (name, folder, ci) => folder !== null && samePath(name, folder, ci);
+
+export function isDocumentsPlacementViolation(raw, normHome, cwd, ci, documentsWorkFolder) {
+  if (documentsWorkFolder === "" || !stripQ(raw)) return false;
   const resolved = resolvePath(raw, normHome, cwd);
   // A device or network path is never in Documents, and probing one can block for seconds.
   if (resolved.startsWith("//")) return false;
@@ -166,7 +183,8 @@ export function isDocumentsPlacementViolation(raw, normHome, cwd, ci) {
   if (samePath(parentDir(resolved), docs, ci)) return true;
   const [top] = resolved.slice(docs.length + 1).split("/");
   const isInDocs = samePath(resolved.slice(0, docs.length + 1), `${docs}/`, ci);
-  if (isInDocs && !samePath(top, WORK_FOLDER, ci) && !pathExists(`${docs}/${top}`)) return true;
+  const isExempt = isWorkFolder(top, documentsWorkFolder, ci);
+  if (isInDocs && !isExempt && !pathExists(`${docs}/${top}`)) return true;
   // Otherwise the path may still reach Documents through a link.
   const realNorm = (p) => {
     try {
@@ -192,7 +210,7 @@ export function isDocumentsPlacementViolation(raw, normHome, cwd, ci) {
   return (
     missing !== null &&
     samePath(realNorm(probe), realNorm(docs), ci) &&
-    !samePath(missing, WORK_FOLDER, ci)
+    !isWorkFolder(missing, documentsWorkFolder, ci)
   );
 }
 

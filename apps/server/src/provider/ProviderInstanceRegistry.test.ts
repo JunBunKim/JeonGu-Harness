@@ -37,6 +37,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { layerSafetyFloorSettingsTest } from "../../testkit/SafetyFloorSettingsTest.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -201,6 +202,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
   );
   const layerBaseDeps = Layer.mergeAll(
     ServerSecretStore.layer,
+    layerSafetyFloorSettingsTest,
     SecretResolver.layer({ drivers: [], secretProviders: Effect.succeed({}) }),
     CodexInstallation.CodexInstallation.layer.pipe(
       Layer.provide(Layer.succeed(HostProcess.Environment, {})),
