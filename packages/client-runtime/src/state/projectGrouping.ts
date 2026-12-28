@@ -234,20 +234,22 @@ export function deriveLogicalProjectKeyFromSettings(
   });
 }
 
-/** The checkout a new thread in `project`'s group starts in on its environment: the group's root. */
+/**
+ * The checkout a new thread in `project`'s group starts in on its environment: the group's root.
+ * Pass every project, archived ones too: one can hold the folder of an older registration.
+ */
 export function resolveGroupDefaultProject<TProject extends EnvironmentProject>(
   project: TProject,
   projects: ReadonlyArray<TProject>,
   settings: ProjectGroupingSettings,
 ): TProject {
-  const groupKey = deriveLogicalProjectKeyFromSettings(project, settings);
   return (
-    projects.find(
-      (candidate) =>
-        candidate.environmentId === project.environmentId &&
-        isRepositoryRootProject(candidate) &&
-        deriveLogicalProjectKeyFromSettings(candidate, settings) === groupKey,
-    ) ?? project
+    resolveGroupCheckouts(project, projects, settings).find(
+      ({ identitySource, winner }) =>
+        winner.environmentId === project.environmentId &&
+        isPickableProjectMember(winner) &&
+        isRepositoryRootProject(identitySource),
+    )?.winner ?? project
   );
 }
 
@@ -505,6 +507,50 @@ function resolvePhysicalProjects<TProject extends EnvironmentProject>(
     resolved.set(physicalProjectKey, { physicalProjectKey, winner, identitySource, logicalKey });
   }
   return resolved;
+}
+
+// One per project list, for the settings asked last, so asking about each of its projects or on
+// every render does not resolve the whole list again.
+const resolvedProjectLists = new WeakMap<
+  ReadonlyArray<EnvironmentProject>,
+  ProjectGroupingSettings & {
+    readonly byFolder: ReadonlyMap<string, ResolvedPhysicalProject<EnvironmentProject>>;
+  }
+>();
+
+function resolveGroupCheckouts<TProject extends EnvironmentProject>(
+  project: TProject,
+  projects: ReadonlyArray<TProject>,
+  settings: ProjectGroupingSettings,
+): ReadonlyArray<ResolvedPhysicalProject<TProject>> {
+  const { sidebarProjectGroupingMode, sidebarProjectGroupingOverrides } = settings;
+  let list = resolvedProjectLists.get(projects);
+  if (
+    list?.sidebarProjectGroupingMode !== sidebarProjectGroupingMode ||
+    list.sidebarProjectGroupingOverrides !== sidebarProjectGroupingOverrides
+  ) {
+    const byFolder = resolvePhysicalProjects(projects, settings);
+    list = { sidebarProjectGroupingMode, sidebarProjectGroupingOverrides, byFolder };
+    resolvedProjectLists.set(projects, list);
+  }
+  const byFolder = list.byFolder as ReadonlyMap<string, ResolvedPhysicalProject<TProject>>;
+  const groupKey =
+    byFolder.get(derivePhysicalProjectKey(project))?.logicalKey ??
+    deriveLogicalProjectKeyFromSettings(project, settings);
+  return [...byFolder.values()].filter(({ logicalKey }) => logicalKey === groupKey);
+}
+
+/**
+ * The checkouts of `project`'s group: the same `members` as `buildProjectGroups`, one for each
+ * folder. Use this to choose where work goes. A registration's own key can still name a project
+ * whose folder a newer registration has given to another.
+ */
+export function resolveProjectCheckouts<TProject extends EnvironmentProject>(
+  project: TProject,
+  projects: ReadonlyArray<TProject>,
+  settings: ProjectGroupingSettings,
+): ReadonlyArray<TProject> {
+  return resolveGroupCheckouts(project, projects, settings).map(({ winner }) => winner);
 }
 
 function memberWithResolvedIdentity<TProject extends EnvironmentProject>(

@@ -496,7 +496,7 @@ export function resolveDefaultProjectRef(
   });
   if (!firstProject) return null;
   const defaultProject = groupingSettings
-    ? resolveGroupDefaultProject(firstProject, liveProjects, groupingSettings)
+    ? resolveGroupDefaultProject(firstProject, projects, groupingSettings)
     : firstProject;
   return scopeProjectRef(defaultProject.environmentId, defaultProject.id);
 }
