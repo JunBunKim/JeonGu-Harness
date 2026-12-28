@@ -1053,7 +1053,7 @@ final class NavigationBarItemsView: UIView, UISearchResultsUpdating, UISearchCon
   }
 }
 
-/// apps/mobile's CompactBrandTitle: the T3 wordmark (15 pt tall), "Code" in 21 pt medium, and the
+/// apps/mobile's CompactBrandTitle: the two-tone JeonGu wordmark (17 pt tall) and the
 /// build's stage badge, wrapped for iOS 26 UINavigationItem.titleView AutoLayout + scroll-edge fade.
 private final class BrandTitleView: UIView {
   private let stack = UIStackView()
@@ -1088,25 +1088,28 @@ private final class BrandTitleView: UIView {
     stack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(stack)
 
-    let mark = UIImageView(image: UIImage(named: "T3Wordmark"))
-    mark.tintColor = .label
-    mark.contentMode = .scaleAspectFit
+    // A template image takes one tint, so each color of the wordmark is its own layer.
+    let mark = UIView()
     mark.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
-      mark.heightAnchor.constraint(equalToConstant: 15),
-      mark.widthAnchor.constraint(equalToConstant: 15 * 94.3941 / 56.96),
+      mark.heightAnchor.constraint(equalToConstant: 17),
+      mark.widthAnchor.constraint(equalToConstant: 17 * 4.374),
     ])
-
-    let suffix = UILabel()
-    suffix.attributedText = NSAttributedString(
-      string: "Code",
-      attributes: [
-        .font: UIFont.systemFont(ofSize: 21, weight: .medium),
-        .foregroundColor: UIColor.secondaryLabel,
-        .kern: -0.5,
+    for (name, tint) in [
+      ("JeonGuWordmarkBody", UIColor.label), ("JeonGuWordmarkAccent", Self.wordmarkGold),
+    ] {
+      let tone = UIImageView(image: UIImage(named: name))
+      tone.tintColor = tint
+      tone.contentMode = .scaleAspectFit
+      tone.translatesAutoresizingMaskIntoConstraints = false
+      mark.addSubview(tone)
+      NSLayoutConstraint.activate([
+        tone.leadingAnchor.constraint(equalTo: mark.leadingAnchor),
+        tone.trailingAnchor.constraint(equalTo: mark.trailingAnchor),
+        tone.topAnchor.constraint(equalTo: mark.topAnchor),
+        tone.bottomAnchor.constraint(equalTo: mark.bottomAnchor),
       ])
-    suffix.setContentHuggingPriority(.required, for: .horizontal)
-    suffix.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
 
     let badge = UILabel()
     badge.attributedText = NSAttributedString(
@@ -1133,7 +1136,6 @@ private final class BrandTitleView: UIView {
     ])
 
     stack.addArrangedSubview(mark)
-    stack.addArrangedSubview(suffix)
     stack.addArrangedSubview(pill)
 
     NSLayoutConstraint.activate([
@@ -1154,6 +1156,12 @@ private final class BrandTitleView: UIView {
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  private static let wordmarkGold = UIColor { traits in
+    traits.userInterfaceStyle == .dark
+      ? UIColor(red: 0.961, green: 0.851, blue: 0.596, alpha: 1)
+      : UIColor(red: 0.635, green: 0.447, blue: 0.094, alpha: 1)
+  }
 
   /// apps/mobile's resolveMobileStageLabel: "Dev" for development builds.
   private static var stageLabel: String {
