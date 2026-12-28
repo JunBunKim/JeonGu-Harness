@@ -1,5 +1,15 @@
 import { projectTileMonogram } from "@t3tools/client-runtime/bot-team";
 import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  effectiveSnoozed,
+  type ThreadSnoozeShell,
+} from "@t3tools/client-runtime/state/thread-settled";
+import {
+  resolveThreadListStatus,
+  type ThreadListStatus,
+  type ThreadListStatusInput,
+} from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowCounts } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
@@ -197,6 +207,79 @@ export function reorderRailProjects(
   keys.splice(keys.indexOf(activeKey), 1);
   keys.splice(to, 0, activeKey);
   return keys;
+}
+
+export interface Attention {
+  readonly needsYou: number;
+  readonly active: number;
+}
+
+/** What one thread adds to its project's dot, from `asleepUntil` (epoch ms) on when it is snoozed. */
+export interface ThreadAttention {
+  readonly project: string;
+  readonly kind: keyof Attention;
+  readonly asleepUntil: number | null;
+}
+
+const ATTENTION_BY_STATUS: Partial<Record<ThreadListStatus, keyof Attention>> = {
+  approval: "needsYou",
+  input: "needsYou",
+  action: "needsYou",
+  request: "needsYou",
+  preparing: "active",
+  working: "active",
+};
+// Before every wake time, so a snooze is read here and timed by `countThreadAttention`.
+const EPOCH = new Date(0).toISOString();
+
+type AttentionThread = Pick<
+  EnvironmentThreadShell,
+  "environmentId" | "projectId" | "archivedAt" | "lineage"
+> &
+  ThreadListStatusInput &
+  ThreadSnoozeShell;
+
+/** Null for a thread that neither waits for the user nor works. */
+export function threadAttention(thread: AttentionThread): ThreadAttention | null {
+  const { lineage } = thread;
+  // A subagent's work and requests already show on its parent.
+  const isSubagent = lineage.relationshipToParent === "subagent" && lineage.sideChat !== true;
+  if (thread.archivedAt !== null || isSubagent) return null;
+  const kind = ATTENTION_BY_STATUS[resolveThreadListStatus(thread)];
+  if (kind === undefined) return null;
+  const isAsleep = effectiveSnoozed(thread, { now: EPOCH });
+  return {
+    project: `${thread.environmentId}:${thread.projectId}`,
+    kind,
+    asleepUntil: isAsleep ? Date.parse(thread.snoozedUntil!) : null,
+  };
+}
+
+export function countThreadAttention(
+  threads: ReadonlyArray<ThreadAttention>,
+  nowMs: number,
+): ReadonlyMap<string, Attention> {
+  const byProject = new Map<string, Attention>();
+  for (const { project, kind, asleepUntil } of threads) {
+    if (asleepUntil !== null && asleepUntil > nowMs) continue;
+    const counted = byProject.get(project) ?? { needsYou: 0, active: 0 };
+    byProject.set(project, { ...counted, [kind]: counted[kind] + 1 });
+  }
+  return byProject;
+}
+
+export function sumAttention(
+  refs: ReadonlyArray<{ readonly environmentId: string; readonly projectId: string }>,
+  byProject: ReadonlyMap<string, Attention>,
+): Attention {
+  let needsYou = 0;
+  let active = 0;
+  for (const { environmentId, projectId } of refs) {
+    const counted = byProject.get(`${environmentId}:${projectId}`);
+    needsYou += counted?.needsYou ?? 0;
+    active += counted?.active ?? 0;
+  }
+  return { needsYou, active };
 }
 
 export function summarizeScopeRail(

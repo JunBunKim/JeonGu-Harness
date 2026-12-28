@@ -1,6 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, LayoutGridIcon } from "lucide-react";
@@ -10,7 +9,6 @@ import { cn } from "../../lib/utils";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { jeonguWorkflowCountsAcross } from "../../state/jeonguWorkflowCounts";
 import { environmentSummaries } from "../../state/presentation";
-import { ProjectFavicon } from "../ProjectFavicon";
 import ThreadSidebar from "../Sidebar";
 import type { SidebarRouteReveal } from "../sidebar/routeReveal";
 import { SidebarChromeFooter, SidebarChromeHeader } from "../sidebar/SidebarChrome";
@@ -19,7 +17,7 @@ import { Button } from "../ui/button";
 import { SidebarHeader, useSidebar } from "../ui/sidebar";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import * as H from "./jeonguBotsHome.logic";
-import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
+import { ProjectHeading } from "./JeonGuProjectThreads";
 import {
   parseScopeSearchParam,
   resolveActiveScope,
@@ -162,18 +160,7 @@ function ProjectHeader({
         className="px-1"
         onContextMenu={(event) => void openProjectMenu(event, project, checkout)}
       >
-        <div className="flex items-center gap-2">
-          <ProjectFavicon
-            project={project}
-            fallbackProjects={groupIconFallbacks(project.memberProjects, project)}
-            className="size-4 shrink-0"
-          />
-          <span
-            className="min-w-0 flex-1 truncate text-sm font-semibold text-sidebar-foreground"
-            dir="auto"
-          >
-            {project.displayName}
-          </span>
+        <ProjectHeading project={project} place={place}>
           <Button
             size="xs"
             variant="ghost"
@@ -184,8 +171,7 @@ function ProjectHeader({
           >
             <T context="button that adds a bot">+ Bot</T>
           </Button>
-        </div>
-        <JeonGuProjectPlace place={place} />
+        </ProjectHeading>
       </div>
       {children}
       {projectMenuDialog}

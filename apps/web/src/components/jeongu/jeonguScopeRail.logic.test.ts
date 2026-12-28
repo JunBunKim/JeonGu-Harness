@@ -4,13 +4,16 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   botRulesApply,
   botsShown,
+  countThreadAttention,
   partitionRailProjects,
   reorderRailProjects,
   resolveActiveScope,
   resolveBotsAvailability,
   resolveMenuCheckout,
   resolveShellScope,
+  sumAttention,
   summarizeScopeRail,
+  threadAttention,
   validateThreadScopeSearch,
 } from "./jeonguScopeRail.logic";
 import { resolveActiveCheckout } from "./jeonguSpecialistView.logic";
@@ -123,6 +126,45 @@ describe("jeonguScopeRail.logic", () => {
     expect(
       ["on", "away", "unknown", "off"].map((bots) => botsShown(bots as never, "/bots")),
     ).toEqual([true, true, true, false]);
+  });
+
+  it("marks a project for threads that wait for the user or work, also in side chats, unless put away", () => {
+    const thread = (projectId: string, overrides: object = {}) =>
+      ({
+        environmentId: ENV_A,
+        projectId,
+        archivedAt: null,
+        lineage: { parentThreadId: null, relationshipToParent: null },
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        runtime: null,
+        connectionPhase: "connected",
+        ...overrides,
+      }) as unknown as Parameters<typeof threadAttention>[0];
+    const working = { runtime: { status: "running" } };
+    const asked = { hasPendingUserInput: true, pendingUserInputAt: "2026-12-01T10:00:00.000Z" };
+    const child = { parentThreadId: "t0", relationshipToParent: "subagent" };
+    const wakeAt = "2026-12-01T12:00:00.000Z";
+    // Snoozed after it asked, so the question means "ask me later".
+    const putAway = { ...asked, snoozedAt: "2026-12-01T11:00:00.000Z", snoozedUntil: wakeAt };
+    const threads = [
+      thread("a", { hasPendingApprovals: true, ...working }),
+      thread("a", asked),
+      thread("a", working),
+      thread("a"),
+      thread("a", { ...working, archivedAt: "2026-12-01T00:00:00.000Z" }),
+      // A subagent's work and requests already count on its parent.
+      thread("a", { ...working, lineage: child }),
+      thread("b", { ...asked, lineage: { ...child, sideChat: true } }),
+      thread("c", putAway),
+    ].flatMap((each) => threadAttention(each) ?? []);
+    const project = (projectId: string) => [{ environmentId: ENV_A, projectId }];
+    const at = (time: string) => countThreadAttention(threads, Date.parse(time));
+    const asleep = at("2026-12-01T11:30:00.000Z");
+    expect(sumAttention(project("a"), asleep)).toEqual({ needsYou: 2, active: 1 });
+    expect(sumAttention(project("b"), asleep)).toEqual({ needsYou: 1, active: 0 });
+    expect(sumAttention(project("c"), asleep)).toEqual({ needsYou: 0, active: 0 });
+    expect(sumAttention(project("c"), at(wakeAt))).toEqual({ needsYou: 1, active: 0 });
   });
 
   it("never offers another computer for an open project whose checkout is unresolved", () => {

@@ -1126,8 +1126,11 @@ interface EmbeddedProjectScope {
   readonly projectKey: string;
   readonly headerSlot?: ReactNode;
   readonly beforeThreadsSlot?: ReactNode;
-  /** The checkout "+ New thread" starts in. Null, while none is open, disables it. */
-  readonly newThreadTarget: ScopedProjectRef | null;
+  /**
+   * For a Bot project, whose threads stay on their checkout: the one "+ New thread" starts in. Null,
+   * while none is open, disables it. Without this, threads act as in the ordinary sidebar.
+   */
+  readonly newThreadTarget?: ScopedProjectRef | null;
 }
 
 export default function Sidebar({
@@ -1139,6 +1142,8 @@ export default function Sidebar({
 }) {
   const embeddedProjectKey = embeddedProjectScope?.projectKey;
   const isEmbedded = embeddedProjectKey !== undefined;
+  const botNewThreadTarget = embeddedProjectScope?.newThreadTarget;
+  const botProjectKey = botNewThreadTarget === undefined ? undefined : embeddedProjectKey;
   const gt = useGT();
   const messages = useMessages();
   // The environment filter is part of the project menu, which an embedded sidebar does not show.
@@ -1452,15 +1457,16 @@ export default function Sidebar({
   const projectScopeKey = JSON.stringify([projectScopeKeys, excludedIds]);
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread: openNewThread } = newThreadContext;
-  const handleNewThread: typeof openNewThread = isEmbedded
-    ? (ref, options) =>
-        openNewThread(
-          ref,
-          scopedProjectKeys?.has(`${ref.environmentId}:${ref.projectId}`)
-            ? { ...options, scope: embeddedProjectKey }
-            : options,
-        )
-    : openNewThread;
+  const handleNewThread: typeof openNewThread =
+    botProjectKey === undefined
+      ? openNewThread
+      : (ref, options) =>
+          openNewThread(
+            ref,
+            scopedProjectKeys?.has(`${ref.environmentId}:${ref.projectId}`)
+              ? { ...options, scope: botProjectKey }
+              : options,
+          );
   const changeEnvironmentFilter = useStableCallback((next: ReadonlySet<EnvironmentId>) => {
     const keys = filterSidebarProjectScopeKeysByEnvironment({
       groups: projectGroups,
@@ -2093,13 +2099,13 @@ export default function Sidebar({
   const captureBotCheckouts = useStableCallback(
     (threadKeys: readonly string[]): ReadonlyMap<string, CapturedBotCheckout> =>
       new Map(
-        embeddedProjectKey === undefined
+        botProjectKey === undefined
           ? []
           : threadKeys.flatMap((key) => {
               const thread = threadByKeyRef.current.get(key);
               if (!thread) return [];
               const projectRef = scopeProjectRef(thread.environmentId, thread.projectId);
-              return [[key, captureBotCheckout(embeddedProjectKey, projectRef)] as const];
+              return [[key, captureBotCheckout(botProjectKey, projectRef)] as const];
             }),
       ),
   );
@@ -2119,12 +2125,12 @@ export default function Sidebar({
     const shell = threadByKeyRef.current.get(threadKey);
     const projectRef = shell && scopeProjectRef(shell.environmentId, shell.projectId);
     const botCheckout =
-      embeddedProjectKey === undefined
+      botProjectKey === undefined
         ? null
-        : capturedBotCheckout?.projectKey === embeddedProjectKey
+        : capturedBotCheckout?.projectKey === botProjectKey
           ? capturedBotCheckout
           : projectRef
-            ? captureBotCheckout(embeddedProjectKey, projectRef)
+            ? captureBotCheckout(botProjectKey, projectRef)
             : null;
     const orderedKeys = orderedThreadKeysRef.current;
     const settledKeys = settledThreadKeysRef.current;
@@ -2178,9 +2184,9 @@ export default function Sidebar({
         );
       })?.ref;
     };
-    if (embeddedProjectKey !== undefined && threadRef) {
+    if (botProjectKey !== undefined && threadRef) {
       if (!botCheckout) {
-        const projectPage = botCheckoutPage(embeddedProjectKey, threadRef);
+        const projectPage = botCheckoutPage(botProjectKey, threadRef);
         return () => void router.navigate(projectPage);
       }
       return () =>
@@ -4111,19 +4117,18 @@ export default function Sidebar({
       projectGroups.length,
     );
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
-    if (embeddedProjectScope) {
-      const { newThreadTarget } = embeddedProjectScope;
-      if (newThreadTarget === null) return;
+    if (botNewThreadTarget !== undefined) {
+      if (botNewThreadTarget === null) return;
       if (isMobile) setOpenMobile(false);
-      void handleNewThread(newThreadTarget);
+      void handleNewThread(botNewThreadTarget);
       return;
     }
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
-      shiftKey: event?.shiftKey ?? false,
+      shiftKey: !isEmbedded && (event?.shiftKey ?? false),
       scopedProjectGroups:
         hasEnvironmentFilter && scopeGroups.length === 1
           ? scopeGroups
-          : boringSidebarEnabled
+          : boringSidebarEnabled && !isEmbedded
             ? []
             : scopedProjectGroups,
       viewed,
@@ -4211,9 +4216,9 @@ export default function Sidebar({
               }
               onNewThread={handleNewThreadClick}
               newThreadDisabled={
-                embeddedProjectScope
-                  ? embeddedProjectScope.newThreadTarget === null
-                  : projects.length === 0
+                botNewThreadTarget === undefined
+                  ? projects.length === 0
+                  : botNewThreadTarget === null
               }
               newThreadShortcutLabel={newThreadShortcutLabel}
               newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
@@ -4661,8 +4666,7 @@ export default function Sidebar({
                                   const project = projectByKey.get(key);
                                   return project &&
                                     project.archivedAt == null &&
-                                    (embeddedProjectKey === undefined ||
-                                      scopedProjectKeys?.has(key)) &&
+                                    (botProjectKey === undefined || scopedProjectKeys?.has(key)) &&
                                     connectedEnvironmentIds.includes(projectRef.environmentId) &&
                                     readEnvironmentThreadGroupsEnabled(projectRef.environmentId) &&
                                     readEnvironmentScope(
@@ -4675,12 +4679,12 @@ export default function Sidebar({
                                 environmentLabel: (environmentId) =>
                                   environmentLabelById.get(environmentId) ?? null,
                               });
-                              return embeddedProjectKey === undefined
+                              return botProjectKey === undefined
                                 ? destinations
                                 : destinations.map((destination) => ({
                                     ...destination,
                                     botCheckout: captureBotCheckout(
-                                      embeddedProjectKey,
+                                      botProjectKey,
                                       destination.projectRef,
                                     ),
                                   }));
