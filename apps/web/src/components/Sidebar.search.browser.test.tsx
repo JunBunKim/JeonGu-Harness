@@ -284,7 +284,7 @@ async function openChosenProject(
           workspaceRoot: "/workspace/laptop-project",
           repositoryIdentity: get(laptopHasCheckout) ? repositoryIdentity : null,
         })),
-        threads: (laptopThreads ? snapshot.threads : []).map((thread) => ({
+        threads: (laptopThreads ? snapshot.threads.slice(0, 1) : []).map((thread) => ({
           ...thread,
           id: ThreadId.make("laptop-thread"),
           projectId: ProjectId.make("laptop-project"),
@@ -362,6 +362,24 @@ it("keeps an offline project open on the bar and the user's own filter as it was
     .element(app.getByRole("button", { name: "Every thread" }))
     .toHaveAttribute("aria-current", "page");
   expectOwnScope();
+});
+
+it("keeps the user's own filter after a search in the chosen project opened another thread", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { app, sidebar, ownScope } = await openChosenProject(stack, { threads: [first, second] });
+  await expect.element(sidebar.getByText(second.title)).toBeVisible();
+  await userEvent.fill(app.getByRole("combobox", { name: "Search threads" }), "search-second");
+  const results = app.getByRole("listbox", { name: "Thread search results" });
+  await results.getByRole("option", { name: new RegExp(second.title) }).click();
+  await expectPlace(app.router, {
+    at: `/${ENVIRONMENT_ID}/${second.id}`,
+    search: { scope: projectKey },
+  });
+
+  await app.getByRole("button", { name: "Every thread" }).click();
+  await expect.element(sidebar.getByText("Laptop thread")).toBeVisible();
+  await expect.element(sidebar.getByText(second.title)).not.toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual(ownScope);
 });
 
 /** Waits for the address to show `expected`. A draft counts as the computer it is on. */

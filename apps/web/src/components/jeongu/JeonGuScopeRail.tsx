@@ -71,10 +71,10 @@ import {
   sumAttention,
 } from "./jeonguScopeRail.logic";
 import { chooseProject, readChosenProject } from "./projectScope";
-import { useBotProjects } from "./useBotProjects";
+import { useRailProjects } from "./useRailProjects";
 import {
   useJeonGuProjectContextMenu,
-  useSetBotRailProjectHidden,
+  useSetRailProjectHidden,
 } from "./useJeonGuProjectContextMenu";
 import { useChosenProject } from "./useProjectScope";
 
@@ -315,7 +315,7 @@ function ManageRailMenu({
   readonly hasOrder: boolean;
 }) {
   const gt = useGT();
-  const setHidden = useSetBotRailProjectHidden();
+  const setHidden = useSetRailProjectHidden();
   const anyHidden = projects.some((p) => hiddenKeys.includes(p.projectKey));
   return (
     <Menu>
@@ -368,7 +368,7 @@ export function JeonGuScopeRail({
 }) {
   const gt = useGT();
   const chosenProject = useChosenProject();
-  const { groups, labels } = useBotProjects();
+  const { groups, labels } = useRailProjects();
   const threadAttention = useProjectThreadAttention();
   const { showEveryThread, openProject } = useRailNavigation();
   const hiddenKeys = useClientSettings((s) => s.botRailHiddenProjectKeys);

@@ -1403,6 +1403,7 @@ export default function Sidebar({
     routeKey: routeRevealKey,
     routeKeyInPlace,
     isSearching: !showThreadList,
+    isProjectChosen: isEmbedded,
     scopedProjectKeys: chosenProjectScope.scopedProjectKeys,
     delegatedUnderParent,
     // An unsent draft's key names no thread, so it never scans the list.
@@ -1423,7 +1424,7 @@ export default function Sidebar({
         );
   // A thread of an archived or missing project has no scope to add, so all projects show.
   const widenedProjectScopeKeys =
-    isEmbedded || revealHiddenThread === null
+    revealHiddenThread === null
       ? null
       : revealProjectGroup === undefined
         ? []
@@ -3959,16 +3960,18 @@ export default function Sidebar({
 
   const viewed = newThreadContext.activeThread ?? newThreadContext.activeDraftThread;
   const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
+  // A chosen project that is gone starts nothing, instead of a thread in another one.
   const canReuseCurrentProject =
-    isEmbedded ||
+    !isEmbedded &&
     shouldCreateNewThreadInCurrentProject(
       hasEnvironmentFilter,
       scopeGroups.length,
       projectGroups.length,
     );
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
+    const asksCurrentProject = !isEmbedded && (event?.shiftKey ?? false);
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
-      shiftKey: !isEmbedded && (event?.shiftKey ?? false),
+      shiftKey: asksCurrentProject,
       scopedProjectGroups:
         hasEnvironmentFilter && scopeGroups.length === 1
           ? scopeGroups
@@ -3982,7 +3985,7 @@ export default function Sidebar({
       void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
       return;
     }
-    if (event?.shiftKey || canReuseCurrentProject) {
+    if (asksCurrentProject || canReuseCurrentProject) {
       if (isMobile) setOpenMobile(false);
       // With no current or open project, such as when every project is archived, pick one.
       void startNewThreadFromContext({
@@ -4001,7 +4004,9 @@ export default function Sidebar({
 
   const newThreadShortcutLabel =
     shortcutLabelForCommand(keybindings, "chat.new") ??
-    (canReuseCurrentProject ? shortcutLabelForCommand(keybindings, "chat.newLocal") : undefined);
+    (isEmbedded || canReuseCurrentProject
+      ? shortcutLabelForCommand(keybindings, "chat.newLocal")
+      : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
   return (
     <SidebarFolderDrop>

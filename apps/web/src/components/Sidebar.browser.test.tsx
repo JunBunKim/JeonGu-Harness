@@ -360,6 +360,9 @@ it("keeps an embedded sidebar in its own project and leaves the project filter a
 
   await screen.rerender(sidebar("local:/projects/gone"));
   for (const index of [0, 1, 2, 3]) await expect.element(thread(index)).not.toBeInTheDocument();
+  // A project that is gone starts nothing, instead of a thread in the open one's project.
+  await screen.getByRole("button", { name: "New thread", exact: true }).click();
+  expect(startThread).toHaveBeenCalledOnce();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).toBe(classicScope);
 });
 

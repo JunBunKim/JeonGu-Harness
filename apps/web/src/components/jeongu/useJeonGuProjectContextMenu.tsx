@@ -31,7 +31,7 @@ const ProjectIconPickerDialog = lazy(() =>
 );
 
 /** Shows or hides a project on the bar. Hiding the open one goes back to every thread. */
-export function useSetBotRailProjectHidden() {
+export function useSetRailProjectHidden() {
   const router = useRouter();
   return (projectKey: string, hidden: boolean) => {
     void persistClientSettingsUpdate((s) => {
@@ -73,7 +73,7 @@ export function useJeonGuProjectContextMenu() {
   const gt = useGT();
   const router = useRouter();
   const newThread = useNewThreadHandler();
-  const setHidden = useSetBotRailProjectHidden();
+  const setHidden = useSetRailProjectHidden();
   const { canPinProjectGroup, setProjectGroupPinned } = useProjectPin();
   const { updateProjectGroup } = useProjectGroupUpdate();
   const [iconGroup, setIconGroup] = useState<SidebarProjectSnapshot | null>(null);

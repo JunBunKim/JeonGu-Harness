@@ -12,7 +12,7 @@ import ThreadSidebar from "../Sidebar";
 import type { SidebarRouteReveal } from "../sidebar/routeReveal";
 import { SidebarHeader } from "../ui/sidebar";
 import { JeonGuProjectPlace } from "./JeonGuProjectPlace";
-import { useBotProjects } from "./useBotProjects";
+import { useRailProjects } from "./useRailProjects";
 import { useJeonGuProjectContextMenu } from "./useJeonGuProjectContextMenu";
 
 // Keyed by a JSON array of environment ids. A computer that is off keeps `reconnecting`, while
@@ -78,7 +78,7 @@ export function JeonGuProjectThreads({
   readonly routeReveal: SidebarRouteReveal;
 }) {
   const gt = useGT();
-  const { groups, labels } = useBotProjects();
+  const { groups, labels } = useRailProjects();
   const project = groups.find((g) => !g.archived && !g.isScratch && g.projectKey === projectKey);
   const loaded = useAllEnvironmentProjectSnapshotsReady();
   return (
