@@ -64,23 +64,32 @@ const make = Effect.gen(function* () {
     yield* PubSub.publish(changesPubSub, state);
   });
 
-  /** Puts a committed folder in force, or fails closed when the mirror cannot follow it. */
   const apply = Effect.fnUntraced(
     function* (documentsWorkFolder: string) {
       const contents = encodeMirror({ status: "ok", documentsWorkFolder });
-      const found = yield* Effect.orElseSucceed(fs.readFileString(mirrorPath), () => null);
-      if (found !== contents) yield* writeFileStringAtomically({ filePath: mirrorPath, contents });
+      const found = yield* fs.readFileString(mirrorPath).pipe(
+        Effect.catchIf(
+          (e) => e.reason._tag === "NotFound",
+          () => Effect.succeed(null),
+        ),
+      );
+      if (found !== contents) {
+        yield* writeFileStringAtomically({ filePath: mirrorPath, contents });
+        if ((yield* fs.readFileString(mirrorPath)) !== contents) {
+          return yield* Effect.fail("Safety floor mirror contents changed after write.");
+        }
+      }
       state = { documentsWorkFolder, status: "ok" };
       yield* PubSub.publish(changesPubSub, state);
     },
-    (applied, folder) => Effect.tapError(applied, () => failClosed(folder)),
     Effect.provideService(FileSystem.FileSystem, fs),
     Effect.provideService(Path.Path, path),
   );
 
+  let startupTarget = state.documentsWorkFolder;
   yield* Effect.gen(function* () {
     // A transaction around startup could show a folder that is never committed.
-    if (yield* insideTransaction) return yield* failClosed(state.documentsWorkFolder);
+    if (yield* insideTransaction) return yield* failClosed(startupTarget);
     const [row] = yield* sql<{ readonly folder: unknown }>`
       SELECT documents_work_folder AS folder FROM jeongu_safety_floor_policy WHERE id = 1
     `.pipe(
@@ -89,11 +98,12 @@ const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly,
     );
     const stored = normalizeDocumentsWorkFolder(row ? row.folder : (managed?.value ?? ""));
-    if (stored === null) return yield* failClosed(state.documentsWorkFolder);
-    yield* apply(managed?.locked ? managed.value : stored);
+    if (stored === null) return yield* failClosed(startupTarget);
+    startupTarget = managed?.locked ? managed.value : stored;
+    yield* apply(startupTarget);
   }).pipe(
     Effect.tapCause((cause) => Effect.logWarning("Failed to load the Documents folder.", cause)),
-    Effect.catchCause(() => failClosed(state.documentsWorkFolder)),
+    Effect.catchCause(() => failClosed(startupTarget)),
   );
 
   type Reason = SafetyFloorSettingsError["reason"];
@@ -125,8 +135,13 @@ const make = Effect.gen(function* () {
           return Effect.andThen(failClosed(folder), uncertain);
         }),
       );
-      yield* Effect.mapError(apply(folder), (cause) =>
-        refuse("saved-not-applied", mirrorPath, cause),
+      yield* apply(folder).pipe(
+        Effect.catchCause((cause) =>
+          Effect.andThen(
+            failClosed(folder),
+            refuse("saved-not-applied", mirrorPath, Cause.squash(cause)),
+          ),
+        ),
       );
       return state;
     },

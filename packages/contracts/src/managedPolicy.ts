@@ -67,10 +67,12 @@ export type ManagedUpdatesPolicy = typeof ManagedUpdatesPolicy.Type;
 export const ManagedPolicyClient = Schema.Literals(["desktop", "local-browser", "remote"]);
 export type ManagedPolicyClient = typeof ManagedPolicyClient.Type;
 
-/** One folder name inside Documents, or "". Trimming would hide some control characters. */
-export const DocumentsWorkFolder = Schema.String.check(Schema.isPattern(/^\P{Cc}*$/u)).pipe(
+/** One folder name inside Documents, or "". Rejects control chars and lone UTF-16 surrogates. */
+export const DocumentsWorkFolder = Schema.String.check(
+  Schema.isPattern(/^[^\p{Cc}\p{Cs}]*$/u),
+).pipe(
   Schema.decodeTo(
-    Schema.String.check(Schema.isPattern(/^(?:[^\\/:\p{Cc}]*[^\\/:.\p{Cc}])?$/u)),
+    Schema.String.check(Schema.isPattern(/^(?:[^\\/:\p{Cc}\p{Cs}]*[^\\/:.\p{Cc}\p{Cs}])?$/u)),
     SchemaTransformation.trim(),
   ),
 );

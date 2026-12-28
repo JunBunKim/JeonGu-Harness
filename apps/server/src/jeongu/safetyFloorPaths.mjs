@@ -147,7 +147,7 @@ export function isPathWithinRoot(a, b, home = "", cwd, ci = false) {
 
 // Same rule as DocumentsWorkFolder in @t3tools/contracts/managedPolicy, which hooks cannot import.
 export function normalizeDocumentsWorkFolder(raw) {
-  if (typeof raw !== "string" || /\p{Cc}/u.test(raw)) return null;
+  if (typeof raw !== "string" || /[\p{Cc}\p{Cs}]/u.test(raw)) return null;
   const folder = raw.trim();
   return /[\\/:]|\.$/.test(folder) ? null : folder;
 }
