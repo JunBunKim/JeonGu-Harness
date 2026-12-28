@@ -290,6 +290,11 @@ it("opens the thread last used in the project clicked on the bar, and the most r
     olderSettled: true,
   } as const;
   const extraProjects = [{ id: otherId, title: "other" }];
+  let asked = 0;
+  using _older = answerRpc(ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads, () => {
+    asked += 1;
+    return Effect.succeed(olderSettledPage({}));
+  });
   await page.viewport(1400, 900);
   const clickOther = async (threads: ReadonlyArray<FakeThread>, startAt: FakeThread) => {
     using _environment = installFakeEnvironment(threads, { extraProjects });
@@ -311,5 +316,33 @@ it("opens the thread last used in the project clicked on the bar, and the most r
   expect(await clickOther([here, newer, used], used)).toBe(`/${ENVIRONMENT_ID}/${used.id}`);
   // Also after the app was closed.
   expect(await clickOther([here, newer, used], here)).toBe(`/${ENVIRONMENT_ID}/${used.id}`);
-  expect(await clickOther([here, newer], here)).toBe(`/${ENVIRONMENT_ID}/${newer.id}`);
+  // Without it, a listed thread opens and the server is not asked for older ones.
+  const older = {
+    ...threadWithHistory("last-older", 1),
+    projectId: otherId,
+    olderSettled: true,
+  } as const;
+  expect(await clickOther([here, newer, older], here)).toBe(`/${ENVIRONMENT_ID}/${newer.id}`);
+  expect(asked).toBe(0);
+
+  // The app starts on a blank draft, which is not a thread used there. One with text stays open.
+  const draftId = DraftId.make("draft-last-used");
+  for (const [prompt, opened] of [
+    ["", `/${ENVIRONMENT_ID}/${newer.id}`],
+    ["Keep this text", `/draft/${draftId}`],
+  ] as const) {
+    using _environment = installFakeEnvironment([here, newer], { extraProjects });
+    drafts().setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, otherId), draftId);
+    drafts().setPrompt(draftId, prompt);
+    await using app = await openApp(`/draft/${draftId}`);
+    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+    await page
+      .getByRole("navigation", { name: "Workspace scope" })
+      .getByRole("button", { name: "other", exact: true })
+      .click();
+    await vi.waitFor(() => {
+      const { pathname, search } = app.router.state.location;
+      expect({ pathname, search }).toEqual({ pathname: opened, search: { scope: otherScope } });
+    });
+  }
 });

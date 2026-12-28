@@ -6,7 +6,9 @@ import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import {
-  deriveLogicalProjectKeyFromSettings,
+  derivePhysicalProjectKey,
+  isPickableProjectMember,
+  resolveProjectCheckouts,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { useProjects } from "../state/entities";
@@ -56,11 +58,11 @@ export function useLogicalProjectEnvironments(
       pushEnvironment(environment.environmentId, scratchProject?.id ?? null);
     }
   } else {
-    const logicalKey = deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings);
     const seen = new Set<string>();
-    for (const p of allProjects) {
+    const activeFolder = derivePhysicalProjectKey(activeProject);
+    for (const p of resolveProjectCheckouts(activeProject, allProjects, projectGroupingSettings)) {
+      if (!isPickableProjectMember(p) && derivePhysicalProjectKey(p) !== activeFolder) continue;
       if (seen.has(p.environmentId)) continue;
-      if (deriveLogicalProjectKeyFromSettings(p, projectGroupingSettings) !== logicalKey) continue;
       seen.add(p.environmentId);
       pushEnvironment(p.environmentId, p.id);
     }

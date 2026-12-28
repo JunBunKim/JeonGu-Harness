@@ -480,13 +480,16 @@ it("a draft in the project chosen on the bar still offers load balancing", async
   useComposerDraftStore
     .getState()
     .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, site.id), draftId);
-  using _secondComputer = replaceRead(projectsAtom, (projects) =>
-    projects.flatMap((project) =>
-      [project.environmentId, EnvironmentId.make("laptop")].map((environmentId) => ({
+  using _otherComputers = replaceRead(projectsAtom, (projects) =>
+    projects.flatMap((project) => [
+      project,
+      { ...project, environmentId: EnvironmentId.make("laptop") },
+      {
         ...project,
-        environmentId,
-      })),
-    ),
+        environmentId: EnvironmentId.make("archived-there"),
+        archivedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ]),
   );
   await page.viewport(1400, 900);
   await using _app = await openApp(
@@ -495,6 +498,9 @@ it("a draft in the project chosen on the bar still offers load balancing", async
   );
   await page.getByRole("combobox", { name: "Run on" }).click();
   await expect.element(page.getByRole("option", { name: "laptop" })).toBeVisible();
+  await expect
+    .element(page.getByRole("option", { name: "archived-there" }))
+    .not.toBeInTheDocument();
   // Named "Checking machines…" until every computer answers.
   const balance = page.getByRole("option", { name: /^(Auto balance|Checking machines)/ });
   await expect.element(balance).toBeVisible();
