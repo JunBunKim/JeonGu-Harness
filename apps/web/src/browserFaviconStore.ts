@@ -11,7 +11,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { normalizeHostname } from "~/browser/browserTargetResolver";
-import { readThreadWorkspace, useThreadWorkspace } from "~/state/entities";
+import { readThreadShell, useThreadWorkspace } from "~/state/entities";
 import { readPreparedConnection, usePreparedConnection } from "~/state/session";
 
 import {
@@ -185,7 +185,7 @@ function useFaviconProjectRefForThread(threadRef: ScopedThreadRef): ScopedProjec
 }
 
 function readThreadProjectRef(threadRef: ScopedThreadRef): ScopedProjectRef | null {
-  const projectId = readThreadWorkspace(threadRef)?.projectId;
+  const projectId = readThreadShell(threadRef)?.projectId;
   if (projectId) return scopeProjectRef(threadRef.environmentId, projectId);
   const draft = useComposerDraftStore.getState().getDraftSessionByRef(threadRef);
   return draft ? scopeProjectRef(draft.environmentId, draft.projectId) : null;

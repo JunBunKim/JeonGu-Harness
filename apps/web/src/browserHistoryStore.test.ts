@@ -21,8 +21,7 @@ const { readPreparedConnection, entities, settingsHydration } = vi.hoisted(() =>
 
 vi.mock("~/state/session", () => ({ readPreparedConnection }));
 vi.mock("~/state/entities", () => ({
-  readThreadWorkspace: () =>
-    entities.shellProjectId ? { projectId: entities.shellProjectId } : null,
+  readThreadShell: () => (entities.shellProjectId ? { projectId: entities.shellProjectId } : null),
   readProject: (ref: { environmentId: string; projectId: string }) =>
     entities.projects.find(
       (project) => project.environmentId === ref.environmentId && project.id === ref.projectId,

@@ -14,7 +14,7 @@ import { useState } from "react";
 import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
 import { cn } from "~/lib/utils";
 import {
-  makeBotsPanelRef,
+  makeReviewPanelRef,
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "~/rightPanelStore";
@@ -132,7 +132,7 @@ export function ReviewCard(props: {
     if (!resolved) return;
     const qk = props.questionKey ?? `${runId}:${questionName}`;
     setActivePanelTarget({ environmentId, cwd: resolved.cwd, questionKey: qk });
-    const ref = makeBotsPanelRef(environmentId, `${resolved.cwd}:${qk}`);
+    const ref = makeReviewPanelRef(environmentId, `${resolved.cwd}:${qk}`);
     useRightPanelStore.getState().openFile(ref, resolved.relativePath);
     const tid = selectThreadRightPanelState(
       useRightPanelStore.getState().byThreadKey,

@@ -557,6 +557,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarProjectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder
       ? [gt`Project order`]
       : []),
+    ...(settings.sidebarProjectBarEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectBarEnabled
+      ? [gt`Project bar`]
+      : []),
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
@@ -781,6 +784,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       panelAnimationDurationMs: DEFAULT_UNIFIED_SETTINGS.panelAnimationDurationMs,
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
+      sidebarProjectBarEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarProjectBarEnabled,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
@@ -969,6 +973,37 @@ export function GeneralSettingsPanel() {
 
       <SettingsSection id="sidebar" title={gt`Sidebar`}>
         <SidebarNavigationSettings />
+        <SettingsRow
+          {...setting("project-bar")}
+          description={
+            <T>
+              Show your projects in a bar on the left, in windows wide enough for it. Click one to
+              see only its threads.
+            </T>
+          }
+          resetAction={
+            settings.sidebarProjectBarEnabled !==
+            DEFAULT_UNIFIED_SETTINGS.sidebarProjectBarEnabled ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset project bar to default`}
+                onClick={() =>
+                  updateSettings({
+                    sidebarProjectBarEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarProjectBarEnabled,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.sidebarProjectBarEnabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ sidebarProjectBarEnabled: Boolean(checked) })
+              }
+              aria-label={gt`Project bar`}
+            />
+          }
+        />
         <SettingsRow
           {...setting("project-grouping")}
           description={<T>Combine matching repositories across environments.</T>}

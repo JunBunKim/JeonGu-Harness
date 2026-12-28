@@ -18,7 +18,6 @@ import {
   linkedThreadSurface,
   type LinkedThreadSurface,
 } from "./linkedThreadSurface";
-import { isProjectFolderRef } from "./projectFolderRef";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
 import type { ChatFileAttachment } from "./types";
 
@@ -37,12 +36,8 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
-  "bot",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
-
-const BOT_PANEL_TABS = ["preview", "bot", "checks", "runs"] as const;
-export type BotPanelTab = (typeof BOT_PANEL_TABS)[number];
 
 export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code" | "artifacts";
 
@@ -131,19 +126,16 @@ export type RightPanelSurface =
       environmentId: string;
       runId: string;
       title: string;
-    }
-  /** What a Bot page inspects. A Code thread can share the panel state, and never shows these. */
-  | { readonly id: `bot:${BotPanelTab}`; readonly kind: "bot"; readonly tab: BotPanelTab };
+    };
 
 /** Whether one view of a panel shows a stored tab; a tab it hides does not count there. */
 export type SurfaceFilter = (surface: RightPanelSurface) => boolean;
 
-export const shownInCodeThread: SurfaceFilter = (surface) => surface.kind !== "bot";
+/** The main window shows every tab. */
+export const shownInCodeThread: SurfaceFilter = () => true;
 /** A pop-out has one conversation, so tabs that hold another wait for the thread to return. */
 export const shownInThreadPopout: SurfaceFilter = (surface) =>
-  surface.kind !== "bot" && surface.kind !== "thread" && surface.kind !== "linked-thread";
-export const shownOnBotPage: SurfaceFilter = () => true;
-export const shownOnLockedBotPage: SurfaceFilter = (surface) => surface.kind === "bot";
+  surface.kind !== "thread" && surface.kind !== "linked-thread";
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
@@ -164,7 +156,7 @@ export function decodeThreadSurface(surface: object): ThreadSurface | null {
 }
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 18;
+const RIGHT_PANEL_STORAGE_VERSION = 19;
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -177,21 +169,15 @@ export const ISSUES_PANEL_REF = scopeThreadRef(
   ThreadId.make("issues-panel"),
 );
 
-/** Shared file-preview panel for bot review cards, matching `ISSUES_PANEL_REF`. */
-export const BOTS_PANEL_REF = scopeThreadRef(
-  EnvironmentId.make("bots-panel"),
-  ThreadId.make("bots-panel"),
-);
-
-/** Per-`(environmentId, projectRoot)` panel ref so review roots never collide on shared paths. */
-export const makeBotsPanelRef = (
+/** A review card's own file panel, so reviews of different folders never share a path's tab. */
+export const makeReviewPanelRef = (
   environmentId: EnvironmentId,
   projectRoot: string,
 ): ScopedThreadRef =>
   scopeThreadRef(
     environmentId,
     ThreadId.make(
-      `bots-panel:${encodeURIComponent(normalizeProjectPathForComparison(projectRoot))}`,
+      `review-panel:${encodeURIComponent(normalizeProjectPathForComparison(projectRoot))}`,
     ),
   );
 
@@ -199,14 +185,13 @@ export const makeBotsPanelRef = (
  * The pull-request, issues and workflows pages' shared panels are session
  * state: reopening the app should show the list, not last session's tabs and detail fetches.
  */
-const isBotsPanelKey = (threadKey: string) =>
-  threadKey.endsWith(":bots-panel") || threadKey.includes(":bots-panel:");
+const isReviewPanelKey = (threadKey: string) => threadKey.includes(":review-panel:");
 
 const isPullRequestsPanelKey = (threadKey: string) =>
   threadKey.endsWith(":pull-requests-panel") ||
   threadKey.endsWith(":issues-panel") ||
   threadKey.endsWith(":workflows-panel") ||
-  isBotsPanelKey(threadKey);
+  isReviewPanelKey(threadKey);
 
 export interface ThreadRightPanelState {
   isOpen: boolean;
@@ -256,17 +241,9 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      | "file"
-      | "terminal"
-      | "pull-request"
-      | "issue"
-      | "thread"
-      | "linked-thread"
-      | "workflow-run"
-      | "bot"
+      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
     >,
   ) => void;
-  openBotTab: (ref: ScopedThreadRef, tab: BotPanelTab) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
   openLinkedThread: (ref: ScopedThreadRef, target: LinkedThreadTarget) => void;
@@ -369,7 +346,7 @@ interface RightPanelStoreState {
   show: (ref: ScopedThreadRef) => void;
   close: (ref: ScopedThreadRef) => void;
   setMaximized: (ref: ScopedThreadRef, maximized: boolean) => void;
-  toggleVisibility: (ref: ScopedThreadRef, isShown: SurfaceFilter) => void;
+  toggleVisibility: (ref: ScopedThreadRef, isShown?: SurfaceFilter) => void;
   setThreadPanelOpen: (
     ref: ScopedThreadRef,
     presentation: ThreadPanelPresentation,
@@ -406,7 +383,6 @@ const singletonSurface = (
     | "thread"
     | "linked-thread"
     | "workflow-run"
-    | "bot"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -424,12 +400,6 @@ const singletonSurface = (
       return { id: "device", kind };
   }
 };
-
-const botSurface = (tab: BotPanelTab): RightPanelSurface => ({
-  id: `bot:${tab}`,
-  kind: "bot",
-  tab,
-});
 
 const browserSurface = (tabId: string | null): RightPanelSurface =>
   tabId
@@ -808,7 +778,7 @@ const userActionOnThread = (
 const withoutSurfaces = (
   current: ThreadRightPanelState,
   closing: ReadonlySet<string>,
-  isShown: SurfaceFilter = shownOnBotPage,
+  isShown: SurfaceFilter = shownInCodeThread,
 ): ThreadRightPanelState => {
   const surfaces = current.surfaces.filter((surface) => !closing.has(surface.id));
   if (surfaces.length === current.surfaces.length) return current;
@@ -919,10 +889,6 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     if (surface.kind === "linked-thread") {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
-                    }
-                    if (surface.kind === "bot") {
-                      const { tab } = surface;
-                      return BOT_PANEL_TABS.includes(tab) ? [botSurface(tab)] : [];
                     }
                     if (
                       (surface.kind === "file" || surface.kind === "files") &&
@@ -1113,7 +1079,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
             persistedState.threadPanelVisibilityByThreadKey as Record<string, unknown>,
           ).flatMap(([threadKey, value]) => {
             if (
-              isBotsPanelKey(threadKey) ||
+              isReviewPanelKey(threadKey) ||
               !value ||
               typeof value !== "object" ||
               !("inlineOpen" in value)
@@ -1258,12 +1224,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             }
             return upsertSurface(current, singletonSurface(kind));
           }),
-        ),
-      openBotTab: (ref, tab) =>
-        set((state) =>
-          userAction(state, scopedThreadKey(ref), (current) =>
-            upsertSurface(current, botSurface(tab)),
-          ),
         ),
       openDevice: (ref, target, automatic = false) =>
         set((state) =>
@@ -1837,7 +1797,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return maximized ? { ...rest, maximized: true } : rest;
           }),
         ),
-      toggleVisibility: (ref, isShown) =>
+      toggleVisibility: (ref, isShown = shownInCodeThread) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
             // With only hidden tabs, explicitly opening the panel shows the launcher.
@@ -1922,7 +1882,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         threadPanelVisibilityByThreadKey: Object.fromEntries(
           Object.entries(state.threadPanelVisibilityByThreadKey).flatMap(
             ([threadKey, visibility]) =>
-              isBotsPanelKey(threadKey) || visibility.inlineOpen
+              isReviewPanelKey(threadKey) || visibility.inlineOpen
                 ? []
                 : [[threadKey, { inlineOpen: false, popoverOpen: false }]],
           ),
@@ -1951,10 +1911,9 @@ useRightPanelStore.subscribe((next, previous) => {
   if (next.closeRevisionByThreadKey === previous.closeRevisionByThreadKey) return;
   for (const [threadKey, revision] of Object.entries(next.closeRevisionByThreadKey)) {
     if (revision === previous.closeRevisionByThreadKey[threadKey]) continue;
-    if (isBotsPanelKey(threadKey)) continue;
+    if (isReviewPanelKey(threadKey)) continue;
     const threadRef = parseScopedThreadKey(threadKey);
-    // Reopening a view goes to its thread, which a project folder does not have.
-    if (!threadRef || isProjectFolderRef(threadRef)) continue;
+    if (!threadRef) continue;
     const before = previous.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
     const after = next.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
     const removed = before.surfaces.filter(
@@ -1967,7 +1926,6 @@ useRightPanelStore.subscribe((next, previous) => {
     for (const surface of closedInOrder.map(withoutReveal)) {
       if (
         surface.kind === "terminal" ||
-        surface.kind === "bot" ||
         (surface.kind === "preview" && surface.resourceId !== null)
       )
         continue;
@@ -1986,7 +1944,7 @@ useRightPanelStore.subscribe(() => {
 /** A panel as one view shows it. Tabs it hides stay stored for the views that show them. */
 export function shownRightPanelState(
   state: ThreadRightPanelState,
-  isShown: SurfaceFilter,
+  isShown: SurfaceFilter = shownInCodeThread,
 ): ThreadRightPanelState {
   const surfaces = state.surfaces.filter(isShown);
   if (surfaces.length === state.surfaces.length) return state;
@@ -2008,9 +1966,8 @@ export function selectThreadRightPanelState(
   return byThreadKey[scopedThreadKey(ref)] ?? EMPTY_THREAD_STATE;
 }
 
-export function isRightPanelOpen(ref: ScopedThreadRef | null, isShown: SurfaceFilter): boolean {
-  const stored = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
-  return shownRightPanelState(stored, isShown).isOpen;
+export function isRightPanelOpen(ref: ScopedThreadRef | null): boolean {
+  return selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen;
 }
 
 function selectThreadPanelVisibility(
@@ -2033,16 +1990,14 @@ export function selectThreadPanelOpen(
 export function selectActiveRightPanel(
   byThreadKey: Record<string, ThreadRightPanelState>,
   ref: ScopedThreadRef | null | undefined,
-  isShown?: SurfaceFilter,
 ): RightPanelKind | null {
-  return selectActiveRightPanelSurface(byThreadKey, ref, isShown)?.kind ?? null;
+  return selectActiveRightPanelSurface(byThreadKey, ref)?.kind ?? null;
 }
 
-/** Reads every stored tab unless `isShown` names the view that asks. */
 export function selectActiveRightPanelSurface(
   byThreadKey: Record<string, ThreadRightPanelState>,
   ref: ScopedThreadRef | null | undefined,
-  isShown: SurfaceFilter = shownOnBotPage,
+  isShown?: SurfaceFilter,
 ): RightPanelSurface | null {
   const state = shownRightPanelState(selectThreadRightPanelState(byThreadKey, ref), isShown);
   if (!state.isOpen) return null;

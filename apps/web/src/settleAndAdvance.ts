@@ -1,10 +1,6 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
-import type { CapturedBotCheckout } from "./components/jeongu/botCheckout";
-
-/** The Bot checkout read before the menu or dialog that chose the action, if one did. */
-type OpenedBotCheckout = CapturedBotCheckout | null | undefined;
-type SettleAndAdvance = (threadRef: ScopedThreadRef, botCheckout?: OpenedBotCheckout) => void;
+type SettleAndAdvance = (threadRef: ScopedThreadRef) => void;
 
 let registeredSettleAndAdvance: SettleAndAdvance | null = null;
 
@@ -16,21 +12,14 @@ export function registerSettleAndAdvance(handler: SettleAndAdvance): () => void 
 }
 
 /** False means no sidebar is mounted; settle in place. */
-export function settleAndAdvance(
-  threadRef: ScopedThreadRef,
-  botCheckout?: OpenedBotCheckout,
-): boolean {
+export function settleAndAdvance(threadRef: ScopedThreadRef): boolean {
   if (!registeredSettleAndAdvance) return false;
-  registeredSettleAndAdvance(threadRef, botCheckout);
+  registeredSettleAndAdvance(threadRef);
   return true;
 }
 
 type SnoozeChoice = { readonly snoozedUntil: string };
-type SnoozeAndAdvance = (
-  threadRef: ScopedThreadRef,
-  choice: SnoozeChoice,
-  botCheckout?: OpenedBotCheckout,
-) => void;
+type SnoozeAndAdvance = (threadRef: ScopedThreadRef, choice: SnoozeChoice) => void;
 
 let registeredSnoozeAndAdvance: SnoozeAndAdvance | null = null;
 
@@ -42,12 +31,8 @@ export function registerSnoozeAndAdvance(handler: SnoozeAndAdvance): () => void 
 }
 
 /** False means no sidebar is mounted; snooze in place. */
-export function snoozeAndAdvance(
-  threadRef: ScopedThreadRef,
-  choice: SnoozeChoice,
-  botCheckout?: OpenedBotCheckout,
-): boolean {
+export function snoozeAndAdvance(threadRef: ScopedThreadRef, choice: SnoozeChoice): boolean {
   if (!registeredSnoozeAndAdvance) return false;
-  registeredSnoozeAndAdvance(threadRef, choice, botCheckout);
+  registeredSnoozeAndAdvance(threadRef, choice);
   return true;
 }

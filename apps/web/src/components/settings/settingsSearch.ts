@@ -502,6 +502,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("right side panel diff changes browser resize size every all threads")],
   },
   {
+    id: "project-bar",
+    title: msg("Project bar"),
+    to: "/settings/general",
+    searchTerms: [msg("projects rail icons left sidebar switch hide show dots")],
+  },
+  {
     id: "project-grouping",
     title: msg("Project grouping"),
     to: "/settings/general",
@@ -651,13 +657,6 @@ const SETTINGS_SEARCH_ITEMS = [
     targetId: "workflows-beta",
     scope: "environment-defaults",
     searchTerms: [msg("workflow history retention delete old skipped runs webhook")],
-  },
-  {
-    id: "bots-beta",
-    title: msg("Bots"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("beta bot team room setup mission coordinator maker project rail")],
   },
   {
     id: "background-compaction-beta",

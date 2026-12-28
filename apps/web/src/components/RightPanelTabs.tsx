@@ -46,12 +46,9 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Eye,
   FileDiff,
   Files,
   Globe2,
-  History,
-  ListChecks,
   MessagesSquare,
   Network,
   Plus,
@@ -78,7 +75,7 @@ import {
 import { isElectron } from "~/env";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
-import { type BotPanelTab, isPreviewFileSurface, type RightPanelSurface } from "~/rightPanelStore";
+import { isPreviewFileSurface, type RightPanelSurface } from "~/rightPanelStore";
 import { cn } from "~/lib/utils";
 import { issueStatePresentation } from "~/components/issue/issuePresentation";
 import { issueEnvironment } from "~/state/issues";
@@ -181,18 +178,13 @@ export interface RightPanelTabsProps {
   onAddDiff: () => void;
   onAddFiles: () => void;
   onAddPullRequest: () => void;
-  /** Absent where linked items are not offered. */
-  onAddPullRequests?: (() => void) | undefined;
+  onAddPullRequests: () => void;
   onAddDevice: () => void;
   /** Absent where subagents are not offered (e.g. non-thread pages). */
   onAddSubagents?: (() => void) | undefined;
   onAddWork?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
-  /** Present only on Bot pages. */
-  onAddBotTab?: ((tab: BotPanelTab) => void) | undefined;
-  /** Translated reason that disables everything but the Bot tabs. */
-  workspaceDisabledReason?: string | null | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -222,35 +214,6 @@ export type PullRequestTabStatusSeed = Pick<PullRequestTabStatus, "state" | "isD
 function shouldOpenDefaultBrowserProfileFromMenuClick(pointerType: string | undefined): boolean {
   return pointerType !== "touch";
 }
-
-const BOT_TABS = [
-  {
-    tab: "preview",
-    label: msg({ context: "tab in the Bots side panel" })`Preview`,
-    icon: Eye,
-    shortcut: "V",
-  },
-  {
-    tab: "bot",
-    label: msg({ context: "tab in the Bots side panel" })`Bot`,
-    icon: Bot,
-    shortcut: "O",
-  },
-  {
-    tab: "checks",
-    label: msg({ context: "tab in the Bots side panel" })`Checks`,
-    icon: ListChecks,
-    shortcut: "C",
-  },
-  {
-    tab: "runs",
-    label: msg({ context: "tab in the Bots side panel" })`Runs`,
-    icon: History,
-    shortcut: "R",
-  },
-] as const satisfies readonly { readonly tab: BotPanelTab; readonly [key: string]: unknown }[];
-
-const botTabOf = (tab: BotPanelTab) => BOT_TABS.find((entry) => entry.tab === tab)!;
 
 const SURFACE_DISABLED_REASONS = {
   browser: msg("Browser previews are only available in the JeonGu desktop app."),
@@ -373,34 +336,6 @@ function surfaceShortcutTargetsTypingContext(
   );
 }
 
-/** The Bot tabs, where offered, then the page's other actions, disabled while it is locked. */
-function offeredSurfaceActions<Action extends object>(
-  workspaceActions: readonly Action[],
-  props: Pick<RightPanelTabsProps, "onAddBotTab" | "workspaceDisabledReason">,
-) {
-  const { onAddBotTab, workspaceDisabledReason } = props;
-  const botActions = onAddBotTab
-    ? BOT_TABS.map(({ tab, label, icon, shortcut }) => ({
-        label,
-        icon,
-        shortcut,
-        available: true,
-        disabledReason: "",
-        onClick: () => onAddBotTab(tab),
-      }))
-    : [];
-  return [
-    ...botActions,
-    ...(workspaceDisabledReason == null
-      ? workspaceActions
-      : workspaceActions.map((action) => ({
-          ...action,
-          available: false,
-          disabledReason: workspaceDisabledReason,
-        }))),
-  ];
-}
-
 function DisabledReasonTooltip(props: { reason: string; trigger: ReactElement }) {
   return <SharedTooltipTrigger render={props.trigger} label={props.reason} disabled={false} />;
 }
@@ -439,18 +374,13 @@ function RightPanelEmptyState(props: {
   onAddDiff: () => void;
   onAddFiles: () => void;
   onAddPullRequest: () => void;
-  /** Absent where linked items are not offered. */
-  onAddPullRequests?: (() => void) | undefined;
+  onAddPullRequests: () => void;
   onAddDevice: () => void;
   /** Absent where subagents are not offered. */
   onAddSubagents?: (() => void) | undefined;
   onAddWork?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
-  /** Present only on Bot pages. */
-  onAddBotTab?: ((tab: BotPanelTab) => void) | undefined;
-  /** Translated reason that disables everything but the Bot tabs. */
-  workspaceDisabledReason?: string | null | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -466,7 +396,7 @@ function RightPanelEmptyState(props: {
   const messages = useMessages();
   const [highlight, setHighlight] = useState(-1);
 
-  const workspaceActions = [
+  const actions = [
     {
       label: msg("Browser"),
       icon: Globe2,
@@ -508,19 +438,15 @@ function RightPanelEmptyState(props: {
       onPreload: preloadPullRequestDetailPanel,
       onClick: props.onAddPullRequest,
     },
-    ...(props.onAddPullRequests
-      ? [
-          {
-            label: msg("Linked items"),
-            icon: PullRequestGlyph.link,
-            shortcut: "L",
-            available: props.pullRequestsAvailable,
-            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.pullRequests),
-            onPreload: preloadThreadPullRequestsPanel,
-            onClick: props.onAddPullRequests,
-          },
-        ]
-      : []),
+    {
+      label: msg("Linked items"),
+      icon: PullRequestGlyph.link,
+      shortcut: "L",
+      available: props.pullRequestsAvailable,
+      disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.pullRequests),
+      onPreload: preloadThreadPullRequestsPanel,
+      onClick: props.onAddPullRequests,
+    },
     {
       label: msg("Device"),
       description: msg("Watch an iOS Simulator or Android Emulator."),
@@ -571,7 +497,6 @@ function RightPanelEmptyState(props: {
         ]
       : []),
   ] as const;
-  const actions = offeredSurfaceActions(workspaceActions, props);
 
   type SurfaceAction = (typeof actions)[number];
 
@@ -660,7 +585,7 @@ function RightPanelEmptyState(props: {
           {actions.map((action) =>
             action.available ? (
               <div
-                key={action.shortcut}
+                key={action.label}
                 className="group relative"
                 onMouseEnter={() => setHighlight(availableActions.indexOf(action))}
                 onMouseLeave={() =>
@@ -722,7 +647,7 @@ function RightPanelEmptyState(props: {
               </div>
             ) : (
               <DisabledReasonTooltip
-                key={action.shortcut}
+                key={action.label}
                 reason={action.disabledReason}
                 trigger={
                   <div
@@ -783,8 +708,6 @@ function surfaceTitle(
       return resolve(msg("Thread"));
     case "workflow-run":
       return surface.title;
-    case "bot":
-      return resolve(botTabOf(surface.tab).label);
     case "linked-thread":
       return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
     case "preview": {
@@ -902,10 +825,6 @@ function SurfaceIcon({
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
-    case "bot": {
-      const { icon: Icon } = botTabOf(surface.tab);
-      return <Icon className="size-3 shrink-0" />;
-    }
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -1468,7 +1387,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     });
   };
 
-  const workspaceActions = [
+  const addSurfaceActions = [
     {
       label: msg("Browser"),
       icon: Globe2,
@@ -1510,19 +1429,15 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       onPreload: preloadPullRequestDetailPanel,
       onClick: props.onAddPullRequest,
     },
-    ...(props.onAddPullRequests
-      ? [
-          {
-            label: msg("Linked items"),
-            icon: PullRequestGlyph.link,
-            shortcut: "L",
-            available: props.pullRequestsAvailable,
-            disabledReason: messages(SURFACE_DISABLED_REASONS.pullRequests),
-            onPreload: preloadThreadPullRequestsPanel,
-            onClick: props.onAddPullRequests,
-          },
-        ]
-      : []),
+    {
+      label: msg("Linked items"),
+      icon: PullRequestGlyph.link,
+      shortcut: "L",
+      available: props.pullRequestsAvailable,
+      disabledReason: messages(SURFACE_DISABLED_REASONS.pullRequests),
+      onPreload: preloadThreadPullRequestsPanel,
+      onClick: props.onAddPullRequests,
+    },
     {
       label: msg("Device"),
       icon: Smartphone,
@@ -1569,7 +1484,6 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         ]
       : []),
   ] as const;
-  const addSurfaceActions = offeredSurfaceActions(workspaceActions, props);
   const canAddSurface = addSurfaceActions.some((action) => action.available);
 
   if ((props.open === false || !canAddSurface) && addSurfaceMenuOpen) setAddSurfaceMenuOpen(false);
@@ -1983,7 +1897,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       const Icon = action.icon;
                       if (action.label === "Browser" && action.available) {
                         return (
-                          <MenuSub key={action.shortcut}>
+                          <MenuSub key={action.label}>
                             <MenuSubTrigger
                               className="[&>svg:last-child]:ms-0"
                               aria-keyshortcuts={action.shortcut}
@@ -2023,7 +1937,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       }
                       return (
                         <SurfaceMenuItem
-                          key={action.shortcut}
+                          key={action.label}
                           available={action.available}
                           disabledReason={action.disabledReason}
                           shortcut={action.shortcut}
@@ -2117,8 +2031,6 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddSubagents={props.onAddSubagents}
             onAddWork={props.onAddWork}
             onAddSideChat={props.onAddSideChat}
-            onAddBotTab={props.onAddBotTab}
-            workspaceDisabledReason={props.workspaceDisabledReason}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}

@@ -19,7 +19,6 @@ import {
   undoLatestThreadAction,
 } from "../hooks/showThreadUndoNotice";
 import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
-import { useMediaQuery } from "../hooks/useMediaQuery";
 import {
   isRichTextBoldShortcut,
   isSidebarToggleShortcut,
@@ -30,12 +29,7 @@ import { isEditableFocused } from "../lib/editableFocus";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
-import {
-  isRightPanelOpen,
-  selectActiveRightPanel,
-  useRightPanelStore,
-  shownInCodeThread,
-} from "../rightPanelStore";
+import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { cn, isMacPlatform } from "../lib/utils";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -47,15 +41,10 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
-import { JeonGuAllHomeSidebar } from "./jeongu/JeonGuAllHomeSidebar";
-import { JeonGuProjectSidebar } from "./jeongu/JeonGuProjectSidebar";
-import {
-  JeonGuNarrowScopeSwitcher,
-  JeonGuScopeRail,
-  useActiveScope,
-} from "./jeongu/JeonGuScopeRail";
+import { JeonGuProjectThreads } from "./jeongu/JeonGuProjectThreads";
+import { JeonGuScopeRail } from "./jeongu/JeonGuScopeRail";
 import { JEONGU_SCOPE_RAIL_WIDTH_PX } from "./jeongu/jeonguScopeRail.logic";
-import { useBotsEnabled } from "./jeongu/useBotsEnabled";
+import { useChosenProject, useProjectBarShown } from "./jeongu/useProjectScope";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
@@ -160,12 +149,9 @@ function readRoutePanelsOpen(router: AnyRouter) {
       routeThreadRef,
     ).terminalOpen,
     previewOpen:
-      selectActiveRightPanel(
-        useRightPanelStore.getState().byThreadKey,
-        routeThreadRef,
-        shownInCodeThread,
-      ) === "preview",
-    rightPanelOpen: isRightPanelOpen(routeThreadRef, shownInCodeThread),
+      selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, routeThreadRef) ===
+      "preview",
+    rightPanelOpen: isRightPanelOpen(routeThreadRef),
   };
 }
 
@@ -336,13 +322,7 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
   };
 }
 
-function SidebarControl({
-  showSidebar,
-  showScopes,
-}: {
-  readonly showSidebar: boolean;
-  readonly showScopes: boolean;
-}) {
+function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   const gt = useGT();
   const router = useRouter();
   const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
@@ -440,7 +420,6 @@ function SidebarControl({
           side="bottom"
         />
       ) : null}
-      {showScopes ? <JeonGuNarrowScopeSwitcher /> : null}
     </div>
   );
 }
@@ -453,10 +432,8 @@ export function AppSidebarLayout({
   showSidebar?: boolean;
 }) {
   const gt = useGT();
-  const activeScope = useActiveScope();
-  // The rail stays with an open Bot scope while its computer is away, as the way back to Classic.
-  const botsOn = useBotsEnabled();
-  const showScopes = showSidebar && (botsOn || activeScope.kind !== "code");
+  const chosenProject = useChosenProject();
+  const showProjectBar = useProjectBarShown() && showSidebar;
   const sidebarArea = workspaceAreaProps("sidebar", 0, gt`Threads`);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
@@ -476,8 +453,7 @@ export function AppSidebarLayout({
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // A clamped drag may not change width, so viewport changes need a separate subscription.
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
-  const isNarrowViewport = useMediaQuery("(max-width: 767px)");
-  const scopeRailWidth = showScopes && !isNarrowViewport ? JEONGU_SCOPE_RAIL_WIDTH_PX : 0;
+  const scopeRailWidth = showProjectBar ? JEONGU_SCOPE_RAIL_WIDTH_PX : 0;
   const [brandWidth, setBrandWidth] = useState(0);
   const interfaceFontSize = useClientSettings((settings) => settings.fontSizeInterface);
   const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(brandWidth, interfaceFontSize);
@@ -507,8 +483,6 @@ export function AppSidebarLayout({
   const sidebarProviderStyle = {
     "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     "--scope-rail-width": `${scopeRailWidth}px`,
-    "--narrow-scope-switcher-offset":
-      showScopes && isNarrowViewport ? "var(--narrow-scope-switcher-size, 5.375rem)" : "0px",
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     ...windowControlsInsetStyle,
   } as CSSProperties;
@@ -524,7 +498,7 @@ export function AppSidebarLayout({
       >
         {showSidebar ? (
           <>
-            {showScopes ? (
+            {showProjectBar ? (
               <JeonGuScopeRail reserveTrafficLights={isMacosDesktop && !isWindowFullscreen} />
             ) : null}
             <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
@@ -547,12 +521,10 @@ export function AppSidebarLayout({
               }}
               style={windowControlsInsetStyle}
             >
-              {activeScope.kind === "all" || activeScope.kind === "setup" ? (
-                <JeonGuAllHomeSidebar />
-              ) : activeScope.kind === "project" ? (
-                <JeonGuProjectSidebar projectKey={activeScope.projectKey} />
-              ) : (
+              {chosenProject === undefined ? (
                 <ThreadSidebar routeReveal={sidebarRouteReveal} />
+              ) : (
+                <JeonGuProjectThreads projectKey={chosenProject} routeReveal={sidebarRouteReveal} />
               )}
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>
@@ -561,7 +533,7 @@ export function AppSidebarLayout({
         {children}
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
-        <SidebarControl showSidebar={showSidebar} showScopes={showScopes} />
+        <SidebarControl showSidebar={showSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

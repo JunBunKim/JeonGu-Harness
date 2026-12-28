@@ -21,7 +21,7 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
-import { resolveBotProjectKey } from "./jeongu/botCheckout";
+import { projectScopeOf } from "./jeongu/projectScope";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
@@ -37,6 +37,7 @@ import {
   useQuietThreadShell,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { recordLastUsedThread } from "../state/lastUsedThreads";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
@@ -102,7 +103,7 @@ export function ThreadRouteView({
   background = false,
 }: {
   target: ThreadRouteTarget;
-  /** The Bot project the route is open in. */
+  /** The project chosen on the bar. */
   scope: string | undefined;
   background?: boolean;
 }) {
@@ -160,6 +161,12 @@ export function ThreadRouteView({
     unlistedThreadRef?.threadId ?? null,
   );
   useOpenThreadFamily(serverThreadRef, bootstrapComplete && unlistedThreadRef !== null);
+  const serverThreadProjectId = serverThreadShell?.projectId;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a thread opened in any way becomes its project's last used one, kept in storage past this session
+  useEffect(() => {
+    if (serverThreadRef && serverThreadProjectId)
+      recordLastUsedThread(serverThreadRef, serverThreadProjectId);
+  }, [serverThreadRef, serverThreadProjectId]);
   const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const unlistedThread = Option.getOrNull(Option.map(unlistedThreadDetail.data, (p) => p.thread));
   const unlistedParentKey =
@@ -171,24 +178,20 @@ export function ThreadRouteView({
   );
   const hidingAnywhere = useAnyEnvironmentHiding();
   const draftRedirectShell = useQuietThreadShell(draftRedirect ?? null);
-  const draftRedirectProject = useProject(
-    draftRedirectShell &&
-      scopeProjectRef(draftRedirectShell.environmentId, draftRedirectShell.projectId),
-  );
+  const listed = draftSession ?? draftRedirectShell ?? serverThreadShell;
+  const openProject = useProject(listed && scopeProjectRef(listed.environmentId, listed.projectId));
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const sentProjectKey =
-    scope !== undefined && draftRedirectProject !== null
-      ? resolveBotProjectKey(draftRedirectProject, {
+  // The choice follows the open thread: one of another project, loaded late, or moved to one.
+  const openScope =
+    scope === undefined || openProject === null
+      ? scope
+      : projectScopeOf(openProject, scope, {
           projects,
           settings: projectGroupingSettings,
           primaryEnvironmentId,
-        })
-      : null;
-  // A sent draft stays in the Bot project it was opened in only when its thread is known to
-  // belong there.
-  const sentSearch = scope !== undefined && sentProjectKey === scope ? { scope } : {};
+        });
   const hiddenByTagFilter = serverThreadRef !== null && hiddenKeys.has(threadKey(serverThreadRef));
   // Cached detail can predate a tag or an archive, so while hiding an off-shell thread opens only
   // as the child of a loaded, visible parent (lineage never changes); anything else stays closed.
@@ -231,6 +234,19 @@ export function ThreadRouteView({
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;
+  if (openScope !== scope && !navigating) {
+    const kept = { search: { scope: openScope }, hash: true, replace: true } as const;
+    redirect =
+      target.kind === "draft" ? (
+        <Navigate to="/draft/$draftId" params={{ draftId: target.draftId }} {...kept} />
+      ) : (
+        <Navigate
+          to="/$environmentId/$threadId"
+          params={buildThreadRouteParams(target.threadRef)}
+          {...kept}
+        />
+      );
+  }
   if (target.kind === "draft") {
     if (
       draftSession &&
@@ -248,7 +264,6 @@ export function ThreadRouteView({
           environmentId={draftSession.environmentId}
           threadId={draftSession.threadId}
           routeKind="draft"
-          botScope={scope}
           forceExpandedMobileComposer
         />
       );
@@ -261,7 +276,7 @@ export function ThreadRouteView({
         <Navigate
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(draftRedirect)}
-          search={sentSearch}
+          search={{ scope: openScope }}
           replace
         />
       );
@@ -279,7 +294,7 @@ export function ThreadRouteView({
         <Navigate
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(draftRedirect)}
-          search={sentSearch}
+          search={{ scope: openScope }}
           replace
         />
       );

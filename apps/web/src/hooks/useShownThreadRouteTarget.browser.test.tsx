@@ -1,5 +1,3 @@
-import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -8,15 +6,13 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import * as Atom from "effect/reactivity/Atom";
-import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { describe, expect, it } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
-import { anyEnvironmentStartingAtom } from "../components/workflows/useWorkflowEnvironmentIds";
-import { environmentCatalog } from "../connection/catalog";
-import { environmentPresentations, environmentSummaries } from "../state/presentation";
 import { useShownThreadRouteTarget } from "./useShownThreadRouteTarget";
+import { __setClientSettingsForTests, persistClientSettingsPatch } from "./useSettings";
 
 function ShownThread() {
   const { shownTarget, shownScope } = useShownThreadRouteTarget();
@@ -28,7 +24,7 @@ function ShownThread() {
         : shownTarget.draftId;
   return (
     <>
-      <output>{`${label} in ${shownScope ?? "Classic"}`}</output>
+      <output>{`${label} in ${shownScope ?? "every thread"}`}</output>
       <Outlet />
     </>
   );
@@ -58,70 +54,35 @@ function createAppRouter(initialPath: string) {
   });
 }
 
-/** One computer, whose connection and Bots setting the test changes. */
-function setup() {
-  const stack = new DisposableStack();
-  const registry = stack.adopt(AtomRegistry.make(), (each) => each.dispose());
-  const id = EnvironmentId.make("env-1");
-  const computer = Atom.make({ connected: true, botsEnabled: true }).pipe(Atom.keepAlive);
-  const replaceRead = <A,>(atom: Atom.Atom<A>, read: (get: Atom.AtomContext) => unknown) =>
-    stack.use(vi.spyOn(atom, "read").mockImplementation(read as Atom.Atom<A>["read"]));
-  replaceRead(environmentCatalog.catalogValueAtom, () => ({
-    isReady: true,
-    entries: new Map([[id, { target: { environmentId: id }, enabled: true }]]),
-  }));
-  replaceRead(environmentSummaries.connectedEnvironmentIdsAtom, (get) =>
-    get(computer).connected ? [id] : [],
-  );
-  replaceRead(
-    environmentPresentations.serverConfigsAtom,
-    (get) => new Map([[id, { settings: { botsEnabled: get(computer).botsEnabled } }]]),
-  );
-  replaceRead(anyEnvironmentStartingAtom, () => false);
-  return Object.assign(stack, {
-    registry,
-    change: (next: { readonly connected: boolean; readonly botsEnabled: boolean }) =>
-      act(() => registry.set(computer, next)),
-  });
-}
-
 describe("useShownThreadRouteTarget", () => {
-  it("keeps the thread that opened Settings or Usage shown, in its Bot project while Bots are not off, until the user leaves for another page", async () => {
-    using computers = setup();
+  it("keeps the thread that opened Settings or Usage shown, in its project while the bar shows, until the user leaves for another page", async () => {
+    using _settings = {
+      [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+    };
+    await page.viewport(1400, 900);
     const router = createAppRouter("/env-1/thread-a?scope=project-a");
     await router.load();
     // The hook reads thread params and modal paths from real routes, which the default router lacks.
-    await using screen = await render(
-      <RegistryContext value={computers.registry}>
-        <RouterProvider router={router} />
-      </RegistryContext>,
-      { router: false },
-    );
+    await using screen = await render(<RouterProvider router={router} />, { router: false });
     const shown = screen.getByRole("status");
     const expectShown = (text: string) => expect.element(shown).toHaveTextContent(text);
+    const showBar = (sidebarProjectBarEnabled: boolean) =>
+      act(() => persistClientSettingsPatch({ sidebarProjectBarEnabled }));
     await expectShown("thread-a in project-a");
 
     await act(() => router.navigate({ to: "/settings/general" }));
     await expectShown("thread-a in project-a");
-    await computers.change({ connected: false, botsEnabled: true });
-    await expectShown("thread-a in project-a");
-    await computers.change({ connected: true, botsEnabled: false });
-    await expectShown("thread-a in Classic");
-    await computers.change({ connected: true, botsEnabled: true });
-
+    await showBar(false);
+    await expectShown("thread-a in every thread");
+    await showBar(true);
     await act(() => router.navigate({ to: "/usage" }));
     await expectShown("thread-a in project-a");
 
     await act(() => router.navigate({ href: "/env-1/thread-b?scope=project-b" }));
-    await computers.change({ connected: false, botsEnabled: true });
     await expectShown("thread-b in project-b");
-    await computers.change({ connected: true, botsEnabled: false });
-    await expectShown("thread-b in Classic");
-
     await act(() => router.navigate({ to: "/new" }));
-    await expectShown("none in Classic");
-
+    await expectShown("none in every thread");
     await act(() => router.navigate({ to: "/settings/general" }));
-    await expectShown("none in Classic");
+    await expectShown("none in every thread");
   });
 });

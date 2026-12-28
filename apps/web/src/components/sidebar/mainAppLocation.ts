@@ -45,7 +45,7 @@ interface AppModalReturnLocation {
   /** Whether the history entry is exactly `href`, so it can be stepped back to. */
   readonly isHistoryEntry: boolean;
   readonly threadTarget: ThreadRouteTarget | null;
-  /** The Bot project the page was open in. */
+  /** The project the page had chosen. */
   readonly scope: string | undefined;
   /** The project importer opened from Settings, directly over its entries. */
   readonly isImporterOverAppModal: boolean;

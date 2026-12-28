@@ -149,15 +149,6 @@ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
-import {
-  botCheckoutPage,
-  captureAddressBotCheckout,
-  captureBotCheckout,
-  captureCandidateBotCheckout,
-  type CapturedBotCheckout,
-  isCapturedBotCheckoutUsable,
-  navigateCapturedBotCheckoutReturn,
-} from "./jeongu/botCheckout";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
@@ -1125,9 +1116,6 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 interface EmbeddedProjectScope {
   readonly projectKey: string;
   readonly headerSlot?: ReactNode;
-  readonly beforeThreadsSlot?: ReactNode;
-  /** The checkout "+ New thread" starts in. Null, while none is open, disables it. */
-  readonly newThreadTarget: ScopedProjectRef | null;
 }
 
 export default function Sidebar({
@@ -1319,8 +1307,6 @@ export default function Sidebar({
   const [hold, setHold] = useState<SidebarHold | null>(null);
   const dragSensorRef = useRef<SidebarPointerSensor | null>(null);
   const contextDragKeyRef = useRef<string | null>(null);
-  // Taken by the drop: the sensor finishes the drag before it reports the end.
-  const dragBotCheckoutRef = useRef<CapturedBotCheckout | null>(null);
   const folderMoveRowRef = useRef<HTMLElement | null>(null);
   const dragScrollRef = useRef<{
     readonly viewport: Element;
@@ -1417,6 +1403,7 @@ export default function Sidebar({
     routeKey: routeRevealKey,
     routeKeyInPlace,
     isSearching: !showThreadList,
+    isProjectChosen: isEmbedded,
     scopedProjectKeys: chosenProjectScope.scopedProjectKeys,
     delegatedUnderParent,
     // An unsent draft's key names no thread, so it never scans the list.
@@ -1437,7 +1424,7 @@ export default function Sidebar({
         );
   // A thread of an archived or missing project has no scope to add, so all projects show.
   const widenedProjectScopeKeys =
-    isEmbedded || revealHiddenThread === null
+    revealHiddenThread === null
       ? null
       : revealProjectGroup === undefined
         ? []
@@ -1451,16 +1438,7 @@ export default function Sidebar({
     : resolveProjectScope(widenedProjectScopeKeys);
   const projectScopeKey = JSON.stringify([projectScopeKeys, excludedIds]);
   // Row callbacks capture only the handler; the rest of the context changes with the route.
-  const { handleNewThread: openNewThread } = newThreadContext;
-  const handleNewThread: typeof openNewThread = isEmbedded
-    ? (ref, options) =>
-        openNewThread(
-          ref,
-          scopedProjectKeys?.has(`${ref.environmentId}:${ref.projectId}`)
-            ? { ...options, scope: embeddedProjectKey }
-            : options,
-        )
-    : openNewThread;
+  const { handleNewThread } = newThreadContext;
   const changeEnvironmentFilter = useStableCallback((next: ReadonlySet<EnvironmentId>) => {
     const keys = filterSidebarProjectScopeKeysByEnvironment({
       groups: projectGroups,
@@ -2086,46 +2064,15 @@ export default function Sidebar({
   };
   const handleThreadClickStable = useStableCallback(handleThreadClick);
 
-  /**
-   * The checkouts a menu or drag starts on, so an action it ends in notices a folder or computer
-   * lost meanwhile. Empty outside a Bot project.
-   */
-  const captureBotCheckouts = useStableCallback(
-    (threadKeys: readonly string[]): ReadonlyMap<string, CapturedBotCheckout> =>
-      new Map(
-        embeddedProjectKey === undefined
-          ? []
-          : threadKeys.flatMap((key) => {
-              const thread = threadByKeyRef.current.get(key);
-              if (!thread) return [];
-              const projectRef = scopeProjectRef(thread.environmentId, thread.projectId);
-              return [[key, captureBotCheckout(embeddedProjectKey, projectRef)] as const];
-            }),
-      ),
-  );
-  const captureThreadBotCheckout = useStableCallback((threadRef: ScopedThreadRef) => {
-    const threadKey = scopedThreadKey(threadRef);
-    return captureBotCheckouts([threadKey]).get(threadKey) ?? null;
-  });
-
   // Snapshot navigation before partition mutation; background parks use a null plan.
   const planForwardNavigation = (
     threadKey: string,
     coParkingKeys?: ReadonlySet<string>,
     wrap = true,
-    capturedBotCheckout?: CapturedBotCheckout | null,
   ): (() => void) | null => {
     if (readRouteThreadKey(router) !== threadKey) return null;
     const shell = threadByKeyRef.current.get(threadKey);
     const projectRef = shell && scopeProjectRef(shell.environmentId, shell.projectId);
-    const botCheckout =
-      embeddedProjectKey === undefined
-        ? null
-        : capturedBotCheckout?.projectKey === embeddedProjectKey
-          ? capturedBotCheckout
-          : projectRef
-            ? captureBotCheckout(embeddedProjectKey, projectRef)
-            : null;
     const orderedKeys = orderedThreadKeysRef.current;
     const settledKeys = settledThreadKeysRef.current;
     const snoozedKeys = snoozedThreadKeysRef.current;
@@ -2147,50 +2094,22 @@ export default function Sidebar({
             ) {
               return [];
             }
-            const ref = scopeThreadRef(thread.environmentId, thread.id);
-            return [
-              {
-                ref,
-                checkout:
-                  botCheckout &&
-                  captureCandidateBotCheckout(
-                    botCheckout,
-                    scopeProjectRef(thread.environmentId, thread.projectId),
-                  ),
-              },
-            ];
+            return [scopeThreadRef(thread.environmentId, thread.id)];
           });
-    const threadRef = parseScopedThreadKey(threadKey);
-    const findNextThread = (requireUsableCheckout: boolean) => {
+    const findNextThread = () => {
       // Another client can delete, settle, snooze or move a candidate while the park is pending.
       const now = new Date().toISOString();
-      return nextCandidates.find(({ ref, checkout }) => {
+      return nextCandidates.find((ref) => {
         const thread = readThreadShell(ref);
         return (
           thread !== null &&
           thread.settledOverride !== "settled" &&
-          !effectiveSnoozed(thread, { now }) &&
-          (!requireUsableCheckout ||
-            (checkout !== null &&
-              thread.environmentId === checkout.projectRef.environmentId &&
-              thread.projectId === checkout.projectRef.projectId &&
-              isCapturedBotCheckoutUsable(checkout)))
+          !effectiveSnoozed(thread, { now })
         );
-      })?.ref;
+      });
     };
-    if (embeddedProjectKey !== undefined && threadRef) {
-      if (!botCheckout) {
-        const projectPage = botCheckoutPage(embeddedProjectKey, threadRef);
-        return () => void router.navigate(projectPage);
-      }
-      return () =>
-        void navigateCapturedBotCheckoutReturn(router, botCheckout, (ref, { projectKey }) => {
-          const nextRef = findNextThread(true);
-          return nextRef ? navigateToThread(nextRef) : handleNewThread(ref, { scope: projectKey });
-        });
-    }
     return () => {
-      const nextRef = findNextThread(false);
+      const nextRef = findNextThread();
       if (nextRef) navigateToThread(nextRef);
       else if (projectRef) void handleNewThread(readNewThreadProjectRef(projectRef));
       else void router.navigate({ to: "/" });
@@ -2199,21 +2118,13 @@ export default function Sidebar({
 
   const attemptSettle = (
     threadRef: ScopedThreadRef,
-    opts: {
-      coSettlingKeys?: ReadonlySet<string>;
-      botCheckout?: CapturedBotCheckout | null | undefined;
-    } = {},
+    opts: { coSettlingKeys?: ReadonlySet<string> } = {},
   ) => {
     void (async () => {
       const threadKey = scopedThreadKey(threadRef);
       if (settlingThreadKeysRef.current.has(threadKey)) return;
       settlingThreadKeysRef.current.add(threadKey);
-      const navigateAfterSettle = planForwardNavigation(
-        threadKey,
-        opts.coSettlingKeys,
-        true,
-        opts.botCheckout,
-      );
+      const navigateAfterSettle = planForwardNavigation(threadKey, opts.coSettlingKeys);
       if (navigateAfterSettle) departRouteThread(threadKey);
       const result = await settleThread(threadRef);
       settlingThreadKeysRef.current.delete(threadKey);
@@ -2249,32 +2160,22 @@ export default function Sidebar({
   const attemptSettleStable = useStableCallback(attemptSettle);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's settle handler in the module-level settleAndAdvance registry
   useEffect(
-    () =>
-      registerSettleAndAdvance((threadRef, botCheckout) =>
-        attemptSettleStable(threadRef, { botCheckout }),
-      ),
+    () => registerSettleAndAdvance((threadRef) => attemptSettleStable(threadRef)),
     [attemptSettleStable],
   );
   // Send-and-next stops at the end of the list (new thread) instead of wrapping to the top.
   const planNextThreadStable = useStableCallback(
-    (threadRef: ScopedThreadRef, botCheckout?: CapturedBotCheckout | null) =>
-      planForwardNavigation(scopedThreadKey(threadRef), undefined, false, botCheckout) ??
-      (() => {}),
+    (threadRef: ScopedThreadRef) =>
+      planForwardNavigation(scopedThreadKey(threadRef), undefined, false) ?? (() => {}),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's list order in the module-level advanceToNextThread registry
   useEffect(() => registerAdvanceToNextThread(planNextThreadStable), [planNextThreadStable]);
-  const settleThreads = (
-    threadKeys: readonly string[],
-    botCheckoutByThreadKey?: ReadonlyMap<string, CapturedBotCheckout | null>,
-  ) => {
+  const settleThreads = (threadKeys: readonly string[]) => {
     const coSettlingKeys = new Set(threadKeys);
     for (const threadKey of threadKeys) {
       const thread = threadByKeyRef.current.get(threadKey);
       if (!thread || thread.settledOverride === "settled") continue;
-      attemptSettle(scopeThreadRef(thread.environmentId, thread.id), {
-        coSettlingKeys,
-        botCheckout: botCheckoutByThreadKey?.get(threadKey),
-      });
+      attemptSettle(scopeThreadRef(thread.environmentId, thread.id), { coSettlingKeys });
     }
   };
   const attemptUnsettle = (threadRef: ScopedThreadRef) => {
@@ -2564,7 +2465,6 @@ export default function Sidebar({
           foldedKeys: foldedKeysRef.current,
         });
       // Settling navigates away from the open thread only.
-      const botCheckoutByThreadKey = captureBotCheckouts(routeThreadKey ? [routeThreadKey] : []);
       let targetKey: string | null = null;
       let sweptKeys: string[] = [];
       const sweepTo = (key: string | null) => {
@@ -2608,7 +2508,7 @@ export default function Sidebar({
         onEnd: () => {
           const keys = sweptKeys.filter(canApplyNow);
           if (action === "settle") {
-            settleThreads(keys, botCheckoutByThreadKey);
+            settleThreads(keys);
             return;
           }
           for (const key of keys) {
@@ -2688,7 +2588,6 @@ export default function Sidebar({
   const handleThreadDragStart = (event: DragStartEvent) => {
     const activeKey = String(event.active.id);
     contextDragKeyRef.current = activeKey;
-    dragBotCheckoutRef.current = captureBotCheckouts([activeKey]).get(activeKey) ?? null;
     // A group moves within its section only, so its drag shows no section labels.
     const draggedGroup = groupOutlines.has(activeKey);
     const activeSection =
@@ -3099,8 +2998,6 @@ export default function Sidebar({
           activationY: dragActivationY ?? null,
         });
   const handleThreadDragEnd = (event: DragEndEvent) => {
-    const botCheckout = dragBotCheckoutRef.current;
-    dragBotCheckoutRef.current = null;
     // A thread lifted as chat context stays that way, even if it stops running before the release.
     if (projectFolders !== null || dragState?.activeSection === "working") return;
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
@@ -3180,12 +3077,7 @@ export default function Sidebar({
       switch (plan.kind) {
         case "settle": {
           settlingThreadKeysRef.current.add(activeKey);
-          const navigateAfterSettle = planForwardNavigation(
-            activeKey,
-            undefined,
-            true,
-            botCheckout,
-          );
+          const navigateAfterSettle = planForwardNavigation(activeKey);
           if (navigateAfterSettle) departRouteThread(activeKey);
           const settled = await run(settleThread(threadRef), gt`Failed to settle thread`).finally(
             () => settlingThreadKeysRef.current.delete(activeKey),
@@ -3267,22 +3159,14 @@ export default function Sidebar({
   const performSnooze = async (
     threadRef: ScopedThreadRef,
     preset: Pick<SnoozePreset, "snoozedUntil">,
-    opts: {
-      coSnoozingKeys?: ReadonlySet<string>;
-      botCheckout?: CapturedBotCheckout | null | undefined;
-    } = {},
+    opts: { coSnoozingKeys?: ReadonlySet<string> } = {},
   ) => {
     const threadKey = scopedThreadKey(threadRef);
     if (snoozingThreadKeysRef.current.has(threadKey)) {
       return { status: "skipped" } as const;
     }
     snoozingThreadKeysRef.current.add(threadKey);
-    const navigateAfterSnooze = planForwardNavigation(
-      threadKey,
-      opts.coSnoozingKeys,
-      true,
-      opts.botCheckout,
-    );
+    const navigateAfterSnooze = planForwardNavigation(threadKey, opts.coSnoozingKeys);
     if (navigateAfterSnooze) departRouteThread(threadKey);
     const result = await snoozeThread(threadRef, preset.snoozedUntil);
     snoozingThreadKeysRef.current.delete(threadKey);
@@ -3308,13 +3192,9 @@ export default function Sidebar({
     return { status: "success" } as const;
   };
   const attemptSnooze = useStableCallback(
-    (
-      threadRef: ScopedThreadRef,
-      preset: Pick<SnoozePreset, "snoozedUntil">,
-      opts: { botCheckout?: CapturedBotCheckout | null | undefined } = {},
-    ) => {
+    (threadRef: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => {
       void (async () => {
-        const outcome = await performSnooze(threadRef, preset, opts);
+        const outcome = await performSnooze(threadRef, preset);
         if (outcome.status === "failure") {
           toastManager.add(
             stackedThreadToast({
@@ -3330,17 +3210,13 @@ export default function Sidebar({
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's snooze handler in the module-level snoozeAndAdvance registry
   useEffect(
-    () =>
-      registerSnoozeAndAdvance((threadRef, choice, botCheckout) =>
-        attemptSnooze(threadRef, choice, { botCheckout }),
-      ),
+    () => registerSnoozeAndAdvance((threadRef, choice) => attemptSnooze(threadRef, choice)),
     [attemptSnooze],
   );
 
   const snoozeThreads = async (
     selectedThreads: readonly EnvironmentThreadShell[],
     preset: Pick<SnoozePreset, "snoozedUntil">,
-    botCheckoutByThreadKey?: ReadonlyMap<string, CapturedBotCheckout | null>,
   ) => {
     if (!checkThreadOperations(selectedThreads, true, messages)) return;
     const coSnoozingKeys = new Set(selectedThreads.map(threadShellKey));
@@ -3348,10 +3224,7 @@ export default function Sidebar({
     const outcomes = await Promise.all(
       selectedThreads.map(async (thread) => {
         const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-        const outcome = await performSnooze(threadRef, preset, {
-          coSnoozingKeys,
-          botCheckout: botCheckoutByThreadKey?.get(threadShellKey(thread)),
-        });
+        const outcome = await performSnooze(threadRef, preset, { coSnoozingKeys });
         return { outcome, threadRef };
       }),
     );
@@ -3443,15 +3316,6 @@ export default function Sidebar({
         messages,
       );
       const groups = joinableGroups(selectedThreads);
-      const botCheckoutByThreadKey = new Map(
-        selectedThreads.map((thread) => [
-          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-          captureAddressBotCheckout(
-            router,
-            scopeProjectRef(thread.environmentId, thread.projectId),
-          ),
-        ]),
-      );
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           // Same groups as the single-thread menu: status, edit and organize, remove.
@@ -3577,7 +3441,7 @@ export default function Sidebar({
                 messages,
               );
         if (preset) {
-          await snoozeThreads(selectedThreads, preset, botCheckoutByThreadKey);
+          await snoozeThreads(selectedThreads, preset);
         }
         return;
       }
@@ -3613,7 +3477,6 @@ export default function Sidebar({
           actionTargets.map((thread) =>
             scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
           ),
-          botCheckoutByThreadKey,
         );
         clearSelection();
         return;
@@ -3662,7 +3525,6 @@ export default function Sidebar({
           if (!thread) return null;
           return deleteThread(scopeThreadRef(thread.environmentId, thread.id), {
             deletedThreadKeys,
-            botCheckout: botCheckoutByThreadKey.get(threadKey),
           });
         },
       });
@@ -3766,10 +3628,6 @@ export default function Sidebar({
           threadByKeyRef.current.get(threadKey) ??
           searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
         if (!thread) return;
-        const botCheckout = captureAddressBotCheckout(
-          router,
-          scopeProjectRef(thread.environmentId, thread.projectId),
-        );
         const threadWorkspacePath =
           thread.worktreePath ??
           projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.workspaceRoot ??
@@ -3855,7 +3713,7 @@ export default function Sidebar({
                   thread.environmentId,
                   messages,
                 );
-          if (preset) attemptSnooze(threadRef, preset, { botCheckout });
+          if (preset) attemptSnooze(threadRef, preset);
           return;
         }
         switch (clicked.value) {
@@ -3870,7 +3728,7 @@ export default function Sidebar({
             else popOutThread(threadRef, messages);
             return;
           case "settle":
-            attemptSettle(threadRef, { botCheckout });
+            attemptSettle(threadRef);
             return;
           case "unsettle":
             attemptUnsettle(threadRef);
@@ -3971,7 +3829,6 @@ export default function Sidebar({
               onArchived: () => {
                 didArchive = true;
               },
-              botCheckout,
             });
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
@@ -4001,7 +3858,7 @@ export default function Sidebar({
               );
               if (confirmed._tag === "Failure" || !confirmed.value) return;
             }
-            const result = await deleteThread(threadRef, { botCheckout });
+            const result = await deleteThread(threadRef);
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
               toastManager.add(
@@ -4103,27 +3960,22 @@ export default function Sidebar({
 
   const viewed = newThreadContext.activeThread ?? newThreadContext.activeDraftThread;
   const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
+  // A chosen project that is gone starts nothing, instead of a thread in another one.
   const canReuseCurrentProject =
-    isEmbedded ||
+    !isEmbedded &&
     shouldCreateNewThreadInCurrentProject(
       hasEnvironmentFilter,
       scopeGroups.length,
       projectGroups.length,
     );
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
-    if (embeddedProjectScope) {
-      const { newThreadTarget } = embeddedProjectScope;
-      if (newThreadTarget === null) return;
-      if (isMobile) setOpenMobile(false);
-      void handleNewThread(newThreadTarget);
-      return;
-    }
+    const asksCurrentProject = !isEmbedded && (event?.shiftKey ?? false);
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
-      shiftKey: event?.shiftKey ?? false,
+      shiftKey: asksCurrentProject,
       scopedProjectGroups:
         hasEnvironmentFilter && scopeGroups.length === 1
           ? scopeGroups
-          : boringSidebarEnabled
+          : boringSidebarEnabled && !isEmbedded
             ? []
             : scopedProjectGroups,
       viewed,
@@ -4133,7 +3985,7 @@ export default function Sidebar({
       void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
       return;
     }
-    if (event?.shiftKey || canReuseCurrentProject) {
+    if (asksCurrentProject || canReuseCurrentProject) {
       if (isMobile) setOpenMobile(false);
       // With no current or open project, such as when every project is archived, pick one.
       void startNewThreadFromContext({
@@ -4152,13 +4004,14 @@ export default function Sidebar({
 
   const newThreadShortcutLabel =
     shortcutLabelForCommand(keybindings, "chat.new") ??
-    (canReuseCurrentProject ? shortcutLabelForCommand(keybindings, "chat.newLocal") : undefined);
+    (isEmbedded || canReuseCurrentProject
+      ? shortcutLabelForCommand(keybindings, "chat.newLocal")
+      : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
       {embeddedProjectScope?.headerSlot}
-      {embeddedProjectScope?.beforeThreadsSlot}
       <SidebarContent
         ref={sidebarContentRef}
         className={cn(
@@ -4210,11 +4063,7 @@ export default function Sidebar({
                 )
               }
               onNewThread={handleNewThreadClick}
-              newThreadDisabled={
-                embeddedProjectScope
-                  ? embeddedProjectScope.newThreadTarget === null
-                  : projects.length === 0
-              }
+              newThreadDisabled={projects.length === 0}
               newThreadShortcutLabel={newThreadShortcutLabel}
               newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
               showNewThreadInProjectHint={!canReuseCurrentProject}
@@ -4576,7 +4425,6 @@ export default function Sidebar({
                           onActionSweepStart={startActionSweep}
                           onUnsettle={attemptUnsettle}
                           onSnooze={attemptSnooze}
-                          captureBotCheckout={captureThreadBotCheckout}
                           onUnsnooze={attemptUnsnooze}
                           onUnpin={attemptUnpin}
                           onAcknowledgeWoke={acknowledgeWoke}
@@ -4629,29 +4477,24 @@ export default function Sidebar({
                               optimisticDrop === null
                             }
                             timestampFormat={timestampFormat}
-                            captureBotCheckouts={() =>
-                              captureBotCheckouts(outline.members.map(threadShellKey))
-                            }
-                            onSnooze={(choice, botCheckouts) =>
-                              void snoozeThreads(outline.members, choice, botCheckouts)
-                            }
+                            onSnooze={(choice) => void snoozeThreads(outline.members, choice)}
                             onWake={() => {
                               if (!checkThreadOperations(outline.members, true, messages)) return;
                               for (const member of outline.members)
                                 attemptUnsnooze(scopeThreadRef(member.environmentId, member.id));
                             }}
                             onToggle={() => toggleGroup(outline.section, outline.group.id)}
-                            onSettle={(botCheckouts) => {
+                            onSettle={() => {
                               if (!checkThreadOperations(outline.members, true, messages)) return;
                               if (outline.section === "settled") {
                                 for (const member of outline.members)
                                   attemptUnsettle(scopeThreadRef(member.environmentId, member.id));
                               } else {
-                                settleThreads(outline.members.map(threadShellKey), botCheckouts);
+                                settleThreads(outline.members.map(threadShellKey));
                               }
                             }}
-                            newThreadDestinations={() => {
-                              const destinations = threadGroupDestinations({
+                            newThreadDestinations={() =>
+                              threadGroupDestinations({
                                 members: threads.filter(
                                   (t) => t.group?.id === outline.group.id && t.archivedAt === null,
                                 ),
@@ -4661,8 +4504,6 @@ export default function Sidebar({
                                   const project = projectByKey.get(key);
                                   return project &&
                                     project.archivedAt == null &&
-                                    (embeddedProjectKey === undefined ||
-                                      scopedProjectKeys?.has(key)) &&
                                     connectedEnvironmentIds.includes(projectRef.environmentId) &&
                                     readEnvironmentThreadGroupsEnabled(projectRef.environmentId) &&
                                     readEnvironmentScope(
@@ -4674,34 +4515,11 @@ export default function Sidebar({
                                 },
                                 environmentLabel: (environmentId) =>
                                   environmentLabelById.get(environmentId) ?? null,
-                              });
-                              return embeddedProjectKey === undefined
-                                ? destinations
-                                : destinations.map((destination) => ({
-                                    ...destination,
-                                    botCheckout: captureBotCheckout(
-                                      embeddedProjectKey,
-                                      destination.projectRef,
-                                    ),
-                                  }));
-                            }}
-                            onNewThread={({ projectRef, botCheckout }) => {
-                              if (
-                                botCheckout &&
-                                !(
-                                  isCapturedBotCheckoutUsable(botCheckout) &&
-                                  readEnvironmentScope(
-                                    projectRef.environmentId,
-                                    AuthOrchestrationOperateScope,
-                                  )
-                                )
-                              )
-                                return;
+                              })
+                            }
+                            onNewThread={(projectRef) => {
                               if (isMobile) setOpenMobile(false);
-                              void openNewThread(projectRef, {
-                                group: outline.group,
-                                ...(botCheckout ? { scope: botCheckout.projectKey } : {}),
-                              });
+                              void handleNewThread(projectRef, { group: outline.group });
                             }}
                             onEdit={(kind) => {
                               const members = threads.filter(

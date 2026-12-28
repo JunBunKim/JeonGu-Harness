@@ -27,11 +27,7 @@ import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useScratchProject } from "../../hooks/useScratchProject";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useOpenChangeRequestLink } from "../../lib/openPullRequestLink";
-import {
-  selectActiveRightPanelSurface,
-  useRightPanelStore,
-  shownInCodeThread,
-} from "../../rightPanelStore";
+import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { resolveThreadRouteTarget } from "../../threadRoutes";
 import { assetEnvironment } from "../../state/assets";
@@ -83,7 +79,6 @@ function threadShowingBrowser(
   const surface = selectActiveRightPanelSurface(
     useRightPanelStore.getState().byThreadKey,
     threadRef,
-    shownInCodeThread,
   );
   return surface?.kind === "preview" ? threadRef : null;
 }

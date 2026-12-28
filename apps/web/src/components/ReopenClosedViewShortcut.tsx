@@ -37,8 +37,6 @@ import {
   selectSelectedRightPanelSurface,
   selectThreadRightPanelState,
   useRightPanelStore,
-  shownInCodeThread,
-  shownRightPanelState,
 } from "../rightPanelStore";
 import { blockConfirmationShortcut } from "../shortcuts/dispatcher";
 import { serverEnvironment } from "../state/server";
@@ -138,15 +136,10 @@ export function ReopenClosedViewShortcut() {
       selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef).terminalOpen,
   );
   const previewOpen = useRightPanelStore(
-    (state) =>
-      selectActiveRightPanel(state.byThreadKey, threadRef, shownInCodeThread) === "preview",
+    (state) => selectActiveRightPanel(state.byThreadKey, threadRef) === "preview",
   );
   const rightPanelOpen = useRightPanelStore(
-    (state) =>
-      shownRightPanelState(
-        selectThreadRightPanelState(state.byThreadKey, threadRef),
-        shownInCodeThread,
-      ).isOpen,
+    (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).isOpen,
   );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const hasHistory = useClosedViewStore((state) => state.entries.length > 0);

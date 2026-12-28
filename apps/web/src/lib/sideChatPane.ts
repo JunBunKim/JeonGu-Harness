@@ -32,8 +32,6 @@ export interface SideChatParentPanel {
   readonly hostRef: ScopedThreadRef;
   readonly openToolDiff: (target: ToolCallDiffTarget) => void;
   readonly runShellCommand: (command: string) => void;
-  /** False on a page without a composer, where nothing can be added to the parent's next message. */
-  readonly hasComposer?: boolean;
 }
 
 /**

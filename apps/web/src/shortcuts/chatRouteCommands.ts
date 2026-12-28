@@ -9,7 +9,7 @@ import { isPreviewAvailableFor } from "../browser/previewRuntime";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { dispatchPreviewAction, type PreviewAction } from "../components/preview/previewActionBus";
-import { readBotNewThreadTarget } from "../components/jeongu/botCheckout";
+import { readChosenProject } from "../components/jeongu/projectScope";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { isBrowserSurfaceFocused, isPanelFindAvailable } from "../lib/previewFocus";
 import {
@@ -29,12 +29,7 @@ import {
   pickableProjectGroups,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
-import {
-  isRightPanelOpen,
-  selectActiveRightPanel,
-  shownInCodeThread,
-  useRightPanelStore,
-} from "../rightPanelStore";
+import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   buildSidebarProjectSnapshots,
@@ -87,14 +82,11 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     // Store-only on purpose: the URL-aware arbitration lives in ChatView's
     // preview toggle, which the action bus reaches.
     return threadRef
-      ? selectActiveRightPanel(
-          useRightPanelStore.getState().byThreadKey,
-          threadRef,
-          shownInCodeThread,
-        ) === "preview"
+      ? selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, threadRef) === "preview"
       : false;
   };
-  const readViewedThread = () => {
+  const readThreadContext = () => {
+    const lastUsedProjectKey = readLastUsedProjectKey();
     const target = readRouteTarget();
     const drafts = useComposerDraftStore.getState();
     const activeThread = target?.kind === "server" ? readThreadShell(target.threadRef) : null;
@@ -103,12 +95,9 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         ? drafts.getDraftThread(target.threadRef)
         : drafts.getDraftSession(target.draftId)
       : null;
-    return { activeDraftThread, activeThread: activeThread ?? undefined };
-  };
-  const readThreadContext = () => {
-    const lastUsedProjectKey = readLastUsedProjectKey();
     return {
-      ...readViewedThread(),
+      activeDraftThread,
+      activeThread: activeThread ?? undefined,
       defaultProjectRef: resolveDefaultProjectRef(
         readProjects(),
         useUiStateStore.getState().projectOrder,
@@ -140,15 +129,24 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     event.stopPropagation();
   };
 
-  /** Runs `command` in the ordinary app. In a Bot project, starts the thread there or nowhere. */
-  const keepInBotProject =
+  /** While a project is chosen on the bar, `command` starts a thread there or asks for one. */
+  const inChosenProject =
     (command: CommandHandler): CommandHandler =>
     (event) => {
-      const target = readBotNewThreadTarget(router);
-      if (target === undefined) return command(event);
+      const chosen = readChosenProject(router);
+      if (chosen === undefined) return command(event);
       claim(event);
-      const { projectKey, projectRef } = target;
-      if (projectRef) void handleNewThread(projectRef, { scope: projectKey });
+      const { activeThread, activeDraftThread } = readThreadContext();
+      const projectRef = resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        // The sidebar's own filters are set aside.
+        scopedProjectGroups: pickableProjectGroups(readProjectGroups(new Set())).filter(
+          (group) => group.projectKey === chosen,
+        ),
+        viewed: activeThread ?? activeDraftThread,
+      });
+      if (projectRef) void handleNewThread(readNewThreadProjectRef(projectRef));
+      else openCommandPalette({ open: "new-thread-in" });
     };
 
   const startNewLocal: CommandHandler = (event) => {
@@ -170,7 +168,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
 
   return registerCommands(
     {
-      "chat.newLocal": keepInBotProject(startNewLocal),
+      "chat.newLocal": inChosenProject(startNewLocal),
       "chat.newWithoutProject": (event) => {
         const { activeThread, activeDraftThread } = readThreadContext();
         const environmentId = scratch.scratchEnvironmentId(
@@ -180,7 +178,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         claim(event);
         void scratch.startScratchThread(environmentId);
       },
-      "chat.new": keepInBotProject((event) => {
+      "chat.new": inChosenProject((event) => {
         const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys } =
           useUiStateStore.getState();
         const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
@@ -267,7 +265,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
                 threadRef,
               ).terminalOpen
             : false,
-          rightPanelOpen: isRightPanelOpen(threadRef, shownInCodeThread),
+          rightPanelOpen: isRightPanelOpen(threadRef),
           previewOpen: readPreviewOpen(),
           draftThreadRoute: readRouteTarget()?.kind === "draft",
         };

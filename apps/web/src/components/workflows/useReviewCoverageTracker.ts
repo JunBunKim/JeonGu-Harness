@@ -7,8 +7,6 @@ import * as Atom from "effect/reactivity/Atom";
 import { useEffect } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { randomUUID } from "../../lib/utils";
-import { useEnvironmentQuery } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
 import { environmentSession, useEnvironmentSessionId } from "../../state/session";
 import {
   projectFileComparisonKey,
@@ -65,11 +63,10 @@ function savedSinceAsk(
   );
 }
 
-const liveSnapshot = (q: WorkflowOpenQuestion) => q;
 export function useReviewCoverageTracker(
   environmentId: EnvironmentId,
   questions: readonly WorkflowOpenQuestion[],
-  snapshot: (q: WorkflowOpenQuestion) => Snapshot = liveSnapshot,
+  snapshot: (q: WorkflowOpenQuestion) => Snapshot,
 ) {
   const sessionId = useEnvironmentSessionId(environmentId);
   const legacy = useAtomValue(legacySessionAtom(sessionId ? null : environmentId));
@@ -144,9 +141,4 @@ export function useReviewCoverageTracker(
     };
   };
   return { isReviewCoverageInvalidated, pending, block, startRehash };
-}
-
-export function useLiveReviewCoverage(environmentId: EnvironmentId) {
-  const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
-  return useReviewCoverageTracker(environmentId, live.data?.questions ?? []);
 }

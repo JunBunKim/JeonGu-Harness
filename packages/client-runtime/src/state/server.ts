@@ -1829,10 +1829,6 @@ export function createServerEnvironmentAtoms<R, E>(
       },
       isFinal: (detail) => detail.run.endedAt !== null,
     }),
-    workflowsListByTag: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:workflows:list-by-tag",
-      tag: WS_METHODS.workflowsListByTag,
-    }),
     workflowThreadEnforcement: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:thread-enforcement",
       tag: WS_METHODS.workflowsGetThreadEnforcement,
@@ -1851,16 +1847,6 @@ export function createServerEnvironmentAtoms<R, E>(
     botTeam: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:inspect-bot-team",
       tag: WS_METHODS.workflowsInspectBotTeam,
-      staleTimeMs: 0,
-    }),
-    setupConsultations: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:workflows:setup-consultations",
-      tag: WS_METHODS.workflowsListSetupConsultations,
-      staleTimeMs: 0,
-    }),
-    workflowSetupScan: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:workflows:scan-setup",
-      tag: WS_METHODS.workflowsScanWorkspaceForSetup,
       staleTimeMs: 0,
     }),
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
@@ -2293,14 +2279,6 @@ export function createServerEnvironmentAtoms<R, E>(
           JSON.stringify([environmentId, input.projectId, input.idempotencyKey]),
       },
     }),
-    appendRoomNote: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:append-room-note",
-      tag: WS_METHODS.workflowsAppendRoomNote,
-      concurrency: {
-        mode: "serial",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
-      },
-    }),
     resumeWorkflowRun: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:resume",
       tag: WS_METHODS.workflowsResume,
@@ -2324,32 +2302,6 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: workflowDefinitionScheduler,
       concurrency: workflowDefinitionConcurrency,
     }),
-    applyTeamBlueprint: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:apply-team-blueprint",
-      tag: WS_METHODS.workflowsApplyTeamBlueprint,
-      scheduler: workflowDefinitionScheduler,
-      concurrency: {
-        mode: "serial",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
-      },
-    }),
-    acceptBotTeam: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:accept-bot-team",
-      tag: WS_METHODS.workflowsAcceptBotTeam,
-      scheduler: workflowDefinitionScheduler,
-      concurrency: {
-        mode: "serial",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
-      },
-    }),
-    startSetupConsultation: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:start-setup-consultation",
-      tag: WS_METHODS.workflowsStartSetupConsultation,
-    }),
-    allowSetupAdvisory: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:allow-setup-advisory",
-      tag: WS_METHODS.workflowsAllowSetupAdvisory,
-    }),
     answerTeamSetupProposal: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:answer-team-setup-proposal",
       tag: WS_METHODS.workflowsAnswerTeamSetupProposal,
@@ -2362,24 +2314,6 @@ export function createServerEnvironmentAtoms<R, E>(
     setWorkflowBotPaused: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:set-bot-paused",
       tag: WS_METHODS.workflowsSetBotPaused,
-      scheduler: workflowDefinitionScheduler,
-      concurrency: {
-        mode: "serial",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
-      },
-    }),
-    retireWorkflowBot: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:retire-bot",
-      tag: WS_METHODS.workflowsRetireBot,
-      scheduler: workflowDefinitionScheduler,
-      concurrency: {
-        mode: "serial",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
-      },
-    }),
-    restoreRetiredWorkflowBot: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:restore-retired-bot",
-      tag: WS_METHODS.workflowsRestoreRetiredBot,
       scheduler: workflowDefinitionScheduler,
       concurrency: {
         mode: "serial",

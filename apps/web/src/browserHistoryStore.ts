@@ -22,7 +22,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   readProject,
   readProjects,
-  readThreadWorkspace,
+  readThreadShell,
   useProjects,
   useThreadWorkspace,
 } from "~/state/entities";
@@ -580,7 +580,7 @@ function deriveHistoryProjectKey(
 
 /** Server threads name their project in the shell; drafts in the composer draft store. */
 function readThreadProjectRef(ref: ScopedThreadRef): ScopedProjectRef | null {
-  const projectId = readThreadWorkspace(ref)?.projectId;
+  const projectId = readThreadShell(ref)?.projectId;
   if (projectId) return scopeProjectRef(ref.environmentId, projectId);
   const draft = useComposerDraftStore.getState().getDraftSessionByRef(ref);
   return draft ? scopeProjectRef(draft.environmentId, draft.projectId) : null;
