@@ -1238,6 +1238,14 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "documents-work-folder",
+    title: msg("Documents work folder"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    environmentOnly: true,
+    searchTerms: [msg("agents safety protection new files location directory restrict turn off")],
+  },
+  {
     id: "agent-feedback",
     title: msg("Agent feedback"),
     to: "/settings/maintenance",

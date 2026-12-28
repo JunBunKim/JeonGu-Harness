@@ -137,6 +137,7 @@ import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
+import { DocumentsWorkFolderSection } from "./DocumentsWorkFolderSection";
 import { StaleProposalCardsSection } from "./StaleProposalCardsSection";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
 import { environmentIdsKey } from "~/state/environmentAtomList";
@@ -2866,7 +2867,10 @@ export function MaintenanceSettingsPanel() {
       <StorageCleanupSections />
 
       {scope.kind !== "project" && scope.kind !== "checkout" ? (
-        <StaleProposalCardsSection environments={connectedEnvironments} />
+        <>
+          <DocumentsWorkFolderSection environments={connectedEnvironments} />
+          <StaleProposalCardsSection environments={connectedEnvironments} />
+        </>
       ) : null}
 
       <SettingsSection id="diagnostics-section" title={gt`Diagnostics`}>

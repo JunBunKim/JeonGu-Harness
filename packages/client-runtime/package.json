@@ -22,6 +22,7 @@
     "./navigation-entries": "./src/navigationEntries.ts",
     "./search-query-history": "./src/searchQueryHistory.ts",
     "./proposal-card": "./src/proposalCard.ts",
+    "./documents-work-folder": "./src/documentsWorkFolder.ts",
     "./proposal-summary": "./src/proposalSummary.ts",
     "./team-setup-proposal": "./src/teamSetupProposal.ts",
     "./bot-team": "./src/botTeam.ts",
