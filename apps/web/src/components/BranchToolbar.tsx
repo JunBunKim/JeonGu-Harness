@@ -818,7 +818,7 @@ export const BranchToolbar = memo(function BranchToolbar({
     ],
   );
 
-  const cloneTargets = useAddProjectTargets(activeProject, availableEnvironments);
+  const cloneTargets = useAddProjectTargets(activeProject);
   const addTargets = machineLocked ? [] : cloneTargets;
   const onAddToMachine = (targetEnvironmentId: EnvironmentId | null) =>
     openAddProjectToMachine({ projectRef: activeProjectRef, targetEnvironmentId });
