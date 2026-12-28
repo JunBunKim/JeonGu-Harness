@@ -14,6 +14,7 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -306,33 +307,31 @@ private constructor(
       tag = CUSTOM_TITLE_TAG
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      contentDescription = "T3 Code"
+      contentDescription = "JeonGu"
     }
-    val wordmarkId = context.resources.getIdentifier("ic_t3_wordmark", "drawable", context.packageName)
-    if (wordmarkId != 0) {
-      val mark = ImageView(context).apply {
-        setImageResource(wordmarkId)
-        setColorFilter(palette.headerFg)
+    // A color filter tints a whole drawable, so each color of the wordmark is its own layer.
+    val wordmark = FrameLayout(context)
+    val gold = Color.parseColor(if (palette.dark) "#F5D998" else "#A27218")
+    for ((name, tint) in listOf(
+      "ic_jeongu_wordmark_body" to palette.headerFg,
+      "ic_jeongu_wordmark_accent" to gold,
+    )) {
+      val layerId = context.resources.getIdentifier(name, "drawable", context.packageName)
+      if (layerId == 0) continue
+      val layer = ImageView(context).apply {
+        setImageResource(layerId)
+        setColorFilter(tint)
         scaleType = ImageView.ScaleType.FIT_CENTER
       }
-      row.addView(mark, LinearLayout.LayoutParams(dp(context, 25f), dp(context, 15f)))
+      wordmark.addView(
+        layer,
+        FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT,
+          ViewGroup.LayoutParams.MATCH_PARENT,
+        ),
+      )
     }
-    val codeLabel = TextView(context).apply {
-      text = "Code"
-      setTextColor(palette.headerMuted)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-      letterSpacing = -0.024f
-      includeFontPadding = false
-      maxLines = 1
-    }
-    row.addView(
-      codeLabel,
-      LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-      ).apply { marginStart = dp(context, 5.25f) },
-    )
+    row.addView(wordmark, LinearLayout.LayoutParams(dp(context, 74f), dp(context, 17f)))
     val badge = TextView(context).apply {
       text = "BETA"
       setTextColor(palette.headerMuted)
