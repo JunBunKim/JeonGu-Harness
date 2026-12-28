@@ -27,6 +27,7 @@ import { T, useGT } from "gt-react";
 import { Code2Icon, PlusIcon } from "lucide-react";
 import {
   cloneElement,
+  memo,
   type MouseEvent,
   type ReactElement,
   type ReactNode,
@@ -369,7 +370,8 @@ function ManageRailMenu({
   );
 }
 
-export function JeonGuScopeRail({
+/** Memoized, since the layout around it renders with every thread switch and the bar shows none. */
+export const JeonGuScopeRail = memo(function JeonGuScopeRail({
   reserveTrafficLights = false,
 }: {
   readonly reserveTrafficLights?: boolean;
@@ -484,4 +486,4 @@ export function JeonGuScopeRail({
       {projectMenuDialog}
     </nav>
   );
-}
+});
