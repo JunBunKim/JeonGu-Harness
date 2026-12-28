@@ -1,5 +1,6 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -20,6 +21,7 @@ import {
   PROJECT_ID,
   answerRpc,
   installFakeEnvironment,
+  olderSettledPage,
   threadWithHistory,
   type FakeDriver,
   type FakeThread,
@@ -173,20 +175,20 @@ it("moves a Bot project's draft to the project it is given, with the address fol
 });
 
 it("keeps a sent draft's thread in the open Bot project only when the thread is that project's", async () => {
-  const [here, elsewhere, unlisted] = ["sent-here", "sent-elsewhere", "sent-unlisted"].map((name) =>
-    threadWithHistory(name, 1),
-  ) as [FakeThread, FakeThread, FakeThread];
+  const otherId = ProjectId.make("project-other");
+  const [here, unlisted] = [threadWithHistory("sent-here", 1), threadWithHistory("unlisted", 1)];
+  const elsewhere = { ...threadWithHistory("sent-elsewhere", 1), projectId: otherId };
   using _environment = installFakeEnvironment([here, elsewhere], {
-    extraProjects: [{ id: ProjectId.make("project-other"), title: "other" }, olderRecord("render")],
+    extraProjects: [{ id: otherId, title: "other" }, olderRecord("render")],
     settings: { botsEnabled: true },
   });
   const project = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
   await using app = await openApp("/bots");
-  for (const [thread, scope, search] of [
-    [unlisted, repositoryScope, {}],
-    [here, repositoryScope, { scope: repositoryScope }],
-    // The choice moved to the draft's own project as soon as the draft opened.
-    [elsewhere, otherScope, { scope: repositoryScope }],
+  const scope = repositoryScope;
+  for (const [thread, search] of [
+    [unlisted, {}],
+    [here, { scope }],
+    [elsewhere, {}],
   ] as const) {
     const draftId = DraftId.make(`draft-${thread.id}`);
     drafts().setLogicalProjectDraftThreadId(scope, project, draftId, { threadId: thread.id });
@@ -208,12 +210,24 @@ it("keeps ordinary threads in the project chosen on the bar, which follows the o
   const [otherId, emptyId] = [ProjectId.make("project-other"), ProjectId.make("project-empty")];
   const here = threadWithHistory("bar-here", 1);
   const elsewhere = { ...threadWithHistory("bar-elsewhere", 1), projectId: otherId };
-  using _environment = installFakeEnvironment([here, elsewhere], {
+  const oldId = ProjectId.make("project-old");
+  const old = { ...threadWithHistory("bar-old", 1), projectId: oldId, olderSettled: true } as const;
+  using _environment = installFakeEnvironment([here, elsewhere, old], {
     extraProjects: [
       { id: otherId, title: "other" },
       { id: emptyId, title: "empty" },
+      { id: oldId, title: "old" },
     ],
   });
+  const answer = Promise.withResolvers<void>();
+  const asked: unknown[] = [];
+  using _older = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads,
+    (input: { readonly projectIds?: ReadonlyArray<ProjectId> }) => {
+      asked.push(input.projectIds);
+      return Effect.promise(() => answer.promise).pipe(Effect.map(() => olderSettledPage(input)));
+    },
+  );
   const ui = useUiStateStore.getState();
   using stack = new DisposableStack();
   stack.defer(() => useUiStateStore.setState(ui, true));
@@ -244,8 +258,7 @@ it("keeps ordinary threads in the project chosen on the bar, which follows the o
   expect(bar.getByRole("link").elements()).toHaveLength(0);
   await open(elsewhere);
   await expectOpen(elsewhere, {});
-  const savedFilter = [otherScope];
-  await act(() => useUiStateStore.setState({ sidebarProjectScopeKeys: savedFilter }));
+  await act(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [otherScope] }));
   await expect.element(row(here)).not.toBeInTheDocument();
 
   await tile("render").click();
@@ -258,7 +271,7 @@ it("keeps ordinary threads in the project chosen on the bar, which follows the o
   await expectOpen(here, {});
   await expect.element(row(elsewhere)).toBeInTheDocument();
   await expect.element(row(here)).not.toBeInTheDocument();
-  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toBe(savedFilter);
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([otherScope]);
   await tile("render").click();
   await expectOpen(here, { scope: renderScope });
 
@@ -278,8 +291,21 @@ it("keeps ordinary threads in the project chosen on the bar, which follows the o
     const draftId = DraftId.make(pathname.split("/").at(-1)!);
     expect(drafts().getDraftSession(draftId)?.projectId).toBe(emptyId);
   });
+  expect(asked).toEqual([]);
 
-  await act(() => app.router.history.back());
+  // Its only thread is an old settled one, which the thread list leaves out until asked.
+  const { pathname: draftPath } = app.router.state.location;
+  await tile("old").click();
+  await vi.waitFor(() =>
+    expect({ asked, pathname: app.router.state.location.pathname }).toEqual({
+      asked: [[oldId]],
+      pathname: draftPath,
+    }),
+  );
+  answer.resolve();
+  await expectOpen(old, { scope: `${ENVIRONMENT_ID}:/workspace/old` });
+
+  await open(elsewhere);
   await expectOpen(elsewhere, { scope: otherScope });
   await expect.element(row(here)).not.toBeInTheDocument();
   await act(() => persistClientSettingsPatch({ sidebarProjectBarEnabled: false }));

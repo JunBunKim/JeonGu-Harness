@@ -435,7 +435,32 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     projects,
     threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
     archivedThreads: [],
+    ...(threads.some((thread) => thread.olderSettled)
+      ? {
+          olderSettled: {
+            before: DateTime.formatIso(WOKE_AT),
+            asOfSequence: sequence,
+            counts: projects.map(({ id }) => ({
+              projectId: id,
+              count: olderSettledPage({ projectIds: [id] }).threads.length,
+            })),
+          },
+        }
+      : {}),
   },
+});
+/** The older settled threads the shell leaves out, as the server returns them when asked. */
+export const olderSettledPage = ({
+  projectIds,
+}: {
+  readonly projectIds?: ReadonlyArray<ProjectId>;
+}) => ({
+  snapshotSequence: sequence,
+  threads: threads
+    .filter((thread) => thread.olderSettled)
+    .map(shellOf)
+    .filter((shell) => projectIds?.includes(shell.projectId) ?? true),
+  counts: [],
 });
 const publishSnapshots = () => {
   for (const subscriber of configSubscribers) {

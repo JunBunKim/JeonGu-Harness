@@ -48,6 +48,7 @@ import { readLocalApi } from "../../localApi";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { readThreadShell } from "../../state/entities";
 import { jeonguWorkflowCountsAcross } from "../../state/jeonguWorkflowCounts";
+import { readWithOlderSettled } from "../../state/olderSettledShelf";
 import { useProjectThreadAttention } from "../../state/projectThreadAttention";
 import { environmentThreadShells } from "../../state/threads";
 import { buildThreadRouteParams, resolveThreadRouteTarget } from "../../threadRoutes";
@@ -116,6 +117,14 @@ export function useScopeSummary(bots = true) {
   return { groups, labels, ...summarizeScopeRail(groups, counts, labels) };
 }
 
+// Only the last click on the bar opens something: an earlier one can still wait for its thread.
+let latestRailClick = 0;
+function startRailClick() {
+  latestRailClick += 1;
+  const click = latestRailClick;
+  return () => click === latestRailClick;
+}
+
 function useRailNavigation() {
   const router = useRouter();
   const registry = useContext(RegistryContext);
@@ -148,6 +157,7 @@ function useRailNavigation() {
       search: { scope },
     });
   const showEveryThread = () => {
+    startRailClick();
     if (readTarget() !== null) {
       if (readChosenProject(router) !== undefined) chooseProject(router, undefined);
       return;
@@ -156,7 +166,8 @@ function useRailNavigation() {
     if (last) openThread(last, undefined);
     else void router.navigate({ to: "/" });
   };
-  const openProject = (group: SidebarProjectSnapshot) => {
+  const openProject = async (group: SidebarProjectSnapshot) => {
+    const isLatestClick = startRailClick();
     const isInGroup = (environmentId: string, projectId: string) =>
       group.memberProjectRefs.some(
         (ref) => ref.environmentId === environmentId && ref.projectId === projectId,
@@ -170,7 +181,19 @@ function useRailNavigation() {
       chooseProject(router, group.projectKey);
       return;
     }
-    const last = readLastThread((thread) => isInGroup(thread.environmentId, thread.projectId));
+    const readLast = () =>
+      readLastThread((thread) => isInGroup(thread.environmentId, thread.projectId));
+    let last = readLast();
+    if (last === null) {
+      // The app replaces entries itself; any other history action is the user moving on, which wins.
+      let movedOn = false;
+      const stopWatchingHistory = router.history.subscribe(({ action }) => {
+        if (action.type !== "REPLACE") movedOn = true;
+      });
+      last = await readWithOlderSettled(group.memberProjectRefs, readLast);
+      stopWatchingHistory();
+      if (movedOn || !isLatestClick()) return;
+    }
     if (last) {
       openThread(last, group.projectKey);
       return;
@@ -544,7 +567,7 @@ export function JeonGuScopeRail({
           <ProjectTile
             project={p}
             active={active}
-            onOpen={() => openProject(p.group)}
+            onOpen={() => void openProject(p.group)}
             header={
               botPage && (
                 <Link to="/bots/$projectKey" params={{ projectKey }} search={botPage.search} />
