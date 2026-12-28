@@ -53,7 +53,7 @@ interface PersistentThreadTerminalDrawerProps {
   newShortcutLabel: string | undefined;
   closeShortcutLabel: string | undefined;
   keybindings: ResolvedKeybindingsConfig;
-  onAddTerminalContext?: ((selection: TerminalContextSelection) => void) | undefined;
+  onAddTerminalContext: (selection: TerminalContextSelection) => void;
 }
 
 export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerminalDrawer({
@@ -191,11 +191,12 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
     if (visible) focusActiveDrawerTerminal(threadRef);
   });
 
-  const handleAddTerminalContext = onAddTerminalContext
-    ? (selection: TerminalContextSelection) => {
-        if (visible) onAddTerminalContext(selection);
-      }
-    : undefined;
+  const handleAddTerminalContext = (selection: TerminalContextSelection) => {
+    if (!visible) {
+      return;
+    }
+    onAddTerminalContext(selection);
+  };
 
   if (!project || (!terminalUiState.terminalOpen && !active) || !cwd) {
     return null;
@@ -259,7 +260,7 @@ export interface PersistentThreadTerminalPanelProps {
   surface: Extract<RightPanelSurface, { kind: "terminal" }>;
   launchContext: PersistentTerminalLaunchContext | null;
   keybindings: ResolvedKeybindingsConfig;
-  onAddTerminalContext?: ((selection: TerminalContextSelection) => void) | undefined;
+  onAddTerminalContext: (selection: TerminalContextSelection) => void;
   onSplitTerminal: () => void;
   onSplitTerminalVertical: () => void;
   onNewTerminal: () => void;

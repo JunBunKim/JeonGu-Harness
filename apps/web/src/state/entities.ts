@@ -273,9 +273,6 @@ export function useThreadWorkspace(ref: ScopedThreadRef | null) {
   );
 }
 
-export const readThreadWorkspace = (ref: ScopedThreadRef) =>
-  appAtomRegistry.get(environmentThreadShells.threadWorkspaceAtom(ref));
-
 const EMPTY_THREAD_ISSUES: ReadonlyArray<ThreadIssueLink> = Object.freeze([]);
 
 // Shell rebuilds can hand back an equal `issues` in a new array, so compare structurally.
