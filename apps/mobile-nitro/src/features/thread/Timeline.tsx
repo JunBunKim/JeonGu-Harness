@@ -239,7 +239,7 @@ const SUMMARY_TOOL_SYMBOL = {
   browser: "safari",
   device: "iphone",
   "pull-request": "arrow.triangle.pull",
-  "t3-code": "sparkles",
+  "t3-code": "lightbulb",
 } as const;
 
 // apps/mobile's toolGroupSummarySymbolName.
@@ -1681,7 +1681,7 @@ const WorkRow = memo(function WorkRow(props: {
     !usageLimit &&
     (row.icon === "alert" || row.icon === "warning");
   const failed = row.status === "failure";
-  const toolIcon = tool?.icon;
+  const toolIcon = tool?.icon ? SUMMARY_TOOL_SYMBOL[tool.icon] : undefined;
   const icon = item.type === "reasoning" ? "brain" : (toolIcon ?? ACTIVITY_SYMBOL[row.icon]);
   const tone = usageLimit ? theme.warningForeground : destructive ? theme.closed : undefined;
   // A sign-in notice opens its sheet instead; signed in or turned off, it is an ordinary row again.
