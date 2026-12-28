@@ -2488,6 +2488,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:set-telemetry-tier",
       tag: WS_METHODS.serverSetTelemetryTier,
     }),
+    setDocumentsWorkFolder: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:set-documents-work-folder",
+      tag: WS_METHODS.serverSetDocumentsWorkFolder,
+    }),
     reportClientError: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:report-client-error",
       tag: WS_METHODS.serverReportClientError,

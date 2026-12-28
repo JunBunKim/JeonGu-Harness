@@ -72,6 +72,7 @@ import * as OrchestrationCommandReceipts from "../src/persistence/OrchestrationC
 import * as OrchestrationEventStore from "../src/persistence/OrchestrationEventStore.ts";
 import * as PullRequestFilesViewed from "../src/persistence/PullRequestFilesViewed.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
+import * as SafetyFloorSettingsService from "../src/jeongu/SafetyFloorSettingsService.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
 import * as ExternalLauncher from "../src/process/externalLauncher.ts";
 import * as ProcessRunner from "../src/processRunner.ts";
@@ -263,6 +264,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
 
   const stageBaseServices = Layer.mergeAll(
     Keybindings.layer,
+    SafetyFloorSettingsService.layer,
     DocumentText.layer,
     OrchestrationEventStore.layer,
     OrchestrationCommandReceipts.layer,

@@ -200,6 +200,7 @@ import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as ProposalCardService from "./proposal/ProposalCardService.ts";
 import * as JeonGuModeStore from "./jeongu/JeonGuModeStore.ts";
 import * as RunDiagnostics from "./jeongu/RunDiagnostics.ts";
+import * as SafetyFloorSettingsService from "./jeongu/SafetyFloorSettingsService.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   SHELL_EVENT_BATCH_SIZE,
@@ -444,6 +445,7 @@ const withLateConfigDiscovery = <E, R>(
   directEndpoints: Pick<DirectEndpoints.DirectEndpoints["Service"], "resolve">,
   environmentLabel: Effect.Effect<string>,
   scratchRoot: Effect.Effect<Option.Option<string>>,
+  documentsWorkFolder: SafetyFloorSettingsService.SafetyFloorSettingsService["Service"]["getState"],
   options?: { readonly discoveryDeltas?: boolean },
 ) => {
   const discoveryDeltas = options?.discoveryDeltas === true;
@@ -600,6 +602,18 @@ const withLateConfigDiscovery = <E, R>(
         }
       },
     ),
+    // Read as each event leaves, so neither a late snapshot nor a queued save puts back an older
+    // folder. Clients that never receive `documentsWorkFolderUpdated` still get the live one here.
+    Stream.mapEffect((event): Effect.Effect<ServerConfigStreamEvent> => {
+      if (event.type === "documentsWorkFolderUpdated") {
+        return Effect.map(documentsWorkFolder, (payload) => ({ ...event, payload }));
+      }
+      if (event.type !== "snapshot") return Effect.succeed(event);
+      return Effect.map(documentsWorkFolder, (state) => ({
+        ...event,
+        config: { ...event.config, documentsWorkFolder: state },
+      }));
+    }),
   );
 };
 
@@ -1278,6 +1292,7 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.serverGetSettings,
   WS_METHODS.serverUpdateSettings,
   WS_METHODS.serverSetTelemetryTier,
+  WS_METHODS.serverSetDocumentsWorkFolder,
   WS_METHODS.serverUpsertKeybinding,
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
@@ -2347,6 +2362,7 @@ export const layerServerConfigWsRpc = (options: {
       const config = yield* ServerConfig.ServerConfig;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const hostEnvironment = yield* HostProcess.Environment;
+      const safetyFloorSettings = yield* SafetyFloorSettingsService.SafetyFloorSettingsService;
       const analytics = yield* AnalyticsService.AnalyticsService;
       // Relay tracing has additional OTel switches that the client cannot read.
       const telemetryObservability = (telemetry: ServerTelemetryStatus) => ({
@@ -2506,6 +2522,7 @@ export const layerServerConfigWsRpc = (options: {
           ...(serverSettings.managedPolicy === undefined
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
+          documentsWorkFolder: yield* safetyFloorSettings.getState,
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,
@@ -2547,6 +2564,8 @@ export const layerServerConfigWsRpc = (options: {
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
           ),
         [WS_METHODS.serverSetTelemetryTier]: (input) => analytics.setTier(input),
+        [WS_METHODS.serverSetDocumentsWorkFolder]: (input) =>
+          safetyFloorSettings.setDocumentsWorkFolder(input.documentsWorkFolder),
         [WS_METHODS.serverUpdateSettings]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({
@@ -2739,6 +2758,10 @@ export const layerServerConfigWsRpc = (options: {
                 ? Stream.empty
                 : yield* keybindings.subscribeChanges;
               const settingsChanges = yield* serverSettings.subscribeChanges;
+              const documentsWorkFolderChanges =
+                input.documentsWorkFolder === true
+                  ? yield* safetyFloorSettings.subscribeChanges
+                  : Stream.empty;
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
               });
@@ -2887,8 +2910,16 @@ export const layerServerConfigWsRpc = (options: {
                 })),
               );
 
+              const documentsWorkFolderUpdates = documentsWorkFolderChanges.pipe(
+                Stream.map((payload) => ({
+                  version: 1 as const,
+                  type: "documentsWorkFolderUpdated" as const,
+                  payload,
+                })),
+              );
+
               const liveUpdates = Stream.merge(
-                keybindingsUpdates,
+                Stream.merge(keybindingsUpdates, documentsWorkFolderUpdates),
                 Stream.merge(
                   providerStatuses,
                   Stream.merge(
@@ -2923,6 +2954,7 @@ export const layerServerConfigWsRpc = (options: {
                 { resolve: () => directDiscovery.settled },
                 serverEnvironment.getDescriptor.pipe(Effect.map((descriptor) => descriptor.label)),
                 managedFolders.settledScratchRoot,
+                safetyFloorSettings.getState,
                 { discoveryDeltas: input.discoveryDeltas === true },
               );
               const knownConfigMatched =

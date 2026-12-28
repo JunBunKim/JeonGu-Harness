@@ -863,6 +863,11 @@ export const SafetyFloorDocumentsState = Schema.Struct({
 });
 export type SafetyFloorDocumentsState = typeof SafetyFloorDocumentsState.Type;
 
+export const ServerSetDocumentsWorkFolderInput = Schema.Struct({
+  documentsWorkFolder: DocumentsWorkFolder,
+});
+export type ServerSetDocumentsWorkFolderInput = typeof ServerSetDocumentsWorkFolderInput.Type;
+
 export class SafetyFloorSettingsError extends Schema.TaggedError<SafetyFloorSettingsError>()(
   "SafetyFloorSettingsError",
   {
@@ -1307,6 +1312,8 @@ export const ServerConfig = Schema.Struct({
   settings: ServerSettingsFullWire,
   /** Present when an administrator's policy file manages this environment. */
   managedPolicy: Schema.optionalKey(ManagedPolicySummary),
+  /** The Documents folder agents may work in. Older servers omit it. */
+  documentsWorkFolder: Schema.optionalKey(SafetyFloorDocumentsState),
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and
@@ -1726,6 +1733,14 @@ export const ServerConfigStreamCheckStampsUpdatedEvent = Schema.Struct({
 export type ServerConfigStreamCheckStampsUpdatedEvent =
   typeof ServerConfigStreamCheckStampsUpdatedEvent.Type;
 
+export const ServerConfigStreamDocumentsWorkFolderUpdatedEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("documentsWorkFolderUpdated"),
+  payload: SafetyFloorDocumentsState,
+});
+export type ServerConfigStreamDocumentsWorkFolderUpdatedEvent =
+  typeof ServerConfigStreamDocumentsWorkFolderUpdatedEvent.Type;
+
 export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamSnapshotEvent,
   ServerConfigStreamCompactSnapshotEvent,
@@ -1740,6 +1755,7 @@ export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamHostPressureUpdatedEvent,
   ServerConfigStreamDiscoveryUpdatedEvent,
   ServerConfigStreamCheckStampsUpdatedEvent,
+  ServerConfigStreamDocumentsWorkFolderUpdatedEvent,
 ]);
 export type ServerConfigStreamEvent = typeof ServerConfigStreamEvent.Type;
 

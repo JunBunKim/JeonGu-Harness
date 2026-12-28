@@ -340,6 +340,15 @@ export function applyServerConfigProjection(
           source: "live",
         });
       });
+    case "documentsWorkFolderUpdated":
+      return Option.map(current, (projection) => ({
+        config: reuseUnchanged(projection.config, {
+          ...projection.config,
+          documentsWorkFolder: event.payload,
+        }),
+        latestEvent: event,
+        source: "live",
+      }));
     // Callers expand compact and unchanged wire events first.
     case "compactSnapshot":
     case "snapshotUnchanged":
