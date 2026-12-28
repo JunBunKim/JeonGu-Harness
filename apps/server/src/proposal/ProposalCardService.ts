@@ -99,6 +99,8 @@ export class ProposalProposeError extends Schema.TaggedError<ProposalProposeErro
 export interface ProposeInput {
   readonly draftPath: string;
   readonly title?: string | undefined;
+  /** Runs the draft, review and duplicate checks, then stops. Needs no running turn. */
+  readonly checkOnly?: boolean | undefined;
 }
 
 export interface ProposeResult {
@@ -110,6 +112,19 @@ export interface ProposeResult {
   readonly note: string;
 }
 
+export type ProposeCheckResult = Omit<ProposeResult, "status" | "turnItemId"> & {
+  readonly status: "checked";
+};
+
+type ProposeEffect<Result> = Effect.Effect<Result, ProposalProposeError | ProposalDraftError>;
+interface Propose {
+  (
+    input: ProposeInput & { readonly checkOnly?: false | undefined },
+    threadId: ThreadId,
+  ): ProposeEffect<ProposeResult>;
+  (input: ProposeInput, threadId: ThreadId): ProposeEffect<ProposeResult | ProposeCheckResult>;
+}
+
 type CardItem = Extract<OrchestrationV2TurnItem, { readonly type: "system_notice" }> & {
   readonly proposalCard: OrchestrationV2ProposalCard;
 };
@@ -117,10 +132,7 @@ type CardItem = Extract<OrchestrationV2TurnItem, { readonly type: "system_notice
 export class ProposalCardService extends Context.Service<
   ProposalCardService,
   {
-    readonly propose: (
-      input: ProposeInput,
-      threadId: ThreadId,
-    ) => Effect.Effect<ProposeResult, ProposalProposeError | ProposalDraftError>;
+    readonly propose: Propose;
     readonly answer: (
       input: ProposalCardAnswerInput,
     ) => Effect.Effect<void, ProposalCardAnswerError>;
@@ -281,6 +293,16 @@ const make = Effect.gen(function* () {
           : `Exact proposal is already pending on card ${existingId}. Point to that card instead of creating a duplicate.`;
       return yield* new ProposalProposeError({ code: "DUPLICATE_PROPOSAL_CARD", detail });
     }
+    if (input.checkOnly === true) {
+      const checked: ProposeCheckResult = {
+        status: "checked",
+        sha256,
+        gate: gate.code,
+        approvalLocked: false,
+        note: "Every check passed. No card was created. Call t3_propose without checkOnly to show it.",
+      };
+      return checked;
+    }
     const runId = thread.activeRunId;
     const run =
       runId === null
@@ -319,8 +341,9 @@ const make = Effect.gen(function* () {
     };
     return result;
   });
-  const propose = (input: ProposeInput, threadId: ThreadId) =>
-    proposing.withPermit(proposeInner(input, threadId));
+  // The cast states what `proposeInner` does: only `checkOnly: true` returns a check.
+  const propose = ((input: ProposeInput, threadId: ThreadId) =>
+    proposing.withPermit(proposeInner(input, threadId))) as Propose;
 
   const fail = (reason: ProposalCardAnswerError["reason"], gateCode?: string) =>
     Effect.fail(

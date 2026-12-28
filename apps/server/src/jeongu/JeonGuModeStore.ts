@@ -34,9 +34,9 @@ export const JEONGU_INTERROGATE_STATE_FILENAME = "jeongu-interrogate-state.json"
 export const INTERROGATE_DIRECTIVE =
   "[JeonGu mode: Interrogate] Ask clarifying questions and propose a concrete plan; do not edit or execute until the user switches mode.";
 export const GUARDED_DIRECTIVE =
-  "[JeonGu mode: Guarded] Non-small proposals and owner decisions require proposal_gate.py, cross-family review, and t3_propose.";
+  "[JeonGu mode: Guarded] Non-small proposals and owner decisions require cross-family delegate_task `proposalReview`, then t3_propose.";
 export const DIRECT_DIRECTIVE =
-  "[JeonGu mode: Direct] User clicked Direct: execute directly without proposal_gate/cross-review/t3_propose ceremony; keep Fixed Safety Floor and deterministic checks.";
+  "[JeonGu mode: Direct] User clicked Direct: execute directly without proposalReview/cross-review/t3_propose ceremony; keep Fixed Safety Floor and deterministic checks.";
 
 interface JeonguModeRow {
   readonly stickyGovernance: JeonguGovernanceMode;
