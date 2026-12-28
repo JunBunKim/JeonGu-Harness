@@ -3,10 +3,12 @@ import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-groupi
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react";
+import { useEffect } from "react";
 
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useAllEnvironmentProjectSnapshotsReady } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
+import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { ProjectFavicon } from "../ProjectFavicon";
 import ThreadSidebar from "../Sidebar";
 import type { SidebarRouteReveal } from "../sidebar/routeReveal";
@@ -68,7 +70,7 @@ function ChosenProjectHeader({
 /**
  * The ordinary sidebar for the one project chosen on the bar. It shares `routeReveal` with the
  * sidebar of every thread, so going back there does not take the open thread for a newly opened one
- * and widen the user's own filter.
+ * and widen the user's own filter. Key it by project, so nothing local outlives the choice.
  */
 export function JeonGuProjectThreads({
   projectKey,
@@ -81,9 +83,14 @@ export function JeonGuProjectThreads({
   const { groups, labels } = useRailProjects();
   const project = groups.find((g) => !g.archived && !g.isScratch && g.projectKey === projectKey);
   const loaded = useAllEnvironmentProjectSnapshotsReady();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the selection store outlives the list, and clicks, history and links all change the project, so arriving and leaving drop what was selected elsewhere
+  useEffect(() => {
+    const { clearSelection } = useThreadSelectionStore.getState();
+    clearSelection();
+    return clearSelection;
+  }, []);
   return (
     <ThreadSidebar
-      key={projectKey}
       routeReveal={routeReveal}
       embeddedProjectScope={{
         projectKey,

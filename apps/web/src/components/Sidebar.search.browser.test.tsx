@@ -21,6 +21,7 @@ import { useSearchQueryHistoryStore } from "~/searchQueryHistoryStore";
 import { serverEnvironment } from "~/state/server";
 import { environmentSession } from "~/state/session";
 import { environmentShell, environmentSnapshotAtom } from "~/state/shell";
+import { useThreadSelectionStore } from "~/threadSelectionStore";
 import { useUiStateStore } from "~/uiStateStore";
 import {
   ENVIRONMENT_ID,
@@ -380,6 +381,19 @@ it("keeps the user's own filter after a search in the chosen project opened anot
   await expect.element(sidebar.getByText("Laptop thread")).toBeVisible();
   await expect.element(sidebar.getByText(second.title)).not.toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual(ownScope);
+});
+
+it("drops a selection across projects once one of them is chosen on the bar", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { app, sidebar } = await openChosenProject(stack);
+  await act(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [] }));
+  await app.getByRole("button", { name: "Every thread" }).click();
+  const selected = () => useThreadSelectionStore.getState().selectedThreadKeys.size;
+  await sidebar.getByText("Laptop thread").click({ modifiers: ["ControlOrMeta"] });
+  await expect.poll(selected).toBe(2);
+  await app.getByRole("button", { name: "render", exact: true }).click();
+  await expect.element(sidebar.getByText("Laptop thread")).not.toBeInTheDocument();
+  await expect.poll(selected).toBe(0);
 });
 
 /** Waits for the address to show `expected`. A draft counts as the computer it is on. */

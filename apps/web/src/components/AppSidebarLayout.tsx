@@ -524,7 +524,11 @@ export function AppSidebarLayout({
               {chosenProject === undefined ? (
                 <ThreadSidebar routeReveal={sidebarRouteReveal} />
               ) : (
-                <JeonGuProjectThreads projectKey={chosenProject} routeReveal={sidebarRouteReveal} />
+                <JeonGuProjectThreads
+                  key={chosenProject}
+                  projectKey={chosenProject}
+                  routeReveal={sidebarRouteReveal}
+                />
               )}
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>

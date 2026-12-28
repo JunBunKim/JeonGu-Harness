@@ -43,9 +43,27 @@ import { ThreadGroupIcon } from "./ProjectFavicon";
 const GroupIconEditor = lazy(() => import("./ThreadGroupIconEditor"));
 
 type Thread = EnvironmentThreadShell;
-type Request =
+/**
+ * The `environmentId:projectId` keys an action is limited to, while the sidebar shows one project.
+ * It then offers that project's groups and ungroups that project's threads. An edited name or icon
+ * still reaches every member, since a group has one of each.
+ */
+type ProjectKeys = ReadonlySet<string> | null | undefined;
+type Request = { projectKeys?: ProjectKeys } & (
   | { kind: "add"; threads: readonly Thread[] }
-  | { kind: "rename" | "dissolve"; threads: readonly Thread[]; group: ThreadGroup };
+  | { kind: "rename" | "dissolve"; threads: readonly Thread[]; group: ThreadGroup }
+);
+const isIn = (projectKeys: ProjectKeys, thread: Thread) =>
+  projectKeys?.has(`${thread.environmentId}:${thread.projectId}`) ?? true;
+/** The groups with a member in those projects, or null for every group. */
+const groupIdsIn = (projectKeys: ProjectKeys) =>
+  projectKeys
+    ? new Set(
+        readThreadShells().flatMap((thread) =>
+          thread.group && isIn(projectKeys, thread) ? [thread.group.id] : [],
+        ),
+      )
+    : null;
 
 const useRequest = create<{ request: (Request & { key: string }) | null }>(() => ({
   request: null,
@@ -79,12 +97,20 @@ export function ungrouped(threads: readonly Thread[]): GroupChange[] {
  * of them.
  * Null when a thread's machine has Thread groups off, so the menu has no group items.
  */
-export function joinableGroups(threads: readonly Thread[]): ThreadGroup[] | null {
+export function joinableGroups(
+  threads: readonly Thread[],
+  projectKeys?: ProjectKeys,
+): ThreadGroup[] | null {
   if (!threads.every((thread) => readEnvironmentThreadGroupsEnabled(thread.environmentId)))
     return null;
+  const offeredIds = groupIdsIn(projectKeys);
   return appAtomRegistry
     .get(environmentThreadShells.listedThreadGroupsAtom)
-    .filter((group) => threads.some((thread) => thread.group?.id !== group.id));
+    .filter(
+      (group) =>
+        (offeredIds?.has(group.id) ?? true) &&
+        threads.some((thread) => thread.group?.id !== group.id),
+    );
 }
 
 /**
@@ -210,8 +236,10 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
   );
   const [busy, setBusy] = useState(false);
   // A new group is in the list before the reply, but the dialog that makes it must not offer it.
-  const [groups, setOfferedGroups] = useState(listedGroups);
-  if (!busy && groups !== listedGroups) setOfferedGroups(listedGroups);
+  const [shownGroups, setOfferedGroups] = useState(listedGroups);
+  if (!busy && shownGroups !== listedGroups) setOfferedGroups(listedGroups);
+  const [offeredIds] = useState(() => groupIdsIn(request.projectKeys));
+  const groups = shownGroups.filter(({ group }) => offeredIds?.has(group.id) ?? true);
   const [failedThreads, setFailedThreads] = useState<readonly PendingThread[]>([]);
   const pending = useAtomValue(pendingThreadsAtom(failedThreads));
   const pendingThreads =
@@ -233,7 +261,11 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
     const targets =
       request.kind === "add"
         ? pendingThreads
-        : readThreadShells().filter((thread) => thread.group?.id === request.group.id);
+        : readThreadShells().filter(
+            (thread) =>
+              thread.group?.id === request.group.id &&
+              (request.kind === "rename" || isIn(request.projectKeys, thread)),
+          );
     // A thread may move away and back while another server is still saving.
     const attempt = pendingThreadsAtom(
       request.kind === "add" ? targets.map((thread) => ({ thread, conflict: true })) : [],

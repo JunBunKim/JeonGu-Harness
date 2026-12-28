@@ -1363,15 +1363,25 @@ export default function Sidebar({
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
-  const threads =
+  // Every project's threads, only to order and draw rows: activity is tracked across projects, a
+  // new place must not tie with a hidden row's, and a group's icon can sit on any member.
+  const everyThread =
     excludedEnvironmentIds.size === 0
       ? allThreads
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
+  // While a project is chosen on the bar, actions see its threads and no others.
+  const chosenProjectKeys = isEmbedded ? chosenProjectScope.scopedProjectKeys : null;
+  const threads =
+    chosenProjectKeys === null
+      ? everyThread
+      : everyThread.filter((thread) =>
+          chosenProjectKeys.has(`${thread.environmentId}:${thread.projectId}`),
+        );
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
-      ? threads
-      : threads.map((thread) =>
+      ? everyThread
+      : everyThread.map((thread) =>
           promotingDraftThreadKeys.includes(threadShellKey(thread))
             ? asLaunchingThread(thread)
             : thread,
@@ -1692,7 +1702,7 @@ export default function Sidebar({
       routeKey: routeRowThreadKey,
       threadKeys: allOrderedThreadKeys,
       settledThreads,
-      loadedThreads: threads,
+      loadedThreads: everyThread,
     });
   const pinnedByGroup = pinnedThreadsByGroup(threads);
   const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
@@ -2323,7 +2333,10 @@ export default function Sidebar({
     if (members.length > 0)
       return members.map((member) => scopeThreadRef(member.environmentId, member.id));
     const selected = useThreadSelectionStore.getState().selectedThreadKeys;
-    const keys = selected.has(key) ? [...selected] : [key];
+    // A selected thread can have left the list since, for another project or a closed shelf.
+    const keys = selected.has(key)
+      ? [...selected].filter((other) => other === key || threadByKeyRef.current.has(other))
+      : [key];
     return keys.flatMap((candidate) => {
       const ref = parseScopedThreadKey(candidate);
       return ref ? [ref] : [];
@@ -3315,7 +3328,7 @@ export default function Sidebar({
         selectedThreads[0]!.environmentId,
         messages,
       );
-      const groups = joinableGroups(selectedThreads);
+      const groups = joinableGroups(selectedThreads, chosenProjectKeys);
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           // Same groups as the single-thread menu: status, edit and organize, remove.
@@ -3417,7 +3430,7 @@ export default function Sidebar({
       )
         return;
       // Read again: a group can be renamed or removed while the menu is open.
-      const joined = joinableGroups(selectedThreads)?.find(
+      const joined = joinableGroups(selectedThreads, chosenProjectKeys)?.find(
         (g) => clicked.value === `group:${g.id}`,
       );
       if (joined || clicked.value === "group" || clicked.value === "ungroup") {
@@ -3425,7 +3438,11 @@ export default function Sidebar({
         if (joined)
           void setThreadGroups(selectedThreads.map((thread) => ({ thread, group: joined })));
         else if (clicked.value === "group")
-          openThreadGroupDialog({ kind: "add", threads: selectedThreads });
+          openThreadGroupDialog({
+            kind: "add",
+            threads: selectedThreads,
+            projectKeys: chosenProjectKeys,
+          });
         else void setThreadGroups(ungrouped(selectedThreads));
         return;
       }
@@ -3718,7 +3735,11 @@ export default function Sidebar({
         }
         switch (clicked.value) {
           case "group":
-            openThreadGroupDialog({ kind: "add", threads: [thread] });
+            openThreadGroupDialog({
+              kind: "add",
+              threads: [thread],
+              projectKeys: chosenProjectKeys,
+            });
             return;
           case "ungroup":
             void setThreadGroups(ungrouped([thread]));
@@ -4522,7 +4543,8 @@ export default function Sidebar({
                               void handleNewThread(projectRef, { group: outline.group });
                             }}
                             onEdit={(kind) => {
-                              const members = threads.filter(
+                              // A group has one name and icon, so editing them covers all of it.
+                              const members = (kind === "rename" ? everyThread : threads).filter(
                                 (t) => t.group?.id === outline.group.id && t.archivedAt === null,
                               );
                               if (checkThreadOperations(members, undefined, messages))
@@ -4530,6 +4552,7 @@ export default function Sidebar({
                                   kind,
                                   group: outline.group,
                                   threads: members,
+                                  projectKeys: chosenProjectKeys,
                                 });
                             }}
                           />,
