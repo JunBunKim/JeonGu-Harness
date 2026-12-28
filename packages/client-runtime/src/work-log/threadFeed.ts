@@ -1006,6 +1006,8 @@ export function formatItemFullDetail(
       .filter(Boolean)
       .join("\n\n");
   }
+  // The card's settings name commands and folders, so only its notice is shown or copied.
+  if (item.type === "system_notice" && item.teamSetupProposal !== undefined) return item.message;
   return JSON.stringify(
     {
       visibility: row.visibility,
