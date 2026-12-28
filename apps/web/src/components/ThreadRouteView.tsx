@@ -21,9 +21,7 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
-import { botRulesApply } from "./jeongu/jeonguScopeRail.logic";
 import { projectScopeOf } from "./jeongu/projectScope";
-import { useBotsAvailability } from "./jeongu/useBotsEnabled";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
@@ -104,7 +102,7 @@ export function ThreadRouteView({
   background = false,
 }: {
   target: ThreadRouteTarget;
-  /** The project chosen on the bar or in Bots. */
+  /** The project chosen on the bar. */
   scope: string | undefined;
   background?: boolean;
 }) {
@@ -187,10 +185,6 @@ export function ThreadRouteView({
           settings: projectGroupingSettings,
           primaryEnvironmentId,
         });
-  // A draft sent from a Bot project stays in it only when its thread is known to belong there.
-  const leavesBots =
-    botRulesApply(useBotsAvailability()) && (openProject === null || openScope !== scope);
-  const sentSearch = { scope: leavesBots ? undefined : openScope };
   const hiddenByTagFilter = serverThreadRef !== null && hiddenKeys.has(threadKey(serverThreadRef));
   // Cached detail can predate a tag or an archive, so while hiding an off-shell thread opens only
   // as the child of a loaded, visible parent (lineage never changes); anything else stays closed.
@@ -263,7 +257,6 @@ export function ThreadRouteView({
           environmentId={draftSession.environmentId}
           threadId={draftSession.threadId}
           routeKind="draft"
-          botScope={scope}
           forceExpandedMobileComposer
         />
       );
@@ -276,7 +269,7 @@ export function ThreadRouteView({
         <Navigate
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(draftRedirect)}
-          search={sentSearch}
+          search={{ scope: openScope }}
           replace
         />
       );
@@ -294,7 +287,7 @@ export function ThreadRouteView({
         <Navigate
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(draftRedirect)}
-          search={sentSearch}
+          search={{ scope: openScope }}
           replace
         />
       );
