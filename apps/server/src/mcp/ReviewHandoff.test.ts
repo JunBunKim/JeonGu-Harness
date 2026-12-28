@@ -748,6 +748,7 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       const early = yield* world.reviewerOf(yield* world.request(coordinator, talked));
       yield* world.answer(early, "Missing.\n\nVERDICT: REJECT");
       yield* world.userWrites(coordinator);
+      assert.include(world.refusalOf(yield* send(early)), closed);
       const later = yield* world.reviewerOf(
         yield* world.request(coordinator, { ...talked, round: 2, priorReview: early }),
       );
@@ -755,7 +756,12 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       assert.notInclude(yield* world.resultOf(coordinator, later), rethink);
       // Both rounds of a finish line belong to the one rethink it states.
       const fresh = { ...talked, finishLinePath: next };
+      const stopped = world.succeed<{ taskId: string }>(yield* world.request(coordinator, fresh));
+      world.succeed(yield* world.call(coordinator, "task_cancel", { taskId: stopped.taskId }));
+      yield* world.drain;
       const one = yield* world.reviewerOf(yield* world.request(coordinator, fresh));
+      yield* world.answer(one, "I ran out of time.");
+      yield* world.reviewerOf(yield* send(one));
       yield* world.answer(one, "Close.\n\nVERDICT: REJECT");
       assert.notInclude(yield* world.resultOf(coordinator, one), rethink);
       const two = yield* world.reviewerOf(
@@ -877,11 +883,12 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
       const quick = yield* world.reviewerOf(yield* ask("general"));
       yield* world.answer(quick, "Good.\n\nVERDICT: ACCEPT");
       yield* reject(slow);
-      // What a reviewer's first request reconsidered does not count for a message sent to it later.
-      yield* world.reviewerOf(yield* send(stated));
-      yield* world.answer(stated, "Nothing changed.");
+      // Only the user can start an old reviewer again, and that is a round like any other.
+      assert.include(world.refusalOf(yield* send(stated)), closed);
+      yield* world.userWrites(stated);
+      assert.include(world.refusalOf(yield* ask("general")), "still running");
+      yield* world.answer(stated, "Still broken.\n\nVERDICT: REJECT");
       assert.include(world.refusalOf(yield* ask("general")), rethink);
-      assert.include(world.refusalOf(yield* send(first)), rethink);
     }),
   ),
 );

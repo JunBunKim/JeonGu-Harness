@@ -12724,11 +12724,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
     )
       return;
-    const problem = followUpRefusal(
-      parentThreadId,
-      yield* readReviewRounds(command, parentThreadId),
-      command.threadId,
-    );
+    const { subagents } = yield* readReviewRounds(command, parentThreadId);
+    const problem = followUpRefusal(parentThreadId, subagents, command.threadId);
     if (problem !== undefined) {
       return yield* new OrchestratorReviewLimitError({
         commandId: command.commandId,
@@ -12876,6 +12873,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       progress: undefined,
       cancelledRunId: undefined,
       outstandingWork: undefined,
+      unacceptedReviews: undefined,
       result: null,
       startedAt: now,
       completedAt: null,

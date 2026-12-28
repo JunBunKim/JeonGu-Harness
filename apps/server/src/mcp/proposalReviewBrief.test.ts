@@ -112,8 +112,7 @@ it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
         [{}, "Only the first answer"],
         [{ status: "waiting", result: "VERDICT: ACCEPT" }, "still working"],
       ] as const) {
-        const records = { subagents: [{ ...task, ...change }], messages: [] };
-        assert.include(followUpRefusal(parent, records, child), expected);
+        assert.include(followUpRefusal(parent, [{ ...task, ...change }], child), expected);
       }
       // An acceptance waits for the work it left open, and does not count when that work fails.
       const prompt = localTaskPrompt(asPlainReview({ role: "review", task: "Check it." })!);
