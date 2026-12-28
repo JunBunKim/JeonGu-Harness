@@ -35,6 +35,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -732,7 +733,6 @@ export const AntigravityDriver: ProviderDriver<
                 Effect.as(profileMcpLogFile),
                 Effect.orElseSucceed(() => undefined),
               );
-      if (installInterrogateHook) yield* requireDocumentsWorkFolder;
       return {
         executable,
         profileMcpNames,
@@ -826,17 +826,30 @@ export const AntigravityDriver: ProviderDriver<
         true,
       );
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;
-      // Recheck right before spawning: the policy can go unconfirmed during async preparation.
-      yield* requireDocumentsWorkFolder;
       const requireDocumentsWorkFolderAcp = requireDocumentsWorkFolder.pipe(
         Effect.mapError(
           (cause) => new AcpErrors.AcpTransportError({ detail: cause.detail, cause }),
         ),
       );
+      // Guard at the OS-spawn boundary itself so no async step inside AcpSessionRuntime can race past it.
+      const guardedSpawner = ChildProcessSpawner.make((command) =>
+        requireDocumentsWorkFolder.pipe(
+          Effect.mapError((cause) =>
+            PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "ChildProcess",
+              method: "spawn",
+              description: cause.detail,
+              cause,
+            }),
+          ),
+          Effect.andThen(() => spawner.spawn(command)),
+        ),
+      );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
         authMethod: auth.authMethod,
-        childProcessSpawner: spawner,
+        childProcessSpawner: guardedSpawner,
         spawn,
         profileMcpNames,
       });
@@ -862,9 +875,10 @@ export const AntigravityDriver: ProviderDriver<
       });
       return {
         ...runtime,
-        initialize: () => requireDocumentsWorkFolderAcp.pipe(Effect.andThen(runtime.initialize())),
+        initialize: () =>
+          requireDocumentsWorkFolderAcp.pipe(Effect.andThen(() => runtime.initialize())),
         prompt: (...args: Parameters<typeof runtime.prompt>) =>
-          requireDocumentsWorkFolderAcp.pipe(Effect.andThen(runtime.prompt(...args))),
+          requireDocumentsWorkFolderAcp.pipe(Effect.andThen(() => runtime.prompt(...args))),
         setMode: (modeId: string) =>
           runtime.getModeState.pipe(
             Effect.flatMap((modeState) =>
