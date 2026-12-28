@@ -9,6 +9,8 @@ import type { ServerSettingsPage, SettingsRoutes } from "../routes.ts";
  */
 export type AppLink =
   | { readonly kind: "chats" }
+  /** The first screen of the tab the app starts on, closing what is open there. */
+  | { readonly kind: "home" }
   | { readonly kind: "usage" }
   | { readonly kind: "workflows" }
   | { readonly kind: "workflow-run"; readonly environmentId: string; readonly runId: string }
@@ -246,9 +248,10 @@ export function parseAppLink(href: string): AppLink | null {
 
   switch (segments[0]) {
     case undefined:
-    // The bot pages are gone; their old links open the list.
-    case "bots":
       return { kind: "chats" };
+    // The bot pages are gone.
+    case "bots":
+      return { kind: "home" };
     case "new": {
       if (segments.length !== 1 && !(segments.length === 2 && segments[1] === "project")) {
         return null;

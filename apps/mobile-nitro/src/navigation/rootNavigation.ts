@@ -408,6 +408,15 @@ export function openAppLink(link: AppLink): void {
     case "chats":
       container.navigate("Tabs", { screen: hasTab("Chats") ? "Chats" : "SettingsTab" });
       return;
+    case "home": {
+      // App's launch tab: Chats, or the first visible tab when Chats is hidden.
+      const home = hasTab("Chats") ? "Chats" : tabsState()?.routes[0]?.name;
+      if (home === undefined) return;
+      container.navigate("Tabs", { screen: home as keyof TabRoutes });
+      const stack = stackOf(home as keyof TabRoutes);
+      if (stack !== undefined) container.dispatch({ type: "POP_TO_TOP", target: stack.key });
+      return;
+    }
     case "usage":
       if (hasTab("UsageTab")) {
         container.navigate("Tabs", { screen: "UsageTab" });
