@@ -9,7 +9,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { isPathWithinRoot } from "./claudeSafetyFloor.mjs";
-import { getFsErrorCode } from "./workflowRoomLog.ts";
+import { getFsErrorCode } from "./workflowLogFields.ts";
 import { resolveReviewCheckProvenance, type WorkflowStepAuditRecord } from "./workflowStepAudit.ts";
 
 const decodeReviewCardOption = Schema.decodeUnknownOption(WorkflowReviewCardData);
@@ -85,7 +85,7 @@ const assertNearestAncestorIsDir = async (targetPath: string, stopAt?: string): 
   }
 };
 
-export const hashFileStreaming = (filePath: string): Promise<string> =>
+const hashFileStreaming = (filePath: string): Promise<string> =>
   new Promise((resolve, reject) => {
     const fileHash = NodeCrypto.createHash("sha256");
     const stream = NodeFS.createReadStream(filePath, { highWaterMark: HASH_CHUNK_BYTES });
@@ -94,7 +94,7 @@ export const hashFileStreaming = (filePath: string): Promise<string> =>
     stream.on("end", () => resolve(fileHash.digest("hex")));
   });
 
-export const canonRel = (p: string) =>
+const canonRel = (p: string) =>
   NodePath.posix.normalize(p.replaceAll("\\", "/")).replace(/\/+$/u, "");
 
 const feedRecord = (hash: NodeCrypto.Hash, ...parts: ReadonlyArray<string>): void => {
@@ -109,7 +109,7 @@ export type ReviewCoverage = Pick<WorkflowReviewCardData, "projectRoot" | "pinne
   readonly items: ReadonlyArray<Pick<WorkflowReviewItem, "path" | "targetPath">>;
 };
 
-export const computeDigestAsync = async (review: ReviewCoverage): Promise<string> => {
+const computeDigestAsync = async (review: ReviewCoverage): Promise<string> => {
   const hash = NodeCrypto.createHash("sha256");
   const rootRaw = review.projectRoot.trim();
   const realRoot = rootRaw ? await tryRealpath(rootRaw) : null;

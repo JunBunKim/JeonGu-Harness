@@ -406,9 +406,7 @@ export class WorkflowStore extends Context.Service<
       status: "running" | "waiting" | "paused",
     ) => Effect.Effect<ReadonlyArray<RunRow>>;
     /** What each run that has not ended is a run of, with no limit. */
-    readonly unfinished: Effect.Effect<
-      ReadonlyArray<Pick<RunRow, "workflow" | "version" | "engine_tag">>
-    >;
+    readonly unfinished: Effect.Effect<ReadonlyArray<Pick<RunRow, "workflow" | "version">>>;
     /** Whether a signal with this id already woke a wait. */
     readonly signalSeen: (signalId: string) => Effect.Effect<boolean>;
     /** Counts one more arrival at `name` in this run and returns the count. */
@@ -1533,8 +1531,8 @@ export const make = Effect.gen(function* () {
       CROSS JOIN workflow_runs p ON p.run_id = c.parent_run_id
       WHERE c.ended_at IS NULL AND p.status = 'cancelled'
     `.pipe(Effect.orDie),
-    unfinished: sql<Pick<RunRow, "workflow" | "version" | "engine_tag">>`
-      SELECT workflow, version, engine_tag FROM workflow_runs WHERE ended_at IS NULL
+    unfinished: sql<Pick<RunRow, "workflow" | "version">>`
+      SELECT workflow, version FROM workflow_runs WHERE ended_at IS NULL
     `.pipe(Effect.orDie),
     everyRun: Effect.fn("WorkflowStore.everyRun")(function* (status) {
       return yield* sql<RunRow>`SELECT * FROM workflow_runs WHERE status = ${status}`.pipe(

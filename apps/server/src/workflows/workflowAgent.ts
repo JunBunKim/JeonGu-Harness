@@ -17,7 +17,7 @@ import {
 } from "../jeongu/workflowReview.ts";
 import { computeRolePolicyEnforcementTier } from "../jeongu/workflowRolePolicy.ts";
 import type { WorkflowStepAuditRecord } from "../jeongu/workflowStepAudit.ts";
-import { boundLogId, getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
+import { boundLogId, getFsErrorCode } from "../jeongu/workflowLogFields.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import { computePauseAwareDeadline, OPEN_WAIT_RECHECK_MS } from "./humanWaitBudget.ts";
 import { stepReferences } from "./runReferences.ts";

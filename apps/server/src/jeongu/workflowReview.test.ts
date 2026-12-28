@@ -373,11 +373,11 @@ describe("workflowReview", () => {
         );
         assert.strictEqual(
           text({
-            _tag: "RoomDomainError",
-            problem: "Could not read room log.",
+            _tag: "WorkflowInputError",
+            problem: "Could not read the run.",
             cause: new Error("RAW_SQL_LEAK"),
           }),
-          "Could not read room log.",
+          "Could not read the run.",
         );
       }).pipe(
         Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),

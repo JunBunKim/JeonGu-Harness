@@ -12,7 +12,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -30,9 +29,6 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
-import { type BuiltInWorkflow, builtInWorkflows, startBuiltIn } from "./builtIn.ts";
-import { every, webhook } from "./triggers.ts";
-import { wait, workflow } from "./workflow.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
@@ -122,7 +118,6 @@ const setup = Effect.fn("setup")(function* (
     readonly wrap?: (fileSystem: FileSystem.FileSystem) => FileSystem.FileSystem;
     readonly agents?: WorkflowAgents["Service"];
     readonly store?: typeof WorkflowStore.layer;
-    readonly builtIns?: ReadonlyArray<BuiltInWorkflow>;
   } = {},
 ) {
   const { fileSystem, path, home, directory, at } = yield* makeFolder();
@@ -154,7 +149,6 @@ const setup = Effect.fn("setup")(function* (
     ),
     directory,
     Effect.succeed(true),
-    options.builtIns,
   ).pipe(
     Effect.provideService(ProjectStore.ProjectStoreV2, {
       // The real rows hold bits, which the engine's setting for reading integers would break.
@@ -809,31 +803,10 @@ it.effect(
 );
 
 const Live = Workflows.Workflows;
-/** A built-in workflow that waits to be let go, then says its version. */
-const makeShipped = () => {
-  const onEnd = () => Effect.suspend(() => shipped.cleanup);
-  const definition = (version: number) => ({
-    ...workflow("shipped", { version, payload: Schema.Struct({}), onEnd }, () =>
-      wait("go", { returns: Schema.String }).pipe(
-        Effect.map((said) => `${Option.getOrNull(said)} on ${version}`),
-      ),
-    ),
-    triggers: [every("1 minute"), webhook("in")],
-  });
-  const shipped = {
-    name: "shipped",
-    cleansUp: [1, 2],
-    cleanup: Effect.void as Effect.Effect<unknown>,
-    versions: [1],
-    loads: 0,
-    load: async () => (shipped.loads++, shipped.versions.map(definition)),
-  };
-  return shipped;
-};
-const defines = (name: string, version: number) =>
-  `T3.workflow(${JSON.stringify(name)}, { version: ${version}, payload: Schema.Struct({}) }, () => Effect.void);\n`;
+const defines = (name: string, version: number, triggers = "") =>
+  `T3.workflow(${JSON.stringify(name)}, { version: ${version}, payload: Schema.Any, triggers: [${triggers}] }, () => Effect.void);\n`;
 /** Two that look like bot teams, one of them a project's, and two that start the one they are told. */
-const teams = `${defines("site-team", 1)}${defines("other-team", 1)}
+const teams = `${defines("site-team", 1, 'T3.webhook("in")')}${defines("other-team", 1)}
 const told = { version: 1, payload: Schema.Struct({ name: Schema.String }) };
 T3.workflow("starts", told, ({ name }) =>
   T3.step("start", { returns: Schema.Json, retry: { times: 0 } }, T3.start({ name, version: 1 }, {}, { key: "s" })));
@@ -846,192 +819,173 @@ const ticking = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   );
 const until = (runId: string, status: string) =>
   Live.use((live) => live.waitFor(runId, (run) => run.status === status));
-const waiting = <E, R>(started: Effect.Effect<{ readonly runId: string }, E, R>) =>
-  Effect.tap(started, ({ runId }) => until(runId, "waiting"));
-const letGo = (runId: string) =>
-  Live.use((live) => live.signal({ runId, wait: "go" }, "let go", { id: runId }));
 
-it.effect("only the app starts a built-in, no file replaces it, and no old bot team starts", () =>
+it.effect("no old bot team starts, and nothing defines or starts the bot job, whoever asks", () =>
   Effect.gen(function* () {
     const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
-    const shipped = makeShipped();
     const { fileSystem, at, runtime } = yield* setup({
       wrap: (fileSystem) => ({ ...fileSystem, watch: toldBy(changed) }),
-      builtIns: [shipped, ...builtInWorkflows],
     });
-    yield* fileSystem.writeFileString(at("early.ts"), defines("shipped", 9));
-    yield* fileSystem.writeFileString(at("broken.ts"), "T3.workflow(");
+    const job = "jeongu-bot-mission";
+    // On a schedule and a webhook of its own, so a file that got in would also start itself.
+    const taking = defines(job, 9, 'T3.every("1 minute"), T3.webhook("in")');
+    yield* fileSystem.writeFileString(at("early.ts"), taking);
     yield* fileSystem.writeFileString(at("teams.ts"), teams);
-    const built = "shipped is built into JeonGu";
-    const only = `${built}, and only JeonGu itself starts it.`;
-    const team = "site-team is an old bot team script, and JeonGu no longer starts those.";
     yield* Effect.gen(function* () {
       const workflows = yield* Live;
       const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
-      const problems = Effect.map(definitions.read, ({ files }) =>
-        files.flatMap(({ name, problems, workflows }) =>
-          problems.map(({ message }) => `${name} ${workflows.length} ${message.includes(built)}`),
-        ),
-      );
-      const refuses = Effect.fnUntraced(function* (name: string, why: string, key = name) {
+      const refuses = Effect.fnUntraced(function* (name: string, why: string) {
         const start = workflows.start(name, {}, { idempotencyKey: "k" });
         assert.equal((yield* Effect.flip(start)).message, why);
         for (const caller of ["starts", "invokes"]) {
-          const { runId } = yield* workflows.start(caller, { name }, { idempotencyKey: key });
+          const { runId } = yield* workflows.start(caller, { name }, { idempotencyKey: name });
           assert.include((yield* until(runId, "paused")).detail ?? "", why);
         }
       });
-      const taken = ["broken.ts 0 false", "early.ts 0 true"];
-      assert.deepStrictEqual(yield* problems, taken);
-      yield* refuses("shipped", only);
-      assert.equal(shipped.loads, 0);
-      yield* refuses("jeongu-bot-mission", only.replaceAll("shipped", "jeongu-bot-mission"));
+      const team = "site-team is an old bot team script, and JeonGu no longer starts those.";
       yield* refuses("site-team", team);
-      const other = yield* workflows.start("other-team", {}, { idempotencyKey: "k" });
-      yield* until(other.runId, "completed");
-      const { runId } = yield* waiting(
-        startBuiltIn(workflows, shipped, {}, { idempotencyKey: "k" }),
+      yield* refuses(job, `${job} was the bot job, and JeonGu no longer has bots.`);
+
+      const hooks = yield* workflows.hooks;
+      assert.deepEqual(
+        hooks.map(({ workflow }) => workflow),
+        ["site-team"],
       );
-      assert.equal(shipped.loads, 1);
-      yield* refuses("shipped", only, "once it runs");
-      const [, , , hookId = "", token = ""] = (yield* workflows.hooks)[0]?.path.split("/") ?? [];
-      const request = { method: "POST", headers: {}, query: "", body: "" };
+      const [, , , hookId = "", token = ""] = hooks[0]?.path.split("/") ?? [];
+      const request = { method: "POST", headers: {}, query: "", body: "{}" };
       const posted = workflows.deliver({ hookId, token, request });
-      assert.equal((yield* Effect.flip(posted)).message, only);
-      const saved = yield* definitions.save("late.ts", defines("shipped", 2));
-      assert.include(saved.problems[0]?.message ?? "", built);
-      yield* fileSystem.writeFileString(at("late.ts"), defines("shipped", 1));
+      assert.equal((yield* Effect.flip(posted)).message, team);
+
+      const saved = yield* definitions.save("late.ts", taking);
+      assert.isFalse(saved.changed);
+      yield* fileSystem.writeFileString(at("late.ts"), taking);
       yield* Queue.offer(changed, { _tag: "Create", path: at("late.ts") });
       yield* waitForProblem(workflows, (text) => text?.includes("late.ts") === true);
-      assert.deepStrictEqual(yield* problems, [...taken, "late.ts 0 true"]);
-      // The schedule was due many times over by now, and none of it started a run.
-      yield* TestClock.adjust("5 minutes");
-      yield* workflows.sweep;
-      yield* letGo(runId);
-      assert.equal((yield* until(runId, "completed")).result, "let go on 1");
-      const runs = (yield* workflows.list()).filter((row) => row.workflow === "shipped");
-      assert.deepEqual([runs.length, runs[0]?.runId], [1, runId]);
-    }).pipe(Effect.provide(runtime), ticking);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
-);
-
-it.effect("a built-in's runs wait for their own version, finish, and are never a file's", () =>
-  Effect.gen(function* () {
-    const shipped = makeShipped();
-    const builtIns: Array<BuiltInWorkflow> = [];
-    const { fileSystem, at, runtime } = yield* setup({ builtIns });
-    /** Runs it on the server started anew, with these versions in it. */
-    const on = (versions: Array<number>) => {
-      Object.assign(shipped, { versions, loads: 0 });
-      return <A, E, R>(use: Effect.Effect<A, E, R>) => use.pipe(Effect.provide(runtime), ticking);
-    };
-    const start = (key: string) =>
-      Live.use((live) => startBuiltIn(live, shipped, {}, { idempotencyKey: key })).pipe(waiting);
-    const get = (runId: string) => Live.use((live) => live.get(runId));
-    // A file had the name before the app did, and left a run of the same version.
-    yield* fileSystem.writeFileString(at("shipped.ts"), hold.replace("hold", "shipped"));
-    const file = yield* Live.use((live) =>
-      live.start("shipped", {}, { idempotencyKey: "file" }),
-    ).pipe(waiting, on([]));
-    builtIns.push(shipped);
-    const old = yield* Effect.gen(function* () {
-      assert.equal(shipped.loads, 0);
-      const run = yield* start("old");
-      assert.include((yield* Effect.flip(start("file"))).message, "a workflow file named shipped");
-      yield* letGo(file.runId);
-      return run;
-    }).pipe(on([1]));
-    yield* Effect.gen(function* () {
-      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
-      const { run } = yield* get(old.runId);
-      const why = "version 1 of shipped, which this JeonGu does not have";
-      assert.deepStrictEqual([run.status, run.detail, run.retired], ["waiting", why, true]);
-      // Other files change and other runs go on as if it were not there.
-      const taken = { changed: true, problems: [] };
-      assert.deepStrictEqual(yield* definitions.save("other.ts", defines("other", 1)), taken);
-      assert.deepStrictEqual(yield* definitions.remove("other.ts"), taken);
-      const fresh = yield* start("fresh");
-      yield* letGo(fresh.runId);
-      assert.equal((yield* until(fresh.runId, "completed")).result, "let go on 2");
-      // Let go while its version is missing, for longer than the engine gives one to turn up.
-      assert.equal(yield* letGo(old.runId), "delivered");
-      yield* TestClock.adjust("10 minutes");
-      assert.equal((yield* get(old.runId)).run.status, "waiting");
-    }).pipe(on([2]));
-    const gone = yield* Effect.gen(function* () {
-      assert.equal((yield* until(old.runId, "completed")).result, "let go on 1");
-      // The file's run was let go too, and there is a version 1, but not its own.
-      const { run } = yield* get(file.runId);
-      assert.deepStrictEqual([run.status, run.retired], ["waiting", true]);
-      const cancelled = yield* start("gone");
-      shipped.cleanup = Effect.never;
-      yield* Live.use((live) => live.cancel(cancelled.runId));
-      return cancelled;
-    }).pipe(on([1, 2]));
-    // Its cleanup was cut off. That alone loads the built-in, beside a file that only looks like a
-    // workflow and stops the engine. Once the cleanup is done, nothing does.
-    const odd = `{ name: "odd", version: 1, body() {}, triggers: [], resumeAfter: [], asks: {} }`;
-    yield* fileSystem.writeFileString(at("odd.ts"), `export default ${odd};\n`);
-    shipped.cleanup = Effect.void;
-    yield* Live.use((live) =>
-      Stream.filter(live.watch, ({ runs }) =>
-        runs.some((run) => run.runId === gone.runId && run.progress?.step?.status === "completed"),
-      ).pipe(Stream.runHead),
-    ).pipe(on([1, 2]));
-    assert.equal(shipped.loads, 1);
-    yield* Live.pipe(on([1, 2]));
-    assert.equal(shipped.loads, 0);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
-);
-
-it.effect("a run of a built-in this server does not have holds back no file", () =>
-  Effect.gen(function* () {
-    const shipped = makeShipped();
-    const builtIns: Array<BuiltInWorkflow> = [shipped];
-    const { runtime } = yield* setup({ builtIns });
-    const { runId } = yield* Live.use((live) =>
-      startBuiltIn(live, shipped, {}, { idempotencyKey: "k" }),
-    ).pipe(waiting, Effect.provide(runtime), ticking);
-    // An app without it, such as an older one, is started on the same database.
-    builtIns.pop();
-    yield* Effect.gen(function* () {
-      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
-      const taken = { changed: true, problems: [] };
-      assert.deepStrictEqual(yield* definitions.save("other.ts", defines("other", 1)), taken);
-      assert.deepStrictEqual(yield* definitions.remove("other.ts"), taken);
-      assert.isNull((yield* definitions.read).problem);
-      // Nor is it handed to a file that takes its name here and starts one under its key.
-      assert.deepStrictEqual(yield* definitions.save("shipped.ts", defines("shipped", 1)), taken);
-      const start = Live.use((live) => live.start("shipped", {}, { idempotencyKey: "k" }));
-      assert.include((yield* Effect.flip(start)).message, "a built-in workflow named shipped");
-      const { run } = yield* Live.use((live) => live.get(runId));
-      const why = "version 1 of shipped, which this JeonGu does not have";
-      assert.deepStrictEqual([run.status, run.detail, run.retired], ["waiting", why, true]);
-    }).pipe(Effect.provide(runtime), ticking);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
-);
-
-it.effect("a built-in that defines a workflow of another name is not loaded", () =>
-  Effect.gen(function* () {
-    // Listed as `mission`, so only that name is kept to the app, but what it loads is `shipped`.
-    const mission = { ...makeShipped(), name: "mission" };
-    const { runtime } = yield* setup({ builtIns: [mission] });
-    yield* Effect.gen(function* () {
-      const live = yield* Live;
-      const outcome = Effect.match({
-        onFailure: (error: Workflows.WorkflowError) => error.message,
-        onSuccess: () => "started",
-      });
-      const key = { idempotencyKey: "k" };
-      const byApp = yield* outcome(startBuiltIn(live, mission, {}, key));
-      const byAnyone = yield* outcome(live.start("shipped", {}, key));
-      assert.deepStrictEqual(
-        [byApp, byAnyone],
+      const { files } = yield* definitions.read;
+      const claimed = `${job} was the bot job, so no file can define it. Give this workflow another name.`;
+      assert.deepEqual(
+        files.flatMap(({ name, problems, workflows }) =>
+          problems.map(({ message }) => [name, workflows.length, message]),
+        ),
         [
-          "mission could not be loaded: it defines shipped, a name not kept to the app.",
-          "No workflow named shipped is registered.",
+          ["early.ts", 0, claimed],
+          ["late.ts", 0, claimed],
         ],
       );
+
+      const other = yield* workflows.start("other-team", {}, { idempotencyKey: "k" });
+      yield* until(other.runId, "completed");
+      yield* TestClock.adjust("5 minutes");
+      yield* workflows.sweep;
+      const names = new Set((yield* workflows.list()).map((run) => run.workflow));
+      assert.deepEqual([...names].toSorted(), ["invokes", "other-team", "starts"]);
+    }).pipe(Effect.provide(runtime), ticking);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("the bot job's old runs stay readable and hold back no file", () =>
+  Effect.gen(function* () {
+    const job = {
+      workflow: "jeongu-bot-mission",
+      version: 1,
+      // The tag the job's own runs were stored under. No file's run ends in it.
+      engineTag: "jeongu-bot-mission@1/built-in",
+      input: { prompt: "Write the post" },
+      reservedTags: ["project:/work/site", "room:/work/site"],
+    };
+    let seeded = false;
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.tap(WorkflowStore.make, (kept) =>
+        Effect.gen(function* () {
+          if (seeded) return;
+          seeded = true;
+          yield* kept.runStarted({ ...job, runId: "ended", idempotencyKey: "room:site:1" });
+          yield* kept.stepStarted("ended", "maker-r1", "agent");
+          yield* kept.stepResult("ended", "maker-r1", { summary: "A draft" });
+          yield* kept.stepEnded("ended", "maker-r1", "completed", null);
+          yield* kept.runEnded("ended", "completed", null, { delivered: ["posts/a.md"] });
+          // None is left like this in jbk's data. One could be, on a computer updated mid-job.
+          yield* kept.runStarted({ ...job, runId: "open", idempotencyKey: "room:site:2" });
+        }),
+      ),
+    );
+    const { fileSystem, at, runtime } = yield* setup({ store });
+    yield* fileSystem.remove(at("hold.ts"));
+    yield* Effect.gen(function* () {
+      const workflows = yield* Live;
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const taken = { changed: true, problems: [] };
+      assert.deepEqual(yield* definitions.save("other.ts", defines("other", 1)), taken);
+      assert.deepEqual(yield* definitions.remove("other.ts"), taken);
+      assert.isNull((yield* definitions.read).problem);
+
+      const listed = yield* workflows.list();
+      assert.sameMembers(
+        listed.map(({ runId }) => runId),
+        ["ended", "open"],
+      );
+      const { run, steps } = yield* workflows.get("ended");
+      assert.deepInclude(run, {
+        workflow: job.workflow,
+        status: "completed",
+        result: { delivered: ["posts/a.md"] },
+        tags: job.reservedTags,
+        promptSummary: "Write the post",
+        retired: false,
+      });
+      assert.deepEqual(
+        steps.map(({ name, status, result }) => [name, status, result]),
+        [["maker-r1", "completed", { summary: "A draft" }]],
+      );
+      const { run: open } = yield* workflows.get("open");
+      assert.deepEqual(
+        [open.status, open.detail, open.retired],
+        ["waiting", "the bot job, which JeonGu no longer has", true],
+      );
+      const [snapshot] = yield* Workflows.wholeLists(workflows.watch).pipe(
+        Stream.take(1),
+        Stream.runCollect,
+      );
+      assert.deepEqual(snapshot?.workflows, []);
+      yield* workflows.cancel("open");
+      assert.equal((yield* workflows.get("open")).run.status, "cancelled");
+    }).pipe(Effect.provide(runtime), ticking);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a file that still asks for a bot helper says so, and the other files run", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime } = yield* setup();
+    const gone = (name: string) =>
+      `T3.${name} was for bots, which JeonGu no longer has. Take it out of this file.`;
+    // The way the generated team scripts took their helpers.
+    yield* fileSystem.writeFileString(
+      at("old.ts"),
+      `const { workflow, agent } = T3;\nconst { runGatedCritic } = T3;\n${defines("old", 1)}`,
+    );
+    yield* fileSystem.writeFileString(
+      at("late.ts"),
+      `T3.workflow("late", { version: 1, payload: Schema.Any }, () => T3.archiveRejectedStagingRun({}));\n`,
+    );
+    yield* fileSystem.writeFileString(at("greet.ts"), greet("hello"));
+    yield* Effect.gen(function* () {
+      const workflows = yield* Live;
+      const { files } = yield* (yield* WorkflowRuntime.WorkflowDefinitions).read;
+      assert.deepEqual(
+        files.map(({ name, workflows, problems }) => [name, workflows, problems]),
+        [
+          ["greet.ts", ["greet@1"], []],
+          ["hold.ts", ["hold@1"], []],
+          ["late.ts", ["late@1"], []],
+          ["old.ts", [], [{ message: gone("runGatedCritic"), file: "old.ts", line: 2 }]],
+        ],
+      );
+      const greeted = yield* workflows.start("greet", {}, { idempotencyKey: "g" });
+      assert.equal((yield* until(greeted.runId, "completed")).result, "hello");
+      const late = yield* workflows.start("late", {}, { idempotencyKey: "l" });
+      const paused = yield* until(late.runId, "paused");
+      assert.include(paused.detail ?? "", gone("archiveRejectedStagingRun"));
     }).pipe(Effect.provide(runtime), ticking);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
