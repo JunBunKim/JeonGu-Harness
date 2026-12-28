@@ -272,7 +272,7 @@ export function TelemetrySettings() {
               : m(TIER_DESCRIPTIONS[tier])}{" "}
           {limit === undefined || limitedBy === undefined ? null : (
             <>
-              {gt`${{ source: limitedBy }} limits this computer to ${{ level: m(TIER_LABELS[limit]) }}. To use a higher level, clear it and restart T3 Code.`}{" "}
+              {gt`${{ source: limitedBy }} limits this computer to ${{ level: m(TIER_LABELS[limit]) }}. To use a higher level, clear it and restart JeonGu.`}{" "}
             </>
           )}
           <a

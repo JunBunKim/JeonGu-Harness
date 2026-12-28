@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the dev icon middleware runs outside the Effect runtime.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeZlib from "node:zlib";
 
 import react from "@vitejs/plugin-react";
@@ -14,6 +16,7 @@ import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { cliTestFiles } from "../../scripts/lib/cli-test-files";
+import { resolveWebIconOverrides } from "../../scripts/lib/brand-assets";
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { testWorkerLimit } from "../../packages/shared/src/testing/workerLimit";
@@ -379,6 +382,32 @@ function bundledDevStableNamesPlugin(): Plugin {
   };
 }
 
+// public/ holds the upstream development icons that icons:check verifies; builds overwrite them.
+function jeonguDevIconsPlugin(): Plugin {
+  const icons = new Map(
+    resolveWebIconOverrides("jeongu", "").map((icon) => [
+      icon.targetRelativePath,
+      new URL(`../../${icon.sourceRelativePath}`, import.meta.url),
+    ]),
+  );
+  return {
+    name: "t3code:jeongu-dev-icons",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = req.url?.split("?", 1)[0] ?? "";
+        const file = icons.get(pathname);
+        if (!file) return next();
+        NodeFSP.readFile(file).then((body) => {
+          res.setHeader("Cache-Control", "no-cache");
+          res.setHeader("Content-Type", pathname.endsWith(".ico") ? "image/x-icon" : "image/png");
+          res.end(body);
+        }, next);
+      });
+    },
+  };
+}
+
 // Stamps index.html's title with the name branding.ts resolves once the app
 // loads, so a tab opens on the right channel instead of flashing another's.
 // Desktop swaps in its injected branding from an inline script in index.html.
@@ -395,7 +424,7 @@ function bootstrapTitlePlugin(): Plugin {
         hostedAppChannel: configuredHostedAppChannel,
         development,
       });
-      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
+      const title = formatAppDisplayName({ baseName: "JeonGu", stageLabel });
       return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
     },
   };
@@ -437,6 +466,7 @@ export default defineConfig(({ command, mode }) => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       bootstrapTitlePlugin(),
+      jeonguDevIconsPlugin(),
       devCompressionPlugin(),
       desktopFrontendPlugin(),
       chunkCycleGuardPlugin(),
