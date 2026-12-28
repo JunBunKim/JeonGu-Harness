@@ -1923,7 +1923,7 @@ export const checkDraftText: (
     return blocked(
       "REVIEW_REJECTED",
       `BLOCKED: REVIEW_REJECTED ${DASH} Review(s) ${ids(cls.rejected).join(",")} returned VERDICT: REJECT. ` +
-        "Save the revision as a new draft and run Round 2 with `delegate_task` (`proposalReview.priorDraftPath` = the reviewed draft), or add `## Split positions` after Round 2.",
+        "Save the revision as a new draft and run Round 2 with `delegate_task` (`proposalReview.priorDraftPath` = the reviewed draft), or include `## Split positions` citing the prior draft's full SHA-256 before running Round 2.",
       cls.rejected,
     );
   }
