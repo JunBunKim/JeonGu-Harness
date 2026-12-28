@@ -556,6 +556,12 @@ function execGitRo(
   });
 }
 
+/** Git's own word for it: a failed `rev-parse HEAD` can also be a timeout or an unreadable repository. */
+export const hasNoCommits = (cwd: string) =>
+  execGitRo(cwd, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"]).pipe(
+    Effect.map(({ code, stdout }) => code === 0 && stdout.startsWith("# branch.oid (initial)\n")),
+  );
+
 export interface PreReviewScript {
   readonly id: string;
   readonly name: string;
@@ -772,7 +778,9 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
   ]);
   const headShaResolved = headRes.stdout.trim();
   if (headRes.code !== 0 || headShaResolved.length === 0) {
-    return yield* invalidRequest("Repository HEAD has no commits yet.");
+    return yield* invalidRequest(
+      'Repository HEAD has no commits yet. Send this review as `task` with `role: "review"`.',
+    );
   }
 
   const baseRes = yield* execGitRo(toplevelRealPath, [

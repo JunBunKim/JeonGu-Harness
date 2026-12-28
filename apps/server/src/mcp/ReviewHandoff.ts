@@ -34,6 +34,7 @@ import {
   reviewRoundRefusal,
   transferMismatch,
 } from "../jeongu/reviewTransfer.ts";
+import { standingTask, tasksByChild } from "../jeongu/reviewRounds.ts";
 import { parseVerdict } from "../orchestration-v2/ProposalGate.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -199,21 +200,18 @@ const make = Effect.gen(function* () {
         transfers.set(past.id, past);
         holders.add(past.originThreadId).add(past.fromThreadId).add(past.toThreadId);
       }
-      for (const task of yield* readTasks(holder)) {
-        if (task.origin !== "app_owned" || task.childThreadId === null) continue;
-        const brief = readServerReviewBrief(task.prompt);
-        if (brief === undefined || !(yield* overlaps(brief))) continue;
-        const active = isOrchestrationV2WorkActive(task.status);
-        const verdict = parseVerdict(task.result);
+      for (const tasks of tasksByChild(holder, yield* readTasks(holder)).values()) {
+        const brief = tasks.map(({ prompt }) => readServerReviewBrief(prompt)).find(Boolean);
         // An interrupted reviewer that gave no verdict spends no round.
-        if (!active && task.status !== "completed" && verdict === null) continue;
+        const standing = standingTask(tasks);
+        if (brief === undefined || !standing?.childThreadId || !(yield* overlaps(brief))) continue;
         attempts.push({
-          reviewThreadId: task.childThreadId,
+          reviewThreadId: standing.childThreadId,
           sameSlice: brief.baseSha === review.baseSha && isSameSlice(brief, review),
           round: brief.round,
           headSha: brief.headSha,
-          active,
-          verdict,
+          active: isOrchestrationV2WorkActive(standing.status),
+          verdict: parseVerdict(standing.result),
         });
       }
     }

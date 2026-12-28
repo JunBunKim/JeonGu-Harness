@@ -200,10 +200,12 @@ import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import {
   containsReservedBriefSourceHeader,
   containsReservedPreReviewHeader,
+  hasNoCommits,
 } from "./gitReviewBrief.ts";
 import { assembleProposalReviewBrief } from "./proposalReviewBrief.ts";
 import * as ReviewHandoff from "./ReviewHandoff.ts";
 import {
+  asPlainReview,
   interactionModeRank,
   refuseAgentModePick,
   resolveInteractionMode,
@@ -232,19 +234,12 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import { prepareCheck } from "../peer/automaticDelegation.ts";
 import { InspectTest, verifyCheckout, verifyRevision } from "../peer/checkCapacity.ts";
 
-const HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE =
-  /^[ \t]*(?:PROPOSAL_SHA256|PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
-
 /** What a server-assembled `gitReview` brief had its reviewer read. */
 function reviewedCommit(prompt: string) {
   if (!containsReservedBriefSourceHeader(prompt)) return undefined;
   const worktree = /^WORKTREE: (.+)$/mu.exec(prompt)?.[1];
   const headSha = /^HEAD_SHA: ([0-9a-f]{40,64})$/mu.exec(prompt)?.[1];
   return worktree === undefined || headSha === undefined ? undefined : { worktree, headSha };
-}
-
-function isHashBoundProposalReviewTask(task: string): boolean {
-  return HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE.test(task.replace(/^\ufeff+/u, ""));
 }
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -3943,6 +3938,7 @@ const make = Effect.gen(function* () {
       }
       let dispatchedTask: string;
       let admitReview: ReviewHandoff.PreparedReview["admit"] = (dispatch) => dispatch;
+      const plainReview = asPlainReview(input);
       if (input.gitReview !== undefined) {
         if (isRetryOfAcceptedDelegation) {
           dispatchedTask = "";
@@ -4003,11 +3999,8 @@ const make = Effect.gen(function* () {
           dispatchedTask = localTaskPrompt({ task: brief, role: "review" });
         }
       } else {
-        if (
-          !isRetryOfAcceptedDelegation &&
-          input.role === "review" &&
-          !isHashBoundProposalReviewTask(input.task!)
-        ) {
+        if (!isRetryOfAcceptedDelegation && plainReview !== undefined) {
+          const cwd = yield* parentWorkspaceCwd(parent);
           const isGitWorkspace =
             !(yield* threadLaunch.isNonGitProject(parent.thread.projectId)) ||
             (parent.thread.worktreePath !== null &&
@@ -4017,16 +4010,16 @@ const make = Effect.gen(function* () {
                   Effect.as(true),
                   Effect.orElseSucceed(() => false),
                 )));
-          if (isGitWorkspace) {
+          if (isGitWorkspace && !(cwd !== undefined && (yield* hasNoCommits(cwd)))) {
             return yield* failure(
               "invalid_request",
-              'Git workspace reviews (`role: "review"`) require structured `gitReview` instead of freeform `task` (only proposal/packet reviews with a `PROPOSAL_SHA256:`, `PACKET_SHA256:`, or `FINISH_LINE_SHA256:` header may use `task`).',
+              'Git workspace reviews (`role: "review"`, or any task that asks for an ACCEPT or REJECT verdict) require structured `gitReview`, or `proposalReview` for a draft, instead of freeform `task`.',
             );
           }
         }
-        dispatchedTask = localTaskPrompt({ task: input.task!, role: input.role });
+        dispatchedTask = localTaskPrompt(plainReview ?? { task: input.task!, role: input.role });
       }
-      const effectiveRole = kind === "task" ? input.role : "review";
+      const effectiveRole = kind === "task" && plainReview === undefined ? input.role : "review";
       const parentNodeId = parentRun.rootNodeId;
       if (input.repositoryCheck) yield* verifyLocalCheckout;
       // The command commits the child's preparing run, which only this call
@@ -4069,10 +4062,12 @@ const make = Effect.gen(function* () {
                 ? error
                 : error._tag === "ThreadManagementProviderInstanceDisabledError"
                   ? threadManagementFailure(error)
-                  : failure(
-                      "orchestration_error",
-                      `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                    ),
+                  : error._tag === "OrchestratorReviewLimitError"
+                    ? failure("invalid_request", error.message)
+                    : failure(
+                        "orchestration_error",
+                        `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                      ),
             ),
           );
           const taskEvent = result.storedEvents.find(
@@ -4960,7 +4955,8 @@ const make = Effect.gen(function* () {
             isThreadManagementError(error)
               ? threadManagementFailure(error)
               : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-                  error._tag === "OrchestratorSubagentThreadReadOnlyError"
+                  error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
+                  error._tag === "OrchestratorReviewLimitError"
                 ? failure("thread_not_sendable", error.message)
                 : failure(
                     "orchestration_error",

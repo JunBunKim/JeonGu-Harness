@@ -11,7 +11,7 @@ import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/session
 import { SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
-import { reviewIdentityText } from "../orchestration-v2/ProposalGate.ts";
+import { normalizeText, reviewIdentityText } from "../orchestration-v2/ProposalGate.ts";
 
 /** How much a runtime mode allows, narrowest first. */
 export function runtimeModeRank(mode: RuntimeMode): number {
@@ -164,6 +164,41 @@ export function taskPrompt(
 const PROPOSAL_REVIEW_HEADER_RE = /^[ \t]*PROPOSAL_SHA256:[ \t]*[0-9a-f]{64}[ \t]*$/imu;
 const BUILD_REVIEW_HEADER_RE =
   /^[ \t]*(?:PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
+
+/** Ends every review sent as plain text, which is how `reviewRounds` finds it again. */
+export const PLAIN_REVIEW_FORMAT = `Decision format: end, after a blank line and outside any code fence, with exactly one of these lines:
+VERDICT: ACCEPT
+VERDICT: ACCEPT WITH CHANGES
+VERDICT: REJECT`;
+
+/** An "or" within the phrase, or a slash or bar that directly joins the two words. */
+const choiceOf = (first: string, second: string) =>
+  `\\b${first}\\b(?:[^.\\n]{0,60}\\b(?:or|Or|OR)\\b[^.\\n]{0,20}|[\\s*_\`"']{0,6}[/|][\\s*_\`"']{0,6})\\b${second}\\b`;
+const VERDICT_CHOICE_RE = new RegExp(
+  `${choiceOf("ACCEPT", "REJECT")}|${choiceOf("REJECT", "ACCEPT")}`,
+  "u",
+);
+
+/** Offers both answers as a choice or on lines of their own. Naming them, as in a test, does not. */
+const asksForVerdict = (task: string) =>
+  VERDICT_CHOICE_RE.test(task) ||
+  (/^\W*(?:VERDICT:)?\W*ACCEPT\b/mu.test(task) && /^\W*(?:VERDICT:)?\W*REJECT\b/mu.test(task));
+
+/**
+ * A task that asks for a verdict is a review, whatever role its caller gave it. Work on a gate
+ * quotes the same words, so `implementation` is exempt. A hash-bound brief has a gate of its own.
+ */
+export function asPlainReview(input: Pick<OrchestratorMcpDelegateTaskInput, "role" | "task">) {
+  if (input.task === undefined || input.role === "implementation") return undefined;
+  const task = normalizeText(input.task);
+  if (
+    PROPOSAL_REVIEW_HEADER_RE.test(task) ||
+    BUILD_REVIEW_HEADER_RE.test(task) ||
+    (input.role !== "review" && !asksForVerdict(task))
+  )
+    return undefined;
+  return { role: "review" as const, task: `${task}\n\n${PLAIN_REVIEW_FORMAT}` };
+}
 
 /** Blind-tested wording; `ProposalGate` reads the line it asks for. */
 const WHERE_IT_WORKS_QUESTION = `Start your final reply with one line that the user will see on the approval card. It says where the change works once it has been approved and carried out. Judge from the exact change, not from what the draft claims. Use exactly one of these forms:

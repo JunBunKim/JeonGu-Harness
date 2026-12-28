@@ -26,6 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
@@ -38,6 +39,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import { PLAIN_REVIEW_FORMAT } from "./delegatedTaskModes.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
@@ -228,16 +230,28 @@ const makeWorld = Effect.fn("makeWorld")(function* (
   const reviewerOf = (result: McpSchema.CallToolResult) =>
     worker.drain().pipe(Effect.as(succeed<{ childThreadId: ThreadId }>(result).childThreadId));
 
-  /** Ends the reviewer's turn with this answer and waits until its task records it. */
+  const answered = new Set<ProviderTurnId>();
+  const turnIdOf = ({ turn }: McpToolkitSupport.ScriptedStartedTurn) =>
+    ProviderTurnId.make(`provider-turn:${turn.attemptId}`);
+  /** Ends the reviewer's next turn with this answer and waits until its task records it. */
   const answer = Effect.fn("answer")(function* (reviewThreadId: ThreadId, text: string) {
+    const isNext = (id: ProviderTurnId) =>
+      !answered.has(id) &&
+      turns.some((started) => started.turn.threadId === reviewThreadId && turnIdOf(started) === id);
     yield* orchestrator.streamStoredEventsFrom({ threadId: reviewThreadId }).pipe(
       Stream.filter(
-        ({ event }) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ({ event }) =>
+          event.type === "provider-turn.updated" &&
+          event.payload.status === "running" &&
+          isNext(event.payload.id),
       ),
       Stream.take(1),
       Stream.runDrain,
     );
-    const { turn, events } = turns.find((started) => started.turn.threadId === reviewThreadId)!;
+    const next = turns.find((started) => isNext(turnIdOf(started)))!;
+    const { turn, events } = next;
+    const providerTurnId = turnIdOf(next);
+    answered.add(providerTurnId);
     const afterSequence = yield* eventSink.latestSequence();
     const recorded = yield* eventSink.stream({ afterSequence }).pipe(
       Stream.map((stored): OrchestrationV2DomainEvent => stored.event),
@@ -252,13 +266,12 @@ const makeWorld = Effect.fn("makeWorld")(function* (
       Effect.forkScoped,
     );
     const now = yield* DateTime.now;
-    const providerTurnId = ProviderTurnId.make(`provider-turn:${turn.attemptId}`);
     yield* Queue.offerAll(events, [
       {
         type: "turn_item.updated",
         driver,
         turnItem: {
-          id: TurnItemId.make(`answer:${reviewThreadId}`),
+          id: TurnItemId.make(`answer:${providerTurnId}`),
           threadId: reviewThreadId,
           runId: turn.runId,
           nodeId: turn.rootNodeId,
@@ -273,7 +286,7 @@ const makeWorld = Effect.fn("makeWorld")(function* (
           completedAt: now,
           updatedAt: now,
           type: "assistant_message",
-          messageId: MessageId.make(`answer:${reviewThreadId}`),
+          messageId: MessageId.make(`answer:${providerTurnId}`),
           text,
           streaming: false,
         },
@@ -643,17 +656,31 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       const first = yield* world.reviewerOf(started!);
       const { finishLinePath } = both[0] === started ? review : { finishLinePath: copy };
       const own = { ...review, finishLinePath };
+      const send = (threadId: ThreadId) =>
+        world.call(coordinator, "t3_thread_send", { threadId, message: "Check it again." });
+      const closed = "a message cannot start it again";
+      // A reviewer that gave no verdict can be asked for it, and what it then says is the round's.
+      yield* world.answer(first, "The checkout was locked.");
+      yield* world.reviewerOf(yield* send(first));
       yield* world.answer(first, "The guard is missing.\n\nVERDICT: REJECT");
+      assert.include(world.refusalOf(yield* send(first)), closed);
       assert.include(world.refusalOf(yield* world.request(coordinator, own)), "request round 2");
       const second = { ...own, round: 2, priorReview: first };
-      yield* world.answer(
-        yield* world.reviewerOf(yield* world.request(coordinator, second)),
-        "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES",
-      );
+      const reviewer = yield* world.reviewerOf(yield* world.request(coordinator, second));
+      yield* world.answer(reviewer, "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES");
       assert.include(
         world.refusalOf(yield* world.request(coordinator, second)),
         "Both review rounds",
       );
+      for (const spent of [first, reviewer])
+        assert.include(world.refusalOf(yield* send(spent)), closed);
+      const plain = { role: "general", task: "Check my fix and return ACCEPT or REJECT." };
+      assert.include(
+        world.refusalOf(yield* world.call(coordinator, "delegate_task", plain)),
+        "require structured `gitReview`",
+      );
+      const tests = { role: "test", task: "Run the parser tests covering ACCEPT and REJECT." };
+      world.succeed(yield* world.call(coordinator, "delegate_task", tests));
 
       // A merge of main starts from another base: that review is a new one, not a third round.
       git(world.project, "commit", "--allow-empty", "-m", "main moved");
@@ -668,10 +695,9 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       // Its first round may have been a task written by hand, and an acceptance uses no round.
       const other = world.reviewOf(yield* world.startWorker("other"));
       const byHand = { ...other, round: 2, priorReview: "thread:by-hand" };
-      yield* world.answer(
-        yield* world.reviewerOf(yield* world.request(coordinator, byHand)),
-        "Good.\n\nVERDICT: ACCEPT",
-      );
+      const accepted = yield* world.reviewerOf(yield* world.request(coordinator, byHand));
+      yield* world.answer(accepted, "Good.\n\nVERDICT: ACCEPT");
+      assert.include(world.refusalOf(yield* send(accepted)), closed);
       yield* world.reviewerOf(yield* world.request(coordinator, other));
     }),
   ),
@@ -722,6 +748,62 @@ it.effect("keeps the cited review and the reviewer's blindness through every hol
           (result) => world.succeed<{ reviews?: ReadonlyArray<object> }>(result).reviews?.length,
         );
       assert.deepEqual([yield* statusOf(d), yield* statusOf(reviewer)], [1, undefined]);
+    }),
+  ),
+);
+
+it.effect("stops plain reviews after two rounds, whatever their role, until the user writes", () =>
+  inWorld((world) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const unborn = NodePath.join(world.root, "unborn");
+      NodeFS.mkdirSync(unborn);
+      git(unborn, "init", "-b", "main");
+      yield* sql`UPDATE projection_projects SET workspace_root = ${unborn} WHERE project_id = ${otherProjectId}`;
+      const author = yield* world.createThread(ThreadId.make("thread:author"), {
+        projectId: otherProjectId,
+      });
+      const verdict = "Check the file and return ACCEPT or REJECT.";
+      const ask = (role: string, task = verdict) =>
+        world.call(author, "delegate_task", { role, task });
+      const send = (threadId: ThreadId, extra: Record<string, unknown> = {}) =>
+        world.call(author, "t3_thread_send", { threadId, message: "Check it again.", ...extra });
+      const closed = "a message cannot start it again";
+
+      const first = yield* world.reviewerOf(yield* ask("general"));
+      const { thread } = yield* world.orchestrator.getThreadProjection(first);
+      assert.equal(thread.lineage.delegatedRole, "review");
+      yield* world.answer(first, "A guard is missing.\n\nVERDICT: REJECT");
+      const second = yield* world.reviewerOf(yield* ask("review", "/check the file again."));
+      const limit = "Take the open findings to the user";
+      assert.include(world.refusalOf(yield* ask("research")), limit);
+      assert.include(world.refusalOf(yield* send(first)), closed);
+      for (const startsTurn of [{ mode: "queue" }, { freshContext: true }])
+        assert.include(world.refusalOf(yield* send(second, startsTurn)), "still working");
+      yield* world.answer(second, "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES");
+
+      for (const role of ["general", "review", "research"])
+        assert.include(world.refusalOf(yield* ask(role)), limit);
+      assert.include(world.refusalOf(yield* send(second)), closed);
+      world.succeed(yield* ask("implementation", `Make the gate ask:\n${PLAIN_REVIEW_FORMAT}`));
+      world.succeed(yield* ask("general", "Summarize the file."));
+
+      yield* TestClock.adjust("1 second");
+      yield* world.dispatch({
+        type: "message.dispatch",
+        commandId: world.commandId(),
+        threadId: author,
+        messageId: MessageId.make("message:go-on"),
+        text: "Review it once more.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        ...byUser,
+      });
+      world.succeed(yield* ask("general"));
+      yield* world.reviewerOf(yield* send(second));
+      yield* world.answer(second, "Nothing changed.");
+      assert.include(world.refusalOf(yield* ask("general")), limit);
+      assert.include(world.refusalOf(yield* send(first)), limit);
     }),
   ),
 );

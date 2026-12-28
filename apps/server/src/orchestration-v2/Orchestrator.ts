@@ -183,6 +183,7 @@ import {
   shouldScheduleAutoRetitle,
 } from "../jeongu/autoRetitle.ts";
 import { getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
+import { followUpRefusal, isPlainReview, plainReviewRefusal } from "../jeongu/reviewRounds.ts";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -436,6 +437,16 @@ export class OrchestratorSubagentThreadReadOnlyError extends Schema.TaggedError<
   }
 }
 
+/** An agent may not start another round of review; `problem` says what may happen next. */
+export class OrchestratorReviewLimitError extends Schema.TaggedError<OrchestratorReviewLimitError>()(
+  "OrchestratorReviewLimitError",
+  { commandId: CommandId, threadId: ThreadId, problem: Schema.String },
+) {
+  override get message(): string {
+    return this.problem;
+  }
+}
+
 /** The thread is moving, or has moved, to a linked environment and takes no new turns here. */
 export class OrchestratorThreadMovedError extends Schema.TaggedError<OrchestratorThreadMovedError>()(
   "OrchestratorThreadMovedError",
@@ -573,6 +584,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorCommandPreviouslyRejectedError,
   OrchestratorCommandIdConflictError,
   OrchestratorSubagentThreadReadOnlyError,
+  OrchestratorReviewLimitError,
   OrchestratorThreadMovedError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
@@ -12351,6 +12363,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  /** Read under the parent's lock, where new reviews and messages to old ones both start rounds. */
+  const readReviewRounds = (command: OrchestrationV2ServerCommand, parentThreadId: ThreadId) =>
+    projectionStore
+      .getThreadRecords(parentThreadId, ["subagents", "messages"], { messageRoles: ["user"] })
+      .pipe(mapDispatchError(command));
+
   const dispatchDelegatedTaskRequest = Effect.fn("orchestrationV2.dispatch.delegatedTaskRequest")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
@@ -12397,6 +12415,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: `Parent node ${command.parentNodeId} is not part of active run ${parentRun.id}.`,
         });
+      }
+      if (isPlainReview({ prompt: command.task })) {
+        const problem = plainReviewRefusal(
+          command.parentThreadId,
+          yield* readReviewRounds(command, command.parentThreadId),
+        );
+        if (problem !== undefined) {
+          return yield* new OrchestratorReviewLimitError({
+            commandId: command.commandId,
+            threadId: command.parentThreadId,
+            problem,
+          });
+        }
       }
 
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
@@ -12664,6 +12695,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? [...followupIds.slice(0, 1), originalId]
         : []),
     ];
+  });
+
+  /** Checked where a run is created: only here is it settled whether a send starts another round. */
+  const refuseClosedReviewer = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    { delegatedRole, parentThreadId }: OrchestrationV2AppThread["lineage"],
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    if (
+      delegatedRole !== "review" ||
+      parentThreadId === null ||
+      command.createdBy !== "agent" ||
+      command.creationSource !== "mcp" ||
+      command.senderThreadId === command.threadId ||
+      // These carry on a round that was already let in.
+      command.steerFollowUpOfRunId !== undefined ||
+      command.restartContinuationOfRunId !== undefined ||
+      command.usageLimitContinuationOfRunId !== undefined ||
+      !(yield* Ref.get(events)).some(
+        (event) => event.type === "run.created" && event.threadId === command.threadId,
+      )
+    )
+      return;
+    const problem = followUpRefusal(
+      parentThreadId,
+      yield* readReviewRounds(command, parentThreadId),
+      command.threadId,
+    );
+    if (problem !== undefined) {
+      return yield* new OrchestratorReviewLimitError({
+        commandId: command.commandId,
+        threadId: command.threadId,
+        problem,
+      });
+    }
   });
 
   const recordSubagentFollowup = Effect.fnUntraced(function* (
@@ -20491,6 +20557,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const context = { version: 1 as const, records: [], ...sent.context, proposalAnswer: true };
         const dispatched = answers ? { ...sent, context } : sent;
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
+        yield* refuseClosedReviewer(dispatched, thread.lineage, events);
         yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
         break;
       }
@@ -21080,13 +21147,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
-          // Refusals depend on modes, an open question or model lists that can change; a recorded
-          // rejection would block the retry.
+          // Refusals depend on modes, an open question, a user's reply or model lists that can
+          // change; a recorded rejection would block the retry.
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
             needsConsultationConsent(cause) ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
+            cause._tag === "OrchestratorReviewLimitError" ||
             cause._tag === "OrchestratorOutdatedModelError"
           ) {
             return yield* cause;
