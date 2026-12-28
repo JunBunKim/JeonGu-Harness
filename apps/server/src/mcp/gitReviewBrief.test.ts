@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- creates real temporary git repositories.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -218,7 +219,20 @@ describe("assembleGitReviewBrief", () => {
           };
 
           const r1 = yield* assembleGitReviewBrief(input, [fx.root]).pipe(withEnv({}));
+          const finishLineReal = NodeFS.realpathSync.native(fx.finishLinePath);
+          const finishLineSha = NodeCrypto.createHash("sha256")
+            .update(NodeFS.readFileSync(fx.finishLinePath))
+            .digest("hex");
           assert.isTrue(r1.startsWith("BRIEF_SOURCE: server-assembled\n"));
+          assert.include(r1, "\nBASE_RECORD: t3-thread://accepted-base\n");
+          assert.include(
+            r1,
+            `\nFINISH_LINE_PATH: ${finishLineReal}\nFINISH_LINE_SHA256: ${finishLineSha}\n`,
+          );
+          assert.include(
+            r1,
+            `Step 2. Open \`${finishLineReal}\` (verifying its SHA-256 \`${finishLineSha}\`)`,
+          );
           assert.isTrue(
             r1.endsWith("\nVERDICT: ACCEPT\nVERDICT: ACCEPT WITH CHANGES\nVERDICT: REJECT"),
           );
@@ -234,14 +248,17 @@ describe("assembleGitReviewBrief", () => {
           const reviewed = readServerReviewBrief(r1);
           assert.strictEqual(reviewed?.baseSha, fx.baseSha);
           assert.strictEqual(reviewed?.headSha, fx.headSha);
+          assert.strictEqual(reviewed?.anchorPath, finishLineReal);
           assert.strictEqual(reviewed?.round, 1);
           const step1 = r1.split("\n").find((line) => line.startsWith("Step 1.")) ?? "";
-          assert.lengthOf(step1.split("`git --no-optional-locks -C "), 5);
+          const hardenedPrefix =
+            "`git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.hooksPath= -c diff.external= -C ";
+          assert.lengthOf(step1.split(hardenedPrefix), 5);
           for (const command of [
             " status --porcelain=v1`",
             " rev-parse HEAD`",
             ` merge-base --is-ancestor ${fx.baseSha} ${fx.headSha}\``,
-            ` diff ${fx.baseSha}..${fx.headSha}\``,
+            ` diff --no-ext-diff --no-textconv ${fx.baseSha}..${fx.headSha}\``,
           ]) {
             assert.include(step1, command);
           }
@@ -256,9 +273,20 @@ describe("assembleGitReviewBrief", () => {
             },
             [fx.root],
           ).pipe(withEnv({}));
+          const pickupReal = NodeFS.realpathSync.native(fx.pickupPath);
+          const pickupSha = NodeCrypto.createHash("sha256")
+            .update(NodeFS.readFileSync(fx.pickupPath))
+            .digest("hex");
+          assert.include(r2, "\nBASE_RECORD: t3-thread://accepted-base\n");
           assert.include(r2, "\nREVIEW_ROUND: 2 of 2\nPRIOR_SLICE_REVIEW: t3-thread://prior-r1\n");
-          assert.include(r2, "\nPICKUP_SHA256: ");
-          assert.strictEqual(readServerReviewBrief(r2)?.round, 2);
+          assert.include(r2, `\nPICKUP_PATH: ${pickupReal}\nPICKUP_SHA256: ${pickupSha}\n`);
+          assert.include(
+            r2,
+            `Step 2. Open \`${pickupReal}\` (verifying its SHA-256 \`${pickupSha}\`)`,
+          );
+          const reviewedR2 = readServerReviewBrief(r2);
+          assert.strictEqual(reviewedR2?.anchorPath, pickupReal);
+          assert.strictEqual(reviewedR2?.round, 2);
 
           const fromOption = yield* assembleGitReviewBrief(input, [fx.root], {
             guardScriptPath: "/opt/option guard.py",

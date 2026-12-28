@@ -955,7 +955,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
   ).pipe(Effect.orElseSucceed(() => Option.none<string>()));
   const guardPath = options?.guardScriptPath || Option.getOrUndefined(envGuardPath);
   const quotedRepo = quoteArg(repoRoot);
-  const gitRo = `git --no-optional-locks -C ${quotedRepo}`;
+  const gitRo = `git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.hooksPath= -c diff.external= -C ${quotedRepo}`;
   const externalGuardStep = guardPath
     ? ` Also run \`py -I -B -X utf8 ${quoteArg(guardPath.replaceAll("\\", "/"))} --repo ${quotedRepo} --base ${baseSha}\` and confirm \`STATUS: OK\`.`
     : "";
@@ -983,7 +983,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
       `\`${gitRo} status --porcelain=v1\` prints nothing (clean working tree), ` +
       `\`${gitRo} rev-parse HEAD\` prints \`${headSha}\` (\`HEAD_SHA\`), \`BASE_SHA\` matches \`BASE_RECORD\`, ` +
       `and \`${gitRo} merge-base --is-ancestor ${baseSha} ${headSha}\` exits 0. ` +
-      `Then read the actual diff with \`${gitRo} diff ${baseSha}..${headSha}\`.${externalGuardStep}`,
+      `Then read the actual diff with \`${gitRo} diff --no-ext-diff --no-textconv ${baseSha}..${headSha}\`.${externalGuardStep}`,
     `Step 2. Open \`${anchorPath}\` (verifying its SHA-256 \`${anchorSha}\`) and audit every flagged ` +
       "test, verifier, config, or instruction diff alongside the implementation: reject both weakened " +
       "checks and bloated, redundant, or implementation-pinned new tests that fail the repo testing keep bar " +
