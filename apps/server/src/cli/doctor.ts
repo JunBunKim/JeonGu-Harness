@@ -79,12 +79,12 @@ const reportSettingsFile = Effect.fn("runDoctor.reportSettingsFile")(function* (
   if (Option.isSome(report)) {
     if (report.value._tag === "Rejected") {
       yield* Console.log(
-        `Settings file rejected: ${report.value.settingsPath}\n  T3 Code is using default settings and cannot save changes until this file is fixed:\n  ${report.value.reason.replaceAll("\n", "\n  ")}`,
+        `Settings file rejected: ${report.value.settingsPath}\n  JeonGu is using default settings and cannot save changes until this file is fixed:\n  ${report.value.reason.replaceAll("\n", "\n  ")}`,
       );
       return;
     }
     yield* Console.log(
-      `Settings file skipped invalid provider instance keys: ${report.value.settingsPath}\n  T3 Code loaded the other settings and skipped:\n  ${report.value.skippedProviderInstanceIds.join("\n  ")}`,
+      `Settings file skipped invalid provider instance keys: ${report.value.settingsPath}\n  JeonGu loaded the other settings and skipped:\n  ${report.value.skippedProviderInstanceIds.join("\n  ")}`,
     );
   }
   const settings = yield* readServerSettingsFromDisk;
@@ -244,7 +244,7 @@ export const doctorCommand = Command.make("doctor", {
   ),
 }).pipe(
   Command.withDescription(
-    "Inspect this T3 Code data directory and repair it. Pauses and restarts the background service as needed.",
+    "Inspect this JeonGu data directory and repair it. Pauses and restarts the background service as needed.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
