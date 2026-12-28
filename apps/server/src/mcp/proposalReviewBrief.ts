@@ -121,6 +121,7 @@ export const assembleProposalReviewBrief = Effect.fn("proposalReviewBrief.assemb
       : [
           "Step 1. From the question, evidence and constraints below alone, give your own answer in at most 5 lines.",
           `Step 2. Open \`${realPath}\`, verify \`Observed facts & file paths\` on disk, challenge \`Rejected alternatives\`, \`Not covered\` and \`Undo / cost\`, and ignore unsupported framing.`,
+          "Say what in this proposal shows the user would use or needs the result. If nothing does, say what is missing as a required change.",
         ]),
     "",
     `Question: ${input.question}`,
