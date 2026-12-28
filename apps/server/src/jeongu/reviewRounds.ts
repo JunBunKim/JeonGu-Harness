@@ -47,9 +47,6 @@ const isActive = (task: OrchestrationV2Subagent) => isOrchestrationV2WorkActive(
 const startOf = ({ startedAt }: OrchestrationV2Subagent) =>
   startedAt === null ? Infinity : DateTime.toEpochMillis(startedAt);
 
-const endOf = ({ completedAt, updatedAt }: OrchestrationV2Subagent) =>
-  DateTime.toEpochMillis(completedAt ?? updatedAt);
-
 /** The thread's own tasks by the child that ran them, oldest first with queued ones last. */
 export const tasksByChild = (threadId: ThreadId, subagents: Tasks) =>
   Map.groupBy(
@@ -65,9 +62,9 @@ export const standingTask = (tasks: Tasks) =>
   tasks.findLast(({ result }) => parseVerdict(result) !== null) ??
   tasks.findLast(({ status }) => status === "completed");
 
-/** The tasks that still run or ended after the user last wrote in the thread. */
-function sinceUserWrote(threadId: ThreadId, messages: ReviewRecords["messages"], tasks: Tasks) {
-  const userWroteAt = messages.reduce(
+/** When the user last wrote in the thread, or 0. */
+const userWroteAt = (threadId: ThreadId, messages: ReviewRecords["messages"]) =>
+  messages.reduce(
     (latest, message) =>
       message.threadId === threadId &&
       message.createdBy === "user" &&
@@ -76,8 +73,6 @@ function sinceUserWrote(threadId: ThreadId, messages: ReviewRecords["messages"],
         : latest,
     0,
   );
-  return tasks.filter((task) => isActive(task) || endOf(task) >= userWroteAt);
-}
 
 /**
  * It ended without an acceptance that counts, which one does not when work it left open then failed.
@@ -112,69 +107,95 @@ function rethinkOf({ prompt }: Prompted): string | undefined {
     ?.join("\n");
 }
 
-/** The reviews of one loop since the user last wrote or one was accepted, as their answers came. */
-function unacceptedReviews(
-  threadId: ThreadId,
-  { subagents, messages }: ReviewRecords,
-  loop: string,
-  except?: ThreadId,
-) {
-  const latest = [...tasksByChild(threadId, subagents)].flatMap(([child, tasks]) => {
-    const review = tasks.find((task) => loopOf(task) === loop);
-    if (child === null || child === except || review === undefined) return [];
-    const task = sinceUserWrote(threadId, messages, tasks).findLast(
-      (candidate) =>
-        isActive(candidate) ||
-        parseVerdict(candidate.result) !== null ||
-        (loop === PLAIN && isUnaccepted(candidate)),
-    );
-    return task === undefined ? [] : [{ task, rethink: rethinkOf(review) }];
-  });
-  const ended = latest
-    .filter(({ task }) => !isActive(task))
-    .toSorted((left, right) => endOf(left.task) - endOf(right.task));
-  let [inARow, sinceRethink] = [0, 0];
-  let lastRethink: string | undefined;
-  for (const { task, rethink } of ended) {
-    if (!isUnaccepted(task)) {
-      [inARow, sinceRethink] = [0, 0];
-      continue;
-    }
-    const isNew = rethink !== undefined && rethink !== lastRethink;
-    [inARow, sinceRethink] = [inARow + 1, isNew ? 1 : sinceRethink + 1];
-    lastRethink = rethink ?? lastRethink;
-  }
-  return { inARow, sinceRethink, lastRethink, running: latest.length - ended.length };
-}
+type Counted = NonNullable<OrchestrationV2Subagent["unacceptedReviews"]>;
 
-/** Why another review of this loop may not start, or undefined when it may. */
-function loopRefusal(
-  { inARow, sinceRethink, lastRethink, running }: ReturnType<typeof unacceptedReviews>,
-  rethink: string | undefined,
-  where: string,
-): string | undefined {
-  if (inARow >= MAX_UNACCEPTED_REVIEWS) return TAKE_TO_USER;
-  if (sinceRethink + running < MAX_REVIEW_ROUNDS) return undefined;
-  if (running > 0)
-    return "Two reviews of this are out, and at least one is still running. Read its result before you start another.";
-  return rethink !== undefined && rethink !== lastRethink ? undefined : rethinkFirst(where);
+/**
+ * Where a loop stands: what its last answer recorded, unless the user wrote after it. Counting the
+ * tasks again instead would change with them, as work that an old answer left open still ends.
+ */
+function standingOf(threadId: ThreadId, { subagents, messages }: ReviewRecords, loop: string) {
+  const children = new Set(
+    subagents.filter((task) => loopOf(task) === loop).map((task) => task.childThreadId),
+  );
+  const tasks = subagents.filter(
+    (task) => task.threadId === threadId && children.has(task.childThreadId),
+  );
+  let at = userWroteAt(threadId, messages);
+  let [total, sinceRethink] = [0, 0];
+  for (const { unacceptedReviews: counted } of tasks) {
+    if (counted === undefined || Date.parse(counted.at) < at) continue;
+    at = Date.parse(counted.at);
+    ({ total, sinceRethink } = counted);
+  }
+  return {
+    total,
+    sinceRethink,
+    // An acceptance is not counted, so still out, until the work it left open has ended.
+    running: tasks.filter((task) => isActive(task) && task.unacceptedReviews === undefined).length,
+    /** A rethink counts once, however many reviews repeat it. */
+    isNewRethink: (rethink: string | undefined, before = Infinity) =>
+      rethink !== undefined &&
+      !tasks.some((task) => startOf(task) < before && rethinkOf(task) === rethink),
+  };
 }
 
 const IN_THE_TASK = "in the task";
 const IN_A_FINISH_LINE = "in a new finish line that starts at round 1";
 
-/** `except` is a reviewer about to start again, whose own round must not count twice. */
+/** What to record on a review's answer and tell the agent that asked, once the answer is settled. */
+export function countAnswer(
+  threadId: ThreadId,
+  records: ReviewRecords,
+  answered: OrchestrationV2Subagent,
+  now: DateTime.Utc,
+): { readonly counted: Counted; readonly notice?: string } | undefined {
+  const at = DateTime.formatIso(now);
+  const own = records.subagents.filter((task) => task.childThreadId === answered.childThreadId);
+  const loop = own.map(loopOf).find((found) => found !== undefined);
+  const verdict = parseVerdict(answered.result);
+  // Without a verdict only a finished plain review counts, and an acceptance waits for its open work.
+  if (loop === undefined || (verdict === null && (loop !== PLAIN || !isUnaccepted(answered))))
+    return undefined;
+  if (verdict === "ACCEPT" && answered.outstandingWork?.state === "pending") return undefined;
+  if (verdict === "ACCEPT" && !isUnaccepted(answered))
+    return { counted: { total: 0, sinceRethink: 0, at } };
+  const { total, sinceRethink, isNewRethink } = standingOf(threadId, records, loop);
+  // A verdict asked for after an answer without one belongs to the same review.
+  const since = userWroteAt(threadId, records.messages);
+  const isSameReview = own.some(
+    ({ unacceptedReviews: before }) =>
+      before !== undefined && before.total > 0 && Date.parse(before.at) >= since,
+  );
+  const counted = isSameReview
+    ? { total, sinceRethink, at }
+    : {
+        total: total + 1,
+        sinceRethink: isNewRethink(rethinkOf(answered), startOf(answered)) ? 1 : sinceRethink + 1,
+        at,
+      };
+  if (counted.total >= MAX_UNACCEPTED_REVIEWS) return { counted, notice: TAKE_TO_USER };
+  if (counted.sinceRethink < MAX_REVIEW_ROUNDS) return { counted };
+  return { counted, notice: rethinkFirst(loop === PLAIN ? IN_THE_TASK : IN_A_FINISH_LINE) };
+}
+
+/** Why another review of this loop may not start, or undefined when it may. */
+function loopRefusal(
+  { total, sinceRethink, running, isNewRethink }: ReturnType<typeof standingOf>,
+  rethink: string | undefined,
+  where: string,
+): string | undefined {
+  if (total >= MAX_UNACCEPTED_REVIEWS) return TAKE_TO_USER;
+  if (sinceRethink + running < MAX_REVIEW_ROUNDS) return undefined;
+  if (running > 0)
+    return "Two reviews of this are out, and at least one is still running. Read its result before you start another.";
+  return isNewRethink(rethink) ? undefined : rethinkFirst(where);
+}
+
 export const plainReviewRefusal = (
   threadId: ThreadId,
   records: ReviewRecords,
   request?: Prompted,
-  except?: ThreadId,
-) =>
-  loopRefusal(
-    unacceptedReviews(threadId, records, PLAIN, except),
-    request && rethinkOf(request),
-    IN_THE_TASK,
-  );
+) => loopRefusal(standingOf(threadId, records, PLAIN), request && rethinkOf(request), IN_THE_TASK);
 
 export const gitReviewRefusal = (
   threadId: ThreadId,
@@ -182,30 +203,10 @@ export const gitReviewRefusal = (
   review: Pick<ResolvedGitReview, "checkout" | "baseSha" | "anchorPath" | "statesRethink">,
 ) =>
   loopRefusal(
-    unacceptedReviews(threadId, records, loopOfCommits(review)),
+    standingOf(threadId, records, loopOfCommits(review)),
     review.statesRethink ? review.anchorPath : undefined,
     IN_A_FINISH_LINE,
   );
-
-/** What to add to a review's answer when it is the one that calls for a rethink, or for the user. */
-export function rethinkNotice(
-  threadId: ThreadId,
-  { subagents, messages }: ReviewRecords,
-  answered: OrchestrationV2Subagent,
-): string | undefined {
-  const child = subagents.filter((task) => task.childThreadId === answered.childThreadId);
-  const loop = child.map(loopOf).find((found) => found !== undefined);
-  if (loop === undefined || !isUnaccepted(answered)) return undefined;
-  const { inARow, sinceRethink } = unacceptedReviews(
-    threadId,
-    { messages, subagents: subagents.map((task) => (task.id === answered.id ? answered : task)) },
-    loop,
-  );
-  if (inARow >= MAX_UNACCEPTED_REVIEWS) return TAKE_TO_USER;
-  return sinceRethink < MAX_REVIEW_ROUNDS
-    ? undefined
-    : rethinkFirst(loop === PLAIN ? IN_THE_TASK : IN_A_FINISH_LINE);
-}
 
 /** Why an agent's message may not start this reviewer again, or undefined when it may. */
 export function followUpRefusal(
@@ -219,7 +220,10 @@ export function followUpRefusal(
   // The proposal gate reads a reviewer's first answer only, so a later one would be a round it misses.
   if (tasks.some(isProposalReview))
     return "Only the first answer of a proposal review counts, so a message cannot start it again. Ask for a new `proposalReview`.";
-  const recent = sinceUserWrote(threadId, records.messages, tasks);
+  const since = userWroteAt(threadId, records.messages);
+  const recent = tasks.filter(
+    ({ completedAt, updatedAt }) => DateTime.toEpochMillis(completedAt ?? updatedAt) >= since,
+  );
   // An acceptance settles its round too. One that no longer counts can be confirmed.
   const hasVerdict = recent.some((task) => {
     const verdict = parseVerdict(task.result);
@@ -227,7 +231,8 @@ export function followUpRefusal(
   });
   if (hasVerdict || recent.filter(isUnaccepted).length >= MAX_REVIEW_ROUNDS)
     return "This reviewer has had its round, so a message cannot start it again. Ask for a new review if a round is left, or take the open findings to the user. Once they reply in the thread that asked for it, this reviewer can go on.";
-  return tasks.some(isPlainReview)
-    ? plainReviewRefusal(threadId, records, undefined, child)
+  // Asking for a missing verdict adds no round. Starting a reviewer from before the reply does.
+  return recent.length === 0 && tasks.some(isPlainReview)
+    ? plainReviewRefusal(threadId, records)
     : undefined;
 }

@@ -252,6 +252,8 @@ const makeWorld = Effect.fn("makeWorld")(function* (
     const { turn, events } = next;
     const providerTurnId = turnIdOf(next);
     answered.add(providerTurnId);
+    // Answers are recorded one after another, never in the same instant.
+    yield* TestClock.adjust("1 second");
     const afterSequence = yield* eventSink.latestSequence();
     const recorded = yield* eventSink.stream({ afterSequence }).pipe(
       Stream.map((stored): OrchestrationV2DomainEvent => stored.event),
@@ -833,7 +835,6 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
       const closed = "a message cannot start it again";
       const reject = Effect.fn("reject")(function* (started: McpSchema.CallToolResult) {
         const reviewer = yield* world.reviewerOf(started);
-        yield* TestClock.adjust("1 second");
         yield* world.answer(reviewer, "Still broken.\n\nVERDICT: REJECT");
         return yield* world.resultOf(author, reviewer);
       });
@@ -841,7 +842,6 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
       const first = yield* world.reviewerOf(yield* ask("general"));
       const { thread } = yield* world.orchestrator.getThreadProjection(first);
       assert.equal(thread.lineage.delegatedRole, "review");
-      yield* TestClock.adjust("1 second");
       yield* world.answer(first, "A guard is missing.\n\nVERDICT: REJECT");
       assert.notInclude(yield* world.resultOf(author, first), rethink);
       const second = yield* world.reviewerOf(yield* ask("review", "/check the file again."));
@@ -849,7 +849,6 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
       assert.include(world.refusalOf(yield* send(first)), closed);
       for (const startsTurn of [{ mode: "queue" }, { freshContext: true }])
         assert.include(world.refusalOf(yield* send(second, startsTurn)), "still working");
-      yield* TestClock.adjust("1 second");
       yield* world.answer(second, "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES");
       assert.include(yield* world.resultOf(author, second), rethink);
 
@@ -861,7 +860,9 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
 
       const reconsidered = `${verdict}\n\n${premiseCheck}`;
       const again = reconsidered.replace("the caller", "the wrapper");
-      assert.notInclude(yield* reject(yield* ask("general", reconsidered)), rethink);
+      const stated = yield* world.reviewerOf(yield* ask("general", reconsidered));
+      yield* world.answer(stated, "Still broken.\n\nVERDICT: REJECT");
+      assert.notInclude(yield* world.resultOf(author, stated), rethink);
       assert.include(yield* reject(yield* ask("general")), rethink);
       for (const repeated of [verdict, `${reconsidered}Please look again.`])
         assert.include(world.refusalOf(yield* ask("general", repeated)), rethink);
@@ -876,8 +877,9 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
       const quick = yield* world.reviewerOf(yield* ask("general"));
       yield* world.answer(quick, "Good.\n\nVERDICT: ACCEPT");
       yield* reject(slow);
-      yield* world.reviewerOf(yield* send(second));
-      yield* world.answer(second, "Nothing changed.");
+      // What a reviewer's first request reconsidered does not count for a message sent to it later.
+      yield* world.reviewerOf(yield* send(stated));
+      yield* world.answer(stated, "Nothing changed.");
       assert.include(world.refusalOf(yield* ask("general")), rethink);
       assert.include(world.refusalOf(yield* send(first)), rethink);
     }),

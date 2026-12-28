@@ -187,7 +187,7 @@ import {
   followUpRefusal,
   isPlainReview,
   plainReviewRefusal,
-  rethinkNotice,
+  countAnswer,
 } from "../jeongu/reviewRounds.ts";
 
 import * as ProjectStore from "./ProjectStore.ts";
@@ -19411,16 +19411,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const status = outstandingWork?.state === "pending" ? ("waiting" as const) : terminalStatus;
       const completedAt = outstandingWork?.state === "pending" ? null : now;
-      if (childControls.thread.lineage.delegatedRole === "review" && !sameAnswer && !cancelled) {
-        const notice = rethinkNotice(
-          parentThreadId,
-          yield* projectionStore.getThreadRecords(parentThreadId, ["subagents", "messages"], {
-            messageRoles: ["user"],
-          }),
-          { ...task, status: terminalStatus, result: answerText, completedAt: now },
-        );
-        if (notice !== undefined) answerText = `${answerText}\n\n${notice}`;
-      }
+      const reviewCount =
+        childControls.thread.lineage.delegatedRole !== "review" ||
+        cancelled ||
+        (sameAnswer && task.unacceptedReviews !== undefined)
+          ? undefined
+          : countAnswer(
+              parentThreadId,
+              yield* projectionStore.getThreadRecords(parentThreadId, ["subagents", "messages"], {
+                messageRoles: ["user"],
+              }),
+              {
+                ...task,
+                status,
+                result: answerText,
+                ...(outstandingWork === undefined ? {} : { outstandingWork }),
+              },
+              now,
+            );
+      if (reviewCount?.notice !== undefined) answerText = `${answerText}\n\n${reviewCount.notice}`;
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
@@ -19435,6 +19444,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status,
         result: answerText,
         ...(outstandingWork === undefined ? {} : { outstandingWork }),
+        ...(reviewCount === undefined ? {} : { unacceptedReviews: reviewCount.counted }),
         ...(result.executedModel === null ? {} : { executedModel: result.executedModel }),
         completedAt,
         updatedAt: now,

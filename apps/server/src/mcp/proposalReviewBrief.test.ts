@@ -7,7 +7,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { followUpRefusal, plainReviewRefusal } from "../jeongu/reviewRounds.ts";
+import { countAnswer, followUpRefusal } from "../jeongu/reviewRounds.ts";
 import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
 import { asPlainReview, localTaskPrompt } from "./delegatedTaskModes.ts";
 import { assembleProposalReviewBrief } from "./proposalReviewBrief.ts";
@@ -115,17 +115,25 @@ it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
         const records = { subagents: [{ ...task, ...change }], messages: [] };
         assert.include(followUpRefusal(parent, records, child), expected);
       }
-      // An acceptance does not count once work the reviewer left open has failed.
+      // An acceptance waits for the work it left open, and does not count when that work fails.
       const prompt = localTaskPrompt(asPlainReview({ role: "review", task: "Check it." })!);
-      const plain = { ...task, prompt };
-      const rejected = { ...plain, childThreadId: ThreadId.make("r2"), result: "VERDICT: REJECT" };
-      const accepted = { ...plain, result: "VERDICT: ACCEPT" };
-      const failed = { ...accepted, outstandingWork: { state: "failed" as const, items: [] } };
-      const limited = (subagents: ReadonlyArray<OrchestrationV2Subagent>) =>
-        plainReviewRefusal(parent, { subagents, messages: [] }) !== undefined;
+      const accepted = { ...task, prompt, result: "VERDICT: ACCEPT" };
+      const rejected: OrchestrationV2Subagent = {
+        ...accepted,
+        id: NodeId.make("rejected"),
+        childThreadId: ThreadId.make("r2"),
+        unacceptedReviews: { total: 1, sinceRethink: 1, at: "2026-12-20T10:00:00.000Z" },
+      };
+      const totalWhen = (state: "pending" | "completed" | "failed") =>
+        countAnswer(
+          parent,
+          { subagents: [rejected, accepted], messages: [] },
+          { ...accepted, outstandingWork: { state, items: [] } },
+          DateTime.makeUnsafe("2026-12-20T11:00:00Z"),
+        )?.counted.total;
       assert.deepStrictEqual(
-        [limited([rejected, accepted]), limited([rejected, failed])],
-        [false, true],
+        [totalWhen("pending"), totalWhen("completed"), totalWhen("failed")],
+        [undefined, 0, 2],
       );
 
       const confirm = yield* assemble({ draftPath: second, priorDraftPath: draftPath });
