@@ -43,6 +43,7 @@ export const prepareCheck = (input: OrchestratorMcpDelegateTaskInput) => {
     !input.clientRequestId ||
     input.task !== undefined ||
     input.gitReview !== undefined ||
+    input.proposalReview !== undefined ||
     input.title !== undefined ||
     input.target?.environmentId !== undefined ||
     input.target?.projectId !== undefined ||
@@ -51,7 +52,7 @@ export const prepareCheck = (input: OrchestratorMcpDelegateTaskInput) => {
   ) {
     return Effect.fail(
       invalidCheck(
-        "repositoryCheck needs a stable clientRequestId. Omit task, gitReview, title, worktree, conflicting role and explicit destination. For a specific machine use task and target.",
+        "repositoryCheck needs a stable clientRequestId. Omit task, gitReview, proposalReview, title, worktree, conflicting role and explicit destination. For a specific machine use task and target.",
       ),
     );
   }

@@ -34,6 +34,7 @@ import * as Schema from "effect/Schema";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { FACTUAL_SCHEMA_SECTIONS } from "../orchestration-v2/ProposalGate.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
@@ -641,6 +642,7 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
                 isCustom: false,
                 capabilities: {},
               },
+              { slug: "claude-opus-5-6", name: "Opus", isCustom: false, capabilities: {} },
             ],
             slashCommands: [],
             skills: [],
@@ -925,6 +927,38 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
               clientRequestId: "proposal-review-req-1",
             });
             assert.strictEqual(proposalRes.taskId, taskId);
+
+            // 3d. proposalReview has the same limits, and by default needs another model family
+            const draftPath = NodePath.join(fx.root, "draft.md");
+            const sections = FACTUAL_SCHEMA_SECTIONS.map((title) => `## ${title}\nLong enough.`);
+            const summary =
+              "You want: safe reviews\nChanges: a server brief\nDecision: approve this";
+            NodeFS.writeFileSync(draftPath, ["## Summary", summary, ...sections].join("\n"));
+            const proposalReview = { draftPath, question: "Is it sound?" };
+            const commit = "a".repeat(40);
+            const repositoryCheck = { kind: "references", symbol: "refuse", commit } as const;
+            for (const [extra, expected] of [
+              [{ task: "hello" }, "exactly one"],
+              [{ gitReview: validGitReview }, "exactly one"],
+              [{ clientRequestId: "check", repositoryCheck }, "Omit task"],
+              [{ target: { environmentId: EnvironmentId.make("remote-env-1") } }, "remote"],
+              [{ role: "implementation" }, "role"],
+              [{ isolation: "worktree" }, "isolation"],
+              [{}, "SAME_FAMILY"],
+            ] as const) {
+              const refused = service.delegateTask(scope, { proposalReview, ...extra });
+              assert.include((yield* Effect.flip(refused)).message, expected);
+            }
+            const unknownKey = { proposalReview: { ...proposalReview, gitReview: {} } };
+            assert.throws(() => decodeDelegateTaskJson(unknownKey), "gitReview");
+            const target = { model: "claude-opus-5-6" };
+            yield* service.delegateTask(scope, { proposalReview, target });
+            const [, native] = yield* Ref.getAndUpdate(dispatched, (all) => all.slice(0, 1));
+            assert.include(native, { role: "review" });
+            assert.match(
+              (native as { task: string }).task,
+              /^Act as the review sub-agent for this task\.\n\nBRIEF_SOURCE: server-assembled\n[^]*\nWHERE_IT_WORKS: /u,
+            );
 
             // 4. Valid local gitReview dispatches server-assembled brief under review role
             const res = yield* service.delegateTask(scope, {
