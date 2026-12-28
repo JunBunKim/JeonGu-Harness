@@ -19,11 +19,7 @@ import type * as Tool from "effect/ai/Tool";
 import type * as Toolkit from "effect/ai/Toolkit";
 
 import { INTERROGATE_DENY_MESSAGE, isInterrogateMode } from "../jeongu/interrogatePolicy.ts";
-import {
-  assertRolePolicyAllowsMcp,
-  assertSetupConsultation,
-  type RolePolicyMcpGate,
-} from "../jeongu/workflowRolePolicy.ts";
+import { assertRolePolicyAllowsMcp, type RolePolicyMcpGate } from "../jeongu/workflowRolePolicy.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -228,24 +224,6 @@ export const writesAsCaller = <P, A, E, R>(
         Effect.tap(role("write")),
         Effect.flatMap(({ caller }) => handle(params, caller?.activeRunId ?? null)),
       ),
-    undefined,
-  );
-
-/**
- * Posts a bot team proposal in the calling setup consultation. The one write its read-only policy
- * allows; every other gate here still refuses that thread.
- */
-export const proposesTeamSetup = <P, A, E, R>(
-  handle: (params: P, threadId: ThreadId) => Effect.Effect<A, E, R>,
-) =>
-  declare(
-    (params: P) =>
-      Effect.gen(function* () {
-        const { threadId } = (yield* requireThreadCaller).thread;
-        yield* writingCaller;
-        yield* assertSetupConsultation(threadId);
-        return yield* handle(params, threadId);
-      }),
     undefined,
   );
 
@@ -544,7 +522,6 @@ const linksUnavailable = new OrchestratorMcpFailure({
 const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenFromOutsideClients,
   McpInvocationContext.hiddenWithoutBackgroundWait,
-  McpInvocationContext.setupConsultationsOnly,
 ]);
 
 /**

@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -71,11 +71,10 @@ describe("workflowRolePolicy", () => {
         ["writer", "writer"],
       );
       assert.deepStrictEqual(yield* trace(store.get(threadId)), { readOnly: true });
-      yield* trace(store.getConsultation(threadId));
-      yield* trace(store.listConsultations(ProjectId.make("p:routing")));
+      assert.isFalse(yield* trace(store.needsAdvisoryConsent(threadId, "codex")));
       assert.deepStrictEqual(
         queries.map(({ connection }) => connection),
-        ["reader", "reader", "reader"],
+        ["reader", "reader"],
       );
     }).pipe(
       Effect.provide(
@@ -109,43 +108,29 @@ describe("workflowRolePolicy", () => {
       assert.strictEqual(f(t, i, p) === null, ok);
   });
 
-  it("computes honest provider enforcement tiers and effective readOnly permissions", () => {
-    const tier = RP.computeRolePolicyEnforcementTier;
-    const claudeRo = tier({ driver: "claudeAgent", rolePolicy: { readOnly: true } });
-    assert.strictEqual(claudeRo.tier, "host_enforced");
-    assert.isFalse(claudeRo.allowDelegation);
-    assert.isFalse(claudeRo.allowWorkflowControl);
-    assert.strictEqual(
-      tier({
-        driver: "claudeAgent",
-        rolePolicy: {
-          writeRoots: [".jeongu/bot-staging"],
-          disallowedTools: ["Bash", "PowerShell"],
+  it("computes honest provider enforcement tiers", () => {
+    const readOnly = { readOnly: true };
+    const writeRoots = ["drafts"];
+    for (const [input, tier] of [
+      [{ driver: "claudeAgent", rolePolicy: readOnly }, "host_enforced"],
+      [
+        {
+          driver: "claudeAgent",
+          rolePolicy: { writeRoots, disallowedTools: ["Bash", "PowerShell"] },
         },
-      }).tier,
-      "host_enforced",
-    );
-    assert.strictEqual(
-      tier({
-        driver: "claudeAgent",
-        rolePolicy: { writeRoots: [".jeongu/bot-staging"], disallowedTools: ["Bash"] },
-      }).tier,
-      "advisory",
-    );
-    assert.strictEqual(tier({ driver: "codex", rolePolicy: { readOnly: true } }).tier, "advisory");
-    assert.strictEqual(
-      tier({ driver: "codex", rolePolicy: { readOnly: true }, codexReadOnlyVerified: true }).tier,
-      "host_enforced",
-    );
-    const agy = tier({ driver: "antigravity", rolePolicy: { readOnly: true } });
-    assert.strictEqual(agy.tier, "detect_and_stop");
-    assert.include(agy.detail, "a write can land before the cancel takes effect");
-    assert.strictEqual(tier({ driver: "cursor", rolePolicy: { readOnly: true } }).tier, "advisory");
-    assert.strictEqual(
-      tier({ driver: "claudeAgent", rolePolicy: { readOnly: true }, isLinkedEnvironment: true })
-        .tier,
-      "unsupported",
-    );
+        "host_enforced",
+      ],
+      [
+        { driver: "claudeAgent", rolePolicy: { writeRoots, disallowedTools: ["Bash"] } },
+        "advisory",
+      ],
+      [{ driver: "codex", rolePolicy: readOnly }, "advisory"],
+      [{ driver: "codex", rolePolicy: readOnly, codexReadOnlyVerified: true }, "host_enforced"],
+      [{ driver: "antigravity", rolePolicy: readOnly }, "detect_and_stop"],
+      [{ driver: "cursor", rolePolicy: readOnly }, "advisory"],
+      [{ driver: "claudeAgent", rolePolicy: readOnly, isLinkedEnvironment: true }, "unsupported"],
+    ] as const)
+      assert.strictEqual(RP.computeRolePolicyEnforcementTier(input), tier);
   });
 
   it.effect("returns safe errors with preserved cause on SQLite, JSON, and MCP failures", () =>

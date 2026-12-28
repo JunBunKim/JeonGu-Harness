@@ -52,13 +52,13 @@ export class RuntimePolicyAboveCeilingError extends Schema.TaggedError<RuntimePo
 
 export const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
-/** A setup consultation would run where nothing stops it from writing, and nobody agreed to that. */
+/** An old bot team setup chat would run where nothing stops it from writing, which nobody agreed to. */
 export class RuntimePolicyConsultationError extends Schema.TaggedError<RuntimePolicyConsultationError>()(
   "RuntimePolicyConsultationError",
   { threadId: ThreadId, providerInstanceId: ProviderInstanceId },
 ) {
   override get message(): string {
-    return `This setup chat is read-only, and JeonGu can't fully enforce that on "${this.providerInstanceId}". Switch back to Claude, or confirm the weaker protection for this chat.`;
+    return `This chat is read-only, and JeonGu can't fully enforce that on "${this.providerInstanceId}". Switch it back to Claude to go on.`;
   }
 }
 

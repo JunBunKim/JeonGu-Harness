@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   WorkflowAnswerResult,
   type WorkflowAnswerSubmission,
@@ -79,8 +79,6 @@ import {
   type HumanWaitInterval,
 } from "./humanWaitBudget.ts";
 import { agent, ask, settleTurn, type TurnEnd } from "./workflowAgent.ts";
-import * as SetupConsultations from "../jeongu/SetupConsultations.ts";
-import * as TeamSetupProposals from "../jeongu/TeamSetupProposals.ts";
 import * as HumanWorkflowApprovals from "./HumanWorkflowApprovals.ts";
 import * as Workflows from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -4088,11 +4086,6 @@ it.effect("an answer to one asking of a question is not recorded for the next", 
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
-const layerHumanApprovals = HumanWorkflowApprovals.layer.pipe(
-  Layer.provide(Layer.succeed(SetupConsultations.SetupConsultations, {} as never)),
-  Layer.provide(Layer.succeed(TeamSetupProposals.TeamSetupProposals, {} as never)),
-);
-
 it.effect("a client is told which asking it answers, and never that a loss counted", () =>
   Effect.gen(function* () {
     const { boot, started, asked } = yield* answering();
@@ -4139,7 +4132,7 @@ it.effect("a client is told which asking it answers, and never that a loss count
         const done = yield* workflows.waitFor(runId, status("completed"));
         assert.deepStrictEqual(done.result, { choice: "Hold", reason: "for this one" });
         assert.include((yield* older).message, "is not open");
-      }).pipe(Effect.provide(layerHumanApprovals)),
+      }).pipe(Effect.provide(HumanWorkflowApprovals.layer)),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
@@ -5250,13 +5243,6 @@ it.effect("humanOnly ask gates require HumanWorkflowApprovals and reject bypasse
       Effect.gen(function* () {
         const w = yield* Workflows.Workflows;
         const app = yield* HumanWorkflowApprovals.HumanWorkflowApprovals;
-        const [projectId, thread] = [ProjectId.make("p1"), ThreadId.make("t1")];
-        const weaker = { projectId, allowAdvisoryReadOnly: true };
-        for (const act of [
-          app.startSetupConsultation(weaker, ""),
-          app.allowSetupAdvisory(thread, " "),
-        ])
-          assert.include((yield* Effect.flip(act)).message, "Only a person");
         const run = (m: typeof modes.Type) => w.start("gates", { m }, { idempotencyKey: m });
         const done = (id: string) =>
           Effect.map(w.waitFor(id, status("completed")), (r) => r.result);
@@ -5313,14 +5299,14 @@ it.effect("humanOnly ask gates require HumanWorkflowApprovals and reject bypasse
         const { answeredAt: pAt, ...pAns } = (yield* done(plainId)) as Record<string, unknown>;
         assert.isString(pAt);
         assert.deepStrictEqual(pAns, { choice: "Yes", answeredBy: "cli" });
-      }).pipe(Effect.provide(layerHumanApprovals)),
+      }).pipe(Effect.provide(HumanWorkflowApprovals.layer)),
       [wf],
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect(
-  "reserved tags stamp atomically, reject spoofing, inherit across invoke/start, summarize prompts, count byProject, and page listByTag",
+  "reserved tags stamp atomically, reject spoofing, inherit across invoke/start, and summarize prompts",
   () =>
     Effect.gen(function* () {
       assert.throws(() => tags(["project:/spoof"]), /reserved/i);
@@ -5329,27 +5315,18 @@ it.effect(
       const child = workflow(
         "bu3-child",
         { version: 1, payload: Schema.Struct({ prompt: Schema.String }), returns: Schema.String },
-        (p) => tags(["bot:worker"]).pipe(Effect.as(p.prompt)),
+        (p) => tags(["helper"]).pipe(Effect.as(p.prompt)),
       );
       const parent = workflow(
         "bu3-parent",
         {
           version: 1,
-          payload: Schema.Struct({
-            prompt: Schema.String,
-            mode: Schema.Literals(["inherit", "ask", "pause"]),
-          }),
+          payload: Schema.Struct({ prompt: Schema.String }),
           returns: Schema.String,
         },
-        (p) =>
+        () =>
           Effect.gen(function* () {
-            yield* tags(["bot:coordinator"]);
-            if (p.mode === "pause")
-              yield* step("fail", { returns: Schema.Void, ...once }, Effect.fail("boom"));
-            if (p.mode === "ask") {
-              yield* ask("review", { title: "Check?", choices: ["Yes"] });
-              return "asked";
-            }
+            yield* tags(["lead"]);
             const inv = yield* invoke("inv", child, { prompt: "from invoke" });
             const sp = yield* step(
               "spawn",
@@ -5367,58 +5344,20 @@ it.effect(
           const tagsA = ["project:/repo-a", "room:/repo-a"];
           const p1 = yield* w.start(
             "bu3-parent",
-            { prompt: `  ${"x".repeat(600)}  `, mode: "inherit" },
+            { prompt: `  ${"x".repeat(600)}  ` },
             { idempotencyKey: "p1", reservedTags: tagsA },
           );
           const done1 = yield* w.waitFor(p1.runId, status("completed"));
-          assert.deepStrictEqual(done1.tags, [...tagsA, "bot:coordinator"]);
+          assert.deepStrictEqual(done1.tags, [...tagsA, "lead"]);
           assert.equal(done1.promptSummary?.length, 512);
           assert.isTrue(done1.promptSummary?.endsWith("…"));
           assert.deepStrictEqual((yield* w.get(p1.runId)).children?.[0]?.tags, [
             ...tagsA,
-            "bot:worker",
+            "helper",
           ]);
           const spawned = yield* w.waitFor((yield* Ref.get(startedId))!, status("completed"));
-          assert.deepStrictEqual(spawned.tags, [...tagsA, "bot:worker"]);
+          assert.deepStrictEqual(spawned.tags, [...tagsA, "helper"]);
           assert.equal(spawned.promptSummary, "from start");
-          const p2 = yield* w.start(
-            "bu3-parent",
-            { prompt: "second", mode: "ask" },
-            { idempotencyKey: "p2", reservedTags: tagsA },
-          );
-          yield* w.waitFor(p2.runId, (r) => r.detail === "review");
-          const p3 = yield* w.start(
-            "bu3-parent",
-            { prompt: "other", mode: "pause" },
-            { idempotencyKey: "p3", reservedTags: ["project:/repo-b", "room:/repo-b"] },
-          );
-          yield* w.waitFor(p3.runId, status("paused"));
-          const counts = yield* Stream.runHead(w.counts);
-          if (!Option.isSome(counts)) assert.fail("expected counts");
-          assert.deepStrictEqual(counts.value.byProject, {
-            "/repo-a": { needsYou: 1, active: 1, total: 4 },
-            "/repo-b": { needsYou: 1, active: 1, total: 1 },
-          });
-          const page1 = yield* w.listByTag({ tag: "room:/repo-a", limit: 2 });
-          assert.equal(page1.runs.length, 2);
-          assert.isNotNull(page1.nextCursor);
-          assert.deepStrictEqual(
-            page1.questions.map((q) => q.runId),
-            [p2.runId],
-          );
-          const page2 = yield* w.listByTag({
-            tag: "room:/repo-a",
-            cursor: page1.nextCursor!,
-            limit: 2,
-          });
-          assert.equal(page2.runs.length, 2);
-          assert.isNull(page2.nextCursor);
-          assert.equal(new Set([...page1.runs, ...page2.runs].map((r) => r.runId)).size, 4);
-          assert.include((yield* Effect.flip(w.listByTag({ tag: " " }))).message, "empty");
-          assert.include(
-            (yield* Effect.flip(w.listByTag({ tag: "room:/repo-a", cursor: "none" }))).message,
-            "none",
-          );
         }),
         [parent, child],
       );

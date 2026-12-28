@@ -790,9 +790,6 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     list: Effect.fn("Workflows.list")(function* (...input) {
       return yield* (yield* current).list(...input);
     }),
-    listByTag: Effect.fn("Workflows.listByTag")(function* (...input) {
-      return yield* (yield* current).listByTag(...input);
-    }),
     about: Effect.fn("Workflows.about")(function* (...input) {
       return yield* (yield* current).about(...input);
     }),
@@ -1068,9 +1065,6 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
     }),
     list: Effect.fn("Workflows.list")(function* (...input) {
       return yield* (yield* current).list(...input);
-    }),
-    listByTag: Effect.fn("Workflows.listByTag")(function* (...input) {
-      return yield* (yield* current).listByTag(...input);
     }),
     about: Effect.fn("Workflows.about")(function* (...input) {
       return yield* (yield* current).about(...input);

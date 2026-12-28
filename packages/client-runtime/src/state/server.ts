@@ -1829,10 +1829,6 @@ export function createServerEnvironmentAtoms<R, E>(
       },
       isFinal: (detail) => detail.run.endedAt !== null,
     }),
-    workflowThreadEnforcement: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:workflows:thread-enforcement",
-      tag: WS_METHODS.workflowsGetThreadEnforcement,
-    }),
     workflowRunsAbout,
     workflowRunsAboutEverywhere,
     // Read again whenever the server loads the files or finds them wrong, which `revision` says.
@@ -1843,11 +1839,6 @@ export function createServerEnvironmentAtoms<R, E>(
         const snapshot = liveWorkflowSnapshot(environmentId);
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
-    }),
-    botTeam: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:workflows:inspect-bot-team",
-      tag: WS_METHODS.workflowsInspectBotTeam,
-      staleTimeMs: 0,
     }),
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
@@ -2270,15 +2261,6 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.runId, input.name]),
       },
     }),
-    startWorkflowRun: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:start",
-      tag: WS_METHODS.workflowsStart,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId, input }) =>
-          JSON.stringify([environmentId, input.projectId, input.idempotencyKey]),
-      },
-    }),
     resumeWorkflowRun: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:resume",
       tag: WS_METHODS.workflowsResume,
@@ -2301,24 +2283,6 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.workflowsDeleteDefinition,
       scheduler: workflowDefinitionScheduler,
       concurrency: workflowDefinitionConcurrency,
-    }),
-    answerTeamSetupProposal: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:answer-team-setup-proposal",
-      tag: WS_METHODS.workflowsAnswerTeamSetupProposal,
-      scheduler: workflowDefinitionScheduler,
-      concurrency: {
-        mode: "serial",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
-      },
-    }),
-    setWorkflowBotPaused: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:workflows:set-bot-paused",
-      tag: WS_METHODS.workflowsSetBotPaused,
-      scheduler: workflowDefinitionScheduler,
-      concurrency: {
-        mode: "serial",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
-      },
     }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",

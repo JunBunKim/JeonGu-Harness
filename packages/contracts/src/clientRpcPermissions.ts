@@ -101,22 +101,11 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // An answer, a resume and a cancel each decide what a run's agents do next.
   [WS_METHODS.workflowsAnswer]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsRehashQuestion]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workflowsStart]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workflowsAppendRoomNote]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsResume]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsCancel]: AuthOrchestrationOperateScope,
   // The server runs this file: saving it is running code there, as a terminal does.
   [WS_METHODS.workflowsSaveDefinition]: AuthTerminalOperateScope,
   [WS_METHODS.workflowsDeleteDefinition]: AuthTerminalOperateScope,
-  [WS_METHODS.workflowsApplyTeamBlueprint]: AuthTerminalOperateScope,
-  // Accepting trusts a command this computer then runs.
-  [WS_METHODS.workflowsAcceptBotTeam]: AuthTerminalOperateScope,
-  [WS_METHODS.workflowsSetBotPaused]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workflowsStartSetupConsultation]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workflowsAllowSetupAdvisory]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workflowsAnswerTeamSetupProposal]: AuthTerminalOperateScope,
-  [WS_METHODS.workflowsRetireBot]: AuthTerminalOperateScope,
-  [WS_METHODS.workflowsRestoreRetiredBot]: AuthTerminalOperateScope,
   // Force stop kills agent processes, as Stop on a terminal does.
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: AuthOrchestrationOperateScope,
   // A guest link hands thread access to someone outside, like a pairing link.

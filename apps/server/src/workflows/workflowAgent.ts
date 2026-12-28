@@ -525,7 +525,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
             driver: executedDriver,
             rolePolicy,
             isLinkedEnvironment,
-          }).tier
+          })
         : null;
     return journaled(
       run,

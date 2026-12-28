@@ -63,8 +63,6 @@ import { withTurnStartLeases, withTurnStartReservation } from "../workspace/work
 import { projectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as JeonGuModeStore from "../jeongu/JeonGuModeStore.ts";
-import { buildSetupConsultationBrief } from "../jeongu/setupConsultationBrief.ts";
-import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import { isWorktreeRecoveryConflict } from "../jeongu/worktreeRecovery.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -534,7 +532,6 @@ export const layer: Layer.Layer<
     const outdatedModelCheck = yield* makeOutdatedModelCheck;
     const dispatchPolicyReader = yield* DispatchPolicyReader;
     const jeonguModeStore = yield* Effect.serviceOption(JeonGuModeStore.JeonGuModeStore);
-    const rolePolicies = yield* Effect.serviceOption(WorkflowRolePolicyStore);
     const builtWithRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
 
     const turnStartRefusal = Effect.fn("orchestrationV2.providerTurnStart.turnStartRefusal")(
@@ -2397,13 +2394,8 @@ export const layer: Layer.Layer<
               ),
             )).directive
         : "";
-      const consultation =
-        Option.isSome(rolePolicies) && !skipJeonguModeDirective
-          ? yield* rolePolicies.value.getConsultation(run.threadId)
-          : undefined;
       const turnContext = [
         jeonguModeDirective,
-        consultation === undefined ? "" : yield* buildSetupConsultationBrief(consultation),
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE

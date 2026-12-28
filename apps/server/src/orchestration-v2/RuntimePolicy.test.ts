@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
@@ -369,46 +370,59 @@ it.layer(
     Layer.provideMerge(WorkflowRolePolicyStore.layer),
     Layer.provideMerge(SqlitePersistence.layerMemory),
   ),
-)("RuntimePolicyV2 for setup consultations", (it) => {
-  it.effect("refuses a provider that can't enforce read-only until a person agrees", () =>
+)("RuntimePolicyV2 for chats with saved limits", (it) => {
+  it.effect("holds a reopened chat to the limits its row was saved with", () =>
     Effect.gen(function* () {
       const policy = yield* RuntimePolicy.RuntimePolicyV2;
-      const store = yield* WorkflowRolePolicyStore;
-      const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
-      const consultation = { projectId, canonicalRoot: "/project-root" };
-      yield* store.bindConsultation(thread.id, { ...consultation, allowAdvisoryReadOnly: false });
-      const turnOn = (instance: string) =>
-        policy.resolve({
-          thread,
-          modelSelection: { instanceId: ProviderInstanceId.make(instance), model: "any" },
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      // Rows as earlier versions wrote them, some for bot chats that nothing starts any more.
+      const saved = (name: string, row: string) =>
+        Effect.gen(function* () {
+          const id = ThreadId.make(`thread:${name}`);
+          yield* sql`INSERT INTO jeongu_workflow_role_policies (thread_id, policy_json, created_at) VALUES (${id}, ${row}, '2026-12-24T00:00:00.000Z')`;
+          const thread = { ...makeThread({ now, worktreePath: null }), id };
+          return (instance: string) =>
+            policy.resolve({
+              thread,
+              modelSelection: { instanceId: ProviderInstanceId.make(instance), model: "any" },
+            });
         });
+      const setupRow = (agreed: boolean) =>
+        `{"readOnly":true,"allowWorkflowControl":false,"setupConsultation":{"projectId":"p","canonicalRoot":"/project-root","allowAdvisoryReadOnly":${agreed}}}`;
       const readOnly = { readOnly: true, allowWorkflowControl: false };
 
-      const first = yield* turnOn("claudeAgent");
-      assert.deepEqual([first.rolePolicy, first.interactionMode], [readOnly, "plan"]);
-      for (const weaker of ["codex", "antigravity", "grok"]) {
-        const refused = yield* Effect.flip(turnOn(weaker));
-        assert.equal(refused._tag, "RuntimePolicyConsultationError");
-      }
-      // A refused switch leaves the chat usable where it was.
-      yield* turnOn("claudeAgent");
-
-      assert.isTrue(yield* store.allowAdvisory(thread.id));
-      const agreed = yield* turnOn("codex");
-      assert.deepEqual([agreed.rolePolicy, agreed.interactionMode], [readOnly, "plan"]);
-
-      // Consent never loosens the policy, and nothing can bind another one.
-      yield* Effect.flip(store.bindImmutable(thread.id, {}));
-      yield* Effect.flip(
-        store.bindConsultation(thread.id, { ...consultation, allowAdvisoryReadOnly: false }),
+      const reviewer = yield* saved(
+        "reviewer",
+        '{"readOnly":true,"allowDelegation":false,"allowWorkflowControl":false,"disableAutoMemory":true}',
       );
-      const plain = ThreadId.make("thread:plain-role");
-      yield* store.bindImmutable(plain, { readOnly: true });
-      assert.isFalse(yield* store.allowAdvisory(plain));
-      assert.isUndefined(yield* store.getConsultation(plain));
-      const ordinaryRole = { ...thread, id: plain };
-      const codex = { instanceId: providerInstanceId, model: "any" };
-      yield* policy.resolve({ thread: ordinaryRole, modelSelection: codex });
+      for (const instance of ["claudeAgent", "codex"]) {
+        const { rolePolicy, interactionMode, disableAutoMemory } = yield* reviewer(instance);
+        assert.deepEqual(rolePolicy, { ...readOnly, allowDelegation: false, disableAutoMemory });
+        assert.deepEqual([interactionMode, disableAutoMemory], ["plan", true]);
+      }
+
+      const writer = yield* saved(
+        "writer",
+        '{"writeRoots":[".jeongu/bot-staging/r1"],"disallowedTools":["Bash","PowerShell"],"allowWorkflowControl":false}',
+      );
+      assert.deepEqual((yield* writer("claudeAgent")).rolePolicy, {
+        writeRoots: [".jeongu/bot-staging/r1"],
+        disallowedTools: ["Bash", "PowerShell"],
+        allowWorkflowControl: false,
+      });
+      assert.equal((yield* Effect.flip(writer("codex")))._tag, "RuntimePolicyResolveError");
+
+      const setup = yield* saved("setup", setupRow(false));
+      for (const weaker of ["codex", "antigravity", "grok"])
+        assert.equal((yield* Effect.flip(setup(weaker)))._tag, "RuntimePolicyConsultationError");
+      const agreed = yield* saved("setup-agreed", setupRow(true));
+      for (const opened of [yield* setup("claudeAgent"), yield* agreed("codex")])
+        assert.deepEqual([opened.rolePolicy, opened.interactionMode], [readOnly, "plan"]);
+
+      // A row that can't be read stops the chat; it never runs without its limits.
+      const damaged = yield* saved("damaged", '{"readOnly":"yes"}');
+      assert.equal((yield* Effect.flip(damaged("claudeAgent")))._tag, "RuntimePolicyResolveError");
     }),
   );
 

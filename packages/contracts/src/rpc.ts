@@ -462,39 +462,11 @@ import {
   TextGeneratorError,
 } from "./settings.ts";
 import {
-  BotTeamVerification,
-  WorkflowAcceptBotTeamInput,
   WorkflowAnswerInput,
   WorkflowAnswerResult,
-  WorkflowAppendRoomNoteInput,
-  WorkflowAppendRoomNoteResult,
-  WorkflowApplyTeamBlueprintInput,
-  WorkflowApplyTeamBlueprintResult,
-  WorkflowEnforcementStatus,
-  WorkflowGetThreadEnforcementInput,
-  WorkflowInspectBotTeamInput,
-  WorkflowInspectBotTeamResult,
-  WorkflowListByTagInput,
-  WorkflowListByTagResult,
   WorkflowRehashQuestionInput,
   WorkflowRehashQuestionResult,
   WorkflowRequestError,
-  WorkflowRestoreRetiredBotInput,
-  WorkflowRestoreRetiredBotResult,
-  WorkflowRetireBotInput,
-  WorkflowRetireBotResult,
-  WorkflowScanWorkspaceForSetupInput,
-  WorkflowScanWorkspaceForSetupResult,
-  SetupConsultationSummary,
-  WorkflowAnswerTeamSetupProposalInput,
-  WorkflowAnswerTeamSetupProposalResult,
-  WorkflowListSetupConsultationsInput,
-  WorkflowSetBotPausedInput,
-  WorkflowSetBotPausedResult,
-  WorkflowSetupConsultationThread,
-  WorkflowStartSetupConsultationInput,
-  WorkflowStartInput,
-  WorkflowStartResult,
   WorkflowDefinitionChangeResult,
   WorkflowDefinitionDeleteInput,
   WorkflowDefinitionFiles,
@@ -761,10 +733,6 @@ export const WS_METHODS = {
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
-  workflowsListByTag: "workflows.listByTag",
-  workflowsStart: "workflows.start",
-  workflowsAppendRoomNote: "workflows.appendRoomNote",
-  workflowsGetThreadEnforcement: "workflows.getThreadEnforcement",
   workflowsAbout: "workflows.about",
   workflowsAnswer: "workflows.answer",
   workflowsRehashQuestion: "workflows.rehashQuestion",
@@ -773,17 +741,6 @@ export const WS_METHODS = {
   workflowsGetDefinition: "workflows.getDefinition",
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
-  workflowsScanWorkspaceForSetup: "workflows.scanWorkspaceForSetup",
-  workflowsApplyTeamBlueprint: "workflows.applyTeamBlueprint",
-  workflowsInspectBotTeam: "workflows.inspectBotTeam",
-  workflowsAcceptBotTeam: "workflows.acceptBotTeam",
-  workflowsSetBotPaused: "workflows.setBotPaused",
-  workflowsStartSetupConsultation: "workflows.startSetupConsultation",
-  workflowsListSetupConsultations: "workflows.listSetupConsultations",
-  workflowsAllowSetupAdvisory: "workflows.allowSetupAdvisory",
-  workflowsAnswerTeamSetupProposal: "workflows.answerTeamSetupProposal",
-  workflowsRetireBot: "workflows.retireBot",
-  workflowsRestoreRetiredBot: "workflows.restoreRetiredBot",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
@@ -2711,30 +2668,6 @@ const WsWorkflowsGetRpc = Rpc.make(WS_METHODS.workflowsGet, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
-const WsWorkflowsListByTagRpc = Rpc.make(WS_METHODS.workflowsListByTag, {
-  payload: WorkflowListByTagInput,
-  success: WorkflowListByTagResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsStartRpc = Rpc.make(WS_METHODS.workflowsStart, {
-  payload: WorkflowStartInput,
-  success: WorkflowStartResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsAppendRoomNoteRpc = Rpc.make(WS_METHODS.workflowsAppendRoomNote, {
-  payload: WorkflowAppendRoomNoteInput,
-  success: WorkflowAppendRoomNoteResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsGetThreadEnforcementRpc = Rpc.make(WS_METHODS.workflowsGetThreadEnforcement, {
-  payload: WorkflowGetThreadEnforcementInput,
-  success: WorkflowEnforcementStatus,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
 const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
   payload: WorkflowRunsAboutInput,
   success: WorkflowRunsAbout,
@@ -2779,74 +2712,6 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   payload: WorkflowDefinitionDeleteInput,
   success: WorkflowDefinitionChangeResult,
   error: EnvironmentAuthorizationError,
-});
-
-const WsWorkflowsScanWorkspaceForSetupRpc = Rpc.make(WS_METHODS.workflowsScanWorkspaceForSetup, {
-  payload: WorkflowScanWorkspaceForSetupInput,
-  success: WorkflowScanWorkspaceForSetupResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsApplyTeamBlueprintRpc = Rpc.make(WS_METHODS.workflowsApplyTeamBlueprint, {
-  payload: WorkflowApplyTeamBlueprintInput,
-  success: WorkflowApplyTeamBlueprintResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsInspectBotTeamRpc = Rpc.make(WS_METHODS.workflowsInspectBotTeam, {
-  payload: WorkflowInspectBotTeamInput,
-  success: WorkflowInspectBotTeamResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsAcceptBotTeamRpc = Rpc.make(WS_METHODS.workflowsAcceptBotTeam, {
-  payload: WorkflowAcceptBotTeamInput,
-  success: BotTeamVerification,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsSetBotPausedRpc = Rpc.make(WS_METHODS.workflowsSetBotPaused, {
-  payload: WorkflowSetBotPausedInput,
-  success: WorkflowSetBotPausedResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsStartSetupConsultationRpc = Rpc.make(WS_METHODS.workflowsStartSetupConsultation, {
-  payload: WorkflowStartSetupConsultationInput,
-  success: WorkflowSetupConsultationThread,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsListSetupConsultationsRpc = Rpc.make(WS_METHODS.workflowsListSetupConsultations, {
-  payload: WorkflowListSetupConsultationsInput,
-  success: Schema.Array(SetupConsultationSummary),
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsAllowSetupAdvisoryRpc = Rpc.make(WS_METHODS.workflowsAllowSetupAdvisory, {
-  payload: WorkflowSetupConsultationThread,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsAnswerTeamSetupProposalRpc = Rpc.make(
-  WS_METHODS.workflowsAnswerTeamSetupProposal,
-  {
-    payload: WorkflowAnswerTeamSetupProposalInput,
-    success: WorkflowAnswerTeamSetupProposalResult,
-    error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-  },
-);
-
-const WsWorkflowsRetireBotRpc = Rpc.make(WS_METHODS.workflowsRetireBot, {
-  payload: WorkflowRetireBotInput,
-  success: WorkflowRetireBotResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsRestoreRetiredBotRpc = Rpc.make(WS_METHODS.workflowsRestoreRetiredBot, {
-  payload: WorkflowRestoreRetiredBotInput,
-  success: WorkflowRestoreRetiredBotResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
@@ -3097,10 +2962,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
-  WsWorkflowsListByTagRpc,
-  WsWorkflowsStartRpc,
-  WsWorkflowsAppendRoomNoteRpc,
-  WsWorkflowsGetThreadEnforcementRpc,
   WsWorkflowsAboutRpc,
   WsWorkflowsAnswerRpc,
   WsWorkflowsRehashQuestionRpc,
@@ -3109,17 +2970,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
-  WsWorkflowsScanWorkspaceForSetupRpc,
-  WsWorkflowsApplyTeamBlueprintRpc,
-  WsWorkflowsInspectBotTeamRpc,
-  WsWorkflowsAcceptBotTeamRpc,
-  WsWorkflowsSetBotPausedRpc,
-  WsWorkflowsStartSetupConsultationRpc,
-  WsWorkflowsListSetupConsultationsRpc,
-  WsWorkflowsAllowSetupAdvisoryRpc,
-  WsWorkflowsAnswerTeamSetupProposalRpc,
-  WsWorkflowsRetireBotRpc,
-  WsWorkflowsRestoreRetiredBotRpc,
   WsScheduledTasksSubscribeRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,

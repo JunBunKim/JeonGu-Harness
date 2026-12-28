@@ -1899,43 +1899,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         .toSorted((a, b) => b.started_at.localeCompare(a.started_at))
         .map(toRun);
     }),
-    listByTag: Effect.fn("Workflows.listByTag")(function* (input) {
-      const tag = input.tag.trim();
-      if (tag === "") {
-        return yield* new WorkflowInputError({ problem: "Tag must not be empty." });
-      }
-      const limit = input.limit ?? 50;
-      if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
-        return yield* new WorkflowInputError({
-          problem: `Limit must be an integer between 1 and 200, not ${String(input.limit)}.`,
-        });
-      }
-      if (input.cursor !== undefined && !(yield* store.runExists(input.cursor))) {
-        return yield* new WorkflowInputError({
-          problem: `No run ${input.cursor} to list after.`,
-        });
-      }
-      const rows = yield* store.runsWhere({
-        tag,
-        before: input.cursor,
-        limit: limit + 1,
-        skippedTopLevel: false,
-      });
-      const hasMore = rows.length > limit;
-      const page = hasMore ? rows.slice(0, limit) : rows;
-      const runIds = page.map((row) => row.run_id);
-      const progress = yield* store.progress(runIds);
-      const runs = page.map((row) => {
-        const run = toRun(row);
-        const stepProgress = progress.get(row.run_id);
-        return stepProgress === undefined ? run : { ...run, progress: stepProgress };
-      });
-      return {
-        runs,
-        questions: yield* questionsOf(yield* store.requestsOf(runIds)),
-        nextCursor: hasMore ? (page.at(-1)?.run_id ?? null) : null,
-      };
-    }),
     about: Effect.fn("Workflows.about")(function* (item) {
       // Keyed as the subject was kept, so an item named without its address is found too.
       const identity =

@@ -506,8 +506,8 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 
 const isConsultationError = Schema.is(RuntimePolicyConsultationError);
-/** Whether a person's consent, which can still come, is all that `error` waits for. */
-function needsConsultationConsent(error: unknown) {
+/** Whether `error` ends once the chat is back on Claude, so the same command may then go through. */
+function endsBackOnClaude(error: unknown) {
   let current = error;
   while (isOrchestratorDispatchError(current)) current = current.cause;
   return isConsultationError(current);
@@ -21173,7 +21173,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
-            needsConsultationConsent(cause) ||
+            endsBackOnClaude(cause) ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
             cause._tag === "OrchestratorReviewLimitError" ||
             cause._tag === "OrchestratorOutdatedModelError"
