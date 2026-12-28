@@ -162,6 +162,7 @@ describe("JeonGuMigrations", () => {
         "jeongu_owner_title_locks",
         "jeongu_review_transfers",
         "jeongu_rollover_epochs",
+        "jeongu_safety_floor_policy",
         "jeongu_settlement_holds",
         "jeongu_workflow_role_policies",
         "jeongu_workflow_step_audit",

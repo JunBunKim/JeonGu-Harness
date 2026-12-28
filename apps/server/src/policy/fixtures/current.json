@@ -163,6 +163,7 @@
     "worktreeLayoutCommands": false,
     "linkedEnvironments": false,
     "mcpGateway": false,
+    "documentsWorkFolder": { "value": "", "locked": true },
     "providers": {
       "allowedDrivers": [
         "codex",

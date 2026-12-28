@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
 
 import { CliArgsString, isNonBlank, TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -66,6 +67,14 @@ export type ManagedUpdatesPolicy = typeof ManagedUpdatesPolicy.Type;
 export const ManagedPolicyClient = Schema.Literals(["desktop", "local-browser", "remote"]);
 export type ManagedPolicyClient = typeof ManagedPolicyClient.Type;
 
+/** One folder name inside Documents, or "". Trimming would hide some control characters. */
+export const DocumentsWorkFolder = Schema.String.check(Schema.isPattern(/^\P{Cc}*$/u)).pipe(
+  Schema.decodeTo(
+    Schema.String.check(Schema.isPattern(/^(?:[^\\/:\p{Cc}]*[^\\/:.\p{Cc}])?$/u)),
+    SchemaTransformation.trim(),
+  ),
+);
+
 /**
  * Restrictions that are not settings: users cannot opt out of them anywhere. For the boolean
  * capabilities, omitted means allowed and only `false` restricts.
@@ -89,6 +98,10 @@ export const ManagedPolicyLimits = Schema.Struct({
   linkedEnvironments: Schema.optionalKey(Schema.Boolean),
   /** `false` leaves MCP sign-in and command server startup to the agents. */
   mcpGateway: Schema.optionalKey(Schema.Boolean),
+  /** The Documents folder agents may add to; `locked: false` applies only until a user saves one. */
+  documentsWorkFolder: Schema.optionalKey(
+    Schema.Struct({ value: DocumentsWorkFolder, locked: Schema.Boolean }),
+  ),
   providers: Schema.optionalKey(ManagedProviderLimits),
   updates: Schema.optionalKey(ManagedUpdatesPolicy),
 });
@@ -107,6 +120,7 @@ export const ManagedPolicySummaryLimits = Schema.Struct({
   worktreeLayoutCommands: Schema.optionalKey(Schema.Boolean),
   linkedEnvironments: Schema.optionalKey(Schema.Boolean),
   mcpGateway: Schema.optionalKey(Schema.Boolean),
+  documentsWorkFolderLocked: Schema.optionalKey(Schema.Literal(true)),
   providers: Schema.optionalKey(
     Schema.Struct({
       /** Absent means every driver is allowed. */

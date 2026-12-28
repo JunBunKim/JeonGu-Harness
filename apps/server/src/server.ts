@@ -83,6 +83,7 @@ import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as RunDiagnostics from "./jeongu/RunDiagnostics.ts";
 import * as RunDiagnosticsStore from "./jeongu/RunDiagnosticsStore.ts";
+import * as SafetyFloorSettingsService from "./jeongu/SafetyFloorSettingsService.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
@@ -340,6 +341,10 @@ const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
   Layer.provideMerge(ManagedPolicy.layer),
   Layer.provideMerge(SqlitePersistence.layerConfig),
+);
+
+const layerSafetyFloorSettings = SafetyFloorSettingsService.layer.pipe(
+  Layer.provide([ManagedPolicy.layer, SqlitePersistence.layerConfig]),
 );
 
 const layerNativeTelemetry = NativeTelemetryClient.layer.pipe(
@@ -919,7 +924,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(SecretResolver.layer),
   // Above the settings it writes when a theme is applied.
   Layer.provideMerge(Layer.merge(EnvironmentTheme.layer, HomeWidgets.layer)),
-  Layer.provideMerge(layerServerSettings),
+  Layer.provideMerge(Layer.merge(layerServerSettings, layerSafetyFloorSettings)),
   Layer.provideMerge(layerSourceControlProviderRegistry),
   Layer.provideMerge(layerGit),
   Layer.provideMerge(layerVcs),

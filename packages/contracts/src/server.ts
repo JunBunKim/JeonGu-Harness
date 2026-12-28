@@ -25,7 +25,7 @@ import {
   ResolvedKeybindingsConfig,
 } from "./keybindings.ts";
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
-import { ManagedPolicySummary } from "./managedPolicy.ts";
+import { DocumentsWorkFolder, ManagedPolicySummary } from "./managedPolicy.ts";
 import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { HostPressure } from "./resourceTelemetry.ts";
@@ -853,6 +853,38 @@ export class TelemetryLockedError extends Schema.TaggedError<TelemetryLockedErro
       this.lockDetail ??
       (this.lockedBy === "managed_policy" ? "a managed policy" : "the environment")
     }.`;
+  }
+}
+
+/** `unconfirmed` means guards cannot trust the folder and must refuse. */
+export const SafetyFloorDocumentsState = Schema.Struct({
+  documentsWorkFolder: DocumentsWorkFolder,
+  status: Schema.Literals(["ok", "unconfirmed"]),
+});
+export type SafetyFloorDocumentsState = typeof SafetyFloorDocumentsState.Type;
+
+export class SafetyFloorSettingsError extends Schema.TaggedError<SafetyFloorSettingsError>()(
+  "SafetyFloorSettingsError",
+  {
+    reason: Schema.Literals([
+      "not-saved",
+      "commit-uncertain",
+      "saved-not-applied",
+      "managed-locked",
+    ]),
+    settingsPath: Schema.optional(Schema.String),
+    managedBy: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    const name = "Documents work folder";
+    const at = this.settingsPath === undefined ? "" : ` at ${this.settingsPath}`;
+    const closed = `${at}. Protection fails closed until it is saved again or JeonGu restarts.`;
+    if (this.reason === "not-saved") return `${name} was not saved${at}. Nothing changed.`;
+    if (this.reason === "commit-uncertain") return `${name} may not have been saved${closed}`;
+    if (this.reason === "saved-not-applied") return `${name} was saved but not applied${closed}`;
+    return `${name} is managed by ${this.managedBy ?? "your organization"} and cannot be changed.`;
   }
 }
 

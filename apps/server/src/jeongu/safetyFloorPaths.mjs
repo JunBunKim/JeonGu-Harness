@@ -145,6 +145,13 @@ export function isPathWithinRoot(a, b, home = "", cwd, ci = false) {
   return r === "/" || /^[a-zA-Z]:\/$/.test(r) ? t.startsWith(r) : t === r || t.startsWith(`${r}/`);
 }
 
+// Same rule as DocumentsWorkFolder in @t3tools/contracts/managedPolicy, which hooks cannot import.
+export function normalizeDocumentsWorkFolder(raw) {
+  if (typeof raw !== "string" || /\p{Cc}/u.test(raw)) return null;
+  const folder = raw.trim();
+  return /[\\/:]|\.$/.test(folder) ? null : folder;
+}
+
 // The one folder in Documents that may gain new projects.
 export const WORK_FOLDER = "UNIFIED AI DOCUMENTS";
 export const pathExists = (path) => NodeFS.existsSync(path);

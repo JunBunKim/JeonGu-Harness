@@ -26,6 +26,7 @@ import {
 import "./safetyFloorCommands.mjs";
 
 export { isPathWithinRoot, resolvePath } from "./safetyFloorPaths.mjs";
+export { normalizeDocumentsWorkFolder } from "./safetyFloorPaths.mjs";
 
 const FILE_TOOLS = words("Read Write Edit MultiEdit NotebookEdit Glob Grep");
 const WRITE_TOOLS = words("Write Edit MultiEdit NotebookEdit");

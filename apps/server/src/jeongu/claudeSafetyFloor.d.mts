@@ -8,6 +8,7 @@ export function isPathWithinRoot(
   cwd?: string,
   ci?: boolean,
 ): boolean;
+export function normalizeDocumentsWorkFolder(raw: unknown): string | null;
 export function evaluateClaudeSafetyFloor(input: {
   readonly toolName: string;
   readonly toolInput: Record<string, unknown>;
