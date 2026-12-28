@@ -415,6 +415,13 @@ it.effect("starts a named project as a committed repository, and suffixes a take
           "main",
         );
         assert.equal(yield* gitOutput(first.workspaceRoot, ["status", "--porcelain"]), "");
+        assert.deepEqual((yield* gitOutput(first.workspaceRoot, ["ls-files"])).split("\n"), [
+          "AGENTS.md",
+          "CLAUDE.md",
+          "NOTES.md",
+          "README.md",
+          "assets/icon.svg",
+        ]);
 
         // The first project still owns its path after its folder is deleted from disk.
         yield* fileSystem.remove(first.workspaceRoot, { recursive: true });
