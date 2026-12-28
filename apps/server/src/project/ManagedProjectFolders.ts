@@ -206,18 +206,16 @@ function namedProjectReadme(name: string): string {
   ].join("\n");
 }
 
-function namedProjectInstructions(name: string): string {
-  return [
-    `# ${name}`,
-    "",
-    "`NOTES.md` holds this project's goal, the user's decisions, what's done, what's open and lessons learned.",
-    "",
-    "- Leading or continuing work here: read `NOTES.md` before you start. Update it in the same turn when the user decides something or the state of the work changes. Date each decision.",
-    "- Given a review or one assigned task: follow your brief. Don't use `NOTES.md` to guess which answer is wanted.",
-    "- Keep `NOTES.md` to about one page. Never put passwords, keys or other secrets in it.",
-    "",
-  ].join("\n");
-}
+const NAMED_PROJECT_INSTRUCTIONS = [
+  "# Project instructions",
+  "",
+  "`NOTES.md` holds this project's goal, the user's decisions, what's done, what's open and lessons learned.",
+  "",
+  "- Leading or continuing work here: read `NOTES.md` before you start. Update it in the same turn when the user decides something or the state of the work changes. Date each decision.",
+  "- Given a review or one assigned task: follow your brief. Don't use `NOTES.md` to guess which answer is wanted.",
+  "- Keep `NOTES.md` to about one page. Never put passwords, keys or other secrets in it.",
+  "",
+].join("\n");
 
 const NAMED_PROJECT_NOTES = [
   "# Notes",
@@ -494,7 +492,7 @@ const make = Effect.gen(function* () {
       timeoutMs: 10_000,
     });
     const files = [
-      ["AGENTS.md", namedProjectInstructions(name)],
+      ["AGENTS.md", NAMED_PROJECT_INSTRUCTIONS],
       ["CLAUDE.md", "@AGENTS.md\n"],
       ["NOTES.md", NAMED_PROJECT_NOTES],
       ["README.md", namedProjectReadme(name)],
