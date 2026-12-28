@@ -13,6 +13,8 @@ import {
   finalizePromotedDraftThreadByRef,
   useComposerDraftStore,
 } from "~/composerDraftStore";
+import { persistClientSettingsPatch } from "~/hooks/useSettings";
+import { useUiStateStore } from "~/uiStateStore";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
@@ -183,7 +185,8 @@ it("keeps a sent draft's thread in the open Bot project only when the thread is 
   for (const [thread, scope, search] of [
     [unlisted, repositoryScope, {}],
     [here, repositoryScope, { scope: repositoryScope }],
-    [elsewhere, otherScope, {}],
+    // The choice moved to the draft's own project as soon as the draft opened.
+    [elsewhere, otherScope, { scope: repositoryScope }],
   ] as const) {
     const draftId = DraftId.make(`draft-${thread.id}`);
     drafts().setLogicalProjectDraftThreadId(scope, project, draftId, { threadId: thread.id });
@@ -199,4 +202,87 @@ it("keeps a sent draft's thread in the open Bot project only when the thread is 
       });
     });
   }
+});
+
+it("keeps ordinary threads in the project chosen on the bar, which follows the open thread", async () => {
+  const [otherId, emptyId] = [ProjectId.make("project-other"), ProjectId.make("project-empty")];
+  const here = threadWithHistory("bar-here", 1);
+  const elsewhere = { ...threadWithHistory("bar-elsewhere", 1), projectId: otherId };
+  using _environment = installFakeEnvironment([here, elsewhere], {
+    extraProjects: [
+      { id: otherId, title: "other" },
+      { id: emptyId, title: "empty" },
+    ],
+  });
+  const ui = useUiStateStore.getState();
+  using stack = new DisposableStack();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  await page.viewport(1400, 900);
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${here.id}`);
+  const bar = page.getByRole("navigation", { name: "Workspace scope" });
+  const tile = (name: string) => bar.getByRole("button", { name: new RegExp(`^${name}`) });
+  const row = (thread: FakeThread) =>
+    page.getByRole("navigation", { name: "Threads", exact: true }).getByText(thread.title);
+  const open = (thread: FakeThread) =>
+    act(() =>
+      app.router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: ENVIRONMENT_ID, threadId: thread.id },
+      }),
+    );
+  const expectOpen = (thread: FakeThread, search: object) =>
+    vi.waitFor(() => {
+      const { pathname, search: opened } = app.router.state.location;
+      expect({ pathname, search: opened }).toEqual({
+        pathname: `/${ENVIRONMENT_ID}/${thread.id}`,
+        search,
+      });
+    });
+
+  // With every thread shown, opening one chooses no project. Bots are off, so nothing of theirs is.
+  await expect.element(tile("Every thread")).toHaveAttribute("aria-current", "page");
+  expect(bar.getByRole("link").elements()).toHaveLength(0);
+  await open(elsewhere);
+  await expectOpen(elsewhere, {});
+  const savedFilter = [otherScope];
+  await act(() => useUiStateStore.setState({ sidebarProjectScopeKeys: savedFilter }));
+  await expect.element(row(here)).not.toBeInTheDocument();
+
+  await tile("render").click();
+  await expectOpen(here, { scope: renderScope });
+  await expect.element(row(here)).toBeInTheDocument();
+  await expect.element(row(elsewhere)).not.toBeInTheDocument();
+
+  // The open thread stays, and the user's own filter is back even though it hides that thread.
+  await tile("Every thread").click();
+  await expectOpen(here, {});
+  await expect.element(row(elsewhere)).toBeInTheDocument();
+  await expect.element(row(here)).not.toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toBe(savedFilter);
+  await tile("render").click();
+  await expectOpen(here, { scope: renderScope });
+
+  // From the palette, a link or a notification, whose addresses name no project.
+  await open(elsewhere);
+  await expectOpen(elsewhere, { scope: otherScope });
+  await expect.element(tile("other")).toHaveAttribute("aria-current", "page");
+  await act(() => app.router.history.back());
+  await expectOpen(here, { scope: renderScope });
+  await act(() => app.router.history.forward());
+  await expectOpen(elsewhere, { scope: otherScope });
+
+  await tile("empty").click();
+  await vi.waitFor(() => {
+    const { pathname, search } = app.router.state.location;
+    expect(search).toEqual({ scope: `${ENVIRONMENT_ID}:/workspace/empty` });
+    const draftId = DraftId.make(pathname.split("/").at(-1)!);
+    expect(drafts().getDraftSession(draftId)?.projectId).toBe(emptyId);
+  });
+
+  await act(() => app.router.history.back());
+  await expectOpen(elsewhere, { scope: otherScope });
+  await expect.element(row(here)).not.toBeInTheDocument();
+  await act(() => persistClientSettingsPatch({ sidebarProjectBarEnabled: false }));
+  await expect.element(bar).not.toBeInTheDocument();
+  await expectOpen(elsewhere, { scope: otherScope });
 });

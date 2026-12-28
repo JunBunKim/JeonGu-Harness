@@ -49,10 +49,10 @@ import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { JeonGuAllHomeSidebar } from "./jeongu/JeonGuAllHomeSidebar";
 import { JeonGuProjectSidebar } from "./jeongu/JeonGuProjectSidebar";
+import { JeonGuProjectThreads } from "./jeongu/JeonGuProjectThreads";
 import { JeonGuNarrowScopeSwitcher, JeonGuScopeRail } from "./jeongu/JeonGuScopeRail";
 import { JEONGU_SCOPE_RAIL_WIDTH_PX } from "./jeongu/jeonguScopeRail.logic";
-import { useBotsEnabled } from "./jeongu/useBotsEnabled";
-import { useActiveScope } from "./jeongu/useProjectScope";
+import { useActiveScope, useBotsShown, useShellScopes } from "./jeongu/useProjectScope";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
@@ -335,10 +335,10 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
 
 function SidebarControl({
   showSidebar,
-  showScopes,
+  showScopeSwitch,
 }: {
   readonly showSidebar: boolean;
-  readonly showScopes: boolean;
+  readonly showScopeSwitch: boolean;
 }) {
   const gt = useGT();
   const router = useRouter();
@@ -437,7 +437,7 @@ function SidebarControl({
           side="bottom"
         />
       ) : null}
-      {showScopes ? <JeonGuNarrowScopeSwitcher /> : null}
+      {showScopeSwitch ? <JeonGuNarrowScopeSwitcher /> : null}
     </div>
   );
 }
@@ -451,9 +451,13 @@ export function AppSidebarLayout({
 }) {
   const gt = useGT();
   const activeScope = useActiveScope();
-  // The rail stays with an open Bot scope while its computer is away, as the way back to Classic.
-  const botsOn = useBotsEnabled();
-  const showScopes = showSidebar && (botsOn || activeScope.kind !== "code");
+  const { projectBar, bots } = useShellScopes();
+  const showBots = useBotsShown();
+  // Without the project bar, an open Bot scope keeps its switch while its computer is away, as the
+  // way back to every thread.
+  const showScopeSwitch =
+    showSidebar && !projectBar && (bots === "on" || activeScope.kind !== "code");
+  const showScopes = showScopeSwitch || (showSidebar && projectBar);
   const sidebarArea = workspaceAreaProps("sidebar", 0, gt`Threads`);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
@@ -505,7 +509,7 @@ export function AppSidebarLayout({
     "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     "--scope-rail-width": `${scopeRailWidth}px`,
     "--narrow-scope-switcher-offset":
-      showScopes && isNarrowViewport ? "var(--narrow-scope-switcher-size, 5.375rem)" : "0px",
+      showScopeSwitch && isNarrowViewport ? "var(--narrow-scope-switcher-size, 5.375rem)" : "0px",
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     ...windowControlsInsetStyle,
   } as CSSProperties;
@@ -547,7 +551,14 @@ export function AppSidebarLayout({
               {activeScope.kind === "all" || activeScope.kind === "setup" ? (
                 <JeonGuAllHomeSidebar />
               ) : activeScope.kind === "project" ? (
-                <JeonGuProjectSidebar projectKey={activeScope.projectKey} />
+                showBots ? (
+                  <JeonGuProjectSidebar projectKey={activeScope.projectKey} />
+                ) : (
+                  <JeonGuProjectThreads
+                    projectKey={activeScope.projectKey}
+                    routeReveal={sidebarRouteReveal}
+                  />
+                )
               ) : (
                 <ThreadSidebar routeReveal={sidebarRouteReveal} />
               )}
@@ -558,7 +569,7 @@ export function AppSidebarLayout({
         {children}
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
-        <SidebarControl showSidebar={showSidebar} showScopes={showScopes} />
+        <SidebarControl showSidebar={showSidebar} showScopeSwitch={showScopeSwitch} />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

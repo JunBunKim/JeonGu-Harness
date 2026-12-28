@@ -22,11 +22,14 @@ import { readEnvironmentScope } from "../../state/session";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { readUsableCheckout } from "./botCheckout";
 import {
+  botRulesApply,
   parseScopeSearchParam,
   resolveActiveScope,
   resolveMenuCheckout,
 } from "./jeonguScopeRail.logic";
+import { chooseProject } from "./projectScope";
 import type { useActiveCheckout } from "./useActiveCheckout";
+import { botsAvailabilityAtom } from "./useBotsEnabled";
 
 type ActiveCheckout = Pick<ReturnType<typeof useActiveCheckout>, "member">;
 
@@ -36,7 +39,7 @@ const ProjectIconPickerDialog = lazy(() =>
   })),
 );
 
-/** Shows or hides a project on the Bot rail, and leaves its page when the open project is hidden. */
+/** Shows or hides a project on the bar. Hiding the open one goes back to every thread. */
 export function useSetBotRailProjectHidden() {
   const router = useRouter();
   return (projectKey: string, hidden: boolean) => {
@@ -48,14 +51,15 @@ export function useSetBotRailProjectHidden() {
     const { pathname, search } = router.state.location;
     const scope = parseScopeSearchParam((search as Record<string, unknown>).scope);
     const active = resolveActiveScope(pathname, scope);
-    if (active.kind === "project" && active.projectKey === projectKey) {
-      void router.navigate({ to: "/bots" });
-    }
+    if (active.kind !== "project" || active.projectKey !== projectKey) return;
+    if (scope === undefined) void router.navigate({ to: "/bots" });
+    else chooseProject(router, undefined);
   };
 }
 
 /**
- * The right-click menu of a Bot project. `checkout` is what the page is on, for the open project only.
+ * The right-click menu of a project on the bar. `checkout` is what a Bot project's page is on, for
+ * the open one only.
  * Render `projectMenuDialog` once beside whatever opens the menu. `onNavigate` runs before an item
  * leaves the page, which closes the phone drawer.
  */
@@ -136,7 +140,7 @@ export function useJeonGuProjectContextMenu({
             : []),
           { id: "change-icon", label: gt`Change icon…`, disabled: !canEdit },
           { id: "project-settings", label: gt`Project settings`, icon: "settings" },
-          { id: "hide", label: gt`Hide from Bot rail`, separatorBefore: true },
+          { id: "hide", label: gt`Hide from project bar`, separatorBefore: true },
         ],
         position,
         source,
@@ -148,9 +152,12 @@ export function useJeonGuProjectContextMenu({
       case "new-thread":
         if (!place || !isUsable(group, place)) return;
         onNavigate?.();
-        await newThread(scopeProjectRef(place.environmentId, place.id), {
-          scope: group.projectKey,
-        });
+        await newThread(
+          scopeProjectRef(place.environmentId, place.id),
+          botRulesApply(registry.get(botsAvailabilityAtom))
+            ? { scope: group.projectKey }
+            : { choose: true },
+        );
         return;
       case "copy-path":
         if (place && isUsable(group, place)) copyPathToClipboard(place.workspaceRoot);

@@ -11,10 +11,18 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { projectTileMonogram } from "@t3tools/client-runtime/bot-team";
-import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopedThreadKey,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { Link, useMatch, useNavigate, useRouter } from "@tanstack/react-router";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { threadSearchRecency } from "@t3tools/client-runtime/state/thread-search";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { threadRecentUse } from "@t3tools/shared/paletteSearch";
+import { Link, useMatch, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { BotIcon, Code2Icon, PlusIcon } from "lucide-react";
 import {
@@ -26,21 +34,27 @@ import {
   useState,
 } from "react";
 import { openCommandPalette } from "../../commandPaletteBus";
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
+import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import {
   getClientSettings,
   persistClientSettingsPatch,
   useClientSettings,
 } from "../../hooks/useSettings";
+import { readNewThreadProjectRef } from "../../lib/newThreadProject";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+import { readThreadShell } from "../../state/entities";
 import { jeonguWorkflowCountsAcross } from "../../state/jeonguWorkflowCounts";
+import { useProjectThreadAttention } from "../../state/projectThreadAttention";
 import { environmentThreadShells } from "../../state/threads";
 import { buildThreadRouteParams, resolveThreadRouteTarget } from "../../threadRoutes";
 import { ProjectFavicon } from "../ProjectFavicon";
-import { openableThreadKeys } from "../recentThreads/recentThreadVisits.logic";
+import { openableThreadKeys, recentThreadList } from "../recentThreads/recentThreadVisits.logic";
 import { readThreadVisits } from "../recentThreads/recentThreadVisitsStore";
+import { resolveScopedNewThreadProjectRef } from "../Sidebar.logic";
 import { useProjectTeam } from "../team/useProjectTeams";
 import { Button } from "../ui/button";
 import {
@@ -56,20 +70,22 @@ import {
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import {
+  type Attention,
   partitionRailProjects,
   reorderRailProjects,
   scopeAccent,
+  sumAttention,
   summarizeScopeRail,
 } from "./jeonguScopeRail.logic";
+import { chooseProject, readChosenProject } from "./projectScope";
 import { useActiveCheckout } from "./useActiveCheckout";
 import { useBotProjects } from "./useBotProjects";
 import {
   useJeonGuProjectContextMenu,
   useSetBotRailProjectHidden,
 } from "./useJeonGuProjectContextMenu";
-import { useActiveScope } from "./useProjectScope";
+import { useActiveScope, useBotsShown } from "./useProjectScope";
 
-type Attention = { readonly needsYou: number; readonly active: number };
 const pipLabel = (gt: ReturnType<typeof useGT>, name: string, { needsYou, active }: Attention) =>
   needsYou > 0
     ? gt`${{ name }} · ${{ needsYou }} waiting`
@@ -91,46 +107,82 @@ function ScopePip({ needsYou, active }: Attention) {
   );
 }
 
-export function useScopeSummary() {
+/** With `bots` false no computer is asked for its bot counts. */
+export function useScopeSummary(bots = true) {
   const { groups, labels } = useBotProjects();
-  const envKey = JSON.stringify([...useWorkflowEnvironmentIds()].toSorted());
+  const workflowEnvironmentIds = useWorkflowEnvironmentIds();
+  const envKey = JSON.stringify(bots ? workflowEnvironmentIds.toSorted() : []);
   const counts = useAtomValue(jeonguWorkflowCountsAcross(envKey));
   return { groups, labels, ...summarizeScopeRail(groups, counts, labels) };
 }
 
-function useRailModel() {
+function useRailNavigation() {
   const router = useRouter();
   const registry = useContext(RegistryContext);
-  const navigate = useNavigate();
-  const activeScope = useActiveScope();
-  const { allAttention, projects, groups } = useScopeSummary();
-  const goToClassicCode = () => {
-    const target = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
-    const scoped = activeScope.kind === "project";
-    if (target?.kind === "server") {
-      const params = target.threadRef;
-      if (scoped)
-        void navigate({
-          to: "/$environmentId/$threadId",
-          params,
-          search: { scope: undefined },
-          replace: true,
-        });
-      return;
-    }
-    if (target && scoped) {
-      const params = { draftId: target.draftId };
-      void navigate({ to: "/draft/$draftId", params, search: { scope: undefined }, replace: true });
-      return;
-    }
-    const open = openableThreadKeys(registry.get(environmentThreadShells.visibleThreadShellsAtom));
-    const recent = readThreadVisits().find((key) => open.has(key));
-    const last = activeScope.kind !== "code" && recent ? parseScopedThreadKey(recent) : null;
-    if (last) {
-      void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(last) });
-    } else void navigate({ to: "/" });
+  const newThread = useNewThreadHandler();
+  // From the address: matches still name the page being left while the next one loads.
+  const readTarget = () =>
+    resolveThreadRouteTarget(router.getMatchedRoutes(router.latestLocation.pathname).routeParams);
+  /** The thread used last among those `includes` accepts, also before this window opened one. */
+  const readLastThread = (includes: (thread: EnvironmentThreadShell) => boolean = () => true) => {
+    const { visibleThreadShellsAtom, liveNavigationThreadShellsAtom } = environmentThreadShells;
+    const [key] = recentThreadList(
+      readThreadVisits(),
+      openableThreadKeys(registry.get(visibleThreadShellsAtom).filter(includes)),
+      () =>
+        registry.get(liveNavigationThreadShellsAtom).flatMap((thread) =>
+          includes(thread)
+            ? {
+                key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+                recentUse: threadRecentUse(threadSearchRecency(thread)),
+              }
+            : [],
+        ),
+    ).keys;
+    return key === undefined ? null : parseScopedThreadKey(key);
   };
-  return { activeScope, allAttention, goToClassicCode, projects, groups };
+  const openThread = (ref: ScopedThreadRef, scope: string | undefined) =>
+    void router.navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(ref),
+      search: { scope },
+    });
+  const showEveryThread = () => {
+    if (readTarget() !== null) {
+      if (readChosenProject(router) !== undefined) chooseProject(router, undefined);
+      return;
+    }
+    const last = readLastThread();
+    if (last) openThread(last, undefined);
+    else void router.navigate({ to: "/" });
+  };
+  const openProject = (group: SidebarProjectSnapshot) => {
+    const isInGroup = (environmentId: string, projectId: string) =>
+      group.memberProjectRefs.some(
+        (ref) => ref.environmentId === environmentId && ref.projectId === projectId,
+      );
+    const target = readTarget();
+    const open =
+      target?.kind === "draft"
+        ? useComposerDraftStore.getState().getDraftSession(target.draftId)
+        : target && readThreadShell(target.threadRef);
+    if (open && isInGroup(open.environmentId, open.projectId)) {
+      chooseProject(router, group.projectKey);
+      return;
+    }
+    const last = readLastThread((thread) => isInGroup(thread.environmentId, thread.projectId));
+    if (last) {
+      openThread(last, group.projectKey);
+      return;
+    }
+    const first = resolveScopedNewThreadProjectRef({
+      shiftKey: false,
+      scopedProjectGroups: [group],
+      viewed: null,
+    });
+    if (first) void newThread(readNewThreadProjectRef(first), { choose: true });
+  };
+  return { showEveryThread, openProject };
 }
 
 function RailItem({
@@ -145,8 +197,8 @@ function RailItem({
   readonly active: boolean;
   readonly itemKey: string;
   readonly label: string;
-  readonly render?: ReactElement<Record<string, unknown>>;
-  readonly onClick?: () => void;
+  readonly render?: ReactElement<Record<string, unknown>> | undefined;
+  readonly onClick?: (() => void) | undefined;
   readonly expanded?: boolean | undefined;
   readonly children: ReactNode;
 }) {
@@ -196,21 +248,24 @@ function ProjectTile({
   active,
   header,
   expanded,
+  onOpen,
 }: {
   readonly project: Project;
   readonly active: boolean;
+  /** Replaces the plain button, for a tile that does something else than open its threads. */
   readonly header?: ReactElement<Record<string, unknown>> | undefined;
   readonly expanded?: boolean;
+  readonly onOpen?: () => void;
 }) {
   const gt = useGT();
-  const link = <Link to="/bots/$projectKey" params={{ projectKey: p.projectKey }} />;
   return (
     <RailItem
       active={active}
       itemKey={`project:${p.projectKey}`}
       label={pipLabel(gt, p.displayName, p)}
       expanded={expanded}
-      render={header ?? link}
+      render={header}
+      onClick={onOpen}
     >
       <RailFavicon group={p.group} className="size-5" />
       <ScopePip active={p.active} needsYou={p.needsYou} />
@@ -345,11 +400,13 @@ const resetRailOrder = () => void persistClientSettingsPatch({ botRailProjectOrd
 
 function ManageRailMenu({
   active,
+  bots,
   projects,
   hiddenKeys,
   hasOrder,
 }: {
   readonly active: boolean;
+  readonly bots: boolean;
   readonly projects: ReadonlyArray<Project>;
   readonly hiddenKeys: ReadonlyArray<string>;
   readonly hasOrder: boolean;
@@ -401,10 +458,14 @@ function ManageRailMenu({
             <T>Reset rail order</T>
           </MenuItem>
         )}
-        {projects.length > 0 && <MenuSeparator />}
-        <MenuItem render={<Link to="/bots/setup" />}>
-          <T context="the assistant that builds a bot team with you">Setup Architect</T>
-        </MenuItem>
+        {bots && (
+          <>
+            {projects.length > 0 && <MenuSeparator />}
+            <MenuItem render={<Link to="/bots/setup" />}>
+              <T context="the assistant that builds a bot team with you">Setup Architect</T>
+            </MenuItem>
+          </>
+        )}
       </MenuPopup>
     </Menu>
   );
@@ -416,17 +477,26 @@ export function JeonGuScopeRail({
   readonly reserveTrafficLights?: boolean;
 }) {
   const gt = useGT();
-  const { activeScope, allAttention, goToClassicCode, projects, groups } = useRailModel();
+  const activeScope = useActiveScope();
+  const bots = useBotsShown();
+  const { allAttention, projects, groups } = useScopeSummary(bots);
+  const threadAttention = useProjectThreadAttention();
+  const { showEveryThread, openProject } = useRailNavigation();
   const activeKey = activeScope.kind === "project" ? activeScope.projectKey : null;
-  const checkout = useActiveCheckout(groups.find((g) => g.projectKey === activeKey));
-  const { member, search } = checkout;
+  const activeCheckout = useActiveCheckout(
+    bots ? groups.find((g) => g.projectKey === activeKey) : undefined,
+  );
+  const checkout = bots ? activeCheckout : undefined;
   const hiddenKeys = useClientSettings((s) => s.botRailHiddenProjectKeys);
   const order = useClientSettings((s) => s.botRailProjectOrder);
   const { openProjectMenu, projectMenuDialog } = useJeonGuProjectContextMenu();
   const groupByKey = new Map(groups.map((g) => [g.projectKey, g]));
   const railProjects = projects.flatMap((p): Project[] => {
     const group = groupByKey.get(p.projectKey);
-    return group ? [{ ...p, group, pinned: group.pinned }] : [];
+    if (!group) return [];
+    const threads = sumAttention(group.memberProjectRefs, threadAttention);
+    const needsYou = p.needsYou + threads.needsYou;
+    return [{ ...p, needsYou, active: p.active + threads.active, group, pinned: group.pinned }];
   });
   const { pinned, unpinned } = partitionRailProjects(railProjects, hiddenKeys, order);
   const everyProject = partitionRailProjects(railProjects, [], order);
@@ -461,25 +531,24 @@ export function JeonGuScopeRail({
   const slot = (p: Project) => {
     const { projectKey } = p;
     const active = projectKey === activeKey;
-    const place = active ? member : null;
+    const botPage = active ? checkout : undefined;
     return (
       <RailTileSlot
         key={projectKey}
         id={projectKey}
-        onContextMenu={(event) =>
-          void openProjectMenu(event, p.group, active ? checkout : undefined)
-        }
+        onContextMenu={(event) => void openProjectMenu(event, p.group, botPage)}
       >
-        {place ? (
-          <ActiveProject project={p} member={place} />
+        {botPage?.member ? (
+          <ActiveProject project={p} member={botPage.member} />
         ) : (
           <ProjectTile
             project={p}
             active={active}
+            onOpen={() => openProject(p.group)}
             header={
-              active ? (
-                <Link to="/bots/$projectKey" params={{ projectKey }} search={search} />
-              ) : undefined
+              botPage && (
+                <Link to="/bots/$projectKey" params={{ projectKey }} search={botPage.search} />
+              )
             }
           />
         )}
@@ -500,22 +569,24 @@ export function JeonGuScopeRail({
         <RailItem
           active={activeScope.kind === "code"}
           itemKey="code"
-          label={gt`Classic All-Code`}
-          onClick={goToClassicCode}
+          label={bots ? gt`Classic All-Code` : gt`Every thread`}
+          onClick={showEveryThread}
         >
           <Code2Icon />
         </RailItem>
-        <RailItem
-          active={activeScope.kind === "all"}
-          itemKey="all"
-          label={pipLabel(gt, gt`All bot workspaces`, allAttention)}
-          render={<Link to="/bots" activeOptions={{ exact: true }} />}
-        >
-          <span className="text-2xs font-semibold leading-none">
-            <T context="short tile for every bot workspace">All</T>
-          </span>
-          <ScopePip {...allAttention} />
-        </RailItem>
+        {bots && (
+          <RailItem
+            active={activeScope.kind === "all"}
+            itemKey="all"
+            label={pipLabel(gt, gt`All bot workspaces`, allAttention)}
+            render={<Link to="/bots" activeOptions={{ exact: true }} />}
+          >
+            <span className="text-2xs font-semibold leading-none">
+              <T context="short tile for every bot workspace">All</T>
+            </span>
+            <ScopePip {...allAttention} />
+          </RailItem>
+        )}
       </div>
       <div aria-hidden="true" className="my-1.5 h-px w-6 shrink-0 bg-sidebar-border" />
       <div
@@ -535,6 +606,7 @@ export function JeonGuScopeRail({
       <div className="mt-auto flex flex-col items-center gap-1 pt-2">
         <ManageRailMenu
           active={activeScope.kind === "setup"}
+          bots={bots}
           projects={[...everyProject.pinned, ...everyProject.unpinned]}
           hiddenKeys={hiddenKeys}
           hasOrder={order.length > 0}
@@ -547,7 +619,9 @@ export function JeonGuScopeRail({
 
 export function JeonGuNarrowScopeSwitcher() {
   const gt = useGT();
-  const { activeScope, allAttention, goToClassicCode } = useRailModel();
+  const activeScope = useActiveScope();
+  const { allAttention } = useScopeSummary(useBotsShown());
+  const { showEveryThread } = useRailNavigation();
   const inBots =
     activeScope.kind === "all" || activeScope.kind === "project" || activeScope.kind === "setup";
   return (
@@ -560,7 +634,7 @@ export function JeonGuNarrowScopeSwitcher() {
       className="pointer-events-auto relative w-20 shrink-0 wco:max-[30rem]:w-8 [-webkit-app-region:no-drag] in-[[aria-hidden=true]]:invisible md:hidden"
       data-scope-switcher-target={inBots ? "code" : "bots"}
       data-slot="jeongu-narrow-scope-switcher"
-      onClick={inBots ? goToClassicCode : undefined}
+      onClick={inBots ? showEveryThread : undefined}
       render={inBots ? undefined : <Link to="/bots" />}
       size="sm-pill"
       variant={inBots ? "secondary" : "outline"}
