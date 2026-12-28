@@ -7,7 +7,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { countAnswer, followUpRefusal } from "../jeongu/reviewRounds.ts";
+import { followUpRefusal, nextReviewRound, reviewRequestOf } from "../jeongu/reviewRounds.ts";
 import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
 import { asPlainReview, localTaskPrompt } from "./delegatedTaskModes.ts";
 import { assembleProposalReviewBrief } from "./proposalReviewBrief.ts";
@@ -104,9 +104,9 @@ it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
         model: "gpt-6.3-astra",
         status: "completed",
         result: "No verdict yet.",
-        startedAt: DateTime.makeUnsafe(0),
-        completedAt: DateTime.makeUnsafe(1),
-        updatedAt: DateTime.makeUnsafe(1),
+        startedAt: DateTime.makeUnsafe(1),
+        completedAt: DateTime.makeUnsafe(2),
+        updatedAt: DateTime.makeUnsafe(2),
       };
       for (const [change, expected] of [
         [{}, "Only the first answer"],
@@ -114,26 +114,18 @@ it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
       ] as const) {
         assert.include(followUpRefusal(parent, [{ ...task, ...change }], child), expected);
       }
-      // An acceptance waits for the work it left open, and does not count when that work fails.
+      // An acceptance counts once the work it left open has ended well.
       const prompt = localTaskPrompt(asPlainReview({ role: "review", task: "Check it." })!);
-      const accepted = { ...task, prompt, result: "VERDICT: ACCEPT" };
-      const rejected: OrchestrationV2Subagent = {
-        ...accepted,
-        id: NodeId.make("rejected"),
-        childThreadId: ThreadId.make("r2"),
-        unacceptedReviews: { total: 1, sinceRethink: 1, at: "2026-12-20T10:00:00.000Z" },
+      const reviewRound = { inARow: 2, sinceRethink: 2 };
+      const nextAfter = (state: "completed" | "failed" | "cancelled") => {
+        const result = "VERDICT: ACCEPT";
+        const accepted = { ...task, prompt, reviewRound, result };
+        const subagents = [{ ...accepted, outstandingWork: { state, items: [] } }];
+        return nextReviewRound(parent, { subagents, messages: [] }, reviewRequestOf({ prompt })!);
       };
-      const totalWhen = (state: "pending" | "completed" | "failed") =>
-        countAnswer(
-          parent,
-          { subagents: [rejected, accepted], messages: [] },
-          { ...accepted, outstandingWork: { state, items: [] } },
-          DateTime.makeUnsafe("2026-12-20T11:00:00Z"),
-        )?.counted.total;
-      assert.deepStrictEqual(
-        [totalWhen("pending"), totalWhen("completed"), totalWhen("failed")],
-        [undefined, 0, 2],
-      );
+      assert.deepStrictEqual(nextAfter("completed"), { inARow: 1, sinceRethink: 1 });
+      for (const state of ["failed", "cancelled"] as const)
+        assert.include(nextAfter(state) as string, "stop and rethink");
 
       const confirm = yield* assemble({ draftPath: second, priorDraftPath: draftPath });
       assert.include(confirm, "\n-Change one\n+Change two\n");

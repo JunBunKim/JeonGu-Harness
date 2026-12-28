@@ -34,7 +34,12 @@ import {
   reviewRoundRefusal,
   transferMismatch,
 } from "../jeongu/reviewTransfer.ts";
-import { gitReviewRefusal, standingTask, tasksByChild } from "../jeongu/reviewRounds.ts";
+import {
+  gitReviewRequest,
+  nextReviewRound,
+  standingTask,
+  tasksByChild,
+} from "../jeongu/reviewRounds.ts";
 import { parseVerdict } from "../orchestration-v2/ProposalGate.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -291,16 +296,19 @@ const make = Effect.gen(function* () {
         const looped =
           all.transfers.length > 0
             ? undefined
-            : gitReviewRefusal(
+            : nextReviewRound(
                 thread.id,
                 yield* threads
                   .getThreadRecords(thread.id, ["subagents", "messages"], {
                     messageRoles: ["user"],
                   })
                   .pipe(Effect.mapError(unavailable)),
-                review,
+                gitReviewRequest(review),
               );
-        const refusal = looped ?? reviewRoundRefusal({ transfer, target: review, history });
+        const refusal =
+          typeof looped === "string"
+            ? looped
+            : reviewRoundRefusal({ transfer, target: review, history });
         return refusal === undefined
           ? describePriorVerdicts(history.attempts)
           : yield* refuse(refusal);

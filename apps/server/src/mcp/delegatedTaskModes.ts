@@ -12,6 +12,7 @@ import { SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
 import {
+  extractSection,
   normalizeText,
   reviewIdentityText,
   validatePremiseCheckBody,
@@ -169,6 +170,14 @@ const PROPOSAL_REVIEW_HEADER_RE = /^[ \t]*PROPOSAL_SHA256:[ \t]*[0-9a-f]{64}[ \t
 const BUILD_REVIEW_HEADER_RE =
   /^[ \t]*(?:PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
 
+/** The premise check a request or finish line states, as the three lines that make it that one. */
+export const premiseCheckOf = (text: string): string | undefined =>
+  validatePremiseCheckBody(text).ok
+    ? extractSection(text, "Premise check")
+        ?.match(/(?:Assumed|Alternative|Why stay\/pivot):.*/giu)
+        ?.join("\n")
+    : undefined;
+
 /** What a review asks first when its author had to rethink after two that were not accepted. */
 export const JUDGE_RETHINK =
   "First judge its `## Premise check`: was the assumption really tested, and does this version follow from it? If not, say so and do not accept.";
@@ -205,7 +214,7 @@ export function asPlainReview(input: Pick<OrchestratorMcpDelegateTaskInput, "rol
     (input.role !== "review" && !asksForVerdict(task))
   )
     return undefined;
-  const parts = [task, ...(validatePremiseCheckBody(task).ok ? [JUDGE_RETHINK] : [])];
+  const parts = [task, ...(premiseCheckOf(task) === undefined ? [] : [JUDGE_RETHINK])];
   return { role: "review" as const, task: [...parts, PLAIN_REVIEW_FORMAT].join("\n\n") };
 }
 

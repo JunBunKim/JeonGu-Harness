@@ -325,6 +325,7 @@ const makeWorld = Effect.fn("makeWorld")(function* (
       dispatchMode: { type: "queue_after_active" },
       ...byUser,
     });
+    yield* TestClock.adjust("1 second");
   });
 
   return {
@@ -759,6 +760,7 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       const stopped = world.succeed<{ taskId: string }>(yield* world.request(coordinator, fresh));
       world.succeed(yield* world.call(coordinator, "task_cancel", { taskId: stopped.taskId }));
       yield* world.drain;
+      yield* TestClock.adjust("1 second");
       const one = yield* world.reviewerOf(yield* world.request(coordinator, fresh));
       yield* world.answer(one, "I ran out of time.");
       yield* world.reviewerOf(yield* send(one));
@@ -769,6 +771,10 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       );
       yield* world.answer(two, "Closer.\n\nVERDICT: REJECT");
       assert.include(yield* world.resultOf(coordinator, two), rethink);
+      const copied = NodePath.join(world.project, "NEXT-COPY.md");
+      NodeFS.copyFileSync(next, copied);
+      const repeated = { ...talked, finishLinePath: copied };
+      assert.include(world.refusalOf(yield* world.request(coordinator, repeated)), rethink);
     }),
   ),
 );
@@ -878,17 +884,16 @@ it.effect("asks for a rethink after two plain reviews, whatever their role, and 
       assert.include(world.refusalOf(yield* ask("general", reconsidered)), limit);
 
       yield* world.userWrites(author);
-      // Answers count in the order they arrive, so this acceptance does not clear the later rejection.
-      const slow = yield* ask("general");
-      const quick = yield* world.reviewerOf(yield* ask("general"));
-      yield* world.answer(quick, "Good.\n\nVERDICT: ACCEPT");
-      yield* reject(slow);
-      // Only the user can start an old reviewer again, and that is a round like any other.
+      const quiet = yield* world.reviewerOf(yield* ask("general"));
+      yield* world.answer(quiet, "I ran out of time.");
+      yield* world.reviewerOf(yield* send(quiet));
+      yield* world.answer(quiet, "Still broken.\n\nVERDICT: REJECT");
+      // Only the user can start an old reviewer again. That is no round, but one runs at a time.
       assert.include(world.refusalOf(yield* send(stated)), closed);
       yield* world.userWrites(stated);
       assert.include(world.refusalOf(yield* ask("general")), "still running");
       yield* world.answer(stated, "Still broken.\n\nVERDICT: REJECT");
-      assert.include(world.refusalOf(yield* ask("general")), rethink);
+      assert.include(yield* reject(yield* ask("general")), rethink);
     }),
   ),
 );
