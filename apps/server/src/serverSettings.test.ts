@@ -21,6 +21,7 @@ import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -1863,7 +1864,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   it.effect.each(["every secret", "only the old secret names"] as const)(
     "keeps the retired bitbucket and github keys while %s cannot be read",
     (unreadable) => {
-      const marker = "\u2022\u2022\u2022\u2022\u2022\u2022";
       const legacySecrets = {
         "bitbucket-access-token": "bb-saved",
         [`github-token-${Buffer.from("github.com", "utf8").toString("base64url")}`]: "ghp_saved",
@@ -1921,10 +1921,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             yield* secrets.set(name, new TextEncoder().encode(value));
           }
           const original = JSON.stringify({
-            bitbucket: { email: "me@example.com", accessToken: marker },
+            bitbucket: { email: "me@example.com", accessToken: SECRET_REDACTED },
             github: {
               hosts: { "github.com": { account: "work" } },
-              tokens: { "github.com": marker },
+              tokens: { "github.com": SECRET_REDACTED, "github.example.com": "ghp_inline_secret" },
             },
           });
           yield* fileSystem.writeFileString(settingsPath, original);
@@ -1940,14 +1940,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           );
           yield* TestClock.adjust("1 second");
           const degraded = Option.getOrThrow(yield* Stream.runHead(changes)).sourceControlHosts;
-          assert.deepEqual(degraded.bitbucket, { email: "me@example.com", accessToken: marker });
+          assert.deepEqual(degraded.bitbucket, {
+            email: "me@example.com",
+            accessToken: SECRET_REDACTED,
+          });
           assert.deepEqual(degraded.github, {
             hosts: { "github.com": { account: "work" } },
-            tokens: { "github.com": marker },
+            tokens: { "github.com": SECRET_REDACTED, "github.example.com": SECRET_REDACTED },
           });
 
-          const refused = yield* Effect.flip(service.updateSettings({ defaultAutoPull: true }));
-          assert.equal(refused.operation, "read-secret");
+          assert.equal(
+            (yield* Effect.flip(service.updateSettings({ defaultAutoPull: true }))).operation,
+            "read-secret",
+          );
           assert.equal(yield* fileSystem.readFileString(settingsPath), original);
 
           outage = false;
@@ -1961,7 +1966,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           });
           assert.deepEqual(recovered.github, {
             hosts: { "github.com": { account: "work" } },
-            tokens: { "github.com": "ghp_saved" },
+            tokens: { "github.com": "ghp_saved", "github.example.com": "ghp_inline_secret" },
           });
           const migrated = JSON.parse(yield* fileSystem.readFileString(settingsPath));
           assert.notProperty(migrated, "bitbucket");
@@ -1974,6 +1979,131 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         }).pipe(Effect.provide(layerSettings));
       });
     },
+  );
+
+  it.effect("serializes retrying legacy migration against concurrent saves", () =>
+    Effect.gen(function* () {
+      const pathService = yield* Path.Path;
+      const files = new Map<string, string>();
+      const secrets = new Map<string, Uint8Array>();
+      const [copyPaused, allowCopy] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+      let [outage, pauseFirstCopy, tempId] = [false, false, 0];
+      const key = (p: string) => pathService.resolve(p);
+      const notFound = (p: string) =>
+        Effect.fail(
+          PlatformError.systemError({
+            _tag: "NotFound",
+            module: "FileSystem",
+            method: "readFileString",
+            pathOrDescriptor: p,
+          }),
+        );
+      const memFs = FileSystem.makeNoop({
+        exists: (p) => Effect.sync(() => files.has(key(p))),
+        readFileString: (p) =>
+          Effect.suspend(() =>
+            files.has(key(p)) ? Effect.succeed(files.get(key(p))!) : notFound(p),
+          ),
+        makeDirectory: () => Effect.void,
+        makeTempDirectory: () => Effect.sync(() => `/mem/tmp-${++tempId}`),
+        open: (p) =>
+          Effect.sync(() => {
+            const target = key(p);
+            let chunks = "";
+            return {
+              writeAll: (bytes: Uint8Array) =>
+                Effect.sync(
+                  () => void files.set(target, (chunks += new TextDecoder().decode(bytes))),
+                ),
+              sync: Effect.void,
+            } as unknown as FileSystem.File;
+          }),
+        readLink: notFound,
+        stat: notFound,
+        rename: (from, to) =>
+          Effect.sync(
+            () => void (files.set(key(to), files.get(key(from)) ?? ""), files.delete(key(from))),
+          ),
+        remove: () => Effect.void,
+        watch: (_dir, options) => (options?.onReady?.(), Stream.never),
+      });
+      const setSecret = (name: string, value: Uint8Array) =>
+        Effect.sync(() => void secrets.set(name, value));
+      const memSecrets: ServerSecretStore.ServerSecretStore["Service"] = {
+        get: (name) =>
+          Effect.gen(function* () {
+            if (outage)
+              return yield* new ServerSecretStore.SecretStoreReadError({
+                resource: name,
+                cause: "outage",
+              });
+            const value = Option.fromNullishOr(secrets.get(name));
+            if (pauseFirstCopy && name === "bitbucket-access-token") {
+              pauseFirstCopy = false;
+              yield* Deferred.succeed(copyPaused, undefined);
+              yield* Deferred.await(allowCopy);
+            }
+            return value;
+          }),
+        set: setSecret,
+        create: setSecret,
+        getOrCreateRandom: (_name, bytes) => Effect.sync(() => new Uint8Array(bytes)),
+        remove: (name) => Effect.sync(() => void secrets.delete(name)),
+      };
+      const makeServiceLayer = (serverConfig: ServerConfig.ServerConfig["Service"]) =>
+        ServerSettingsModule.layer.pipe(
+          Layer.provide(Layer.succeed(ServerSecretStore.ServerSecretStore, memSecrets)),
+          Layer.provide(ManagedPolicy.layerTest()),
+          Layer.provide(Layer.fresh(SqlitePersistence.layerMemory)),
+          Layer.provide(Layer.succeed(ServerConfig.ServerConfig, serverConfig)),
+          Layer.provide(Layer.succeed(FileSystem.FileSystem, memFs)),
+        );
+
+      yield* Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        secrets.set("bitbucket-access-token", new TextEncoder().encode("bb-saved"));
+        files.set(
+          key(serverConfig.settingsPath),
+          JSON.stringify({
+            projectSettingsFolded: true,
+            bitbucket: { email: "me@example.com", accessToken: SECRET_REDACTED },
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          outage = true;
+          yield* service.start;
+          outage = false;
+          pauseFirstCopy = true;
+          const readFiber = yield* Effect.forkChild(service.getSettings, {
+            startImmediately: true,
+          });
+          yield* Deferred.await(copyPaused);
+          const saveFiber = yield* Effect.forkChild(
+            service.updateSettings({
+              defaultAutoPull: true,
+              sourceControlHosts: { bitbucket: { email: "me@example.com", accessToken: "bb-new" } },
+            }),
+            { startImmediately: true },
+          );
+          yield* Deferred.succeed(allowCopy, undefined);
+          yield* Effect.all([Fiber.join(readFiber), Fiber.join(saveFiber)]);
+        }).pipe(Effect.provide(makeServiceLayer(serverConfig)));
+
+        const fresh = yield* Effect.flatMap(
+          ServerSettingsModule.ServerSettingsService,
+          (s) => s.getSettings,
+        ).pipe(Effect.provide(makeServiceLayer(serverConfig)));
+        assert.deepEqual(
+          { pull: fresh.defaultAutoPull, bitbucket: fresh.sourceControlHosts.bitbucket },
+          { pull: true, bitbucket: { email: "me@example.com", accessToken: "bb-new" } },
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3code-legacy-retry-" })),
+        ),
+      );
+    }),
   );
 
   it.effect("rolls back provider secret changes when the settings file commit fails", () =>

@@ -182,22 +182,27 @@ export interface SettingsClient {
   readonly httpUsageLimitSources?: boolean;
 }
 
+const redactSettingsSecrets = (settings: ServerSettings): ServerSettings =>
+  redactMcpServerSecrets(
+    mapSettingsSecrets(settings, (secret) =>
+      secret.sensitive
+        ? { value: "", redacted: secret.redacted || secret.value.length > 0 }
+        : { value: secret.value, redacted: false },
+    ),
+  );
+
 export function redactServerSettingsForClient(
   settings: ServerSettings,
   client: SettingsClient,
 ): ServerSettings {
-  const redacted = mapSettingsSecrets(settings, (secret) =>
-    secret.sensitive
-      ? { value: "", redacted: secret.redacted || secret.value.length > 0 }
-      : { value: secret.value, redacted: false },
-  );
+  const redacted = redactSettingsSecrets(settings);
   // Older clients decode secret fields as strings and fail on a reference, so they see a saved secret.
   const shaped = client.secretReferences
     ? redacted
     : mapSettingsSecretValues(redacted, (value) =>
         isSecretReference(value) ? SECRET_REDACTED : value,
       );
-  return redactMcpServerSecrets({
+  return {
     ...shaped,
     observability: mapObservabilityUrls(shaped.observability, redactConfiguredUrl),
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
@@ -209,7 +214,7 @@ export function redactServerSettingsForClient(
             ([, source]) => source.kind === "cliproxy",
           ),
         ),
-  });
+  };
 }
 
 const mapObservabilityUrls = (
@@ -1180,6 +1185,10 @@ function foldLegacyProjectSettings(
   };
 }
 
+const HoldsWriteLock = Context.Reference<ReadonlySet<object>>("t3/ServerSettings/HoldsWriteLock", {
+  defaultValue: () => new Set(),
+});
+
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -1198,6 +1207,17 @@ const make = Effect.gen(function* () {
       managedProviders.isDriverAllowed,
     );
   const writeSemaphore = yield* Semaphore.make(1);
+  const writeLockToken = {};
+  const withWriteLock = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    writeSemaphore.withPermits(1)(
+      Effect.flatMap(HoldsWriteLock, (held) =>
+        Effect.provideService(effect, HoldsWriteLock, new Set([...held, writeLockToken])),
+      ),
+    );
+  const withWriteLockIfNeeded = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.flatMap(HoldsWriteLock, (held) =>
+      held.has(writeLockToken) ? effect : withWriteLock(effect),
+    );
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const startedRef = yield* Ref.make(false);
@@ -1574,10 +1594,16 @@ const make = Effect.gen(function* () {
   const bumpSecretWriteGeneration = Effect.sync(() => {
     secretWriteGeneration++;
   });
+  const getLoadedSettings = Effect.gen(function* () {
+    const cached = yield* Cache.getSuccess(settingsCache, cacheKey);
+    return Option.isSome(cached)
+      ? cached.value
+      : yield* withWriteLockIfNeeded(Cache.get(settingsCache, cacheKey));
+  });
   const getMaterializedSettings: Effect.Effect<ServerSettings, ServerSettingsError> =
     Effect.suspend(() => {
       const generation = secretWriteGeneration;
-      return Cache.get(settingsCache, cacheKey).pipe(
+      return getLoadedSettings.pipe(
         Effect.flatMap(({ settings: source, pendingLegacySecretNames }) => {
           if (materialized?.source === source) return Effect.succeed(materialized.value);
           return materializeSettingsSecrets(source, pendingLegacySecretNames).pipe(
@@ -1587,7 +1613,7 @@ const make = Effect.gen(function* () {
                 return Effect.succeed(materialized.value);
               }
               return materialized === null
-                ? writeSemaphore.withPermits(1)(getMaterializedSettings)
+                ? withWriteLockIfNeeded(getMaterializedSettings)
                 : Effect.succeed(materialized.value);
             }),
           );
@@ -1810,7 +1836,7 @@ const make = Effect.gen(function* () {
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
     guard?: (current: ServerSettings) => boolean,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
-    writeSemaphore.withPermits(1)(
+    withWriteLock(
       Effect.gen(function* () {
         const {
           settings: current,
@@ -1918,10 +1944,10 @@ const make = Effect.gen(function* () {
     );
 
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
-    writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
+    withWriteLock(getMaterializedSettings.pipe(Effect.flatMap(use)));
 
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
-  const revalidateAndEmit = writeSemaphore.withPermits(1)(
+  const revalidateAndEmit = withWriteLock(
     Effect.gen(function* () {
       const { settings } = yield* reloadSettings;
       const value = yield* getMaterializedSettings.pipe(
@@ -1931,7 +1957,7 @@ const make = Effect.gen(function* () {
             providerInstanceId: error.providerInstanceId,
             environmentVariable: error.environmentVariable,
             cause: error.cause,
-          }).pipe(Effect.as(toEffective(settings))),
+          }).pipe(Effect.as(redactSettingsSecrets(toEffective(settings)))),
         ),
       );
       yield* emitChange(value);
@@ -2057,7 +2083,7 @@ const make = Effect.gen(function* () {
 
     const startup = Effect.gen(function* () {
       yield* startWatcher;
-      yield* reloadSettings;
+      yield* withWriteLock(reloadSettings);
     });
 
     const startupExit = yield* Effect.exit(startup);
