@@ -832,10 +832,10 @@ export function useThreadActions() {
     clearDeletedThreadPanelState(threadRef);
 
     if (shouldNavigateToFallback && !navigatedDuringDelete) {
+      const fallbackThread = fallbackThreadId
+        ? readThreadShell(scopeThreadRef(threadRef.environmentId, fallbackThreadId))
+        : null;
       await navigateAfterThreadDeletion(async () => {
-        const fallbackThread = fallbackThreadId
-          ? readThreadShell(scopeThreadRef(threadRef.environmentId, fallbackThreadId))
-          : null;
         await (fallbackThread
           ? router.navigate({
               to: "/$environmentId/$threadId",
@@ -1277,10 +1277,10 @@ export function useThreadActions() {
     if (permissionFailure) return permissionFailure;
     const localApi = readLocalApi();
     const resolved = resolveThreadTarget(target);
-    const initialThread = resolved?.thread ?? readArchivedThreadShell(target);
 
     if (confirmThreadDelete && localApi) {
-      const title = initialThread?.title ?? knownTitle ?? null;
+      const title =
+        resolved?.thread.title ?? knownTitle ?? readArchivedThreadShell(target)?.title ?? null;
       const confirmationResult = await settlePromise(() =>
         localApi.dialogs.confirm(
           [

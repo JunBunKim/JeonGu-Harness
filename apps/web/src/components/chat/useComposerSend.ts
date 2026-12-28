@@ -1947,11 +1947,11 @@ export function useComposerSend(input: ComposerSendInput) {
           useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
         )
       ) {
-        // The composer cannot take the message back, so it stays reachable here.
+        // A draft typed meanwhile keeps the composer, so the failed text stays reachable here.
+        const hasText = sendSnapshot.draftText.trim().length > 0;
         // Its attachments copy as context records, so pasting the message brings them back.
         const inlineContextIds = new Set(collectInlineContextIds(sendSnapshot.draftText));
         const failedRecords: ComposerContextRecord[] = [];
-        const standaloneReferences: string[] = [];
         const screenshotContextIds = new Set<string>();
         for (const candidate of outgoingMessageContext?.records ?? []) {
           const record = asKnownContextRecord(candidate);
@@ -1963,6 +1963,7 @@ export function useComposerSend(input: ComposerSendInput) {
           }
         }
         const failedFiles = new Map<string, File>();
+        const standaloneReferences: string[] = [];
         for (const attachment of composerAttachmentsSnapshot) {
           const record = copyableAttachmentContextRecord(
             attachment,
@@ -1985,10 +1986,10 @@ export function useComposerSend(input: ComposerSendInput) {
           }
         }
         // Attachments sent beside the text get a chip, so the copy carries every one of them.
-        const failedText = [sendSnapshot.draftText, standaloneReferences.join(" ")]
-          .filter((part) => part.length > 0)
-          .join("\n");
-        const canCopy = sendSnapshot.draftText.trim().length > 0;
+        const failedText =
+          standaloneReferences.length === 0
+            ? sendSnapshot.draftText
+            : `${sendSnapshot.draftText}\n${standaloneReferences.join(" ")}`;
         const failedFragment =
           failedRecords.length === 0
             ? null
@@ -1997,19 +1998,20 @@ export function useComposerSend(input: ComposerSendInput) {
                 source: { environmentId, threadId: threadIdForSend },
                 records: failedRecords,
               });
+        // An image-only message has nothing to copy, but its failure still needs a notice.
         toastManager.add(
           stackedThreadToast({
             type: "error",
             title: isAtomCommandInterrupted(failure)
               ? m(msg("Message may not have been sent"))
               : m(msg("Message not sent")),
-            description: canCopy
+            description: hasText
               ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
               : m(msg("Your new draft was kept.")),
             // The toast holds the only trace of the failed message, so it stays until dismissed.
             timeout: 0,
             data: { hideCopyButton: true },
-            ...(canCopy
+            ...(hasText
               ? {
                   actionProps: {
                     children: m(msg("Copy message")),
