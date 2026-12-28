@@ -14,7 +14,7 @@ import { projectTileMonogram } from "@t3tools/client-runtime/bot-team";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { Link, useLocation, useMatch, useNavigate, useRouter } from "@tanstack/react-router";
+import { Link, useMatch, useNavigate, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { BotIcon, Code2Icon, PlusIcon } from "lucide-react";
 import {
@@ -56,21 +56,18 @@ import {
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import {
-  type ActiveScope,
-  parseScopeSearchParam,
   partitionRailProjects,
   reorderRailProjects,
-  resolveShellScope,
   scopeAccent,
   summarizeScopeRail,
 } from "./jeonguScopeRail.logic";
 import { useActiveCheckout } from "./useActiveCheckout";
 import { useBotProjects } from "./useBotProjects";
-import { useBotsAvailability } from "./useBotsEnabled";
 import {
   useJeonGuProjectContextMenu,
   useSetBotRailProjectHidden,
 } from "./useJeonGuProjectContextMenu";
+import { useActiveScope } from "./useProjectScope";
 
 type Attention = { readonly needsYou: number; readonly active: number };
 const pipLabel = (gt: ReturnType<typeof useGT>, name: string, { needsYou, active }: Attention) =>
@@ -94,16 +91,6 @@ function ScopePip({ needsYou, active }: Attention) {
   );
 }
 
-/** Always the normal code view while bots are off, whatever `/bots` or `?scope=` the address has. */
-export function useActiveScope(): ActiveScope {
-  const bots = useBotsAvailability();
-  const pathname = useLocation({ select: (l) => l.pathname });
-  const searchScope = useLocation({
-    select: (l) => parseScopeSearchParam((l.search as Record<string, unknown>).scope),
-  });
-  return resolveShellScope(bots, pathname, searchScope);
-}
-
 export function useScopeSummary() {
   const { groups, labels } = useBotProjects();
   const envKey = JSON.stringify([...useWorkflowEnvironmentIds()].toSorted());
@@ -123,12 +110,17 @@ function useRailModel() {
     if (target?.kind === "server") {
       const params = target.threadRef;
       if (scoped)
-        void navigate({ to: "/$environmentId/$threadId", params, search: {}, replace: true });
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params,
+          search: { scope: undefined },
+          replace: true,
+        });
       return;
     }
     if (target && scoped) {
       const params = { draftId: target.draftId };
-      void navigate({ to: "/draft/$draftId", params, search: {}, replace: true });
+      void navigate({ to: "/draft/$draftId", params, search: { scope: undefined }, replace: true });
       return;
     }
     const open = openableThreadKeys(registry.get(environmentThreadShells.visibleThreadShellsAtom));

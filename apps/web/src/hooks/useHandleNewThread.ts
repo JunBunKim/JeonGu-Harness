@@ -22,6 +22,7 @@ import { countPreparingComposerImages } from "../components/chat/preparingCompos
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
 import { parseScopeSearchParam } from "../components/jeongu/jeonguScopeRail.logic";
+import { projectScopeOf, readChosenProject, readGrouping } from "../components/jeongu/projectScope";
 import {
   deriveLogicalProjectKeyFromSettings,
   getProjectOrderKey,
@@ -114,7 +115,9 @@ export function createNewThreadHandler(router: AnyRouter) {
       startFromOrigin?: boolean;
       replace?: boolean;
       /** The Bot project whose sidebar the draft opens in. */
-      scope?: string;
+      scope?: string | undefined;
+      /** Chooses the draft's project on the bar. While one is chosen, every draft does. */
+      choose?: boolean;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
       /**
@@ -151,10 +154,10 @@ export function createNewThreadHandler(router: AnyRouter) {
       if (hasContent(draftId)) return;
       setPrompt(draftId, options.prompt);
     };
-    const requestedScope = parseScopeSearchParam(options?.scope);
+    const botScope = parseScopeSearchParam(options?.scope);
     // A Bot project's draft stays on the computer it was opened for.
     const scopedEnvironment =
-      requestedScope === undefined
+      botScope === undefined
         ? {}
         : ({ environmentSelection: "manual", loadBalancedEnvironmentId: null } as const);
     const readCurrentScope = () =>
@@ -193,6 +196,12 @@ export function createNewThreadHandler(router: AnyRouter) {
         candidate.id === projectRef.projectId &&
         candidate.environmentId === projectRef.environmentId,
     );
+    const chosenProject = readChosenProject(router);
+    const requestedScope =
+      botScope ??
+      (project && (options?.choose || chosenProject !== undefined)
+        ? projectScopeOf(project, chosenProject, readGrouping(appAtomRegistry))
+        : chosenProject);
     const projectSettings = resolveProjectSettings(
       targetServerSettings,
       project?.id ?? null,

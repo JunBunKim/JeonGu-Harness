@@ -49,13 +49,10 @@ import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { JeonGuAllHomeSidebar } from "./jeongu/JeonGuAllHomeSidebar";
 import { JeonGuProjectSidebar } from "./jeongu/JeonGuProjectSidebar";
-import {
-  JeonGuNarrowScopeSwitcher,
-  JeonGuScopeRail,
-  useActiveScope,
-} from "./jeongu/JeonGuScopeRail";
+import { JeonGuNarrowScopeSwitcher, JeonGuScopeRail } from "./jeongu/JeonGuScopeRail";
 import { JEONGU_SCOPE_RAIL_WIDTH_PX } from "./jeongu/jeonguScopeRail.logic";
 import { useBotsEnabled } from "./jeongu/useBotsEnabled";
+import { useActiveScope } from "./jeongu/useProjectScope";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";

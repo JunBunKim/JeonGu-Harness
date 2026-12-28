@@ -2,6 +2,8 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowCounts } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  botRulesApply,
+  botsShown,
   partitionRailProjects,
   reorderRailProjects,
   resolveActiveScope,
@@ -24,14 +26,15 @@ const wc = (n: number, a: number, byProject?: WorkflowCounts["byProject"]): Work
 });
 
 describe("jeonguScopeRail.logic", () => {
-  it("preserves valid long project keys and strips invalid ?scope with explicit undefined", () => {
+  it("preserves valid long project keys and strips invalid ?scope, leaving an absent one absent", () => {
     expect(LONG_PROJECT_KEY.length).toBeGreaterThan(200);
     expect(validateThreadScopeSearch({ scope: ` ${LONG_PROJECT_KEY} ` })).toStrictEqual({
       scope: LONG_PROJECT_KEY,
     });
-    for (const raw of [{}, { scope: " " }, { scope: 123 }, { scope: "a\u0000b" }]) {
+    for (const raw of [{ scope: " " }, { scope: 123 }, { scope: "a\u0000b" }]) {
       expect(validateThreadScopeSearch(raw)).toStrictEqual({ scope: undefined });
     }
+    expect(validateThreadScopeSearch({})).toStrictEqual({});
     const cases: ReadonlyArray<readonly [string, string | undefined, unknown]> = [
       ["/bots", undefined, { kind: "all" }],
       ["/bots/setup/", undefined, { kind: "setup" }],
@@ -41,6 +44,9 @@ describe("jeonguScopeRail.logic", () => {
         { kind: "project", projectKey: LONG_PROJECT_KEY },
       ],
       ["/settings/general", undefined, { kind: "settings" }],
+      ["/settings/general", "p1", { kind: "project", projectKey: "p1" }],
+      // The issues page's own `scope` is a tracker's.
+      ["/issues", "ENG", { kind: "code" }],
       ["/env-a/t1", LONG_PROJECT_KEY, { kind: "project", projectKey: LONG_PROJECT_KEY }],
       ["/env-a/t1", "unknown", { kind: "project", projectKey: "unknown" }],
       ["/env-a/t1", undefined, { kind: "code" }],
@@ -74,22 +80,49 @@ describe("jeonguScopeRail.logic", () => {
 
   it("keeps an open Bot scope while its computer is away and drops it only once Bots are off", () => {
     const off = { connected: true, botsEnabled: false };
+    const silent = { connected: false, botsEnabled: undefined };
+    // Without the bar, a thread's address needs a computer known to have Bots on. A page of theirs
+    // also waits for one that has not said.
     const cases = [
-      [[{ connected: true, botsEnabled: true }], false, "project"],
-      [[{ connected: false, botsEnabled: true }], false, "project"],
-      [[off, { connected: false, botsEnabled: true }], false, "project"],
-      [[off, { connected: false, botsEnabled: undefined }], false, "project"],
-      [[], true, "project"],
-      [[off, { connected: false, botsEnabled: false }], false, "code"],
-      [[], false, "code"],
+      [[{ connected: true, botsEnabled: true }], false, "project", "project"],
+      [[{ connected: false, botsEnabled: true }], false, "project", "project"],
+      [[off, { connected: false, botsEnabled: true }], false, "project", "project"],
+      [[off, silent], false, "code", "project"],
+      [[], true, "code", "project"],
+      [[off, { connected: false, botsEnabled: false }], false, "code", "code"],
+      [[], false, "code", "code"],
     ] as const;
-    for (const [computers, starting, kind] of cases) {
-      const bots = resolveBotsAvailability(computers, starting);
-      expect(resolveShellScope(bots, "/env-a/t1", "p1").kind).toBe(kind);
-      expect(resolveShellScope(bots, "/bots/p1").kind).toBe(kind);
+    for (const [computers, starting, thread, page] of cases) {
+      const shell = { projectBar: false, bots: resolveBotsAvailability(computers, starting) };
+      expect(resolveShellScope(shell, "/env-a/t1", "p1").kind).toBe(thread);
+      expect(resolveShellScope(shell, "/bots/p1").kind).toBe(page);
     }
-    expect(resolveShellScope("away", "/env-a/t1")).toEqual({ kind: "code" });
-    expect(resolveShellScope("away", "/settings/general")).toEqual({ kind: "code" });
+    const away = { projectBar: false, bots: "away" } as const;
+    expect(resolveShellScope(away, "/env-a/t1")).toEqual({ kind: "code" });
+    expect(resolveShellScope(away, "/settings/general")).toEqual({ kind: "code" });
+  });
+
+  it("chooses a project from the bar with Bots off, for ordinary threads only", () => {
+    const bar = { projectBar: true, bots: "off" } as const;
+    const p1 = { kind: "project", projectKey: "p1" };
+    expect(resolveShellScope(bar, "/env-a/t1", "p1")).toEqual(p1);
+    expect(resolveShellScope(bar, "/settings/general", "p1")).toEqual(p1);
+    expect(resolveShellScope(bar, "/env-a/t1")).toEqual({ kind: "code" });
+    expect(resolveShellScope(bar, "/settings/general")).toEqual({ kind: "code" });
+    expect(resolveShellScope(bar, "/bots/p1")).toEqual({ kind: "code" });
+    expect(resolveShellScope(bar, "/bots")).toEqual({ kind: "code" });
+    // A computer that never said whether it has Bots on does not bring their rules or buttons.
+    const silent = { connected: false, botsEnabled: undefined };
+    expect(resolveShellScope({ ...bar, bots: "unknown" }, "/env-a/t1", "p1")).toEqual(p1);
+    const cached = { connected: false, botsEnabled: true };
+    expect(botRulesApply(resolveBotsAvailability([silent], false))).toBe(false);
+    expect(botRulesApply(resolveBotsAvailability([silent, cached], true))).toBe(true);
+    expect(
+      ["on", "away", "unknown", "off"].map((bots) => botsShown(bots as never, "/a/t")),
+    ).toEqual([true, false, false, false]);
+    expect(
+      ["on", "away", "unknown", "off"].map((bots) => botsShown(bots as never, "/bots")),
+    ).toEqual([true, true, true, false]);
   });
 
   it("never offers another computer for an open project whose checkout is unresolved", () => {

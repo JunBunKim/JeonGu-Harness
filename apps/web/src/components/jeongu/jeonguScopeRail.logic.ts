@@ -3,6 +3,7 @@ import type { ProjectLabel } from "@t3tools/client-runtime/state/project-groupin
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowCounts } from "@t3tools/contracts/workflow";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import type { SearchMiddleware } from "@tanstack/react-router";
 
 export const JEONGU_SCOPE_RAIL_WIDTH_PX = 48;
 const accents = ["bg-info", "bg-success", "bg-warning", "bg-primary"];
@@ -37,10 +38,28 @@ export function parseScopeSearchParam(raw: unknown): string | undefined {
   return [...s].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f) ? undefined : s;
 }
 
-export function validateThreadScopeSearch(raw: Record<string, unknown>): {
+export interface ProjectScopeSearch {
   readonly scope?: string | undefined;
-} {
-  return { scope: parseScopeSearchParam(raw.scope) };
+}
+
+export function validateThreadScopeSearch(raw: Record<string, unknown>): ProjectScopeSearch {
+  // An absent key stays absent, so `carryProjectScope` can tell it from a scope that was cleared.
+  return Object.hasOwn(raw, "scope") ? { scope: parseScopeSearchParam(raw.scope) } : {};
+}
+
+/**
+ * Keeps the chosen project on an address that says nothing about one, wherever a thread is opened
+ * from. Name `scope`, also as undefined, to choose another project or none.
+ */
+export function carryProjectScope<S extends object>({
+  search,
+  next,
+}: Parameters<SearchMiddleware<S>>[0]): S {
+  const result = next(search);
+  // `who` is on every issues address, whose `scope` is a tracker's.
+  if (Object.hasOwn(result, "scope") || Object.hasOwn(search, "who")) return result;
+  const scope = parseScopeSearchParam((search as ProjectScopeSearch).scope);
+  return scope === undefined ? result : { ...result, scope };
 }
 
 /**
@@ -49,7 +68,6 @@ export function validateThreadScopeSearch(raw: Record<string, unknown>): {
  */
 export function resolveActiveScope(pathname: string, searchScope?: string): ActiveScope {
   const path = pathname.replace(/\/+$/, "") || "/";
-  if (path === "/settings" || path.startsWith("/settings/")) return { kind: "settings" };
   if (path === "/bots/setup") return { kind: "setup" };
   if (path === "/bots") return { kind: "all" };
   if (path.startsWith("/bots/")) {
@@ -64,12 +82,14 @@ export function resolveActiveScope(pathname: string, searchScope?: string): Acti
     }
     return { kind: "code" };
   }
-  const scope = parseScopeSearchParam(searchScope);
-  return scope ? { kind: "project", projectKey: scope } : { kind: "code" };
+  // The issues page has a `scope` of its own: a tracker's.
+  const scope = path === "/issues" ? undefined : parseScopeSearchParam(searchScope);
+  if (scope) return { kind: "project", projectKey: scope };
+  return { kind: path === "/settings" || path.startsWith("/settings/") ? "settings" : "code" };
 }
 
-/** `away` while a computer that has Bots on, or has not said yet, is not connected. */
-export type BotsAvailability = "on" | "away" | "off";
+/** `away` while a computer that has Bots on is not connected, `unknown` while one has not said. */
+export type BotsAvailability = "on" | "away" | "unknown" | "off";
 
 export function resolveBotsAvailability(
   computers: ReadonlyArray<{
@@ -79,21 +99,39 @@ export function resolveBotsAvailability(
   starting: boolean,
 ): BotsAvailability {
   if (computers.some((c) => c.connected && c.botsEnabled)) return "on";
-  return starting || computers.some((c) => c.botsEnabled !== false) ? "away" : "off";
+  if (computers.some((c) => c.botsEnabled)) return "away";
+  return starting || computers.some((c) => c.botsEnabled === undefined) ? "unknown" : "off";
+}
+
+/** Whether a thread in a chosen project follows Bot rules: it stays on its checkout or refuses. */
+export const botRulesApply = (bots: BotsAvailability) => bots === "on" || bots === "away";
+
+const isBotPath = (pathname: string) => pathname === "/bots" || pathname.startsWith("/bots/");
+
+/** Whether bot buttons, lists and counts show. An open bot page keeps them while Bots are away. */
+export const botsShown = (bots: BotsAvailability, pathname: string) =>
+  bots === "on" || (bots !== "off" && isBotPath(pathname));
+
+/** What can put a project in charge of the sidebar: the project bar while it shows, and Bots. */
+export interface ShellScopes {
+  readonly projectBar: boolean;
+  readonly bots: BotsAvailability;
 }
 
 /**
- * The scope the app shell shows. While Bots are away, only an address that names a Bot scope keeps
- * one, so losing the computer never widens it to every project.
+ * The scope the app shell shows. While Bots are away, an address that names a scope keeps it, so
+ * losing the computer never widens it to every project. The bar shows a thread's project without
+ * them, and never opens a page of theirs.
  */
 export function resolveShellScope(
-  bots: BotsAvailability,
+  { projectBar, bots }: ShellScopes,
   pathname: string,
   searchScope?: string,
 ): ActiveScope {
-  if (bots === "off") return { kind: "code" };
+  const shows = isBotPath(pathname) ? bots !== "off" : projectBar || botRulesApply(bots);
+  if (!shows) return { kind: "code" };
   const scope = resolveActiveScope(pathname, searchScope);
-  return bots === "away" && scope.kind === "settings" ? { kind: "code" } : scope;
+  return bots !== "on" && scope.kind === "settings" ? { kind: "code" } : scope;
 }
 
 /**

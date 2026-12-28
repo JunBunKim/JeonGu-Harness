@@ -21,7 +21,9 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
-import { resolveBotProjectKey } from "./jeongu/botCheckout";
+import { botRulesApply } from "./jeongu/jeonguScopeRail.logic";
+import { projectScopeOf } from "./jeongu/projectScope";
+import { useBotsAvailability } from "./jeongu/useBotsEnabled";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
@@ -102,7 +104,7 @@ export function ThreadRouteView({
   background = false,
 }: {
   target: ThreadRouteTarget;
-  /** The Bot project the route is open in. */
+  /** The project chosen on the bar or in Bots. */
   scope: string | undefined;
   background?: boolean;
 }) {
@@ -171,24 +173,24 @@ export function ThreadRouteView({
   );
   const hidingAnywhere = useAnyEnvironmentHiding();
   const draftRedirectShell = useQuietThreadShell(draftRedirect ?? null);
-  const draftRedirectProject = useProject(
-    draftRedirectShell &&
-      scopeProjectRef(draftRedirectShell.environmentId, draftRedirectShell.projectId),
-  );
+  const listed = draftSession ?? draftRedirectShell ?? serverThreadShell;
+  const openProject = useProject(listed && scopeProjectRef(listed.environmentId, listed.projectId));
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const sentProjectKey =
-    scope !== undefined && draftRedirectProject !== null
-      ? resolveBotProjectKey(draftRedirectProject, {
+  // The choice follows the open thread: one of another project, loaded late, or moved to one.
+  const openScope =
+    scope === undefined || openProject === null
+      ? scope
+      : projectScopeOf(openProject, scope, {
           projects,
           settings: projectGroupingSettings,
           primaryEnvironmentId,
-        })
-      : null;
-  // A sent draft stays in the Bot project it was opened in only when its thread is known to
-  // belong there.
-  const sentSearch = scope !== undefined && sentProjectKey === scope ? { scope } : {};
+        });
+  // A draft sent from a Bot project stays in it only when its thread is known to belong there.
+  const leavesBots =
+    botRulesApply(useBotsAvailability()) && (openProject === null || openScope !== scope);
+  const sentSearch = { scope: leavesBots ? undefined : openScope };
   const hiddenByTagFilter = serverThreadRef !== null && hiddenKeys.has(threadKey(serverThreadRef));
   // Cached detail can predate a tag or an archive, so while hiding an off-shell thread opens only
   // as the child of a loaded, visible parent (lineage never changes); anything else stays closed.
@@ -231,6 +233,19 @@ export function ThreadRouteView({
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;
+  if (openScope !== scope && !navigating) {
+    const kept = { search: { scope: openScope }, hash: true, replace: true } as const;
+    redirect =
+      target.kind === "draft" ? (
+        <Navigate to="/draft/$draftId" params={{ draftId: target.draftId }} {...kept} />
+      ) : (
+        <Navigate
+          to="/$environmentId/$threadId"
+          params={buildThreadRouteParams(target.threadRef)}
+          {...kept}
+        />
+      );
+  }
   if (target.kind === "draft") {
     if (
       draftSession &&

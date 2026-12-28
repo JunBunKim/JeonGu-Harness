@@ -173,7 +173,7 @@ import {
 } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { readBotNewThreadTarget, readMovedDraftSearch } from "./jeongu/botCheckout";
-import { useActiveScope } from "./jeongu/JeonGuScopeRail";
+import { useActiveScope } from "./jeongu/useProjectScope";
 import {
   appendBrowsePathSegment,
   findProjectByPath,

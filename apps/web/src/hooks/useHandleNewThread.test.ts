@@ -285,6 +285,7 @@ vi.mock("../uiStateStore", () => ({
   useUiStateStore: () => [],
 }));
 vi.mock("./useSettings", () => ({ getClientSettings: () => ({}) }));
+vi.mock("../components/jeongu/projectScope", () => ({ readChosenProject: () => undefined }));
 
 import {
   addPreparingComposerImages,

@@ -2,7 +2,6 @@ import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/envir
 import {
   buildProjectGroups,
   derivePhysicalProjectKey,
-  selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -12,28 +11,22 @@ import type { AnyRouter } from "@tanstack/react-router";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
-import { getClientSettings } from "../../hooks/useSettings";
 import { readArchivedProject } from "../../lib/archivedThreadsState";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { buildPhysicalToLogicalProjectKeyMap } from "../../sidebarProjectGrouping";
 import { readProject, readThreadShell } from "../../state/entities";
 import { environmentSummaries } from "../../state/presentation";
-import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { environmentProjects } from "../../state/projects";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "../../threadRoutes";
 import {
+  botRulesApply,
   parseScopeSearchParam,
   resolveActiveScope,
   resolveShellScope,
 } from "./jeonguScopeRail.logic";
 import { resolveActiveCheckout } from "./jeonguSpecialistView.logic";
+import { readGrouping } from "./projectScope";
 import { botsAvailabilityAtom } from "./useBotsEnabled";
-
-export const readGrouping = (registry: AtomRegistry.AtomRegistry) => ({
-  projects: registry.get(environmentProjects.projectsAtom),
-  settings: selectProjectGroupingSettings(getClientSettings()),
-  primaryEnvironmentId: registry.get(primaryEnvironmentIdAtom),
-});
 
 /**
  * The Bot project `project` is in, as the rail groups it: every record of one folder shares a key.
@@ -110,8 +103,7 @@ export function readUsableCheckout(
 export function readAddressBotScope(router: AnyRouter): string | undefined {
   const search = router.state?.location?.search as Record<string, unknown> | undefined;
   const scope = parseScopeSearchParam(search?.scope);
-  if (scope === undefined || appAtomRegistry.get(botsAvailabilityAtom) === "off") return undefined;
-  return scope;
+  return botRulesApply(appAtomRegistry.get(botsAvailabilityAtom)) ? scope : undefined;
 }
 
 /**
@@ -123,15 +115,15 @@ export function readMovedDraftSearch(
   draftId: DraftId,
   project: EnvironmentProject,
   isScratch: boolean,
-): { readonly scope?: string } | undefined {
+): { readonly scope?: string | undefined } | undefined {
   const target = resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
   if (target?.kind !== "draft" || target.draftId !== draftId) return undefined;
   if (readAddressBotScope(router) === undefined) return undefined;
-  if (isScratch) return {};
+  if (isScratch) return { scope: undefined };
   const scope = resolveBotProjectKey(project, readGrouping(appAtomRegistry), {
     includeUnlisted: true,
   });
-  return scope === null ? {} : { scope };
+  return { scope: scope ?? undefined };
 }
 
 /** Whether `draftId` still exists and is still in the project `ref` names. */
@@ -149,8 +141,10 @@ export function readBotNewThreadTarget(
   router: AnyRouter,
 ): { readonly projectKey: string; readonly projectRef: ScopedProjectRef | null } | undefined {
   const { pathname, search } = router.state.location;
+  const bots = appAtomRegistry.get(botsAvailabilityAtom);
+  if (!botRulesApply(bots)) return undefined;
   const scope = resolveShellScope(
-    appAtomRegistry.get(botsAvailabilityAtom),
+    { projectBar: false, bots },
     pathname,
     parseScopeSearchParam(search.scope),
   );

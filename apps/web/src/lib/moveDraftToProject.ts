@@ -12,7 +12,8 @@ import {
   type DraftId,
   useComposerDraftStore,
 } from "../composerDraftStore";
-import { readGrouping, resolveBotProjectKey } from "../components/jeongu/botCheckout";
+import { resolveBotProjectKey } from "../components/jeongu/botCheckout";
+import { readGrouping } from "../components/jeongu/projectScope";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { hasActiveVoiceInput } from "../speech/voiceInputSession";
 import { trackPendingWorkspaceDefault } from "./draftWorkspaceDefaults";
