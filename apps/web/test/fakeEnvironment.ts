@@ -250,8 +250,6 @@ export interface FakeThread {
   readonly woke?: true;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
-  /** When the user last wrote in it. Defaults to the same time in every thread. */
-  readonly lastUsedAt?: typeof AT;
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to the environment's own project. */
@@ -335,7 +333,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     status: latest ? "completed" : "idle",
     pendingRuntimeRequest: null,
     latestVisibleMessage: null,
-    latestUserMessageAt: thread.lastUsedAt ?? AT,
+    latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,

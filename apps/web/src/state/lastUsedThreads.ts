@@ -32,12 +32,12 @@ export function recordLastUsedThread(ref: ScopedThreadRef, projectId: ProjectId)
   }
 }
 
-/** The thread last opened in any of these projects. It can be gone by now. */
+/** The thread last opened in any of these projects, or anywhere for null. It can be gone by now. */
 export function readLastUsedThread(
-  projects: ReadonlyArray<ScopedProjectRef>,
+  projects: ReadonlyArray<ScopedProjectRef> | null,
 ): ScopedThreadRef | null {
-  const used = readLastUsedThreads().find((each) =>
-    projects.some((project) => isSameProject(project, each)),
+  const used = readLastUsedThreads().find(
+    (each) => projects?.some((project) => isSameProject(project, each)) ?? true,
   );
   return used ? { environmentId: used.environmentId, threadId: used.threadId } : null;
 }

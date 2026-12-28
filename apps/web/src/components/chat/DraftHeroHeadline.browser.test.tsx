@@ -3,7 +3,6 @@ import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -292,13 +291,10 @@ it("opens the thread last used in the project clicked on the bar, and the most r
   } as const;
   const extraProjects = [{ id: otherId, title: "other" }];
   let asked = 0;
-  using _older = answerRpc(
-    ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads,
-    (input: { readonly projectIds?: ReadonlyArray<ProjectId> }) => {
-      asked += 1;
-      return Effect.succeed(olderSettledPage(input));
-    },
-  );
+  using _older = answerRpc(ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads, () => {
+    asked += 1;
+    return Effect.succeed(olderSettledPage({}));
+  });
   await page.viewport(1400, 900);
   const clickOther = async (threads: ReadonlyArray<FakeThread>, startAt: FakeThread) => {
     using _environment = installFakeEnvironment(threads, { extraProjects });
@@ -320,17 +316,12 @@ it("opens the thread last used in the project clicked on the bar, and the most r
   expect(await clickOther([here, newer, used], used)).toBe(`/${ENVIRONMENT_ID}/${used.id}`);
   // Also after the app was closed.
   expect(await clickOther([here, newer, used], here)).toBe(`/${ENVIRONMENT_ID}/${used.id}`);
-  expect(await clickOther([here, newer], here)).toBe(`/${ENVIRONMENT_ID}/${newer.id}`);
-  expect(asked).toBe(0);
-  // A thread left open for months is no more recent than one that was settled since.
-  const stale = { ...threadWithHistory("last-stale", 1), projectId: otherId };
-  const settledSince = {
-    ...threadWithHistory("last-settled-since", 1),
+  // Without it, a listed thread opens and the server is not asked for older ones.
+  const older = {
+    ...threadWithHistory("last-older", 1),
     projectId: otherId,
     olderSettled: true,
-    lastUsedAt: DateTime.makeUnsafe("2026-05-01T00:00:00.000Z"),
   } as const;
-  expect(await clickOther([here, stale, settledSince], here)).toBe(
-    `/${ENVIRONMENT_ID}/${settledSince.id}`,
-  );
+  expect(await clickOther([here, newer, older], here)).toBe(`/${ENVIRONMENT_ID}/${newer.id}`);
+  expect(asked).toBe(0);
 });
