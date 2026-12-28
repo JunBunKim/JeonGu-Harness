@@ -2287,7 +2287,12 @@ describe.concurrent("approvals, permissions, settings restrictions & plan mode",
         const toolInput = { file_path: "C:\\Users\\tester\\Documents\\My Work\\a.md" };
         const expectWrite = Effect.fnUntraced(function* (outcome: "deny" | "ask", why: string) {
           const hooked = yield* invokePreTool("Write", toolInput, "sf-folder");
-          assert.equal("hookSpecificOutput" in hooked ? "deny" : "ask", outcome, why);
+          const hookedDecision =
+            "hookSpecificOutput" in hooked &&
+            hooked.hookSpecificOutput?.hookEventName === "PreToolUse"
+              ? hooked.hookSpecificOutput.permissionDecision
+              : "ask";
+          assert.equal(hookedDecision, outcome, why);
           const decided = yield* Effect.raceFirst(
             h.claude
               .requestToolPermission({ toolName: "Write", toolInput, toolUseID: "sf-folder" })

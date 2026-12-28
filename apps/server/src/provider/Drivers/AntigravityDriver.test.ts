@@ -225,12 +225,15 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
     spawnErrorCode: string | undefined;
+    /** Runs during executable acquisition, before profile prep and spawn. */
+    onAcquire: Effect.Effect<void>;
     /** Runs once the agent process exists, before anything is sent to it. */
     onAgentSpawn: Effect.Effect<void>;
   } = {
     selected: first,
     failResolution: false,
     spawnErrorCode: undefined,
+    onAcquire: Effect.void,
     onAgentSpawn: Effect.void,
   };
   if (options.usageVersion !== undefined) {
@@ -285,6 +288,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     acquire: (binaryPath, environment) =>
       Effect.gen(function* () {
         acquisitions.push({ binaryPath, path: environment?.PATH });
+        yield* controls.onAcquire;
         if (controls.failResolution) {
           return yield* new AntigravityInstallation.AntigravityInstallationError({
             operation: "resolve",
@@ -490,6 +494,13 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       yield* generate;
       expect(agents()[0]?.environment.JEONGU_SAFETY_FLOOR_STATE).toBe(mirror);
       expect(yield* prompts).toBe(1);
+
+      // Becoming unconfirmed during async preparation must refuse before spawning agy.
+      h.controls.onAcquire = save(other);
+      expect(String(yield* generate)).toMatch(/could not confirm the Documents work folder/);
+      expect(agents()).toHaveLength(1);
+      h.controls.onAcquire = Effect.void;
+      yield* save(live);
 
       h.controls.onAgentSpawn = save(other);
       expect(String(yield* generate)).toMatch(/could not confirm the Documents work folder/);

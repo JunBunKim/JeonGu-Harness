@@ -732,6 +732,7 @@ export const AntigravityDriver: ProviderDriver<
                 Effect.as(profileMcpLogFile),
                 Effect.orElseSucceed(() => undefined),
               );
+      if (installInterrogateHook) yield* requireDocumentsWorkFolder;
       return {
         executable,
         profileMcpNames,
@@ -825,6 +826,13 @@ export const AntigravityDriver: ProviderDriver<
         true,
       );
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;
+      // Recheck right before spawning: the policy can go unconfirmed during async preparation.
+      yield* requireDocumentsWorkFolder;
+      const requireDocumentsWorkFolderAcp = requireDocumentsWorkFolder.pipe(
+        Effect.mapError(
+          (cause) => new AcpErrors.AcpTransportError({ detail: cause.detail, cause }),
+        ),
+      );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
         authMethod: auth.authMethod,
@@ -839,6 +847,7 @@ export const AntigravityDriver: ProviderDriver<
         const identity = observeVersion
           ? yield* externalExecutableIdentity(executable.executablePath)
           : undefined;
+        yield* requireDocumentsWorkFolderAcp;
         const version = (yield* runtime.initialize()).agentInfo?.version;
         const refused = yield* runtimeIncompatibility(executable, version);
         // An unversioned or late handshake cannot supersede a known version.
@@ -853,13 +862,9 @@ export const AntigravityDriver: ProviderDriver<
       });
       return {
         ...runtime,
+        initialize: () => requireDocumentsWorkFolderAcp.pipe(Effect.andThen(runtime.initialize())),
         prompt: (...args: Parameters<typeof runtime.prompt>) =>
-          requireDocumentsWorkFolder.pipe(
-            Effect.mapError(
-              (cause) => new AcpErrors.AcpTransportError({ detail: cause.detail, cause }),
-            ),
-            Effect.andThen(runtime.prompt(...args)),
-          ),
+          requireDocumentsWorkFolderAcp.pipe(Effect.andThen(runtime.prompt(...args))),
         setMode: (modeId: string) =>
           runtime.getModeState.pipe(
             Effect.flatMap((modeState) =>
