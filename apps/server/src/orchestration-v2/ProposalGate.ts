@@ -1,8 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the canonical hash must match Python's hashlib synchronously.
-// The server's proposal gate: the same answers as T3 Setup's pinned `proposal_gate.py` and
+// The server's proposal gate: the same decisions as T3 Setup's pinned `proposal_gate.py` and
 // `t3_registry.review_children_matching`, read from T3's own database. ProposalGate.parity.test.ts
-// runs both on the same fixtures. Python's `re` treats only "\n" as a line break and has its own
-// whitespace and word classes, so lines are split by hand and those classes are spelled out here.
+// runs both on the same fixtures and lists the wording and path pins that differ.
+// Python's `re` treats only "\n" as a line break and has its own whitespace and word classes, so
+// lines are split by hand and those classes are spelled out here.
 import { reportsRequestedModel } from "@t3tools/provider-core/server/subagentProjection";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeCrypto from "node:crypto";
@@ -23,15 +24,10 @@ export const MAX_PROPOSAL_REJECTED_ROUNDS = 2;
 export const MAX_BUILD_REJECTED_ROUNDS = 5;
 export const PROPOSAL_CAP_CUTOFF_UTC = "2026-12-12T20:00:00Z";
 export const SCHEMA_CUTOFF_UTC = "2026-12-17T21:49:45Z";
-export const LEGACY_PINNED_DRAFT_PATHS = [
-  "t3-setup/reports/obligation-gap-20261212/finish-line-stage3.md",
-  "t3-setup/reports/bot-teams-redesign-20261211/proposal-jbk-bots-hmas-v1-20261213.md",
-  "research_notes/blind-trial-records-20261215/successor-fixed-input.md",
-] as const;
 export const CHAT_REPLY_REMINDER =
   "CHAT_REPLY: End your chat reply at the bottom with ## Summary " +
-  "(You want: jbk's goal/problem in your own words, not what you did; Changes:; Decision:).";
-/** The em dash `proposal_gate.py` prints between a code and its reason; its lines must match byte for byte. */
+  "(You want: the user's goal/problem in your own words, not what you did; Changes:; Decision:).";
+/** The em dash between a code and its reason, as `proposal_gate.py` prints it. */
 const DASH = String.fromCharCode(0x2014);
 export const PROPOSAL_DRAFT_MAX_BYTES = 256 * 1024;
 export const PROPOSAL_SUMMARY_MAX_BYTES = 4 * 1024;
@@ -212,7 +208,7 @@ export const PROPOSAL_GATE_PATTERNS = {
   LABEL_LINES,
 } as const;
 const SUMMARY_FORM =
-  "`## Summary` with `You want:` (jbk's goal and the problem behind it, in your own words, not what " +
+  "`## Summary` with `You want:` (the user's goal and the problem behind it, in your own words, not what " +
   "you did), `Changes:` and `Decision:`";
 const PREMISE_FORM =
   "`## Premise check` with `Assumed:`, `Alternative:`, and `Why stay/pivot:` " +
@@ -611,23 +607,6 @@ export function validateFactualSchema(body: string): {
     };
   }
   return { ok: true, message: null };
-}
-
-export function isLegacyPinnedDraft(draftPath: string | null | undefined): boolean {
-  if (!draftPath) return false;
-  const norm = pyCasefold(draftPath.replaceAll("\\", "/"));
-  const resolvedNorm = pyCasefold(pyNtNormpath(draftPath).replaceAll("\\", "/"));
-  for (const key of LEGACY_PINNED_DRAFT_PATHS) {
-    if (
-      norm === key ||
-      norm.endsWith(`/${key}`) ||
-      resolvedNorm === key ||
-      resolvedNorm.endsWith(`/${key}`)
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 export function validatePremiseCheckBody(body: string): {
@@ -1499,7 +1478,7 @@ function formatProposalCapMessage(nonAcceptRuns: ReadonlyArray<NonAcceptRun>): s
   return (
     `BLOCKED: TWO_ROUND_CAP_REACHED ${DASH} ${nonAcceptRuns.length} completed non-accepted proposal review runs ` +
     `reached the ${MAX_PROPOSAL_REJECTED_ROUNDS}-round cap [${details}]. ` +
-    "Stop and escalate as SPLIT after Round 2 or return to jbk with a different approach."
+    "Stop and escalate as SPLIT after Round 2 or return to the user with a different approach."
   );
 }
 
@@ -1513,7 +1492,7 @@ function formatFiveRoundCapMessage(
   return (
     `BLOCKED: FIVE_ROUND_CAP_REACHED ${DASH} ${nonAccepted.size} distinct non-accepted review rounds ` +
     `reached the ${MAX_BUILD_REJECTED_ROUNDS}-round cap [${details}]. ` +
-    "Stop and return to jbk with what kept failing and a different approach."
+    "Stop and return to the user with what kept failing and a different approach."
   );
 }
 
@@ -1570,12 +1549,12 @@ function missingVerdictLine(cls: Classified): string {
   if (cls.unretriedAborts.length === cls.missingVerdict.length) {
     return (
       `BLOCKED: MISSING_VERDICT_LINE ${DASH} Aborted/failed review(s) ${missingIds} did not finish with a verdict. ` +
-      "Way out: retry the cross-family review on the same hash, or revise and re-hash with `proposal_gate.py brief <draft>`."
+      "Way out: retry the cross-family review on the same hash, or revise the draft and dispatch a fresh `delegate_task` `proposalReview`."
     );
   }
   return (
     `BLOCKED: MISSING_VERDICT_LINE ${DASH} Completed/stopped review(s) ${missingIds} lack a standalone \`VERDICT:\` line. ` +
-    "Way out: edit the draft, re-hash with `proposal_gate.py brief <draft>`, and run a fresh review."
+    "Way out: edit the draft and dispatch a fresh `delegate_task` `proposalReview`."
   );
 }
 
@@ -1725,9 +1704,7 @@ export const checkDraftText: (
     else list.push(m.rec);
   }
   const postCutoff = isPostCutoffLineage(lineageMetas, cutoffUs);
-  const schemaApplies =
-    !isLegacyPinnedDraft(options?.draftPath) && isPostCutoffLineage(lineageMetas, schemaCutoffUs);
-  if (schemaApplies) {
+  if (isPostCutoffLineage(lineageMetas, schemaCutoffUs)) {
     const schema = validateFactualSchema(body);
     if (!schema.ok) {
       return blocked(
@@ -1822,7 +1799,7 @@ export const checkDraftText: (
     return blocked(
       "NO_REVIEW",
       `BLOCKED: NO_REVIEW ${DASH} No delegated review child found for PROPOSAL_SHA256 ${sha}. ` +
-        "Run `proposal_gate.py brief <draft>` and dispatch a cross-family review.",
+        "Dispatch a cross-family review with `delegate_task` (`proposalReview.draftPath`).",
     );
   }
   const cls = classifyRecords(records, allowSameFamily);
@@ -1871,7 +1848,7 @@ export const checkDraftText: (
     return blocked(
       "REVIEW_REJECTED",
       `BLOCKED: REVIEW_REJECTED ${DASH} Review(s) ${ids(cls.rejected).join(",")} returned VERDICT: REJECT. ` +
-        "Revise the draft, re-run `proposal_gate.py brief <draft>`, and run Round 2 (or add `## Split positions` after Round 2).",
+        "Save the revision as a new draft and run Round 2 with `delegate_task` (`proposalReview.priorDraftPath` = the reviewed draft), or add `## Split positions` after Round 2.",
       cls.rejected,
     );
   }
@@ -1879,7 +1856,7 @@ export const checkDraftText: (
     return blocked(
       "CHANGES_NEED_CONFIRMATION",
       `BLOCKED: CHANGES_NEED_CONFIRMATION ${DASH} Review(s) ${ids(cls.changesNeeded).join(",")} returned VERDICT: ACCEPT WITH CHANGES. ` +
-        "Adopt the changes and run `proposal_gate.py brief <new-draft> --confirm <old-draft>` for cross-family confirmation.",
+        "Save the adopted changes as a new draft and confirm them cross-family with `delegate_task` (`proposalReview.priorDraftPath` = the reviewed draft).",
       cls.changesNeeded,
     );
   }
