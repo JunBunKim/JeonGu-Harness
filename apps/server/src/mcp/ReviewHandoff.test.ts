@@ -305,8 +305,15 @@ const makeWorld = Effect.fn("makeWorld")(function* (
     yield* Fiber.join(recorded);
   });
 
+  /** What the thread that asked for a review reads as its result. */
+  const resultOf = Effect.fn("resultOf")(function* (parent: ThreadId, reviewThreadId: ThreadId) {
+    const { subagents } = yield* orchestrator.getThreadProjection(parent);
+    return subagents.findLast((task) => task.childThreadId === reviewThreadId)?.result ?? "";
+  });
+
   return {
     ...repo,
+    resultOf,
     orchestrator,
     drain: worker.drain(),
     dispatch,
@@ -381,6 +388,15 @@ const inWorld = <A, E, R>(
       Effect.provide(makeLayer(turns)),
     );
   });
+
+const rethink = "stop and rethink the whole task";
+const premiseCheck = [
+  "## Premise check",
+  "Assumed: the guard belongs in the caller.",
+  "Alternative: the guard belongs where the run is created.",
+  "Why stay/pivot: a send that starts later skipped the caller.",
+  "",
+].join("\n");
 
 it.effect("lets a successor finish its predecessor's review, with only the rounds left", () =>
   inWorld((world) =>
@@ -667,11 +683,10 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       assert.include(world.refusalOf(yield* world.request(coordinator, own)), "request round 2");
       const second = { ...own, round: 2, priorReview: first };
       const reviewer = yield* world.reviewerOf(yield* world.request(coordinator, second));
+      assert.notInclude(yield* world.resultOf(coordinator, first), rethink);
       yield* world.answer(reviewer, "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES");
-      assert.include(
-        world.refusalOf(yield* world.request(coordinator, second)),
-        "Both review rounds",
-      );
+      assert.include(yield* world.resultOf(coordinator, reviewer), rethink);
+      assert.include(world.refusalOf(yield* world.request(coordinator, second)), rethink);
       for (const spent of [first, reviewer])
         assert.include(world.refusalOf(yield* send(spent)), closed);
       const plain = { role: "general", task: "Check my fix and return ACCEPT or REJECT." };
@@ -681,6 +696,17 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       );
       const tests = { role: "test", task: "Run the parser tests covering ACCEPT and REJECT." };
       world.succeed(yield* world.call(coordinator, "delegate_task", tests));
+
+      // Another finish line goes on by itself, once it says what was reconsidered.
+      const next = NodePath.join(world.project, "NEXT.md");
+      const restarted = { ...review, finishLinePath: next };
+      NodeFS.writeFileSync(next, "# Finish line\n");
+      assert.include(world.refusalOf(yield* world.request(coordinator, restarted)), rethink);
+      NodeFS.writeFileSync(next, `# Finish line\n${premiseCheck}`);
+      const third = yield* world.reviewerOf(yield* world.request(coordinator, restarted));
+      const { messages } = yield* world.orchestrator.getThreadProjection(third);
+      assert.include(messages[0]!.text, "First judge its `## Premise check`");
+      yield* world.answer(third, "Fixed.\n\nVERDICT: ACCEPT");
 
       // A merge of main starts from another base: that review is a new one, not a third round.
       git(world.project, "commit", "--allow-empty", "-m", "main moved");
@@ -752,7 +778,7 @@ it.effect("keeps the cited review and the reviewer's blindness through every hol
   ),
 );
 
-it.effect("stops plain reviews after two rounds, whatever their role, until the user writes", () =>
+it.effect("asks for a rethink after two plain reviews, whatever their role, and stops at six", () =>
   inWorld((world) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -769,24 +795,42 @@ it.effect("stops plain reviews after two rounds, whatever their role, until the 
       const send = (threadId: ThreadId, extra: Record<string, unknown> = {}) =>
         world.call(author, "t3_thread_send", { threadId, message: "Check it again.", ...extra });
       const closed = "a message cannot start it again";
+      const reject = Effect.fn("reject")(function* (started: McpSchema.CallToolResult) {
+        const reviewer = yield* world.reviewerOf(started);
+        yield* TestClock.adjust("1 second");
+        yield* world.answer(reviewer, "Still broken.\n\nVERDICT: REJECT");
+        return yield* world.resultOf(author, reviewer);
+      });
 
       const first = yield* world.reviewerOf(yield* ask("general"));
       const { thread } = yield* world.orchestrator.getThreadProjection(first);
       assert.equal(thread.lineage.delegatedRole, "review");
+      yield* TestClock.adjust("1 second");
       yield* world.answer(first, "A guard is missing.\n\nVERDICT: REJECT");
+      assert.notInclude(yield* world.resultOf(author, first), rethink);
       const second = yield* world.reviewerOf(yield* ask("review", "/check the file again."));
-      const limit = "Take the open findings to the user";
-      assert.include(world.refusalOf(yield* ask("research")), limit);
+      assert.include(world.refusalOf(yield* ask("research")), "still running");
       assert.include(world.refusalOf(yield* send(first)), closed);
       for (const startsTurn of [{ mode: "queue" }, { freshContext: true }])
         assert.include(world.refusalOf(yield* send(second, startsTurn)), "still working");
+      yield* TestClock.adjust("1 second");
       yield* world.answer(second, "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES");
+      assert.include(yield* world.resultOf(author, second), rethink);
 
       for (const role of ["general", "review", "research"])
-        assert.include(world.refusalOf(yield* ask(role)), limit);
+        assert.include(world.refusalOf(yield* ask(role)), rethink);
       assert.include(world.refusalOf(yield* send(second)), closed);
       world.succeed(yield* ask("implementation", `Make the gate ask:\n${PLAIN_REVIEW_FORMAT}`));
       world.succeed(yield* ask("general", "Summarize the file."));
+
+      const reconsidered = `${verdict}\n\n${premiseCheck}`;
+      assert.notInclude(yield* reject(yield* ask("general", reconsidered)), rethink);
+      assert.include(yield* reject(yield* ask("general")), rethink);
+      assert.include(world.refusalOf(yield* ask("general")), rethink);
+      yield* reject(yield* ask("general", reconsidered));
+      const limit = "take the open findings to the user";
+      assert.include(yield* reject(yield* ask("general")), limit);
+      assert.include(world.refusalOf(yield* ask("general", reconsidered)), limit);
 
       yield* TestClock.adjust("1 second");
       yield* world.dispatch({
@@ -799,11 +843,11 @@ it.effect("stops plain reviews after two rounds, whatever their role, until the 
         dispatchMode: { type: "queue_after_active" },
         ...byUser,
       });
-      world.succeed(yield* ask("general"));
+      yield* reject(yield* ask("general"));
       yield* world.reviewerOf(yield* send(second));
       yield* world.answer(second, "Nothing changed.");
-      assert.include(world.refusalOf(yield* ask("general")), limit);
-      assert.include(world.refusalOf(yield* send(first)), limit);
+      assert.include(world.refusalOf(yield* ask("general")), rethink);
+      assert.include(world.refusalOf(yield* send(first)), rethink);
     }),
   ),
 );

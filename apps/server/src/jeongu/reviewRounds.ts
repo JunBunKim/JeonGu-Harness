@@ -9,8 +9,21 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { PLAIN_REVIEW_FORMAT, taskPrompt } from "../mcp/delegatedTaskModes.ts";
-import { parseVerdict, SERVER_BRIEF_HEADER_RE } from "../orchestration-v2/ProposalGate.ts";
-import { MAX_REVIEW_ROUNDS } from "./reviewTransfer.ts";
+import { readServerReviewBrief } from "../mcp/gitReviewBrief.ts";
+import {
+  parseVerdict,
+  SERVER_BRIEF_HEADER_RE,
+  validatePremiseCheckBody,
+} from "../orchestration-v2/ProposalGate.ts";
+import { normalizeWorkspacePath } from "./handoffIntegrity.ts";
+import { MAX_REVIEW_ROUNDS, type ReviewTarget } from "./reviewTransfer.ts";
+
+const MAX_UNACCEPTED_REVIEWS = 6;
+
+const rethinkFirst = (where: string) =>
+  `Two reviews in a row were not accepted. Before you edit anything else, stop and rethink the whole task, with the engineering-principles skill if you have it. Name what both attempts assumed, find an observation that would prove it wrong, and make it. Then change course, shrink the job, or stay if the evidence supports that, and go on without asking. The next review says so under \`## Premise check\`, with \`Assumed:\`, \`Alternative:\` and \`Why stay/pivot:\`, ${where}. Go to the user only if no tested idea is left, a reason you already found comes back, or the new course leaves what they approved.`;
+const TAKE_TO_USER =
+  "Six reviews in a row were not accepted. Stop here and take the open findings to the user, with what you assumed and tested. The next review can start once they reply in this thread.";
 
 type Tasks = ReadonlyArray<OrchestrationV2Subagent>;
 type Prompted = Pick<OrchestrationV2Subagent, "prompt">;
@@ -77,25 +90,105 @@ const isUnaccepted = (task: OrchestrationV2Subagent) => {
     : verdict !== "ACCEPT" || work === "failed" || work === "cancelled";
 };
 
-/**
- * Why another plain review may not start. No slice names one, so the user's word resets them.
- * `except` is a reviewer about to start again, whose own round must not count twice.
- */
-export function plainReviewRefusal(
+type Commits = Pick<ReviewTarget, "checkout" | "baseSha">;
+const loopOfCommits = ({ checkout, baseSha }: Commits) =>
+  `${normalizeWorkspacePath(checkout) ?? checkout}|${baseSha}`;
+
+/** What a review goes round about: the same commits, or for plain reviews the whole thread. */
+function loopOf(task: Prompted): string | undefined {
+  const brief = readServerReviewBrief(task.prompt);
+  return brief !== undefined ? loopOfCommits(brief) : isPlainReview(task) ? "plain" : undefined;
+}
+
+const statesRethink = ({ prompt }: Prompted) =>
+  readServerReviewBrief(prompt)?.statesRethink ?? validatePremiseCheckBody(prompt).ok;
+
+/** The reviews of one loop since the user last wrote or one was accepted, counted by child. */
+function unacceptedReviews(
   threadId: ThreadId,
   { subagents, messages }: ReviewRecords,
+  loop: string,
   except?: ThreadId,
-): string | undefined {
-  const spent = [...tasksByChild(threadId, subagents)].filter(([child, tasks]) => {
-    if (child === null || child === except || !tasks.some(isPlainReview)) return false;
+) {
+  let [inARow, sinceRethink, running] = [0, 0, 0];
+  for (const [child, tasks] of tasksByChild(threadId, subagents)) {
+    const review = tasks.find((task) => loopOf(task) === loop);
+    if (child === null || child === except || review === undefined) continue;
     const latest = sinceUserWrote(threadId, messages, tasks).findLast(
       (task) => isActive(task) || isUnaccepted(task) || parseVerdict(task.result) !== null,
     );
-    return latest !== undefined && (isActive(latest) || isUnaccepted(latest));
-  });
-  return spent.length < MAX_REVIEW_ROUNDS
+    if (latest === undefined) continue;
+    const brief = readServerReviewBrief(review.prompt);
+    if (isActive(latest)) running += 1;
+    else if (!isUnaccepted(latest)) [inARow, sinceRethink] = [0, 0];
+    else if (brief === undefined || parseVerdict(latest.result) !== null) {
+      if (statesRethink(review)) sinceRethink = 0;
+      // A declared second round counts the first, which may have been a task written by hand.
+      sinceRethink = Math.max(sinceRethink + 1, brief?.round ?? 1);
+      inARow = Math.max(inARow + 1, sinceRethink);
+    }
+  }
+  return { inARow, sinceRethink, running };
+}
+
+/** Why another review of this loop may not start, or undefined when it may. */
+function loopRefusal(
+  { inARow, sinceRethink, running }: ReturnType<typeof unacceptedReviews>,
+  rethought: boolean,
+  where: string,
+): string | undefined {
+  if (inARow >= MAX_UNACCEPTED_REVIEWS) return TAKE_TO_USER;
+  if (sinceRethink + running < MAX_REVIEW_ROUNDS) return undefined;
+  if (running > 0)
+    return "Two reviews of this are out, and at least one is still running. Read its result before you start another.";
+  return rethought ? undefined : rethinkFirst(where);
+}
+
+const IN_THE_TASK = "in the task";
+const IN_A_FINISH_LINE = "in a new finish line that starts at round 1";
+
+/** `except` is a reviewer about to start again, whose own round must not count twice. */
+export const plainReviewRefusal = (
+  threadId: ThreadId,
+  records: ReviewRecords,
+  request?: Prompted,
+  except?: ThreadId,
+) =>
+  loopRefusal(
+    unacceptedReviews(threadId, records, "plain", except),
+    request !== undefined && statesRethink(request),
+    IN_THE_TASK,
+  );
+
+export const gitReviewRefusal = (
+  threadId: ThreadId,
+  records: ReviewRecords,
+  review: Commits & { readonly statesRethink: boolean },
+) =>
+  loopRefusal(
+    unacceptedReviews(threadId, records, loopOfCommits(review)),
+    review.statesRethink,
+    IN_A_FINISH_LINE,
+  );
+
+/** What to add to a review's answer when it is the one that calls for a rethink, or for the user. */
+export function rethinkNotice(
+  threadId: ThreadId,
+  { subagents, messages }: ReviewRecords,
+  answered: OrchestrationV2Subagent,
+): string | undefined {
+  const child = subagents.filter((task) => task.childThreadId === answered.childThreadId);
+  const loop = child.map(loopOf).find((found) => found !== undefined);
+  if (loop === undefined || !isUnaccepted(answered)) return undefined;
+  const { inARow, sinceRethink } = unacceptedReviews(
+    threadId,
+    { messages, subagents: subagents.map((task) => (task.id === answered.id ? answered : task)) },
+    loop,
+  );
+  if (inARow >= MAX_UNACCEPTED_REVIEWS) return TAKE_TO_USER;
+  return sinceRethink < MAX_REVIEW_ROUNDS
     ? undefined
-    : "Two reviews since the user last wrote in this thread were not accepted or are still running, which is the limit whatever their role. Take the open findings to the user. The next review can start once they reply here.";
+    : rethinkFirst(loop === "plain" ? IN_THE_TASK : IN_A_FINISH_LINE);
 }
 
 /** Why an agent's message may not start this reviewer again, or undefined when it may. */
@@ -118,5 +211,7 @@ export function followUpRefusal(
   });
   if (hasVerdict || recent.filter(isUnaccepted).length >= MAX_REVIEW_ROUNDS)
     return "This reviewer has had its round, so a message cannot start it again. Ask for a new review if a round is left, or take the open findings to the user. Once they reply in the thread that asked for it, this reviewer can go on.";
-  return tasks.some(isPlainReview) ? plainReviewRefusal(threadId, records, child) : undefined;
+  return tasks.some(isPlainReview)
+    ? plainReviewRefusal(threadId, records, undefined, child)
+    : undefined;
 }

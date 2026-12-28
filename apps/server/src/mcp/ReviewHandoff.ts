@@ -34,7 +34,7 @@ import {
   reviewRoundRefusal,
   transferMismatch,
 } from "../jeongu/reviewTransfer.ts";
-import { standingTask, tasksByChild } from "../jeongu/reviewRounds.ts";
+import { gitReviewRefusal, standingTask, tasksByChild } from "../jeongu/reviewRounds.ts";
 import { parseVerdict } from "../orchestration-v2/ProposalGate.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -287,7 +287,20 @@ const make = Effect.gen(function* () {
             ({ reviewThreadId }) => reviewThreadId !== input.reviewThreadId,
           ),
         });
-        const refusal = reviewRoundRefusal({ transfer, target: review, history });
+        // A handover fixes how many rounds are left, so only a thread's own review can go on.
+        const looped =
+          all.transfers.length > 0
+            ? undefined
+            : gitReviewRefusal(
+                thread.id,
+                yield* threads
+                  .getThreadRecords(thread.id, ["subagents", "messages"], {
+                    messageRoles: ["user"],
+                  })
+                  .pipe(Effect.mapError(unavailable)),
+                review,
+              );
+        const refusal = looped ?? reviewRoundRefusal({ transfer, target: review, history });
         return refusal === undefined
           ? describePriorVerdicts(history.attempts)
           : yield* refuse(refusal);

@@ -24,8 +24,13 @@ import {
   listAddedPaths,
   type TestDiffViolation,
 } from "../jeongu/testDiffGuard.ts";
-import { SERVER_BRIEF_HEADER_RE } from "../orchestration-v2/ProposalGate.ts";
+import {
+  normalizeText,
+  SERVER_BRIEF_HEADER_RE,
+  validatePremiseCheckBody,
+} from "../orchestration-v2/ProposalGate.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
+import { JUDGE_RETHINK } from "./delegatedTaskModes.ts";
 
 const ALLOWED_GIT_REVIEW_KEYS: ReadonlySet<string> = new Set([
   "repo",
@@ -38,6 +43,7 @@ const ALLOWED_GIT_REVIEW_KEYS: ReadonlySet<string> = new Set([
   "priorReview",
 ]);
 
+const RETHINK_HEADER = "RETHINK: stated in the premise check";
 const EXPLICIT_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
 const ANCHOR_FORBIDDEN_RE = /[\r\n\0\u2028\u2029]/u;
 const MAX_ANCHOR_REF_CHARS = 320;
@@ -588,6 +594,8 @@ export interface ResolvedGitReview extends ReviewTarget {
   readonly baseRecord: string;
   readonly round: 1 | 2;
   readonly priorReview: string | undefined;
+  /** The anchor says what was reconsidered after two reviews that were not accepted. */
+  readonly statesRethink: boolean;
   /** The checkout is this thread's own or a worker's, not one that was only handed to it. */
   readonly direct: boolean;
 }
@@ -855,6 +863,7 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
     baseRecord: cleanBaseRecord,
     round,
     priorReview: cleanPriorReview,
+    statesRethink: validatePremiseCheckBody(normalizeText(anchor.text)).ok,
     direct: toplevelInAllowedRoots || isWithinRealRoots(toplevelRealPath, childRealRoots, isWin),
   } satisfies ResolvedGitReview;
 });
@@ -984,6 +993,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     `REVIEW_ROUND: ${review.round} of 2`,
     ...(review.round === 2 ? [`PRIOR_SLICE_REVIEW: ${review.priorReview}`] : []),
     ...(options?.priorVerdicts !== undefined ? [`PRIOR_VERDICTS: ${options.priorVerdicts}`] : []),
+    ...(review.statesRethink ? [RETHINK_HEADER] : []),
   ];
   const bodyLines = [
     "",
@@ -993,7 +1003,8 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
       `\`${gitRo} rev-parse HEAD\` prints \`${headSha}\` (\`HEAD_SHA\`), \`BASE_SHA\` matches \`BASE_RECORD\`, ` +
       `and \`${gitRo} merge-base --is-ancestor ${baseSha} ${headSha}\` exits 0. ` +
       `Then read the actual diff with \`${gitRo} diff --no-ext-diff --no-textconv ${baseSha}..${headSha}\`.${externalGuardStep}`,
-    `Step 2. Open \`${anchorPath}\` (verifying its SHA-256 \`${anchorSha}\`) and audit every flagged ` +
+    `Step 2. Open \`${anchorPath}\` (verifying its SHA-256 \`${anchorSha}\`). ` +
+      `${review.statesRethink ? `${JUDGE_RETHINK} ` : ""}Audit every flagged ` +
       "test, verifier, config, or instruction diff alongside the implementation: reject both weakened " +
       "checks and bloated, redundant, or implementation-pinned new tests that fail the repo testing keep bar " +
       "(e.g. `docs/internals/15_testing.md`).",
@@ -1018,10 +1029,11 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
  * What a dispatched brief reviewed. Only the server can start a task with this header, so a stored
  * prompt that has it is a review this server assembled.
  */
-export function readServerReviewBrief(
-  prompt: string,
-):
-  | (Pick<ReviewTarget, "checkout" | "baseSha" | "headSha" | "anchorPath"> & { round: number })
+export function readServerReviewBrief(prompt: string):
+  | (Pick<ReviewTarget, "checkout" | "baseSha" | "headSha" | "anchorPath"> & {
+      round: number;
+      statesRethink: boolean;
+    })
   | undefined {
   const block = SERVER_BRIEF_HEADER_RE.exec(prompt)?.[1];
   if (block === undefined) return undefined;
@@ -1042,6 +1054,7 @@ export function readServerReviewBrief(
     headSha,
     anchorPath,
     round: header.get("REVIEW_ROUND")?.startsWith("2") === true ? 2 : 1,
+    statesRethink: block.split("\n").includes(RETHINK_HEADER),
   };
 }
 

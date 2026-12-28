@@ -183,7 +183,12 @@ import {
   shouldScheduleAutoRetitle,
 } from "../jeongu/autoRetitle.ts";
 import { getOwnerTitleLock } from "../jeongu/ownerTitleLock.ts";
-import { followUpRefusal, isPlainReview, plainReviewRefusal } from "../jeongu/reviewRounds.ts";
+import {
+  followUpRefusal,
+  isPlainReview,
+  plainReviewRefusal,
+  rethinkNotice,
+} from "../jeongu/reviewRounds.ts";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -12420,6 +12425,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const problem = plainReviewRefusal(
           command.parentThreadId,
           yield* readReviewRounds(command, command.parentThreadId),
+          { prompt: command.task },
         );
         if (problem !== undefined) {
           return yield* new OrchestratorReviewLimitError({
@@ -19405,6 +19411,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const status = outstandingWork?.state === "pending" ? ("waiting" as const) : terminalStatus;
       const completedAt = outstandingWork?.state === "pending" ? null : now;
+      if (childControls.thread.lineage.delegatedRole === "review" && !sameAnswer && !cancelled) {
+        const notice = rethinkNotice(
+          parentThreadId,
+          yield* projectionStore.getThreadRecords(parentThreadId, ["subagents", "messages"], {
+            messageRoles: ["user"],
+          }),
+          { ...task, status: terminalStatus, result: answerText, completedAt: now },
+        );
+        if (notice !== undefined) answerText = `${answerText}\n\n${notice}`;
+      }
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
