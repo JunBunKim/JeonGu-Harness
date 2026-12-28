@@ -679,6 +679,8 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
         world.refusalOf(yield* world.call(coordinator, "delegate_task", plain)),
         "require structured `gitReview`",
       );
+      const tests = { role: "test", task: "Run the parser tests covering ACCEPT and REJECT." };
+      world.succeed(yield* world.call(coordinator, "delegate_task", tests));
 
       // A merge of main starts from another base: that review is a new one, not a third round.
       git(world.project, "commit", "--allow-empty", "-m", "main moved");
@@ -693,10 +695,9 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       // Its first round may have been a task written by hand, and an acceptance uses no round.
       const other = world.reviewOf(yield* world.startWorker("other"));
       const byHand = { ...other, round: 2, priorReview: "thread:by-hand" };
-      yield* world.answer(
-        yield* world.reviewerOf(yield* world.request(coordinator, byHand)),
-        "Good.\n\nVERDICT: ACCEPT",
-      );
+      const accepted = yield* world.reviewerOf(yield* world.request(coordinator, byHand));
+      yield* world.answer(accepted, "Good.\n\nVERDICT: ACCEPT");
+      assert.include(world.refusalOf(yield* send(accepted)), closed);
       yield* world.reviewerOf(yield* world.request(coordinator, other));
     }),
   ),

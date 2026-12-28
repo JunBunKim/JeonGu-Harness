@@ -171,6 +171,14 @@ VERDICT: ACCEPT
 VERDICT: ACCEPT WITH CHANGES
 VERDICT: REJECT`;
 
+const VERDICT_CHOICE_RE =
+  /\bACCEPT\b[^.\n]{0,60}(?:\bor\b|[/|])[^.\n]{0,20}\bREJECT\b|\bREJECT\b[^.\n]{0,60}(?:\bor\b|[/|])[^.\n]{0,20}\bACCEPT\b/u;
+
+/** Offers both answers as a choice or on lines of their own. Naming them, as in a test, does not. */
+const asksForVerdict = (task: string) =>
+  VERDICT_CHOICE_RE.test(task) ||
+  (/^\W*(?:VERDICT:)?\W*ACCEPT\b/mu.test(task) && /^\W*(?:VERDICT:)?\W*REJECT\b/mu.test(task));
+
 /**
  * A task that asks for a verdict is a review, whatever role its caller gave it. Work on a gate
  * quotes the same words, so `implementation` is exempt. A hash-bound brief has a gate of its own.
@@ -181,7 +189,7 @@ export function asPlainReview(input: Pick<OrchestratorMcpDelegateTaskInput, "rol
   if (
     PROPOSAL_REVIEW_HEADER_RE.test(task) ||
     BUILD_REVIEW_HEADER_RE.test(task) ||
-    (input.role !== "review" && !(/\bACCEPT\b/u.test(task) && /\bREJECT\b/u.test(task)))
+    (input.role !== "review" && !asksForVerdict(task))
   )
     return undefined;
   return { role: "review" as const, task: `${task}\n\n${PLAIN_REVIEW_FORMAT}` };

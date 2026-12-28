@@ -110,12 +110,13 @@ export function followUpRefusal(
   // The proposal gate reads a reviewer's first answer only, so a later one would be a round it misses.
   if (tasks.some(isProposalReview))
     return "Only the first answer of a proposal review counts, so a message cannot start it again. Ask for a new `proposalReview`.";
-  const unaccepted = sinceUserWrote(threadId, records.messages, tasks).filter(isUnaccepted);
-  const asksForChanges = unaccepted.some(({ result }) => {
-    const verdict = parseVerdict(result);
-    return verdict !== null && verdict !== "ACCEPT";
+  const recent = sinceUserWrote(threadId, records.messages, tasks);
+  // An acceptance settles its round too. One that no longer counts can be confirmed.
+  const hasVerdict = recent.some((task) => {
+    const verdict = parseVerdict(task.result);
+    return verdict !== null && !(verdict === "ACCEPT" && isUnaccepted(task));
   });
-  if (asksForChanges || unaccepted.length >= MAX_REVIEW_ROUNDS)
-    return "This review ended without an acceptance, so a message cannot start it again. Ask for a new review if a round is left, or take the open findings to the user. Once they reply in the thread that asked for it, this reviewer can go on.";
+  if (hasVerdict || recent.filter(isUnaccepted).length >= MAX_REVIEW_ROUNDS)
+    return "This reviewer has had its round, so a message cannot start it again. Ask for a new review if a round is left, or take the open findings to the user. Once they reply in the thread that asked for it, this reviewer can go on.";
   return tasks.some(isPlainReview) ? plainReviewRefusal(threadId, records, child) : undefined;
 }
