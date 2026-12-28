@@ -502,6 +502,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("right side panel diff changes browser resize size every all threads")],
   },
   {
+    id: "project-bar",
+    title: msg("Project bar"),
+    to: "/settings/general",
+    searchTerms: [msg("projects rail icons left sidebar switch hide show dots")],
+  },
+  {
     id: "project-grouping",
     title: msg("Project grouping"),
     to: "/settings/general",
