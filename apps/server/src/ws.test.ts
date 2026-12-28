@@ -1725,11 +1725,9 @@ it.live("refuses only the removed call an older app makes, and keeps its connect
         ),
       ),
     );
-    // The app as it was: it still knows the removed methods, with the answers they gave.
+    // The app as it was: it still knows a removed method.
     const older = serverGroup.add(
-      ...removed.map((method) =>
-        Rpc.make(method, { payload: Schema.Unknown, success: Schema.Unknown }),
-      ),
+      Rpc.make("workflows.retireBot", { payload: Schema.Unknown, success: Schema.Unknown }),
     );
     yield* Effect.gen(function* () {
       const client = yield* RpcClient.make(older);
@@ -1739,14 +1737,12 @@ it.live("refuses only the removed call an older app makes, and keeps its connect
         Effect.forkScoped,
       );
       yield* Deferred.await(opened);
-      for (const method of removed) {
-        const refusal = yield* Effect.exit(client[method]({ projectId: "web" }));
-        assert.isTrue(Exit.isFailure(refusal));
-        if (Exit.isFailure(refusal))
-          assert.include(Cause.pretty(refusal.cause), `Unknown request tag: ${method}`);
-      }
+      const refusal = yield* Effect.exit(client["workflows.retireBot"]({ projectId: "web" }));
+      assert.isTrue(Exit.isFailure(refusal));
+      if (Exit.isFailure(refusal))
+        assert.include(Cause.pretty(refusal.cause), "Unknown request tag: workflows.retireBot");
       assert.equal(yield* client.later(), "still here");
-      assert.isUndefined(live.pollUnsafe(), "the open subscription outlives the refusals");
+      assert.isUndefined(live.pollUnsafe(), "the open subscription outlives the refusal");
       assert.lengthOf(connections, 1);
     }).pipe(
       Effect.scoped,

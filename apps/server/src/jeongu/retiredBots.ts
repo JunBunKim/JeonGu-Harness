@@ -1,7 +1,5 @@
 // Bots are gone, but the scripts and runs they left behind are not. Nothing here can start one.
-// oxlint-disable effecttsgo/node-builtin-import -- a project's folder name says which old team script was its own.
-import * as NodePath from "node:path";
-import { newProjectFolderName } from "@t3tools/shared/path";
+import { fileBasename, newProjectFolderName } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
@@ -11,8 +9,9 @@ import { WorkflowInputError } from "../workflows/Workflows.ts";
 /** The job bots ran, built into the app. Its runs stay readable and nothing else takes its name. */
 export const isRetiredBotJob = (workflow: string) => workflow === "jeongu-bot-mission";
 
+// A project on a whole drive has no folder name, and its script was named for that.
 const teamWorkflowOf = (workspaceRoot: string) =>
-  `${newProjectFolderName(NodePath.basename(workspaceRoot.replace(/[\\/]+$/, "")))}-team`;
+  `${newProjectFolderName(fileBasename(workspaceRoot).replace(/^[A-Za-z]:$/, ""))}-team`;
 
 /** Fails when `workflow` is the bot job, or the bot team script of a project here, archived or not. */
 export const refuseRetiredBots = Effect.fn("retiredBots.refuse")(function* (workflow: string) {

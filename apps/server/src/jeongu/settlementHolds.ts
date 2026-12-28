@@ -115,10 +115,17 @@ export const listActiveSettlementHolds = Effect.fn("SettlementHolds.listActive")
 ) {
   const sql = yield* SqlClient.SqlClient;
   const normalizedNow = normalizeSettlementHoldIso(nowIso);
+  // Nothing can answer an old bot team card, so its hold keeps no chat open. The card saved in the
+  // chat has the hold's key; a title could be an ordinary card's too.
   const rows = yield* sql<SettlementHoldDbRow>`
     SELECT thread_id, hold_kind, hold_key, reason, created_at, expires_at
-    FROM jeongu_settlement_holds
+    FROM jeongu_settlement_holds AS h
     WHERE thread_id = ${threadId} AND (expires_at IS NULL OR expires_at > ${normalizedNow})
+      AND NOT (hold_kind = 'proposal_card' AND EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items AS card
+        WHERE card.thread_id = h.thread_id AND card.type = 'system_notice'
+          AND json_extract(card.payload_json, '$.teamSetupProposal.proposalId') = h.hold_key
+      ))
     ORDER BY created_at ASC, hold_kind ASC, hold_key ASC
   `;
   return rows.map((row): SettlementHoldRecord => ({

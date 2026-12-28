@@ -21,6 +21,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import { listActiveSettlementHolds } from "../jeongu/settlementHolds.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -444,16 +445,25 @@ it.effect("an old bot team card replays, loads and pages as a plain note", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("holds a chat for its pending card until that turn is rewound", () =>
+it.effect("rewinding a turn releases its own card's hold and leaves another turn's", () =>
   Effect.gen(function* () {
     const { threadId, runs, projections, record } = yield* seed("pcr-hold");
-    const sql = yield* SqlClient.SqlClient;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
     const holds = Effect.map(
-      sql<{ readonly hold_key: string }>`SELECT hold_key FROM jeongu_settlement_holds`,
-      (rows) => rows.map(({ hold_key }) => hold_key),
+      listActiveSettlementHolds(threadId, DateTime.formatIso(now)),
+      (active) => active.map(({ holdKey }) => holdKey),
     );
-    yield* record(runs[1]!, TurnItemId.make("rewound-card"), "pending");
-    assert.deepEqual(yield* holds, ["card-1"]);
+    yield* record(runs[0]!, TurnItemId.make("other-turn"), "pending");
+    yield* orchestrator.dispatch({
+      type: "proposal_card.record",
+      commandId: CommandId.make("pcr-hold:rewound"),
+      threadId,
+      runId: runs[1]!.runId,
+      nodeId: runs[1]!.rootNodeId,
+      turnItemId: TurnItemId.make("rewound-turn"),
+      card: { ...card("pending"), cardId: "card-2" },
+    });
+    assert.sameMembers(yield* holds, ["card-1", "card-2"]);
     const { runs: stored } = yield* projections.getThreadRecords(threadId, ["runs"]);
     yield* projections.apply({
       id: EventId.make("pcr-hold:rewind"),
@@ -462,6 +472,6 @@ it.effect("holds a chat for its pending card until that turn is rewound", () =>
       occurredAt: now,
       payload: { ...stored.find(({ id }) => id === runs[1]!.runId)!, status: "rolled_back" },
     });
-    assert.isEmpty(yield* holds);
+    assert.deepEqual(yield* holds, ["card-1"]);
   }).pipe(Effect.provide(layerTest)),
 );
