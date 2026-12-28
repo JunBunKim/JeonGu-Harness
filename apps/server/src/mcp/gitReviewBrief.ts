@@ -26,9 +26,6 @@ import {
 } from "../jeongu/testDiffGuard.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
 
-export const DEFAULT_GIT_DIFF_GUARD_PATH =
-  "C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-memory/_tools/git_diff_guard.py";
-
 const ALLOWED_GIT_REVIEW_KEYS: ReadonlySet<string> = new Set([
   "repo",
   "baseSha",
@@ -56,15 +53,30 @@ const ANSI_ESCAPE_RE = /\u001b\[[0-9;]*m/g;
 const PRIMARY_DIAG_RE = /(?:^|\s)(?:FAIL\b|×\s|✕\s|✗\s|error\s+TS\d+:)/;
 const FALLBACK_DIAG_RE =
   /(?:^|\s)(?:Error:|AssertionError|SyntaxError|TypeError|ReferenceError|ERR_[A-Z0-9_]+|error:)/;
-// Mirrors protected test/verifier/config/safety paths in T3-memory/_tools/git_diff_guard.py.
-const PROTECTED_SEGMENTS = new Set(
-  "tests test __tests__ testkit fixtures evals checks probes .github .vite-hooks patches oxlint-plugin-t3code .claude .codex .agents skills".split(
+const PROTECTED_CATEGORIES = [
+  {
+    name: "test-or-verifier",
+    segments: new Set("tests test __tests__ testkit fixtures evals checks probes".split(" ")),
+    file: /(?:\.(?:test|spec)\.[^/]+$|\.(?:story|e2e)\.ts$|\.snap$|\.tla$|^test_.*\.py$|_test\.(?:py|go)$|-probe-.*\.mjs$|-check.*\.mjs$)/i,
+  },
+  {
+    name: "config-or-build",
+    segments: new Set(".github .vite-hooks patches oxlint-plugin-t3code".split(" ")),
+    file: /^(?:\.?oxlint|\.?eslint|\.?prettier|tsconfig.*\.json$|\.?vitest|vite\.config\.|knip\.json|package\.json$|pnpm-workspace\.yaml$|\.pnpmfile\.cjs$)/i,
+    script: /^(?:check|verify|release-smoke|build-desktop-artifact)/i,
+  },
+  {
+    name: "instruction-or-safety",
+    segments: new Set(".claude .codex .agents skills".split(" ")),
+    file: /^(?:(?:agents|claude|gemini)\.md$|(?:proposalgate|dispatchpolicy|codexadapterv2|claudeadapterv2)\.ts$|mcphttpserver|antigravity)/i,
+  },
+];
+const LOCKFILE_NAMES = new Set(
+  "pnpm-lock.yaml package-lock.json yarn.lock bun.lock bun.lockb cargo.lock poetry.lock uv.lock".split(
     " ",
   ),
 );
-const PROTECTED_FILE_RE =
-  /(?:\.(?:test|spec)\.[^/]+$|\.(?:story|e2e)\.ts$|\.snap$|\.tla$|^test_.*\.py$|_test\.(?:py|go)$|-probe-.*\.mjs$|-check.*\.mjs$|^\.?oxlint|^\.?eslint|^\.?prettier|^tsconfig.*\.json$|^\.?vitest|^vite\.config\.|^knip\.json|^package\.json$|^pnpm-workspace\.yaml$|^\.pnpmfile\.cjs$|^(?:agents|claude|gemini)\.md$|^(?:proposalgate|dispatchpolicy|codexadapterv2|claudeadapterv2)\.ts$|^mcphttpserver|^antigravity)/i;
-const PROTECTED_SCRIPT_RE = /^(?:check|verify|release-smoke|build-desktop-artifact)/i;
+const MAX_SLICE_LOC = 400;
 const ADDED_SUPPRESSION_RE =
   /(?:^|[\s/*#])(?:oxlint-disable(?:-next-line|-line)?|@ts-ignore|@ts-expect-error)\b/u;
 const DEFERRAL_CUE_RE = /\b(?:workaround|quick[- ]fix|for now|temporary)\b/iu;
@@ -137,32 +149,88 @@ export function compactPreReviewOutput(output: string, maxLines = 40, maxChars =
   return truncateHeadTail(body, maxChars);
 }
 
-function findProtectedDiffPaths(nameStatusZ: string): Array<string> {
+function summarizeNameStatus(nameStatusZ: string) {
   const tokens = nameStatusZ.split("\0");
-  const flagged = new Set<string>();
+  const flagged = PROTECTED_CATEGORIES.map(({ name }) => ({ name, paths: new Set<string>() }));
+  let changedFiles = 0;
   for (let i = 0; i < tokens.length;) {
     const status = tokens[i++] ?? "";
     if (!status) continue;
+    changedFiles += 1;
     const candidates = [tokens[i++]];
     if ((status.startsWith("R") || status.startsWith("C")) && i < tokens.length) {
       candidates.push(tokens[i++]);
     }
     for (const rel of candidates) {
-      const norm = (rel ?? "").replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+      // Git allows line breaks in file names, which would otherwise forge brief header lines.
+      const norm = (rel ?? "")
+        .replace(/[\p{Cc}\u2028\u2029]/gu, "?")
+        .replaceAll("\\", "/")
+        .replace(/^\/+|\/+$/g, "");
       if (!norm) continue;
       const parts = norm.toLowerCase().split("/");
       const base = parts[parts.length - 1] ?? "";
-      const parent = parts.length >= 2 ? parts[parts.length - 2]! : "";
-      if (
-        parts.slice(0, -1).some((seg) => PROTECTED_SEGMENTS.has(seg)) ||
-        PROTECTED_FILE_RE.test(base) ||
-        (parent === "scripts" && PROTECTED_SCRIPT_RE.test(base))
-      ) {
-        flagged.add(norm);
-      }
+      const inScripts = parts[parts.length - 2] === "scripts";
+      PROTECTED_CATEGORIES.forEach(({ segments, file, script }, index) => {
+        if (
+          parts.slice(0, -1).some((seg) => segments.has(seg)) ||
+          file.test(base) ||
+          (inScripts && script?.test(base))
+        ) {
+          flagged[index]!.paths.add(norm);
+        }
+      });
     }
   }
-  return [...flagged].sort();
+  return { changedFiles, flagged: flagged.filter(({ paths }) => paths.size > 0) };
+}
+
+function sumNumstat(numstatZ: string) {
+  const tokens = numstatZ.split("\0");
+  let locAdded = 0;
+  let locDeleted = 0;
+  let nonLockfileLoc = 0;
+  for (let i = 0; i < tokens.length;) {
+    const entry = /^(\d+|-)\t(\d+|-)\t(.*)$/su.exec(tokens[i++] ?? "");
+    if (entry === null) continue;
+    let path = entry[3]!;
+    if (path === "") {
+      // With -z, a rename leaves this path empty and sends the old and new paths as two more tokens.
+      path = tokens[i + 1] ?? "";
+      i += 2;
+    }
+    const added = Number(entry[1]) || 0;
+    const deleted = Number(entry[2]) || 0;
+    locAdded += added;
+    locDeleted += deleted;
+    if (!LOCKFILE_NAMES.has(NodePath.posix.basename(path).toLowerCase())) {
+      nonLockfileLoc += added + deleted;
+    }
+  }
+  return { locAdded, locDeleted, nonLockfileLoc };
+}
+
+function buildDiffGuardHeader(
+  { changedFiles, flagged }: ReturnType<typeof summarizeNameStatus>,
+  numstatZ: string | undefined,
+): string {
+  const parts = [`changed_files=${changedFiles}`];
+  if (numstatZ === undefined) {
+    parts.push("loc=unavailable");
+  } else {
+    const { locAdded, locDeleted, nonLockfileLoc } = sumNumstat(numstatZ);
+    parts.push(
+      `loc_added=${locAdded}`,
+      `loc_deleted=${locDeleted}`,
+      `non_lockfile_loc=${nonLockfileLoc}`,
+    );
+    if (nonLockfileLoc > MAX_SLICE_LOC) parts.push(`slice_size_advisory=exceeds ${MAX_SLICE_LOC}`);
+  }
+  const protectedPaths = flagged.map(
+    ({ name, paths }) => `${name}: ${[...paths].sort().join(", ")}`,
+  );
+  parts.push(`protected_paths=${protectedPaths.join(" | ") || "none"}`);
+  return `DIFF_GUARD: ${parts.join("; ")}`;
 }
 
 function findAddedNonDocsMarkdown(nameStatusZ: string): Array<string> {
@@ -783,8 +851,8 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
 });
 
 /**
- * Assembles the exact anchors-only vertical-slice review brief matching
- * `_tools/git_diff_guard.py --emit-brief` prefixed with `BRIEF_SOURCE: server-assembled`.
+ * Assembles the anchors-only vertical-slice review brief. Its Git facts are a starting point: the
+ * reviewer is told to check them again with plain read-only Git.
  */
 export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(function* (
   review: ResolvedGitReview,
@@ -845,9 +913,26 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
   const testDiffViolations =
     unifiedDiff !== undefined ? checkNonWeakeningTestDiff(unifiedDiff).violations : [];
 
+  const numstatRes = yield* execGitRo(checkout, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--numstat",
+    "-M",
+    "-z",
+    `${baseSha}..${headSha}`,
+  ]);
+  const nameStatus = summarizeNameStatus(review.nameStatusZ);
+  const diffGuardHeader = buildDiffGuardHeader(
+    nameStatus,
+    numstatRes.code === 0 ? numstatRes.stdout : undefined,
+  );
+
   let preReviewHeader: string | undefined;
   if (preReviewSummary !== undefined) {
-    const protectedPaths = findProtectedDiffPaths(review.nameStatusZ);
+    const protectedPaths = [
+      ...new Set(nameStatus.flagged.flatMap(({ paths }) => [...paths])),
+    ].sort();
     const protectedNote =
       protectedPaths.length === 0
         ? "protected_paths_changed: none"
@@ -868,15 +953,18 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
   const envGuardPath: Option.Option<string> = yield* Config.option(
     Config.String("T3_GIT_DIFF_GUARD_PATH"),
   ).pipe(Effect.orElseSucceed(() => Option.none<string>()));
-  const rawGuardPath =
-    options?.guardScriptPath ?? Option.getOrElse(envGuardPath, () => DEFAULT_GIT_DIFF_GUARD_PATH);
-  const guardScript = quoteArg(rawGuardPath.replaceAll("\\", "/"));
+  const guardPath = options?.guardScriptPath || Option.getOrUndefined(envGuardPath);
   const quotedRepo = quoteArg(repoRoot);
+  const gitRo = `git --no-optional-locks -C ${quotedRepo}`;
+  const externalGuardStep = guardPath
+    ? ` Also run \`py -I -B -X utf8 ${quoteArg(guardPath.replaceAll("\\", "/"))} --repo ${quotedRepo} --base ${baseSha}\` and confirm \`STATUS: OK\`.`
+    : "";
   const anchorHeader = anchorKind === "finish line" ? "FINISH_LINE" : "PICKUP";
 
   const headerLines = [
     "BRIEF_SOURCE: server-assembled",
     ...(preReviewHeader !== undefined ? [preReviewHeader] : []),
+    diffGuardHeader,
     ...(reviewCalloutsHeader !== undefined ? [reviewCalloutsHeader] : []),
     `WORKTREE: ${repoRoot}`,
     `BASE_SHA: ${baseSha}`,
@@ -891,9 +979,11 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
   const bodyLines = [
     "",
     "Read-only cross-family vertical-slice review. Change nothing and start no agents.",
-    `Step 1. Run \`py -I -B -X utf8 ${guardScript} --repo ${quotedRepo} --base ${baseSha}\` directly, ` +
-      `confirm \`STATUS: OK\`, verify \`BASE_SHA\` matches \`BASE_RECORD\` and \`HEAD_SHA\` matches \`${headSha}\`, ` +
-      `and inspect \`git --no-optional-locks -C ${quotedRepo} diff ${baseSha}..${headSha}\` directly.`,
+    "Step 1. Verify the Git state yourself instead of trusting the server summary above: " +
+      `\`${gitRo} status --porcelain=v1\` prints nothing (clean working tree), ` +
+      `\`${gitRo} rev-parse HEAD\` prints \`${headSha}\` (\`HEAD_SHA\`), \`BASE_SHA\` matches \`BASE_RECORD\`, ` +
+      `and \`${gitRo} merge-base --is-ancestor ${baseSha} ${headSha}\` exits 0. ` +
+      `Then read the actual diff with \`${gitRo} diff ${baseSha}..${headSha}\`.${externalGuardStep}`,
     `Step 2. Open \`${anchorPath}\` (verifying its SHA-256 \`${anchorSha}\`) and audit every flagged ` +
       "test, verifier, config, or instruction diff alongside the implementation: reject both weakened " +
       "checks and bloated, redundant, or implementation-pinned new tests that fail the repo testing keep bar " +

@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- creates real temporary git repositories and compares output against Python _tools/git_diff_guard.py.
+// oxlint-disable effecttsgo/node-builtin-import -- creates real temporary git repositories.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -25,6 +25,7 @@ import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -47,6 +48,7 @@ import {
   compactPreReviewOutput,
   containsReservedBriefSourceHeader,
   containsReservedPreReviewHeader,
+  readServerReviewBrief,
   resolveGitReview,
   type AssembleGitReviewBriefOptions,
   type ResolveGitReviewOptions,
@@ -61,8 +63,8 @@ const assembleGitReviewBrief = (
     Effect.flatMap((review) => assembleResolvedBrief(review, options)),
   );
 
-const GUARD_SCRIPT =
-  "C:/Users/junny/Documents/UNIFIED AI DOCUMENTS/T3-memory/_tools/git_diff_guard.py";
+const withEnv = (env: Record<string, string>) =>
+  Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })));
 
 const decodeGitReview = Schema.decodeUnknownSync(OrchestratorMcpGitReviewInput);
 const decodeDelegateTaskJson = Schema.decodeUnknownSync(
@@ -75,13 +77,6 @@ function unlinkIfExists(targetPath: string): void {
   } catch {
     // ignore when link was not created
   }
-}
-
-function setGuardEnv(value: string | undefined): string | undefined {
-  const prev = process.env.T3_GIT_DIFF_GUARD_PATH;
-  if (value === undefined) delete process.env.T3_GIT_DIFF_GUARD_PATH;
-  else process.env.T3_GIT_DIFF_GUARD_PATH = value;
-  return prev;
 }
 
 function runGit(cwd: string, args: ReadonlyArray<string>): string {
@@ -135,15 +130,6 @@ function makeFixtureRepo(): {
     pickupPath,
     cleanup: () => NodeFS.rmSync(root, { recursive: true, force: true }),
   };
-}
-
-function runPythonBrief(args: ReadonlyArray<string>): string {
-  return NodeChildProcess.execFileSync("py", ["-I", "-B", "-X", "utf8", GUARD_SCRIPT, ...args], {
-    encoding: "utf8",
-    windowsHide: true,
-  })
-    .replace(/\r\n/g, "\n")
-    .trimEnd();
 }
 
 describe("compactPreReviewOutput", () => {
@@ -215,78 +201,142 @@ describe("OrchestratorMcpGitReviewInput contract", () => {
 
 describe("assembleGitReviewBrief", () => {
   it.effect(
-    "matches _tools/git_diff_guard.py --emit-brief line-for-line for Round 1 finishLinePath and Round 2 pickupPath without mutating .git/index",
+    "directs reviewers to plain read-only Git by default, adds an external guard only when configured, and never mutates .git/index",
     () =>
       Effect.gen(function* () {
         const fx = makeFixtureRepo();
-        const prevGuardEnv = setGuardEnv(GUARD_SCRIPT);
         try {
           const indexPath = NodePath.join(fx.repoDir, ".git", "index");
           const indexBefore = NodeFS.readFileSync(indexPath);
           const mtimeBefore = NodeFS.statSync(indexPath).mtimeMs;
+          const input = {
+            repo: fx.repoDir,
+            baseSha: fx.baseSha.slice(0, 10),
+            headSha: fx.headSha.slice(0, 10),
+            finishLinePath: fx.finishLinePath,
+            baseRecord: "t3-thread://accepted-base",
+          };
 
-          const r1 = yield* assembleGitReviewBrief(
-            {
-              repo: fx.repoDir,
-              baseSha: fx.baseSha.slice(0, 10),
-              headSha: fx.headSha.slice(0, 10),
-              finishLinePath: fx.finishLinePath,
-              baseRecord: "t3-thread://accepted-base",
-            },
-            [fx.root],
-          );
+          const r1 = yield* assembleGitReviewBrief(input, [fx.root]).pipe(withEnv({}));
           assert.isTrue(r1.startsWith("BRIEF_SOURCE: server-assembled\n"));
-          assert.notInclude(r1, "SECRET_COMMIT_PROSE_SHOULD_NOT_APPEAR");
-          assert.notInclude(r1, "PROPOSAL_SHA256:");
-          assert.notInclude(r1, "PACKET_SHA256:");
+          assert.isTrue(
+            r1.endsWith("\nVERDICT: ACCEPT\nVERDICT: ACCEPT WITH CHANGES\nVERDICT: REJECT"),
+          );
+          for (const absent of [
+            "SECRET_COMMIT_PROSE_SHOULD_NOT_APPEAR",
+            "PROPOSAL_SHA256:",
+            "PACKET_SHA256:",
+            "git_diff_guard.py",
+            "py ",
+          ]) {
+            assert.notInclude(r1, absent);
+          }
+          const reviewed = readServerReviewBrief(r1);
+          assert.strictEqual(reviewed?.baseSha, fx.baseSha);
+          assert.strictEqual(reviewed?.headSha, fx.headSha);
+          assert.strictEqual(reviewed?.round, 1);
+          const step1 = r1.split("\n").find((line) => line.startsWith("Step 1.")) ?? "";
+          assert.lengthOf(step1.split("`git --no-optional-locks -C "), 5);
+          for (const command of [
+            " status --porcelain=v1`",
+            " rev-parse HEAD`",
+            ` merge-base --is-ancestor ${fx.baseSha} ${fx.headSha}\``,
+            ` diff ${fx.baseSha}..${fx.headSha}\``,
+          ]) {
+            assert.include(step1, command);
+          }
 
-          const pyR1 = runPythonBrief([
-            "--repo",
-            fx.repoDir,
-            "--base",
-            fx.baseSha.slice(0, 10),
-            "--emit-brief",
-            "--finish-line",
-            fx.finishLinePath,
-            "--base-record",
-            "t3-thread://accepted-base",
-          ]);
-          assert.strictEqual(r1.slice("BRIEF_SOURCE: server-assembled\n".length), pyR1);
-
+          const { headSha: _headSha, finishLinePath: _finishLine, ...rest } = input;
           const r2 = yield* assembleGitReviewBrief(
             {
-              repo: fx.repoDir,
-              baseSha: fx.baseSha,
+              ...rest,
               pickupPath: fx.pickupPath,
-              baseRecord: "t3-thread://accepted-base",
               round: 2,
               priorReview: "t3-thread://prior-r1",
             },
             [fx.root],
+          ).pipe(withEnv({}));
+          assert.include(r2, "\nREVIEW_ROUND: 2 of 2\nPRIOR_SLICE_REVIEW: t3-thread://prior-r1\n");
+          assert.include(r2, "\nPICKUP_SHA256: ");
+          assert.strictEqual(readServerReviewBrief(r2)?.round, 2);
+
+          const fromOption = yield* assembleGitReviewBrief(input, [fx.root], {
+            guardScriptPath: "/opt/option guard.py",
+          }).pipe(withEnv({ T3_GIT_DIFF_GUARD_PATH: "/opt/env-guard.py" }));
+          assert.include(fromOption, '`py -I -B -X utf8 "/opt/option guard.py" --repo ');
+          const fromEnv = yield* assembleGitReviewBrief(input, [fx.root]).pipe(
+            withEnv({ T3_GIT_DIFF_GUARD_PATH: "/opt/env-guard.py" }),
           );
-          assert.isTrue(r2.startsWith("BRIEF_SOURCE: server-assembled\n"));
-          const pyR2 = runPythonBrief([
-            "--repo",
-            fx.repoDir,
-            "--base",
-            fx.baseSha,
-            "--emit-brief",
-            "--pickup",
-            fx.pickupPath,
-            "--base-record",
-            "t3-thread://accepted-base",
-            "--round",
-            "2",
-            "--prior-review",
-            "t3-thread://prior-r1",
-          ]);
-          assert.strictEqual(r2.slice("BRIEF_SOURCE: server-assembled\n".length), pyR2);
+          assert.include(fromEnv, "`py -I -B -X utf8 /opt/env-guard.py --repo ");
+          assert.include(fromEnv, `merge-base --is-ancestor ${fx.baseSha} ${fx.headSha}\``);
 
           assert.deepStrictEqual(NodeFS.readFileSync(indexPath), indexBefore);
           assert.strictEqual(NodeFS.statSync(indexPath).mtimeMs, mtimeBefore);
           assert.isFalse(NodeFS.existsSync(NodePath.join(fx.repoDir, ".git", "index.lock")));
         } finally {
-          setGuardEnv(prevGuardEnv);
+          fx.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "summarizes changed files, non-lockfile LOC, slice size, and protected path categories in a native DIFF_GUARD header",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeFixtureRepo();
+        try {
+          const commit = (files: Record<string, string>) => {
+            for (const [file, body] of Object.entries(files)) {
+              const target = NodePath.join(fx.repoDir, file);
+              NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+              NodeFS.writeFileSync(target, body, "utf8");
+            }
+            runGit(fx.repoDir, ["add", "-A"]);
+            runGit(fx.repoDir, ["commit", "-m", "slice"]);
+            return runGit(fx.repoDir, ["rev-parse", "HEAD"]);
+          };
+          const guardLine = (baseSha: string) =>
+            assembleGitReviewBrief(
+              {
+                repo: fx.repoDir,
+                baseSha,
+                finishLinePath: fx.finishLinePath,
+                baseRecord: "decisions.md",
+              },
+              [fx.root],
+            ).pipe(
+              Effect.map((brief) => brief.split("\n").find((l) => l.startsWith("DIFF_GUARD:"))),
+            );
+          assert.strictEqual(
+            yield* guardLine(fx.baseSha),
+            "DIFF_GUARD: changed_files=1; loc_added=1; loc_deleted=1; non_lockfile_loc=2; protected_paths=none",
+          );
+
+          const lines = (count: number) => "export const filler = 1;\n".repeat(count);
+          const atLimit = commit({
+            "big file.ts": lines(397),
+            "package.json": "{}\n",
+            "nested/pnpm-lock.yaml": lines(500),
+          });
+          assert.strictEqual(
+            yield* guardLine(fx.baseSha),
+            "DIFF_GUARD: changed_files=4; loc_added=899; loc_deleted=1; non_lockfile_loc=400; protected_paths=config-or-build: package.json",
+          );
+
+          NodeFS.rmSync(NodePath.join(fx.repoDir, "big file.ts"));
+          commit({ "tests/big file.ts": lines(398), "AGENTS.md": "# Rules\n" });
+          assert.strictEqual(
+            yield* guardLine(fx.baseSha),
+            "DIFF_GUARD: changed_files=5; loc_added=901; loc_deleted=1; non_lockfile_loc=402; " +
+              "slice_size_advisory=exceeds 400; protected_paths=test-or-verifier: tests/big file.ts | " +
+              "config-or-build: package.json | instruction-or-safety: AGENTS.md",
+          );
+          assert.strictEqual(
+            yield* guardLine(atLimit),
+            "DIFF_GUARD: changed_files=2; loc_added=2; loc_deleted=0; non_lockfile_loc=2; " +
+              "protected_paths=test-or-verifier: tests/big file.ts | instruction-or-safety: AGENTS.md",
+          );
+        } finally {
           fx.cleanup();
         }
       }),
@@ -576,7 +626,6 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
     () =>
       Effect.gen(function* () {
         const fx = makeFixtureRepo();
-        const prevGuardEnv = setGuardEnv(GUARD_SCRIPT);
         try {
           const projectId = ProjectId.make("project:git-review-test");
           const parentThreadId = ThreadId.make("thread:parent-git-review");
@@ -1108,7 +1157,6 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
             }
           }).pipe(Effect.provide(testLayer));
         } finally {
-          setGuardEnv(prevGuardEnv);
           fx.cleanup();
         }
       }).pipe(Effect.provide(baseLayer)),
@@ -1119,7 +1167,6 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
     () =>
       Effect.gen(function* () {
         const fx = makeFixtureRepo();
-        const prevGuardEnv = setGuardEnv(GUARD_SCRIPT);
         const input = {
           repo: fx.repoDir,
           baseSha: fx.baseSha,
@@ -1187,7 +1234,6 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
           assert.include(testModBrief, "WARNING: protected verifier/test/config paths modified");
           assert.include(testModBrief, "app.test.ts");
         } finally {
-          setGuardEnv(prevGuardEnv);
           fx.cleanup();
         }
       }),
@@ -1198,7 +1244,6 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
     () =>
       Effect.gen(function* () {
         const fx = makeFixtureRepo();
-        const prevGuardEnv = setGuardEnv(GUARD_SCRIPT);
         const input = {
           repo: fx.repoDir,
           baseSha: fx.baseSha,
@@ -1247,7 +1292,6 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
             "; added_test_files=app.test.ts; test_loc_heavy=+80 test vs +3 prod",
           );
         } finally {
-          setGuardEnv(prevGuardEnv);
           fx.cleanup();
         }
       }),
@@ -1258,7 +1302,6 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
     () =>
       Effect.gen(function* () {
         const fx = makeFixtureRepo();
-        const prevGuardEnv = setGuardEnv(GUARD_SCRIPT);
         const nodeExe = `"${process.execPath.replaceAll("\\", "/")}"`;
         const passScript = [
           { id: "ok", name: "Typecheck", command: `${nodeExe} -e "process.exit(0)"` },
@@ -1361,8 +1404,8 @@ describe("OrchestratorMcpService.delegateTask gitReview & BRIEF_SOURCE guard", (
             unavailableBrief,
             "REVIEW_CALLOUTS: diff_scan=unavailable; added_test_files=my spec.test.ts",
           );
+          assert.include(unavailableBrief, "DIFF_GUARD: changed_files=2; loc=unavailable;");
         } finally {
-          setGuardEnv(prevGuardEnv);
           fx.cleanup();
         }
       }),
