@@ -26,6 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
@@ -646,13 +647,21 @@ it.effect("runs a direct review one at a time, and caps only its own slice", () 
       yield* world.answer(first, "The guard is missing.\n\nVERDICT: REJECT");
       assert.include(world.refusalOf(yield* world.request(coordinator, own)), "request round 2");
       const second = { ...own, round: 2, priorReview: first };
-      yield* world.answer(
-        yield* world.reviewerOf(yield* world.request(coordinator, second)),
-        "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES",
-      );
+      const reviewer = yield* world.reviewerOf(yield* world.request(coordinator, second));
+      yield* world.answer(reviewer, "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES");
       assert.include(
         world.refusalOf(yield* world.request(coordinator, second)),
         "Both review rounds",
+      );
+      const thirdRound = { threadId: reviewer, message: "I fixed it. Check again." };
+      assert.include(
+        world.refusalOf(yield* world.call(coordinator, "t3_thread_send", thirdRound)),
+        "Take the open findings to the user",
+      );
+      const plain = { role: "general", task: "Check my fix and return ACCEPT or REJECT." };
+      assert.include(
+        world.refusalOf(yield* world.call(coordinator, "delegate_task", plain)),
+        "require structured `gitReview`",
       );
 
       // A merge of main starts from another base: that review is a new one, not a third round.
@@ -722,6 +731,53 @@ it.effect("keeps the cited review and the reviewer's blindness through every hol
           (result) => world.succeed<{ reviews?: ReadonlyArray<object> }>(result).reviews?.length,
         );
       assert.deepEqual([yield* statusOf(d), yield* statusOf(reviewer)], [1, undefined]);
+    }),
+  ),
+);
+
+it.effect("stops plain reviews after two rounds, whatever their role, until the user writes", () =>
+  inWorld((world) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const unborn = NodePath.join(world.root, "unborn");
+      NodeFS.mkdirSync(unborn);
+      git(unborn, "init", "-b", "main");
+      yield* sql`UPDATE projection_projects SET workspace_root = ${unborn} WHERE project_id = ${otherProjectId}`;
+      const author = yield* world.createThread(ThreadId.make("thread:author"), {
+        projectId: otherProjectId,
+      });
+      const verdict = "Check the file and return ACCEPT or REJECT.";
+      const ask = (role: string, task = verdict) =>
+        world.call(author, "delegate_task", { role, task });
+
+      const first = yield* world.reviewerOf(yield* ask("general"));
+      const { thread } = yield* world.orchestrator.getThreadProjection(first);
+      assert.equal(thread.lineage.delegatedRole, "review");
+      yield* world.answer(first, "A guard is missing.\n\nVERDICT: REJECT");
+      const second = yield* world.reviewerOf(yield* ask("review", "Check the file again."));
+      const limit = "Take the open findings to the user";
+      assert.include(world.refusalOf(yield* ask("research")), limit);
+      yield* world.answer(second, "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES");
+
+      for (const role of ["general", "review", "research"])
+        assert.include(world.refusalOf(yield* ask(role)), limit);
+      const again = { threadId: second, message: "I fixed it. Check again." };
+      assert.include(world.refusalOf(yield* world.call(author, "t3_thread_send", again)), limit);
+      world.succeed(yield* ask("implementation", "Make the gate print ACCEPT or REJECT."));
+      world.succeed(yield* ask("general", "Summarize the file."));
+
+      yield* TestClock.adjust("1 second");
+      yield* world.dispatch({
+        type: "message.dispatch",
+        commandId: world.commandId(),
+        threadId: author,
+        messageId: MessageId.make("message:go-on"),
+        text: "Review it once more.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        ...byUser,
+      });
+      world.succeed(yield* ask("general"));
     }),
   ),
 );

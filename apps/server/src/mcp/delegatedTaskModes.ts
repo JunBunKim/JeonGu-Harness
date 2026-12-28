@@ -165,6 +165,29 @@ const PROPOSAL_REVIEW_HEADER_RE = /^[ \t]*PROPOSAL_SHA256:[ \t]*[0-9a-f]{64}[ \t
 const BUILD_REVIEW_HEADER_RE =
   /^[ \t]*(?:PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
 
+/** Ends every review sent as plain text, which is how `ReviewHandoff` finds its rounds again. */
+export const PLAIN_REVIEW_FORMAT = `Decision format: end, after a blank line and outside any code fence, with exactly one of these lines:
+VERDICT: ACCEPT
+VERDICT: ACCEPT WITH CHANGES
+VERDICT: REJECT`;
+
+/**
+ * A task that asks for a verdict is a review, whatever role its caller gave it. Work on a gate
+ * quotes the same words, so `implementation` is exempt. A hash-bound brief has a gate of its own.
+ */
+export function asPlainReview(input: OrchestratorMcpDelegateTaskInput) {
+  const task = input.task?.replace(/^\ufeff+/u, "");
+  if (
+    task === undefined ||
+    input.role === "implementation" ||
+    PROPOSAL_REVIEW_HEADER_RE.test(task) ||
+    BUILD_REVIEW_HEADER_RE.test(task) ||
+    (input.role !== "review" && !(/\bACCEPT\b/u.test(task) && /\bREJECT\b/u.test(task)))
+  )
+    return undefined;
+  return { ...input, role: "review" as const, task: `${task}\n\n${PLAIN_REVIEW_FORMAT}` };
+}
+
 /** Blind-tested wording; `ProposalGate` reads the line it asks for. */
 const WHERE_IT_WORKS_QUESTION = `Start your final reply with one line that the user will see on the approval card. It says where the change works once it has been approved and carried out. Judge from the exact change, not from what the draft claims. Use exactly one of these forms:
 WHERE_IT_WORKS: BUILT IN | <one plain sentence>

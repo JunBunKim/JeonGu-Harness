@@ -200,10 +200,12 @@ import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import {
   containsReservedBriefSourceHeader,
   containsReservedPreReviewHeader,
+  hasNoCommits,
 } from "./gitReviewBrief.ts";
 import { assembleProposalReviewBrief } from "./proposalReviewBrief.ts";
 import * as ReviewHandoff from "./ReviewHandoff.ts";
 import {
+  asPlainReview,
   interactionModeRank,
   refuseAgentModePick,
   resolveInteractionMode,
@@ -232,19 +234,12 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import { prepareCheck } from "../peer/automaticDelegation.ts";
 import { InspectTest, verifyCheckout, verifyRevision } from "../peer/checkCapacity.ts";
 
-const HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE =
-  /^[ \t]*(?:PROPOSAL_SHA256|PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
-
 /** What a server-assembled `gitReview` brief had its reviewer read. */
 function reviewedCommit(prompt: string) {
   if (!containsReservedBriefSourceHeader(prompt)) return undefined;
   const worktree = /^WORKTREE: (.+)$/mu.exec(prompt)?.[1];
   const headSha = /^HEAD_SHA: ([0-9a-f]{40,64})$/mu.exec(prompt)?.[1];
   return worktree === undefined || headSha === undefined ? undefined : { worktree, headSha };
-}
-
-function isHashBoundProposalReviewTask(task: string): boolean {
-  return HASH_BOUND_PROPOSAL_REVIEW_HEADER_RE.test(task.replace(/^\ufeff+/u, ""));
 }
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -3705,7 +3700,9 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, raw) {
-      const input = yield* prepareCheck(raw);
+      const prepared = yield* prepareCheck(raw);
+      const plainReview = asPlainReview(prepared);
+      const input = plainReview ?? prepared;
       const [kind, another] = (["task", "gitReview", "proposalReview"] as const).filter(
         (key) => input[key] !== undefined,
       );
@@ -3742,6 +3739,15 @@ const make = Effect.gen(function* () {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         yield* assertRolePolicyAllowsMcp(scope.thread.threadId, "remoteStart", rolePolicies);
+        const { clientRequestId } = input;
+        const isRetry =
+          clientRequestId !== undefined &&
+          (yield* threadManagement.hasReceipt(
+            RemoteDelegation.delegateCommandId(scope, clientRequestId),
+          ));
+        if (plainReview !== undefined && !isRetry) {
+          yield* reviewHandoff.checkPlain({ threadId: scope.thread.threadId });
+        }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -4003,11 +4009,8 @@ const make = Effect.gen(function* () {
           dispatchedTask = localTaskPrompt({ task: brief, role: "review" });
         }
       } else {
-        if (
-          !isRetryOfAcceptedDelegation &&
-          input.role === "review" &&
-          !isHashBoundProposalReviewTask(input.task!)
-        ) {
+        if (!isRetryOfAcceptedDelegation && plainReview !== undefined) {
+          const cwd = yield* parentWorkspaceCwd(parent);
           const isGitWorkspace =
             !(yield* threadLaunch.isNonGitProject(parent.thread.projectId)) ||
             (parent.thread.worktreePath !== null &&
@@ -4017,12 +4020,16 @@ const make = Effect.gen(function* () {
                   Effect.as(true),
                   Effect.orElseSucceed(() => false),
                 )));
-          if (isGitWorkspace) {
+          if (isGitWorkspace && !(cwd !== undefined && (yield* hasNoCommits(cwd)))) {
             return yield* failure(
               "invalid_request",
-              'Git workspace reviews (`role: "review"`) require structured `gitReview` instead of freeform `task` (only proposal/packet reviews with a `PROPOSAL_SHA256:`, `PACKET_SHA256:`, or `FINISH_LINE_SHA256:` header may use `task`).',
+              'Git workspace reviews (`role: "review"`, or any task that asks for an ACCEPT or REJECT verdict) require structured `gitReview`, or `proposalReview` for a draft, instead of freeform `task`.',
             );
           }
+          admitReview = reviewHandoff.admitPlain({
+            threadId: scope.thread.threadId,
+            reviewThreadId: IdAllocator.derive.delegatedTaskThread({ commandId }),
+          });
         }
         dispatchedTask = localTaskPrompt({ task: input.task!, role: input.role });
       }
@@ -4932,14 +4939,19 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
+      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
+      const { delegatedRole, parentThreadId } = target.thread.lineage;
+      if (
+        delegatedRole === "review" &&
+        parentThreadId !== null &&
+        !(yield* threadManagement.hasReceipt(commandId))
+      ) {
+        yield* reviewHandoff.checkPlain({ threadId: parentThreadId, followUpTo: target.thread.id });
+      }
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
