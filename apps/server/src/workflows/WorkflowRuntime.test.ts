@@ -990,6 +990,37 @@ it.effect("a file that still asks for a bot helper says so, and the other files 
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a snoozed question is still the same question after a restart", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime } = yield* setup();
+    yield* fileSystem.writeFileString(
+      at("asks.ts"),
+      `T3.workflow("asks", { version: 1, payload: Schema.Any }, () =>
+  Effect.asVoid(T3.ask("review", { title: "Ship it?", choices: ["Yes"] })),
+);
+`,
+    );
+    // What a client saves a snooze under. Another time would bring the question back early.
+    const snoozeKeys = Live.use((live) =>
+      Effect.map(live.questions, (open) =>
+        open.map(({ runId, name, askedAt }) => [runId, name, askedAt]),
+      ),
+    );
+    const { runId, asked } = yield* Effect.gen(function* () {
+      const { runId } = yield* Live.use((live) => live.start("asks", {}, { idempotencyKey: "a" }));
+      yield* until(runId, "waiting");
+      return { runId, asked: yield* snoozeKeys };
+    }).pipe(Effect.provide(runtime), ticking);
+    assert.lengthOf(asked, 1);
+    yield* TestClock.adjust("8 hours");
+    const later = yield* Effect.andThen(until(runId, "waiting"), snoozeKeys).pipe(
+      Effect.provide(runtime),
+      ticking,
+    );
+    assert.deepEqual(later, asked);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a schedule starts a workflow named like a bot team, unless it is a project's", () =>
   Effect.gen(function* () {
     const { fileSystem, at, runtime } = yield* setup();
