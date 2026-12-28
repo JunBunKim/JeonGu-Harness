@@ -5,6 +5,7 @@ import {
   MessageId,
   RuntimeRequestId,
   NodeId,
+  ProjectId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
@@ -88,6 +89,49 @@ it("gives a proposal card its own group and tells it from a plain notice", () =>
     (entry) => entry.type === "activity-group",
   );
   expect(groups.map(isProposalCardActivityGroup)).toEqual([false, true]);
+});
+
+it("shows, expands and copies only the notice of a saved team setup card", async () => {
+  const settings = {
+    version: 1 as const,
+    coordinator: { preset: "default" as const },
+    makers: [{ id: "writer", name: "Writer", job: "Draft copy", writeRoots: ["drafts"] }],
+    check: { mode: "scoped_copy" as const, command: "node", args: ["--token=x"], files: [] },
+    reviewer: { enabled: false },
+  };
+  const message = `Bot team proposal (accepted): ${"A writing team. ".repeat(20)}`.trim();
+  const item: OrchestrationV2TurnItem = {
+    ...base("team", "2026-08-29T00:00:00.000Z", 1),
+    type: "system_notice",
+    message,
+    teamSetupProposal: {
+      proposalId: "p1",
+      originatingThreadId: threadId,
+      projectId: ProjectId.make("project"),
+      summary: "A writing team.",
+      beforeSettings: null,
+      proposedSettings: settings,
+      enforcementBadges: [],
+      directDraftWarning: null,
+      checkFiles: [],
+      expectedRevision: "rev-1",
+      status: "accepted",
+    },
+  };
+  const row = buildThreadFeed([projected(item, 0)]).flatMap((entry) =>
+    entry.type === "activity-group" ? entry.activities : [],
+  )[0]!;
+  const copied = (fetchedItem: OrchestrationV2TurnItem | null) =>
+    resolveWorkRowCopyText({
+      row,
+      fetchedItem,
+      isRead: false,
+      fetchTurnItem: async () => null,
+    });
+  expect(row.summary).toBe(message);
+  expect(row.getFullDetail()).toBe(message);
+  expect(await copied(null)).toBe(message);
+  expect(await copied(item)).toBe(message);
 });
 
 it("shows a captured MCP app for a failed deferred write", () => {

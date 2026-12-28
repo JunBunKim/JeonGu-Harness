@@ -78,6 +78,14 @@ export function takeCachedAndroidNotificationPath(
  */
 export const FILE_PATH_LINK_PARAM = ":path(.+)";
 
+/**
+ * The bot pages are gone; their old links open Home. The key makes React Navigation reset to it:
+ * without one it would push a second Home over the open chat.
+ */
+export function openHomeForBotLink(state: PartialState<NavigationState> | undefined, path: string) {
+  return /^\/*bots(?:[/?#]|$)/.test(path) ? { routes: [{ name: "Home", key: "Home" }] } : state;
+}
+
 /** Keep the published draft URLs while using the root thread screen. */
 export function restoreDraftLinkState(
   state: PartialState<NavigationState> | undefined,

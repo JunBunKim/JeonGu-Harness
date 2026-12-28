@@ -298,17 +298,6 @@ export type DetailRoutes = AddProjectRoutes & {
   };
   /** Standalone Workflows runs list across connected environments. */
   Workflows: undefined;
-  /** Starts a mission for a project's accepted bot team. */
-  BotMission: undefined;
-  /** The bots of every project on the connected computers. */
-  Bots: undefined;
-  /** One bot of a project's team, titled with its name. */
-  Bot: {
-    readonly environmentId: EnvironmentId;
-    readonly projectId: ProjectId;
-    readonly botId: string;
-    readonly title: string;
-  };
   /** apps/mobile's WorkflowRun: one workflow run; `title` names it until the run loads. */
   WorkflowRun: {
     readonly environmentId: EnvironmentId;

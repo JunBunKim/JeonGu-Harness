@@ -25,12 +25,12 @@ export const proposalExpandedIds = (id: string, rows: ReadonlySet<string>) =>
 
 const noopSendNote = async () => undefined;
 
-/** Sends one press for any card that a person answers, and keeps its error with the card. */
-export async function runCardAnswer(
+export async function runProposalCardAnswer(
   registry: AtomRegistry.AtomRegistry,
   stateAtom: Atom.Writable<typeof IDLE>,
   allowed: boolean,
-  send: () => Promise<AtomCommandResult<unknown, unknown>>,
+  send: (commandId: CommandId) => Promise<AtomCommandResult<unknown, unknown>>,
+  createId: () => string,
   resolve?: M,
 ): Promise<boolean> {
   if (!allowed || stateAtom === IDLE_ATOM || registry.get(stateAtom).submitting) return false;
@@ -38,7 +38,7 @@ export async function runCardAnswer(
   let next: typeof IDLE = IDLE;
   try {
     const failure = await submitProposalAnswer({
-      answer: send,
+      answer: () => send(CommandId.make(createId())),
       note: null,
       sendNote: noopSendNote,
       ...(resolve === undefined ? {} : { resolve }),
@@ -49,12 +49,3 @@ export async function runCardAnswer(
   }
   return true;
 }
-
-export const runProposalCardAnswer = (
-  registry: AtomRegistry.AtomRegistry,
-  stateAtom: Atom.Writable<typeof IDLE>,
-  allowed: boolean,
-  send: (commandId: CommandId) => Promise<AtomCommandResult<unknown, unknown>>,
-  createId: () => string,
-  resolve?: M,
-) => runCardAnswer(registry, stateAtom, allowed, () => send(CommandId.make(createId())), resolve);

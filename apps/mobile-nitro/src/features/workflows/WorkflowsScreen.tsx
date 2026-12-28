@@ -28,7 +28,6 @@ import type { DetailRoutes } from "../../routes.ts";
 import { forgeEnvironmentsAtom } from "../../state/forge.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { serverEnvironment } from "../../state/server.ts";
-import { Button } from "../../ui/Button.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useListBottomPadding } from "../../ui/bottomInsets.ts";
@@ -37,7 +36,6 @@ import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { useForgeListTitle } from "../forge/forgeList.tsx";
 import { ListMessage } from "../forge/ForgeUI.tsx";
-import { botEnvironmentsAtom, canStartBotMissionAtom } from "./botMission.ts";
 import { WorkflowChip, workflowQueryError, workflowToneColor } from "./WorkflowStepCard.tsx";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject.tsx";
 
@@ -107,7 +105,7 @@ function FilterChip(props: {
   );
 }
 
-export function RunRow(props: {
+function RunRow(props: {
   readonly node: WorkflowRunNode;
   readonly selected?: boolean;
   readonly onOpen: () => void;
@@ -267,38 +265,6 @@ function EnvironmentRuns(props: {
   );
 }
 
-/** The ways to the bots and to a new mission. Alone, a button takes the row. */
-function BotButtons() {
-  const m = useMessages();
-  const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
-  const splitRole = useSplitRole();
-  const hasBots = useAtomValue(botEnvironmentsAtom).size > 0;
-  const canStart = useAtomValue(canStartBotMissionAtom);
-  if (!hasBots) return null;
-  return (
-    <View
-      layout={{ flexDirection: "row", gap: 8, paddingLeft: 20, paddingRight: 20, paddingTop: 12 }}
-    >
-      {canStart ? (
-        <View layout={{ flex: 1 }}>
-          <Button
-            fullWidth
-            label={m(msg("Start Bot mission"))}
-            onPress={() => navigation.push("BotMission")}
-          />
-        </View>
-      ) : null}
-      <View layout={canStart ? {} : { flex: 1 }}>
-        <Button
-          fullWidth
-          label={m(msg({ context: "page title and button, the bots of every project" })`Bots`)}
-          onPress={() => selectSplitDetail<DetailRoutes, "Bots">(navigation, splitRole, "Bots")}
-        />
-      </View>
-    </View>
-  );
-}
-
 /**
  * apps/mobile's WorkflowsScreen: what waits on you first, across every connected environment.
  * Pass `standalone` when pushed directly so it renders a plain title instead of the Forge switcher.
@@ -378,7 +344,6 @@ export function WorkflowsScreen(props?: { readonly standalone?: boolean }) {
       {navBar}
       {withRuns.length === 0 && settled ? (
         <ScrollPage paddingBottom={listBottomPadding}>
-          <BotButtons />
           <ListMessage
             icon="point.3.connected.trianglepath.dotted"
             title={m(msg("No workflow runs yet"))}
@@ -391,7 +356,6 @@ export function WorkflowsScreen(props?: { readonly standalone?: boolean }) {
         </ScrollPage>
       ) : (
         <ScrollPage paddingBottom={listBottomPadding}>
-          <BotButtons key="bots" />
           {sections.flatMap(({ environment, snapshot, error }) =>
             snapshot === null && error !== null
               ? [
