@@ -429,6 +429,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_group: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
   t3_propose: tool(["Propose", "Proposing", "Proposed", "a proposal card"], "send-to-user"),
+  // No longer served. An old bot team setup chat still lists its calls.
   t3_propose_team_settings: tool(
     ["Propose", "Proposing", "Proposed", "a bot team"],
     "send-to-user",

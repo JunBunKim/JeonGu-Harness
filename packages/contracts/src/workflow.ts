@@ -1,8 +1,7 @@
 import * as Schema from "effect/Schema";
 
-import { ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
-import { ProviderOptionSelection } from "./model.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
 export const WorkflowRunStatus = Schema.Literals([
@@ -440,88 +439,6 @@ export const WorkflowEnforcementTier = Schema.Literals([
   "unsupported",
 ]);
 export type WorkflowEnforcementTier = typeof WorkflowEnforcementTier.Type;
-
-export const WorkflowSetupCoordinatorPreset = Schema.Literals(["default", "fast-gemini"]);
-export type WorkflowSetupCoordinatorPreset = typeof WorkflowSetupCoordinatorPreset.Type;
-
-export const WorkflowSetupMakerBlueprint = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  job: Schema.String,
-  writeRoots: Schema.Array(Schema.String),
-});
-export type WorkflowSetupMakerBlueprint = typeof WorkflowSetupMakerBlueprint.Type;
-
-export const WorkflowSetupTeamBlueprint = Schema.Struct({
-  coordinatorPreset: WorkflowSetupCoordinatorPreset,
-  makers: Schema.Array(WorkflowSetupMakerBlueprint),
-  blindCriticEnabled: Schema.Boolean,
-  cliCheckCommand: Schema.optional(Schema.String),
-  cliCheckArgs: Schema.optional(Schema.Array(Schema.String)),
-});
-export type WorkflowSetupTeamBlueprint = typeof WorkflowSetupTeamBlueprint.Type;
-
-const BotTeamModel = Schema.Struct({
-  instanceId: TrimmedNonEmptyString,
-  model: TrimmedNonEmptyString,
-  // Not `ProviderOptionSelections`: its legacy object form drops values it can't use in silence.
-  options: Schema.optional(Schema.Array(ProviderOptionSelection)),
-});
-
-/** The contents of `team/settings.json`. */
-export const BotTeamSettings = Schema.Struct({
-  version: Schema.Literal(1),
-  coordinator: Schema.Struct({ preset: WorkflowSetupCoordinatorPreset }),
-  makers: Schema.Array(
-    Schema.Struct({
-      ...WorkflowSetupMakerBlueprint.fields,
-      model: Schema.optional(BotTeamModel),
-    }),
-  ),
-  check: Schema.Struct({
-    mode: Schema.Literals(["scoped_copy", "git_worktree", "direct_draft"]),
-    command: Schema.String,
-    args: Schema.Array(Schema.String),
-    files: Schema.Array(Schema.String),
-    roots: Schema.optional(Schema.Array(Schema.String)),
-  }),
-  reviewer: Schema.Struct({ enabled: Schema.Boolean, model: Schema.optional(BotTeamModel) }),
-});
-export type BotTeamSettings = typeof BotTeamSettings.Type;
-
-export const BotTeamCheckFile = Schema.Struct({ path: Schema.String, sha256: Schema.String });
-export type BotTeamCheckFile = typeof BotTeamCheckFile.Type;
-
-/**
- * A team an agent proposed in a setup chat, as shown there. It rides on a `system_notice`, so a
- * build without it shows the notice's text. Only a person's session answers it.
- */
-export const TeamSetupProposal = Schema.Struct({
-  proposalId: Schema.String,
-  /** A fork shows this card too, but only this thread can answer it. */
-  originatingThreadId: ThreadId,
-  projectId: ProjectId,
-  summary: Schema.String,
-  /** The settings in the project now. `null` when it has none, or none that can be read. */
-  beforeSettings: Schema.NullOr(BotTeamSettings),
-  proposedSettings: BotTeamSettings,
-  enforcementBadges: Schema.Array(
-    Schema.Struct({
-      botId: Schema.String,
-      name: Schema.String,
-      tier: WorkflowEnforcementTier,
-      label: Schema.String,
-      detail: Schema.String,
-    }),
-  ),
-  /** Set when the check may never look at the draft. Show it prominently. */
-  directDraftWarning: Schema.NullOr(Schema.String),
-  checkFiles: Schema.Array(BotTeamCheckFile),
-  expectedRevision: Schema.String,
-  status: Schema.Literals(["pending", "accepted", "declined", "superseded"]),
-  supersededByProposalId: Schema.optional(Schema.String),
-});
-export type TeamSetupProposal = typeof TeamSetupProposal.Type;
 
 export const WorkflowRunResumeInput = Schema.Struct({ runId: Schema.String });
 

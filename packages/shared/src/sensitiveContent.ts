@@ -83,9 +83,7 @@ const isPlainObject = (value: object) => {
 /** {@link redactSecrets} over every string in plain data, and over values a key or flag names as secret. */
 export const scrubSecrets = <A>(value: A): A => scrub(value, undefined) as A;
 
-export const hasSecrets = (value: unknown): boolean =>
-  JSON.stringify(scrubSecrets(value)) !== JSON.stringify(value);
-
+/** No longer served, but reopening an old bot team setup chat can replay the calls it made. */
 export const TEAM_SETTINGS_TOOL = "t3_propose_team_settings";
 const namesTool = (value: unknown) =>
   typeof value === "string" && value.includes(TEAM_SETTINGS_TOOL);

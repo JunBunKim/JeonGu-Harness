@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  hasSecrets,
-  redactSecrets,
-  scrubSecrets,
-  withoutTeamSettingsSecrets,
-} from "./sensitiveContent.ts";
+import { redactSecrets, scrubSecrets, withoutTeamSettingsSecrets } from "./sensitiveContent.ts";
+
+const hasSecrets = (value: unknown) =>
+  JSON.stringify(scrubSecrets(value)) !== JSON.stringify(value);
 
 const token = `ghp_${"a1B2".repeat(9)}`;
 

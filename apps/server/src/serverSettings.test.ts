@@ -309,7 +309,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(Layer.mergeAll(layerServerSettings(), ManagedPolicy.layerTest()))),
   );
 
-  it.effect("migrates saved token delivery to paragraph buffering without resetting settings", () =>
+  it.effect("reads saved token delivery and the old Bots switch without resetting settings", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
@@ -318,6 +318,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         config.settingsPath,
         `{
           "responseStreamingMode": "token",
+          "botsEnabled": true,
           "enableAgentBrowserAccess": false,
           "projectSettingsOverrides": {
             "legacy": { "responseStreamingMode": "token", "defaultAutoPull": true },
@@ -330,6 +331,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       const settings = yield* service.getSettings;
       assert.equal(settings.responseStreamingMode, "paragraph");
       assert.isFalse(settings.enableAgentBrowserAccess);
+      assert.notProperty(settings, "botsEnabled");
       assert.deepEqual(settings.projectSettingsOverrides, {
         [ProjectId.make("legacy")]: { responseStreamingMode: "paragraph", defaultAutoPull: true },
         [ProjectId.make("buffered")]: { responseStreamingMode: "turn" },

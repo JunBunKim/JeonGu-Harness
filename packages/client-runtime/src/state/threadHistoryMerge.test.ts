@@ -5,7 +5,6 @@ import type {
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import type { TeamSetupProposal } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
@@ -371,7 +370,7 @@ describe("threadHistoryMerge", () => {
 
   it.each([
     { proposalCard: { decision: "pending" } as OrchestrationV2ProposalCard },
-    { teamSetupProposal: { status: "pending" } as TeamSetupProposal },
+    { teamSetupProposal: { status: "pending" } },
   ])("shows a retained proposal once at its original position when paged in", (card) => {
     const old = row(1);
     const item = {

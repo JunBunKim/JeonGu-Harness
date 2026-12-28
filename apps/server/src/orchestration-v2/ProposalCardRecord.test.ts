@@ -15,17 +15,21 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProposalCard } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { TeamSetupProposal } from "@t3tools/contracts/workflow";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EventStore from "./EventStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import { buildBoundedThreadProjection, THREAD_HISTORY_PAGE_POLICY } from "./threadHistoryPaging.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -46,6 +50,8 @@ const layerTest = Layer.mergeAll(
   layerDatabase,
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
   EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+  EventStore.layer.pipe(Layer.provide(layerDatabase)),
+  CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "proposal-card-record" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
@@ -345,91 +351,117 @@ it.effect("refuses to turn another item, or another run's card, into this card",
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("keeps only the team proposal a person can still answer loaded and holding", () =>
+it.effect("an old bot team card replays, loads and pages as a plain note", () =>
   Effect.gen(function* () {
-    const { threadId, runs, projections, record: recordCard } = yield* seed("pcr-team");
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { threadId, runs, projections, read } = yield* seed("pcr-old-team");
+    const events = yield* EventStore.EventStoreV2;
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const sql = yield* SqlClient.SqlClient;
-    let n = 0;
-    const record = (proposalId: string, status: TeamSetupProposal["status"], run = runs[0]!) =>
-      orchestrator.dispatch({
-        type: "team_setup_proposal.record",
-        commandId: CommandId.make(`pcr-team:team:${++n}`),
-        threadId,
-        runId: run.runId,
-        nodeId: run.rootNodeId,
-        turnItemId: TurnItemId.make(proposalId),
-        proposal: {
-          proposalId,
-          originatingThreadId: threadId,
-          projectId: ProjectId.make("project:proposal-card-record"),
-          summary: "One writer with a reviewer",
-          beforeSettings: null,
-          proposedSettings: {
-            version: 1,
-            coordinator: { preset: "default" },
-            makers: [],
-            check: { mode: "scoped_copy", command: "node", args: [], files: ["check.mjs"] },
-            reviewer: { enabled: false },
-          },
-          enforcementBadges: [],
-          directDraftWarning: null,
-          checkFiles: [],
-          expectedRevision: "r1",
-          status,
-        },
-      });
-    const loaded = Effect.map(
-      projections.getThreadSnapshotWindow(threadId, { rowLimit: 1, userTurnLimit: 1 }),
-      ({ projection }) => projection.turnItems.map(({ id }) => id),
-    );
-    const holds = Effect.map(
-      sql<{ readonly hold_key: string }>`SELECT hold_key FROM jeongu_settlement_holds ORDER BY 1`,
-      (rows) => rows.map(({ hold_key }) => hold_key),
-    );
-    yield* record("team-1", "pending");
-    yield* record("team-2", "pending", runs[1]!);
-    assert.deepEqual(yield* holds, ["team-2"]);
-    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"]);
-    const first = turnItems.find((item) => item.id === "team-1");
-    const shown = first?.type === "system_notice" ? first.teamSetupProposal : undefined;
-    assert.deepInclude(shown, { status: "superseded", supersededByProposalId: "team-2" });
-    assert.match(causeOf(yield* Effect.flip(record("team-1", "accepted"))), /already decided/);
-
-    // Everything shown after the cards, so the window reaches back to none of them by itself.
-    if (first?.type !== "system_notice") return assert.fail("no first card");
-    const { teamSetupProposal: _card, ...plain } = first;
-    yield* projections.apply({
-      id: EventId.make("pcr-team:newest"),
-      type: "turn-item.updated",
+    const commandId = CommandId.make("team-setup-proposal:old");
+    const message = "Bot team proposal (pending): One writer with a reviewer";
+    const note = (id: string, ordinal: number, text: string) => ({
+      id: EventId.make(`event:${id}`),
+      type: "turn-item.updated" as const,
       threadId,
       occurredAt: now,
       payload: {
-        ...plain,
-        id: TurnItemId.make("newest"),
+        id: TurnItemId.make(id),
+        threadId,
         runId: runs[1]!.runId,
         nodeId: runs[1]!.rootNodeId,
-        ordinal: 3_000_000,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed" as const,
+        title: "Bot team proposal",
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "system_notice" as const,
+        message: text,
       },
     });
-    assert.deepEqual(yield* loaded, ["team-2", "newest"]);
-    yield* record("team-2", "accepted", runs[1]!);
-    assert.deepEqual(yield* loaded, ["newest"]);
-    assert.isEmpty(yield* holds);
+    // The card as the server that posted it stored it, down to the fields nothing reads now.
+    const saved = {
+      proposalId: "team-1",
+      originatingThreadId: threadId,
+      projectId: "project:proposal-card-record",
+      summary: "One writer with a reviewer",
+      beforeSettings: null,
+      proposedSettings: {
+        version: 1,
+        coordinator: { preset: "default" },
+        makers: [{ id: "writer", name: "Writer", job: "Drafts posts", writeRoots: ["drafts"] }],
+        check: { mode: "scoped_copy", command: "node", args: [], files: ["check.mjs"] },
+        reviewer: { enabled: false },
+      },
+      enforcementBadges: [],
+      directDraftWarning: null,
+      checkFiles: [],
+      expectedRevision: "r1",
+      status: "pending",
+    };
+    yield* events.append({ commandId, events: [note("old-card", 3_000_000, message)] });
+    yield* sql`UPDATE orchestration_events
+      SET payload_json = json_set(payload_json, '$.teamSetupProposal', json(${JSON.stringify(saved)}))
+      WHERE event_id = 'event:old-card'`;
+    yield* receipts.upsert({
+      commandId,
+      threadId,
+      commandType: "team_setup_proposal.record",
+      acceptedAt: now,
+      resultSequence: 1,
+      status: "accepted",
+      error: null,
+    });
 
-    // Rewinding a turn takes its card away, so only another turn's card still holds the thread.
-    yield* recordCard(runs[0]!, TurnItemId.make("other-turn"), "pending");
-    yield* record("team-3", "pending", runs[1]!);
-    assert.deepEqual(yield* holds, ["card-1", "team-3"]);
-    const { runs: stored } = yield* projections.getThreadRecords(threadId, ["runs", "turnItems"]);
-    const rewound = stored.find(({ id }) => id === runs[1]!.runId)!;
+    const replayed = yield* Stream.runCollect(events.readByCommandId({ commandId }));
+    assert.lengthOf(replayed, 1);
+    for (const { event } of replayed) yield* projections.apply(event);
+    const receipt = Option.getOrThrow(yield* receipts.getByCommandId(commandId));
+    assert.equal(receipt.commandType, "team_setup_proposal.record");
+    assert.deepInclude(yield* read(TurnItemId.make("old-card")), {
+      message,
+      teamSetupProposal: saved,
+    });
+    // Nobody can answer it any more, so it holds the chat for nobody and is not kept loaded.
+    assert.isEmpty(yield* sql`SELECT hold_key FROM jeongu_settlement_holds`);
+    yield* projections.apply(note("newest", 3_000_001, "Later"));
+    const window = (rowLimit: number) =>
+      projections.getThreadSnapshotWindow(threadId, { rowLimit, userTurnLimit: 1 });
+    const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map(({ id }) => id);
+    assert.deepEqual(ids((yield* window(1)).projection.turnItems), ["newest"]);
+    const policy = { ...THREAD_HISTORY_PAGE_POLICY, maxItems: 1 };
+    const { projection, historyCursor } = buildBoundedThreadProjection({
+      ...(yield* window(policy.maxItems + 2)),
+      policy,
+    });
+    assert.deepEqual(ids(projection.turnItems), ["newest"]);
+    const page = yield* projections.getThreadHistoryPage(threadId, historyCursor!);
+    assert.deepEqual(ids(page.items.map(({ item }) => item)), ["old-card"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("holds a chat for its pending card until that turn is rewound", () =>
+  Effect.gen(function* () {
+    const { threadId, runs, projections, record } = yield* seed("pcr-hold");
+    const sql = yield* SqlClient.SqlClient;
+    const holds = Effect.map(
+      sql<{ readonly hold_key: string }>`SELECT hold_key FROM jeongu_settlement_holds`,
+      (rows) => rows.map(({ hold_key }) => hold_key),
+    );
+    yield* record(runs[1]!, TurnItemId.make("rewound-card"), "pending");
+    assert.deepEqual(yield* holds, ["card-1"]);
+    const { runs: stored } = yield* projections.getThreadRecords(threadId, ["runs"]);
     yield* projections.apply({
-      id: EventId.make("pcr-team:rewind"),
+      id: EventId.make("pcr-hold:rewind"),
       type: "run.updated",
       threadId,
       occurredAt: now,
-      payload: { ...rewound, status: "rolled_back" },
+      payload: { ...stored.find(({ id }) => id === runs[1]!.runId)!, status: "rolled_back" },
     });
-    assert.deepEqual(yield* holds, ["card-1"]);
+    assert.isEmpty(yield* holds);
   }).pipe(Effect.provide(layerTest)),
 );

@@ -905,7 +905,7 @@ it.effect("the bot job's old runs stay readable and hold back no file", () =>
           yield* kept.stepResult("ended", "maker-r1", { summary: "A draft" });
           yield* kept.stepEnded("ended", "maker-r1", "completed", null);
           yield* kept.runEnded("ended", "completed", null, { delivered: ["posts/a.md"] });
-          // None is left like this in jbk's data. One could be, on a computer updated mid-job.
+          // Only a computer updated in the middle of a job has one left like this.
           yield* kept.runStarted({ ...job, runId: "open", idempotencyKey: "room:site:2" });
         }),
       ),
