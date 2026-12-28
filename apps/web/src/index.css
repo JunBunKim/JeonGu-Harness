@@ -303,6 +303,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-guest: var(--guest);
   --color-guest-foreground: var(--guest-foreground);
   --color-guest-surface: var(--guest-surface);
+  /* The wordmark's gold on light and on dark surfaces; themes keep both. */
+  --color-brand-gold: #a27218;
+  --color-brand-gold-bright: #f5d998;
   --color-destructive-foreground: var(--destructive-foreground);
   --color-ring: var(--contrast-ring);
   --color-input: var(--contrast-input);

@@ -253,7 +253,7 @@ const BOT_TABS = [
 const botTabOf = (tab: BotPanelTab) => BOT_TABS.find((entry) => entry.tab === tab)!;
 
 const SURFACE_DISABLED_REASONS = {
-  browser: msg("Browser previews are only available in the T3 Code desktop app."),
+  browser: msg("Browser previews are only available in the JeonGu desktop app."),
   terminal: msg("Terminal surfaces are only available from a project thread."),
   files: msg("Files are only available when a project is open."),
   diff: msg("Diff is only available for server threads in Git repositories."),
