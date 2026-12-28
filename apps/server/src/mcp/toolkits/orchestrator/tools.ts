@@ -99,7 +99,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child with task, gitReview (Git slice review), or repositoryCheck (clean HEAD, clientRequestId, no title or destination). No parent history or secrets. Separate checkout or PR: isolation:'worktree'. Keep taskId for task_status and task_cancel.",
+    "Start one child with task, gitReview (Git slice review), proposalReview (draft review before t3_propose), or repositoryCheck (clean HEAD, clientRequestId, no title or destination). No parent history or secrets. Separate checkout or PR: isolation:'worktree'. Keep taskId for task_status and task_cancel.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,

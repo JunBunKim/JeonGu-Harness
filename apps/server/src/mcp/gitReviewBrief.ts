@@ -24,6 +24,7 @@ import {
   listAddedPaths,
   type TestDiffViolation,
 } from "../jeongu/testDiffGuard.ts";
+import { SERVER_BRIEF_HEADER_RE } from "../orchestration-v2/ProposalGate.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
 
 const ALLOWED_GIT_REVIEW_KEYS: ReadonlySet<string> = new Set([
@@ -1004,9 +1005,6 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
   ];
   return [...headerLines, ...bodyLines].join("\n");
 });
-
-const SERVER_BRIEF_HEADER_RE =
-  /^(?:Act as the review sub-agent for this task\.\n\n)?BRIEF_SOURCE: server-assembled\n(.*?)\n\n/su;
 
 /**
  * What a dispatched brief reviewed. Only the server can start a task with this header, so a stored

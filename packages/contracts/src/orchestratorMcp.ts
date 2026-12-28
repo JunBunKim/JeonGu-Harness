@@ -226,6 +226,34 @@ export const OrchestratorMcpGitReviewInput = Schema.Record(Schema.String, Schema
   );
 export type OrchestratorMcpGitReviewInput = typeof OrchestratorMcpGitReviewInput.Type;
 
+const ProposalReviewFields = Schema.Struct({
+  draftPath: TrimmedNonEmptyString,
+  question: OrchestratorMcpPrompt,
+  evidence: Schema.optional(OrchestratorMcpPrompt),
+  constraints: Schema.optional(OrchestratorMcpPrompt),
+  priorDraftPath: Schema.optional(TrimmedNonEmptyString).annotate({
+    description: "Second round only: the unchanged draft that the finished review read.",
+  }),
+  changesSummary: Schema.optional(OrchestratorMcpPrompt),
+});
+export const OrchestratorMcpProposalReviewInput = Schema.Record(Schema.String, Schema.Unknown)
+  .check(
+    Schema.makeFilter(
+      (input) => {
+        const unknown = Object.keys(input).find((key) => !(key in ProposalReviewFields.fields));
+        return unknown === undefined || `Unknown proposalReview field: ${unknown}.`;
+      },
+      {
+        toJsonSchema: () => ({
+          ...Schema.toJsonSchemaDocument(ProposalReviewFields).schema,
+          additionalProperties: false,
+        }),
+      },
+    ),
+  )
+  .pipe(Schema.decodeTo(ProposalReviewFields, SchemaTransformation.passthrough({ strict: false })));
+export type OrchestratorMcpProposalReviewInput = typeof OrchestratorMcpProposalReviewInput.Type;
+
 const CheckCommit = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/));
 export const RepositoryCheck = Schema.Union([
   Schema.Struct({
@@ -249,6 +277,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   repositoryCheck: Schema.optional(RepositoryCheck),
   task: Schema.optional(OrchestratorMcpPrompt),
   gitReview: Schema.optional(OrchestratorMcpGitReviewInput),
+  proposalReview: Schema.optional(OrchestratorMcpProposalReviewInput),
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
