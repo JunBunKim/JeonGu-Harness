@@ -116,6 +116,8 @@ export interface AcpPatchedProtocolOptions {
     error: AcpError.AcpError,
   ) => Effect.Effect<void, never>;
   readonly onOutgoingResponse?: (requestId: string) => Effect.Effect<void, never>;
+  /** Runs synchronously right before an outgoing request frame is queued onto the wire. */
+  readonly beforeOutgoingRequest?: (method: string) => Effect.Effect<void, AcpError.AcpError>;
   readonly testHooks?: {
     readonly onOutgoingWriteAdmitted?: () => Effect.Effect<void>;
     readonly onOutgoingWriterExit?: (input: {
@@ -128,10 +130,9 @@ export interface AcpPatchedProtocolOptions {
  * Provided to a request call, settles once that request is queued for writing. Messages queued
  * later are written after it; the call itself returns only with the reply.
  */
-export const AcpOutgoingQueued = Context.Reference<Deferred.Deferred<void> | undefined>(
-  "effect-acp/protocol/AcpOutgoingQueued",
-  { defaultValue: () => undefined },
-);
+export const AcpOutgoingQueued = Context.Reference<
+  Deferred.Deferred<void> | ReadonlyArray<Deferred.Deferred<void>> | undefined
+>("effect-acp/protocol/AcpOutgoingQueued", { defaultValue: () => undefined });
 
 export interface AcpPatchedProtocol {
   readonly clientProtocol: RpcClient.Protocol["Service"];
@@ -521,6 +522,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       if (options.testHooks?.onOutgoingWriteAdmitted !== undefined) {
         yield* options.testHooks.onOutgoingWriteAdmitted();
       }
+      if (method !== undefined && options.beforeOutgoingRequest !== undefined) {
+        yield* options.beforeOutgoingRequest(method);
+      }
       yield* Queue.offer(outgoing, {
         payload: encoded,
         ...(acknowledgement === undefined ? {} : { acknowledgement }),
@@ -552,7 +556,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       );
       const queued = yield* AcpOutgoingQueued;
       if (queued !== undefined) {
-        yield* Deferred.succeed(queued, undefined);
+        for (const signal of Array.isArray(queued) ? queued : [queued]) {
+          yield* Deferred.succeed(signal, undefined);
+        }
       }
       if (acknowledgement !== undefined) {
         yield* Deferred.await(acknowledgement);

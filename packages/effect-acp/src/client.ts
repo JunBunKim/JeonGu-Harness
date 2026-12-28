@@ -51,6 +51,7 @@ export interface AcpClientOptions {
   readonly onTermination?: AcpProtocol.AcpPatchedProtocolOptions["onTermination"];
   readonly onOutgoingResponseFailure?: AcpProtocol.AcpPatchedProtocolOptions["onOutgoingResponseFailure"];
   readonly onOutgoingResponse?: AcpProtocol.AcpPatchedProtocolOptions["onOutgoingResponse"];
+  readonly beforeOutgoingRequest?: AcpProtocol.AcpPatchedProtocolOptions["beforeOutgoingRequest"];
   readonly onUndecodableNotification?: AcpProtocol.AcpPatchedProtocolOptions["onUndecodableNotification"];
   readonly transformStdout?: (
     stdout: ChildProcessSpawner.ChildProcessHandle["stdout"],
@@ -953,6 +954,9 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
       ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
       : {}),
     ...(options.onOutgoingResponse ? { onOutgoingResponse: options.onOutgoingResponse } : {}),
+    ...(options.beforeOutgoingRequest
+      ? { beforeOutgoingRequest: options.beforeOutgoingRequest }
+      : {}),
     ...(options.onUndecodableNotification
       ? { onUndecodableNotification: options.onUndecodableNotification }
       : {}),

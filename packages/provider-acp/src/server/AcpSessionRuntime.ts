@@ -41,6 +41,15 @@ import {
   type AcpSessionModeState,
 } from "./runtimeModel.ts";
 
+const GATED_DISPATCH_METHODS: ReadonlySet<string> = new Set([
+  "initialize",
+  "session/new",
+  "session/load",
+  "session/resume",
+  "session/fork",
+  "session/prompt",
+]);
+
 function formatConfigOptionValue(value: string | boolean): string {
   return JSON.stringify(value);
 }
@@ -614,6 +623,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
         : {}),
       ...(options.onOutgoingResponse ? { onOutgoingResponse: options.onOutgoingResponse } : {}),
+      ...(options.beforeDispatch === undefined
+        ? {}
+        : {
+            beforeOutgoingRequest: (method: string) =>
+              GATED_DISPATCH_METHODS.has(method)
+                ? (options.beforeDispatch ?? Effect.void)
+                : Effect.void,
+          }),
       ...(options.onUndecodableNotification
         ? { onUndecodableNotification: options.onUndecodableNotification }
         : {}),
@@ -827,14 +844,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     return nextState;
   });
 
-  const checkBeforeDispatch = options.beforeDispatch ?? Effect.void;
-
   const runLoadSession = (
     loadPayload: EffectAcpSchema.LoadSessionRequest,
   ): Effect.Effect<EffectAcpSchema.LoadSessionResponse, EffectAcpErrors.AcpError> =>
     sessionLoadSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        yield* checkBeforeDispatch;
         yield* Ref.set(sessionLoadGateRef, Option.some({ sessionId: loadPayload.sessionId }));
         yield* logRequest({ method: "session/load", payload: loadPayload, status: "started" });
         const response = yield* acp.agent.loadSession(loadPayload).pipe(
@@ -935,7 +949,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     );
 
   const initializeOnce = Effect.gen(function* () {
-    yield* checkBeforeDispatch;
     const initializePayload = {
       protocolVersion: 2,
       clientCapabilities: initializeClientCapabilities,
@@ -1098,7 +1111,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...additionalDirectories,
             mcpServers: sessionMcpServers(initializeResult),
           } satisfies EffectAcpSchema.ResumeSessionRequest;
-          yield* checkBeforeDispatch;
           sessionSetupResult = yield* runLoggedRequest(
             "session/resume",
             resumePayload,
@@ -1117,7 +1129,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           mcpServers: sessionMcpServers(initializeResult),
           ...additionalDirectories,
         } satisfies EffectAcpSchema.NewSessionRequest;
-        yield* checkBeforeDispatch;
         const created = yield* runLoggedRequest(
           "session/new",
           createPayload,
@@ -1379,14 +1390,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.NewSessionRequest;
-          return checkBeforeDispatch.pipe(
-            Effect.andThen(() =>
-              runLoggedRequest(
-                "session/new",
-                requestPayload,
-                acp.agent.createSession(requestPayload),
-              ),
-            ),
+          return runLoggedRequest(
+            "session/new",
+            requestPayload,
+            acp.agent.createSession(requestPayload),
           );
         }),
         Effect.flatMap((response) => adoptSession(response.sessionId, response)),
@@ -1413,14 +1420,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.ResumeSessionRequest;
-          return checkBeforeDispatch.pipe(
-            Effect.andThen(() =>
-              runLoggedRequest(
-                "session/resume",
-                requestPayload,
-                acp.agent.resumeSession(requestPayload),
-              ),
-            ),
+          return runLoggedRequest(
+            "session/resume",
+            requestPayload,
+            acp.agent.resumeSession(requestPayload),
           );
         }),
         Effect.flatMap((response) => adoptSession(sessionId, response)),
@@ -1435,14 +1438,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
             ...(meta === undefined ? {} : { _meta: meta }),
           } satisfies EffectAcpSchema.ForkSessionRequest;
-          return checkBeforeDispatch.pipe(
-            Effect.andThen(() =>
-              runLoggedRequest(
-                "session/fork",
-                requestPayload,
-                acp.agent.forkSession(requestPayload),
-              ),
-            ),
+          return runLoggedRequest(
+            "session/fork",
+            requestPayload,
+            acp.agent.forkSession(requestPayload),
           );
         }),
         Effect.flatMap((response) => adoptSession(response.sessionId, response)),
@@ -1565,13 +1564,16 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             promptDispatchSemaphore.withPermit(
               Effect.gen(function* () {
                 const started = yield* getStartedState;
-                yield* checkBeforeDispatch;
+                if (options.beforeDispatch) yield* options.beforeDispatch;
                 const requestPayload = {
                   sessionId: started.sessionId,
                   ...payload,
                 } satisfies EffectAcpSchema.PromptRequest;
                 const completed = yield* Deferred.make<void>();
                 const queued = yield* Deferred.make<void>();
+                const queuedSignals = promptOptions?.dispatched
+                  ? [queued, promptOptions.dispatched]
+                  : queued;
                 let active: AcpActivePrompt | undefined;
                 let exited = false;
                 const finishPrompt = Effect.suspend(() => {
@@ -1583,11 +1585,12 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 const fiber = yield* runLoggedRequest(
                   "session/prompt",
                   requestPayload,
-                  checkBeforeDispatch.pipe(
-                    Effect.andThen(() => acp.agent.prompt(requestPayload)),
-                    Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
-                    Effect.ensuring(Deferred.succeed(queued, undefined)),
-                  ),
+                  acp.agent
+                    .prompt(requestPayload)
+                    .pipe(
+                      Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queuedSignals),
+                      Effect.ensuring(Deferred.succeed(queued, undefined)),
+                    ),
                 ).pipe(Effect.ensuring(finishPrompt), Effect.forkIn(runtimeScope));
                 active = {
                   sessionId: started.sessionId,
@@ -1602,9 +1605,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                     next.add(registered);
                     return next;
                   });
-                }
-                if (promptOptions?.dispatched) {
-                  yield* Deferred.succeed(promptOptions.dispatched, undefined);
                 }
                 return active;
               }).pipe(notificationSemaphore.withPermit),
