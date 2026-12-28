@@ -53,13 +53,13 @@ Do not edit the generated PNG or ICO files directly.
 
 Android masks the central 72dp of a 108dp adaptive canvas, so the Icon Composer exports cannot be
 used directly: their rounded-square silhouette gets framed again and the wordmark is cropped. The
-Android artwork is instead rendered from the same Icon Composer SVG sources by
-`vp run icons:export:android`:
+Android foreground is instead rendered from `jeongu/masters/jeongu-icon-fg-1024.png`, and the
+backgrounds from the Icon Composer SVG sources, by `vp run icons:export:android`:
 
-- `apps/mobile/assets/android-icon-foreground.png` and `android-icon-mark.png`: the shared
-  transparent wordmark, sized to stay inside the safe zone for both the adaptive foreground and
-  Android's monochrome themed icon
+- `apps/mobile/assets/android-icon-foreground.png` and `android-icon-mark.png`: the
+  transparent JeonGu calligram, sized to stay inside the safe zone. The mark is the white version
+  without the seal, for Android's monochrome themed icon
 - `apps/mobile/assets/android-icon-background-dev.png` and `-nightly.png`: full-bleed variant
   artwork (blueprint grid and annotations; night sky and clouds). Production uses a solid color.
 
-Rerun the export after changing a layer SVG.
+Rerun the export after changing the foreground master or a background layer SVG.

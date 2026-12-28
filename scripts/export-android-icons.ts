@@ -16,6 +16,9 @@ type IconVariant = "dev" | "nightly" | "prod";
 const ADAPTIVE_CANVAS = 432;
 const TEXT = { x: 15.53, y: 37, width: 94.5, height: 57 };
 const WORDMARK_FRACTION = 0.48;
+const FOREGROUND_MASTER = "assets/jeongu/masters/jeongu-icon-fg-1024.png";
+const CALLIGRAM_FRACTION = 282 / 432;
+const MASTER_SEAL = { left: 630, top: 798, size: 99 };
 const COMPOSER_CANVAS_PT = 1024;
 const SVG_DENSITY = 300;
 const OUTPUT_DIRECTORY = "apps/mobile/assets";
@@ -75,14 +78,43 @@ const readLayerSource = Effect.fn("androidIcons.readLayerSource")(function* (
 const renderForeground = Effect.fn("androidIcons.renderForeground")(function* (
   repositoryRoot: string,
   size: number,
+  variant: "color" | "monochrome",
 ) {
-  const text = yield* readLayerSource(repositoryRoot, "prod", "text.svg");
-  const paths = text.match(/<path[^>]*\/>/g) ?? [];
-  return yield* rasterize(
-    "foreground",
-    canvasSvg(size, `<g transform="${wordmarkTransform(size)}">${paths.join("")}</g>`),
-    size,
-  );
+  const path = yield* Path.Path;
+  const calligramSize = Math.round(size * CALLIGRAM_FRACTION);
+  return yield* Effect.tryPromise({
+    try: async () => {
+      const calligram = sharp(path.join(repositoryRoot, FOREGROUND_MASTER));
+      // Themed icons tint by alpha, where the red seal would only be a blot beside the bulb.
+      const source =
+        variant === "color"
+          ? calligram
+          : sharp(
+              await calligram
+                .composite([
+                  {
+                    input: Buffer.from(
+                      `<svg xmlns="http://www.w3.org/2000/svg" width="${MASTER_SEAL.size}" height="${MASTER_SEAL.size}"><rect width="100%" height="100%"/></svg>`,
+                    ),
+                    left: MASTER_SEAL.left,
+                    top: MASTER_SEAL.top,
+                    blend: "dest-out",
+                  },
+                ])
+                .linear([0, 0, 0, 1], [255, 255, 255, 0])
+                .png()
+                .toBuffer(),
+            );
+      const left = Math.floor((size - calligramSize) / 2);
+      const right = size - calligramSize - left;
+      return await source
+        .resize(calligramSize, calligramSize)
+        .extend({ top: left, left, bottom: right, right, background: "#00000000" })
+        .png()
+        .toBuffer();
+    },
+    catch: (cause) => new AndroidIconRenderError({ layer: `foreground-${variant}`, cause }),
+  });
 });
 
 const renderDevelopmentBackground = Effect.fn("androidIcons.renderDevelopmentBackground")(
@@ -152,10 +184,15 @@ const exportAndroidIcons = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const repositoryRoot = path.resolve(import.meta.dirname, "..");
-  const wordmark = yield* renderForeground(repositoryRoot, ADAPTIVE_CANVAS);
   const outputs = [
-    ["android-icon-foreground.png", wordmark],
-    ["android-icon-mark.png", wordmark],
+    [
+      "android-icon-foreground.png",
+      yield* renderForeground(repositoryRoot, ADAPTIVE_CANVAS, "color"),
+    ],
+    [
+      "android-icon-mark.png",
+      yield* renderForeground(repositoryRoot, ADAPTIVE_CANVAS, "monochrome"),
+    ],
     [
       "android-icon-background-dev.png",
       yield* renderDevelopmentBackground(repositoryRoot, ADAPTIVE_CANVAS),
