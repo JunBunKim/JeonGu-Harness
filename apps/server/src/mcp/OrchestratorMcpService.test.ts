@@ -109,7 +109,12 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { localTaskPrompt, resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
+import {
+  asPlainReview,
+  localTaskPrompt,
+  resolveRuntimeMode,
+  taskPrompt,
+} from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
@@ -5053,6 +5058,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     it("keeps a leading slash command first when the task has a role", () => {
       const prompt = taskPrompt({ task: "/echo-probe alpha", role: "research" });
       assert.isTrue(prompt.startsWith("/echo-probe alpha"), JSON.stringify(prompt));
+    });
+
+    it("takes a task for a review when it offers a verdict, not when it names both words", () => {
+      const isReview = (task: string) => asPlainReview({ role: "general", task }) !== undefined;
+      for (const task of [
+        "Check my fix and return ACCEPT OR REJECT.",
+        "Give a clear final verdict (**ACCEPT** or **REJECT**).",
+        "Say **ACCEPT**/**REJECT**.",
+        "Return one of:\n- ACCEPT\n- REJECT",
+      ])
+        assert.isTrue(isReview(task), task);
+      assert.isFalse(isReview("Run the parser tests for ACCEPT and the CLI/API tests for REJECT."));
     });
 
     it("asks only a proposal review where the change works", () => {

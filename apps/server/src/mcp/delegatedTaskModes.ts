@@ -171,8 +171,13 @@ VERDICT: ACCEPT
 VERDICT: ACCEPT WITH CHANGES
 VERDICT: REJECT`;
 
-const VERDICT_CHOICE_RE =
-  /\bACCEPT\b[^.\n]{0,60}(?:\bor\b|[/|])[^.\n]{0,20}\bREJECT\b|\bREJECT\b[^.\n]{0,60}(?:\bor\b|[/|])[^.\n]{0,20}\bACCEPT\b/u;
+/** An "or" within the phrase, or a slash or bar that directly joins the two words. */
+const choiceOf = (first: string, second: string) =>
+  `\\b${first}\\b(?:[^.\\n]{0,60}\\b(?:or|Or|OR)\\b[^.\\n]{0,20}|[\\s*_\`"']{0,6}[/|][\\s*_\`"']{0,6})\\b${second}\\b`;
+const VERDICT_CHOICE_RE = new RegExp(
+  `${choiceOf("ACCEPT", "REJECT")}|${choiceOf("REJECT", "ACCEPT")}`,
+  "u",
+);
 
 /** Offers both answers as a choice or on lines of their own. Naming them, as in a test, does not. */
 const asksForVerdict = (task: string) =>
