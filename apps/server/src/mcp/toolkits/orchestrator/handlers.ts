@@ -2,7 +2,12 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
-import { followUpRefusal, remoteChildKey } from "../../../jeongu/reviewRounds.ts";
+import {
+  followUpRefusal,
+  isReviewTask,
+  remoteChildKey,
+  tasksByChild,
+} from "../../../jeongu/reviewRounds.ts";
 import { assertRolePolicyAllowsMcp } from "../../../jeongu/workflowRolePolicy.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -238,21 +243,21 @@ const handlers = {
           return yield* service.sendToThread(scope, input);
         }),
       // The reviewer's rounds are this thread's tasks, so the machine it runs on cannot check them.
-      ({ scope, threads }, { threadId, ...send }, environmentId) =>
+      ({ scope, threads }, { threadId }, environmentId) =>
         Effect.gen(function* () {
           const parentThreadId = scope.thread?.threadId;
           if (parentThreadId === undefined) return;
           const records = yield* threads
             .getThreadRecords(parentThreadId, ["subagents", "messages"], { messageRoles: ["user"] })
             .pipe(Effect.mapError(unavailable));
-          const problem = followUpRefusal(
-            parentThreadId,
-            records,
-            remoteChildKey({ environmentId, threadId }),
-            send.mode === "queue" || send.freshContext === true || send.outputSchema !== undefined,
-          );
-          if (problem !== undefined)
-            return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: problem });
+          const rounds =
+            tasksByChild(parentThreadId, records.subagents).get(
+              remoteChildKey({ environmentId, threadId }),
+            ) ?? [];
+          if (!rounds.some(isReviewTask)) return;
+          const message = followUpRefusal(parentThreadId, records.messages, rounds);
+          if (message !== undefined)
+            return yield* new OrchestratorMcpFailure({ code: "thread_not_sendable", message });
         }),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.

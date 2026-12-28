@@ -97,7 +97,6 @@ import {
 } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import { withoutGuestAttribution } from "./GuestShareDecider.ts";
-import { followUpRefusal } from "../jeongu/reviewRounds.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
@@ -369,15 +368,6 @@ export class ThreadManagementRunOutputRejectedError extends Schema.TaggedError<T
   }
 }
 
-export class ThreadManagementReviewerClosedError extends Schema.TaggedError<ThreadManagementReviewerClosedError>()(
-  "ThreadManagementReviewerClosedError",
-  { threadId: ThreadId, problem: Schema.String },
-) {
-  override get message(): string {
-    return this.problem;
-  }
-}
-
 export class ThreadManagementThreadNotInterruptibleError extends Schema.TaggedError<ThreadManagementThreadNotInterruptibleError>()(
   "ThreadManagementThreadNotInterruptibleError",
   {
@@ -496,7 +486,6 @@ export const ThreadManagementError = Schema.Union([
   ThreadManagementThreadArchivedError,
   ThreadManagementNoSteerableRunError,
   ThreadManagementRunOutputRejectedError,
-  ThreadManagementReviewerClosedError,
   ThreadManagementThreadNotInterruptibleError,
   ThreadManagementProjectionLoadError,
   ThreadManagementProjectThreadsListError,
@@ -1080,21 +1069,6 @@ const make = Effect.gen(function* () {
       return yield* new ThreadManagementThreadArchivedError({
         threadId: input.threadId,
       });
-    }
-    const { delegatedRole, parentThreadId } = target.thread.lineage;
-    if (input.createdBy === "agent" && delegatedRole === "review" && parentThreadId !== null) {
-      const records = yield* orchestrator.getThreadRecords(
-        parentThreadId,
-        ["subagents", "messages"],
-        { messageRoles: ["user"] },
-      );
-      const problem = followUpRefusal(parentThreadId, records, input.threadId, mode === "queue");
-      if (problem !== undefined && !(yield* hasReceipt(input.commandId))) {
-        return yield* new ThreadManagementReviewerClosedError({
-          threadId: input.threadId,
-          problem,
-        });
-      }
     }
     const schemaProblem =
       input.outputSchema === undefined ? null : outputRequestProblem(input.outputSchema, input);

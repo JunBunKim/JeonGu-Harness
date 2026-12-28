@@ -32,6 +32,7 @@ function dispatchWasNotAccepted(error: ProposalCardService.ProposalReplyError) {
     case "OrchestratorCommandPreviouslyRejectedError":
     case "OrchestratorCommandIdConflictError":
     case "OrchestratorSubagentThreadReadOnlyError":
+    case "OrchestratorReviewerClosedError":
     case "OrchestratorThreadMovedError":
     case "OrchestratorThreadAboveModeLimitError":
     case "OrchestratorProviderSelectionBusyError":

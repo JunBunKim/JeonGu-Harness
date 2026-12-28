@@ -375,7 +375,6 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
         `${error.message} Send with mode: "auto" or "queue" to start a new turn there.`,
       );
     case "ThreadManagementRunOutputRejectedError":
-    case "ThreadManagementReviewerClosedError":
       return failure("invalid_request", error.message);
     case "ThreadManagementThreadNotInterruptibleError":
       return failure("thread_not_interruptible", error.message);
@@ -4968,7 +4967,8 @@ const make = Effect.gen(function* () {
             isThreadManagementError(error)
               ? threadManagementFailure(error)
               : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-                  error._tag === "OrchestratorSubagentThreadReadOnlyError"
+                  error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
+                  error._tag === "OrchestratorReviewerClosedError"
                 ? failure("thread_not_sendable", error.message)
                 : failure(
                     "orchestration_error",

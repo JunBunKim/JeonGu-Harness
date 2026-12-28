@@ -764,24 +764,25 @@ it.effect("stops plain reviews after two rounds, whatever their role, until the 
       const verdict = "Check the file and return ACCEPT or REJECT.";
       const ask = (role: string, task = verdict) =>
         world.call(author, "delegate_task", { role, task });
-      const send = (threadId: ThreadId, mode: string) =>
-        world.call(author, "t3_thread_send", { threadId, mode, message: "Check it again." });
+      const send = (threadId: ThreadId, extra: Record<string, unknown> = {}) =>
+        world.call(author, "t3_thread_send", { threadId, message: "Check it again.", ...extra });
       const closed = "a message cannot start it again";
 
       const first = yield* world.reviewerOf(yield* ask("general"));
       const { thread } = yield* world.orchestrator.getThreadProjection(first);
       assert.equal(thread.lineage.delegatedRole, "review");
       yield* world.answer(first, "A guard is missing.\n\nVERDICT: REJECT");
-      const second = yield* world.reviewerOf(yield* ask("review", "Check the file again."));
+      const second = yield* world.reviewerOf(yield* ask("review", "/check the file again."));
       const limit = "Take the open findings to the user";
       assert.include(world.refusalOf(yield* ask("research")), limit);
-      assert.include(world.refusalOf(yield* send(first, "auto")), closed);
-      assert.include(world.refusalOf(yield* send(second, "queue")), "still working");
+      assert.include(world.refusalOf(yield* send(first)), closed);
+      for (const startsTurn of [{ mode: "queue" }, { freshContext: true }])
+        assert.include(world.refusalOf(yield* send(second, startsTurn)), "still working");
       yield* world.answer(second, "Still missing.\n\nVERDICT: ACCEPT WITH CHANGES");
 
       for (const role of ["general", "review", "research"])
         assert.include(world.refusalOf(yield* ask(role)), limit);
-      assert.include(world.refusalOf(yield* send(second, "auto")), closed);
+      assert.include(world.refusalOf(yield* send(second)), closed);
       world.succeed(yield* ask("implementation", "Make the gate print ACCEPT or REJECT."));
       world.succeed(yield* ask("general", "Summarize the file."));
 
@@ -797,7 +798,9 @@ it.effect("stops plain reviews after two rounds, whatever their role, until the 
         ...byUser,
       });
       world.succeed(yield* ask("general"));
-      world.succeed(yield* send(second, "auto"));
+      yield* world.reviewerOf(yield* send(second));
+      yield* world.answer(second, "Nothing changed.");
+      assert.include(world.refusalOf(yield* ask("general")), limit);
     }),
   ),
 );

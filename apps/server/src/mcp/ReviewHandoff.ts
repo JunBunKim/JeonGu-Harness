@@ -312,10 +312,10 @@ const make = Effect.gen(function* () {
     }),
     admitPlain: ({ threadId, reviewThreadId }) => {
       const check = Effect.gen(function* () {
-        const records = yield* threads
+        const { subagents, messages } = yield* threads
           .getThreadRecords(threadId, ["subagents", "messages"], { messageRoles: ["user"] })
           .pipe(Effect.mapError(unavailable));
-        const refusal = plainReviewRefusal(threadId, records, reviewThreadId);
+        const refusal = plainReviewRefusal(threadId, messages, subagents, reviewThreadId);
         if (refusal !== undefined) return yield* refuse(refusal);
       });
       return (dispatch) => onePlainAtATime.withPermits(1)(Effect.andThen(check, dispatch));
