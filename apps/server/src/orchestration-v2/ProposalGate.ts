@@ -1134,7 +1134,12 @@ const turnReviewRecords = Effect.fn("ProposalGate.turnReviewRecords")(function* 
   return yield* reviewRecordsFor(
     sql,
     children
-      .filter((child) => BRIEF_HASH.test(reviewIdentityText(String(child.brief ?? ""))))
+      .filter((child) => {
+        const brief = String(child.brief ?? "");
+        return SERVER_BRIEF_HEADER_RE.test(normalizeText(brief))
+          ? extractProposalShas(brief).length > 0
+          : BRIEF_HASH.test(brief);
+      })
       .map((child) => String(child.thread_id)),
   );
 });

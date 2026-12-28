@@ -895,6 +895,10 @@ describe("turnReviewStatus", () => {
       const diff = `+PROPOSAL_SHA256: ${HASH_B}\nPROPOSAL_SHA256: ${HASH_B}\nPACKET_SHA256: ${HASH_B}`;
       const header = `PROPOSAL_SHA256: ${sha}\nPROPOSAL_PATH: C:/x.md`;
       yield* parent;
+      // A Git review whose BASE_RECORD cites a proposal hash must not earn a proposal-review badge.
+      const gitBase = serverBrief(`WORKTREE: C:/repo\nBASE_RECORD: PROPOSAL_SHA256: ${HASH_A}`);
+      yield* child({ id: "git-base", created: 9, brief: gitBase, reply: "VERDICT: ACCEPT" });
+      assert.deepStrictEqual(yield* status, { state: "none", families: [], reviewThreadIds: [] });
       const real = yield* child({
         id: "real",
         created: 10,
