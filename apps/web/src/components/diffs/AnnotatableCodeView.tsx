@@ -172,8 +172,7 @@ interface AnnotatableCodeViewProps {
   pendingFiles: ReadonlyArray<FileDiffMetadata>;
   sectionId: string;
   sectionTitle: string;
-  /** Null on a page without a composer: the diff then shows no comments and takes none. */
-  composerDraftTarget: ScopedThreadRef | DraftId | null;
+  composerDraftTarget: ScopedThreadRef | DraftId;
   options: StyledDiffCodeViewOptions<DiffCommentAnnotationGroup>;
   viewerRef?: Ref<AnnotatableCodeViewHandle>;
   onScroll?: CodeViewProps<DiffCommentAnnotationGroup, undefined>["onScroll"];
@@ -223,10 +222,7 @@ export function AnnotatableCodeView({
   const removeReviewComment = useComposerDraftStore((store) => store.removeReviewComment);
   const setReviewComments = useComposerDraftStore((store) => store.setReviewComments);
   const reviewComments = useComposerDraftStore(
-    (store) =>
-      (composerDraftTarget === null
-        ? null
-        : store.getComposerDraft(composerDraftTarget)?.reviewComments) ?? EMPTY_REVIEW_COMMENTS,
+    (store) => store.getComposerDraft(composerDraftTarget)?.reviewComments ?? EMPTY_REVIEW_COMMENTS,
   );
   const [selectedLines, setSelectedLines] = useState<{
     id: string;
@@ -278,7 +274,7 @@ export function AnnotatableCodeView({
   }
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queued comments live in the composer draft store; a refreshed diff moves the lines they quote, so their label and excerpt follow
   useEffect(() => {
-    if (composerDraftTarget === null || reviewComments.length === 0) return;
+    if (reviewComments.length === 0) return;
     let hasSectionDiffComment = false;
     for (const comment of reviewComments) {
       if (comment.sectionId === sectionId && (comment.fenceLanguage ?? "diff") === "diff") {
@@ -383,14 +379,14 @@ export function AnnotatableCodeView({
     if (draft?.comment.id === entryId) {
       draftTextStore.clear(entryId);
       setDraft(null);
-    } else if (composerDraftTarget !== null) {
+    } else {
       removeReviewComment(composerDraftTarget, entryId);
     }
   };
   const removeEntryStable = useStableCallback(removeEntry);
 
   const submitEntry = (entryId: string, text: string) => {
-    if (composerDraftTarget === null || draft?.comment.id !== entryId) return;
+    if (draft?.comment.id !== entryId) return;
     draftTextStore.clear(entryId);
     addReviewComment(composerDraftTarget, { ...draft.comment, text: text.trim() });
     setSelectedLines(null);
@@ -425,9 +421,6 @@ export function AnnotatableCodeView({
     });
   };
 
-  // Line selection only picks the lines of a comment, so it goes with the gutter button.
-  const canStartComment = composerDraftTarget !== null && draft === null;
-
   return (
     <StyledDiffCodeView<DiffCommentAnnotationGroup>
       key={codeViewKey}
@@ -447,8 +440,8 @@ export function AnnotatableCodeView({
       onSelectedLinesChange={setSelectedLines}
       options={{
         ...options,
-        enableGutterUtility: canStartComment,
-        enableLineSelection: canStartComment,
+        enableGutterUtility: draft === null,
+        enableLineSelection: draft === null,
         onGutterUtilityClick: beginComment,
         onItemCollapsedChange: (_item, nextItem) =>
           onFileCollapsedChange(nextItem.id, nextItem.collapsed === true),

@@ -1,4 +1,3 @@
-import { RegistryContext } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Cause from "effect/Cause";
@@ -25,7 +24,6 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import * as FileState from "../files/projectFilesQueryState";
 import { WorkflowInbox } from "./WorkflowInbox";
-import { reviewReviseRequestAtom } from "./reviewCard.logic";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
 
 const environmentId = EnvironmentId.make("laptop");
@@ -708,60 +706,6 @@ describe("WorkflowInbox", () => {
     FileState.confirmProjectFileQueryData(environmentId, "C:/workspace/demo", b, "dirty");
   });
 
-  it("adds a check picked in the Bots panel to that review's note, never to its replacement", async () => {
-    setup();
-    await using _ = await desktop();
-    const review = reviewQ("revise-run", "a.md", true);
-    const items = [{ id: "c1", label: "Caption" }];
-    const n = vi.fn();
-    const open = (label: string) => {
-      const check = { label, targetItemId: "c1" };
-      const request = { environmentId, question: review, check, items };
-      appAtomRegistry.set(reviewReviseRequestAtom, request);
-      return render(
-        <RegistryContext value={appAtomRegistry}>
-          <WorkflowInbox
-            environmentId={environmentId}
-            scope="needs-you"
-            selectedRunId="revise-run"
-            runOpen={false}
-            shownTab={null}
-            onOpenRunDetail={n}
-            onCloseRunDetail={n}
-            onOpenRun={n}
-            onOpenReference={n}
-            onCloseLinked={n}
-            onOpenThread={n}
-            onOpenDefinitions={n}
-          />
-        </RegistryContext>,
-      );
-    };
-    const runs = [run("revise-run", "Carousel")];
-    // The run's first question is another one.
-    state.snapshot = { workflows: [], runs, questions: [question("revise-run", 1), review] };
-    const note = browserPage.getByRole("textbox", { name: "Reason for Approve carousel" });
-    {
-      await using _screen = await open("C");
-      await expect.element(note).toHaveValue("Revise (C · Caption):");
-      await userEvent.type(note, " keep the blue");
-    }
-    const both = "Revise (C · Caption): keep the blue\nRevise (D · Caption):";
-    {
-      await using _screen = await open("D");
-      await expect.element(note).toHaveValue(both);
-    }
-    state.snapshot = {
-      workflows: [],
-      runs,
-      questions: [reviewQ("revise-run", "a.md", true, "rev-2")],
-    };
-    await using screen = await open("E");
-    await expect.element(screen.getByText(/has closed or changed/)).toBeVisible();
-    await expect.element(note).toHaveValue("");
-    expect(state.commands).toEqual([]);
-  });
-
   it("composes Before/After compare, shared-path item identity, and marker seek rail in ReviewItemPreview", async () => {
     setup();
     await using _ = await desktop();
@@ -859,7 +803,6 @@ describe("WorkflowInbox", () => {
     return function Harness(p: {
       id: string | null;
       scope?: "needs-you" | "all";
-      workspaceRoot?: string;
       initTab?: WorkflowPaneTab | null;
       tick?: number;
     }) {
@@ -869,7 +812,6 @@ describe("WorkflowInbox", () => {
         <WorkflowInbox
           environmentId={environmentId}
           scope={p.scope ?? "needs-you"}
-          {...(p.workspaceRoot && { workspaceRoot: p.workspaceRoot })}
           runOpen={runOpen}
           onOpenRunDetail={() => setRunOpen(true)}
           onCloseRunDetail={() => setRunOpen(false)}
@@ -1115,58 +1057,6 @@ describe("WorkflowInbox", () => {
     state.snapshot = { ...state.snapshot, questions: [{ ...q }] };
     await screen.rerender(<Harness id={null} tick={1} />);
     await expect.element(screen.getByText("Current")).toBeVisible();
-  });
-
-  it("scopes project and room rows while observing reviews outside the workspace", async () => {
-    setup();
-    await using _ = await desktop();
-    const Harness = mkSnHarness();
-    const root = REV.projectRoot;
-    const q = checked("hidden.md");
-    const runs = [
-      { ...run("a", "Alpha"), tags: ["project:C:\\WORKSPACE\\Demo\\"] },
-      { ...run("b", "Beta"), tags: [`room:${root}`] },
-      { ...run(q.runId, "Foreign"), tags: [`project:${root}2`] },
-    ];
-    state.snapshot = { workflows: [], runs, questions: [question("a", 0), question("b", 1), q] };
-    await using screen = await render(<Harness id={null} workspaceRoot={root} />);
-    await expect.element(screen.getByText("2 waiting")).toBeVisible();
-    await expect.element(screen.getByRole("option", { name: /Alpha/ })).toBeVisible();
-    await expect.element(screen.getByRole("option", { name: /Beta/ })).toBeVisible();
-    // Outside the skew window, only an existing observation can detect this save.
-    save(q.runId, Date.parse(at(0)));
-    await screen.rerender(<Harness id={q.runId} workspaceRoot={root} scope="all" />);
-    await expect.element(screen.getByText("This run belongs to another workspace.")).toBeVisible();
-    await expect.element(screen.getByText(/Foreign/)).not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "Back to the runs" }).click();
-    await expect.element(screen.getByRole("option", { name: /Alpha/ })).toBeVisible();
-    await expect.element(screen.getByRole("option", { name: /Foreign/ })).not.toBeInTheDocument();
-    await screen.rerender(<Harness id={null} workspaceRoot={root + "2"} />);
-    await expect.element(screen.getByText("Coverage unknown")).toBeVisible();
-  });
-
-  it("keeps unresolved snoozes in the workspace tray until retry confirms foreign tags", async () => {
-    setup();
-    await using _ = await desktop();
-    const Harness = mkSnHarness();
-    const snoozedWorkflowQuestions = { [`laptop:old:triage:${at(1)}`]: at(2) };
-    await updateClientSettings({ snoozedWorkflowQuestions, restoredWorkflowRuns: {} });
-    state.snapshot = { workflows: [], runs: [], questions: [] };
-    state.pendingRunId = "old";
-    await using screen = await render(<Harness id={null} workspaceRoot={REV.projectRoot} />);
-    await screen.getByRole("button", { name: /Snoozed \(1\)/ }).click();
-    await expect.element(screen.getByText(/Loading old/)).toBeVisible();
-    await expect.element(screen.getByText("0 waiting")).toBeVisible();
-    state.pendingRunId = null;
-    state.lookupError = "offline";
-    syncRuns();
-    const retry = screen.getByRole("button", { name: "Retry old" });
-    await expect.element(retry).toBeVisible();
-    const foreign = { ...run("old", "Remote"), tags: ["room:/other"] };
-    state.unlisted.old = { run: foreign, questions: [question("old", 1)] };
-    await retry.click();
-    await expect.element(screen.getByText(/Snoozed/)).not.toBeInTheDocument();
-    await updateClientSettings({ snoozedWorkflowQuestions: {} });
   });
 
   it("waits for an unlisted run refetch even when it reuses the question", async () => {

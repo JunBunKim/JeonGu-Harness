@@ -48,7 +48,6 @@ import { observeIntersection } from "../lib/observeIntersection";
 import { deadlineAfter, deadlineStore, type ClockStore } from "@t3tools/client-runtime/clock";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { legacyProjectCwdPreferenceKey } from "../uiStateStore";
-import type { CapturedBotCheckout } from "./jeongu/botCheckout";
 import { isElectron } from "../env";
 import { shouldShowThreadJumpHintsForModifiers } from "../keybindings";
 import { isTerminalFocused, subscribeToTerminalFocusChanges } from "../lib/terminalFocus";
@@ -56,12 +55,7 @@ import { isPreviewFocused } from "../lib/previewFocus";
 import { isModelPickerOpen, subscribeToModelPickerVisibility } from "../modelPickerVisibility";
 import { shortcutModifierStore } from "../shortcutModifierState";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import {
-  isRightPanelOpen,
-  selectActiveRightPanel,
-  shownInCodeThread,
-  useRightPanelStore,
-} from "../rightPanelStore";
+import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import {
   isRecentThreadSwitcherOpen,
   subscribeToRecentThreadSwitcherOpen,
@@ -956,12 +950,9 @@ export function threadShortcutContext(routeThreadRef: ScopedThreadRef | null) {
       ).terminalOpen,
     previewFocus: isPreviewFocused(),
     previewOpen:
-      selectActiveRightPanel(
-        useRightPanelStore.getState().byThreadKey,
-        routeThreadRef,
-        shownInCodeThread,
-      ) === "preview",
-    rightPanelOpen: isRightPanelOpen(routeThreadRef, shownInCodeThread),
+      selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, routeThreadRef) ===
+      "preview",
+    rightPanelOpen: isRightPanelOpen(routeThreadRef),
     modelPickerOpen: isModelPickerOpen(),
     isWeb: !isElectron,
     isDesktop: isElectron,
@@ -1563,8 +1554,6 @@ export interface ThreadGroupDestination {
   readonly projectLabel: string;
   /** The machine's name, when the destinations are on more than one machine. */
   readonly environmentLabel: string | null;
-  /** The Bot checkout this was when the menu opened, checked again before a thread starts there. */
-  readonly botCheckout?: CapturedBotCheckout;
 }
 
 /**

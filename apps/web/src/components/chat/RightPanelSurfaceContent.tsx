@@ -11,7 +11,7 @@ import type {
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { lazy, type ReactNode, Suspense, useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
@@ -21,7 +21,6 @@ import { trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
 import { lazyPanel } from "../../lib/lazyPanel";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import {
-  type BotPanelTab,
   type FileTabMode,
   type RightPanelSurface,
   useRightPanelStore,
@@ -91,24 +90,23 @@ interface RightPanelSurfaceContentProps {
   readonly serverThreadRef: ScopedThreadRef | null;
   readonly environmentId: EnvironmentId;
   readonly visible: boolean;
-  /** Null on a page without a composer, which hides every control that writes to one. */
-  readonly composerDraftTarget: ScopedThreadRef | DraftId | null;
+  readonly composerDraftTarget: ScopedThreadRef | DraftId;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly previewScripts: ReadonlyArray<ProjectScript> | undefined;
   readonly workspaceMutationId: string | null;
   /** What the diff is read under, as the Changes totals are; see `useWorkspaceRevision`. */
   readonly workspaceRevision: string | null;
   readonly getShortcutContext: () => ShortcutMatchContext;
-  readonly onSendAnnotation?:
-    | ((annotation: PreviewAnnotationPayload, image: ComposerImageAttachment | null) => void)
-    | undefined;
+  readonly onSendAnnotation: (
+    annotation: PreviewAnnotationPayload,
+    image: ComposerImageAttachment | null,
+  ) => void;
   readonly onCloseSurface: (surface: RightPanelSurface) => void;
   readonly terminal: RightPanelTerminalProps;
   readonly pullRequest: RightPanelPullRequestProps;
   readonly issuesSupported: boolean;
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
-  readonly renderBotTab?: ((tab: BotPanelTab) => ReactNode) | undefined;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
@@ -267,7 +265,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
             tabId={surface.resourceId}
             configuredUrls={getConfiguredPreviewUrls(props.previewScripts)}
             visible={visible}
-            {...(props.onSendAnnotation ? { onSendAnnotation: props.onSendAnnotation } : {})}
+            onSendAnnotation={props.onSendAnnotation}
           />
         </Suspense>
       );
@@ -350,9 +348,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
               },
               surface,
             )}
-            {...(props.composerDraftTarget === null
-              ? {}
-              : { composerDraftTarget: props.composerDraftTarget })}
+            composerDraftTarget={props.composerDraftTarget}
             onBack={pullRequest.onBack}
           />
         </Suspense>
@@ -467,8 +463,6 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           />
         </Suspense>
       );
-    case "bot":
-      return props.renderBotTab?.(surface.tab) ?? null;
     case "files":
     case "file":
       return null;

@@ -39,7 +39,9 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { I18nProvider } from "../i18n/I18nProvider";
 import {
   readEnvironmentServerConfigLoaded,
+  readEnvironmentThreadGroupsEnabled,
   readThreadShell,
+  readThreadShells,
   useProjects,
   useQuietThreadShells,
   useServerConfigEnvironmentIds,
@@ -58,10 +60,12 @@ import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
 import type { Project } from "../types";
+import { THREAD_CONTEXT_DROP_EVENT } from "./chat/threadContextDrag";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
+import { ThreadGroupDialogHost } from "./ThreadGroupDialog";
 import { SidebarProvider } from "./ui/sidebar";
 
 vi.mock(import("../state/olderSettledShelf"), async (original) => {
@@ -334,11 +338,7 @@ it("keeps an embedded sidebar in its own project and leaves the project filter a
     <SidebarProvider>
       <Sidebar
         routeReveal={{ observedKey: null, pendingKey: null }}
-        embeddedProjectScope={{
-          projectKey: key,
-          // The open checkout, or none once the project is gone.
-          newThreadTarget: key === projectKey ? scopeProjectRef(own.environmentId, own.id) : null,
-        }}
+        embeddedProjectScope={{ projectKey: key }}
       />
     </SidebarProvider>
   );
@@ -356,9 +356,7 @@ it("keeps an embedded sidebar in its own project and leaves the project filter a
   await userEvent.click(screen.getByRole("button", { name: "New thread", exact: true }), {
     modifiers: ["Shift"],
   });
-  expect(startThread).toHaveBeenCalledExactlyOnceWith(scopeProjectRef(own.environmentId, own.id), {
-    scope: projectKey,
-  });
+  expect(startThread).toHaveBeenCalledExactlyOnceWith(scopeProjectRef(own.environmentId, own.id));
   await act(() => (thread(0).element() as HTMLElement).click());
   await vi.waitFor(() =>
     expect(screen.router!.state.location.search).toEqual({ scope: projectKey }),
@@ -366,6 +364,9 @@ it("keeps an embedded sidebar in its own project and leaves the project filter a
 
   await screen.rerender(sidebar("local:/projects/gone"));
   for (const index of [0, 1, 2, 3]) await expect.element(thread(index)).not.toBeInTheDocument();
+  // A project that is gone starts nothing, instead of a thread in the open one's project.
+  await screen.getByRole("button", { name: "New thread", exact: true }).click();
+  expect(startThread).toHaveBeenCalledOnce();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).toBe(classicScope);
 });
 
@@ -1869,6 +1870,7 @@ describe("sidebar drag during activity", () => {
     boringSidebarEnabled: boolean,
     projects: Project[],
     threads: readonly EnvironmentThreadShell[],
+    chosenProjectKey?: string,
   ) {
     await using resources = new AsyncDisposableStack();
     const stack = resources.use(new DisposableStack());
@@ -1886,12 +1888,12 @@ describe("sidebar drag during activity", () => {
     window.localStorage.setItem("t3code:sidebar:working-expanded", "false");
     stack.defer(() => window.localStorage.removeItem("t3code:sidebar:working-expanded"));
     const write = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
-    const env = EnvironmentId.make("local");
+    const envs = projects.map((each) => each.environmentId);
     vi.mocked(useProjects).mockReturnValue(projects);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
-    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([env]));
-    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([env]);
-    vi.mocked(useEnvironmentsWithScope).mockReturnValue(new Set([env]));
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set(envs));
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue(envs);
+    vi.mocked(useEnvironmentsWithScope).mockReturnValue(new Set(envs));
     vi.mocked(useEnvironmentScope).mockReturnValue(true);
     vi.mocked(readEnvironmentScope).mockReturnValue(true);
     vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
@@ -1915,7 +1917,11 @@ describe("sidebar drag during activity", () => {
     });
     const sidebar = () => (
       <SidebarProvider>
-        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        <Sidebar
+          routeReveal={{ observedKey: null, pendingKey: null }}
+          {...(chosenProjectKey ? { embeddedProjectScope: { projectKey: chosenProjectKey } } : {})}
+        />
+        <ThreadGroupDialogHost />
       </SidebarProvider>
     );
     const screen = resources.use(await render(sidebar()));
@@ -2110,6 +2116,114 @@ describe("sidebar drag during activity", () => {
     expect(listed()).toBe("w a9 a8 a7 a6 a5 a4");
     await drag("dragend");
     await expect.poll(listed).toBe("w hidden a9 a8 a7 a6 a5");
+  });
+
+  describe("with a project chosen on the bar", () => {
+    const web = { ...project("web"), environmentId: EnvironmentId.make("remote") };
+    const group = { id: "shared", name: "Shared" };
+    const shared = { group, pinnedAt: "2026-02-01T00:00:00.000Z" };
+    const mine = { ...idle("mine", 9), ...shared };
+    const theirs = { ...idle("theirs", 8, web.id), environmentId: web.environmentId, ...shared };
+    const openMenu = () => page.getByRole("button", { name: "Group actions for Shared" }).click();
+    const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+
+    it("starts a group's new thread in that project or nowhere", async () => {
+      const start = vi.fn().mockResolvedValue(null);
+      using stack = new DisposableStack();
+      vi.mocked(useHandleNewThread).mockReturnValue({
+        activeDraftThread: null,
+        activeThread: null,
+        defaultProjectRef: null,
+        defaultProjectFallbackReady: true,
+        handleNewThread: start,
+        routeDraftId: null,
+        routeThreadRef: null,
+      });
+      vi.mocked(readEnvironmentThreadGroupsEnabled).mockReturnValue(true);
+      stack.defer(() => vi.mocked(useHandleNewThread).mockRestore());
+      stack.defer(() => vi.mocked(readEnvironmentThreadGroupsEnabled).mockRestore());
+      await using _sidebar = await openSidebar(
+        false,
+        [app, web],
+        [mine, theirs],
+        "local:/projects/app",
+      );
+      // Only the other project's computer lets this client start threads.
+      vi.mocked(readEnvironmentScope).mockImplementation((id) => id === web.environmentId);
+      await openMenu();
+      await expect.element(item("New thread in group")).toBeDisabled();
+      await userEvent.keyboard("{Escape}");
+
+      vi.mocked(readEnvironmentScope).mockReturnValue(true);
+      await openMenu();
+      await item("New thread in group").click();
+      expect(start).toHaveBeenCalledExactlyOnceWith(scopeProjectRef(app.environmentId, app.id), {
+        group,
+      });
+    });
+
+    it("unpins and ungroups only that project's threads of a group", async () => {
+      using stack = new DisposableStack();
+      vi.mocked(readThreadShells).mockReturnValue([mine, theirs]);
+      stack.defer(() => vi.mocked(readThreadShells).mockRestore());
+      await using sidebar = await openSidebar(
+        false,
+        [app, web],
+        [mine, theirs],
+        "local:/projects/app",
+      );
+      await openMenu();
+      await item("Unpin group").click();
+      await openMenu();
+      await item("Ungroup threads").click();
+      const confirm = page.getByRole("button", { name: "Ungroup threads", exact: true });
+      await act(() => (confirm.element() as HTMLElement).click());
+      const written = () =>
+        sidebar.write.mock.calls.map(([call]) => ({
+          thread: call.input.threadId,
+          ungrouped: call.input.group === null,
+        }));
+      await expect.poll(() => written().some((call) => call.ungrouped)).toBe(true);
+      expect(written()).toEqual([
+        { thread: "mine", ungrouped: false },
+        { thread: "mine", ungrouped: true },
+      ]);
+    });
+
+    it("drags only the listed threads of a selection into the message box", async () => {
+      const [first, second] = [idle("first", 9), idle("second", 8)];
+      using stack = new DisposableStack();
+      const composer = document.createElement("div");
+      Object.assign(composer.style, { position: "fixed", inset: "0 0 0 900px", zIndex: "99" });
+      composer.setAttribute("data-thread-context-drop", "true");
+      document.body.append(composer);
+      stack.defer(() => composer.remove());
+      const dropped: string[] = [];
+      composer.addEventListener(THREAD_CONTEXT_DROP_EVENT, (event) => {
+        const refs = (event as CustomEvent<ReadonlyArray<ScopedThreadRef>>).detail;
+        dropped.push(...refs.map((ref) => ref.threadId));
+      });
+      await using sidebar = await openSidebar(
+        false,
+        [app, web],
+        [first, second, theirs],
+        "local:/projects/app",
+      );
+      stack.defer(() => useThreadSelectionStore.getState().clearSelection());
+      await act(() =>
+        useThreadSelectionStore.setState({
+          selectedThreadKeys: new Set(["remote:theirs", "local:first", "local:second"]),
+        }),
+      );
+      sidebar.screen.container.style.width = "300px";
+      const at = sidebar.middleOf("first");
+      const row = sidebar.screen.container.querySelector('[data-sidebar-row="local:first"]')!;
+      await sidebar.pointer("pointerdown", at, row);
+      await sidebar.pointer("pointermove", { ...at, clientY: at.clientY + 10 });
+      await sidebar.pointer("pointermove", { clientX: 1000, clientY: 300 });
+      await sidebar.pointer("pointerup", { clientX: 1000, clientY: 300 });
+      expect(dropped).toEqual(["first", "second"]);
+    });
   });
 });
 

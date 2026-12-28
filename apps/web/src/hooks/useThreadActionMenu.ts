@@ -64,10 +64,6 @@ import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
-import {
-  captureAddressBotCheckout,
-  isCapturedBotCheckoutUsable,
-} from "../components/jeongu/botCheckout";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
 function failureToast(title: string, error: unknown, m: M) {
@@ -137,10 +133,6 @@ export function useThreadActionMenu(input: {
     if (threadRef === null) return null;
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
-    const botCheckout = captureAddressBotCheckout(
-      router,
-      scopeProjectRef(thread.environmentId, thread.projectId),
-    );
     const now = new Date();
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
     const supports = {
@@ -212,7 +204,7 @@ export function useThreadActionMenu(input: {
                 threadRef.environmentId,
                 m,
               );
-        if (!preset || snoozeAndAdvance(threadRef, preset, botCheckout)) return;
+        if (!preset || snoozeAndAdvance(threadRef, preset)) return;
         const result = await snoozeThread(threadRef, preset.snoozedUntil);
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
           failureToast(m(msg("Failed to snooze thread")), squashAtomCommandFailure(result), m);
@@ -279,10 +271,8 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "new-thread-on-branch": {
-          if (botCheckout && !isCapturedBotCheckoutUsable(botCheckout)) return;
           const result = await settlePromise(() =>
             handleNewThread(scopeProjectRef(threadRef.environmentId, thread.projectId), {
-              ...(botCheckout ? { scope: botCheckout.projectKey } : {}),
               branch: thread.branch,
               worktreePath: thread.worktreePath,
               envMode: thread.worktreePath ? "worktree" : "local",
@@ -295,7 +285,7 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "settle":
-          if (settleAndAdvance(threadRef, botCheckout)) return;
+          if (settleAndAdvance(threadRef)) return;
           await reportFailure(m(msg("Failed to settle thread")), () => settleThread(threadRef));
           return;
         case "unsettle":
@@ -407,7 +397,6 @@ export function useThreadActionMenu(input: {
             onArchived: () => {
               didArchive = true;
             },
-            botCheckout,
           });
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             failureToast(
@@ -433,7 +422,7 @@ export function useThreadActionMenu(input: {
             );
             if (confirmed._tag === "Failure" || !confirmed.value) return;
           }
-          const deleted = await deleteThread(threadRef, { botCheckout });
+          const deleted = await deleteThread(threadRef);
           if (
             deleted._tag === "Failure" &&
             !isAtomCommandInterrupted(deleted) &&

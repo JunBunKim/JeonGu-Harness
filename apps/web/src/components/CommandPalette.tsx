@@ -172,8 +172,8 @@ import {
   threadHasStarted,
 } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
-import { readBotNewThreadTarget, readMovedDraftSearch } from "./jeongu/botCheckout";
-import { useActiveScope } from "./jeongu/JeonGuScopeRail";
+import { useChosenProject } from "./jeongu/useProjectScope";
+import { resolveScopedNewThreadProjectRef } from "./Sidebar.logic";
 import {
   appendBrowsePathSegment,
   findProjectByPath,
@@ -200,7 +200,6 @@ import {
   PULL_REQUESTS_PANEL_REF,
   selectActiveRightPanel,
   useRightPanelStore,
-  shownInCodeThread,
 } from "../rightPanelStore";
 import { getLatestThreadForProject, sortThreads } from "@t3tools/client-runtime/state/thread-sort";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
@@ -494,7 +493,7 @@ function OpenCommandPaletteDialog(props: {
   const router = useRouter();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const activeScope = useActiveScope();
+  const chosenProject = useChosenProject();
   const { openChildSearch, setOpen } = props;
   const { environments } = useEnvironments();
   const setEnvironmentPinned = useSetEnvironmentPinned();
@@ -736,39 +735,24 @@ function OpenCommandPaletteDialog(props: {
       },
     };
   };
-  const readAddedProjectSearch = (project: EnvironmentProject | null) =>
-    addProjectDraftId === null || project === null
-      ? undefined
-      : readMovedDraftSearch(
-          router,
-          addProjectDraftId,
-          project,
-          isScratchProject(project, scratchWorkspaceRootFor(project.environmentId)),
-        );
   const moveDraftToAddedProject = async (
     project: EnvironmentProject,
     pathnameAtSubmit: string,
   ): Promise<boolean> => {
-    if (addProjectDraftId === null) return false;
-    const search = readAddedProjectSearch(project) ?? {};
-    if (!moveDraftToProject(addProjectDraftId, project, search.scope)) return false;
+    if (addProjectDraftId === null || !moveDraftToProject(addProjectDraftId, project)) {
+      return false;
+    }
     if (router.latestLocation.pathname === pathnameAtSubmit) {
-      await navigate({ to: "/draft/$draftId", params: { draftId: addProjectDraftId }, search });
+      await navigate({ to: "/draft/$draftId", params: { draftId: addProjectDraftId } });
     }
     return true;
   };
-  const openProjectNewThread = (
-    projectRef: ScopedProjectRef,
-    project: EnvironmentProject | null,
-  ) => {
+  const openProjectNewThread = (projectRef: ScopedProjectRef) => {
     const group =
       addProjectDraftId === null
         ? undefined
         : useComposerDraftStore.getState().getDraftSession(addProjectDraftId)?.group;
-    const search = readAddedProjectSearch(project);
-    return group || search
-      ? handleNewThread(projectRef, { ...(group ? { group } : {}), ...search })
-      : handleNewThread(projectRef);
+    return group ? handleNewThread(projectRef, { group }) : handleNewThread(projectRef);
   };
   const openSyncedProject = async (
     projectRef: ScopedProjectRef,
@@ -778,7 +762,7 @@ function OpenCommandPaletteDialog(props: {
     if (!projectOpen.isCurrent()) return;
     if (project !== null && (await moveDraftToAddedProject(project, projectOpen.pathname))) return;
     if (router.latestLocation.pathname === projectOpen.pathname) {
-      await openProjectNewThread(projectRef, project);
+      await openProjectNewThread(projectRef);
     }
   };
   const openAddedProject = async (
@@ -984,9 +968,7 @@ function OpenCommandPaletteDialog(props: {
       ? scopeThreadRef(activeDraftThread.environmentId, activeDraftThread.threadId)
       : null;
   const activeThreadPreviewOpen = useRightPanelStore(
-    (state) =>
-      selectActiveRightPanel(state.byThreadKey, previewPanelThreadRef, shownInCodeThread) ===
-      "preview",
+    (state) => selectActiveRightPanel(state.byThreadKey, previewPanelThreadRef) === "preview",
   );
   const supportsThreadFind =
     environments.find((environment) => environment.environmentId === activeThread?.environmentId)
@@ -1635,9 +1617,10 @@ function OpenCommandPaletteDialog(props: {
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
 
   if (projects.length > 0) {
+    const chosenGroup = projectGroups.find((group) => group.projectKey === chosenProject);
     const activeProjectTitle =
-      activeScope.kind === "project"
-        ? projectGroups.find((group) => group.projectKey === activeScope.projectKey)?.displayName
+      chosenProject !== undefined
+        ? chosenGroup?.displayName
         : (projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
           currentProject?.title);
 
@@ -1658,10 +1641,13 @@ function OpenCommandPaletteDialog(props: {
         icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
         shortcutCommand: "chat.newLocal",
         run: async () => {
-          const botTarget = readBotNewThreadTarget(router);
-          if (botTarget) {
-            const { projectKey, projectRef } = botTarget;
-            if (projectRef) await handleNewThread(projectRef, { scope: projectKey });
+          const chosenRef = resolveScopedNewThreadProjectRef({
+            shiftKey: false,
+            scopedProjectGroups: chosenGroup ? [chosenGroup] : [],
+            viewed: activeThread ?? activeDraftThread,
+          });
+          if (chosenRef) {
+            await handleNewThread(readNewThreadProjectRef(chosenRef));
             return;
           }
           await startNewThreadFromContext({
@@ -2521,7 +2507,7 @@ function OpenCommandPaletteDialog(props: {
         });
       } else {
         const navigationResult = await settlePromise(() =>
-          openProjectNewThread(scopeProjectRef(existing.environmentId, existing.id), existing),
+          openProjectNewThread(scopeProjectRef(existing.environmentId, existing.id)),
         );
         if (navigationResult._tag === "Failure") {
           const error = squashAtomCommandFailure(navigationResult);

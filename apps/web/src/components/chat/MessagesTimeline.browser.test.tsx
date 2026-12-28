@@ -1117,15 +1117,8 @@ describe("MessagesTimeline proposal cards", () => {
     await expect.element(note).toBeVisible();
   });
 
-  it("renders a bot team proposed in another chat as a card that chat alone can answer", async () => {
+  it("shows a saved bot team card as its notice, without the team's settings", async () => {
     setup();
-    const proposedSettings = {
-      version: 1,
-      coordinator: { preset: "default" },
-      makers: [],
-      check: { mode: "scoped_copy", command: "node", args: [], files: [] },
-      reviewer: { enabled: false },
-    };
     const projectedItem = v2Item("system_notice", {
       level: "info",
       message: "Bot team proposal",
@@ -1135,7 +1128,13 @@ describe("MessagesTimeline proposal cards", () => {
         projectId: "project",
         summary: "One writer who drafts posts",
         beforeSettings: null,
-        proposedSettings,
+        proposedSettings: {
+          version: 1,
+          coordinator: { preset: "default" },
+          makers: [],
+          check: { mode: "scoped_copy", command: "node", args: [], files: [] },
+          reviewer: { enabled: false },
+        },
         enforcementBadges: [],
         directDraftWarning: null,
         checkFiles: [],
@@ -1155,9 +1154,11 @@ describe("MessagesTimeline proposal cards", () => {
         />
       </RegistryContext>,
     );
-    await expect.element(screen.getByText("One writer who drafts posts")).toBeVisible();
-    await expect.element(screen.getByText(/Only the original chat can answer/)).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Accept & Save" })).toBeDisabled();
+    await expect.element(screen.getByText("Bot team proposal")).toBeVisible();
+    const row = screen.container.querySelector<HTMLElement>("[data-v2-item-type=system_notice]");
+    expect(row?.textContent).toBe("Bot team proposal");
+    // Nothing to open: the notice is all of it.
+    expect(row?.querySelector("[aria-expanded]")).toBeNull();
   });
 });
 

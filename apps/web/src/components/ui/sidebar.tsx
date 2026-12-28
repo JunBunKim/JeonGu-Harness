@@ -260,9 +260,8 @@ function SidebarProvider({
               "--sidebar-width": SIDEBAR_WIDTH,
               "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
               "--scope-rail-width": "0px",
-              "--narrow-scope-switcher-offset": "0px",
               "--workspace-titlebar-content-left":
-                "calc(var(--workspace-controls-left) + var(--workspace-titlebar-control-size) + var(--workspace-titlebar-control-gap) + var(--narrow-scope-switcher-offset, 0px))",
+                "calc(var(--workspace-controls-left) + var(--workspace-titlebar-control-size) + var(--workspace-titlebar-control-gap))",
               ...style,
             } as React.CSSProperties
           }

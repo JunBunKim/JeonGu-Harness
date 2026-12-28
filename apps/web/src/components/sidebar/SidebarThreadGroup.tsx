@@ -19,14 +19,14 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import * as Schema from "effect/Schema";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { observeResize } from "~/lib/observeResize";
 import { useUiStateStore } from "../../uiStateStore";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
-import type { CapturedBotCheckout } from "../jeongu/botCheckout";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectIconColor } from "@t3tools/contracts/project";
 import { T, useGT, useMessages } from "gt-react";
@@ -243,9 +243,6 @@ export function useSidebarOutlines(input: {
   };
 }
 
-type BotCheckouts = ReadonlyMap<string, CapturedBotCheckout>;
-const NO_BOT_CHECKOUTS: BotCheckouts = new Map();
-
 export function SidebarThreadGroup(props: {
   outline: Outline;
   canEdit: boolean;
@@ -258,16 +255,14 @@ export function SidebarThreadGroup(props: {
   /** The drag left the list, so the heading stays in place. */
   contextDrag: boolean;
   onToggle: () => void;
-  /** Read when the menu opens, so a folder or computer lost while it is open is noticed. */
-  captureBotCheckouts: () => BotCheckouts;
-  onSettle: (botCheckouts: BotCheckouts) => void;
+  onSettle: () => void;
   timestampFormat: TimestampFormat;
-  onSnooze: (choice: Pick<SnoozePreset, "snoozedUntil">, botCheckouts: BotCheckouts) => void;
+  onSnooze: (choice: Pick<SnoozePreset, "snoozedUntil">) => void;
   onWake: () => void;
   onEdit: (action: "rename" | "dissolve") => void;
   /** Read when the menu opens: the projects and machines a new thread in the group can start in. */
   newThreadDestinations: () => readonly ThreadGroupDestination[];
-  onNewThread: (destination: ThreadGroupDestination) => void;
+  onNewThread: (projectRef: ScopedProjectRef) => void;
   tint: ProjectIconColor | undefined;
 }) {
   const gt = useGT();
@@ -310,9 +305,7 @@ export function SidebarThreadGroup(props: {
     // (e.g. across a laptop sleep) in one step.
     setSnoozeGateNowMs(() => Math.max(Date.now(), edgeAt));
   }
-  const openedBotCheckoutsRef = useRef(NO_BOT_CHECKOUTS);
   const prepareMenu = () => {
-    openedBotCheckoutsRef.current = props.captureBotCheckouts();
     const now = new Date();
     setSnoozeGateNowMs(now.getTime());
     setDestinations(props.newThreadDestinations());
@@ -512,15 +505,13 @@ export function SidebarThreadGroup(props: {
                 <T>New thread in group</T>
               </MenuSubTrigger>
               <MenuSubPopup>
-                {destinations.map((destination) => (
+                {destinations.map(({ projectRef, projectLabel, environmentLabel }) => (
                   <MenuItem
-                    key={`${destination.projectRef.environmentId}:${destination.projectRef.projectId}`}
-                    onClick={() => props.onNewThread(destination)}
+                    key={`${projectRef.environmentId}:${projectRef.projectId}`}
+                    onClick={() => props.onNewThread(projectRef)}
                   >
-                    {destination.projectLabel}
-                    {destination.environmentLabel ? (
-                      <MenuItemDetail>{destination.environmentLabel}</MenuItemDetail>
-                    ) : null}
+                    {projectLabel}
+                    {environmentLabel ? <MenuItemDetail>{environmentLabel}</MenuItemDetail> : null}
                   </MenuItem>
                 ))}
               </MenuSubPopup>
@@ -530,7 +521,7 @@ export function SidebarThreadGroup(props: {
               disabled={destinations.length === 0}
               onClick={() => {
                 const [destination] = destinations;
-                if (destination) props.onNewThread(destination);
+                if (destination) props.onNewThread(destination.projectRef);
               }}
             >
               <SquarePenIcon />
@@ -544,10 +535,7 @@ export function SidebarThreadGroup(props: {
               {section === "pinned" ? <T>Unpin group</T> : <T>Pin group</T>}
             </MenuItem>
           ) : null}
-          <MenuItem
-            disabled={!props.canSettle}
-            onClick={() => props.onSettle(openedBotCheckoutsRef.current)}
-          >
+          <MenuItem disabled={!props.canSettle} onClick={props.onSettle}>
             {settled ? <Undo2Icon /> : <CircleCheckIcon />}
             {settled ? <T>Reopen group</T> : <T>Settle group</T>}
           </MenuItem>
@@ -578,7 +566,7 @@ export function SidebarThreadGroup(props: {
                         environmentId,
                         m,
                       );
-                      if (choice) props.onSnooze(choice, openedBotCheckoutsRef.current);
+                      if (choice) props.onSnooze(choice);
                     }}
                   >
                     {preset.label}
@@ -588,9 +576,8 @@ export function SidebarThreadGroup(props: {
                 {presets.length ? <MenuSeparator /> : null}
                 <MenuItem
                   onClick={async () => {
-                    const botCheckouts = openedBotCheckoutsRef.current;
                     const choice = await requestCustomSnooze();
-                    if (choice) props.onSnooze(choice, botCheckouts);
+                    if (choice) props.onSnooze(choice);
                   }}
                 >
                   <T>Custom…</T>

@@ -33,18 +33,16 @@ const environmentStartingAtom = Atom.family((environmentId: EnvironmentId) =>
   }),
 );
 
-/** Whether any environment is still coming up for the first time since the app started. */
-export const anyEnvironmentStartingAtom = Atom.make((get) => {
-  const catalog = get(environmentCatalog.catalogValueAtom);
-  if (!catalog.isReady) return true;
-  if (expectsPrimaryEnvironment() && get(primaryEnvironmentIdAtom) === null) return true;
-  return Array.from(enabledEnvironmentIds(catalog)).some((id) => get(environmentStartingAtom(id)));
-});
-
 const workflowsStartingAtom = Atom.family((asked: EnvironmentId | null) =>
   Atom.make((get) => {
     if (asked !== null) return get(environmentStartingAtom(asked));
-    return get(workflowEnvironmentIdsAtom).length === 0 && get(anyEnvironmentStartingAtom);
+    if (get(workflowEnvironmentIdsAtom).length > 0) return false;
+    const catalog = get(environmentCatalog.catalogValueAtom);
+    if (!catalog.isReady) return true;
+    if (expectsPrimaryEnvironment() && get(primaryEnvironmentIdAtom) === null) return true;
+    return Array.from(enabledEnvironmentIds(catalog)).some((id) =>
+      get(environmentStartingAtom(id)),
+    );
   }),
 );
 

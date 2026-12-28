@@ -5,7 +5,6 @@ import { useGT } from "gt-react";
 import { useState } from "react";
 
 import { useAddProjectTargets } from "~/hooks/useAddProjectTargets";
-import { useLogicalProjectEnvironments } from "~/hooks/useLogicalProjectEnvironments";
 import { useProject, useProjects, useThreadWorkspace } from "~/state/entities";
 import { openAddProjectToMachine } from "../AddProjectToMachineDialog";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -23,7 +22,7 @@ export function useHandoffProject(
     workspace ? { environmentId: threadRef.environmentId, projectId: workspace.projectId } : null,
   );
   const projects = useProjects();
-  const cloneTargets = useAddProjectTargets(source, useLogicalProjectEnvironments(source, false));
+  const cloneTargets = useAddProjectTargets(source);
   const [picked, setPicked] = useState<{ environmentId: EnvironmentId; projectId: ProjectId }>();
   const synced = needsProject
     ? projects.filter((project) => project.environmentId === targetId)

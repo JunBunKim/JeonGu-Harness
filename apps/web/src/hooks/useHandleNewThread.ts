@@ -21,7 +21,7 @@ import { hasPendingKeys } from "../components/chat/pendingKeys";
 import { countPreparingComposerImages } from "../components/chat/preparingComposerImages";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
-import { parseScopeSearchParam } from "../components/jeongu/jeonguScopeRail.logic";
+import { projectScopeOf, readChosenProject, readGrouping } from "../components/jeongu/projectScope";
 import {
   deriveLogicalProjectKeyFromSettings,
   getProjectOrderKey,
@@ -73,6 +73,15 @@ export function readLastUsedProjectKey(): string | null {
   }
 }
 
+/** Whether a draft holds anything the user wrote, added or is still attaching. */
+export function draftHasContent(id: DraftId): boolean {
+  return (
+    hasPendingKeys(id) ||
+    countPreparingComposerImages(id) > 0 ||
+    composerDraftHasUserContent(useComposerDraftStore.getState().getComposerDraft(id))
+  );
+}
+
 interface NewThreadWorkspaceOptions {
   branch?: string | null;
   worktreePath?: string | null;
@@ -113,8 +122,8 @@ export function createNewThreadHandler(router: AnyRouter) {
       envMode?: DraftThreadEnvMode;
       startFromOrigin?: boolean;
       replace?: boolean;
-      /** The Bot project whose sidebar the draft opens in. */
-      scope?: string;
+      /** Chooses the draft's project on the bar. While one is chosen, every draft does. */
+      choose?: boolean;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
       /**
@@ -141,26 +150,12 @@ export function createNewThreadHandler(router: AnyRouter) {
       setModelSelection,
       setPrompt,
     } = useComposerDraftStore.getState();
-    const hasContent = (id: DraftId) =>
-      hasPendingKeys(id) ||
-      countPreparingComposerImages(id) > 0 ||
-      composerDraftHasUserContent(getComposerDraft(id));
     // Never over text the user wrote: a draft can gain some while this awaits.
     const seedPrompt = (draftId: DraftId) => {
       if (options?.prompt === undefined) return;
-      if (hasContent(draftId)) return;
+      if (draftHasContent(draftId)) return;
       setPrompt(draftId, options.prompt);
     };
-    const requestedScope = parseScopeSearchParam(options?.scope);
-    // A Bot project's draft stays on the computer it was opened for.
-    const scopedEnvironment =
-      requestedScope === undefined
-        ? {}
-        : ({ environmentSelection: "manual", loadBalancedEnvironmentId: null } as const);
-    const readCurrentScope = () =>
-      parseScopeSearchParam(
-        (router.state.location.search as Record<string, unknown> | undefined)?.scope,
-      );
     const currentRouteTarget = getCurrentRouteTarget();
     const carrySourceShell =
       currentRouteTarget?.kind === "server" ? readThreadShell(currentRouteTarget.threadRef) : null;
@@ -193,6 +188,11 @@ export function createNewThreadHandler(router: AnyRouter) {
         candidate.id === projectRef.projectId &&
         candidate.environmentId === projectRef.environmentId,
     );
+    const chosenProject = readChosenProject(router);
+    const requestedScope =
+      project && (options?.choose || chosenProject !== undefined)
+        ? projectScopeOf(project, chosenProject, readGrouping(appAtomRegistry))
+        : chosenProject;
     const projectSettings = resolveProjectSettings(
       targetServerSettings,
       project?.id ?? null,
@@ -306,7 +306,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       markPromotedDraftThreadByRef(storedDraftThreadRef);
     }
     const emptyStoredDraftThread =
-      reusableStoredDraftThread && !hasContent(reusableStoredDraftThread.draftId)
+      reusableStoredDraftThread && !draftHasContent(reusableStoredDraftThread.draftId)
         ? reusableStoredDraftThread
         : null;
     const latestActiveDraftThread: DraftThreadState | null = currentRouteTarget
@@ -369,7 +369,6 @@ export function createNewThreadHandler(router: AnyRouter) {
             ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
             // Also takes the group's current name.
             ...(group ? { group } : {}),
-            ...scopedEnvironment,
           },
         );
         const opened = {
@@ -382,7 +381,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         if (
           routeTargetAfterWrites?.kind === "draft" &&
           routeTargetAfterWrites.draftId === emptyStoredDraftThread.draftId &&
-          (requestedScope === undefined || readCurrentScope() === requestedScope)
+          (requestedScope === undefined || readChosenProject(router) === requestedScope)
         ) {
           return opened;
         }
@@ -403,7 +402,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       // An open group draft stays that group's draft; an ordinary draft does not become one.
       latestActiveDraftThread.group?.id === group?.id &&
       latestActiveDraftThread.promotedTo == null &&
-      !hasContent(currentRouteTarget.draftId)
+      !draftHasContent(currentRouteTarget.draftId)
     ) {
       if (
         hasBranchOption ||
@@ -419,14 +418,13 @@ export function createNewThreadHandler(router: AnyRouter) {
         runtimeMode: latestActiveDraftThread.runtimeMode,
         interactionMode: latestActiveDraftThread.interactionMode,
         ...pickExplicitWorkspaceOptions(options),
-        ...scopedEnvironment,
       });
       seedPrompt(currentRouteTarget.draftId);
       const opened = {
         draftId: currentRouteTarget.draftId,
         threadId: latestActiveDraftThread.threadId,
       };
-      if (requestedScope !== undefined && readCurrentScope() !== requestedScope) {
+      if (requestedScope !== undefined && readChosenProject(router) !== requestedScope) {
         return router
           .navigate({
             to: "/draft/$draftId",
@@ -458,7 +456,6 @@ export function createNewThreadHandler(router: AnyRouter) {
         runtimeMode: defaultRuntimeMode,
         ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
         ...(group ? { group } : {}),
-        ...scopedEnvironment,
       });
       applyStickyState(draftId);
       const modelSelectionOverride = resolveModelSelectionOverride(draftId);
@@ -504,7 +501,7 @@ export function resolveDefaultProjectRef(
   });
   if (!firstProject) return null;
   const defaultProject = groupingSettings
-    ? resolveGroupDefaultProject(firstProject, liveProjects, groupingSettings)
+    ? resolveGroupDefaultProject(firstProject, projects, groupingSettings)
     : firstProject;
   return scopeProjectRef(defaultProject.environmentId, defaultProject.id);
 }

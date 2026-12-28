@@ -22,7 +22,6 @@ import {
 import { JeonguModeError, type JeonguModeSetInput } from "@t3tools/contracts/jeonguMode";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { WorkflowRequestError } from "@t3tools/contracts/workflow";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
@@ -35,7 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
-import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
@@ -43,7 +42,6 @@ import "~/components/ChatView";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
-import { environmentSummaries } from "~/state/presentation";
 import { environmentProjects } from "~/state/projects";
 import { environmentThreadDetails } from "~/state/threads";
 import {
@@ -418,19 +416,12 @@ function replaceRead<A>(atom: Atom.Atom<A>, read: (current: A) => A): Disposable
   };
 }
 const { projectsAtom } = environmentProjects;
-const projectScope = (title: string) => `${ENVIRONMENT_ID}:/workspace/${title}`;
 
-it.each([
-  { change: "its draft moves to another project", cleared: "after", scope: projectScope("other") },
-  { change: "its draft moves to another project", cleared: "before", scope: projectScope("other") },
-  { change: "its computer disconnects", cleared: "before", scope: projectScope("render") },
-  { change: "its folder moves", cleared: "after", scope: projectScope("render") },
-] as const)(
-  "a Bot prompt that failed is not restored once $change (composer cleared $cleared the failure)",
-  async ({ change, cleared, scope }) => {
+it.each(["before", "after"] as const)(
+  "a prompt that failed is not restored once its draft moved to another project (composer cleared %s the failure)",
+  async (cleared) => {
     using _environment = installFakeEnvironment([], {
       extraProjects: [{ id: ProjectId.make("project-other"), title: "other" }],
-      settings: { botsEnabled: true },
     });
     using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
       Effect.succeed({ commands: [] }),
@@ -439,10 +430,8 @@ it.each([
       ORCHESTRATION_V2_WS_METHODS.launchThread,
       Effect.fail(new LaunchRefused()),
     );
-    const draftId = seedFanoutDraft(`fanout-${change}-${cleared}`.replaceAll(" ", "-"));
-    await using app = await openApp(
-      `/draft/${draftId}?scope=${encodeURIComponent(projectScope("render"))}`,
-    );
+    const draftId = seedFanoutDraft(`fanout-moved-${cleared}`);
+    await using app = await openApp(`/draft/${draftId}`);
     const editor = page.getByTestId("composer-editor");
     await expect.element(editor).toBeVisible();
     const project = page.getByRole("combobox", { name: "render", exact: true });
@@ -455,19 +444,8 @@ it.each([
     await userEvent.click(editor);
     await insertText("Newer prompt");
 
-    using changes = new DisposableStack();
-    if (change === "its draft moves to another project") {
-      await project.click();
-      await page.getByRole("option", { name: "other" }).click();
-    } else if (change === "its computer disconnects") {
-      changes.use(replaceRead(environmentSummaries.connectedEnvironmentIdsAtom, () => []));
-    } else {
-      changes.use(
-        replaceRead(projectsAtom, (projects) =>
-          projects.map((each) => ({ ...each, workspaceRoot: `${each.workspaceRoot}-moved` })),
-        ),
-      );
-    }
+    await project.click();
+    await page.getByRole("option", { name: "other" }).click();
     const clear = () => act(() => useComposerDraftStore.getState().setPrompt(draftId, ""));
     if (cleared === "before") await clear();
     launch.release();
@@ -481,58 +459,52 @@ it.each([
         page.getByText("The original project checkout is no longer available for this draft."),
       )
       .toBeVisible();
-    expect(app.router.state.location).toMatchObject({
-      pathname: `/draft/${draftId}`,
-      search: { scope },
-    });
+    expect(app.router.state.location.pathname).toBe(`/draft/${draftId}`);
   },
 );
 
-it.each([
-  { bots: "on", balances: false },
-  { bots: "off", balances: true },
-] as const)(
-  "a draft address naming a Bot project offers load balancing: $balances with Bots $bots",
-  async ({ bots, balances }) => {
-    const repository = "github.com/acme/site";
-    const locator = {
-      source: "git-remote" as const,
-      remoteName: "origin",
-      remoteUrl: `https://${repository}.git`,
-    };
-    const site = {
-      id: ProjectId.make("project-site"),
-      title: "site",
-      repositoryIdentity: { canonicalKey: repository, locator },
-    };
-    using _environment = installFakeEnvironment([], {
-      extraProjects: [site],
-      settings: { botsEnabled: bots === "on" },
-    });
-    const draftId = DraftId.make(`draft-balance-${bots}`);
-    useComposerDraftStore
-      .getState()
-      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, site.id), draftId);
-    using _secondComputer = replaceRead(projectsAtom, (projects) =>
-      projects.flatMap((project) =>
-        [project.environmentId, EnvironmentId.make("laptop")].map((environmentId) => ({
-          ...project,
-          environmentId,
-        })),
-      ),
-    );
-    await page.viewport(1400, 900);
-    await using _app = await openApp(
-      `/draft/${draftId}?scope=${encodeURIComponent(repository)}`,
-      () => __setClientSettingsForTests({ ...getClientSettings(), loadBalancingEnabled: true }),
-    );
-    await page.getByRole("combobox", { name: "Run on" }).click();
-    await expect.element(page.getByRole("option", { name: "laptop" })).toBeVisible();
-    // Named "Checking machines…" until every computer answers.
-    const balance = page.getByRole("option", { name: /^(Auto balance|Checking machines)/ });
-    expect(balance.elements()).toHaveLength(balances ? 1 : 0);
-  },
-);
+it("a draft in the project chosen on the bar still offers load balancing", async () => {
+  const repository = "github.com/acme/site";
+  const locator = {
+    source: "git-remote" as const,
+    remoteName: "origin",
+    remoteUrl: `https://${repository}.git`,
+  };
+  const site = {
+    id: ProjectId.make("project-site"),
+    title: "site",
+    repositoryIdentity: { canonicalKey: repository, locator },
+  };
+  using _environment = installFakeEnvironment([], { extraProjects: [site] });
+  const draftId = DraftId.make("draft-balance");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, site.id), draftId);
+  using _otherComputers = replaceRead(projectsAtom, (projects) =>
+    projects.flatMap((project) => [
+      project,
+      { ...project, environmentId: EnvironmentId.make("laptop") },
+      {
+        ...project,
+        environmentId: EnvironmentId.make("archived-there"),
+        archivedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ]),
+  );
+  await page.viewport(1400, 900);
+  await using _app = await openApp(
+    `/draft/${draftId}?scope=${encodeURIComponent(repository)}`,
+    () => __setClientSettingsForTests({ ...getClientSettings(), loadBalancingEnabled: true }),
+  );
+  await page.getByRole("combobox", { name: "Run on" }).click();
+  await expect.element(page.getByRole("option", { name: "laptop" })).toBeVisible();
+  await expect
+    .element(page.getByRole("option", { name: "archived-there" }))
+    .not.toBeInTheDocument();
+  // Named "Checking machines…" until every computer answers.
+  const balance = page.getByRole("option", { name: /^(Auto balance|Checking machines)/ });
+  await expect.element(balance).toBeVisible();
+});
 
 it.each([
   { between: "a Guarded", retry: "Direct" },
@@ -618,117 +590,6 @@ const pasteInto = (editor: Element, clipboardData: DataTransfer) =>
   editor.dispatchEvent(
     new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
   );
-
-it.each([
-  { change: "its computer disconnects", sent: "text", comesBack: true },
-  { change: "its folder moves", sent: "an image", comesBack: false },
-  { change: "its folder leaves the Bot project", sent: "text", comesBack: false },
-  { change: "its draft moves to another project", sent: "text", comesBack: false },
-] as const)(
-  "a failed Bot first send of $sent comes back to its draft: $comesBack once $change",
-  async ({ change, sent, comesBack }) => {
-    const elsewhere = threadWithHistory("bot-send-elsewhere", 1);
-    const other = { id: ProjectId.make("project-other"), title: "other" };
-    using _environment = installFakeEnvironment([elsewhere], {
-      extraProjects: [other],
-      settings: { botsEnabled: true },
-    });
-    const draftId = DraftId.make(`draft-bot-send-${change.replaceAll(" ", "-")}`);
-    const drafts = useComposerDraftStore.getState();
-    drafts.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
-      threadId: ThreadId.make(`thread-${draftId}`),
-    });
-    using launch = holdRpc(
-      ORCHESTRATION_V2_WS_METHODS.launchThread,
-      Effect.fail(new LaunchRefused()),
-    );
-    const draftPage = `/draft/${draftId}?scope=${encodeURIComponent(projectScope("render"))}`;
-    await using app = await openApp(draftPage);
-    using _uploads = acceptAttachmentUploads();
-    const editor = page.getByTestId("composer-editor");
-    const image = page.getByRole("img", { name: "shot.png" });
-    await expect.element(editor).toBeVisible();
-    await expect.element(page.getByRole("combobox", { name: "render", exact: true })).toBeVisible();
-    await userEvent.click(editor);
-    if (sent === "text") await insertText("First prompt");
-    else {
-      const clipboardData = new DataTransfer();
-      clipboardData.items.add(new File([PNG], "shot.png", { type: "image/png" }));
-      pasteInto(editor.element(), clipboardData);
-      await expect.element(image).toBeVisible();
-    }
-    await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
-    await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${elsewhere.id}` });
-    await expect.element(page.getByText("Answer 0 for bot-send-elsewhere.")).toBeVisible();
-
-    using changes = new DisposableStack();
-    if (change === "its computer disconnects") {
-      changes.use(replaceRead(environmentSummaries.connectedEnvironmentIdsAtom, () => []));
-    } else if (change === "its draft moves to another project") {
-      drafts.setDraftThreadContext(draftId, {
-        projectRef: scopeProjectRef(ENVIRONMENT_ID, other.id),
-      });
-    } else {
-      const canonicalKey = "github.com/acme/render";
-      const locator = {
-        source: "git-remote" as const,
-        remoteName: "origin",
-        remoteUrl: `https://${canonicalKey}.git`,
-      };
-      const changed =
-        change === "its folder moves"
-          ? { workspaceRoot: "/workspace/render-moved" }
-          : { repositoryIdentity: { canonicalKey, locator } };
-      changes.use(
-        replaceRead(projectsAtom, (projects) =>
-          projects.map((each) => (each.id === PROJECT_ID ? { ...each, ...changed } : each)),
-        ),
-      );
-    }
-    launch.release();
-    await expect.element(page.getByText("Could not start thread")).toBeVisible();
-
-    const openDraft = page.getByRole("button", { name: "Open draft", exact: true });
-    // Message rows have an icon button of the same name, so this finds the notice's by its text.
-    const copyMessage = page.getByText("Copy message", { exact: true });
-    // Either way the draft is a draft again, in the project it is in now.
-    const session = useComposerDraftStore.getState().getDraftSession(draftId);
-    expect(session?.promotedTo ?? null).toBeNull();
-    expect(session?.projectId).toBe(
-      change === "its draft moves to another project" ? other.id : PROJECT_ID,
-    );
-    if (comesBack) {
-      expect(copyMessage.query()).toBeNull();
-      await openDraft.click();
-      await expect.element(editor).toHaveTextContent("First prompt");
-      return;
-    }
-    expect(openDraft.query()).toBeNull();
-    const draft = useComposerDraftStore.getState().getComposerDraft(draftId);
-    expect([draft?.prompt ?? "", draft?.images.length ?? 0]).toEqual(["", 0]);
-    await expect
-      .element(
-        page.getByText(
-          "The original project checkout is no longer available for this draft. Copy the failed message to send it again.",
-        ),
-      )
-      .toBeVisible();
-    expect(page.getByText(/Your new draft was kept/).query()).toBeNull();
-
-    using clipboard = captureClipboard();
-    const copiedText = () => clipboard.copied.getData("text/plain");
-    await copyMessage.click();
-    if (sent === "text") {
-      await vi.waitFor(() => expect(copiedText()).toBe("First prompt"));
-      return;
-    }
-    await vi.waitFor(() => expect(copiedText()).toMatch(/^\S/));
-    await userEvent.click(editor);
-    await act(() => pasteInto(editor.element(), clipboard.copied));
-    await expect.element(image).toBeVisible();
-  },
-);
 
 it.each(["image only", "text with an image"] as const)(
   "a failed first send (%s) keeps the new draft and lets the user copy any failed message text",
@@ -2335,126 +2196,4 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   await vi.waitFor(() => expect(delivered()).toContainEqual(["second", "completed"]));
   await expect.element(page.getByText("Ran ls")).toBeVisible();
   expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
-});
-
-/** The Setup page of a project whose accepted team has changed, recording what it asks for. */
-async function openBotSetup() {
-  await using stack = new AsyncDisposableStack();
-  const chat = threadWithHistory("setup-chat", 1);
-  stack.use(
-    installFakeEnvironment([chat], {
-      providers: [CLAUDE_PROVIDER, CODEX_PROVIDER],
-      settings: { botsEnabled: true },
-    }),
-  );
-  const calls: unknown[] = [];
-  const answers = new Map<string, Effect.Effect<unknown, WorkflowRequestError>>();
-  const bot = { job: "Works", primary: false, paused: false, writeRoots: [] };
-  const reads = {
-    [WS_METHODS.workflowsInspectBotTeam]: {
-      verification: { status: "changed", reasons: ["The check changed."], revision: "r1" },
-      checkFiles: [],
-      problems: [],
-    },
-    [WS_METHODS.workflowsScanWorkspaceForSetup]: {
-      scanWarnings: ["team/old can't be read."],
-      activeHolds: [],
-      activeBots: [
-        { ...bot, id: "coordinator", name: "Lead" },
-        { ...bot, id: "writer", name: "Writer" },
-      ],
-      retiredBots: [{ archiveId: "a1", botId: "editor", name: "Editor" }],
-    },
-    [WS_METHODS.workflowsListSetupConsultations]: [
-      {
-        threadId: chat.id,
-        projectId: PROJECT_ID,
-        createdAt: "2026-12-20T10:00:00.000Z",
-        allowAdvisoryReadOnly: false,
-      },
-    ],
-  };
-  for (const [method, value] of Object.entries(reads))
-    stack.use(answerRpc(method, () => Effect.succeed(value)));
-  for (const method of [
-    WS_METHODS.workflowsStartSetupConsultation,
-    WS_METHODS.workflowsAllowSetupAdvisory,
-    WS_METHODS.workflowsSetBotPaused,
-    WS_METHODS.workflowsRetireBot,
-    WS_METHODS.workflowsRestoreRetiredBot,
-  ])
-    stack.use(
-      answerRpc(method, (input) => {
-        calls.push([method, input]);
-        return answers.get(method) ?? Effect.void;
-      }),
-    );
-  const app = stack.use(await openApp("/bots/setup"));
-  await expect.element(app.getByText("The check changed.")).toBeVisible();
-  const moved = stack.move();
-  return { app, chat, calls, answers, [Symbol.asyncDispose]: () => moved.disposeAsync() };
-}
-
-// By key, as a dialog's backdrop covers the page while no stylesheet is loaded.
-async function press(control: Locator, key: string) {
-  await expect.element(control).toBeEnabled();
-  (control.element() as HTMLElement).focus();
-  await userEvent.keyboard(key);
-}
-
-const refused = (message: string) => Effect.fail(new WorkflowRequestError({ message }));
-
-it("Setup opens the chat it starts, on a weaker provider only after an explicit yes", async () => {
-  const method = WS_METHODS.workflowsStartSetupConsultation;
-  await using setup = await openBotSetup();
-  const { app, answers, calls, chat } = setup;
-  await expect.element(app.getByText("team/old can't be read.")).toBeVisible();
-  await expect.element(app.getByText(/Blueprint Roster|Add maker/)).not.toBeInTheDocument();
-  await app.getByRole("textbox", { name: "What should your Bots do?" }).fill("A writer");
-  await app.getByRole("combobox", { name: "Runs on" }).click();
-  await page.getByRole("option", { name: "Codex" }).click();
-  const start = app.getByRole("button", { name: "Start setup chat" });
-  await expect.element(start).toBeDisabled();
-  await press(app.getByRole("checkbox", { name: /Use it for this chat/ }), " ");
-  answers.set(method, refused("The project folder is gone."));
-  await start.click();
-  await expect.element(app.getByText("The project folder is gone.")).toBeVisible();
-  answers.set(method, Effect.succeed({ threadId: chat.id }));
-  await start.click();
-  await vi.waitFor(() =>
-    expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${chat.id}`),
-  );
-  const modelSelection = { instanceId: "codex", model: "gpt-5.4" };
-  const input = { projectId: PROJECT_ID, prompt: "A writer", modelSelection };
-  expect(calls.at(-1)).toEqual([method, { ...input, allowAdvisoryReadOnly: true }]);
-});
-
-it("Setup changes Bots and a chat's protection only as confirmed, and says what came back", async () => {
-  await using setup = await openBotSetup();
-  const { app, answers, calls, chat } = setup;
-  await app.getByRole("button", { name: "Allow another provider…" }).click();
-  expect(calls).toEqual([]);
-  await app.getByRole("button", { name: "Allow for this chat" }).click();
-  const allowed = [WS_METHODS.workflowsAllowSetupAdvisory, { threadId: chat.id }];
-  await vi.waitFor(() => expect(calls).toEqual([allowed]));
-
-  await app.getByText("Active Bots (2) · Retired Bots (1)").click();
-  await expect.element(app.getByRole("button", { name: "Retire Lead" })).not.toBeInTheDocument();
-  answers.set(WS_METHODS.workflowsSetBotPaused, refused("Could not save the bot's profile."));
-  await app.getByRole("button", { name: "Pause Writer" }).click();
-  await expect.element(app.getByText("Could not save the bot's profile.")).toBeVisible();
-  const writer = { projectId: PROJECT_ID, botId: "writer" };
-  expect(calls.at(-1)).toEqual([WS_METHODS.workflowsSetBotPaused, { ...writer, paused: true }]);
-
-  answers.set(WS_METHODS.workflowsRetireBot, Effect.succeed({ archivePath: "backup/writer" }));
-  await app.getByRole("button", { name: "Retire Writer" }).click();
-  expect(calls).toHaveLength(2);
-  await press(page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }), "{Enter}");
-  await expect.element(app.getByText(/It is kept in backup\/writer/)).toBeVisible();
-  expect(calls.at(-1)).toEqual([WS_METHODS.workflowsRetireBot, writer]);
-
-  await app.getByRole("button", { name: "Restore Editor" }).click();
-  await expect.element(app.getByText(/^Restored Editor\. Review and accept/)).toBeVisible();
-  const editor = { projectId: PROJECT_ID, archiveId: "a1" };
-  expect(calls.at(-1)).toEqual([WS_METHODS.workflowsRestoreRetiredBot, editor]);
 });

@@ -28,12 +28,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
-import {
-  captureAddressBotCheckout,
-  isCapturedBotCheckoutUsable,
-  navigateCapturedBotCheckoutReturn,
-  type CapturedBotCheckout,
-} from "../components/jeongu/botCheckout";
+import { readChosenProject } from "../components/jeongu/projectScope";
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
@@ -470,14 +465,7 @@ export function useThreadActions() {
     return resolveThreadRouteRef(currentRouteParams);
   };
 
-  const unarchiveThread = async (
-    target: ScopedThreadRef,
-    /** `botCheckout` preserves Bot checkout identity when Undo reopens the thread. */
-    opts: {
-      navigate?: boolean;
-      botCheckout?: CapturedBotCheckout | null | undefined;
-    } = {},
-  ) => {
+  const unarchiveThread = async (target: ScopedThreadRef, opts: { navigate?: boolean } = {}) => {
     ThreadUndo.invalidate("archive", scopedThreadKey(target));
     const requestingRouteHref = router.state.location.href;
     const result = await unarchiveThreadMutation({
@@ -490,26 +478,8 @@ export function useThreadActions() {
     refreshArchivedThreadsForEnvironment(target.environmentId);
     if (opts.navigate) {
       // The reply arrives before the shell stream, and the route sends an unlisted thread home.
-      const confirmed = await waitForThreadShell(target);
+      await waitForThreadShell(target);
       if (router.state.location.href !== requestingRouteHref) return result;
-      if (opts.botCheckout) {
-        const botCheckout = opts.botCheckout;
-        const confirmedShell = confirmed ? readThreadShell(target) : null;
-        const canReopen =
-          confirmedShell !== null &&
-          confirmedShell.environmentId === botCheckout.projectRef.environmentId &&
-          confirmedShell.projectId === botCheckout.projectRef.projectId &&
-          isCapturedBotCheckoutUsable(botCheckout);
-        return settlePromise(() =>
-          canReopen
-            ? router.navigate({
-                to: "/$environmentId/$threadId",
-                params: buildThreadRouteParams(target),
-                search: { scope: botCheckout.projectKey },
-              })
-            : router.navigate(botCheckout.page),
-        );
-      }
       return settlePromise(() =>
         router.navigate({
           to: "/$environmentId/$threadId",
@@ -520,13 +490,7 @@ export function useThreadActions() {
     return result;
   };
 
-  const archiveThread = async (
-    target: ScopedThreadRef,
-    opts: {
-      onArchived?: () => void;
-      botCheckout?: CapturedBotCheckout | null | undefined;
-    } = {},
-  ) => {
+  const archiveThread = async (target: ScopedThreadRef, opts: { onArchived?: () => void } = {}) => {
     const resolved = resolveThreadTarget(target);
     if (!resolved) return AsyncResult.success(undefined);
     const { thread, threadRef } = resolved;
@@ -545,20 +509,8 @@ export function useThreadActions() {
     const shouldNavigateToDraft =
       currentRouteThreadRef?.threadId === threadRef.threadId &&
       currentRouteThreadRef.environmentId === threadRef.environmentId;
-    const projectRef = scopeProjectRef(thread.environmentId, thread.projectId);
     // Read first: the missing-thread redirect can replace the address before the reply.
-    const botCheckout =
-      opts.botCheckout !== undefined
-        ? opts.botCheckout
-        : captureAddressBotCheckout(router, projectRef);
-    const openNewThread = botCheckout
-      ? () =>
-          navigateCapturedBotCheckoutReturn(router, botCheckout, (ref, checkout) =>
-            handleNewThread(ref, { scope: checkout.projectKey }),
-          )
-      : async () => {
-          await handleNewThread(readNewThreadProjectRef(projectRef));
-        };
+    const choose = readChosenProject(router) !== undefined;
     let navigatedDuringArchive = false;
     // The missing-thread redirect can replace this entry before the reply arrives; any other
     // history action while the archive is pending is the user's own choice, which must win.
@@ -584,16 +536,17 @@ export function useThreadActions() {
     showThreadUndoNotice({
       action: "Archived",
       claim: action,
-      undo: () =>
-        unarchiveThread(threadRef, {
-          navigate: shouldNavigateToDraft,
-          botCheckout,
-        }),
+      undo: () => unarchiveThread(threadRef, { navigate: shouldNavigateToDraft }),
       failureTitle: msg("Failed to undo archive"),
     });
 
     if (shouldNavigateToDraft && !navigatedDuringArchive) {
-      const navigationResult = await settlePromise(openNewThread);
+      const navigationResult = await settlePromise(() =>
+        handleNewThread(
+          readNewThreadProjectRef(scopeProjectRef(thread.environmentId, thread.projectId)),
+          { choose },
+        ),
+      );
       if (navigationResult._tag === "Failure") {
         return navigationResult;
       }
@@ -605,10 +558,7 @@ export function useThreadActions() {
 
   const deleteThread = async (
     target: ScopedThreadRef,
-    opts: {
-      deletedThreadKeys?: ReadonlySet<string>;
-      botCheckout?: CapturedBotCheckout | null | undefined;
-    } = {},
+    opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
   ) => {
     const permissionFailure = threadOperationFailure(target, m);
     if (permissionFailure) return permissionFailure;
@@ -657,12 +607,6 @@ export function useThreadActions() {
       return result;
     }
     const { thread, threadRef } = resolved;
-    const projectRef = scopeProjectRef(threadRef.environmentId, thread.projectId);
-    // Capture before any pre-delete await (family load, worktree probe, or confirmation dialog).
-    const botCheckout =
-      opts.botCheckout !== undefined
-        ? opts.botCheckout
-        : captureAddressBotCheckout(router, projectRef);
     const threads = readEnvironmentThreadRefs(threadRef.environmentId).flatMap((ref) => {
       const shell = readThreadShell(ref);
       return shell === null ? [] : [shell];
@@ -838,6 +782,7 @@ export function useThreadActions() {
     const shouldNavigateToFallback =
       currentRouteThreadRef?.threadId === threadRef.threadId &&
       currentRouteThreadRef.environmentId === threadRef.environmentId;
+    const chosenProject = readChosenProject(router);
     const fallbackThreadId = getFallbackThreadIdAfterDelete({
       threads,
       deletedThreadId: threadRef.threadId,
@@ -846,31 +791,6 @@ export function useThreadActions() {
       now: new Date().toISOString(),
       delegatedUnderParent: readDelegatedUnderParent(),
     });
-    const leaveBotThread = botCheckout
-      ? () =>
-          navigateCapturedBotCheckoutReturn(
-            router,
-            botCheckout,
-            (_ref, checkout) => {
-              const fallbackThread = fallbackThreadId
-                ? readThreadShell(scopeThreadRef(threadRef.environmentId, fallbackThreadId))
-                : null;
-              return fallbackThread &&
-                fallbackThread.environmentId === checkout.projectRef.environmentId &&
-                fallbackThread.projectId === checkout.projectRef.projectId
-                ? router.navigate({
-                    to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(
-                      scopeThreadRef(fallbackThread.environmentId, fallbackThread.id),
-                    ),
-                    search: { scope: checkout.projectKey },
-                    replace: true,
-                  })
-                : router.navigate({ ...checkout.page, replace: true });
-            },
-            { replace: true },
-          )
-      : null;
     let navigatedDuringDelete = false;
     // The missing-thread redirect and the index draft replace this entry; any other history
     // action while the delete is pending is the user's own choice, which must win.
@@ -912,23 +832,25 @@ export function useThreadActions() {
     clearDeletedThreadPanelState(threadRef);
 
     if (shouldNavigateToFallback && !navigatedDuringDelete) {
+      const fallbackThread = fallbackThreadId
+        ? readThreadShell(scopeThreadRef(threadRef.environmentId, fallbackThreadId))
+        : null;
       await navigateAfterThreadDeletion(async () => {
-        if (leaveBotThread) {
-          await leaveBotThread();
-          return;
-        }
-        const fallbackThread = fallbackThreadId
-          ? readThreadShell(scopeThreadRef(threadRef.environmentId, fallbackThreadId))
-          : null;
         await (fallbackThread
           ? router.navigate({
               to: "/$environmentId/$threadId",
               params: buildThreadRouteParams(
                 scopeThreadRef(fallbackThread.environmentId, fallbackThread.id),
               ),
+              search: { scope: chosenProject },
               replace: true,
             })
-          : router.navigate({ to: "/", replace: true }));
+          : chosenProject === undefined
+            ? router.navigate({ to: "/", replace: true })
+            : handleNewThread(
+                readNewThreadProjectRef(scopeProjectRef(threadRef.environmentId, thread.projectId)),
+                { choose: true, replace: true },
+              ));
       });
     }
 
@@ -1355,16 +1277,10 @@ export function useThreadActions() {
     if (permissionFailure) return permissionFailure;
     const localApi = readLocalApi();
     const resolved = resolveThreadTarget(target);
-    const initialThread = resolved?.thread ?? readArchivedThreadShell(target);
-    const botCheckout = initialThread
-      ? captureAddressBotCheckout(
-          router,
-          scopeProjectRef(target.environmentId, initialThread.projectId),
-        )
-      : undefined;
 
     if (confirmThreadDelete && localApi) {
-      const title = initialThread?.title ?? knownTitle ?? null;
+      const title =
+        resolved?.thread.title ?? knownTitle ?? readArchivedThreadShell(target)?.title ?? null;
       const confirmationResult = await settlePromise(() =>
         localApi.dialogs.confirm(
           [
@@ -1384,7 +1300,7 @@ export function useThreadActions() {
       }
     }
 
-    return deleteThread(target, botCheckout === undefined ? undefined : { botCheckout });
+    return deleteThread(target);
   };
 
   return {

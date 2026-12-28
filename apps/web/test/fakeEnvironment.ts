@@ -252,6 +252,8 @@ export interface FakeThread {
   readonly deleted?: true;
   readonly id: ThreadId;
   readonly title: string;
+  /** Defaults to the environment's own project. */
+  readonly projectId?: ProjectId;
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
   readonly interactionMode?: OrchestrationV2ThreadShell["interactionMode"];
@@ -302,7 +304,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
-    projectId: PROJECT_ID,
+    projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
@@ -433,7 +435,32 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     projects,
     threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
     archivedThreads: [],
+    ...(threads.some((thread) => thread.olderSettled)
+      ? {
+          olderSettled: {
+            before: DateTime.formatIso(WOKE_AT),
+            asOfSequence: sequence,
+            counts: projects.map(({ id }) => ({
+              projectId: id,
+              count: olderSettledPage({ projectIds: [id] }).threads.length,
+            })),
+          },
+        }
+      : {}),
   },
+});
+/** The older settled threads the shell leaves out, as the server returns them when asked. */
+export const olderSettledPage = ({
+  projectIds,
+}: {
+  readonly projectIds?: ReadonlyArray<ProjectId>;
+}) => ({
+  snapshotSequence: sequence,
+  threads: threads
+    .filter((thread) => thread.olderSettled)
+    .map(shellOf)
+    .filter((shell) => projectIds?.includes(shell.projectId) ?? true),
+  counts: [],
 });
 const publishSnapshots = () => {
   for (const subscriber of configSubscribers) {

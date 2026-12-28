@@ -5,7 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { useClosedViewStore } from "~/closedViewStore";
 import {
   isPreviewFileSurface,
-  makeBotsPanelRef,
+  makeReviewPanelRef,
   migratePersistedRightPanelState,
   selectThreadRightPanelState,
   useRightPanelStore,
@@ -191,12 +191,12 @@ describe("reviewCard.logic", () => {
     expect(has(px)).toBe(false);
   });
 
-  it("isolates bots file-preview panel refs per (environmentId, projectRoot) and keeps them session-only", () => {
+  it("isolates review file-preview panel refs per (environmentId, projectRoot) and keeps them session-only", () => {
     const envA = EnvironmentId.make("env-a");
     const envB = EnvironmentId.make("env-b");
-    const refA = makeBotsPanelRef(envA, "C:\\proj-a\\");
-    const refB = makeBotsPanelRef(envA, "C:\\proj-b");
-    const refEnvB = makeBotsPanelRef(envB, "C:\\proj-a");
+    const refA = makeReviewPanelRef(envA, "C:\\proj-a\\");
+    const refB = makeReviewPanelRef(envA, "C:\\proj-b");
+    const refEnvB = makeReviewPanelRef(envB, "C:\\proj-a");
 
     expect(scopedThreadKey(refA)).not.toBe(scopedThreadKey(refB));
     expect(scopedThreadKey(refA)).not.toBe(scopedThreadKey(refEnvB));

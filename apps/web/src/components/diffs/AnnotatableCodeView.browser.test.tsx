@@ -84,7 +84,6 @@ function view(
   files: ReturnType<typeof file>[],
   codeViewKey = "initial",
   pendingFiles: FileDiffMetadata[] = [],
-  composerDraftTarget: typeof target | null = target,
 ) {
   return (
     <StrictMode>
@@ -94,7 +93,7 @@ function view(
         pendingFiles={pendingFiles}
         sectionId="unstaged"
         sectionTitle="Uncommitted"
-        composerDraftTarget={composerDraftTarget}
+        composerDraftTarget={target}
         options={{}}
         renderHeaderFilenameSuffix={() => null}
         renderHeaderPrefix={() => null}
@@ -176,10 +175,5 @@ describe("diff comment drafts", () => {
       }),
     ]);
     expect(container.querySelector("p")?.textContent).toBe("Keep this draft");
-
-    // A page without a composer offers no way to start a comment.
-    await screen.rerender(view([refreshed], "no-composer", [], null));
-    expect(container.querySelector("button")?.disabled).toBe(true);
-    expect(container.querySelector("[data-annotation]")).toBeNull();
   });
 });

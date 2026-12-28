@@ -10,7 +10,6 @@ import {
   cancelPreviewSessionClose,
   markPreviewSessionClosing,
 } from "~/previewStateStore";
-import { isProjectFolderRef } from "~/projectFolderRef";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 
@@ -46,7 +45,7 @@ export async function closePreviewSession<E>(
     return result;
   }
   if (keepMounted) beginPreviewSessionClose(input.threadRef, input.tabId);
-  if (input.snapshot && !isProjectFolderRef(input.threadRef)) {
+  if (input.snapshot) {
     useClosedViewStore.getState().remember({
       kind: "browser",
       threadRef: input.threadRef,

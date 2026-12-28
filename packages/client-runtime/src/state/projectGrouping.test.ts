@@ -331,6 +331,57 @@ describe("buildProjectGroups", () => {
     expect(opensOn({ ...checked, models: [model], modelsRetained: true })).toBe("local");
   });
 
+  // The sidebar and the pickers already count such a folder as its newer registration's project.
+  it("moves a new thread only to folders that still are the project's own", () => {
+    const laptop = { environmentId: EnvironmentId.make("laptop") };
+    const newer = { updatedAt: "2026-07-02T00:00:00.000Z" };
+    const inRepo = (canonicalKey: string, rootPath?: string) => ({
+      repositoryIdentity: {
+        ...repositoryIdentity,
+        canonicalKey,
+        ...(rootPath ? { rootPath } : {}),
+      },
+    });
+    const opensOn = (project: EnvironmentProject, ...others: ReadonlyArray<EnvironmentProject>) =>
+      resolveNewThreadProject({
+        project,
+        projects: [project, ...others],
+        settings: settings("repository"),
+        hasReadyProvider: (candidate) => candidate.environmentId === laptop.environmentId,
+      }).id;
+    const a = makeProject("a", "/work/a", inRepo("a"));
+    const laptopA = makeProject("laptop-a", "/srv/repo", { ...laptop, ...inRepo("a") });
+    // The same folder, which holds another repository now.
+    const laptopB = makeProject("laptop-b", "/srv/repo", { ...laptop, ...newer, ...inRepo("b") });
+    const usedToBeA = makeProject("used-to-be-a", "/work/b", inRepo("a"));
+    const b = makeProject("b", "/work/b", { ...newer, ...inRepo("b") });
+
+    const startsIn = (project: EnvironmentProject, ...others: ReadonlyArray<EnvironmentProject>) =>
+      resolveGroupDefaultProject(project, [project, ...others], settings("repository")).id;
+    const app = makeProject("app", "/work/repo/app", inRepo("a", "/work/repo"));
+    const root = makeProject("root", "/work/repo", inRepo("a", "/work/repo"));
+    const rootB = makeProject("root-b", "/work/repo", { ...newer, ...inRepo("b", "/work/repo") });
+    const archived = { archivedAt: "2026-07-03T00:00:00.000Z" };
+
+    expect({
+      moved: opensOn(a, laptopA),
+      replaced: opensOn(a, laptopA, laptopB),
+      replacedHere: opensOn(usedToBeA, b, laptopA, laptopB),
+      toRoot: startsIn(app, root),
+      replacedRoot: startsIn(app, root, rootB),
+      replacedByArchived: startsIn(app, root, { ...rootB, ...archived }),
+      archivedRoot: startsIn(app, { ...root, ...archived }),
+    }).toEqual({
+      moved: "laptop-a",
+      replaced: "a",
+      replacedHere: "laptop-b",
+      toRoot: "root",
+      replacedRoot: "app",
+      replacedByArchived: "app",
+      archivedRoot: "app",
+    });
+  });
+
   it("groups UNC checkouts against git's forward-slash UNC repository root", () => {
     const uncIdentity = {
       ...repositoryIdentity,

@@ -6,8 +6,8 @@ import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
 
 import type { EnvironmentProject } from "./models.ts";
 import {
-  deriveLogicalProjectKeyFromSettings,
   isPickableProjectMember,
+  resolveProjectCheckouts,
   selectGroupDefaultProject,
   type ProjectGroupingSettings,
 } from "./projectGrouping.ts";
@@ -87,12 +87,9 @@ export function resolveNewThreadProject<TProject extends EnvironmentProject>(inp
 }): TProject {
   const { hasReadyProvider, project, projects, settings } = input;
   if (hasReadyProvider(project) !== false) return project;
-  const groupKey = deriveLogicalProjectKeyFromSettings(project, settings);
   return selectProjectWithProvider(
     project,
-    projects.filter(
-      (candidate) => deriveLogicalProjectKeyFromSettings(candidate, settings) === groupKey,
-    ),
+    resolveProjectCheckouts(project, projects, settings),
     hasReadyProvider,
   );
 }

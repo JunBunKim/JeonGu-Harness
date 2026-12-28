@@ -26,7 +26,6 @@ import {
   PULL_REQUESTS_PANEL_REF,
   selectActiveRightPanelSurface,
   useRightPanelStore,
-  shownInCodeThread,
 } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useQuietThreadShell, useServerConfigs } from "../state/entities";
@@ -82,7 +81,6 @@ function readActiveCopyReferenceTarget(
   const activeSurface = selectActiveRightPanelSurface(
     useRightPanelStore.getState().byThreadKey,
     panelRef,
-    shownInCodeThread,
   );
   const panelEnvironmentId =
     panelRef && !isSentinelPanelEnvironmentId(panelRef.environmentId)
@@ -192,7 +190,7 @@ export function useActiveCopyReferenceTarget(
   const messages = useMessages();
   const { panelRef, fallbackEnvironmentId, fallbackIssueUrl, workspaceRoot, thread } = input;
   const activeSurface = useRightPanelStore((state) =>
-    selectActiveRightPanelSurface(state.byThreadKey, panelRef, shownInCodeThread),
+    selectActiveRightPanelSurface(state.byThreadKey, panelRef),
   );
   const previewState = useThreadPreviewState(activeSurface?.kind === "preview" ? panelRef : null);
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(

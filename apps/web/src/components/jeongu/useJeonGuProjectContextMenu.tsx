@@ -1,12 +1,11 @@
-import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { lazy, type MouseEvent, Suspense, useContext, useState } from "react";
+import { lazy, type MouseEvent, Suspense, useState } from "react";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
@@ -14,21 +13,16 @@ import { useProjectGroupUpdate, useProjectPin } from "../../hooks/useProjectGrou
 import { persistClientSettingsUpdate } from "../../hooks/useSettings";
 import { readNewThreadProject } from "../../lib/newThreadProject";
 import { readLocalApi } from "../../localApi";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   buildSidebarProjectPickerEntries,
   type SidebarProjectSnapshot,
 } from "../../sidebarProjectGrouping";
+import { readProject } from "../../state/entities";
+import { environmentSummaries } from "../../state/presentation";
 import { readEnvironmentScope } from "../../state/session";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { readUsableCheckout } from "./botCheckout";
-import {
-  parseScopeSearchParam,
-  resolveActiveScope,
-  resolveMenuCheckout,
-} from "./jeonguScopeRail.logic";
-import type { useActiveCheckout } from "./useActiveCheckout";
-
-type ActiveCheckout = Pick<ReturnType<typeof useActiveCheckout>, "member">;
+import { chooseProject, readChosenProject } from "./projectScope";
 
 const ProjectIconPickerDialog = lazy(() =>
   import("../settings/ProjectIconPickerDialog").then((module) => ({
@@ -36,37 +30,50 @@ const ProjectIconPickerDialog = lazy(() =>
   })),
 );
 
-/** Shows or hides a project on the Bot rail, and leaves its page when the open project is hidden. */
-export function useSetBotRailProjectHidden() {
+/** Shows or hides a project on the bar. Hiding the open one goes back to every thread. */
+export function useSetRailProjectHidden() {
   const router = useRouter();
   return (projectKey: string, hidden: boolean) => {
     void persistClientSettingsUpdate((s) => {
       const others = s.botRailHiddenProjectKeys.filter((key) => key !== projectKey);
       return { ...s, botRailHiddenProjectKeys: hidden ? [...others, projectKey] : others };
     }).catch(() => undefined);
-    if (!hidden) return;
-    const { pathname, search } = router.state.location;
-    const scope = parseScopeSearchParam((search as Record<string, unknown>).scope);
-    const active = resolveActiveScope(pathname, scope);
-    if (active.kind === "project" && active.projectKey === projectKey) {
-      void router.navigate({ to: "/bots" });
-    }
+    if (hidden && readChosenProject(router) === projectKey) chooseProject(router, undefined);
   };
 }
 
+/** Whether a thread can start in the project's folder right now: connected, and not moved since. */
+function isPlaceReady({ environmentId, id, workspaceRoot }: EnvironmentProject): boolean {
+  const project = readProject(scopeProjectRef(environmentId, id));
+  return (
+    project !== null &&
+    project.archivedAt == null &&
+    project.workspaceRoot === workspaceRoot &&
+    appAtomRegistry
+      .get(environmentSummaries.connectedEnvironmentIdsAtom)
+      .includes(project.environmentId)
+  );
+}
+
+function resolvePlace(group: SidebarProjectSnapshot): EnvironmentProject | null {
+  const memberProjects = group.memberProjects.filter(isPlaceReady);
+  const [entry] = buildSidebarProjectPickerEntries({
+    groups: [{ ...group, memberProjects }],
+    preferredProjectRef: null,
+  });
+  const place = entry && readNewThreadProject(entry.targetProject);
+  return place && isPlaceReady(place) ? place : null;
+}
+
 /**
- * The right-click menu of a Bot project. `checkout` is what the page is on, for the open project only.
- * Render `projectMenuDialog` once beside whatever opens the menu. `onNavigate` runs before an item
- * leaves the page, which closes the phone drawer.
+ * The right-click menu of a project on the bar. Render `projectMenuDialog` once beside whatever
+ * opens the menu.
  */
-export function useJeonGuProjectContextMenu({
-  onNavigate,
-}: { readonly onNavigate?: () => void } = {}) {
+export function useJeonGuProjectContextMenu() {
   const gt = useGT();
   const router = useRouter();
-  const registry = useContext(RegistryContext);
   const newThread = useNewThreadHandler();
-  const setHidden = useSetBotRailProjectHidden();
+  const setHidden = useSetRailProjectHidden();
   const { canPinProjectGroup, setProjectGroupPinned } = useProjectPin();
   const { updateProjectGroup } = useProjectGroupUpdate();
   const [iconGroup, setIconGroup] = useState<SidebarProjectSnapshot | null>(null);
@@ -82,43 +89,14 @@ export function useJeonGuProjectContextMenu({
     },
   });
 
-  /** Whether the group can use the checkout right now, in the folder the menu was opened for. */
-  const isUsable = (
-    { projectKey }: SidebarProjectSnapshot,
-    {
-      environmentId,
-      id,
-      workspaceRoot,
-    }: Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot">,
-  ) =>
-    readUsableCheckout(registry, scopeProjectRef(environmentId, id), workspaceRoot, projectKey) !==
-    null;
-
-  const resolvePlace = (group: SidebarProjectSnapshot, checkout: ActiveCheckout | undefined) => {
-    const memberProjects = group.memberProjects.filter((member) => isUsable(group, member));
-    const [entry] = buildSidebarProjectPickerEntries({
-      groups: [{ ...group, memberProjects }],
-      preferredProjectRef: null,
-    });
-    const place = resolveMenuCheckout(
-      checkout,
-      entry ? readNewThreadProject(entry.targetProject) : null,
-    );
-    return place && isUsable(group, place) ? place : null;
-  };
-
-  const openProjectMenu = async (
-    event: MouseEvent,
-    group: SidebarProjectSnapshot,
-    checkout?: ActiveCheckout,
-  ) => {
+  const openProjectMenu = async (event: MouseEvent, group: SidebarProjectSnapshot) => {
     event.preventDefault();
     event.stopPropagation();
     const position = { x: event.clientX, y: event.clientY };
     const source = contextMenuSourceOf(event);
     const api = readLocalApi();
     if (!api) return;
-    const place = resolvePlace(group, checkout);
+    const place = resolvePlace(group);
     const canEdit = group.memberProjects.every((m) =>
       readEnvironmentScope(m.environmentId, AuthOrchestrationOperateScope),
     );
@@ -136,7 +114,7 @@ export function useJeonGuProjectContextMenu({
             : []),
           { id: "change-icon", label: gt`Change icon…`, disabled: !canEdit },
           { id: "project-settings", label: gt`Project settings`, icon: "settings" },
-          { id: "hide", label: gt`Hide from Bot rail`, separatorBefore: true },
+          { id: "hide", label: gt`Hide from project bar`, separatorBefore: true },
         ],
         position,
         source,
@@ -146,14 +124,11 @@ export function useJeonGuProjectContextMenu({
     // The computer can disconnect, or the project go away or move, while the menu is open.
     switch (clicked.value) {
       case "new-thread":
-        if (!place || !isUsable(group, place)) return;
-        onNavigate?.();
-        await newThread(scopeProjectRef(place.environmentId, place.id), {
-          scope: group.projectKey,
-        });
+        if (!place || !isPlaceReady(place)) return;
+        await newThread(scopeProjectRef(place.environmentId, place.id), { choose: true });
         return;
       case "copy-path":
-        if (place && isUsable(group, place)) copyPathToClipboard(place.workspaceRoot);
+        if (place && isPlaceReady(place)) copyPathToClipboard(place.workspaceRoot);
         return;
       case "pin":
       case "unpin":
@@ -163,14 +138,12 @@ export function useJeonGuProjectContextMenu({
         setIconGroup(group);
         return;
       case "project-settings":
-        onNavigate?.();
         void router.navigate({
           to: "/projects/$projectKey",
           params: { projectKey: group.projectKey },
         });
         return;
       case "hide":
-        onNavigate?.();
         setHidden(group.projectKey, true);
         return;
     }

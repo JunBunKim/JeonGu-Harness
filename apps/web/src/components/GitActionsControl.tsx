@@ -168,10 +168,6 @@ interface GitActionsViewProps {
   showChanges?: boolean;
   onOpenChanges?: () => void;
   workspaceMutationId?: string | null;
-  /** Picks the environment when no thread does. */
-  environmentId?: EnvironmentId;
-  /** Why the folder is read-only here; blocks every source control change. */
-  readOnlyReason?: string | null;
 }
 
 interface GitActionsControlProps extends GitActionsViewProps {
@@ -252,13 +248,8 @@ function requestVcsStatusRefresh(
  * Whether this view may change the folder. The server may pull a checkout whose remote it reads,
  * so a view that may not must read and refresh local status only.
  */
-function useCanWriteSourceControl(
-  environmentId: EnvironmentId | null,
-  readOnlyReason: string | null = null,
-): boolean {
-  const hasWriteScope = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
-  return hasWriteScope && readOnlyReason === null;
-}
+const useCanWriteSourceControl = (environmentId: EnvironmentId | null) =>
+  useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
 
 const RUNNING_SOURCE_CONTROL_ACTIONS = ["runStackedAction", "pull", "publishRepository"] as const;
 
@@ -1042,7 +1033,7 @@ const failedCommits = new Map<string, FailedCommit>();
 // Local state belongs to one checkout; a new key drops it when the target changes.
 export const GitActionsControl = memo(function GitActionsControl(props: GitActionsControlProps) {
   const checkoutKey = JSON.stringify([
-    props.threadRef?.environmentId ?? props.environmentId ?? null,
+    props.threadRef?.environmentId ?? null,
     props.target?.key ?? null,
     props.target?.cwd ?? null,
   ]);
@@ -1061,8 +1052,6 @@ function CheckoutGitActionsControl({
   showChanges = true,
   onOpenChanges,
   workspaceMutationId = null,
-  environmentId,
-  readOnlyReason = null,
 }: GitActionsControlProps) {
   const gt = useGT();
   const formatDiffCount = new Intl.NumberFormat(useFormattingLocale()).format;
@@ -1071,8 +1060,8 @@ function CheckoutGitActionsControl({
   const progressLabelId = useId();
   const gitCwd = target?.cwd ?? null;
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
-  const activeEnvironmentId = activeThreadRef?.environmentId ?? environmentId ?? null;
-  const canWriteSourceControl = useCanWriteSourceControl(activeEnvironmentId, readOnlyReason);
+  const activeEnvironmentId = activeThreadRef?.environmentId ?? null;
+  const canWriteSourceControl = useCanWriteSourceControl(activeEnvironmentId);
   const canOperateThread = useEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope);
   const configAtom = serverEnvironment.configValueAtom(activeEnvironmentId);
   const availableEditors = useAtomValue(configAtom, (config) => config?.availableEditors);
@@ -1247,13 +1236,11 @@ function CheckoutGitActionsControl({
     hasPrimaryRemote,
     messages,
   );
-  const quickActionDisabledReason =
-    readOnlyReason ??
-    (!canWriteSourceControl
-      ? gt`This connection cannot change source control.`
-      : quickAction.disabled
-        ? (quickAction.hint ?? gt`This action is currently unavailable.`)
-        : null);
+  const quickActionDisabledReason = !canWriteSourceControl
+    ? gt`This connection cannot change source control.`
+    : quickAction.disabled
+      ? (quickAction.hint ?? gt`This action is currently unavailable.`)
+      : null;
   const gitActionProgress = resolveGitActionProgressPresentation(vcsActionState, messages);
   // A fresh draft or a thread with no turns hides commit, push, and diff rows until there is work.
   const quietEmptyDraft =
@@ -1307,7 +1294,6 @@ function CheckoutGitActionsControl({
   }: RunGitActionWithToastInput) {
     if (
       activeEnvironmentId === null ||
-      readOnlyReason !== null ||
       !readEnvironmentScope(activeEnvironmentId, AuthSourceControlWriteScope) ||
       (featureBranch && branchFollower !== undefined && !branchFollower.canFollow())
     )
@@ -2209,7 +2195,7 @@ function CheckoutGitActionsControl({
       {/* Its discovery query should stop when the Git actions row that opens it is hidden. */}
       {showActions ? (
         <PublishRepositoryDialog
-          open={isPublishDialogOpen && readOnlyReason === null}
+          open={isPublishDialogOpen}
           onOpenChange={setIsPublishDialogOpen}
           environmentId={activeEnvironmentId}
           threadRef={activeThreadRef}
@@ -2279,7 +2265,7 @@ export default function ThreadGitActionsControl({
     threadEnvironment.updateMetadata,
     "thread branch metadata update",
   );
-  const activeEnvironmentId = activeThreadRef?.environmentId ?? view.environmentId ?? null;
+  const activeEnvironmentId = activeThreadRef?.environmentId ?? null;
   // Subscribed so a granted or revoked scope re-renders the control that reads it on demand.
   useEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope);
   const activeServerThreadShell = useQuietThreadShell(activeThreadRef);
@@ -2297,7 +2283,7 @@ export default function ThreadGitActionsControl({
     selectThreadBranchBaseRef(state, activeThreadRef),
   );
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
-  const canWriteSourceControl = useCanWriteSourceControl(activeEnvironmentId, view.readOnlyReason);
+  const canWriteSourceControl = useCanWriteSourceControl(activeEnvironmentId);
   // The same subscription the control below holds, so this adds no read of its own.
   const { data: gitStatus } = useEnvironmentQuery(
     activeEnvironmentId !== null && gitCwd !== null
@@ -2411,17 +2397,13 @@ export default function ThreadGitActionsControl({
         ...(activeServerThread ? { threadId: activeServerThread.id } : {}),
         ...(activeDraftThread ? { projectId: activeDraftThread.projectId } : {}),
       }}
-      {...(draftTarget
-        ? {
-            branchFollower: {
-              canFollow: () =>
-                isLocalDraftThread ||
-                (activeEnvironmentId !== null &&
-                  readEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope)),
-              follow: (branch: string) => persistThreadBranchSync(branch, true),
-            },
-          }
-        : {})}
+      branchFollower={{
+        canFollow: () =>
+          isLocalDraftThread ||
+          (activeEnvironmentId !== null &&
+            readEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope)),
+        follow: (branch) => persistThreadBranchSync(branch, true),
+      }}
       quietUntilWork={draftId !== undefined || activeServerThreadShell?.latestRun === null}
       changesBaseRef={changesBaseRef}
     />

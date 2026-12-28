@@ -9,9 +9,13 @@ import {
   type OlderSettledScope,
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect, useState } from "react";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentPresentations } from "./presentation";
+import { environmentShell } from "./shell";
 import { olderSettledThreads, threadFamilies } from "./threads";
 
 const NO_PAGES: ReadonlyMap<EnvironmentId, number> = new Map();
@@ -100,6 +104,80 @@ export function useOlderSettledShelfGrowth(
     if (wanted !== pages) grow(wanted);
   }, [wanted, pages, grow]);
   return shelf.failed && listedSettledThreads.length < shelf.visibleCount;
+}
+
+/** Null while a computer's newest older settled page is on its way, then the scopes that have one. */
+const newestOlderSettledAtom = Atom.family((scopesKey: string) =>
+  Atom.make((get) => {
+    const found: OlderSettledScope[] = [];
+    let pending = false;
+    for (const scope of JSON.parse(scopesKey) as ReadonlyArray<OlderSettledScope>) {
+      const { environmentId } = scope;
+      const phase = get(environmentPresentations.connectionPhaseAtom(environmentId));
+      // Right after a restart, only a synced list can say what it left out.
+      const synced = get(environmentShell.statusAtom(environmentId)) === "live";
+      if (phase === "connecting" || (phase === "connected" && !synced)) pending = true;
+      if (phase !== "connected" || !synced) continue;
+      const older = get(olderSettledThreads.olderSettledAtom(environmentId));
+      if (!scope.projectIds?.some((id) => (older?.counts.get(id) ?? 0) > 0)) continue;
+      const pages = get(olderSettledThreads.pagesAtom(scope, 1));
+      if (pages.status === "pending") pending = true;
+      else if (pages.reads.length > 0) found.push(scope);
+    }
+    return pending ? null : found;
+  }),
+);
+
+/**
+ * `read()` with the newest older settled threads of these projects in the thread list, for a
+ * handler that looks for a thread once. It asks nothing when there are none, and reads without them
+ * when their computer is away, fails or takes longer than five seconds.
+ */
+export async function readWithOlderSettled<A>(
+  refs: ReadonlyArray<ScopedProjectRef>,
+  read: () => A,
+): Promise<A> {
+  const scopes = [...new Set(refs.map((ref) => ref.environmentId))].map((environmentId) => ({
+    environmentId,
+    projectIds: refs.flatMap((ref) => (ref.environmentId === environmentId ? ref.projectId : [])),
+  }));
+  const answer = Promise.withResolvers<ReadonlyArray<OlderSettledScope>>();
+  const stop = appAtomRegistry.subscribe(
+    newestOlderSettledAtom(JSON.stringify(sortOlderSettledScopes(scopes))),
+    (found) => {
+      if (found !== null) answer.resolve(found);
+    },
+    { immediate: true },
+  );
+  AbortSignal.timeout(5_000).addEventListener("abort", () => answer.resolve([]), { once: true });
+  const releases = (await answer.promise).map((scope) =>
+    threadFamilies.mountRows(
+      appAtomRegistry,
+      scope.environmentId,
+      olderSettledThreads.rowsKey(scope, 1),
+      olderSettledThreads.pageRowsAtom(scope, 1),
+    ),
+  );
+  try {
+    return read();
+  } finally {
+    for (const release of releases) release();
+    stop();
+  }
+}
+
+/**
+ * `read()` with one thread the list leaves out in it. It reads without that thread when it is gone
+ * or its computer is away, fails or takes longer than five seconds.
+ */
+export async function readWithUnlistedThread<A>(
+  { environmentId, threadId }: ScopedThreadRef,
+  read: () => A,
+): Promise<A> {
+  const phase = appAtomRegistry.get(environmentPresentations.connectionPhaseAtom(environmentId));
+  return phase === "connected" || phase === "connecting"
+    ? threadFamilies.readWithFamily(appAtomRegistry, environmentId, threadId, read)
+    : read();
 }
 
 /**

@@ -27,7 +27,6 @@ import { create } from "zustand";
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { useAddProjectTargets } from "../hooks/useAddProjectTargets";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
-import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
 import {
   COPIED_FILES_MAX_COUNT,
   COPYABLE_FILE_MAX_BYTES,
@@ -107,8 +106,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   const handleNewThread = useNewThreadHandler();
   const { draftId: routeDraftId } = useParams({ strict: false });
   const { environments } = useEnvironments();
-  const logicalEnvironments = useLogicalProjectEnvironments(project, false);
-  const availableTargets = useAddProjectTargets(project, logicalEnvironments);
+  const availableTargets = useAddProjectTargets(project);
   const targets = request.onReady
     ? availableTargets.filter((target) => target.environmentId === request.targetEnvironmentId)
     : availableTargets;

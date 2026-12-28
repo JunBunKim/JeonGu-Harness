@@ -1,35 +1,17 @@
-import { projectTileMonogram } from "@t3tools/client-runtime/bot-team";
-import type { ProjectLabel } from "@t3tools/client-runtime/state/project-grouping";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { WorkflowCounts } from "@t3tools/contracts/workflow";
-import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  effectiveSnoozed,
+  type ThreadSnoozeShell,
+} from "@t3tools/client-runtime/state/thread-settled";
+import {
+  resolveThreadListStatus,
+  type ThreadListStatus,
+  type ThreadListStatusInput,
+} from "@t3tools/client-runtime/state/thread-status";
+import type { SearchMiddleware } from "@tanstack/react-router";
 
 export const JEONGU_SCOPE_RAIL_WIDTH_PX = 48;
-const accents = ["bg-info", "bg-success", "bg-warning", "bg-primary"];
-export function scopeAccent(key: string) {
-  let hash = 0;
-  for (const c of key) hash = (Math.imul(hash, 31) + c.charCodeAt(0)) >>> 0;
-  return `${accents[hash % accents.length]} text-primary-foreground`;
-}
-
 const MAX_SCOPE_PARAM_LENGTH = 4_096;
-export type ActiveScope =
-  | { readonly kind: "code" | "all" | "setup" | "settings" }
-  | { readonly kind: "project"; readonly projectKey: string };
-
-export interface ScopeRailProjectSource {
-  readonly projectKey: string;
-  readonly displayName: string;
-  readonly archived: boolean;
-  readonly isScratch?: boolean | undefined;
-  readonly memberProjects: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly workspaceRoot: string;
-    readonly archivedAt?: string | null | undefined;
-    readonly isScratch?: boolean | undefined;
-  }>;
-}
-
 export function parseScopeSearchParam(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const s = raw.trim();
@@ -37,74 +19,38 @@ export function parseScopeSearchParam(raw: unknown): string | undefined {
   return [...s].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f) ? undefined : s;
 }
 
-export function validateThreadScopeSearch(raw: Record<string, unknown>): {
+export interface ProjectScopeSearch {
   readonly scope?: string | undefined;
-} {
-  return { scope: parseScopeSearchParam(raw.scope) };
+}
+
+export function validateThreadScopeSearch(raw: Record<string, unknown>): ProjectScopeSearch {
+  // An absent key stays absent, so `carryProjectScope` can tell it from a scope that was cleared.
+  return Object.hasOwn(raw, "scope") ? { scope: parseScopeSearchParam(raw.scope) } : {};
 }
 
 /**
- * An explicit `?scope=` always names a project, known or not, so a missing or disconnected one
- * shows its notice instead of widening to every project.
+ * Keeps the chosen project on an address that says nothing about one, wherever a thread is opened
+ * from. Name `scope`, also as undefined, to choose another project or none.
  */
-export function resolveActiveScope(pathname: string, searchScope?: string): ActiveScope {
-  const path = pathname.replace(/\/+$/, "") || "/";
-  if (path === "/settings" || path.startsWith("/settings/")) return { kind: "settings" };
-  if (path === "/bots/setup") return { kind: "setup" };
-  if (path === "/bots") return { kind: "all" };
-  if (path.startsWith("/bots/")) {
-    const seg = path.slice(6);
-    if (!seg.includes("/")) {
-      try {
-        const key = parseScopeSearchParam(decodeURIComponent(seg));
-        if (key !== undefined) return { kind: "project", projectKey: key };
-      } catch {
-        return { kind: "code" };
-      }
-    }
-    return { kind: "code" };
-  }
-  const scope = parseScopeSearchParam(searchScope);
-  return scope ? { kind: "project", projectKey: scope } : { kind: "code" };
-}
-
-/** `away` while a computer that has Bots on, or has not said yet, is not connected. */
-export type BotsAvailability = "on" | "away" | "off";
-
-export function resolveBotsAvailability(
-  computers: ReadonlyArray<{
-    readonly connected: boolean;
-    readonly botsEnabled: boolean | undefined;
-  }>,
-  starting: boolean,
-): BotsAvailability {
-  if (computers.some((c) => c.connected && c.botsEnabled)) return "on";
-  return starting || computers.some((c) => c.botsEnabled !== false) ? "away" : "off";
+export function carryProjectScope<S extends object>({
+  search,
+  next,
+}: Parameters<SearchMiddleware<S>>[0]): S {
+  const result = next(search);
+  // `who` is on every issues address, whose `scope` is a tracker's.
+  if (Object.hasOwn(result, "scope") || Object.hasOwn(search, "who")) return result;
+  const scope = parseScopeSearchParam((search as ProjectScopeSearch).scope);
+  return scope === undefined ? result : { ...result, scope };
 }
 
 /**
- * The scope the app shell shows. While Bots are away, only an address that names a Bot scope keeps
- * one, so losing the computer never widens it to every project.
+ * The project an address names, known or not, so a missing or disconnected one shows its notice
+ * instead of widening to every project.
  */
-export function resolveShellScope(
-  bots: BotsAvailability,
-  pathname: string,
-  searchScope?: string,
-): ActiveScope {
-  if (bots === "off") return { kind: "code" };
-  const scope = resolveActiveScope(pathname, searchScope);
-  return bots === "away" && scope.kind === "settings" ? { kind: "code" } : scope;
-}
-
-/**
- * The checkout a project's menu acts on. `checkout` is undefined for a project that is not open,
- * which may use `fallback`. An open one whose checkout is missing or not chosen has none.
- */
-export function resolveMenuCheckout<M, F>(
-  checkout: { readonly member: M | null } | undefined,
-  fallback: F,
-): M | F | null {
-  return checkout ? checkout.member : fallback;
+export function resolveNamedProject(pathname: string, search: unknown): string | undefined {
+  // The issues page has a `scope` of its own: a tracker's.
+  if (/^\/issues\/?$/.test(pathname)) return undefined;
+  return parseScopeSearchParam((search as Record<string, unknown> | undefined)?.scope);
 }
 
 interface RailProject {
@@ -161,63 +107,75 @@ export function reorderRailProjects(
   return keys;
 }
 
-export function summarizeScopeRail(
-  groups: ReadonlyArray<ScopeRailProjectSource>,
-  countsByEnv: ReadonlyMap<EnvironmentId, WorkflowCounts>,
-  labels?: ReadonlyMap<string, ProjectLabel>,
-) {
-  const hidden = new Set<string>();
-  for (const g of groups) {
-    for (const m of g.memberProjects) {
-      if (g.archived || g.isScratch || m.archivedAt != null || m.isScratch) {
-        hidden.add(`${m.environmentId}\0${normalizeProjectPathForComparison(m.workspaceRoot)}`);
-      }
-    }
+export interface Attention {
+  readonly needsYou: number;
+  readonly active: number;
+}
+
+/** What one thread adds to its project's dot, from `asleepUntil` (epoch ms) on when it is snoozed. */
+export interface ThreadAttention {
+  readonly project: string;
+  readonly kind: keyof Attention;
+  readonly asleepUntil: number | null;
+}
+
+const ATTENTION_BY_STATUS: Partial<Record<ThreadListStatus, keyof Attention>> = {
+  approval: "needsYou",
+  input: "needsYou",
+  action: "needsYou",
+  request: "needsYou",
+  preparing: "active",
+  working: "active",
+};
+// Before every wake time, so a snooze is read here and timed by `countThreadAttention`.
+const EPOCH = new Date(0).toISOString();
+
+type AttentionThread = Pick<
+  EnvironmentThreadShell,
+  "environmentId" | "projectId" | "archivedAt" | "lineage"
+> &
+  ThreadListStatusInput &
+  ThreadSnoozeShell;
+
+/** Null for a thread that neither waits for the user nor works. */
+export function threadAttention(thread: AttentionThread): ThreadAttention | null {
+  const { lineage } = thread;
+  // A subagent's work and requests already show on its parent.
+  const isSubagent = lineage.relationshipToParent === "subagent" && lineage.sideChat !== true;
+  if (thread.archivedAt !== null || isSubagent) return null;
+  const kind = ATTENTION_BY_STATUS[resolveThreadListStatus(thread)];
+  if (kind === undefined) return null;
+  const isAsleep = effectiveSnoozed(thread, { now: EPOCH });
+  return {
+    project: `${thread.environmentId}:${thread.projectId}`,
+    kind,
+    asleepUntil: isAsleep ? Date.parse(thread.snoozedUntil!) : null,
+  };
+}
+
+export function countThreadAttention(
+  threads: ReadonlyArray<ThreadAttention>,
+  nowMs: number,
+): ReadonlyMap<string, Attention> {
+  const byProject = new Map<string, Attention>();
+  for (const { project, kind, asleepUntil } of threads) {
+    if (asleepUntil !== null && asleepUntil > nowMs) continue;
+    const counted = byProject.get(project) ?? { needsYou: 0, active: 0 };
+    byProject.set(project, { ...counted, [kind]: counted[kind] + 1 });
   }
-  const byEnvCanon = new Map<EnvironmentId, Map<string, { needsYou: number; active: number }>>();
-  const allAttention = { needsYou: 0, active: 0 };
-  for (const [envId, c] of countsByEnv) {
-    const m = new Map<string, { needsYou: number; active: number }>();
-    for (const [root, entry] of Object.entries(c.byProject ?? {})) {
-      const canonical = normalizeProjectPathForComparison(root);
-      if (hidden.has(`${envId}\0${canonical}`)) continue;
-      allAttention.needsYou += entry.needsYou;
-      allAttention.active += entry.active;
-      const prev = m.get(canonical);
-      m.set(canonical, {
-        needsYou: (prev?.needsYou ?? 0) + entry.needsYou,
-        active: (prev?.active ?? 0) + entry.active,
-      });
-    }
-    byEnvCanon.set(envId, m);
+  return byProject;
+}
+
+export function sumAttention(
+  refs: ReadonlyArray<{ readonly environmentId: string; readonly projectId: string }>,
+  byProject: ReadonlyMap<string, Attention>,
+): Attention {
+  let needsYou = 0;
+  let active = 0;
+  for (const { environmentId, projectId } of refs) {
+    const counted = byProject.get(`${environmentId}:${projectId}`);
+    needsYou += counted?.needsYou ?? 0;
+    active += counted?.active ?? 0;
   }
-  const projects = groups
-    .filter((g) => !g.archived && !g.isScratch)
-    .map((g) => {
-      let needsYou = 0;
-      let active = 0;
-      const seen = new Set<string>();
-      for (const m of g.memberProjects) {
-        if (m.archivedAt != null || m.isScratch) continue;
-        const canonical = normalizeProjectPathForComparison(m.workspaceRoot);
-        const key = `${m.environmentId}\0${canonical}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const entry = byEnvCanon.get(m.environmentId)?.get(canonical);
-        if (entry) {
-          needsYou += entry.needsYou;
-          active += entry.active;
-        }
-      }
-      const label = labels?.get(g.projectKey);
-      const monogram = projectTileMonogram(g.displayName);
-      return {
-        projectKey: g.projectKey,
-        displayName: label?.text ?? g.displayName,
-        monogram: label?.number ? `${[...monogram][0]}${label.number}` : monogram,
-        needsYou,
-        active,
-      };
-    });
-  return { allAttention, projects };
+  return { needsYou, active };
 }

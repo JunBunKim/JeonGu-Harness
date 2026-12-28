@@ -67,8 +67,6 @@ interface ProjectScriptsControlProps {
   preferredScriptId?: string | null;
   /** Without it, choosing a script edits it. */
   onRunScript?: ((script: ProjectScript) => void) | undefined;
-  /** Why scripts cannot run here, when that is not a missing permission. */
-  runDisabledLabel?: string;
   onAddScript: (
     input: NewProjectScriptInput,
     onActionCreated?: (scriptId: string) => void,
@@ -89,7 +87,6 @@ export default function ProjectScriptsControl({
   onActionsMenuOpen,
   preferredScriptId = null,
   onRunScript,
-  runDisabledLabel,
   onAddScript,
   onUpdateScript,
   onDeleteScript,
@@ -306,8 +303,7 @@ export default function ProjectScriptsControl({
             label={
               onRunScript
                 ? gt`Run ${{ name: primaryScript.name }}`
-                : (runDisabledLabel ??
-                  gt`Pair this client again with permission to run terminal commands.`)
+                : gt`Pair this client again with permission to run terminal commands.`
             }
           >
             <ScriptIcon

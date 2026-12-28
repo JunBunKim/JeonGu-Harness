@@ -20,7 +20,7 @@ import {
   setActivePreviewTab,
   type ThreadPreviewState,
 } from "../../previewStateStore";
-import { hostRightPanel, shownInCodeThread, useRightPanelStore } from "../../rightPanelStore";
+import { hostRightPanel, useRightPanelStore } from "../../rightPanelStore";
 import {
   applyDeviceSnapshot,
   dockFloatingPreviewInPanel,
@@ -177,7 +177,7 @@ describe("dockFloatingPreviewInPanel", () => {
     dockFloatingPreviewInPanel(ref);
     expect(miniPlayerSource()).toEqual(browserMiniPlayerSource("tab_panel"));
 
-    useRightPanelStore.getState().toggleVisibility(ref, shownInCodeThread);
+    useRightPanelStore.getState().toggleVisibility(ref);
     dockFloatingPreviewInPanel(ref);
     expect(miniPlayerSource()).toBeUndefined();
 

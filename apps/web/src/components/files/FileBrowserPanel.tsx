@@ -75,8 +75,6 @@ interface FileBrowserPanelProps {
   onRefreshSelectedFile?: () => void;
   workspaceMutationId: string | null;
   answersPanelFind?: boolean;
-  /** False on a page without a composer to mention an entry in. */
-  canAddToChat?: boolean;
 }
 
 function treePath(entry: ProjectEntry): string {
@@ -193,7 +191,6 @@ export default function FileBrowserPanel({
   workspaceMutationId,
   hostFolder = false,
   answersPanelFind = false,
-  canAddToChat = true,
 }: FileBrowserPanelProps) {
   const selectedPath =
     requestedPath && !hostFolder ? projectEntryPath(requestedPath) : requestedPath;
@@ -286,7 +283,7 @@ export default function FileBrowserPanel({
               : []),
             { id: "copy-path", label: gt`Copy path` },
             { id: "copy-mention", label: gt`Copy mention` },
-            ...(canAddToChat ? [{ id: "add-to-chat", label: gt`Add to chat` }] : []),
+            { id: "add-to-chat", label: gt`Add to chat` },
           ],
           position,
           pointerIsFresh ? pointer.source : undefined,

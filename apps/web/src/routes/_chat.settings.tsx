@@ -7,6 +7,7 @@ import { Button } from "../components/ui/button";
 import { useSettingsRestore } from "../components/settings/SettingsPanels";
 
 import { AppRouteModal, AppRouteModalClose } from "../components/AppRouteModal";
+import { carryProjectScope } from "../components/jeongu/jeonguScopeRail.logic";
 import { SettingsBreadcrumb } from "../components/settings/SettingsBreadcrumb";
 import { SettingsSidebarNav } from "../components/settings/SettingsSidebarNav";
 import {
@@ -230,7 +231,7 @@ function SettingsRouteLayout() {
 
 export const Route = createFileRoute("/_chat/settings")({
   validateSearch: validateSettingsRouteSearch,
-  search: { middlewares: [retainSettingsScope] },
+  search: { middlewares: [retainSettingsScope, carryProjectScope] },
   beforeLoad: redirectSettingsEntry,
   component: SettingsRouteLayout,
 });
