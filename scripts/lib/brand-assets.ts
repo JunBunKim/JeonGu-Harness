@@ -36,6 +36,7 @@ export const BRAND_ASSET_PATHS = {
   developmentWebIcon192Png: "assets/dev/blueprint-web-icon-192x192.png",
   developmentWebIcon512Png: "assets/dev/blueprint-web-icon-512x512.png",
 
+  jeonguIosIconPng: "assets/jeongu/jeongu-ios-1024.png",
   jeonguMacIconPng: "assets/jeongu/jeongu-macos-1024.png",
   jeonguLinuxIconPng: "assets/jeongu/jeongu-universal-1024.png",
   jeonguWindowsIconIco: "assets/jeongu/jeongu-windows.ico",
@@ -139,7 +140,7 @@ export function resolveWebIconOverrides(
   ];
 }
 
-export const DEVELOPMENT_ICON_OVERRIDES = resolveWebIconOverrides("development", "dist/client");
+export const DEVELOPMENT_ICON_OVERRIDES = resolveWebIconOverrides("jeongu", "dist/client");
 
 export const DEVELOPMENT_PUBLIC_ICON_OVERRIDES = resolveWebIconOverrides(
   "development",
