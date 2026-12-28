@@ -39,6 +39,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import { PLAIN_REVIEW_FORMAT } from "./delegatedTaskModes.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
@@ -783,7 +784,7 @@ it.effect("stops plain reviews after two rounds, whatever their role, until the 
       for (const role of ["general", "review", "research"])
         assert.include(world.refusalOf(yield* ask(role)), limit);
       assert.include(world.refusalOf(yield* send(second)), closed);
-      world.succeed(yield* ask("implementation", "Make the gate print ACCEPT or REJECT."));
+      world.succeed(yield* ask("implementation", `Make the gate ask:\n${PLAIN_REVIEW_FORMAT}`));
       world.succeed(yield* ask("general", "Summarize the file."));
 
       yield* TestClock.adjust("1 second");

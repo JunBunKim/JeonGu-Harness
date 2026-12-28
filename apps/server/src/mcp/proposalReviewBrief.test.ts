@@ -7,9 +7,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { followUpRefusal } from "../jeongu/reviewRounds.ts";
+import { followUpRefusal, plainReviewRefusal } from "../jeongu/reviewRounds.ts";
 import * as ProposalGate from "../orchestration-v2/ProposalGate.ts";
-import { localTaskPrompt } from "./delegatedTaskModes.ts";
+import { asPlainReview, localTaskPrompt } from "./delegatedTaskModes.ts";
 import { assembleProposalReviewBrief } from "./proposalReviewBrief.ts";
 
 const SUMMARY =
@@ -115,6 +115,18 @@ it.layer(NodeServices.layer)("assembleProposalReviewBrief", (it) => {
         const records = { subagents: [{ ...task, ...change }], messages: [] };
         assert.include(followUpRefusal(parent, records, child), expected);
       }
+      // An acceptance does not count once work the reviewer left open has failed.
+      const prompt = localTaskPrompt(asPlainReview({ role: "review", task: "Check it." })!);
+      const plain = { ...task, prompt };
+      const rejected = { ...plain, childThreadId: ThreadId.make("r2"), result: "VERDICT: REJECT" };
+      const accepted = { ...plain, result: "VERDICT: ACCEPT" };
+      const failed = { ...accepted, outstandingWork: { state: "failed" as const, items: [] } };
+      const limited = (subagents: ReadonlyArray<OrchestrationV2Subagent>) =>
+        plainReviewRefusal(parent, { subagents, messages: [] }) !== undefined;
+      assert.deepStrictEqual(
+        [limited([rejected, accepted]), limited([rejected, failed])],
+        [false, true],
+      );
 
       const confirm = yield* assemble({ draftPath: second, priorDraftPath: draftPath });
       assert.include(confirm, "\n-Change one\n+Change two\n");

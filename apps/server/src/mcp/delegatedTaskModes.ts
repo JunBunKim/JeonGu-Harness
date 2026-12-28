@@ -175,7 +175,7 @@ VERDICT: REJECT`;
  * A task that asks for a verdict is a review, whatever role its caller gave it. Work on a gate
  * quotes the same words, so `implementation` is exempt. A hash-bound brief has a gate of its own.
  */
-export function asPlainReview(input: OrchestratorMcpDelegateTaskInput) {
+export function asPlainReview(input: Pick<OrchestratorMcpDelegateTaskInput, "role" | "task">) {
   if (input.task === undefined || input.role === "implementation") return undefined;
   const task = normalizeText(input.task);
   if (
@@ -184,7 +184,7 @@ export function asPlainReview(input: OrchestratorMcpDelegateTaskInput) {
     (input.role !== "review" && !(/\bACCEPT\b/u.test(task) && /\bREJECT\b/u.test(task)))
   )
     return undefined;
-  return { ...input, role: "review" as const, task: `${task}\n\n${PLAIN_REVIEW_FORMAT}` };
+  return { role: "review" as const, task: `${task}\n\n${PLAIN_REVIEW_FORMAT}` };
 }
 
 /** Blind-tested wording; `ProposalGate` reads the line it asks for. */

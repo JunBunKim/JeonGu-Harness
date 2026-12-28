@@ -2,19 +2,13 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
-import {
-  followUpRefusal,
-  isReviewTask,
-  remoteChildKey,
-  tasksByChild,
-} from "../../../jeongu/reviewRounds.ts";
 import { assertRolePolicyAllowsMcp } from "../../../jeongu/workflowRolePolicy.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { readCaller, unavailable } from "../../threadAccess.ts";
+import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -241,21 +235,6 @@ const handlers = {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           return yield* service.sendToThread(scope, input);
-        }),
-      // The reviewer's rounds are this thread's tasks, so the machine it runs on cannot check them.
-      ({ scope, threads }, { threadId }, environmentId) =>
-        Effect.gen(function* () {
-          const parentThreadId = scope.thread?.threadId;
-          if (parentThreadId === undefined) return;
-          const records = yield* threads
-            .getThreadRecords(parentThreadId, ["subagents", "messages"], { messageRoles: ["user"] })
-            .pipe(Effect.mapError(unavailable));
-          const child = remoteChildKey({ environmentId, threadId });
-          const tasks = tasksByChild(parentThreadId, records.subagents).get(child) ?? [];
-          if (!tasks.some(isReviewTask)) return;
-          const message = followUpRefusal(parentThreadId, records, child);
-          if (message !== undefined)
-            return yield* new OrchestratorMcpFailure({ code: "thread_not_sendable", message });
         }),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.

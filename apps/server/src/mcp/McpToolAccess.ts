@@ -72,7 +72,6 @@ let declare: <P, A, E, R>(
  */
 type RemoteCheck<P> = (
   params: P,
-  environmentId: EnvironmentId,
 ) => Effect.Effect<unknown, OrchestratorMcpFailure, Effect.Services<typeof writingCaller>>;
 let remoteCheckOf: <Handler>(declaration: Declaration<Handler>) => RemoteCheck<never> | undefined;
 
@@ -316,12 +315,6 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
-  /** What the calling thread's own records say about a send to a linked environment. */
-  beforeForwarding?: (
-    caller: Caller,
-    params: P,
-    environmentId: EnvironmentId,
-  ) => Effect.Effect<void, OrchestratorMcpFailure>,
 ) =>
   declare(
     (params: P) =>
@@ -350,11 +343,7 @@ export const writesThreads = <P, A, E, R>(
           ),
         );
       }),
-    (params, environmentId) =>
-      writingCaller.pipe(
-        Effect.tap(role("delegate")),
-        Effect.tap((caller) => beforeForwarding?.(caller, params, environmentId) ?? Effect.void),
-      ),
+    () => writingCaller.pipe(Effect.tap(role("delegate"))),
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
@@ -425,8 +414,8 @@ export const either = <P, A, E, R, A2, E2, R2>(
   return declare(
     (params: P): Effect.Effect<A | A2, E | E2, R | R2> =>
       useFirst(params) ? checkedHandler(first)(params) : checkedHandler(second)(params),
-    (params, environmentId) =>
-      remotes[useFirst(params) ? 0 : 1]?.(params, environmentId) ??
+    (params) =>
+      remotes[useFirst(params) ? 0 : 1]?.(params) ??
       Effect.fail(
         new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -600,7 +589,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         const target = PeerForwarding.remoteTarget(scope, environmentId);
         if (target === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
-        yield* (remote as RemoteCheck<typeof params>)(params, target);
+        yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...params,

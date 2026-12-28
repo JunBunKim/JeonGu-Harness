@@ -3700,9 +3700,7 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, raw) {
-      const prepared = yield* prepareCheck(raw);
-      const plainReview = asPlainReview(prepared);
-      const input = plainReview ?? prepared;
+      const input = yield* prepareCheck(raw);
       const [kind, another] = (["task", "gitReview", "proposalReview"] as const).filter(
         (key) => input[key] !== undefined,
       );
@@ -3739,22 +3737,13 @@ const make = Effect.gen(function* () {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         yield* assertRolePolicyAllowsMcp(scope.thread.threadId, "remoteStart", rolePolicies);
-        const { clientRequestId } = input;
-        const isRetry =
-          clientRequestId !== undefined &&
-          (yield* threadManagement.hasReceipt(
-            RemoteDelegation.delegateCommandId(scope, clientRequestId),
-          ));
         // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const delegate = remoteDelegation.delegate(scope, {
+        const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
           task: input.task!,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
-        const { taskId } = yield* plainReview === undefined || isRetry
-          ? delegate
-          : reviewHandoff.admitRemotePlain(scope.thread.threadId)(delegate);
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
@@ -3949,6 +3938,7 @@ const make = Effect.gen(function* () {
       }
       let dispatchedTask: string;
       let admitReview: ReviewHandoff.PreparedReview["admit"] = (dispatch) => dispatch;
+      const plainReview = asPlainReview(input);
       if (input.gitReview !== undefined) {
         if (isRetryOfAcceptedDelegation) {
           dispatchedTask = "";
@@ -4027,9 +4017,9 @@ const make = Effect.gen(function* () {
             );
           }
         }
-        dispatchedTask = localTaskPrompt({ task: input.task!, role: input.role });
+        dispatchedTask = localTaskPrompt(plainReview ?? { task: input.task!, role: input.role });
       }
-      const effectiveRole = kind === "task" ? input.role : "review";
+      const effectiveRole = kind === "task" && plainReview === undefined ? input.role : "review";
       const parentNodeId = parentRun.rootNodeId;
       if (input.repositoryCheck) yield* verifyLocalCheckout;
       // The command commits the child's preparing run, which only this call

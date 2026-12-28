@@ -1,6 +1,6 @@
-// What a thread's delegated reviews add up to. A reviewer is one child thread, here or on a linked
-// machine. A message that starts it again belongs to the same review, so no send buys a round.
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+// What a thread's delegated reviews on this machine add up to. A reviewer is one child thread. A
+// message that starts it again belongs to the same review, so no send buys a round.
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2ConversationMessage,
@@ -21,21 +21,13 @@ interface ReviewRecords {
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
 }
 
-const REVIEW_PROMPT_START = taskPrompt({ role: "review", task: "" });
+const IMPLEMENTATION_START = taskPrompt({ role: "implementation", task: "" });
 
-export const isPlainReview = ({ prompt }: Prompted) => prompt.endsWith(PLAIN_REVIEW_FORMAT);
+export const isPlainReview = ({ prompt }: Prompted) =>
+  prompt.endsWith(PLAIN_REVIEW_FORMAT) && !prompt.startsWith(IMPLEMENTATION_START);
 
 const isProposalReview = ({ prompt }: Prompted) =>
   /^PROPOSAL_SHA256: /mu.test(SERVER_BRIEF_HEADER_RE.exec(prompt)?.[1] ?? "");
-
-/** A review by its brief, for a child on a linked machine whose role is not recorded here. */
-export const isReviewTask = (task: Prompted) =>
-  task.prompt.startsWith(REVIEW_PROMPT_START) || isPlainReview(task);
-
-export const remoteChildKey = (child: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-}) => `${child.environmentId}:${child.threadId}`;
 
 const isActive = (task: OrchestrationV2Subagent) => isOrchestrationV2WorkActive(task.status);
 const startOf = ({ startedAt }: OrchestrationV2Subagent) =>
@@ -47,9 +39,7 @@ export const tasksByChild = (threadId: ThreadId, subagents: Tasks) =>
     subagents
       .filter((task) => task.threadId === threadId && task.origin === "app_owned")
       .toSorted((left, right) => startOf(left) - startOf(right)),
-    (task): string =>
-      task.childThreadId ??
-      (task.remoteChild === undefined ? task.id : remoteChildKey(task.remoteChild)),
+    (task) => task.childThreadId,
   );
 
 /** The task that speaks for a reviewer: one still running, else its last verdict or answer. */
@@ -75,10 +65,16 @@ function sinceUserWrote(threadId: ThreadId, messages: ReviewRecords["messages"],
   );
 }
 
-/** It answered without accepting. An interrupted task without a verdict spends no round. */
+/**
+ * It ended without an acceptance that counts, which one does not when work it left open then failed.
+ * An interrupted task without a verdict spends no round.
+ */
 const isUnaccepted = (task: OrchestrationV2Subagent) => {
   const verdict = parseVerdict(task.result);
-  return verdict === null ? task.status === "completed" : verdict !== "ACCEPT";
+  const work = task.outstandingWork?.state;
+  return verdict === null
+    ? task.status === "completed"
+    : verdict !== "ACCEPT" || work === "failed" || work === "cancelled";
 };
 
 /**
@@ -88,10 +84,10 @@ const isUnaccepted = (task: OrchestrationV2Subagent) => {
 export function plainReviewRefusal(
   threadId: ThreadId,
   { subagents, messages }: ReviewRecords,
-  except?: string,
+  except?: ThreadId,
 ): string | undefined {
   const spent = [...tasksByChild(threadId, subagents)].filter(([child, tasks]) => {
-    if (child === except || !tasks.some(isPlainReview)) return false;
+    if (child === null || child === except || !tasks.some(isPlainReview)) return false;
     const latest = sinceUserWrote(threadId, messages, tasks).findLast(
       (task) => isActive(task) || isUnaccepted(task) || parseVerdict(task.result) !== null,
     );
@@ -106,7 +102,7 @@ export function plainReviewRefusal(
 export function followUpRefusal(
   threadId: ThreadId,
   records: ReviewRecords,
-  child: string,
+  child: ThreadId,
 ): string | undefined {
   const tasks = tasksByChild(threadId, records.subagents).get(child) ?? [];
   if (tasks.some(isActive))
@@ -115,10 +111,11 @@ export function followUpRefusal(
   if (tasks.some(isProposalReview))
     return "Only the first answer of a proposal review counts, so a message cannot start it again. Ask for a new `proposalReview`.";
   const unaccepted = sinceUserWrote(threadId, records.messages, tasks).filter(isUnaccepted);
-  if (
-    unaccepted.length >= MAX_REVIEW_ROUNDS ||
-    unaccepted.some(({ result }) => parseVerdict(result) !== null)
-  )
+  const asksForChanges = unaccepted.some(({ result }) => {
+    const verdict = parseVerdict(result);
+    return verdict !== null && verdict !== "ACCEPT";
+  });
+  if (asksForChanges || unaccepted.length >= MAX_REVIEW_ROUNDS)
     return "This review ended without an acceptance, so a message cannot start it again. Ask for a new review if a round is left, or take the open findings to the user. Once they reply in the thread that asked for it, this reviewer can go on.";
   return tasks.some(isPlainReview) ? plainReviewRefusal(threadId, records, child) : undefined;
 }
