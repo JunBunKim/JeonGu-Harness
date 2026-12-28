@@ -1276,6 +1276,10 @@ export const OrchestrationV2Subagent = Schema.Struct({
   // The run whose unfinished task was cancelled, committed with its Stop.
   cancelledRunId: Schema.optional(RunId),
   outstandingWork: Schema.optional(OrchestrationV2OutstandingWork),
+  /** Which review in a row this is without an acceptance, and which since a rethink. */
+  reviewRound: Schema.optional(
+    Schema.Struct({ inARow: NonNegativeInt, sinceRethink: NonNegativeInt }),
+  ),
   status: Schema.Literals([
     "idle",
     "pending",

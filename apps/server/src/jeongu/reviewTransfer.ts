@@ -150,7 +150,9 @@ export function reviewRoundRefusal(input: {
     return `Round ${running.round} of this review is still running in thread ${running.reviewThreadId}. Read its result, or cancel it, before you start another.`;
   const used = countRoundsUsed(history);
   if (used >= MAX_REVIEW_ROUNDS)
-    return "Both review rounds of this slice are used. Take the open findings to the user.";
+    return history.transfers.length > 0
+      ? "Both review rounds of this slice are used. Take the open findings to the user."
+      : "Both review rounds of this finish line are used. Start the next review at round 1 with a new finish line.";
   // A thread's own review may follow a round the server never saw, such as a task written by hand.
   if (transfer === undefined ? target.round <= used : target.round !== used + 1)
     return `${used} of ${MAX_REVIEW_ROUNDS} rounds of this review are used, so request round ${used + 1}${used === 0 ? "" : " with `priorReview`"}.`;

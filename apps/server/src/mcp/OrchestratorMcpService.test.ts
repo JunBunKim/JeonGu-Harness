@@ -673,6 +673,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       });
       let hasNestedWork = true;
       let settleAfterTaskRead = false;
+      let reviewIsUnrecorded = false;
       const scope: McpInvocationScope = {
         environmentId: EnvironmentId.make("environment:mcp-ack"),
         requestNamespace: "provider-session:mcp-ack",
@@ -695,6 +696,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         assert.isNull(pending.resultContextTransferId);
         assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
         hasNestedWork = false;
+        // A review's answer can call for a rethink, which is only on it once the parent has it.
+        reviewIsUnrecorded = true;
+        const early = yield* service.taskStatus(scope, taskId);
+        assert.deepInclude(early, { workState: "working", summary: null });
+        assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
+        reviewIsUnrecorded = false;
         const error = yield* service.taskStatus(scope, taskId).pipe(Effect.flip);
         assert.equal(error.code, "orchestration_error");
 
@@ -735,16 +742,20 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                           }
                         : childProjection;
                     }
-                    const snapshot = hasNestedWork
-                      ? {
-                          ...parentProjection,
-                          subagents: parentProjection.subagents.map((task) => ({
-                            ...task,
-                            result: null,
-                            status: "running" as const,
-                          })),
-                        }
-                      : parentProjection;
+                    const snapshot =
+                      hasNestedWork || reviewIsUnrecorded
+                        ? {
+                            ...parentProjection,
+                            subagents: parentProjection.subagents.map((task) => ({
+                              ...task,
+                              result: null,
+                              status: "running" as const,
+                              ...(reviewIsUnrecorded
+                                ? { reviewRound: { inARow: 2, sinceRethink: 2 } }
+                                : {}),
+                            })),
+                          }
+                        : parentProjection;
                     if (settleAfterTaskRead) {
                       settleAfterTaskRead = false;
                       hasNestedWork = false;

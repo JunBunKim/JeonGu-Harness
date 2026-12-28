@@ -11,7 +11,12 @@ import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/session
 import { SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
-import { normalizeText, reviewIdentityText } from "../orchestration-v2/ProposalGate.ts";
+import {
+  extractSection,
+  normalizeText,
+  reviewIdentityText,
+  validatePremiseCheckBody,
+} from "../orchestration-v2/ProposalGate.ts";
 
 /** How much a runtime mode allows, narrowest first. */
 export function runtimeModeRank(mode: RuntimeMode): number {
@@ -165,6 +170,18 @@ const PROPOSAL_REVIEW_HEADER_RE = /^[ \t]*PROPOSAL_SHA256:[ \t]*[0-9a-f]{64}[ \t
 const BUILD_REVIEW_HEADER_RE =
   /^[ \t]*(?:PACKET_SHA256|FINISH_LINE_SHA256):[ \t]*[0-9a-f]{64}[ \t]*$/imu;
 
+/** The premise check a request or finish line states, as the three lines that make it that one. */
+export const premiseCheckOf = (text: string): string | undefined =>
+  validatePremiseCheckBody(text).ok
+    ? extractSection(text, "Premise check")
+        ?.match(/(?:Assumed|Alternative|Why stay\/pivot):.*/giu)
+        ?.join("\n")
+    : undefined;
+
+/** What a review asks first when its author had to rethink after two that were not accepted. */
+export const JUDGE_RETHINK =
+  "First judge its `## Premise check`: was the assumption really tested, and does this version follow from it? If not, say so and do not accept.";
+
 /** Ends every review sent as plain text, which is how `reviewRounds` finds it again. */
 export const PLAIN_REVIEW_FORMAT = `Decision format: end, after a blank line and outside any code fence, with exactly one of these lines:
 VERDICT: ACCEPT
@@ -197,7 +214,8 @@ export function asPlainReview(input: Pick<OrchestratorMcpDelegateTaskInput, "rol
     (input.role !== "review" && !asksForVerdict(task))
   )
     return undefined;
-  return { role: "review" as const, task: `${task}\n\n${PLAIN_REVIEW_FORMAT}` };
+  const parts = [task, ...(premiseCheckOf(task) === undefined ? [] : [JUDGE_RETHINK])];
+  return { role: "review" as const, task: [...parts, PLAIN_REVIEW_FORMAT].join("\n\n") };
 }
 
 /** Blind-tested wording; `ProposalGate` reads the line it asks for. */

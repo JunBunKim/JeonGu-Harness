@@ -24,8 +24,9 @@ import {
   listAddedPaths,
   type TestDiffViolation,
 } from "../jeongu/testDiffGuard.ts";
-import { SERVER_BRIEF_HEADER_RE } from "../orchestration-v2/ProposalGate.ts";
+import { normalizeText, SERVER_BRIEF_HEADER_RE } from "../orchestration-v2/ProposalGate.ts";
 import { readProposalDraft } from "../proposal/ProposalDraft.ts";
+import { JUDGE_RETHINK, premiseCheckOf } from "./delegatedTaskModes.ts";
 
 const ALLOWED_GIT_REVIEW_KEYS: ReadonlySet<string> = new Set([
   "repo",
@@ -588,6 +589,8 @@ export interface ResolvedGitReview extends ReviewTarget {
   readonly baseRecord: string;
   readonly round: 1 | 2;
   readonly priorReview: string | undefined;
+  /** Names the premise check the anchor states, so a copy of it under another path is no new one. */
+  readonly rethink: string | undefined;
   /** The checkout is this thread's own or a worker's, not one that was only handed to it. */
   readonly direct: boolean;
 }
@@ -707,6 +710,7 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
   );
   const anchorSha = NodeCrypto.createHash("sha256").update(anchor.bytes).digest("hex");
   const anchorResolved = tryRealpathNative(anchor.realPath) ?? anchor.realPath;
+  const premiseCheck = premiseCheckOf(normalizeText(anchor.text));
 
   const topRes = yield* execGitRo(repoRealPath, ["rev-parse", "--show-toplevel"]);
   const insideRes = yield* execGitRo(repoRealPath, ["rev-parse", "--is-inside-work-tree"]);
@@ -855,6 +859,9 @@ export const resolveGitReview = Effect.fn("gitReviewBrief.resolve")(function* (
     baseRecord: cleanBaseRecord,
     round,
     priorReview: cleanPriorReview,
+    rethink:
+      premiseCheck &&
+      NodeCrypto.createHash("sha256").update(premiseCheck).digest("hex").slice(0, 16),
     direct: toplevelInAllowedRoots || isWithinRealRoots(toplevelRealPath, childRealRoots, isWin),
   } satisfies ResolvedGitReview;
 });
@@ -984,6 +991,7 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
     `REVIEW_ROUND: ${review.round} of 2`,
     ...(review.round === 2 ? [`PRIOR_SLICE_REVIEW: ${review.priorReview}`] : []),
     ...(options?.priorVerdicts !== undefined ? [`PRIOR_VERDICTS: ${options.priorVerdicts}`] : []),
+    ...(review.rethink === undefined ? [] : [`RETHINK: ${review.rethink}`]),
   ];
   const bodyLines = [
     "",
@@ -993,7 +1001,8 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
       `\`${gitRo} rev-parse HEAD\` prints \`${headSha}\` (\`HEAD_SHA\`), \`BASE_SHA\` matches \`BASE_RECORD\`, ` +
       `and \`${gitRo} merge-base --is-ancestor ${baseSha} ${headSha}\` exits 0. ` +
       `Then read the actual diff with \`${gitRo} diff --no-ext-diff --no-textconv ${baseSha}..${headSha}\`.${externalGuardStep}`,
-    `Step 2. Open \`${anchorPath}\` (verifying its SHA-256 \`${anchorSha}\`) and audit every flagged ` +
+    `Step 2. Open \`${anchorPath}\` (verifying its SHA-256 \`${anchorSha}\`). ` +
+      `${review.rethink === undefined ? "" : `${JUDGE_RETHINK} `}Audit every flagged ` +
       "test, verifier, config, or instruction diff alongside the implementation: reject both weakened " +
       "checks and bloated, redundant, or implementation-pinned new tests that fail the repo testing keep bar " +
       "(e.g. `docs/internals/15_testing.md`).",
@@ -1018,10 +1027,11 @@ export const assembleGitReviewBrief = Effect.fn("gitReviewBrief.assemble")(funct
  * What a dispatched brief reviewed. Only the server can start a task with this header, so a stored
  * prompt that has it is a review this server assembled.
  */
-export function readServerReviewBrief(
-  prompt: string,
-):
-  | (Pick<ReviewTarget, "checkout" | "baseSha" | "headSha" | "anchorPath"> & { round: number })
+export function readServerReviewBrief(prompt: string):
+  | (Pick<ReviewTarget, "checkout" | "baseSha" | "headSha" | "anchorPath"> & {
+      round: number;
+      rethink: string | undefined;
+    })
   | undefined {
   const block = SERVER_BRIEF_HEADER_RE.exec(prompt)?.[1];
   if (block === undefined) return undefined;
@@ -1042,6 +1052,7 @@ export function readServerReviewBrief(
     headSha,
     anchorPath,
     round: header.get("REVIEW_ROUND")?.startsWith("2") === true ? 2 : 1,
+    rethink: header.get("RETHINK"),
   };
 }
 
