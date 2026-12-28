@@ -9,7 +9,7 @@ import {
   type OlderSettledScope,
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Atom from "effect/reactivity/Atom";
 import { useEffect, useState } from "react";
 
@@ -164,6 +164,20 @@ export async function readWithOlderSettled<A>(
     for (const release of releases) release();
     stop();
   }
+}
+
+/**
+ * `read()` with one thread the list leaves out in it. It reads without that thread when it is gone
+ * or its computer is away, fails or takes longer than five seconds.
+ */
+export async function readWithUnlistedThread<A>(
+  { environmentId, threadId }: ScopedThreadRef,
+  read: () => A,
+): Promise<A> {
+  const phase = appAtomRegistry.get(environmentPresentations.connectionPhaseAtom(environmentId));
+  return phase === "connected" || phase === "connecting"
+    ? threadFamilies.readWithFamily(appAtomRegistry, environmentId, threadId, read)
+    : read();
 }
 
 /**

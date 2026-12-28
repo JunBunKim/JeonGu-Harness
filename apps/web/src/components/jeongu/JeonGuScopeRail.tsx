@@ -19,7 +19,7 @@ import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-groupi
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadSearchRecency } from "@t3tools/client-runtime/state/thread-search";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
@@ -45,13 +45,13 @@ import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { readThreadShell } from "../../state/entities";
-import { readWithOlderSettled } from "../../state/olderSettledShelf";
+import { readLastUsedThread } from "../../state/lastUsedThreads";
+import { readWithOlderSettled, readWithUnlistedThread } from "../../state/olderSettledShelf";
 import { useProjectThreadAttention } from "../../state/projectThreadAttention";
 import { environmentThreadShells } from "../../state/threads";
 import { buildThreadRouteParams, resolveThreadRouteTarget } from "../../threadRoutes";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { openableThreadKeys, recentThreadList } from "../recentThreads/recentThreadVisits.logic";
-import { readThreadVisits } from "../recentThreads/recentThreadVisitsStore";
 import { resolveScopedNewThreadProjectRef } from "../Sidebar.logic";
 import {
   Menu,
@@ -114,78 +114,85 @@ function useRailNavigation() {
   // From the address: matches still name the page being left while the next one loads.
   const readTarget = () =>
     resolveThreadRouteTarget(router.getMatchedRoutes(router.latestLocation.pathname).routeParams);
-  /** The thread used last among those `includes` accepts, also before this window opened one. */
-  const readLastThread = (includes: (thread: EnvironmentThreadShell) => boolean = () => true) => {
+  /**
+   * The thread last used in `projects`, or anywhere for null, also one the thread list leaves out.
+   * Once that one is gone, the most recent one there.
+   */
+  const findLastThread = async (projects: ReadonlyArray<ScopedProjectRef> | null) => {
     const { visibleThreadShellsAtom, liveNavigationThreadShellsAtom } = environmentThreadShells;
-    const [key] = recentThreadList(
-      readThreadVisits(),
-      openableThreadKeys(registry.get(visibleThreadShellsAtom).filter(includes)),
-      () =>
-        registry.get(liveNavigationThreadShellsAtom).flatMap((thread) =>
-          includes(thread)
-            ? {
-                key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-                recentUse: threadRecentUse(threadSearchRecency(thread)),
-              }
-            : [],
-        ),
-    ).keys;
-    return key === undefined ? null : parseScopedThreadKey(key);
+    const isThere = ({ environmentId, projectId }: EnvironmentThreadShell) =>
+      projects?.some((p) => p.environmentId === environmentId && p.projectId === projectId) ?? true;
+    const readOpenable = () =>
+      openableThreadKeys(registry.get(visibleThreadShellsAtom).filter(isThere));
+    const lastUsed = readLastUsedThread(projects);
+    const readLastUsed = () =>
+      lastUsed && readOpenable().has(scopedThreadKey(lastUsed)) ? lastUsed : null;
+    const readMostRecent = () => {
+      const candidates = registry.get(liveNavigationThreadShellsAtom).map((thread) => ({
+        key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+        recentUse: threadRecentUse(threadSearchRecency(thread)),
+      }));
+      const [key] = recentThreadList([], readOpenable(), candidates).keys;
+      return key === undefined ? null : parseScopedThreadKey(key);
+    };
+    return (
+      readLastUsed() ??
+      (lastUsed && (await readWithUnlistedThread(lastUsed, readLastUsed))) ??
+      readMostRecent() ??
+      (projects && (await readWithOlderSettled(projects, readMostRecent)))
+    );
   };
-  const openThread = (ref: ScopedThreadRef, scope: string | undefined) =>
+  const openLastThread = async (
+    projects: ReadonlyArray<ScopedProjectRef> | null,
+    scope: string | undefined,
+    openWithoutThread: () => void,
+  ) => {
+    const isLatestClick = startRailClick();
+    // The app replaces entries itself; any other history action is the user moving on, which wins.
+    let movedOn = false;
+    const stopWatchingHistory = router.history.subscribe(({ action }) => {
+      if (action.type !== "REPLACE") movedOn = true;
+    });
+    const last = await findLastThread(projects);
+    stopWatchingHistory();
+    if (movedOn || !isLatestClick()) return;
+    if (last === null) return openWithoutThread();
     void router.navigate({
       to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(ref),
+      params: buildThreadRouteParams(last),
       search: { scope },
     });
+  };
   const showEveryThread = () => {
-    startRailClick();
-    if (readTarget() !== null) {
-      if (readChosenProject(router) !== undefined) chooseProject(router, undefined);
+    if (readTarget() === null) {
+      void openLastThread(null, undefined, () => void router.navigate({ to: "/" }));
       return;
     }
-    const last = readLastThread();
-    if (last) openThread(last, undefined);
-    else void router.navigate({ to: "/" });
+    startRailClick();
+    if (readChosenProject(router) !== undefined) chooseProject(router, undefined);
   };
-  const openProject = async (group: SidebarProjectSnapshot) => {
-    const isLatestClick = startRailClick();
-    const isInGroup = (environmentId: string, projectId: string) =>
-      group.memberProjectRefs.some(
-        (ref) => ref.environmentId === environmentId && ref.projectId === projectId,
-      );
+  const openProject = (group: SidebarProjectSnapshot) => {
     const target = readTarget();
     const open =
       target?.kind === "draft"
         ? useComposerDraftStore.getState().getDraftSession(target.draftId)
         : target && readThreadShell(target.threadRef);
-    if (open && isInGroup(open.environmentId, open.projectId)) {
+    const isOpen = group.memberProjectRefs.some(
+      (ref) => ref.environmentId === open?.environmentId && ref.projectId === open.projectId,
+    );
+    if (isOpen) {
+      startRailClick();
       chooseProject(router, group.projectKey);
       return;
     }
-    const readLast = () =>
-      readLastThread((thread) => isInGroup(thread.environmentId, thread.projectId));
-    let last = readLast();
-    if (last === null) {
-      // The app replaces entries itself; any other history action is the user moving on, which wins.
-      let movedOn = false;
-      const stopWatchingHistory = router.history.subscribe(({ action }) => {
-        if (action.type !== "REPLACE") movedOn = true;
+    void openLastThread(group.memberProjectRefs, group.projectKey, () => {
+      const first = resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [group],
+        viewed: null,
       });
-      last = await readWithOlderSettled(group.memberProjectRefs, readLast);
-      stopWatchingHistory();
-      if (movedOn || !isLatestClick()) return;
-    }
-    if (last) {
-      openThread(last, group.projectKey);
-      return;
-    }
-    const first = resolveScopedNewThreadProjectRef({
-      shiftKey: false,
-      scopedProjectGroups: [group],
-      viewed: null,
+      if (first) void newThread(readNewThreadProjectRef(first), { choose: true });
     });
-    if (first) void newThread(readNewThreadProjectRef(first), { choose: true });
   };
   return { showEveryThread, openProject };
 }
@@ -425,7 +432,7 @@ export function JeonGuScopeRail({
           active={projectKey === chosenProject}
           itemKey={`project:${projectKey}`}
           label={pipLabel(gt, p.displayName, p)}
-          onClick={() => void openProject(group)}
+          onClick={() => openProject(group)}
         >
           <RailFavicon group={group} className="size-5" />
           <ScopePip active={p.active} needsYou={p.needsYou} />

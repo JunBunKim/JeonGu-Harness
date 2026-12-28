@@ -278,3 +278,38 @@ it("keeps ordinary threads in the project chosen on the bar, which follows the o
   await expect.element(bar).not.toBeInTheDocument();
   await expectOpen(elsewhere, { scope: otherScope });
 });
+
+it("opens the thread last used in the project clicked on the bar, and the most recent one once that is gone", async () => {
+  const otherId = ProjectId.make("project-other");
+  const here = threadWithHistory("last-here", 1);
+  const newer = { ...threadWithHistory("last-newer", 1), projectId: otherId };
+  // Settled long ago, so the thread list leaves it out.
+  const used = {
+    ...threadWithHistory("last-used", 1),
+    projectId: otherId,
+    olderSettled: true,
+  } as const;
+  const extraProjects = [{ id: otherId, title: "other" }];
+  await page.viewport(1400, 900);
+  const clickOther = async (threads: ReadonlyArray<FakeThread>, startAt: FakeThread) => {
+    using _environment = installFakeEnvironment(threads, { extraProjects });
+    await using app = await openApp(`/${ENVIRONMENT_ID}/${startAt.id}`);
+    const bar = page.getByRole("navigation", { name: "Workspace scope" });
+    const openedTitle = page.getByRole("main").getByText(startAt.title).first();
+    await expect.element(openedTitle).toBeVisible();
+    if (startAt !== here) {
+      await bar.getByRole("button", { name: "render", exact: true }).click();
+      await vi.waitFor(() =>
+        expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${here.id}`),
+      );
+    }
+    await bar.getByRole("button", { name: "other", exact: true }).click();
+    await vi.waitFor(() => expect(app.router.state.location.search).toEqual({ scope: otherScope }));
+    return app.router.state.location.pathname;
+  };
+
+  expect(await clickOther([here, newer, used], used)).toBe(`/${ENVIRONMENT_ID}/${used.id}`);
+  // Also after the app was closed.
+  expect(await clickOther([here, newer, used], here)).toBe(`/${ENVIRONMENT_ID}/${used.id}`);
+  expect(await clickOther([here, newer], here)).toBe(`/${ENVIRONMENT_ID}/${newer.id}`);
+});

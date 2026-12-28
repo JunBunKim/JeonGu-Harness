@@ -37,6 +37,7 @@ import {
   useQuietThreadShell,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { recordLastUsedThread } from "../state/lastUsedThreads";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
@@ -160,6 +161,12 @@ export function ThreadRouteView({
     unlistedThreadRef?.threadId ?? null,
   );
   useOpenThreadFamily(serverThreadRef, bootstrapComplete && unlistedThreadRef !== null);
+  const serverThreadProjectId = serverThreadShell?.projectId;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a thread opened in any way becomes its project's last used one, kept in storage past this session
+  useEffect(() => {
+    if (serverThreadRef && serverThreadProjectId)
+      recordLastUsedThread(serverThreadRef, serverThreadProjectId);
+  }, [serverThreadRef, serverThreadProjectId]);
   const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const unlistedThread = Option.getOrNull(Option.map(unlistedThreadDetail.data, (p) => p.thread));
   const unlistedParentKey =
