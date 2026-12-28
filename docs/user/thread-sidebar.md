@@ -7,6 +7,7 @@ Use a separate thread for each task. Choose **New worktree** when a task needs i
 On web and desktop, wide windows show your projects in a bar on the left. Click a project to open the thread you used last there and list only that project's threads. New threads you start then belong to it. Opening a thread of another project, from search, a link or a notification, moves the bar to that project.
 
 - **Every thread**: The top button lists all threads again and keeps the open one. Your own project and environment filters are set aside while a project is chosen, and come back unchanged.
+- **Thread groups**: A group can hold threads of several projects. While a project is chosen, its actions reach only that project's threads, and **Add to group** offers only groups that have one there. **Edit group** still changes the name and icon everywhere.
 - **Dots**: Amber means a thread in that project is waiting for you. Blue means one is working.
 - **Arrange**: Drag projects to reorder them. Right-click one to pin or hide it, and use **+** to add a project or show a hidden one.
 
