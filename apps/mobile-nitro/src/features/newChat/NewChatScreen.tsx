@@ -57,6 +57,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { alert, dismissKeyboard } from "../../ui/uikit.ts";
 import { changeRequestTermKind } from "../pull-requests/pullRequestPresentation.ts";
 import { Composer } from "../thread/Composer.tsx";
+import { UntrustedModePill, useConnectedUntrustedMode } from "../thread/UntrustedModePill.tsx";
 import { useNewChatContext } from "./newChatContext.ts";
 import { ProjectCloneBanner } from "./ProjectCloneBanner.tsx";
 import { useDraftGitMenu } from "./useDraftGitMenu.ts";
@@ -177,6 +178,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const { branchesResult, branchList, isGitRepo, currentBranch, workspaceMode, baseBranch } =
     context;
   const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const untrustedMode = useConnectedUntrustedMode(environmentId);
   const clone = useAtomValue(projectCloneAtom(environmentId, project?.id ?? null));
   const cloning = clone !== null && clone !== "pending" && clone.phase !== "done";
   const environmentReady = environmentId !== null && readEnvironmentReady(environmentId);
@@ -505,7 +507,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       </View>
     );
   const headingText = { fontSize: 24, fontWeight: "medium", color: theme.foreground } as const;
-  return (
+  const screen = (
     <KeyboardInset
       contentRise={HERO_RISE}
       layout={{ flex: 1 }}
@@ -644,6 +646,15 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         />
       )}
     </KeyboardInset>
+  );
+  return (
+    <View layout={{ flex: 1 }}>
+      {screen}
+      {/* Outside KeyboardInset, which slides its content up behind the navigation bar. */}
+      {untrustedMode === null ? null : (
+        <UntrustedModePill state={untrustedMode} left={insets.left} />
+      )}
+    </View>
   );
 }
 

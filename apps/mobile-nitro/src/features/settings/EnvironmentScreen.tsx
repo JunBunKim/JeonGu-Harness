@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { getUntrustedModeState } from "@t3tools/client-runtime/untrusted-mode";
 import { AuthEnvironmentMaintainScope, sessionGrantsScope } from "@t3tools/contracts/auth";
 import { sessionPermissionsUnavailableMessage } from "@t3tools/shared/authScopeOptions";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -18,6 +19,7 @@ import { Note, SettingsPage, ToggleRow } from "./controls.tsx";
 import { selectOnlySettingsEnvironment } from "./EnvironmentPicker.tsx";
 import { ProvidersSection, RoutesSection, ServerUpdateSection } from "./EnvironmentSections.tsx";
 import { ConnectionEnvironmentRow, setEnvironmentPinned } from "./EnvironmentRows.tsx";
+import { UntrustedModeSection } from "./UntrustedModeSection.tsx";
 
 /** apps/mobile's environment detail page: connection, routes, T3 Code updates and providers. */
 export function EnvironmentScreen() {
@@ -41,6 +43,7 @@ export function EnvironmentScreen() {
   const entry = presentation.entry;
   const connected = entry.enabled && presentation.connection.phase === "connected";
   const outdated = entry.serverUpdateRequired === true;
+  const untrustedMode = connected ? getUntrustedModeState(presentation.serverConfig) : null;
   const failed = AsyncResult.isFailure(sessionResult);
   const session = AsyncResult.getOrElse(sessionResult, () => null);
   const allowed =
@@ -98,6 +101,9 @@ export function EnvironmentScreen() {
         <ServerUpdateSection environmentId={environmentId} connected={connected} outdated />
       ) : null}
       {permissionNotice === null ? null : <Note>{permissionNotice}</Note>}
+      {untrustedMode !== null && !outdated ? (
+        <UntrustedModeSection headingLabel={null} state={untrustedMode} />
+      ) : null}
       {presentation.serverConfig !== null && !outdated ? (
         <ServerUpdateSection environmentId={environmentId} connected={connected} outdated={false} />
       ) : null}

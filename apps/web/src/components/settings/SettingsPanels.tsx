@@ -137,6 +137,7 @@ import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
+import { UntrustedModeSections } from "../UntrustedMode";
 import { DocumentsWorkFolderSection } from "./DocumentsWorkFolderSection";
 import { StaleProposalCardsSection } from "./StaleProposalCardsSection";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
@@ -2904,6 +2905,7 @@ export function MaintenanceSettingsPanel() {
 
       {scope.kind !== "project" && scope.kind !== "checkout" ? (
         <>
+          <UntrustedModeSections environments={environments} />
           <DocumentsWorkFolderSection environments={environments} />
           <StaleProposalCardsSection environments={connectedEnvironments} />
         </>

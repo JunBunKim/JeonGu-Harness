@@ -41,6 +41,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { UntrustedModeBadge } from "../UntrustedMode";
 import {
   WorkspaceBreadcrumb,
   WorkspaceBreadcrumbItem,
@@ -461,6 +462,7 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      <UntrustedModeBadge environmentId={activeThreadEnvironmentId} />
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

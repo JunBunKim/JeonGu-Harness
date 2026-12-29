@@ -2197,3 +2197,63 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   await expect.element(page.getByText("Ran ls")).toBeVisible();
   expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
 });
+
+it.each([
+  [
+    "an untrusted",
+    { repositoryPath: "C:\\audited\\acme-site", worktreeSubmodulesLocked: "none" },
+  ] as const,
+  ["a normal", undefined] as const,
+])("the header shows a session's limits for %s server", async (_name, untrustedMode) => {
+  using _environment = installFakeEnvironment([], untrustedMode ? { untrustedMode } : {});
+  const draftId = DraftId.make(`draft-untrusted-${untrustedMode !== undefined}`);
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+  await using _app = await openApp(`/draft/${draftId}`);
+  // The shell snapshot has arrived once the sidebar lists the project, so the connection is up.
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+
+  const badge = page.getByRole("button", { name: /^Untrusted session/ });
+  if (untrustedMode === undefined) {
+    await expect.element(badge).not.toBeInTheDocument();
+    return;
+  }
+  await expect.element(badge).toHaveAccessibleName("Untrusted session · acme-site");
+  await badge.click();
+  const details = page.getByRole("dialog", { name: "Untrusted session" });
+  await expect.element(details.getByText(untrustedMode.repositoryPath)).toBeVisible();
+  await expect.element(details.getByText("Locked off (none)")).toBeVisible();
+});
+
+it.each([
+  ["marks", "an untrusted", { repositoryPath: "/audited/acme", worktreeSubmodulesLocked: "none" }],
+  ["leaves unmarked", "a normal", undefined],
+] as const)("%s an embedded chat on %s server", async (_verb, _kind, untrustedMode) => {
+  await page.viewport(1400, 900);
+  const parent = threadWithHistory("parent-untrusted", 1);
+  const sideChat = { ...threadWithHistory("side-untrusted", 1), sideChatOf: parent.id };
+  using _environment = installFakeEnvironment(
+    [parent, sideChat],
+    untrustedMode ? { untrustedMode } : {},
+  );
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
+  act(() =>
+    useRightPanelStore
+      .getState()
+      .openThread(scopeThreadRef(ENVIRONMENT_ID, parent.id), sideChat.id),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${sideChat.id}.`)).toBeVisible();
+
+  const badge = page
+    .getByTestId("side-thread-pane")
+    .getByRole("button", { name: /^Untrusted session/ });
+  if (untrustedMode === undefined) {
+    await expect.element(badge).not.toBeInTheDocument();
+    return;
+  }
+  await badge.click();
+  const details = page.getByRole("dialog", { name: "Untrusted session" });
+  await expect.element(details.getByText(untrustedMode.repositoryPath)).toBeVisible();
+});

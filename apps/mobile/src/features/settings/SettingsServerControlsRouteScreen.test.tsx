@@ -4,6 +4,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   SafetyFloorSettingsError,
   type SafetyFloorDocumentsState,
+  type ServerUntrustedModeState,
 } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
@@ -224,6 +225,7 @@ function environment(environmentId: string, label: string, displayUrl: string | 
   const documents: {
     documentsWorkFolder?: SafetyFloorDocumentsState;
     managedPolicy?: ManagedPolicySummary;
+    untrustedMode?: ServerUntrustedModeState;
   } = {};
   return {
     environmentId,
@@ -540,5 +542,35 @@ describe("Documents work folder", () => {
     expect(container.querySelectorAll('section[aria-label^="Documents work folder"]')).toHaveLength(
       0,
     );
+  });
+});
+
+describe("Untrusted session", () => {
+  const sections = () => [
+    ...container.querySelectorAll('section[aria-label^="Untrusted session"]'),
+  ];
+  const show = () =>
+    act(() => {
+      root.render(<SettingsEnvironmentMaintenanceRouteScreen />);
+      mocks.targetsChanged();
+    });
+
+  it("names the audited repository and the submodule lock only for an untrusted server", () => {
+    const desk = environment("desk", "Desk");
+    mocks.targets = [desk, environment("normal", "Normal")];
+    show();
+    expect(sections()).toHaveLength(0);
+
+    desk.serverConfig.untrustedMode = {
+      repositoryPath: "/home/me/acme-site",
+      worktreeSubmodulesLocked: "none",
+    };
+    show();
+    expect(sections().map((section) => section.getAttribute("aria-label"))).toEqual([
+      "Untrusted session · Desk",
+    ]);
+    expect(sections()[0]!.textContent).toContain("/home/me/acme-site");
+    expect(sections()[0]!.textContent).toContain("Locked off (none)");
+    expect(sections()[0]!.querySelector("button, input")).toBeNull();
   });
 });

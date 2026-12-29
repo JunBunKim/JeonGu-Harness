@@ -66,6 +66,7 @@ import { DatabaseStorageNotice } from "./DatabaseStorageNotice.tsx";
 import { DocumentsWorkFolderSection } from "./DocumentsWorkFolderSection.tsx";
 import { StaleProposalCardsSection } from "./StaleProposalCardsSection.tsx";
 import { SourceControlSections } from "./SourceControlScreens.tsx";
+import { UntrustedModeSections } from "./UntrustedModeSection.tsx";
 
 export const SERVER_SETTINGS_TITLES: Record<ServerSettingsPage, string | Msg> = {
   threads: msg({ context: "settings page title" })`Threads`,
@@ -1052,6 +1053,12 @@ function MaintenanceSections(props: {
           ),
         )}
       </GroupedSection>
+      {props.projectSelected ? null : (
+        <UntrustedModeSections
+          environments={props.environments}
+          knownEnvironments={props.knownEnvironments}
+        />
+      )}
       {props.projectSelected ? null : (
         <DocumentsWorkFolderSection
           environments={props.environments}

@@ -496,6 +496,7 @@ import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
+import { UntrustedModeBadge } from "./UntrustedMode";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
@@ -4338,7 +4339,11 @@ export default function ChatView(props: ChatViewProps) {
         inert={rightPanelMaximized}
         onMouseUp={preventMiddleClickPasteOutsideEditable}
       >
-        {embedded ? null : (
+        {embedded ? (
+          <div className="flex shrink-0 justify-end px-3 py-1.5 empty:hidden">
+            <UntrustedModeBadge environmentId={activeThread.environmentId} />
+          </div>
+        ) : (
           <header
             ref={threadPanelPopoverAnchorRef}
             data-chat-header

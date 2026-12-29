@@ -35,6 +35,7 @@ import { BranchNamingSettings } from "./components/BranchNamingSettings";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
 import { DocumentsWorkFolderSection } from "./components/DocumentsWorkFolderSection";
 import { StaleProposalCardsSection } from "./components/StaleProposalCardsSection";
+import { UntrustedModeSections } from "./components/UntrustedModeSection";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { SettingsSection } from "./components/SettingsSection";
@@ -726,6 +727,12 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 </SettingsSection>
                 {!projectSelected ? (
                   <AgentFeedbackSection targets={selectedTargets} writable={writableEnvironments} />
+                ) : null}
+                {!projectSelected ? (
+                  <UntrustedModeSections
+                    environments={selectedEnvironments}
+                    knownEnvironments={allEnvironments}
+                  />
                 ) : null}
                 {!projectSelected ? (
                   <DocumentsWorkFolderSection
