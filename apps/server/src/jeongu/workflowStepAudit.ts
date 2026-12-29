@@ -47,12 +47,12 @@ type AuditRow = {
 const canonicalFamily = (value: string | null | undefined): Family | null =>
   value ? familyOf(value, null, value) : null;
 
-export interface StructuredCriticVerdict {
+interface StructuredCriticVerdict {
   readonly verdict: "pass" | "warn" | "fail";
   readonly summary: string;
 }
 
-export function parseStructuredCriticVerdict(json: string | null): StructuredCriticVerdict | null {
+function parseStructuredCriticVerdict(json: string | null): StructuredCriticVerdict | null {
   if (!json?.trim()) return null;
   let parsed: unknown;
   try {

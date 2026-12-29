@@ -1,5 +1,5 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import { WebSocket } from "@effect/platform-node/NodeWS";
+import * as NodeWS from "@effect/platform-node/NodeWS";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind an isolated WebSocket negotiation fixture.
 import * as NodeHttp from "node:http";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -101,12 +101,14 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as Context from "effect/Context";
 import * as Ws from "./ws.ts";
-import type * as Rpc from "effect/rpc/Rpc";
+import * as Rpc from "effect/rpc/Rpc";
+import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import * as RpcTest from "effect/rpc/RpcTest";
+import * as Socket from "effect/socket/Socket";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
   applyShellStreamEvents,
@@ -1623,53 +1625,55 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
+/** Serves the real `/ws` route on this computer for one signed-in session. */
+const serveWsRoute = Effect.fn("serveWsRoute")(function* (
+  subject: string,
+  startRpcServer: Parameters<typeof Ws.makeWsRoute<never, never>>[0],
+) {
+  const services = Layer.mergeAll(
+    overrideService(EnvironmentAuth.EnvironmentAuth, {
+      authenticateWebSocketUpgrade: () =>
+        Effect.succeed({
+          sessionId: AuthSessionId.make("ws-route-test"),
+          subject,
+          method: "bearer-access-token",
+          scopes: [],
+        }),
+    }),
+    overrideService(SessionStore.SessionStore, {
+      markConnected: () => Effect.void,
+      markDisconnected: () => Effect.void,
+      awaitInvalidation: () => Effect.never,
+    }),
+    layerTestAnalytics,
+  ).pipe(Layer.provide(Layer.fresh(layerConfigSources)));
+  const context = yield* Layer.build(
+    HttpRouter.serve(Ws.makeWsRoute(startRpcServer), { disableListenLog: true }).pipe(
+      Layer.provideMerge(
+        NodeHttpServer.layer(NodeHttp.createServer, {
+          host: "127.0.0.1",
+          port: 0,
+          websocket: { perMessageDeflate: true },
+        }),
+      ),
+      Layer.provide(services),
+    ),
+  );
+  const server = Context.get(context, HttpServer.HttpServer);
+  const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+  return `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`;
+});
+
 it.live.each([
   { subject: "desktop-bootstrap", extensions: "" },
   { subject: "one-time-token", extensions: "permessage-deflate" },
 ])("negotiates compression for $subject sessions", ({ subject, extensions }) =>
   Effect.gen(function* () {
-    const services = Layer.mergeAll(
-      overrideService(EnvironmentAuth.EnvironmentAuth, {
-        authenticateWebSocketUpgrade: () =>
-          Effect.succeed({
-            sessionId: AuthSessionId.make("compression-test"),
-            subject,
-            method: "bearer-access-token",
-            scopes: [],
-          }),
-      }),
-      overrideService(SessionStore.SessionStore, {
-        markConnected: () => Effect.void,
-        markDisconnected: () => Effect.void,
-        awaitInvalidation: () => Effect.never,
-      }),
-      layerTestAnalytics,
-    ).pipe(Layer.provide(Layer.fresh(layerConfigSources)));
-    const route = Ws.makeWsRoute(() => RpcServer.make(RpcGroup.make(), WS_RPC_SERVER_OPTIONS));
-    const context = yield* Layer.build(
-      HttpRouter.serve(route, { disableListenLog: true }).pipe(
-        Layer.provideMerge(
-          NodeHttpServer.layer(NodeHttp.createServer, {
-            host: "127.0.0.1",
-            port: 0,
-            websocket: { perMessageDeflate: true },
-          }),
-        ),
-        Layer.provide(services),
-      ),
+    const url = yield* serveWsRoute(subject, () =>
+      RpcServer.make(RpcGroup.make(), WS_RPC_SERVER_OPTIONS),
     );
-    const server = Context.get(context, HttpServer.HttpServer);
-    const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
     const socket = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          new WebSocket(
-            `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
-            {
-              origin: "t3code://app",
-            },
-          ),
-      ),
+      Effect.sync(() => new NodeWS.WebSocket(url, { origin: "t3code://app" })),
       (socket) => Effect.sync(() => socket.terminate()),
     );
     yield* Effect.promise(
@@ -1680,6 +1684,77 @@ it.live.each([
         }),
     );
     assert.equal(socket.extensions, extensions);
+  }).pipe(Effect.scoped),
+);
+
+it.live("refuses only the removed call an older app makes, and keeps its connection", () =>
+  Effect.gen(function* () {
+    const removed = [
+      "workflows.start",
+      "workflows.listByTag",
+      "workflows.appendRoomNote",
+      "workflows.getThreadEnforcement",
+      "workflows.scanWorkspaceForSetup",
+      "workflows.applyTeamBlueprint",
+      "workflows.inspectBotTeam",
+      "workflows.acceptBotTeam",
+      "workflows.setBotPaused",
+      "workflows.startSetupConsultation",
+      "workflows.listSetupConsultations",
+      "workflows.allowSetupAdvisory",
+      "workflows.answerTeamSetupProposal",
+      "workflows.retireBot",
+      "workflows.restoreRetiredBot",
+    ] as const;
+    assert.deepEqual(
+      removed.filter((method) => WsRpcGroup.requests.has(method as never)),
+      [],
+    );
+    const Live = Rpc.make("live", { success: Schema.String, stream: true });
+    const Later = Rpc.make("later", { success: Schema.String });
+    const serverGroup = RpcGroup.make(Live, Later);
+    const connections: Array<unknown> = [];
+    const url = yield* serveWsRoute("one-time-token", (connection) =>
+      Effect.sync(() => connections.push(connection)).pipe(
+        Effect.andThen(RpcServer.make(serverGroup, WS_RPC_SERVER_OPTIONS)),
+        Effect.provide(
+          serverGroup.toLayer({
+            live: () => Stream.concat(Stream.make("open"), Stream.never),
+            later: () => Effect.succeed("still here"),
+          }),
+        ),
+      ),
+    );
+    // The app as it was: it still knows a removed method.
+    const older = serverGroup.add(
+      Rpc.make("workflows.retireBot", { payload: Schema.Unknown, success: Schema.Unknown }),
+    );
+    yield* Effect.gen(function* () {
+      const client = yield* RpcClient.make(older);
+      const opened = yield* Deferred.make<void>();
+      const live = yield* client.live().pipe(
+        Stream.runForEach(() => Deferred.succeed(opened, undefined)),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(opened);
+      const refusal = yield* Effect.exit(client["workflows.retireBot"]({ projectId: "web" }));
+      assert.isTrue(Exit.isFailure(refusal));
+      if (Exit.isFailure(refusal))
+        assert.include(Cause.pretty(refusal.cause), "Unknown request tag: workflows.retireBot");
+      assert.equal(yield* client.later(), "still here");
+      assert.isUndefined(live.pollUnsafe(), "the open subscription outlives the refusal");
+      assert.lengthOf(connections, 1);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        RpcClient.layerProtocolSocket().pipe(
+          Layer.provide(
+            Socket.layerWebSocket(url).pipe(Layer.provide(NodeWS.layerWebSocketConstructor)),
+          ),
+          Layer.provide(RpcSerialization.layerJson),
+        ),
+      ),
+    );
   }).pipe(Effect.scoped),
 );
 

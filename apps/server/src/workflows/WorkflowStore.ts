@@ -406,9 +406,7 @@ export class WorkflowStore extends Context.Service<
       status: "running" | "waiting" | "paused",
     ) => Effect.Effect<ReadonlyArray<RunRow>>;
     /** What each run that has not ended is a run of, with no limit. */
-    readonly unfinished: Effect.Effect<
-      ReadonlyArray<Pick<RunRow, "workflow" | "version" | "engine_tag">>
-    >;
+    readonly unfinished: Effect.Effect<ReadonlyArray<Pick<RunRow, "workflow" | "version">>>;
     /** Whether a signal with this id already woke a wait. */
     readonly signalSeen: (signalId: string) => Effect.Effect<boolean>;
     /** Counts one more arrival at `name` in this run and returns the count. */
@@ -1533,8 +1531,8 @@ export const make = Effect.gen(function* () {
       CROSS JOIN workflow_runs p ON p.run_id = c.parent_run_id
       WHERE c.ended_at IS NULL AND p.status = 'cancelled'
     `.pipe(Effect.orDie),
-    unfinished: sql<Pick<RunRow, "workflow" | "version" | "engine_tag">>`
-      SELECT workflow, version, engine_tag FROM workflow_runs WHERE ended_at IS NULL
+    unfinished: sql<Pick<RunRow, "workflow" | "version">>`
+      SELECT workflow, version FROM workflow_runs WHERE ended_at IS NULL
     `.pipe(Effect.orDie),
     everyRun: Effect.fn("WorkflowStore.everyRun")(function* (status) {
       return yield* sql<RunRow>`SELECT * FROM workflow_runs WHERE status = ${status}`.pipe(
@@ -1807,54 +1805,10 @@ export const make = Effect.gen(function* () {
           (SELECT COUNT(*) FROM workflow_runs WHERE ended_at IS NULL) AS active,
           (SELECT COUNT(*) FROM workflow_runs) AS total
       `;
-      // Only touches columns in `workflow_runs_status_tags`, keeping the covering index scan.
-      const projectRows = yield* sql<{
-        project: string;
-        paused: number;
-        active: number;
-        total: number;
-      }>`
-        SELECT
-          substr(t.value, 9) AS project,
-          SUM(CASE WHEN r.status = 'paused' THEN 1 ELSE 0 END) AS paused,
-          SUM(CASE WHEN r.status IN ('running', 'waiting', 'paused') THEN 1 ELSE 0 END) AS active,
-          COUNT(*) AS total
-        FROM workflow_runs r, json_each(r.tags_json) t
-        WHERE r.tags_json != '[]' AND t.value >= 'project:' AND t.value < 'project;'
-          AND length(t.value) > 8
-        GROUP BY project
-      `;
-      const questionRows =
-        projectRows.length === 0
-          ? []
-          : yield* sql<{ project: string; questions: number }>`
-              SELECT substr(t.value, 9) AS project, COUNT(*) AS questions
-              FROM workflow_waits w
-              JOIN workflow_runs r ON r.run_id = w.run_id
-              JOIN json_each(r.tags_json) t
-              WHERE w.request_json IS NOT NULL AND w.signalled_at IS NULL
-                AND r.tags_json != '[]' AND t.value >= 'project:' AND t.value < 'project;'
-                AND length(t.value) > 8
-              GROUP BY project
-            `;
-      const questionsByProject = new Map(
-        questionRows.map((row) => [row.project, Number(row.questions)] as const),
-      );
-      const byProject: Record<string, { needsYou: number; active: number; total: number }> = {};
-      for (const row of projectRows.toSorted((left, right) =>
-        left.project.localeCompare(right.project),
-      )) {
-        byProject[row.project] = {
-          needsYou: Number(row.paused) + (questionsByProject.get(row.project) ?? 0),
-          active: Number(row.active),
-          total: Number(row.total),
-        };
-      }
       return {
         needsYou: Number(totals?.questions ?? 0) + Number(totals?.paused ?? 0),
         active: Number(totals?.active ?? 0),
         total: Number(totals?.total ?? 0),
-        ...(projectRows.length === 0 ? {} : { byProject }),
       };
     }).pipe(Effect.orDie),
     stepResult: Effect.fn("WorkflowStore.stepResult")(function* (runId, name, value, said) {

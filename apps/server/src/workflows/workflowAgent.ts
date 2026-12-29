@@ -17,7 +17,7 @@ import {
 } from "../jeongu/workflowReview.ts";
 import { computeRolePolicyEnforcementTier } from "../jeongu/workflowRolePolicy.ts";
 import type { WorkflowStepAuditRecord } from "../jeongu/workflowStepAudit.ts";
-import { boundLogId, getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
+import { boundLogId, getFsErrorCode } from "../jeongu/workflowLogFields.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import { computePauseAwareDeadline, OPEN_WAIT_RECHECK_MS } from "./humanWaitBudget.ts";
 import { stepReferences } from "./runReferences.ts";
@@ -525,7 +525,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
             driver: executedDriver,
             rolePolicy,
             isLinkedEnvironment,
-          }).tier
+          })
         : null;
     return journaled(
       run,
@@ -735,14 +735,14 @@ export const agent = Object.assign(orPause, {
   ): Effect.Effect<Attempt<A>, never, InRun> => Effect.orDie(attempt(name, options, "return")),
 });
 
-export const CheckResult = Schema.Struct({
+const CheckResult = Schema.Struct({
   exitCode: Schema.Number,
   passed: Schema.Boolean,
   stdout: Schema.String,
   stderr: Schema.String,
   timedOut: Schema.Boolean,
 });
-export type CheckResult = typeof CheckResult.Type;
+type CheckResult = typeof CheckResult.Type;
 
 const CHECK_OPTIONS = ["command", "args", "cwd", "timeout", "coverage"];
 const CHECK_MAX_OUTPUT_BYTES = 32_768;

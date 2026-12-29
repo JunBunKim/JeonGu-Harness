@@ -544,15 +544,6 @@ export function isProposalCardActivityGroup(entry: ThreadFeedActivityGroup): boo
   );
 }
 
-export function isTeamSetupProposalActivityGroup(entry: ThreadFeedActivityGroup): boolean {
-  const item = entry.activities[0]?.projectedItem.item;
-  return (
-    entry.activities.length === 1 &&
-    item?.type === "system_notice" &&
-    item.teamSetupProposal !== undefined
-  );
-}
-
 export function isHandoffRequestActivityGroup(entry: ThreadFeedActivityGroup): boolean {
   return (
     entry.activities.length === 1 &&
@@ -1006,6 +997,8 @@ export function formatItemFullDetail(
       .filter(Boolean)
       .join("\n\n");
   }
+  // The card's settings name commands and folders, so only its notice is shown or copied.
+  if (item.type === "system_notice" && item.teamSetupProposal !== undefined) return item.message;
   return JSON.stringify(
     {
       visibility: row.visibility,

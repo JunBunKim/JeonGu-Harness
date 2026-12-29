@@ -37,6 +37,7 @@ import {
   workflowQuestionKey,
 } from "@t3tools/contracts/workflow";
 
+import { isRetiredBotJob, MayStart } from "../jeongu/retiredBots.ts";
 import {
   extractPromptFromInputJson,
   extractReservedWorkflowTags,
@@ -50,7 +51,7 @@ import {
   stampReviewProvenance,
 } from "../jeongu/workflowReview.ts";
 import { WorkflowStepAuditStore } from "../jeongu/workflowStepAudit.ts";
-import { boundLogId, getFsErrorCode } from "../jeongu/workflowRoomLog.ts";
+import { boundLogId, getFsErrorCode } from "../jeongu/workflowLogFields.ts";
 import { checkOutput, rejectionText } from "../orchestration-v2/runOutput.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -60,13 +61,11 @@ import {
   nextScheduledRunAt,
   rezonedFixedTimeSlot,
 } from "../scheduledTasks/Schedule.ts";
-import { MayStart } from "./builtIn.ts";
 import { currentScheduleId } from "./triggers.ts";
 import { constantTimeEquals } from "../scheduledTasks/webhookVerification.ts";
 import {
   answerStamped,
   askRequestMeta,
-  BUILT_IN_TAG,
   END_STEP,
   END_TRIES,
   type EngineWorkflow,
@@ -242,9 +241,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     ...(row.ended_at === null &&
       row.status !== "paused" &&
       !byTag.has(row.engine_tag) &&
-      row.engine_tag.endsWith(BUILT_IN_TAG) && {
+      isRetiredBotJob(row.workflow) && {
         status: "waiting",
-        detail: `version ${row.version} of ${row.workflow}, which this JeonGu does not have`,
+        detail: "the bot job, which JeonGu no longer has",
       }),
   });
   const requireRun = Effect.fn("WorkflowEngine.requireRun")(function* (runId: string) {
@@ -377,7 +376,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const start: Workflows["Service"]["start"] = Effect.fn("Workflows.start")(
     function* (name, input, options) {
       // A schedule starts runs on the engine's fiber, which reads BigInts; this check must not.
-      yield* mayStart(name, options).pipe(Effect.provideService(SqlClient.SafeIntegers, false));
+      yield* mayStart(name).pipe(Effect.provideService(SqlClient.SafeIntegers, false));
       // A parent written against one version of a child must not get another one's payload.
       const found =
         options.version === undefined
@@ -395,12 +394,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // A key is one run of the workflow: the engine's own id also counts the version, so a
       // start after a new version would otherwise begin the same work again.
       const other = Effect.fnUntraced(function* (earlier: WorkflowStore.RunRow) {
-        const ofBuiltIn = earlier.engine_tag.endsWith(BUILT_IN_TAG);
-        if ((definition.builtIn === true) !== ofBuiltIn) {
-          const other = ofBuiltIn ? "built-in workflow" : "workflow file";
-          const problem = `Run ${earlier.run_id} of a ${other} named ${name} has this key already.`;
-          return yield* new WorkflowInputError({ problem });
-        }
         if (
           options.parent !== undefined &&
           (earlier.parent_run_id !== options.parent.runId ||
@@ -1831,7 +1824,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         [...open, ...ending].map((row) => ({
           workflow: row.workflow,
           version: Number(row.version),
-          ...(row.engine_tag.endsWith(BUILT_IN_TAG) && { builtIn: true as const }),
         })),
     ),
     deliver,
@@ -1898,43 +1890,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return [...new Map(rows.map((row) => [row.run_id, row])).values()]
         .toSorted((a, b) => b.started_at.localeCompare(a.started_at))
         .map(toRun);
-    }),
-    listByTag: Effect.fn("Workflows.listByTag")(function* (input) {
-      const tag = input.tag.trim();
-      if (tag === "") {
-        return yield* new WorkflowInputError({ problem: "Tag must not be empty." });
-      }
-      const limit = input.limit ?? 50;
-      if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
-        return yield* new WorkflowInputError({
-          problem: `Limit must be an integer between 1 and 200, not ${String(input.limit)}.`,
-        });
-      }
-      if (input.cursor !== undefined && !(yield* store.runExists(input.cursor))) {
-        return yield* new WorkflowInputError({
-          problem: `No run ${input.cursor} to list after.`,
-        });
-      }
-      const rows = yield* store.runsWhere({
-        tag,
-        before: input.cursor,
-        limit: limit + 1,
-        skippedTopLevel: false,
-      });
-      const hasMore = rows.length > limit;
-      const page = hasMore ? rows.slice(0, limit) : rows;
-      const runIds = page.map((row) => row.run_id);
-      const progress = yield* store.progress(runIds);
-      const runs = page.map((row) => {
-        const run = toRun(row);
-        const stepProgress = progress.get(row.run_id);
-        return stepProgress === undefined ? run : { ...run, progress: stepProgress };
-      });
-      return {
-        runs,
-        questions: yield* questionsOf(yield* store.requestsOf(runIds)),
-        nextCursor: hasMore ? (page.at(-1)?.run_id ?? null) : null,
-      };
     }),
     about: Effect.fn("Workflows.about")(function* (item) {
       // Keyed as the subject was kept, so an item named without its address is found too.

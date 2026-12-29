@@ -247,6 +247,7 @@ export function mergeOlderHistoryIntoProjection(
       const currentItem = index === undefined ? undefined : turnItems[index];
       // Hidden live items stay hidden. Snapshots also retain interrupt requests and
       // pending request cards outside the visible window; their history page shows them.
+      // A server from before bots were removed retains their pending team cards too.
       if (currentItem !== undefined) {
         if (
           (currentItem.type !== "run_interrupt_request" &&

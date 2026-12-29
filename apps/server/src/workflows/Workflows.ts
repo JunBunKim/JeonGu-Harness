@@ -3,8 +3,6 @@ import {
   type WorkflowAnswerSubmission,
   type WorkflowCounts,
   type WorkflowHook,
-  type WorkflowListByTagInput,
-  type WorkflowListByTagResult,
   type WorkflowOpenQuestion,
   type WorkflowRunReference,
   type WorkflowRunsAboutInput,
@@ -20,7 +18,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import type { StartedByApp } from "./builtIn.ts";
 import type { WebhookRequest } from "./triggers.ts";
 import type * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -97,8 +94,6 @@ export class Workflows extends Context.Service<
         readonly subject?: WorkflowStore.ReferenceInput;
         /** Server-internal reserved tags (`project:` / `room:`) stamped atomically at start. */
         readonly reservedTags?: ReadonlyArray<string> | undefined;
-        /** Lets it start a built-in workflow. Only `startBuiltIn` has one to give. */
-        readonly by?: StartedByApp;
       },
     ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
     /**
@@ -176,10 +171,6 @@ export class Workflows extends Context.Service<
       readonly before?: string;
       readonly limit?: number;
     }) => Effect.Effect<ReadonlyArray<WorkflowStore.WorkflowRun>, WorkflowInputError>;
-    /** Cursor-paged tag listing backed by the tag index, including open questions on each page. */
-    readonly listByTag: (
-      input: WorkflowListByTagInput,
-    ) => Effect.Effect<WorkflowListByTagResult, WorkflowInputError>;
     /**
      * The runs about an item, by its web address (as `list` reads `subject`) or by the issue or
      * pull request it is, and the questions they have open, for the item's own view: the runs
@@ -204,8 +195,6 @@ export class Workflows extends Context.Service<
       ReadonlyArray<{
         readonly workflow: string;
         readonly version: number;
-        /** Kept with the run, so it also says so of a built-in this server does not have. */
-        readonly builtIn?: true;
       }>
     >;
     /** The hook URLs of the registered workflows. */
@@ -265,13 +254,6 @@ export const disabled = Workflows.of({
   list: Effect.fn("Workflows.list")(function* () {
     return yield* Effect.succeed<ReadonlyArray<WorkflowStore.WorkflowRun>>([]);
   }),
-  listByTag: Effect.fn("Workflows.listByTag")(function* () {
-    return yield* Effect.succeed<WorkflowListByTagResult>({
-      runs: [],
-      questions: [],
-      nextCursor: null,
-    });
-  }),
   about: Effect.fn("Workflows.about")(function* () {
     return yield* Effect.succeed({ runs: [], questions: [] });
   }),
@@ -328,7 +310,6 @@ export const off = Workflows.of({
   withdraw: refuseOff,
   get: refuseOff,
   list: refuseOff,
-  listByTag: refuseOff,
   about: refuseOff,
   questions: refuseOff(),
   hooks: refuseOff(),

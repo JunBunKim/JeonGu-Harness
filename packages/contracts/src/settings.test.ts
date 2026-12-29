@@ -72,6 +72,10 @@ describe("storage cleanup settings", () => {
     expect(
       decodeServerSettingsPatch({ storageCleanup: { worktreeKeepWhen: "tracked-changes" } }),
     ).toEqual({ storageCleanup: { worktreeKeepWhen: "tracked-changes" } });
+    // A client from before bots were removed can still send their switch.
+    expect(decodeServerSettingsPatch({ botsEnabled: true, workflowsEnabled: true })).toEqual({
+      workflowsEnabled: true,
+    });
     expect(() =>
       decodeServerSettingsPatch({ storageCleanup: { worktreeKeepWhen: "unknown" } }),
     ).toThrow();

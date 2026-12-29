@@ -67,7 +67,6 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { TeamSetupProposal } from "./workflow.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -2568,7 +2567,11 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
 
       proposalCard: Schema.optional(OrchestrationV2ProposalCard),
-      teamSetupProposal: Schema.optional(TeamSetupProposal),
+      /**
+       * A bot team card from before bots were removed, kept as it was saved: an older client
+       * reads the card whole or not at all. Nothing answers it, so clients show only `message`.
+       */
+      teamSetupProposal: Schema.optional(Schema.Unknown),
     }),
     Schema.Struct({
       ...base,
@@ -4651,16 +4654,6 @@ const OrchestrationV2InternalCommand = Schema.Union([
     nodeId: NodeId,
     turnItemId: TurnItemId,
     card: OrchestrationV2ProposalCard,
-  }),
-  /** Internal for the same reason. A new pending proposal replaces the thread's earlier one. */
-  Schema.Struct({
-    type: Schema.Literal("team_setup_proposal.record"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    runId: RunId,
-    nodeId: NodeId,
-    turnItemId: TurnItemId,
-    proposal: TeamSetupProposal,
   }),
   /** Internal so no client can mark a move accepted without the move starting. */
   Schema.Struct({

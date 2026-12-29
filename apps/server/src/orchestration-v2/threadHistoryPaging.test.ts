@@ -1896,9 +1896,9 @@ describe("threadHistoryPaging", () => {
       } as OrchestrationV2TurnItem;
       return { ...row, item };
     };
-    const team = card(4, "approved");
-    const pendingTeam = {
-      ...team.item,
+    // Nobody can answer an old bot team card any more, so it is an ordinary note.
+    const oldTeamCard = {
+      ...card(4, "approved").item,
       proposalCard: undefined,
       teamSetupProposal: { status: "pending" },
     } as OrchestrationV2TurnItem;
@@ -1907,13 +1907,13 @@ describe("threadHistoryPaging", () => {
       projection: {
         ...full,
         runs: [{ ...full.runs[0]!, id: RUN, status: "rolled_back" }],
-        turnItems: [...full.turnItems, card(3, "pending", RUN).item, pendingTeam],
+        turnItems: [...full.turnItems, card(3, "pending", RUN).item, oldTeamCard],
       },
       snapshotSequence: 9,
       policy: { ...THREAD_HISTORY_PAGE_POLICY, maxItems: 1 },
     });
     expect(projection.visibleTurnItems.map((r) => r.sourceItemId)).toEqual(["item-2"]);
     const kept = projection.turnItems.map((item) => item.id).toSorted();
-    expect(kept).toEqual(["item-0", "item-2", "item-4"]);
+    expect(kept).toEqual(["item-0", "item-2"]);
   });
 });

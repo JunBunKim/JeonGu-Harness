@@ -57,7 +57,7 @@ const badgeColors = (t: Theme, tone: ProposalGateTone) =>
     outline: [t.subtle, t.border, t.muted] as const,
   })[tone];
 
-export function StatusBadge(props: { readonly tone: ProposalGateTone; readonly label: string }) {
+function StatusBadge(props: { readonly tone: ProposalGateTone; readonly label: string }) {
   const [background, borderColor, color] = badgeColors(useTheme(), props.tone);
   return (
     <View layout={BADGE} style={{ background, borderColor, cornerRadius: 999 }}>
