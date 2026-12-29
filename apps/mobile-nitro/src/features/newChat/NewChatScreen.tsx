@@ -57,6 +57,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { alert, dismissKeyboard } from "../../ui/uikit.ts";
 import { changeRequestTermKind } from "../pull-requests/pullRequestPresentation.ts";
 import { Composer } from "../thread/Composer.tsx";
+import { UNTRUSTED_MODE_ACTION_ID, useUntrustedModeAction } from "../thread/untrustedModeAction.ts";
 import { useNewChatContext } from "./newChatContext.ts";
 import { ProjectCloneBanner } from "./ProjectCloneBanner.tsx";
 import { useDraftGitMenu } from "./useDraftGitMenu.ts";
@@ -177,6 +178,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const { branchesResult, branchList, isGitRepo, currentBranch, workspaceMode, baseBranch } =
     context;
   const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const untrustedAction = useUntrustedModeAction(environmentId);
   const clone = useAtomValue(projectCloneAtom(environmentId, project?.id ?? null));
   const cloning = clone !== null && clone !== "pending" && clone.phase !== "done";
   const environmentReady = environmentId !== null && readEnvironmentReady(environmentId);
@@ -504,6 +506,12 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         {isScratchDraft ? null : workspaceControls}
       </View>
     );
+  const headerActions = [
+    ...(untrustedAction === null ? [] : [untrustedAction.item]),
+    ...(project !== null && canReadFiles && project.workspaceRoot !== ""
+      ? [{ id: "files", title: m(msg("Open files")), systemImage: "folder" }]
+      : []),
+  ];
   const headingText = { fontSize: 24, fontWeight: "medium", color: theme.foreground } as const;
   return (
     <KeyboardInset
@@ -512,14 +520,17 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       style={{ background: theme.screen }}
     >
       <NavigationBar
-        {...(project !== null && canReadFiles && project.workspaceRoot !== ""
-          ? {
+        {...(headerActions.length === 0
+          ? {}
+          : {
               actions: {
-                items: [{ id: "files", title: m(msg("Open files")), systemImage: "folder" }],
-                onSelect: openFiles,
+                items: headerActions,
+                onSelect: (id) => {
+                  if (id === UNTRUSTED_MODE_ACTION_ID) untrustedAction?.show();
+                  else openFiles();
+                },
               },
-            }
-          : {})}
+            })}
         {...(gitMenu === null ? {} : { menus: [gitMenu] })}
         androidMenuButtons
         // Android lists Open files first; so does the menu the Duo's rail folds both into.
