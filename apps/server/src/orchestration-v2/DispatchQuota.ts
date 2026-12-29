@@ -17,7 +17,6 @@ type Pool = QuotaSummary;
 type Srcs = ReadonlyArray<UsageLimitSourceSnapshot>;
 type Window = ServerProviderUsageWindow;
 const R = { full: 0, tight: 1, low: 2, unknown: 3, out: 4 } as const;
-
 const UNKNOWN: Pool = { state: "unknown", remainingPercent: null, resetsAt: null };
 
 const resetOf = (q: Pool) => (q.resetsAt === null ? Number.MAX_VALUE : Date.parse(q.resetsAt));

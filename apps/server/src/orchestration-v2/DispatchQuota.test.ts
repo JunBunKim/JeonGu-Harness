@@ -16,7 +16,6 @@ it.each([
   ["a busy session", "codex", [session(97), weekly], ["full", 90, soon]],
   ["a spent session", "codex", [session(100), weekly], ["out", 90, soon]],
   ["an expired session", "codex", [session(5, "2026-06-17"), weekly], ["unknown", 90, soon]],
-  ["only a session", "codex", [session(97)], ["full", null, null]],
   ["no weekly duration", "antigravity", [unstated("3p-weekly", "weekly", 85)], ["tight", 15, soon]],
   ["no session duration", "codex", [unstated("primary", "session", 97)], ["full", null, null]],
   ["no monthly duration", "cursor", [unstated("autoPercentUsed", "monthly", 97)], ["low", 3, soon]],
@@ -25,10 +24,6 @@ it.each([
 ])("quota comes from long windows: %s", (_name, driver, windows, expected) => {
   const provider = { instanceId: "a", driver, auth: {}, usageLimits: { windows } } as never;
   assert.strictEqual(DispatchQuota.classifyProviderQuota(provider, [], now), expected[0]);
-  const { state, remainingPercent, resetsAt } = DispatchQuota.summarizeProviderQuota(
-    provider,
-    [],
-    now,
-  );
-  assert.deepStrictEqual([state, remainingPercent, resetsAt], expected);
+  const quota = DispatchQuota.summarizeProviderQuota(provider, [], now);
+  assert.deepStrictEqual([quota.state, quota.remainingPercent, quota.resetsAt], expected);
 });

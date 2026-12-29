@@ -9,7 +9,9 @@ const weekly = (usedPercent: number, day = 23, id = "weekly") => {
 };
 /** Lists the default model last, so a route must read `isDefault`. */
 const account = (id: string, driver: string, slugs: string[], ...windows: object[]) => {
-  const models = slugs.map((slug, i) => ({ slug, isDefault: i === slugs.length - 1 }));
+  const models = slugs.map((slug, i) =>
+    i === slugs.length - 1 ? { slug, isDefault: true, aliases: ["antigravity-default"] } : { slug },
+  );
   return { instanceId: id, driver, models, auth: {}, usageLimits: { windows } } as never;
 };
 const base = {
@@ -27,15 +29,15 @@ it("spends the soonest-expiring usable quota first and hides drivers with one ac
   const codex = (id: string, ...windows: object[]) => account(id, "codex", ["gpt-a"], ...windows);
   const routes = accountRoutes(
     codex("tight", weekly(85, 18)),
-    codex("late", weekly(10)),
     codex("soon", weekly(60, 19)),
     codex("soon-more-left", weekly(20, 19)),
     codex("out", weekly(100, 18)),
     codex("unknown"),
     codex("disabled", weekly(0, 18)),
+    account("no-catalog", "codex", [], weekly(10, 20)),
     account("only-claude", "claudeAgent", ["claude-a"], weekly(10)),
   );
-  assert.deepStrictEqual(routes, ["codex/null: soon-more-left soon late tight"]);
+  assert.deepStrictEqual(routes, ["codex/null: soon-more-left soon no-catalog tight"]);
 });
 
 it("ranks separately metered allowances apart", () => {
@@ -46,12 +48,13 @@ it("ranks separately metered allowances apart", () => {
   const routes = accountRoutes(
     ag("a", weekly(1, 19, "gemini-w"), weekly(1, 21, "3p-w")),
     ag("b", weekly(1, 21, "gemini-w"), weekly(1, 19, "3p-w")),
+    account("no-catalog", "antigravity", [], weekly(1, 23, "gemini-w")),
     claude("c", weekly(1, 19, "seven_day"), weekly(100, 23, "seven_day_fable")),
     claude("d", weekly(1, 21, "seven_day")),
   );
   assert.deepStrictEqual(routes.toSorted(), [
     "antigravity/3p: b a",
-    "antigravity/gemini: a b",
+    "antigravity/gemini: a b no-catalog",
     "claudeAgent/fable: d",
     "claudeAgent/null: c d",
   ]);
@@ -63,30 +66,38 @@ const ag = (used: number, model = "gemini") =>
   account("ag", "antigravity", [model], weekly(used, 23, "gemini-w"));
 // An Antigravity account can default to Claude, which is no second family for a Claude author.
 const mixed = account("ag", "antigravity", ["gemini", "claude"], weekly(0, 23, "3p-w"));
-const thread = { instanceId: "ag", model: "claude" } as never;
-
+const thread = { instanceId: "ag", model: "antigravity-default" } as never;
+const only = (provider: ServerProvider, effort: string) => {
+  const select = { id: "effort", type: "select", options: [{ id: effort }] };
+  const capabilities = { optionDescriptors: [select] };
+  return { ...provider, models: provider.models.map((m) => ({ ...m, capabilities })) } as never;
+};
 const policyOf = (policy: object) =>
   decodeDispatchPolicy({ crossProviderOmittedModel: "refuse", models: {}, ...policy });
-const claude = { model: "claude", effort: "max" };
 const gpt = { model: "gpt-a", effort: "high" };
 const gemini = { model: "gemini", effort: "low", fallbackModel: "gemini-b" };
-const heavy = { claude, gpt, gemini: { ...gemini, fallbackEffort: "high" } };
-const tiers = policyOf({
-  tiers: { heavy: { tier: 1, models: heavy }, light: { tier: 3, models: { gpt, gemini } } },
-});
-const prohibited = policyOf({ prohibitedModels: ["gpt-a"] });
-const manualOnly = policyOf({ manualOnlyModels: ["gpt-a"] });
+const heavy = [{ model: "claude", effort: "max" }, gpt, { ...gemini, fallbackEffort: "high" }];
+const slots = { a: { tier: 1, models: { ...heavy } }, b: { tier: 3, models: { gpt, gemini } } };
+const tiers = policyOf({ tiers: slots });
+const row = { providerDriver: "codex", effortOption: "effort", requireExplicitEffort: true };
+const strict = { "gpt-a": { ...row, allowedEfforts: ["ultra"] } };
+const ultra = policyOf({ tiers: slots, models: strict });
+const both = account("ag", "antigravity", ["gemini-b", "gemini"], weekly(0));
+const restricted = policyOf({ prohibitedModels: ["gpt-a"], manualOnlyModels: ["claude"] });
 
 type Review = Parameters<typeof computeReviewRouting>[0];
 it.each<readonly [string, Review["author"], Review["policy"], ServerProvider[], string]>([
   ["no policy", "claude", undefined, [mixed, cx(40)], "null cx gpt-a null"],
   ["Claude on Antigravity", "codex", undefined, [mixed, cx(0)], "null ag claude null"],
-  ["the author's thread", thread, undefined, [mixed, cx(40)], "null cx gpt-a null"],
+  ["an aliased author", thread, undefined, [mixed, cx(40)], "null cx gpt-a null"],
+  ["an unread author", thread, undefined, [account("ag", "antigravity", []), cx(40)], ""],
   ["nobody left", "claude", undefined, [mixed, cx(100)], ""],
-  ["prohibited", "claude", prohibited, [cx(0), ag(50)], "null ag gemini null"],
-  ["manual-only", "claude", manualOnly, [cx(0), ag(50)], "null ag gemini null"],
+  ["restricted models", "gemini", restricted, [cx(0), cl(0), mixed], ""],
   ["most left", "claude", tiers, [cx(50), ag(10)], "1 ag gemini low, 3 ag gemini low"],
   ["fallback", "claude", tiers, [ag(10, "gemini-b")], "1 ag gemini-b high, 3 ag gemini-b null"],
+  ["refused effort", "claude", ultra, [cx(0), ag(50)], "1 ag gemini low, 3 ag gemini low"],
+  ["unoffered", "claude", tiers, [only(ag(0), "max"), cx(9)], "1 cx gpt-a high, 3 cx gpt-a high"],
+  ["retried", "claude", tiers, [only(both, "high")], "1 ag gemini-b high, 3 ag gemini-b null"],
   ["9% is short", "codex", tiers, [cl(50), ag(91)], "1 cl claude max, 3 cl claude max stand-in"],
   ["10% is not", "codex", tiers, [cl(85), ag(90)], "1 cl claude max, 3 ag gemini low"],
   ["all short", "codex", tiers, [cl(97), ag(93)], "1 ag gemini low short, 3 ag gemini low short"],
