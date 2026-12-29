@@ -2272,6 +2272,74 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect.each<{
+    readonly label: string;
+    readonly file: string;
+    readonly locksInheriting?: boolean;
+    /** The environment's mode, then the project's override. */
+    readonly modes: ReadonlyArray<ServerSettings["worktreeSubmodules"] | undefined>;
+  }>([
+    { label: "null inherits", file: '{ "worktreeSubmodules": null }', modes: [null, undefined] },
+    {
+      label: "a known mode is kept",
+      file: '{ "worktreeSubmodules": "top-level" }',
+      modes: ["top-level", undefined],
+    },
+    {
+      label: "an unknown mode is none",
+      file: '{ "worktreeSubmodules": "bogus" }',
+      modes: ["none", undefined],
+    },
+    {
+      label: "a project's known mode is kept",
+      file: '{ "worktreeSubmodules": "none", "projectSettingsOverrides": { "p": { "worktreeSubmodules": "top-level" } } }',
+      modes: ["none", "top-level"],
+    },
+    {
+      label: "a project's unknown mode is none",
+      file: '{ "projectSettingsOverrides": { "p": { "worktreeSubmodules": "bogus" } } }',
+      modes: [null, "none"],
+    },
+    {
+      label: "a lock on inheriting replaces a readable choice",
+      file: '{ "worktreeSubmodules": "none" }',
+      locksInheriting: true,
+      modes: [null, undefined],
+    },
+    {
+      label: "a lock on inheriting never covers a malformed file",
+      file: '{ "worktreeSubmodules": "no',
+      locksInheriting: true,
+      modes: ["none", undefined],
+    },
+  ])("reads the submodule mode from settings.json: $label", ({ file, locksInheriting, modes }) => {
+    const policy: ManagedPolicyDocument | undefined = locksInheriting
+      ? {
+          schemaVersion: 1,
+          organization: "Example Corp",
+          settings: { worktreeSubmodules: { value: null, locked: true } },
+        }
+      : undefined;
+    return Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(settingsPath, file);
+      for (const read of [ServerSettingsModule.readServerSettingsFromDisk, service.getSettings]) {
+        const settings = yield* read;
+        assert.deepEqual(
+          [
+            settings.worktreeSubmodules,
+            settings.projectSettingsOverrides[ProjectId.make("p")]?.worktreeSubmodules,
+          ],
+          modes,
+        );
+      }
+    }).pipe(
+      Effect.provide(Layer.merge(layerServerSettings(policy), ManagedPolicy.layerTest(policy))),
+    );
+  });
+
   it.effect.each([
     { label: "malformed JSON", broken: '{"defaultAutoPull": tru' },
     { label: "invalid retention", broken: '{"usageHistoryRetentionDays": 0}' },
