@@ -182,22 +182,27 @@ export interface SettingsClient {
   readonly httpUsageLimitSources?: boolean;
 }
 
+const redactSettingsSecrets = (settings: ServerSettings): ServerSettings =>
+  redactMcpServerSecrets(
+    mapSettingsSecrets(settings, (secret) =>
+      secret.sensitive
+        ? { value: "", redacted: secret.redacted || secret.value.length > 0 }
+        : { value: secret.value, redacted: false },
+    ),
+  );
+
 export function redactServerSettingsForClient(
   settings: ServerSettings,
   client: SettingsClient,
 ): ServerSettings {
-  const redacted = mapSettingsSecrets(settings, (secret) =>
-    secret.sensitive
-      ? { value: "", redacted: secret.redacted || secret.value.length > 0 }
-      : { value: secret.value, redacted: false },
-  );
+  const redacted = redactSettingsSecrets(settings);
   // Older clients decode secret fields as strings and fail on a reference, so they see a saved secret.
   const shaped = client.secretReferences
     ? redacted
     : mapSettingsSecretValues(redacted, (value) =>
         isSecretReference(value) ? SECRET_REDACTED : value,
       );
-  return redactMcpServerSecrets({
+  return {
     ...shaped,
     observability: mapObservabilityUrls(shaped.observability, redactConfiguredUrl),
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
@@ -209,7 +214,7 @@ export function redactServerSettingsForClient(
             ([, source]) => source.kind === "cliproxy",
           ),
         ),
-  });
+  };
 }
 
 const mapObservabilityUrls = (
@@ -1180,6 +1185,10 @@ function foldLegacyProjectSettings(
   };
 }
 
+const HoldsWriteLock = Context.Reference<ReadonlySet<object>>("t3/ServerSettings/HoldsWriteLock", {
+  defaultValue: () => new Set(),
+});
+
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -1198,6 +1207,17 @@ const make = Effect.gen(function* () {
       managedProviders.isDriverAllowed,
     );
   const writeSemaphore = yield* Semaphore.make(1);
+  const writeLockToken = {};
+  const withWriteLock = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    writeSemaphore.withPermits(1)(
+      Effect.flatMap(HoldsWriteLock, (held) =>
+        Effect.provideService(effect, HoldsWriteLock, new Set([...held, writeLockToken])),
+      ),
+    );
+  const withWriteLockIfNeeded = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.flatMap(HoldsWriteLock, (held) =>
+      held.has(writeLockToken) ? effect : withWriteLock(effect),
+    );
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const startedRef = yield* Ref.make(false);
@@ -1434,31 +1454,36 @@ const make = Effect.gen(function* () {
     const folded = settingsFileTrusted
       ? foldLegacyProjectSettings(loaded, legacyProjectRows)
       : loaded;
-    // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
-    const legacySecretsCopied = yield* Effect.forEach(
-      settingsFileTrusted
-        ? migrateLegacySourceControlSettings(folded, legacySourceControl).secretMoves
-        : [],
-      (move) =>
-        secretStore.get(move.from).pipe(
-          Effect.flatMap((secret) =>
-            Option.isNone(secret) ? Effect.void : secretStore.set(move.to, secret.value),
-          ),
-          Effect.as(true),
-          Effect.catch(() =>
-            Effect.logWarning("failed to copy a source control secret to its new name", {
-              secretName: move.to,
-            }).pipe(Effect.as(false)),
-          ),
-        ),
-    ).pipe(Effect.map((copied) => copied.every(Boolean)));
     const hasLegacySourceControl =
       settingsFileTrusted &&
-      legacySecretsCopied &&
       (legacySourceControl.bitbucket !== undefined || legacySourceControl.github !== undefined);
     const sourceControlMigration = hasLegacySourceControl
       ? migrateLegacySourceControlSettings(folded, legacySourceControl)
       : { settings: folded, secretMoves: [] };
+    const pendingLegacySecretNames = new Set<string>();
+    for (const move of sourceControlMigration.secretMoves) {
+      yield* secretStore.get(move.from).pipe(
+        Effect.flatMap((secret) =>
+          Option.isNone(secret) ? Effect.void : secretStore.set(move.to, secret.value),
+        ),
+        Effect.catch(() => {
+          pendingLegacySecretNames.add(move.to);
+          return Effect.logWarning("failed to copy a source control secret to its new name", {
+            secretName: move.to,
+          });
+        }),
+      );
+    }
+    // The retired keys and secrets stay as they are until every secret is copied; the next load retries.
+    if (pendingLegacySecretNames.size > 0) {
+      return {
+        settings: sourceControlMigration.settings,
+        parseFailure,
+        skippedProviderInstances,
+        pendingLegacySecretNames,
+        pendingLegacySourceControl: true,
+      };
+    }
     const migrated = settingsFileTrusted
       ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
       : folded;
@@ -1472,17 +1497,23 @@ const make = Effect.gen(function* () {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
     }
-    return { settings: migrated, parseFailure, skippedProviderInstances };
+    return {
+      settings: migrated,
+      parseFailure,
+      skippedProviderInstances,
+      pendingLegacySecretNames,
+      pendingLegacySourceControl: false,
+    };
   });
 
   const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
     capacity: 1,
-    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+    timeToLive: (exit) =>
+      Exit.isSuccess(exit) && !exit.value.pendingLegacySourceControl
+        ? Duration.infinity
+        : Duration.zero,
   });
 
-  const getSettingsFromCache = Cache.get(settingsCache, cacheKey).pipe(
-    Effect.map((loaded) => loaded.settings),
-  );
   const reloadSettings = Cache.invalidate(settingsCache, cacheKey).pipe(
     Effect.andThen(Cache.get(settingsCache, cacheKey)),
     // A save that finds an invalid file fails without a change to publish.
@@ -1493,7 +1524,10 @@ const make = Effect.gen(function* () {
   );
 
   const materializeSettingsSecrets = Effect.fn("serverSettings.materializeSettingsSecrets")(
-    function* (settings: ServerSettings): Effect.fn.Return<ServerSettings, ServerSettingsError> {
+    function* (
+      settings: ServerSettings,
+      pendingLegacySecretNames: ReadonlySet<string>,
+    ): Effect.fn.Return<ServerSettings, ServerSettingsError> {
       const storedSecrets = new Map<string, string>();
       const pending = new Map<string, SettingsSecret>();
       mapSettingsSecrets(settings, (secret) => {
@@ -1501,6 +1535,14 @@ const make = Effect.gen(function* () {
         return secret;
       });
       for (const secret of pending.values()) {
+        // Its new name may hold nothing yet, which would read as an empty credential.
+        if (pendingLegacySecretNames.has(secret.secretName)) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "read-secret",
+            cause: new Error("Legacy source-control secret migration is pending."),
+          });
+        }
         const value = yield* secretStore.get(secret.secretName).pipe(
           Effect.mapError(
             (cause) =>
@@ -1552,20 +1594,26 @@ const make = Effect.gen(function* () {
   const bumpSecretWriteGeneration = Effect.sync(() => {
     secretWriteGeneration++;
   });
+  const getLoadedSettings = Effect.gen(function* () {
+    const cached = yield* Cache.getSuccess(settingsCache, cacheKey);
+    return Option.isSome(cached)
+      ? cached.value
+      : yield* withWriteLockIfNeeded(Cache.get(settingsCache, cacheKey));
+  });
   const getMaterializedSettings: Effect.Effect<ServerSettings, ServerSettingsError> =
     Effect.suspend(() => {
       const generation = secretWriteGeneration;
-      return getSettingsFromCache.pipe(
-        Effect.flatMap((source) => {
+      return getLoadedSettings.pipe(
+        Effect.flatMap(({ settings: source, pendingLegacySecretNames }) => {
           if (materialized?.source === source) return Effect.succeed(materialized.value);
-          return materializeSettingsSecrets(source).pipe(
+          return materializeSettingsSecrets(source, pendingLegacySecretNames).pipe(
             Effect.flatMap((settings) => {
               if (generation % 2 === 0 && generation === secretWriteGeneration) {
                 materialized = { source, value: toEffective(settings) };
                 return Effect.succeed(materialized.value);
               }
               return materialized === null
-                ? writeSemaphore.withPermits(1)(getMaterializedSettings)
+                ? withWriteLockIfNeeded(getMaterializedSettings)
                 : Effect.succeed(materialized.value);
             }),
           );
@@ -1788,14 +1836,29 @@ const make = Effect.gen(function* () {
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
     guard?: (current: ServerSettings) => boolean,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
-    writeSemaphore.withPermits(1)(
+    withWriteLock(
       Effect.gen(function* () {
-        const { settings: current, parseFailure, skippedProviderInstances } = yield* reloadSettings;
+        const {
+          settings: current,
+          parseFailure,
+          skippedProviderInstances,
+          pendingLegacySecretNames,
+          pendingLegacySourceControl,
+        } = yield* reloadSettings;
         if (Option.isSome(parseFailure)) {
           return yield* new ServerSettingsError({
             settingsPath,
             operation: "read-file",
             cause: parseFailure.value,
+          });
+        }
+        if (pendingLegacySourceControl) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "read-secret",
+            cause: new Error(
+              "Cannot save settings while legacy source-control secret migration is pending.",
+            ),
           });
         }
         if (guard) {
@@ -1850,7 +1913,9 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;
             const rollbackSecretChanges = yield* applySettingsSecretChanges(persisted.changes);
-            const materializedExit = yield* Effect.exit(materializeSettingsSecrets(next));
+            const materializedExit = yield* Effect.exit(
+              materializeSettingsSecrets(next, pendingLegacySecretNames),
+            );
             if (Exit.isFailure(materializedExit)) {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(materializedExit.cause);
@@ -1866,6 +1931,8 @@ const make = Effect.gen(function* () {
               settings: next,
               parseFailure: Option.none(),
               skippedProviderInstances,
+              pendingLegacySecretNames,
+              pendingLegacySourceControl,
             });
             materialized = { source: next, value: toEffective(materializedExit.value) };
             return materialized.value;
@@ -1877,10 +1944,10 @@ const make = Effect.gen(function* () {
     );
 
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
-    writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
+    withWriteLock(getMaterializedSettings.pipe(Effect.flatMap(use)));
 
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
-  const revalidateAndEmit = writeSemaphore.withPermits(1)(
+  const revalidateAndEmit = withWriteLock(
     Effect.gen(function* () {
       const { settings } = yield* reloadSettings;
       const value = yield* getMaterializedSettings.pipe(
@@ -1890,7 +1957,7 @@ const make = Effect.gen(function* () {
             providerInstanceId: error.providerInstanceId,
             environmentVariable: error.environmentVariable,
             cause: error.cause,
-          }).pipe(Effect.as(toEffective(settings))),
+          }).pipe(Effect.as(redactSettingsSecrets(toEffective(settings)))),
         ),
       );
       yield* emitChange(value);
@@ -2016,7 +2083,7 @@ const make = Effect.gen(function* () {
 
     const startup = Effect.gen(function* () {
       yield* startWatcher;
-      yield* reloadSettings;
+      yield* withWriteLock(reloadSettings);
     });
 
     const startupExit = yield* Effect.exit(startup);
