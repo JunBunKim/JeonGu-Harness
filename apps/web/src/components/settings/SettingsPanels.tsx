@@ -2755,7 +2755,8 @@ export function MaintenanceSettingsPanel() {
   const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const { scope, environment, connectedEnvironments, configPending } = useSettingsScope();
+  const { scope, environment, environments, connectedEnvironments, configPending } =
+    useSettingsScope();
   const environmentId = environment?.environmentId ?? null;
   const isEnvironmentScope = scope.environmentIds.length === 1 && environmentId !== null;
   const hasServerTargets = connectedEnvironments.length > 0;
@@ -2868,7 +2869,7 @@ export function MaintenanceSettingsPanel() {
 
       {scope.kind !== "project" && scope.kind !== "checkout" ? (
         <>
-          <DocumentsWorkFolderSection environments={connectedEnvironments} />
+          <DocumentsWorkFolderSection environments={environments} />
           <StaleProposalCardsSection environments={connectedEnvironments} />
         </>
       ) : null}

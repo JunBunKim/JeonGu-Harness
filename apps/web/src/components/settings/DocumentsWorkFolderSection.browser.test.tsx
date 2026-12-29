@@ -27,9 +27,17 @@ function setup({
         {
           environmentId: EnvironmentId.make("env"),
           label: "Desk",
+          displayUrl: "https://desk.example:3773",
+          connection: { phase: "connected" },
           serverConfig: { documentsWorkFolder: { documentsWorkFolder, status }, ...config },
         },
-        { environmentId: EnvironmentId.make("old"), label: "Old server", serverConfig: {} },
+        {
+          environmentId: EnvironmentId.make("old"),
+          label: "Old server",
+          displayUrl: "https://old.example:3773",
+          connection: { phase: "connected" },
+          serverConfig: {},
+        },
       ]}
       saveFolder={{
         label: "save",
@@ -122,4 +130,73 @@ it("warns while protection is unconfirmed and lets the same folder be saved agai
   expect(saved).toEqual(["Work"]);
   await screen.rerender(section("Work"));
   await expect.element(warning).not.toBeInTheDocument();
+});
+
+it("distinguishes duplicate server names and names the online target when another is offline", async () => {
+  const permission = Atom.make(true);
+  const saveFolder = {
+    label: "save",
+    permissionAtom: () => permission,
+    run: () => Effect.succeed({ documentsWorkFolder: "", status: "ok" as const }),
+  };
+
+  await using duplicates = await render(
+    <DocumentsWorkFolderSection
+      environments={[
+        {
+          environmentId: EnvironmentId.make("env-a"),
+          label: "devbox",
+          displayUrl: "https://a.example:3773",
+          connection: { phase: "connected" },
+          serverConfig: { documentsWorkFolder: { documentsWorkFolder: "WorkA", status: "ok" } },
+        },
+        {
+          environmentId: EnvironmentId.make("env-b"),
+          label: "devbox",
+          displayUrl: "https://b.example:3773",
+          connection: { phase: "connected" },
+          serverConfig: { documentsWorkFolder: { documentsWorkFolder: "WorkB", status: "ok" } },
+        },
+      ]}
+      saveFolder={saveFolder}
+    />,
+  );
+  await expect
+    .element(duplicates.getByText("Documents work folder · devbox · a.example:3773"))
+    .toBeVisible();
+  await expect
+    .element(duplicates.getByText("Documents work folder · devbox · b.example:3773"))
+    .toBeVisible();
+
+  const deskAndLaptop = (deskOnline: boolean) => (
+    <DocumentsWorkFolderSection
+      environments={[
+        {
+          environmentId: EnvironmentId.make("desk"),
+          label: "Desk",
+          displayUrl: "https://desk.example:3773",
+          connection: { phase: deskOnline ? "connected" : "offline" },
+          serverConfig: { documentsWorkFolder: { documentsWorkFolder: "DeskWork", status: "ok" } },
+        },
+        {
+          environmentId: EnvironmentId.make("laptop"),
+          label: "Laptop",
+          displayUrl: "https://laptop.example:3773",
+          connection: { phase: deskOnline ? "offline" : "connected" },
+          serverConfig: {
+            documentsWorkFolder: { documentsWorkFolder: "LaptopWork", status: "ok" },
+          },
+        },
+      ]}
+      saveFolder={saveFolder}
+    />
+  );
+
+  await using partial = await render(deskAndLaptop(true));
+  await expect.element(partial.getByText("Documents work folder · Desk")).toBeVisible();
+  await expect.element(partial.getByText("Documents work folder · Laptop")).not.toBeInTheDocument();
+
+  await partial.rerender(deskAndLaptop(false));
+  await expect.element(partial.getByText("Documents work folder · Laptop")).toBeVisible();
+  await expect.element(partial.getByText("Documents work folder · Desk")).not.toBeInTheDocument();
 });

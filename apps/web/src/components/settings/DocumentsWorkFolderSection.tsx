@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import {
   DOCUMENTS_WORK_FOLDER_COPY,
   canClearDocumentsWorkFolder,
@@ -20,6 +21,7 @@ import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 
 type FolderConfig = Pick<ServerConfig, "documentsWorkFolder" | "managedPolicy">;
 
@@ -36,13 +38,23 @@ export function DocumentsWorkFolderSection({
   readonly environments: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly label: string;
+    readonly displayUrl: string | null;
+    readonly connection: { readonly phase: EnvironmentConnectionPhase };
     readonly serverConfig: FolderConfig | null;
   }>;
   readonly saveFolder?: SaveFolderCommand;
 }) {
-  const capable = environments.flatMap(({ environmentId, label, serverConfig }) =>
-    supportsDocumentsWorkFolder(serverConfig)
-      ? [{ environmentId, label, config: serverConfig, state: serverConfig.documentsWorkFolder }]
+  const capable = environments.flatMap((environment) =>
+    environment.connection.phase === "connected" &&
+    supportsDocumentsWorkFolder(environment.serverConfig)
+      ? [
+          {
+            environmentId: environment.environmentId,
+            label: settingsScopeEnvironmentLabel(environment, environments),
+            config: environment.serverConfig,
+            state: environment.serverConfig.documentsWorkFolder,
+          },
+        ]
       : [],
   );
   return (
