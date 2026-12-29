@@ -24,8 +24,8 @@
 // run's summary.
 //
 // On Windows the check step runs in batches, and the summary names knip as not
-// run instead of failing on it. A test listed in known-failures.windows.json may
-// fail with its listed error; every other test must pass.
+// run instead of failing on it. The tests in known-failures.windows.json run by
+// themselves there, and each must fail with its listed error.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 import * as NodeUtil from "node:util";
@@ -59,13 +59,8 @@ import {
   LEGACY_WEB_TIMER_ALLOWLIST_CEILING,
 } from "../oxlint-plugin-t3code/allowlistMonotonic.ts";
 import { vitePlusCommand } from "./check-changed-command.ts";
-import { testReport, testReportHeader, testResultsDirectory } from "./lib/cached-tests.ts";
-import {
-  judgeTests,
-  KNOWN_FAILURES_PATH,
-  readKnownFailures,
-  TestRunRecord,
-} from "./lib/known-failures.ts";
+import { testReport, testReportHeader } from "./lib/cached-tests.ts";
+import { KNOWN_FAILURES_PATH, readKnownFailures } from "./lib/known-failures.ts";
 import { enterWorkload } from "./lib/windows-workload.ts";
 import { INSTALL_FIELD } from "./readiness.ts";
 
@@ -95,6 +90,8 @@ const ANSI_ESCAPE = /\u001b\[[0-9;]*m/g;
 const PRIMARY_DIAGNOSTIC_LINE = /(?:^|\s)(?:FAIL\b|×\s|✕\s|✗\s|error\s+TS\d+:)/;
 const FALLBACK_DIAGNOSTIC_LINE =
   /(?:^|\s)(?:Error:|AssertionError|SyntaxError|TypeError|ReferenceError|ERR_[A-Z0-9_]+|error:)/;
+// The lines where Vitest names a failed test or file, an unhandled error's file, or a crashed one.
+const NAMED_FAILURE_LINE = /^\s*FAIL\b|error originated in|while running test file/;
 
 export const compactStepOutput = (output: string, maxLines = 40): string => {
   const raw = output.trimEnd().split(/\r?\n/);
@@ -107,6 +104,14 @@ export const compactStepOutput = (output: string, maxLines = 40): string => {
     return [...(before ? [before] : []), ...lines.slice(report)].join("\n");
   }
   if (lines.length <= maxLines) return lines.join("\n");
+  const withNames = (kept: ReadonlyArray<string>) => {
+    const cut = lines.filter(
+      (line) => NAMED_FAILURE_LINE.test(line.replace(ANSI_ESCAPE, "")) && !kept.includes(line),
+    );
+    return [...kept, ...(cut.length > 0 ? ["Failures in the omitted lines:", ...cut] : [])].join(
+      "\n",
+    );
+  };
   let firstDiag = -1;
   for (let index = 0; index < lines.length; index++) {
     const rawLine = lines[index]!;
@@ -128,15 +133,15 @@ export const compactStepOutput = (output: string, maxLines = 40): string => {
         `... (${lines.length - end} more lines omitted; rerun without --compact for full output)`,
       );
     }
-    return out.join("\n");
+    return withNames(out);
   }
   const head = Math.floor(maxLines / 2);
   const tail = maxLines - head;
-  return [
+  return withNames([
     ...lines.slice(0, head),
     `... (${lines.length - maxLines} lines omitted; rerun without --compact for full output)`,
     ...lines.slice(lines.length - tail),
-  ].join("\n");
+  ]);
 };
 
 // Vitest exits 0 when -t matches nothing and every case is skipped.
@@ -219,7 +224,6 @@ const CacheEntry = Schema.fromJsonString(
 const decodeCacheEntry = Schema.decodeEffect(CacheEntry);
 const encodeCacheEntry = Schema.encodeEffect(CacheEntry);
 
-const decodeTestRunRecord = Schema.decodeEffect(Schema.fromJsonString(TestRunRecord));
 const decodeManifest = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
@@ -558,7 +562,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   // Output is piped, so keep the colors a terminal would get.
   const env = process.stdout.isTTY ? { FORCE_COLOR: "1" } : {};
-  const vp = (args: ReadonlyArray<string>, cwd = root, extraEnv: Record<string, string> = {}) =>
+  const vp = (args: ReadonlyArray<string>, cwd = root) =>
     Effect.scoped(
       Effect.gen(function* () {
         const runArgs = yield* Effect.try({
@@ -572,7 +576,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         const handle = yield* spawner.spawn(
           ChildProcess.make(command, commandArgs, {
             cwd,
-            env: { ...env, ...extraEnv },
+            env,
             extendEnv: true,
             forceKillAfter: "5 seconds",
           }),
@@ -592,13 +596,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           stdout && stderr
             ? `${stdout}${stdout.endsWith("\n") ? "" : "\n"}${stderr}`
             : stdout || stderr;
-        return { ok: exitCode === 0, exitCode: Number(exitCode), output };
+        return { ok: exitCode === 0, output };
       }),
-    ).pipe(
-      Effect.catch((error) =>
-        Effect.succeed({ ok: false, exitCode: undefined, output: error.message }),
-      ),
-    );
+    ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })));
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
 
   // Format changed files before taking the cache baseline and building the check plan so any
@@ -634,33 +634,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     platform === "win32" && !input.noTests && (yield* fs.exists(inRoot(KNOWN_FAILURES_PATH)))
       ? yield* readKnownFailures(yield* fs.readFileString(inRoot(KNOWN_FAILURES_PATH)))
       : undefined;
-  const metFailures: Array<string> = [];
-  const idleFailures: Array<string> = [];
-  const testStep = (
-    name: string,
-    args: ReadonlyArray<string>,
-    picked: ReadonlyArray<string>,
-  ): Step<never> => {
-    if (!knownFailures) return { ...command(name, args), serial: true };
-    const run = Effect.gen(function* () {
-      const results = yield* fs.makeTempDirectoryScoped({ prefix: "t3-test-results-" });
-      const { exitCode, output } = yield* vp(args, root, { [testResultsDirectory]: results });
-      const records = yield* Effect.forEach(yield* fs.readDirectory(results), (file) =>
-        fs.readFileString(path.join(results, file)).pipe(Effect.flatMap(decodeTestRunRecord)),
-      );
-      const { met, idle, report } = judgeTests(knownFailures, picked, records, {
-        exitCode,
-        cached: args.includes("test:cached"),
-      });
-      metFailures.push(...met);
-      idleFailures.push(...idle);
-      return report ? { ok: false, output: `${output}\n${report}` } : { ok: true, output };
-    }).pipe(
-      Effect.scoped,
-      Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })),
-    );
-    return { name, run, serial: true, missingReport: testReport([], picked) };
-  };
   const packages = readWorkspace();
   const { affected, outputs } = decide(files, packages, false);
 
@@ -696,8 +669,39 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const { vitestTests, nodeTests } = splitTests(tests, platform);
-  const serverTests = vitestTests.filter((file) => file.startsWith("apps/server/"));
-  const otherTests = vitestTests.filter((file) => !file.startsWith("apps/server/"));
+  const isListed = (file: string) => knownFailures?.some((entry) => entry.file === file) ?? false;
+  const unlistedTests = vitestTests.filter((file) => !isListed(file));
+  const serverTests = unlistedTests.filter((file) => file.startsWith("apps/server/"));
+  const otherTests = unlistedTests.filter((file) => !file.startsWith("apps/server/"));
+  const testRun = (reporter: string, ...args: ReadonlyArray<string>) =>
+    ["test", "run", "--reporter=default", `--reporter=./scripts/lib/${reporter}.ts`].concat(args);
+  const listNotes: Array<string> = [];
+  // The two runs of a file use opposite patterns, so every test is in exactly one of them. The
+  // first must pass like any other. Only the second one's reporter knows the list.
+  const listedSteps = vitestTests.filter(isListed).flatMap((file): Array<Step<never>> => {
+    const names = (knownFailures ?? []).filter((entry) => entry.file === file);
+    const listed = `(?:${names.map(({ test }) => escapeRegExp(test)).join("|")})$`;
+    const known = vp(testRun("known-failures-reporter", file, "-t", `^${listed}`));
+    return [
+      {
+        ...command(
+          `test (${file} without its known failures)`,
+          testRun("picked-files-reporter", file, "-t", `^(?!${listed})`),
+        ),
+        serial: true,
+      },
+      {
+        name: `known failures (${file})`,
+        run: known.pipe(
+          Effect.map((result) => {
+            listNotes.push(...(result.output.match(/^Known failure.*/gm) ?? []));
+            return result;
+          }),
+        ),
+        serial: true,
+      },
+    ];
+  });
 
   // React Compiler coverage compiles every client source file, so run only the
   // changed files' cases, in one extra step: a -t filter in the main test step
@@ -985,19 +989,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(!input.noTests && serverTests.length > 0
       ? [
           {
-            ...testStep(
-              `server test (${serverTests.length} files)`,
-              [
-                "run",
-                "test:cached",
-                ...serverTests,
-                // A replayed pass leaves no record of single tests.
-                ...serverTests.flatMap((file) =>
-                  knownFailures?.some((entry) => entry.file === file) ? ["--uncached", file] : [],
-                ),
-              ],
-              serverTests,
-            ),
+            ...command(`server test (${serverTests.length} files)`, [
+              "run",
+              "test:cached",
+              ...serverTests,
+            ]),
+            serial: true,
             missingReport: testReport([], serverTests),
           },
         ]
@@ -1005,13 +1002,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     // From the repo root, the root vite.config.ts hands each file to its package's config.
     ...(!input.noTests && otherTests.length > 0
       ? [
-          testStep(
-            `test (${otherTests.length} files)`,
-            ["test", "run", "--passWithNoTests", ...otherTests],
-            otherTests,
-          ),
+          {
+            ...command(
+              `test (${otherTests.length} files)`,
+              knownFailures
+                ? testRun("picked-files-reporter", ...otherTests)
+                : ["test", "run", "--passWithNoTests", ...otherTests],
+            ),
+            serial: true,
+          },
         ]
       : []),
+    ...listedSteps,
     ...(!input.noTests && nodeTests.length > 0
       ? [
           command(`node --test (${nodeTests.length} files)`, [
@@ -1077,10 +1079,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (input.noTests) {
     summary.push('  tests skipped (--no-tests): run focused vp test run <file> -t "<name>"');
   }
-  if (knownFailures)
-    summary.push(`  known failures met: ${metFailures.length} (${KNOWN_FAILURES_PATH})`);
-  for (const test of idleFailures)
-    summary.push(`  listed as a known failure, but did not run: ${test}`);
+  for (const note of listNotes) summary.push(`  ${note}`);
   if (!runPatchCheck)
     summary.push(
       manifests.length > 0

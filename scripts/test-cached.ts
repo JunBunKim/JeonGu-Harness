@@ -13,14 +13,11 @@ import * as Path from "effect/Path";
 
 import {
   matchesTestPath,
-  orphanedRunErrors,
   readCachedTests,
   readRunSummary,
   settledTasks,
   testReport,
-  testResultsDirectory,
 } from "./lib/cached-tests.ts";
-import type { TestRunRecord } from "./lib/known-failures.ts";
 import { shardedTestFiles } from "./lib/sharded-tests.ts";
 import { enterWorkload } from "./lib/windows-workload.ts";
 
@@ -90,22 +87,14 @@ if (files.length === 0 || unmatched.length > 0) {
 }
 const failed: Array<string> = [];
 let pending = files;
-const results = process.env[testResultsDirectory];
-const ending = { passed: [] as Array<string>, errors: [] as Array<string>, finished: false };
 // Also covers a refused start and the low-memory watchdog's process.exit(). check:changed prints a
 // step's stderr after its stdout, so only stderr puts this last there.
-process.once("exit", (exitCode) => {
+process.once("exit", () => {
   if (failed.length + pending.length > 0) NodeFS.writeSync(2, `\n${testReport(failed, pending)}\n`);
-  if (!results || !ending.finished) return;
-  const { passed } = ending;
-  const errors = [...ending.errors, ...orphanedRunErrors()];
-  const record: TestRunRecord = { files: [], cached: { passed, failed }, errors, exitCode };
-  NodeFS.writeFileSync(NodePath.join(results, "cached.json"), JSON.stringify(record));
 });
 // Node prints an uncaught error after the exit handlers, which would put it below the report.
 process.once("uncaughtException", (error) => {
   console.error(error);
-  ending.errors.push(String(error));
   process.exitCode = 1;
 });
 // The cached tasks start in their package folders, where the test config does not queue them itself.
@@ -173,8 +162,6 @@ async function runCachedTests(requestFile: string) {
     ({ taskFiles } = readCachedTests(requestFile));
     const result = await runTasks(env, taskFiles);
     status ||= result.status ?? 1;
-    if (result.status !== 0 && result.status !== 1)
-      ending.errors.push(`vp run ended with exit code ${result.status}`);
     const summary = readRunSummary(cacheRoot, run);
     if (!summary) {
       console.error(`No task summary from this run in ${cacheRoot}`);
@@ -182,17 +169,11 @@ async function runCachedTests(requestFile: string) {
     }
     const settled = settledTasks(summary, result.printedFailed);
     passed.push(...settled.passed);
-    ending.passed.push(...settled.passed.flatMap((task) => taskFiles.get(task.task_name) ?? []));
     const failures = settled.failed.flatMap((task) => {
       const group = taskFiles.get(task.task_name);
       return group ? [group] : [];
     });
     failed.push(...failures.map(describeFailure));
-    for (const { task_name, result } of settled.failed) {
-      const code = result.Spawned?.outcome.Failed?.exit_code;
-      if (code !== 1)
-        ending.errors.push(`${taskFiles.get(task_name)?.join(", ")} ended with exit code ${code}`);
-    }
     const done = new Set([
       ...settled.passed.flatMap((task) => taskFiles.get(task.task_name) ?? []),
       ...failures.flat(),
@@ -253,7 +234,6 @@ async function runCachedTests(requestFile: string) {
     }
   }
   process.exitCode = status;
-  ending.finished = true;
 }
 
 // Hit verification re-reads the request through vite.config.ts, so the directory outlives the first run.

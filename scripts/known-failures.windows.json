@@ -4,20 +4,35 @@
     "test": "ProviderRegistry > ProviderRegistry.layer > rebuilds only instances missing their CLI when a refresh finds a new login-shell PATH",
     "error": [
       "AssertionError: expected '/usr/bin' to equal '/opt/late:/usr/bin'",
+      "{",
+      "  actual: '/usr/bin',",
+      "  expected: '/opt/late:/usr/bin',",
+      "  ok: false,",
+      "  operator: 'strictEqual',",
+      "  showDiff: true",
+      "}",
       "Expected: \"/opt/late:/usr/bin\"",
       "Received: \"/usr/bin\"",
       "at assert.strictEqual(env.PATH, host.expectedPath);"
     ],
-    "why": "The test joins PATH with the Linux and macOS separator, a colon. Windows separates it with a semicolon."
+    "why": "Its fake login shell is a #!/bin/sh script. Windows can't start that (ENOENT), so the new PATH is never read."
   },
   {
     "file": "scripts/lib/cached-tests.test.ts",
     "test": "cachedTestTasks > reuses individual results across unrelated directories, invalidates filesystem inputs, and never caches failures",
     "error": [
       "Error: EPERM: operation not permitted, symlink '{{repo}}\\node_modules\\vite-plus' -> '{{temp}}\\cached-tests-{{random}}\\node_modules\\vite-plus'",
-      "{\"errno\":-4048,\"code\":\"EPERM\",\"syscall\":\"symlink\",\"path\":\"{{repo}}\\\\node_modules\\\\vite-plus\",\"dest\":\"{{temp}}\\\\cached-tests-{{random}}\\\\node_modules\\\\vite-plus\"}",
+      "{",
+      "  code: 'EPERM',",
+      "  constructor: 'Function<Error>',",
+      "  dest: '{{temp}}\\\\cached-tests-{{random}}\\\\node_modules\\\\vite-plus',",
+      "  errno: -4048,",
+      "  path: '{{repo}}\\\\node_modules\\\\vite-plus',",
+      "  syscall: 'symlink',",
+      "  toString: 'Function<toString>'",
+      "}",
       "at await NodeFSP.symlink("
     ],
-    "why": "Windows refuses to create a symlink unless the process is elevated or Developer Mode is on."
+    "why": "Creating a symlink needs an elevated process or Developer Mode, and this PC runs tests with neither."
   }
 ]

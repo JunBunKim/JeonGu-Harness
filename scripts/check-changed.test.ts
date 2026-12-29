@@ -23,7 +23,6 @@ import {
   type Step,
 } from "./check-changed.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
-import { judgeTests, type KnownFailure, type TestRunRecord } from "./lib/known-failures.ts";
 
 describe("check:changed", () => {
   it.effect(
@@ -269,12 +268,7 @@ function launcherFixture() {
       console.error('fixture stderr: ' + args[0]);
     }
     if (process.env.COMPILER_TOTALS && args.includes('-t')) console.log(process.env.COMPILER_TOTALS);
-    if (process.env.TEST_RECORDS && args.includes('test:cached')) {
-      for (const [index, record] of JSON.parse(process.env.TEST_RECORDS).entries()) {
-        fs.writeFileSync(path.join(process.env.T3_TEST_RESULTS, index + '.json'), JSON.stringify(record));
-      }
-      process.exit(Number(process.env.TEST_EXIT));
-    }
+    if (process.env.FAIL_PATTERN && args.at(-1).startsWith(process.env.FAIL_PATTERN)) process.exit(1);
     process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
   `,
   );
@@ -505,88 +499,127 @@ it("--compact omits passing step output, shows failing diagnostics, preserves ex
   expect(cached.stdout).toContain("  cache: hit");
 });
 
-it("accepts a known failure only with its listed error, and only when everything else reported", () => {
-  const file = "a.test.ts";
-  const listed: KnownFailure = {
-    file,
-    test: "links",
-    error: ["Error: EPERM '{{temp}}\\\\x-{{random}}' in {{time}}", "at link();"],
-    why: "Windows",
-  };
-  const error = ["Error: EPERM '{{temp}}\\\\x-aB3dE6' in 12ms", "at link();"];
-  const test = { name: "links", state: "failed" as const, error };
-  const judge = (
-    tests: TestRunRecord["files"][number]["tests"],
-    {
-      broken = [] as Array<string>,
-      errors = [] as Array<string>,
-      passed = ["b.test.ts"],
-      failed = [file],
-      fileExit = 1,
-      exitCode = 1,
-    } = {},
-  ) =>
-    judgeTests(
-      [listed, { ...listed, file: "not-picked.test.ts" }],
-      [file, "b.test.ts"],
-      [
-        { files: [{ file, tests, broken }], errors, exitCode: fileExit },
-        { files: [], cached: { passed, failed }, errors: [], exitCode },
-      ],
-      { exitCode, cached: true },
-    ).report;
-
-  expect(judge([test])).toBeUndefined();
-  const passing = { ...test, state: "passed" as const, error: [] };
-  const allPassed = { failed: [], fileExit: 0, exitCode: 0 };
-  for (const [report, problem] of [
-    [judge([{ ...test, name: "other" }]), "failed: a.test.ts > other"],
-    [judge([{ ...test, error: [error[0]!, "at other();"] }]), "another error than listed"],
-    [judge([{ ...test, error: [...error, "Error: a second one"] }]), "another error than listed"],
-    [judge([passing], allPassed), "passed, so take it off"],
-    [judge([test], { broken: ["Error: hook"] }), "failed outside its tests: a.test.ts"],
-    [judge([test], { errors: ["Error: loose"] }), "error outside every test file: Error: loose"],
-    [judge([test], { passed: [] }), "no result (never ran, or was stopped): b.test.ts"],
-    [judge([test], { fileExit: 134 }), "exit code 134"],
-    [judge([test], { failed: [file, "b.test.ts"] }), "none of its tests did: b.test.ts"],
-  ] as const) {
-    expect(report).toContain(problem);
-  }
-});
-
-it("passes and caches a listed failure only when the test command finished by itself", () => {
+it("runs listed tests apart from every other test, and passes neither run unless it succeeds", () => {
   using project = launcherFixture();
-  const file = "apps/server/src/a.test.ts";
-  const error = ["Error: no symlinks"];
-  project.write(file, "export {};\n");
+  const [listed, unlisted] = ["packages/example/a.test.ts", "packages/example/b.test.ts"];
+  project.write(listed, "export {};\n");
+  project.write(unlisted, "export {};\n");
   project.write(
     "scripts/known-failures.windows.json",
-    JSON.stringify([{ file, test: "links", error, why: "Windows" }]),
+    JSON.stringify([{ file: listed, test: "links > (a|b)", error: ["Error: x"], why: "Windows" }]),
   );
-  const tests = [{ name: "links", state: "failed", error }];
-  const fileRecord = { files: [{ file, broken: [], tests }], errors: [], exitCode: 1 };
-  const ending = { files: [], cached: { passed: [], failed: [file] }, errors: [], exitCode: 1 };
-  const run = (exitCode: number, records: ReadonlyArray<object>) =>
-    project.run("", ["--compact"], {
-      TEST_EXIT: String(exitCode),
-      TEST_RECORDS: JSON.stringify(records),
-    });
-
-  for (const [exitCode, records] of [
-    [134, [fileRecord, ending]],
-    // Windows ends a killed runner with 1 as well, but it leaves no ending of its own.
-    [1, [fileRecord]],
-    [1, [fileRecord, { ...ending, errors: ["Error: broke while closing"] }]],
-  ] as const) {
-    const stopped = run(exitCode, records);
-    expect(stopped.status, stopped.stdout + stopped.stderr).toBe(1);
-    expect(stopped.stdout).toContain("FAIL  server test");
-    expect(stopped.stdout).not.toContain("cache: updated");
+  for (const pattern of ["^(?!", "^(?:"]) {
+    const failed = project.run("", ["--compact"], { FAIL_PATTERN: pattern });
+    expect(failed.status, failed.stdout + failed.stderr).toBe(1);
+    expect(failed.stdout).not.toContain("cache: updated");
   }
-  const finished = run(1, [fileRecord, ending]);
-  expect(finished.status, finished.stdout + finished.stderr).toBe(0);
-  expect(finished.stdout).toContain("known failures met: 1");
-  expect(finished.stdout).toContain("cache: updated");
+  const passed = project.run("", ["--compact"]);
+  expect(passed.status, passed.stdout + passed.stderr).toBe(0);
+
+  const tests = project.calls().filter(({ args }) => args[0] === "test");
+  expect(new Set(tests.map(({ args }) => args.slice(4).join(" ")))).toEqual(
+    new Set([
+      unlisted,
+      `${listed} -t ^(?!(?:links > \\(a\\|b\\))$)`,
+      `${listed} -t ^(?:links > \\(a\\|b\\))$`,
+    ]),
+  );
+});
+
+it("turns a run of listed tests into a pass only when each fails with its listed error", () => {
+  const root = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-known-")));
+  const write = (file: string, content: string) =>
+    NodeFS.writeFileSync(NodePath.join(root, file), content);
+  try {
+    NodeFS.cpSync(NodePath.join(import.meta.dirname, "lib"), NodePath.join(root, "scripts/lib"), {
+      recursive: true,
+      filter: (path) => !path.endsWith(".test.ts"),
+    });
+    write("package.json", JSON.stringify({ type: "module" }));
+    NodeFS.mkdirSync(NodePath.join(root, "node_modules"));
+    for (const name of ["effect", "vite-plus"]) {
+      NodeFS.symlinkSync(
+        NodeFS.realpathSync(NodePath.join(import.meta.dirname, "node_modules", name)),
+        NodePath.join(root, "node_modules", name),
+        "junction",
+      );
+    }
+    write(
+      "a.test.ts",
+      `import { afterAll, it } from "vite-plus/test";
+       const kind = process.env.KIND;
+       if (kind === "hook") afterAll(() => { throw new Error("hook"); });
+       it("listed", () => {
+         if (kind === "killed") process.kill(process.pid, "SIGKILL");
+         if (kind === "passes") return;
+         const type = kind === "other type" ? kind : "timeout";
+         throw Object.assign(new Error("refused"), { type });
+       });
+       it("not listed", () => { throw new Error("must not run"); });`,
+    );
+    write("node_modules/b.test.ts", "export {};");
+    const error = [
+      "Error: refused",
+      "{",
+      "  constructor: 'Function<Error>',",
+      "  toString: 'Function<toString>',",
+      "  type: 'timeout'",
+      "}",
+      'at throw Object.assign(new Error("refused"), { type });',
+    ];
+    const run = (kind: string, reporter: string, ...args: ReadonlyArray<string>) =>
+      NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "node_modules/vite-plus/bin/vp",
+          "test",
+          "run",
+          `--reporter=./scripts/lib/${reporter}.ts`,
+          ...args,
+        ],
+        { cwd: root, encoding: "utf8", env: { ...env, CI: "1", KIND: kind } },
+      );
+    const list = (test: string) =>
+      write(
+        "scripts/known-failures.windows.json",
+        JSON.stringify([{ file: "a.test.ts", test, why: "Windows", error }]),
+      );
+    const listed = (kind: string) =>
+      run(kind, "known-failures-reporter", "a.test.ts", "-t", "^(?:listed)$");
+
+    list("listed");
+    const met = listed("as listed");
+    expect(met.status, met.stdout + met.stderr).toBe(0);
+    expect(met.stdout).toContain("Known failures met in a.test.ts: 1");
+    for (const [kind, problem] of [
+      ["other type", "failed with another error than listed: a.test.ts > listed"],
+      ["passes", "passed, so take it off"],
+      ["hook", "failed outside its tests: a.test.ts"],
+      ["killed", "gave no result: a.test.ts > listed"],
+    ] as const) {
+      const result = listed(kind);
+      expect(result.status, kind).toBe(1);
+      expect(result.stdout + result.stderr).toContain(problem);
+    }
+    const leftOut = run(
+      "",
+      "picked-files-reporter",
+      "node_modules/b.test.ts",
+      "a.test.ts",
+      "-t",
+      "^$",
+    );
+    expect(leftOut.status).toBe(1);
+    expect(leftOut.stderr).toContain(
+      "no result (never ran, or was stopped): node_modules/b.test.ts",
+    );
+    list("renamed");
+    const renamed = listed("as listed");
+    expect(renamed.status).toBe(1);
+    expect(renamed.stderr).toContain("listed, but no longer in the file: a.test.ts > renamed");
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it("fails React Compiler coverage when the -t filter ran no test", () => {

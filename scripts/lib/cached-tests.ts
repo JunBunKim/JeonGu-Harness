@@ -22,9 +22,7 @@ interface TaskRunSummary {
     command: string;
     result: {
       CacheHit?: { source: string; saved_duration_ms: number };
-      Spawned?: {
-        outcome: { Success?: { NotUpdated?: unknown }; Failed?: { exit_code: number } };
-      };
+      Spawned?: { outcome: { Success?: { NotUpdated?: unknown } } };
     };
   }>;
 }
@@ -33,19 +31,6 @@ interface TaskRunSummary {
 // would miss every cached task; generated commands set this marker to include only the named files.
 // Inspect with `vp run -vv` (each cached run's inputs) or `vp run --dry-run --json` (would it hit).
 const includeMarker = "T3_CACHED_TEST_INCLUDE";
-
-/** Names the folder where a test run leaves its records for check:changed. */
-export const testResultsDirectory = "T3_TEST_RESULTS";
-
-/** A test run outlives the command that started it when that command is killed. */
-export function orphanedRunErrors() {
-  try {
-    process.kill(process.ppid, 0);
-    return [];
-  } catch {
-    return ["The command that started this run was stopped before it ended."];
-  }
-}
 
 /** The literal `test.include` for a generated cached test command, or undefined for any other run. */
 export async function cachedTestInclude(
@@ -243,7 +228,7 @@ export function readCachedTests(
               output: [],
               // Vite+ withholds GITHUB_* from cached tasks; Vitest needs these for CI annotations
               // and the job summary.
-              untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", testResultsDirectory],
+              untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"],
             }
           : false,
       };
