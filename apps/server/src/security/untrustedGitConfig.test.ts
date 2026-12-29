@@ -57,6 +57,43 @@ const runGit = Effect.fnUntraced(function* (
   return yield* spawner.exitCode(ChildProcess.make(gitExecutable, args, options));
 });
 
+type Spawner = ChildProcessSpawner.ChildProcessSpawner["Service"];
+
+/** Wraps the real spawner for every Git command `effect` runs. */
+const interceptGit =
+  (
+    intercept: (
+      command: ChildProcess.StandardCommand,
+      spawner: Spawner,
+    ) => ReturnType<Spawner["spawn"]>,
+  ) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      return yield* effect.pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.ChildProcessSpawner.of({
+            ...spawner,
+            spawn: (command) =>
+              command._tag === "StandardCommand"
+                ? intercept(command, spawner)
+                : spawner.spawn(command),
+          }),
+        ),
+      );
+    });
+
+/** Runs `actions[n]` once the nth config file has been read, just before Git lists it. */
+const duringListings = (...actions: ReadonlyArray<Effect.Effect<void>>) => {
+  let listed = 0;
+  return interceptGit((command, spawner) =>
+    (command.args.includes("--list") ? (actions[listed++] ?? Effect.void) : Effect.void).pipe(
+      Effect.andThen(spawner.spawn(command)),
+    ),
+  );
+};
+
 const EXECUTABLE = {
   diff: ["external"],
   core: ["pager", "editor", "sshCommand", "askPass", "alternateRefsCommand", "gitProxy"],
@@ -166,9 +203,7 @@ describe("untrustedGitConfig", () => {
   it.effect("refuses Git files that change after they were checked", () =>
     Effect.gen(function* () {
       const { root, git, audit } = yield* makeFixture;
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const last = NodePath.join(root, "last.cfg");
-      yield* write(last, "[a]\nb = c");
+      yield* write(NodePath.join(root, "last.cfg"), "[a]\nb = c");
       const benign = "[include]\npath = ../../last.cfg";
       const evil = "[diff]\nexternal = evil";
       const pointed = NodePath.join(root, "pointed");
@@ -177,20 +212,10 @@ describe("untrustedGitConfig", () => {
       yield* write(NodePath.join(pointed, "evil", "config"), evil);
       yield* write(NodePath.join(root, "common", "config"), evil);
 
-      /** Audits while `path` is rewritten during the listing of the last included file. */
+      /** Audits while `path` is rewritten during the listing of the included file. */
       const refusalWhenWriting = (path: string, content: string, repo?: string) =>
         audit(repo).pipe(
-          Effect.provideService(
-            ChildProcessSpawner.ChildProcessSpawner,
-            ChildProcessSpawner.ChildProcessSpawner.of({
-              ...spawner,
-              spawn: (command) =>
-                (command._tag === "StandardCommand" && command.args.includes(last)
-                  ? write(path, content)
-                  : Effect.void
-                ).pipe(Effect.andThen(spawner.spawn(command))),
-            }),
-          ),
+          duringListings(Effect.void, write(path, content)),
           Effect.flip,
           Effect.map((error) => error.reason),
         );
@@ -202,6 +227,41 @@ describe("untrustedGitConfig", () => {
       expect(yield* refusalWhenWriting(pointer, "gitdir: evil\n", pointed)).toBe("changed");
       const commonDir = NodePath.join(git, "commondir");
       expect(yield* refusalWhenWriting(commonDir, "../../common\n")).toBe("changed");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("judges the bytes it read, not what the file holds while Git runs", () =>
+    Effect.gen(function* () {
+      const { root, git, audit } = yield* makeFixture;
+      const config = NodePath.join(git, "config");
+      const benign = "[include]\npath = ../../last.cfg\n";
+      const evil = `${benign}[core]\neditor = evil\n`;
+      yield* write(NodePath.join(root, "last.cfg"), "[a]\nb = c");
+      yield* write(config, evil);
+      // The file is harmless only while Git lists it, and is back before the final check.
+      const error = yield* audit().pipe(
+        duringListings(write(config, benign), write(config, evil)),
+        Effect.flip,
+      );
+      expect(error).toMatchObject({ reason: "executable-config", key: "core.editor" });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses a Git that ignores GIT_CONFIG_COUNT", () =>
+    Effect.gen(function* () {
+      const { root, audit } = yield* makeFixture;
+      // Git before 2.31 does not know the variable.
+      const withOldGit = interceptGit(({ command, args, options }, spawner) => {
+        const { GIT_CONFIG_COUNT: _count, ...env } = options.env ?? {};
+        return spawner.spawn(ChildProcess.make(command, args, { ...options, env }));
+      });
+      const plain = NodePath.join(root, "plain");
+      yield* write(NodePath.join(plain, "x"), "");
+      for (const folder of [undefined, plain]) {
+        yield* audit(folder);
+        const error = yield* audit(folder).pipe(withOldGit, Effect.flip);
+        expect(error.reason).toBe("unsupported-git");
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

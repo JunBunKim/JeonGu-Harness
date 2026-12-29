@@ -8,6 +8,7 @@ import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStr
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -34,6 +35,7 @@ const REFUSALS = {
   "not-text": "the Git file contains NUL bytes or invalid UTF-8",
   changed: "the Git file changed while it was inspected",
   "git-rejected": "git could not list the config file",
+  "unsupported-git": "this git ignores the settings that keep a repository from running programs",
   "unsupported-include": "the config includes a path that cannot be checked",
   "cyclic-include": "the config includes itself",
   "include-too-deep": "the config includes are nested too deeply",
@@ -139,33 +141,40 @@ const resolveUntrustedGitConfigRoots = Effect.fn("untrustedGitConfig.resolveRoot
   return { roots, state: steps.join("\0") };
 });
 
-const listConfigFile = Effect.fn("untrustedGitConfig.listConfigFile")(function* (
-  file: string,
-  git: { readonly executable: string; readonly path: string },
+interface SafeGit {
+  readonly executable: string;
+  readonly path: string;
+}
+
+/** Runs `git config` outside every repository. Untraced: the calling operation has the span. */
+const runGitConfig = Effect.fnUntraced(function* (
+  git: SafeGit,
+  args: ReadonlyArray<string>,
+  input: { readonly stdin?: Uint8Array; readonly env?: Record<string, string> },
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const windows = yield* HostProcess.isWindows;
   const { SystemRoot = "C:\\Windows" } = yield* HostProcess.Environment;
-  const command = ChildProcess.make(
-    git.executable,
-    ["config", "--file", file, "--no-includes", "--list", "--null"],
-    {
-      cwd: NodeOS.tmpdir(),
-      env: {
-        PATH: git.path,
-        ...(windows ? { SystemRoot } : {}),
-        GIT_CONFIG_NOSYSTEM: "1",
-        // Git for Windows cannot open Node's `os.devNull` spelling, `\\.\nul`.
-        GIT_CONFIG_GLOBAL: windows ? "nul" : "/dev/null",
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_PAGER: "cat",
-      },
-      extendEnv: false,
-      stdin: "ignore",
-      stderr: "ignore",
+  // Git for Windows cannot open Node's `os.devNull` spelling, `\\.\nul`.
+  const nullDevice = windows ? "nul" : "/dev/null";
+  const command = ChildProcess.make(git.executable, ["config", ...args], {
+    cwd: NodeOS.tmpdir(),
+    env: {
+      PATH: git.path,
+      ...(windows ? { SystemRoot } : {}),
+      // Stops Git from reading a repository in or around the temporary folder.
+      GIT_DIR: nullDevice,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: nullDevice,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_PAGER: "cat",
+      ...input.env,
     },
-  );
-  const [listing, exitCode] = yield* spawner.spawn(command).pipe(
+    extendEnv: false,
+    stdin: input.stdin === undefined ? "ignore" : Stream.make(input.stdin),
+    stderr: "ignore",
+  });
+  const [output, exitCode] = yield* spawner.spawn(command).pipe(
     Effect.flatMap((child) =>
       Effect.all(
         [
@@ -177,15 +186,45 @@ const listConfigFile = Effect.fn("untrustedGitConfig.listConfigFile")(function* 
     ),
     Effect.scoped,
     Effect.timeout("15 seconds"),
+  );
+  return exitCode === 0 && !output.truncated && !output.invalidUtf8 ? output.text : null;
+});
+
+/** Git before 2.31 ignores `GIT_CONFIG_COUNT`, which would drop every override without a word. */
+const assertGitHonorsConfigEnv = Effect.fn("untrustedGitConfig.assertGitHonorsConfigEnv")(
+  function* (git: SafeGit) {
+    const value = yield* runGitConfig(git, ["--no-includes", "--get", "t3.envprobe"], {
+      env: {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "t3.envprobe",
+        GIT_CONFIG_VALUE_0: "ok",
+      },
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new UntrustedGitConfigError({ reason: "unsupported-git", path: git.executable, cause }),
+      ),
+    );
+    if (value?.trim() !== "ok") return yield* refuse("unsupported-git", git.executable);
+  },
+);
+
+/** Git parses the bytes already read: given the path, it could read different ones. */
+const listConfigFile = Effect.fn("untrustedGitConfig.listConfigFile")(function* (
+  file: string,
+  bytes: Uint8Array,
+  git: SafeGit,
+) {
+  const args = ["--file", "-", "--no-includes", "--list", "--null"];
+  const listing = yield* runGitConfig(git, args, { stdin: bytes }).pipe(
     Effect.mapError(
       (cause) => new UntrustedGitConfigError({ reason: "git-rejected", path: file, cause }),
     ),
   );
-  if (exitCode !== 0 || listing.truncated || listing.invalidUtf8)
-    return yield* refuse("git-rejected", file);
+  if (listing === null) return yield* refuse("git-rejected", file);
 
   const entries: Array<GitConfigEntry> = [];
-  for (const record of listing.text.split("\0").filter(Boolean)) {
+  for (const record of listing.split("\0").filter(Boolean)) {
     // A key without `=` has no value line and means true.
     const [, name = "", value = "true"] = /^([^\n]*)(?:\n([^]*))?$/u.exec(record) ?? [];
     const first = name.indexOf(".");
@@ -207,7 +246,7 @@ const isInclude = ({ section, subsection, key }: GitConfigEntry) =>
 
 const collectUntrustedGitConfigEntries = Effect.fn("untrustedGitConfig.collectEntries")(function* (
   repoRoot: UntrustedRepoPath,
-  git: { readonly executable: string; readonly path: string },
+  git: SafeGit,
 ) {
   const { roots, state } = yield* resolveUntrustedGitConfigRoots(repoRoot);
   const entries: Array<GitConfigEntry> = [];
@@ -232,7 +271,7 @@ const collectUntrustedGitConfigEntries = Effect.fn("untrustedGitConfig.collectEn
       return yield* refuse("include-too-deep", path);
     if (known !== undefined) return known.includeDepth;
     let includeDepth = 0;
-    for (const entry of yield* listConfigFile(path, git)) {
+    for (const entry of yield* listConfigFile(path, bytes, git)) {
       entries.push(entry);
       if (!isInclude(entry)) continue;
       // Git expands `~` and `%(prefix)`, so the literal path would be the wrong file to check.
@@ -392,6 +431,7 @@ export const auditUntrustedRepo = Effect.fn("untrustedGitConfig.auditRepo")(func
   yield* assertNoNestedReposOrSubmodules(repoRoot);
   const path = yield* scrubPathForUntrusted(input.rawPath, repoRoot);
   const executable = yield* resolveSafeGitExecutable(path, repoRoot);
+  yield* assertGitHonorsConfigEnv({ executable, path });
   const entries = yield* collectUntrustedGitConfigEntries(repoRoot, { executable, path });
   const overrides = yield* classifyUntrustedGitConfigEntries(entries);
   const isolation = yield* prepareUntrustedGitIsolationDir(input.isolationDir);
