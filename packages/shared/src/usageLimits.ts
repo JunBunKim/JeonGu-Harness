@@ -53,7 +53,7 @@ export function planUsageWindows(
     : windows;
 }
 
-const SCOPED_WINDOW_PREFIX = "seven_day_";
+export const SCOPED_WINDOW_PREFIX = "seven_day_";
 const scopeToken = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
 
 export function claudeScopedWindowId(displayName: string): string {
@@ -1036,7 +1036,7 @@ export function usageLimitDisplayPercent(remaining: number, showUsed: boolean): 
   return showUsed ? 100 - remaining : remaining;
 }
 
-function resetMillis(window: ServerProviderUsageWindow): number | null {
+export function resetMillis(window: ServerProviderUsageWindow): number | null {
   if (window.resetsAt === undefined) return null;
   const at = Date.parse(window.resetsAt);
   return Number.isFinite(at) ? at : null;

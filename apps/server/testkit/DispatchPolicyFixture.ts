@@ -1,6 +1,11 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+
+import * as DispatchPolicy from "../src/orchestration-v2/DispatchPolicy.ts";
+import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 
 // A copy of the live `orchestration-policy.json` (SHA-256 3c71ea35...); tests never read the live file.
 const LIVE_POLICY_JSON = `{
@@ -160,6 +165,13 @@ export const rawLivePolicy = (): RawPolicy => JSON.parse(LIVE_POLICY_JSON);
 export const editRow = (raw: RawPolicy, slug: string, edit: Record<string, unknown>) => {
   raw.models[slug] = { ...raw.models[slug], ...edit };
 };
+
+/** The real reader of the policy file at `path`, latching in the in-memory database. */
+export const layerPolicyFile = (path: string) =>
+  DispatchPolicy.layerFromPath(path).pipe(
+    Layer.provide([SqlitePersistence.layerMemory, NodeServices.layer]),
+    Layer.orDie,
+  );
 
 const encodePolicyJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 

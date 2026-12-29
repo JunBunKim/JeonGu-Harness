@@ -10,6 +10,7 @@ import * as Result from "effect/Result";
 import { rawTieredPolicy } from "../../testkit/DispatchPolicyFixture.ts";
 import * as ServerConfig from "../config.ts";
 import { decodeDispatchPolicy } from "../orchestration-v2/DispatchPolicy.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as StandingRulesService from "./StandingRulesService.ts";
 import { renderStandingRulesDocument } from "./standingRules.ts";
 
@@ -45,6 +46,7 @@ const setup = Effect.gen(function* () {
 });
 
 const TestEnv = StandingRulesService.layer.pipe(
+  Layer.provide(SqlitePersistence.layerMemory),
   Layer.provideMerge(ServerConfig.layerTest("/", { prefix: "standing-rules-" })),
   Layer.provideMerge(NodeServices.layer),
 );

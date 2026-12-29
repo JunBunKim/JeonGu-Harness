@@ -278,6 +278,18 @@ export const JEONGU_MIGRATIONS: ReadonlyArray<JeonGuMigration> = [
       `;
     }),
   },
+  {
+    id: 13,
+    name: "DispatchPolicyState",
+    apply: Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+      yield* sql`
+        CREATE TABLE jeongu_dispatch_policy_state (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          latched_at TEXT NOT NULL
+        )
+      `;
+    }),
+  },
 ];
 
 const JEONGU_MIGRATION_HEAD = Math.max(...JEONGU_MIGRATIONS.map((migration) => migration.id));

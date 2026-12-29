@@ -24,6 +24,7 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import { DispatchPolicyReader, resolveDispatchPolicy } from "../orchestration-v2/DispatchPolicy.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
@@ -333,6 +334,24 @@ const escalationDenied = (refusal: DispatchModeRefusal) =>
     message: `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's. Its user changed it while this call ran.`,
   });
 
+const dispatchPolicyHere = Effect.flatMap(DispatchPolicyReader, resolveDispatchPolicy).pipe(
+  Effect.mapError((message) => new OrchestratorMcpFailure({ code: "invalid_request", message })),
+);
+
+/**
+ * `declaration`, for a tool that starts a turn. Turns that start here check the dispatch policy as
+ * they start. One bound for a linked environment never does, so a lost policy refuses it here.
+ */
+export const startsTurns = <P, A, E, R>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+) => {
+  const remote = remoteCheckOf(declaration) as RemoteCheck<P> | undefined;
+  return declare(
+    checkedHandler(declaration),
+    remote && ((params: P) => Effect.andThen(remote(params), dispatchPolicyHere)),
+  );
+};
+
 export interface StartedModes {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
@@ -374,8 +393,10 @@ export const startsThreads = <P, A, E, R>(
         return yield* handle(params, yield* started(caller, params));
       }),
     (params: P) =>
-      Effect.flatMap(writingCaller.pipe(Effect.tap(role("remoteStart"))), (caller) =>
-        started(caller, params),
+      writingCaller.pipe(
+        Effect.tap(role("remoteStart")),
+        Effect.flatMap((caller) => started(caller, params)),
+        Effect.andThen(dispatchPolicyHere),
       ),
   );
 };

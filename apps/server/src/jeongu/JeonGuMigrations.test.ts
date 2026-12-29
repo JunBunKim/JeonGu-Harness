@@ -158,6 +158,7 @@ describe("JeonGuMigrations", () => {
 
       assert.deepStrictEqual(yield* jeonGuSchemaNames("table"), [
         "jeongu_check_routes",
+        "jeongu_dispatch_policy_state",
         "jeongu_migrations",
         "jeongu_owner_title_locks",
         "jeongu_review_transfers",

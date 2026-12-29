@@ -544,10 +544,9 @@ export const layer: Layer.Layer<
           readonly checkDelegatedEffort: boolean;
         },
       ) {
-        const policy = yield* resolveDispatchPolicy(
-          dispatchPolicyReader,
-          !scope.checkDelegatedEffort,
-        ).pipe(Effect.catch(Effect.succeed));
+        const policy = yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
+          Effect.catch(Effect.succeed),
+        );
         if (typeof policy === "string") return policy;
         if (policy === undefined) return undefined;
         if (

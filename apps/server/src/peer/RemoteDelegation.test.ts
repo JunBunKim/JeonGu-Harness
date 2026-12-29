@@ -78,7 +78,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import { editRow, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
+import { editRow, layerPolicyFile, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -906,7 +906,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     Layer.provide(
       options?.policyPath === undefined
         ? DispatchPolicy.layerUncheckedForTest
-        : DispatchPolicy.layerFromPath(options.policyPath).pipe(Layer.provide(NodeServices.layer)),
+        : layerPolicyFile(options.policyPath),
     ),
     Layer.provide(layerCleanGit()),
     Layer.provide(
@@ -1088,7 +1088,7 @@ const makeLaptop = (
       Layer.provide(
         policyPath === undefined
           ? DispatchPolicy.layerUncheckedForTest
-          : DispatchPolicy.layerFromPath(policyPath).pipe(Layer.provide(NodeServices.layer)),
+          : layerPolicyFile(policyPath),
       ),
       Layer.provide(NodeServices.layer),
       Layer.fresh,
@@ -1800,7 +1800,7 @@ const linkedLaptop = Effect.fnUntraced(function* (options: {
       }),
     );
   });
-  return { thread, a, delegate, writePolicy, writeBoxPolicy, enableRouting };
+  return { thread, a, b, delegate, policyPath, writePolicy, writeBoxPolicy, enableRouting };
 });
 
 const count = (names: ReadonlyArray<string>, name: string) =>
@@ -2679,7 +2679,7 @@ it.effect("a linked call naming another instance with no model still needs targe
   ),
 );
 
-it.effect("a linked retry after a policy edit forwards its launch, which the box dedupes", () =>
+it.effect("a linked retry after a policy edit replays the recorded task without a launch", () =>
   recordingForwarded((forwarded) =>
     Effect.gen(function* () {
       const { thread, a, delegate, writePolicy } = yield* linkedLaptop({ policy: true });
@@ -2706,10 +2706,49 @@ it.effect("a linked retry after a policy edit forwards its launch, which the box
         effort: reasoningEffort("ultra"),
         effortSource: "policy-default",
       });
-      // The retry forwards the launch a second time; the box holds one child for the key.
-      expect(count(forwarded, "t3_thread_launch")).toBe(2);
-      expect(new Set(yield* Ref.get(thread.launches)).size).toBe(1);
+      expect(count(forwarded, "t3_thread_launch")).toBe(1);
+      expect(yield* Ref.get(thread.launches)).toHaveLength(1);
       expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
+    }),
+  ),
+);
+
+it.effect("a linked retry replays only in the environment that took the task", () =>
+  recordingForwarded(() =>
+    Effect.gen(function* () {
+      const { thread, a, b, delegate, policyPath } = yield* linkedLaptop({ policy: true });
+      const desk = descriptorOf("environment-desk", "Desk", { runScopedThreadWait: true });
+      const deskThread = yield* makeBoxThread;
+      yield* Ref.set(deskThread.providers, [boxCodex]);
+      const deskServer = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
+      const served = yield* servePeer(desk, boxToolkitLayer(deskThread)).pipe(
+        Effect.provide(deskServer),
+      );
+      yield* linkTo(a.links, served, "full-access");
+      yield* Ref.set(served.bearers, []);
+
+      const sol = { providerInstanceId: instanceId, model: solModel };
+      const first = yield* delegate(sol, "once");
+      expect(first.isError, first.text).toBe(false);
+      const reuseAtDesk = Effect.gen(function* () {
+        const reused = yield* delegate({ ...sol, environmentId: desk.environmentId }, "once");
+        expect(reused.failure, reused.text).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("clientRequestId"),
+        });
+        expect(yield* Ref.get(served.bearers)).toEqual([]);
+      });
+      yield* reuseAtDesk;
+      yield* (yield* FileSystem.FileSystem).remove(policyPath);
+      yield* reuseAtDesk;
+
+      // Linking again gives the box a new session, under which the same key names a new launch.
+      yield* linkTo(a.links, b, "full-access");
+      const retried = yield* delegate(sol, "once");
+      expect(retried.isError, retried.text).toBe(false);
+      expect(retried.reply?.taskId).toBe(first.reply?.taskId);
+      expect(new Set(yield* Ref.get(thread.launches)).size).toBe(1);
+      expect((yield* delegate(sol, "new")).failure?.message).toContain("fail-closed");
     }),
   ),
 );
@@ -2835,8 +2874,7 @@ it.effect.each([
         const replay = yield* delegate(target, "once");
         expect(replay.isError, replay.text).toBe(false);
         expect(replay.reply?.taskId).toBe(first.reply?.taskId);
-        expect(new Set(yield* Ref.get(thread.launches)).size).toBe(1);
-        expect(count(forwarded, "t3_thread_launch")).toBe(2);
+        expect(count(forwarded, "t3_thread_launch")).toBe(1);
       }),
     ),
 );

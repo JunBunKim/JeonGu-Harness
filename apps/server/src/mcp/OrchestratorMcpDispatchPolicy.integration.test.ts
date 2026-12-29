@@ -43,7 +43,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as DispatchPolicy from "../orchestration-v2/DispatchPolicy.ts";
-import { editRow, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
+import { editRow, layerPolicyFile, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
 import {
   layerProviderInstanceRegistry,
   layerRuntimeStandIns,
@@ -235,7 +235,7 @@ const layerToolkitTest = <A, E, R, E2, R2>(
   layerAdapters: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2, E2, R2>,
   providers: ReadonlyArray<ServerProvider>,
   layerSettings = ServerSettings.layerTest(),
-  layerPolicy?: Layer.Layer<never, never, FileSystem.FileSystem>,
+  layerPolicy?: Layer.Layer<never>,
 ) =>
   layerOrchestratorToolkit.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -614,9 +614,11 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
   const layerAdapters = ProviderAdapterRegistry.layerFromAdapters(
     providerInstances.map((instance) => instance.orchestrationAdapter),
   );
+  const layerPolicy = layerPolicyFile(policyPath);
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: `delegated-policy-${label}`, runtimePolicyOverride: { cwd } },
     layerAdapters,
+    { dispatchPolicy: layerPolicy },
   ).pipe(Layer.provide(ProviderRegistryMock.layer(providers)));
   const layerSettings = ServerSettings.layerTest({
     providerInstances: {
@@ -663,7 +665,7 @@ const makePolicyFixture = Effect.fn("makePolicyFixture")(function* (
       layerAdapters,
       providers,
       layerSettings,
-      DispatchPolicy.layerFromPath(policyPath),
+      layerPolicy,
     ).pipe(
       Layer.provideMerge(layerLogger),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -1884,7 +1886,7 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
       edit: (raw: Parameters<typeof editRow>[0]) =>
         editRow(raw, currentOpus, { effortOption: "efort" }),
     },
-  ])("dispatches as upstream with no valid policy: $label", ({ label, edit }) =>
+  ])("dispatches as upstream only if no policy was ever set: $label", ({ label, edit }) =>
     Effect.gen(function* () {
       const fixture = yield* makePolicyFixture(`fallback-${label}`, opusParent);
       yield* Effect.gen(function* () {
@@ -1897,11 +1899,11 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
             mode: "async",
             clientRequestId,
           });
-          expect(call.isError).toBe(true);
-          expect(toolFailure(call)?.message).toContain("fail-closed");
+          if (edit) expect(toolFailure(call)?.message).toContain("fail-closed");
+          else expect(call.isError, JSON.stringify(call.content)).not.toBe(true);
         }
-        expect(yield* childTurnsOf(fixture.turns)).toEqual([]);
-        expect(fixture.policyWarnings()).toHaveLength(1);
+        if (edit) expect(yield* childTurnsOf(fixture.turns)).toEqual([]);
+        expect(fixture.policyWarnings()).toHaveLength(edit ? 1 : 0);
       }).pipe(Effect.provide(fixture.layer));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
@@ -2127,7 +2129,7 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.live("lets a top-level thread and a scheduled delivery into a child run on Sol medium", () =>
+  it.live("lets direct and scheduled runs use Sol medium until the policy file is lost", () =>
     Effect.gen(function* () {
       const fixture = yield* makePolicyFixture("run-start-exempt", opusParent);
       yield* Effect.gen(function* () {
@@ -2184,6 +2186,19 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
           [solModel, [reasoningEffort("ultra")]],
           [solModel, [reasoningEffort("medium")]],
         ]);
+
+        yield* (yield* FileSystem.FileSystem).remove(fixture.policyPath);
+        const before = yield* Ref.get(fixture.turns);
+        const scheduled = { scheduledTaskId: ScheduledTaskId.make("scheduled-task:run-start") };
+        for (const [threadId, runId] of [
+          [topLevel, yield* userSend(topLevel, "direct-after-loss")],
+          [child, yield* userSend(child, "scheduled-after-loss", scheduled)],
+          [child, (yield* agentSend(callTool, child, "agent-after-loss")).runId],
+        ] as const) {
+          const [error] = (yield* runEnded(threadId, runId)).errors;
+          expect(error?.message).toContain("t3 dispatch-policy reset");
+        }
+        expect(yield* Ref.get(fixture.turns)).toEqual(before);
       }).pipe(Effect.provide(fixture.layer));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
@@ -2501,9 +2516,7 @@ describe("orchestrator MCP toolkit dispatch policy", () => {
           expect(launchAfterRestore.isError).toBe(true);
           expect(yield* activeThreadCount()).toBe(threadsAfterOff);
           expect(yield* childTurnsOf(fixture.turns)).toEqual([]);
-          expect(fixture.policyWarnings()).toEqual([
-            `No dispatch policy at ${fixture.policyPath}; refusing dispatch (fail-closed).`,
-          ]);
+          expect(fixture.policyWarnings()).toEqual([toolFailure(whileOff)?.message]);
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

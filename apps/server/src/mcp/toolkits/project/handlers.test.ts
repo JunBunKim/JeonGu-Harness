@@ -28,7 +28,11 @@ import { workloadKey } from "../../../../../../scripts/lib/workload-memory.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as DispatchPolicy from "../../../orchestration-v2/DispatchPolicy.ts";
-import { editRow, makePolicyWriter } from "../../../../testkit/DispatchPolicyFixture.ts";
+import {
+  editRow,
+  layerPolicyFile,
+  makePolicyWriter,
+} from "../../../../testkit/DispatchPolicyFixture.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -324,7 +328,7 @@ const clientLaunchHarness = (input: {
     Layer.merge(
       input.policyPath === undefined
         ? DispatchPolicy.layerUncheckedForTest
-        : DispatchPolicy.layerFromPath(input.policyPath).pipe(Layer.provide(NodeServices.layer)),
+        : layerPolicyFile(input.policyPath),
     ),
     Layer.provideMerge(
       input.logger === undefined
@@ -2254,7 +2258,31 @@ it.effect(
       ]);
       expect(genuineWorkflow.launched[0]?.workflowRun).toEqual(workflowRun);
 
-      // 7. Missing and invalid policy fail closed with one warning each.
+      // ...but not once this host has lost its own policy.
+      const lostPath = path.join(dir, "policy-lost.json");
+      yield* writeUnit2Policy(lostPath);
+      const launchedAfterLoss: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const receiver = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: launchedAfterLoss,
+        policyPath: lostPath,
+        providers: makePolicyProviders(),
+        linked: true,
+      });
+      yield* fileSystem.remove(lostPath);
+      const refusedStep = yield* receiver.call("t3_thread_launch", {
+        title: "Step after loss",
+        projectId: receiver.projectId,
+        workflowRun,
+        modelSelection: { instanceId: codex, model: "gpt-6.2-sol" },
+      });
+      expect(refusedStep.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("fail-closed"),
+      });
+      expect(launchedAfterLoss).toHaveLength(0);
+
+      // 7. A fresh install launches without a policy; an invalid one fails closed with one warning.
       for (const mode of ["missing", "invalid"] as const) {
         const altPath = path.join(dir, `policy-${mode}.json`);
         if (mode === "invalid") {
@@ -2286,8 +2314,8 @@ it.effect(
             },
           });
         }
-        expect(launched).toHaveLength(0);
-        expect(warnings.filter((w) => w.includes(altPath))).toHaveLength(1);
+        const warned = warnings.filter((w) => w.includes(altPath));
+        expect([launched.length, warned.length]).toEqual(mode === "missing" ? [2, 0] : [0, 1]);
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

@@ -726,12 +726,14 @@ const launchesThread = McpToolAccess.startsThreads(
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
       let modelSelection: ModelSelection = resolvedModelSelection;
+      const policy = replaying
+        ? undefined
+        : yield* resolveDispatchPolicy(yield* DispatchPolicyReader).pipe(
+            Effect.mapError(
+              (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
+            ),
+          );
       if (!replaying && !isVerifiedRemoteWorkflowStep) {
-        const policy = yield* resolveDispatchPolicy(yield* DispatchPolicyReader).pipe(
-          Effect.mapError(
-            (message) => new OrchestratorMcpFailure({ code: "invalid_request", message }),
-          ),
-        );
         const cwd =
           workspaceStrategy?.type === "existing_worktree"
             ? workspaceStrategy.worktreePath

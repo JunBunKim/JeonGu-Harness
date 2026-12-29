@@ -29,7 +29,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { editRow, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
+import { editRow, layerPolicyFile, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import { settleTurn } from "./workflowAgent.ts";
 import { type AgentModel, WorkflowAgents } from "./WorkflowAgents.ts";
@@ -57,6 +57,7 @@ const providers = [
 const getById = () => Effect.succeedSome({ id: projectId, workspaceRoot: "/tmp/wf" });
 const getEnvironmentId = Effect.succeed(EnvironmentId.make("env-local"));
 const recordReads: Array<ReadonlyArray<string>> = [];
+const peerCalls: Array<string> = [];
 const emptyThreads = provide(ThreadManagement.ThreadManagementService, {
   getThreadRecords: (_id: ThreadId, fields: ReadonlyArray<string>) =>
     Effect.sync(() => {
@@ -69,7 +70,12 @@ const staticDeps = Layer.mergeAll(
   provide(ProviderRegistry.ProviderRegistry, { getProviders: Effect.succeed(providers) }),
   ServerSettings.layerTest(),
   provide(ServerEnvironment.ServerEnvironment, { getEnvironmentId }),
-  provide(PeerMcpClient.PeerMcpClient, {}),
+  provide(PeerMcpClient.PeerMcpClient, {
+    call: ({ tool }: { readonly tool: string }) => {
+      peerCalls.push(tool);
+      return Effect.succeed({ threadId: "there", runId: "run:there" });
+    },
+  }),
   provide(PeerLinks.PeerLinks, {}),
   Layer.succeed(WorkflowForge, unavailable),
   provide(ThreadIssueService.ThreadIssueService, {}),
@@ -227,10 +233,7 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
     const path = yield* Path.Path;
     const dir = yield* fs.makeTempDirectoryScoped({ prefix: "wf-policy-" });
     const policyPath = path.join(dir, "orchestration-policy.json");
-    const policyLayer = DispatchPolicy.layerFromPath(policyPath).pipe(
-      Layer.provide(NodeServices.layer),
-    );
-    const { launched, layer } = makeHarness(policyLayer);
+    const { launched, layer } = makeHarness(layerPolicyFile(policyPath));
     const opus: AgentModel = { instanceId: "claudeAgent", model: "claude-opus-5-5" };
     const opusHigh: AgentModel = { ...opus, options: opt("effort", "high") };
     const sol: AgentModel = { instanceId: "codex", model: "gpt-6.2-sol" };
@@ -245,10 +248,13 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
       const agents = yield* WorkflowAgents;
       const fail = (k: string, m: AgentModel, ex?: string) =>
         agents.start(step(k, m, ex)).pipe(Effect.flip);
-      assert.include((yield* fail("m", sol)).reason, "fail-closed");
+      yield* agents.start(step("fresh", sol));
+      const linkedLaunch = { ...step("linked", opus), environment: "env-remote" };
+      const linkedSteps = [linkedLaunch, { ...linkedLaunch, thread: "there" }];
+      yield* Effect.forEach(linkedSteps, agents.start);
       yield* fs.writeFileString(policyPath, "{bad");
       assert.include((yield* fail("inv", sol)).reason, "fail-closed");
-      assert.lengthOf(launched, 0);
+      assert.lengthOf(launched, 1);
 
       const editOpus = {
         defaultEffort: null,
@@ -257,6 +263,8 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
       };
       yield* makePolicyWriter(policyPath)((raw) => editRow(raw, "claude-opus-5-5", editOpus));
       assert.include((yield* fail("o1", opus)).reason, "needs an explicit effort");
+      // The linked environment holds the step to its own policy.
+      yield* Effect.forEach(linkedSteps, agents.start);
       assert.include((yield* fail("s1", solLow)).reason, 'only at reasoningEffort "ultra"');
       yield* agents.start(step("s2", sol));
       assert.deepStrictEqual(
@@ -308,6 +316,13 @@ it.effect("WorkflowAgentThreads enforces fail-closed DispatchPolicy and excludeF
         ],
         [[], [], [["runs", "nodes", "runtimeRequests", "turnItems"]]],
       );
+
+      yield* fs.remove(policyPath);
+      for (const linkedStep of linkedSteps) {
+        assert.include((yield* Effect.flip(agents.start(linkedStep))).reason, "fail-closed");
+      }
+      const reached = ["t3_thread_launch", "t3_thread_send"];
+      assert.deepStrictEqual(peerCalls, [...reached, ...reached]);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

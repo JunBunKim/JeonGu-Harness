@@ -35,6 +35,7 @@ import {
   orchestratorMcpThreadReadOnly,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
+  type OrchestratorMcpDispatchPolicy,
   type OrchestratorMcpModelOption,
   type OrchestratorMcpCreateThreadsInput,
   type OrchestratorMcpCreateThreadsResult,
@@ -152,15 +153,27 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import {
+  checkTurnStartModelPolicy,
   decideDispatch,
+  type DispatchPolicy,
   type DispatchPolicyModel,
   DispatchPolicyReader,
+  type DispatchPolicyState,
   findCatalogModel,
   policyModel,
+  policyRow,
+  refusalOf,
   resolveDispatchPolicy,
   unnamedSwitchRefusal,
 } from "../orchestration-v2/DispatchPolicy.ts";
-import { classifyProviderQuota } from "../orchestration-v2/DispatchQuota.ts";
+import {
+  classifyProviderQuota,
+  summarizeProviderQuota,
+} from "../orchestration-v2/DispatchQuota.ts";
+import {
+  computeAccountRouting,
+  computeReviewRouting,
+} from "../orchestration-v2/DispatchRouting.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import type {
   ProjectionRecordField,
@@ -537,6 +550,50 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
         ? [false, true]
         : selectableProviderOptionChoices(descriptor).map((choice) => choice.id),
     ...(defaultValue === undefined ? {} : { default: defaultValue }),
+  };
+}
+
+const DISPATCH_POLICY_STATUS = {
+  Unconfigured: "unconfigured",
+  Loaded: "loaded",
+  MissingAfterConfigured: "missing_after_configured",
+  Invalid: "invalid",
+  Unconfirmed: "unconfirmed",
+} as const satisfies Record<DispatchPolicyState["kind"], OrchestratorMcpDispatchPolicy["status"]>;
+
+function capabilityDispatchPolicy(state: DispatchPolicyState): OrchestratorMcpDispatchPolicy {
+  const reason = refusalOf(state);
+  const tiers = state.kind === "Loaded" ? state.policy.tiers : undefined;
+  return {
+    status: DISPATCH_POLICY_STATUS[state.kind],
+    ...(reason === undefined ? {} : { reason }),
+    ...(tiers === undefined
+      ? {}
+      : {
+          tiers: [...tiers.values()].map(({ tier, name, description, models }) => ({
+            tier,
+            label: name,
+            ...(typeof description === "string" ? { description } : {}),
+            models: [...models.values()],
+          })),
+        }),
+  };
+}
+
+/** What the policy holds a listed model to. A prohibited model is not also marked manual-only. */
+function capabilityModelPolicy(
+  policy: DispatchPolicy | undefined,
+  { driver, models }: ServerProvider,
+  canonicalModel: string,
+) {
+  const refused = (isNonDirectRun: boolean) =>
+    checkTurnStartModelPolicy({ policy, driver, models, canonicalModel, isNonDirectRun }) !==
+    undefined;
+  const row = policyRow(policy, driver, canonicalModel);
+  return {
+    ...(refused(false) ? { prohibited: true } : refused(true) ? { manualOnly: true } : {}),
+    ...(row?.lockedEffort === undefined ? {} : { lockedEffort: row.lockedEffort }),
+    ...(row?.requireExplicitEffort ? { requireExplicitEffort: true } : {}),
   };
 }
 
@@ -3606,22 +3663,35 @@ const make = Effect.gen(function* () {
       const searchTerms = foldSearchText(input.search ?? "")
         .split(/\s+/)
         .filter(Boolean);
+      const policyState = yield* dispatchPolicyReader.read;
+      const policy = policyState.kind === "Loaded" ? policyState.policy : undefined;
       const automatic =
-        parent &&
+        parent !== undefined &&
         !scope.client &&
         !parent.thread.delegatedFrom &&
         parent.thread.worktreePath === null &&
         parent.thread.lineage.relationshipToParent !== "subagent" &&
-        scope.linkedEnvironments !== false
-          ? yield* resolveDispatchPolicy(dispatchPolicyReader, true).pipe(
-              Effect.map(
-                (policy) => policy?.automaticDelegation?.projectId === parent.thread.projectId,
-              ),
-              Effect.orElseSucceed(() => false),
-            )
-          : false;
+        scope.linkedEnvironments !== false &&
+        policy?.automaticDelegation?.projectId === parent.thread.projectId;
       const sources = yield* quotaSources();
       const nowMs = yield* Clock.currentTimeMillis;
+      // Snapshots list instances any project enables; delegate_task checks the caller's project.
+      const constraintsOf = (provider: ServerProvider) =>
+        providerConstraints(
+          enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+          orchestrationCapableInstanceIds.has(provider.instanceId),
+        );
+      const routing = {
+        providers,
+        sources,
+        now: nowMs,
+        canDispatch: (provider: ServerProvider) => constraintsOf(provider).length === 0,
+      };
+      const accountRouting = computeAccountRouting(routing);
+      const reviewRouting =
+        inherited === undefined || refusalOf(policyState) !== undefined
+          ? []
+          : computeReviewRouting({ ...routing, author: inherited, policy });
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3637,13 +3707,9 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         providers: providers.map((provider) => {
-          // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const constraints = providerConstraints(
-            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
-          const quotaPoolState = classifyProviderQuota(provider, sources, nowMs);
-          if (enabledForCaller(provider) && provider.enabled && quotaPoolState === "out") {
+          const constraints = constraintsOf(provider);
+          const quota = summarizeProviderQuota(provider, sources, nowMs);
+          if (enabledForCaller(provider) && provider.enabled && quota.state === "out") {
             constraints.push(ORCHESTRATOR_MCP_QUOTA_CONSTRAINT);
           }
           const isFavorite = (model: ServerProviderModel) =>
@@ -3667,10 +3733,15 @@ const make = Effect.gen(function* () {
             displayName: provider.displayName ?? null,
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
-              const modelQuota = classifyProviderQuota(provider, sources, nowMs, model.slug);
+              const own = summarizeProviderQuota(provider, sources, nowMs, model.slug);
               return {
                 id: model.slug,
-                ...(modelQuota === quotaPoolState ? {} : { quotaPoolState: modelQuota }),
+                ...(own.state === quota.state ? {} : { quotaPoolState: own.state }),
+                ...(own.remainingPercent === quota.remainingPercent
+                  ? {}
+                  : { quotaRemainingPercent: own.remainingPercent }),
+                ...(own.resetsAt === quota.resetsAt ? {} : { quotaResetsAt: own.resetsAt }),
+                ...capabilityModelPolicy(policy, provider, model.slug),
                 ...(searchTerms.length === 1 && aliases?.has(model)
                   ? { matchedAlias: true as const }
                   : {}),
@@ -3689,9 +3760,14 @@ const make = Effect.gen(function* () {
             canRunChildTask: constraints.length === 0,
             canRunCrossProviderChildTask: constraints.length === 0,
             constraints: [...constraints],
-            quotaPoolState,
+            quotaPoolState: quota.state,
+            quotaRemainingPercent: quota.remainingPercent,
+            quotaResetsAt: quota.resetsAt,
           };
         }),
+        dispatchPolicy: capabilityDispatchPolicy(policyState),
+        ...(accountRouting.length === 0 ? {} : { accountRouting }),
+        ...(reviewRouting.length === 0 ? {} : { reviewRouting }),
         features: {
           appOwnedSubagents: true,
           ...(automatic ? { automaticRepositoryChecks: true as const } : {}),

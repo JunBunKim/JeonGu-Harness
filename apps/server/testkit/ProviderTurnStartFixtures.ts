@@ -13,6 +13,7 @@ import * as GitManager from "../src/git/GitManager.ts";
 import * as GitWorkflow from "../src/git/GitWorkflowService.ts";
 import * as BackgroundCompactionService from "../src/orchestration-v2/BackgroundCompactionService.ts";
 import * as CommandReceiptStore from "../src/orchestration-v2/CommandReceiptStore.ts";
+import * as DispatchPolicy from "../src/orchestration-v2/DispatchPolicy.ts";
 import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as EventStore from "../src/orchestration-v2/EventStore.ts";
@@ -241,6 +242,7 @@ export const layerNoTaskFolders = isolateMemoMap(
 
 export const layer = Layer.mergeAll(
   BackgroundCompactionService.layer,
+  DispatchPolicy.layerUncheckedForTest,
   layerNoScriptRunner,
   isolateMemoMap(
     Layer.unwrap(

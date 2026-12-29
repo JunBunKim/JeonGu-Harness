@@ -10,12 +10,15 @@ import type {
 } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import {
   checkDelegatedRun,
@@ -35,8 +38,10 @@ import {
   unnamedSwitchRefusal,
 } from "./DispatchPolicy.ts";
 import { classifyProviderQuota } from "./DispatchQuota.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   editRow,
+  layerPolicyFile,
   makePolicyWriter,
   rawLivePolicy,
   rawTieredPolicy,
@@ -1036,7 +1041,7 @@ describe("DispatchPolicy", () => {
         assert.strictEqual(persistent(onSol), "refuse");
 
         assert.deepStrictEqual(warnings, []);
-      }).pipe(Effect.provide(layerFromPath(policyPath)));
+      }).pipe(Effect.provide(layerPolicyFile(policyPath)));
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -1057,7 +1062,7 @@ describe("DispatchPolicy", () => {
     const logger = Logger.make(({ logLevel, message }) => {
       const text = Array.isArray(message) ? message.join(" ") : String(message);
       if (logLevel === "Warn") warnings.push(text);
-      if (logLevel === "Info") infos.push(text);
+      if (logLevel === "Info" && text.startsWith("Dispatch policy")) infos.push(text);
     });
 
     return Effect.gen(function* () {
@@ -1077,12 +1082,7 @@ describe("DispatchPolicy", () => {
       yield* Effect.gen(function* () {
         const reader = yield* DispatchPolicyReader;
 
-        const missing = yield* reader.read;
-        assert.deepStrictEqual(missing, { kind: "Missing", path: policyPath });
-        assert.include(yield* resolveDispatchPolicy(reader).pipe(Effect.flip), "fail-closed");
-        assert.strictEqual(warnings.length, 1);
-        yield* reader.read;
-        assert.strictEqual(warnings.length, 1);
+        assert.isUndefined(yield* resolveDispatchPolicy(reader));
 
         yield* writePolicy();
         const live = yield* readLoaded(reader);
@@ -1119,9 +1119,9 @@ describe("DispatchPolicy", () => {
         });
         assert.strictEqual((yield* reader.read).kind, "Invalid");
         assert.include(yield* resolveDispatchPolicy(reader).pipe(Effect.flip), "fail-closed");
-        assert.strictEqual(warnings.length, 2);
+        assert.strictEqual(warnings.length, 1);
         assert.strictEqual((yield* reader.read).kind, "Invalid");
-        assert.strictEqual(warnings.length, 2);
+        assert.strictEqual(warnings.length, 1);
         const upstream = decideDispatch(claudeTarget("claude-opus-5-5", { policy: undefined }));
         assert.deepStrictEqual(
           upstream.kind === "accept" ? upstream.dispatch.effortSource : upstream.kind,
@@ -1132,14 +1132,14 @@ describe("DispatchPolicy", () => {
           editRow(raw, "gpt-6.2-astra", { allowedEfforts: ["high", "ultra", "high"] });
         });
         assert.strictEqual((yield* reader.read).kind, "Invalid");
-        assert.strictEqual(warnings.length, 3);
+        assert.strictEqual(warnings.length, 2);
 
         yield* fileSystem.remove(policyPath);
-        assert.deepStrictEqual(yield* reader.read, { kind: "Missing", path: policyPath });
-        assert.strictEqual(warnings.length, 4);
+        assert.strictEqual((yield* reader.read).kind, "MissingAfterConfigured");
+        assert.strictEqual(warnings.length, 3);
         yield* reader.read;
-        assert.strictEqual(warnings.length, 4);
-      }).pipe(Effect.provide(layerFromPath(policyPath)));
+        assert.strictEqual(warnings.length, 3);
+      }).pipe(Effect.provide(layerPolicyFile(policyPath)));
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -1164,14 +1164,9 @@ describe("DispatchPolicy", () => {
       const policyPath = path.join(directory, "orchestration-policy.json");
       yield* makePolicyWriter(policyPath)();
 
-      let failuresLeft = 2;
-      let stats = 0;
+      let failuresLeft = 3; // One for the startup read.
       const flakyFileSystem = FileSystem.FileSystem.of({
         ...fileSystem,
-        stat: (target) => {
-          stats += 1;
-          return fileSystem.stat(target);
-        },
         readFileString: (target, encoding) => {
           if (failuresLeft === 0) return fileSystem.readFileString(target, encoding);
           failuresLeft -= 1;
@@ -1191,18 +1186,18 @@ describe("DispatchPolicy", () => {
         const reader = yield* DispatchPolicyReader;
         assert.strictEqual((yield* reader.read).kind, "Invalid");
         assert.strictEqual(warnings.length, 1);
-        assert.include(warnings[0] ?? "", "Cannot read the dispatch policy");
+        assert.include(warnings[0] ?? "", "fail-closed");
         assert.strictEqual((yield* reader.read).kind, "Invalid");
         assert.strictEqual(warnings.length, 1);
         const policy = yield* reader.read;
         assert.strictEqual(policy.kind === "Loaded" ? policy.policy.models.size : 0, 6);
-        assert.strictEqual(stats, 3);
         assert.strictEqual(yield* reader.read, policy);
         assert.strictEqual(warnings.length, 1);
       }).pipe(
         Effect.provide(
           layerFromPath(policyPath).pipe(
             Layer.provide(Layer.succeed(FileSystem.FileSystem, flakyFileSystem)),
+            Layer.provide(SqlitePersistence.layerMemory),
           ),
         ),
       );
@@ -1213,6 +1208,119 @@ describe("DispatchPolicy", () => {
       ),
     );
   });
+
+  it.effect("latches a policy file it has seen, so losing it fails closed until a reset", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-policy-latch-" });
+      const policyPath = `${directory}/orchestration-policy.json`;
+      const filename = `${directory}/statev2.sqlite`;
+      const writePolicy = makePolicyWriter(policyPath);
+      const busy = { _tag: "Busy", module: "FileSystem", method: "readFile" } as const;
+      let readFails = true;
+      const layerFlakyRead = Layer.succeed(FileSystem.FileSystem, {
+        ...fileSystem,
+        readFileString: (target) =>
+          readFails
+            ? Effect.fail(PlatformError.systemError(busy))
+            : fileSystem.readFileString(target),
+      });
+      const serverRun = <E, R>(use: (kind: Effect.Effect<string>) => Effect.Effect<void, E, R>) =>
+        Effect.flatMap(DispatchPolicyReader, (reader) =>
+          use(Effect.map(reader.read, ({ kind }) => kind)),
+        ).pipe(
+          Effect.provide(
+            Layer.provide(layerFromPath(policyPath), [
+              layerFlakyRead,
+              SqlitePersistence.layerFromPath(filename),
+            ]),
+          ),
+        );
+      // The delete `t3 dispatch-policy reset` runs, from a connection of its own.
+      const reset = Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) => sql`DELETE FROM jeongu_dispatch_policy_state`,
+      ).pipe(Effect.provide(NodeSqliteClient.layer({ filename })));
+
+      /** Corrupts the file but keeps its size and time, as a coarse clock can. */
+      const corrupt = Effect.gen(function* () {
+        const { size, mtime } = yield* fileSystem.stat(policyPath);
+        const time = Option.getOrThrow(mtime);
+        yield* fileSystem.writeFileString(policyPath, "x".repeat(Number(size)));
+        yield* fileSystem.utimes(policyPath, time, time);
+      });
+
+      yield* serverRun(
+        Effect.fnUntraced(function* (kind) {
+          assert.strictEqual(yield* kind, "Invalid");
+          readFails = false;
+          assert.strictEqual(yield* kind, "Unconfigured");
+        }),
+      );
+      yield* writePolicy();
+      // Startup alone latches: nothing reads the policy during this run.
+      yield* serverRun(() => Effect.void);
+      yield* fileSystem.remove(policyPath);
+      yield* serverRun(
+        Effect.fnUntraced(function* (kind) {
+          assert.strictEqual(yield* kind, "MissingAfterConfigured");
+          yield* reset;
+          assert.strictEqual(yield* kind, "Unconfigured");
+          yield* writePolicy();
+          assert.strictEqual(yield* kind, "Loaded");
+          yield* corrupt;
+          assert.strictEqual(yield* kind, "Invalid");
+          yield* writePolicy();
+          assert.strictEqual(yield* kind, "Loaded");
+          yield* reset; // No read sees this one.
+          yield* corrupt;
+          assert.strictEqual(yield* kind, "Invalid");
+          yield* fileSystem.remove(policyPath);
+          assert.strictEqual(yield* kind, "MissingAfterConfigured");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "fails closed while the latch cannot be confirmed, and never forgets a file it saw",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const sql = yield* SqlClient.SqlClient;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-policy-latch-" });
+        const policyPath = `${directory}/orchestration-policy.json`;
+        yield* Effect.gen(function* () {
+          const reader = yield* DispatchPolicyReader;
+          const kind = Effect.map(reader.read, (state) => state.kind);
+          assert.strictEqual(yield* sql.withTransaction(kind), "Unconfirmed");
+          assert.strictEqual(yield* kind, "Unconfigured");
+
+          const writePolicy = makePolicyWriter(policyPath);
+          yield* writePolicy();
+          yield* sql`PRAGMA query_only = ON`;
+          assert.strictEqual(yield* kind, "Unconfirmed");
+          yield* fileSystem.remove(policyPath);
+          assert.strictEqual(yield* kind, "Unconfirmed");
+          yield* sql`PRAGMA query_only = OFF`;
+          assert.strictEqual(yield* kind, "MissingAfterConfigured");
+          yield* sql`DELETE FROM jeongu_dispatch_policy_state`;
+          assert.strictEqual(yield* kind, "Unconfigured");
+
+          yield* writePolicy();
+          assert.strictEqual(yield* sql.withTransaction(kind), "Unconfirmed");
+          yield* fileSystem.remove(policyPath);
+          assert.strictEqual(yield* kind, "MissingAfterConfigured");
+          yield* writePolicy();
+          assert.strictEqual(yield* kind, "Loaded");
+          yield* sql`DROP TABLE jeongu_dispatch_policy_state`;
+          assert.strictEqual(yield* kind, "Unconfirmed");
+        }).pipe(Effect.provide(layerFromPath(policyPath)));
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.merge(SqlitePersistence.layerMemory, NodeServices.layer)),
+      ),
+  );
 
   it("classifies live quota pool states", () => {
     const p = { instanceId: "c", driver: "codex", checkedAt: "2026-06-17T00:00:00Z", auth: {} };

@@ -92,7 +92,9 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const settings = yield* ServerSettings.ServerSettingsService;
-  const dispatchPolicyReader = yield* DispatchPolicyReader;
+  const dispatchPolicy = resolveDispatchPolicy(yield* DispatchPolicyReader).pipe(
+    Effect.mapError((reason) => new WorkflowAgentError({ reason })),
+  );
   const rolePolicies = yield* Effect.serviceOption(WorkflowRolePolicyStore);
   const linked = yield* WorkflowAgentLinks.make;
   const forge = yield* WorkflowForge;
@@ -225,6 +227,8 @@ const make = Effect.gen(function* () {
             model: input.model.model,
           });
         }
+        // Only a lost or unreadable policy stops this; that environment applies its own rules.
+        yield* dispatchPolicy;
         return yield* linked.start(input, environment, id, here);
       }
       const commandId = CommandId.make(id);
@@ -295,9 +299,7 @@ const make = Effect.gen(function* () {
         });
       }
       let modelSelection: ModelSelection = resolvedModelSelection;
-      const policy = yield* resolveDispatchPolicy(dispatchPolicyReader).pipe(
-        Effect.mapError((reason) => new WorkflowAgentError({ reason })),
-      );
+      const policy = yield* dispatchPolicy;
       const provider = allProviders.find((c) => c.instanceId === modelSelection.instanceId);
       if (input.excludeFamily !== undefined) {
         yield* assertDifferentFamily(input.excludeFamily, {

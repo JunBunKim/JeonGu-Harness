@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { EnvironmentId, ProjectId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { type CatalogModel, findCatalogModel } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -16,6 +17,7 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import {
@@ -219,65 +221,96 @@ export const decodeDispatchPolicy = (raw: unknown): DispatchPolicy | undefined =
 
 export type DispatchPolicyState =
   | { readonly kind: "Loaded"; readonly policy: DispatchPolicy }
-  | { readonly kind: "Missing"; readonly path: string }
-  | { readonly kind: "Invalid"; readonly path: string; readonly reason: string };
+  /** No policy file, and SQLite records none ever seen here: upstream defaults apply. */
+  | { readonly kind: "Unconfigured" }
+  | { readonly kind: "MissingAfterConfigured"; readonly path: string }
+  | { readonly kind: "Invalid"; readonly path: string; readonly reason: string }
+  /** SQLite could not say whether a policy file was ever seen here. */
+  | { readonly kind: "Unconfirmed"; readonly path: string; readonly reason: string };
 
-type Reader = {
-  readonly read: Effect.Effect<DispatchPolicyState>;
-  readonly readOptional?: Effect.Effect<DispatchPolicyState>;
-  readonly testUnchecked?: true;
-};
-const DEFAULT_MISSING: DispatchPolicyState = { kind: "Missing", path: DISPATCH_POLICY_FILE };
+type Reader = { readonly read: Effect.Effect<DispatchPolicyState> };
+const UNWIRED = { kind: "Unconfirmed", path: DISPATCH_POLICY_FILE, reason: "no reader" } as const;
 
 export class DispatchPolicyReader extends Context.Reference<Reader>(
   "t3/orchestration-v2/DispatchPolicy/DispatchPolicyReader",
-  { defaultValue: () => ({ read: Effect.succeed(DEFAULT_MISSING) }) },
+  { defaultValue: () => ({ read: Effect.succeed(UNWIRED) }) },
 ) {}
 
 export const layerUncheckedForTest = Layer.succeed(DispatchPolicyReader, {
-  read: Effect.succeed(DEFAULT_MISSING),
-  testUnchecked: true,
+  read: Effect.succeed({ kind: "Unconfigured" as const }),
 });
+
+const RESET = "run `t3 dispatch-policy reset` in an owner terminal";
+
+/** Why nothing may run in `state`, or undefined when work may proceed. */
+export const refusalOf = (state: DispatchPolicyState): string | undefined => {
+  switch (state.kind) {
+    case "Loaded":
+    case "Unconfigured":
+      return undefined;
+    case "MissingAfterConfigured":
+      return `Dispatch policy missing at ${state.path} (fail-closed). Restore the file, or ${RESET} to run without one.`;
+    case "Invalid":
+      return `Dispatch policy invalid (${state.reason}) at ${state.path} (fail-closed). Repair the file, or move it away and then ${RESET}.`;
+    case "Unconfirmed":
+      return `Dispatch policy unconfirmed (${state.reason}) at ${state.path} (fail-closed).`;
+  }
+};
 
 export function resolveDispatchPolicy(
   r: Reader,
-  allowMissing = false,
 ): Effect.Effect<DispatchPolicy | undefined, string> {
-  if (r.testUnchecked) return Effect.undefined;
-  const read = allowMissing ? (r.readOptional ?? r.read) : r.read;
-  return Effect.flatMap(read, (s) => {
+  return Effect.flatMap(r.read, (s) => {
     if (s.kind === "Loaded") return Effect.succeed(s.policy);
-    if (s.kind === "Missing" && allowMissing) return Effect.undefined;
-    const reason = s.kind === "Missing" ? "missing" : `invalid (${s.reason})`;
-    return Effect.fail(`Dispatch policy ${reason} at ${s.path} (fail-closed).`);
+    const refusal = refusalOf(s);
+    return refusal === undefined ? Effect.undefined : Effect.fail(refusal);
   });
 }
 
-const MISSING = "missing";
-const UNREADABLE = "unreadable:";
-const RETRY = Symbol("DispatchPolicyReader.retry");
-
 const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
+  const sql = yield* SqlClient.SqlClient;
   const lock = yield* Semaphore.make(1);
-  let cached: { readonly version: string; readonly policy: DispatchPolicyState } | undefined;
-  // A failed content read is not cached, so the next request reads again; this keeps its warning to one.
-  let failedReadVersion: string | undefined;
-  let failedReadReason = "unreadable";
+  let cached: { readonly text: string; readonly policy: DispatchPolicyState } | undefined;
+  // A file was seen that SQLite has not latched yet.
+  let pendingObservedFile = false;
+  let lastWarning: string | undefined;
 
-  const unreadable = (reason: string) =>
-    Effect.logWarning(
-      `Cannot read the dispatch policy at ${policyPath}; refusing dispatch (fail-closed). ${reason}`,
-    ).pipe(Effect.as<DispatchPolicyState>({ kind: "Invalid", path: policyPath, reason }));
+  const refused = (kind: "Invalid" | "Unconfirmed", reason: string): DispatchPolicyState => ({
+    kind,
+    path: policyPath,
+    reason,
+  });
 
-  const load = Effect.fn("DispatchPolicyReader.load")(function* (version: string, text: string) {
-    const decoded = decodePolicyJson(text);
-    if (Result.isFailure(decoded)) {
-      yield* Effect.logWarning(
-        `The dispatch policy at ${policyPath} is invalid; refusing dispatch (fail-closed). ${decoded.failure.message}`,
-      );
-      return { kind: "Invalid" as const, path: policyPath, reason: decoded.failure.message };
+  const warnOnce = Effect.fnUntraced(function* (state: DispatchPolicyState) {
+    const warning = refusalOf(state);
+    if (warning === lastWarning) return;
+    lastWarning = warning;
+    if (warning !== undefined) yield* Effect.logWarning(warning);
+  });
+
+  // Read every time, because a reset runs in another process.
+  const confirmLatch = Effect.fnUntraced(function* () {
+    const rows = yield* sql`SELECT id FROM jeongu_dispatch_policy_state WHERE id = 1`.pipe(
+      sql.withTransaction,
+      Effect.provideService(SqlClient.BeginTransaction, "BEGIN"),
+      NodeSqliteClient.readOnly,
+    );
+    if (rows.length === 0) {
+      cached = undefined;
+      if (!pendingObservedFile) return false;
+      yield* sql`
+        INSERT INTO jeongu_dispatch_policy_state (id, latched_at)
+        VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT (id) DO NOTHING
+      `.pipe(sql.withTransaction);
     }
+    pendingObservedFile = false;
+    return true;
+  });
+
+  const load = Effect.fn("DispatchPolicyReader.load")(function* (text: string) {
+    const decoded = decodePolicyJson(text);
+    if (Result.isFailure(decoded)) return refused("Invalid", decoded.failure.message);
     const policy = toPolicy(decoded.success);
     yield* Effect.logInfo(
       `Dispatch policy loaded from ${policyPath}: ${policy.models.size} models.`,
@@ -285,44 +318,48 @@ const makeReader = Effect.fn("DispatchPolicyReader.make")(function* (policyPath:
     return { kind: "Loaded" as const, policy };
   });
 
-  const loadVersion = Effect.fn("DispatchPolicyReader.loadVersion")(function* (version: string) {
-    if (version === MISSING) {
-      yield* Effect.logWarning(
-        `No dispatch policy at ${policyPath}; refusing dispatch (fail-closed).`,
-      );
-      return { kind: "Missing" as const, path: policyPath };
-    }
-    if (version.startsWith(UNREADABLE)) return yield* unreadable(version.slice(UNREADABLE.length));
-    const text = yield* fileSystem.readFileString(policyPath).pipe(Effect.result);
-    if (Result.isFailure(text)) {
-      failedReadReason = text.failure.message;
-      if (failedReadVersion !== version) yield* unreadable(failedReadReason);
-      failedReadVersion = version;
-      return RETRY;
-    }
-    return yield* load(version, text.success);
-  });
-
-  const readState = Effect.fn("DispatchPolicyReader.read")(function* (optional: boolean) {
-    const version = yield* fileSystem.stat(policyPath).pipe(
-      Effect.map((info) => `${Option.getOrUndefined(info.mtime)?.getTime()}:${info.size}`),
-      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(MISSING)),
-      Effect.catch((error) => Effect.succeed(`${UNREADABLE}${error.message}`)),
+  const readState = Effect.fn("DispatchPolicyReader.read")(function* () {
+    const file = yield* fileSystem.readFileString(policyPath).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+      Effect.result,
     );
-    if (cached?.version === version) return cached.policy;
-    // Leave the first missing-file warning for a dispatch that actually requires the file.
-    if (optional && version === MISSING) {
-      cached = undefined;
-      return { kind: "Missing" as const, path: policyPath };
+    const text = Result.getOrUndefined(file);
+    if (text === undefined) cached = undefined;
+    else pendingObservedFile = true;
+    // Nothing was read, so this must not latch a fresh install.
+    if (Result.isFailure(file)) return refused("Invalid", file.failure.message);
+    const latched = yield* Effect.result(confirmLatch());
+    if (Result.isFailure(latched)) return refused("Unconfirmed", latched.failure.message);
+    if (text === undefined) {
+      return latched.success
+        ? { kind: "MissingAfterConfigured" as const, path: policyPath }
+        : { kind: "Unconfigured" as const };
     }
-    const policy = yield* loadVersion(version);
-    if (policy === RETRY)
-      return { kind: "Invalid" as const, path: policyPath, reason: failedReadReason };
-    cached = { version, policy };
+    // Compared by content: an edit can keep the file's size and time.
+    if (cached?.text === text) return cached.policy;
+    const policy = yield* load(text);
+    cached = { text, policy };
     return policy;
   }, lock.withPermits(1));
 
-  return { read: readState(false), readOptional: readState(true) };
+  // Checked before the lock: a caller holding the writer would deadlock with a read waiting for it.
+  const read = Effect.serviceOption(sql.transactionService).pipe(
+    Effect.flatMap((outer) =>
+      Option.isSome(outer)
+        ? fileSystem.exists(policyPath).pipe(
+            Effect.map((exists) => {
+              pendingObservedFile ||= exists;
+            }),
+            Effect.ignore,
+            Effect.as(refused("Unconfirmed", "inside a transaction")),
+          )
+        : readState(),
+    ),
+    Effect.tap(warnOnce),
+  );
+  // Latches a file that is already there before anything asks for it.
+  yield* read;
+  return { read };
 });
 
 export const layerFromPath = (path: string) => Layer.effect(DispatchPolicyReader, makeReader(path));

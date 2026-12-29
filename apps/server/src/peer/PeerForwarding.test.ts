@@ -27,6 +27,7 @@ import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -45,6 +46,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as DispatchPolicy from "../orchestration-v2/DispatchPolicy.ts";
+import { layerPolicyFile, makePolicyWriter } from "../../testkit/DispatchPolicyFixture.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -541,7 +543,7 @@ const seedLaptopThreads = Layer.effectDiscard(
  * Environment A: its own orchestrator toolkit with forwarding, and a thread
  * caller whose modes the test picks. Its local threads never matter here.
  */
-const makeLaptop = Effect.gen(function* () {
+const makeLaptop = Effect.fnUntraced(function* (layerPolicy: Layer.Layer<never>) {
   const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
   const layerLaptopCore = layerOrchestrationCore("peer-forwarding-laptop").pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -559,6 +561,7 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(Layer.succeedContext(linking)),
     Layer.provide(layerLaptopCore),
+    Layer.provide(layerPolicy),
     Layer.provide(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-forwarding-laptop-" }).pipe(
         Layer.provide(NodeServices.layer),
@@ -617,12 +620,15 @@ const makeLaptop = Effect.gen(function* () {
   };
 });
 
-const setupLinked = (access: AuthMcpClientAccess = "auto") =>
+const setupLinked = (
+  access: AuthMcpClientAccess = "auto",
+  layerPolicy: Layer.Layer<never> = DispatchPolicy.layerUncheckedForTest,
+) =>
   Effect.gen(function* () {
     const seen = yield* Ref.make<Seen>(nothingSeen);
     const linkSession = yield* Ref.make("");
     const b = yield* serveBox(seen, linkSession);
-    const a = yield* makeLaptop;
+    const a = yield* makeLaptop(layerPolicy);
     yield* linkTo(a.links, b, access);
     yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
     return { a, b, seen };
@@ -1000,6 +1006,46 @@ it.effect("runs any tool that takes a linked environment there", () =>
       });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("starts nothing in a linked environment once the dispatch policy here is lost", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const policyPath = `${yield* fs.makeTempDirectoryScoped()}/orchestration-policy.json`;
+      const { a, b, seen } = yield* setupLinked("auto", layerPolicyFile(policyPath));
+      const there = { environmentId: box.environmentId };
+      const call = (name: string, args: Record<string, unknown>) =>
+        a.call("thread:laptop-full", name, { ...there, ...args });
+      const modelSelection = { instanceId: "codex", model: "gpt-5" };
+      const launch = { projectId: boxProject, title: "Go", modelSelection, message: "Go." };
+      const starts = [
+        ["t3_thread_launch", launch],
+        ["t3_thread_send", { threadId: boxThread, message: "Go on." }],
+      ] as const;
+      const startBoth = Effect.forEach(starts, ([name, args]) =>
+        Effect.map(call(name, args), (result) => expect(result.isError, name).toBe(false)),
+      );
+
+      yield* startBoth; // No policy was ever set here.
+      yield* makePolicyWriter(policyPath)();
+      yield* startBoth;
+      const { launches, sends } = yield* Ref.get(seen);
+      expect([launches.length, sends.length]).toEqual([2, 2]);
+
+      yield* fs.remove(policyPath);
+      yield* Ref.set(b.bearers, []);
+      for (const [name, args] of [
+        ...starts,
+        ["schedule_task", { prompt: "Go.", schedule: { type: "interval", everyMs: 3_600_000 } }],
+        ["run_scheduled_task_now", { taskId: "scheduled-task:there" }],
+      ] as const) {
+        expect(failureOf(yield* call(name, args))?.message, name).toContain("fail-closed");
+      }
+      expect(yield* Ref.get(b.bearers)).toEqual([]);
+      expect((yield* call("t3_thread_list", { projectId: boxProject })).isError).toBe(false);
+    }),
+  ).pipe(Effect.provide([NodeHttpServer.layerTest, NodeServices.layer])),
 );
 
 it.effect("refuses what a linked environment cannot take before anything leaves", () =>

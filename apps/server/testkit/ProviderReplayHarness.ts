@@ -228,6 +228,8 @@ export interface ProviderReplayLayerOptions {
   readonly continuationRequests?: Layer.Layer<never>;
   /** Provides the JeonGu mode store: true for `JeonGuModeStore.layer`, or the test's own layer. */
   readonly jeonguModeStore?: true | Layer.Layer<JeonGuModeStore.JeonGuModeStore>;
+  /** Holds turn starts to a policy; without it they run unchecked. */
+  readonly dispatchPolicy?: Layer.Layer<never>;
   /** Threads whose turns resolve to Interrogate, as a read-only workflow role does. */
   readonly readOnlyRoleThreads?: ReadonlyArray<ThreadId>;
 }
@@ -453,6 +455,7 @@ export function layerWithRegistry<Error>(
         }),
       ),
     ),
+    Layer.provide(options.dispatchPolicy ?? Layer.empty),
     Layer.provide(ProviderTurnStartServiceTestkit.layer),
     Layer.provide(
       Layer.mergeAll(

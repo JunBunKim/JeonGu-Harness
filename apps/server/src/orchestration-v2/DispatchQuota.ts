@@ -7,21 +7,52 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as U from "@t3tools/shared/usageLimits";
 
 type SP = ServerProvider;
-type Pool = OrchestratorMcpQuotaPoolState;
+/** `remainingPercent` and `resetsAt` come from weekly and longer windows only. */
+export interface QuotaSummary {
+  readonly state: OrchestratorMcpQuotaPoolState;
+  readonly remainingPercent: number | null;
+  readonly resetsAt: string | null;
+}
+type Pool = QuotaSummary;
 type Srcs = ReadonlyArray<UsageLimitSourceSnapshot>;
 type Window = ServerProviderUsageWindow;
 const R = { full: 0, tight: 1, low: 2, unknown: 3, out: 4 } as const;
+const UNKNOWN: Pool = { state: "unknown", remainingPercent: null, resetsAt: null };
 
-function pick(xs: ReadonlyArray<Pool>, order: "best" | "worst"): Pool {
-  if (!xs.length) return "unknown";
-  return xs.reduce((a, b) => ((order === "worst" ? R[b] > R[a] : R[b] < R[a]) ? b : a));
+const resetOf = (q: Pool) => (q.resetsAt === null ? Number.MAX_VALUE : Date.parse(q.resetsAt));
+
+/** Better state first, then the quota that expires `soonest` or has the `most` left. */
+export function compareQuota(a: Pool, b: Pool, prefer: "soonest" | "most"): number {
+  const reset = resetOf(a) - resetOf(b);
+  const left = (b.remainingPercent ?? -1) - (a.remainingPercent ?? -1);
+  return R[a.state] - R[b.state] || (prefer === "soonest" ? reset || left : left || reset);
 }
 
-function windowState(w: Window, now: number): Pool {
-  if (Date.parse(w.resetsAt ?? "") <= now) return "unknown";
-  if (w.usedPercent >= 100) return "out";
-  const rem = U.remainingPercent(w);
-  return rem < 5 ? "low" : rem <= 20 || U.paceOf(w, now) === "ahead" ? "tight" : "full";
+/** `best` picks one alternative; `worst` combines limits that all apply at once. */
+function pick(xs: ReadonlyArray<Pool>, order: "best" | "worst"): Pool {
+  if (!xs.length) return UNKNOWN;
+  if (order === "best") return xs.reduce((a, b) => (compareQuota(b, a, "most") < 0 ? b : a));
+  const left = xs.flatMap((x) => x.remainingPercent ?? []);
+  return {
+    state: xs.reduce((a, b) => (R[b.state] > R[a.state] ? b : a)).state,
+    remainingPercent: left.length ? Math.min(...left) : null,
+    resetsAt: xs.reduce((a, b) => (resetOf(b) < resetOf(a) ? b : a)).resetsAt,
+  };
+}
+
+function windowQuota(w: Window, now: number): Pool {
+  const reset = U.resetMillis(w);
+  if (reset !== null && reset <= now) return UNKNOWN;
+  const out = w.usedPercent >= 100;
+  // Cursor, Antigravity and HTTP sources can omit the duration; only a session is short then.
+  const long = w.windowDurationMins ? w.windowDurationMins >= 24 * 60 : w.kind !== "session";
+  if (!long) return { ...UNKNOWN, state: out ? "out" : "full" };
+  // `U.remainingPercent` rounds for display, which would blur thresholds and ranking.
+  // Twelve digits drop only float noise, so 100 - 90.4 reads as 9.6.
+  const rem = Number((100 - Math.max(0, Math.min(100, w.usedPercent))).toPrecision(12));
+  const usable = rem < 5 ? "low" : rem <= 20 || U.paceOf(w, now) === "ahead" ? "tight" : "full";
+  const resetsAt = reset === null ? null : (w.resetsAt ?? null);
+  return { state: out ? "out" : usable, remainingPercent: rem, resetsAt };
 }
 
 // Without a catalog, probe each reported pool through the same overlapping restrictions.
@@ -52,15 +83,15 @@ function ofLimits(
   slugs: ReadonlyArray<string>,
   requested: string | null,
 ): Pool {
-  if (!lim || lim.unavailable || lim.needsUsageAccess) return "unknown";
-  if (lim.zeroSpendCap) return "out";
+  if (!lim || lim.unavailable || lim.needsUsageAccess) return UNKNOWN;
+  if (lim.zeroSpendCap) return { ...UNKNOWN, state: "out" };
   const windows = U.planUsageWindows(driver, lim.windows).filter(
     (w) => w.modelIds?.length !== 0 && w.providerIds?.length !== 0,
   );
-  if (!windows.length) return "unknown";
+  if (!windows.length) return UNKNOWN;
   const rolling =
     driver === "claudeAgent" && windows.some((w) => w.id === "five_hour" || w.id === "seven_day");
-  const limits = windows.map((w) => ({ w, state: windowState(w, now) }));
+  const limits = windows.map((w) => ({ w, quota: windowQuota(w, now) }));
 
   function forModel(slug: string): Pool {
     const prefix = slug.split("/", 1)[0] ?? "";
@@ -72,7 +103,7 @@ function ofLimits(
     const auto: Pool[] = [];
     const api: Pool[] = [];
     const total: Pool[] = [];
-    for (const { w, state } of limits) {
+    for (const { w, quota } of limits) {
       if (w.providerIds && !w.providerIds.includes(prefix)) continue;
       if (
         w.modelIds &&
@@ -91,10 +122,10 @@ function ofLimits(
       if (driver === "opencode" && id.startsWith("go_") && !slug.startsWith("opencode-go/")) {
         continue;
       }
-      if (driver === "cursor" && id === "autoPercentUsed") auto.push(state);
-      else if (driver === "cursor" && id === "apiPercentUsed") api.push(state);
-      else if (driver === "cursor" && id === "totalPercentUsed") total.push(state);
-      else states.push(state);
+      if (driver === "cursor" && id === "autoPercentUsed") auto.push(quota);
+      else if (driver === "cursor" && id === "apiPercentUsed") api.push(quota);
+      else if (driver === "cursor" && id === "totalPercentUsed") total.push(quota);
+      else states.push(quota);
     }
     if (driver === "cursor") {
       if (!auto.length || !api.length) states.push(...total);
@@ -122,7 +153,12 @@ function effectiveLimits(p: SP, srcs: Srcs): SP["usageLimits"] {
   return latest;
 }
 
-export function classifyProviderQuota(p: SP, srcs: Srcs, now: number, model: string | null = null) {
+export function summarizeProviderQuota(
+  p: SP,
+  srcs: Srcs,
+  now: number,
+  model: string | null = null,
+) {
   const models = p.models ?? [];
   const slugs =
     model === null ? models.map((m) => m.slug) : [U.findCatalogModel(models, model)?.slug ?? model];
@@ -135,7 +171,10 @@ export function classifyProviderQuota(p: SP, srcs: Srcs, now: number, model: str
     const targets = slug === null ? [] : [slug];
     const states = routed.map((a) => ofLimits(a.driver, a.usageLimits, now, targets, model));
     const best = pick(states, "best");
-    return best === "out" && hubs.some((s) => s.error) ? "unknown" : best;
+    return best.state === "out" && hubs.some((s) => s.error) ? UNKNOWN : best;
   }
   return slugs.length ? pick(slugs.map(routedQuota), "best") : routedQuota(null);
 }
+
+export const classifyProviderQuota = (...input: Parameters<typeof summarizeProviderQuota>) =>
+  summarizeProviderQuota(...input).state;
