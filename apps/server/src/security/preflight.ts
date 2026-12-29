@@ -219,6 +219,7 @@ const callerPath = Effect.fn("preflight.callerPath")(
 
 /** Checks the everyday server only. It never looks at a repository. */
 export const runSecurityPreflight = Effect.fn("preflight.run")(function* () {
+  const path = yield* Path.Path;
   const { stateDir, serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
   yield* verifySettings();
   const runtime = Option.getOrUndefined(yield* readLiveServerRuntimeState(serverRuntimeStatePath));
@@ -233,7 +234,8 @@ export const runSecurityPreflight = Effect.fn("preflight.run")(function* () {
     });
   }
   return yield* verifyRunningServer(runtime, yield* readQualificationReceipt(stateDir), {
-    cwd: stateDir,
+    // Not the state folder: --base-dir can put that inside a repository.
+    cwd: path.parse(stateDir).root,
     env: { ...(yield* hostRuntimeEnvironment), PATH: yield* callerPath() },
   });
 });

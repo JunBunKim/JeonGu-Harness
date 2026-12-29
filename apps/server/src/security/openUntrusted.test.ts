@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Deferred from "effect/Deferred";
@@ -270,6 +270,22 @@ it.live("stops a server that fails its checks before it gets the repository or a
       assert.include(yield* refusal(behavior, options), reason);
     }
     assert.lengthOf(servers, cases.length);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("creates no session when the temporary folder is inside the repository", () =>
+  Effect.gen(function* () {
+    const { fs, path, repo, servers, open } = yield* makeFixture;
+    const temp = path.join(repo, "nested");
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+    // Windows finds the same folder in any case.
+    const windows = yield* HostProcess.isWindows;
+    for (const name of ["TEMP", "TMP", "TMPDIR"]) {
+      vi.stubEnv(name, windows ? temp.toUpperCase() : temp);
+    }
+    assert.include((yield* Effect.flip(open())).message, "is inside the repository");
+    assert.isEmpty(yield* fs.readDirectory(temp));
+    assert.isEmpty(servers);
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 

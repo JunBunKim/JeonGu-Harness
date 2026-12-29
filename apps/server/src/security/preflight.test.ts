@@ -261,7 +261,7 @@ it.live("asks Tailscale without the caller's folder, PATH or secrets", () =>
       }),
     );
     const [probe] = probes;
-    assert.strictEqual(probe?.options.cwd, config.stateDir);
+    assert.strictEqual(probe?.options.cwd, path.parse(config.stateDir).root);
     assert.isTrue(path.isAbsolute(probe!.command));
     assert.strictEqual(probe?.options.env?.PATH, tools);
     assert.isNotTrue(probe?.options.extendEnv);

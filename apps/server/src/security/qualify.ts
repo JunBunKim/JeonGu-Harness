@@ -465,11 +465,11 @@ export const hostRuntimeEnvironment = Effect.gen(function* () {
  * `keep` then answers true.
  */
 export const makeIsolatedRunDir = Effect.fn("qualify.makeIsolatedRunDir")(function* (
-  prefix: string,
+  options: { readonly prefix: string; readonly directory?: string },
   keep: () => boolean = () => false,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  return yield* Effect.acquireRelease(fs.makeTempDirectory({ prefix }), (directory) =>
+  return yield* Effect.acquireRelease(fs.makeTempDirectory(options), (directory) =>
     Effect.suspend(() =>
       keep()
         ? Effect.void
@@ -801,7 +801,7 @@ export const runWorktreeQualificationFixture = Effect.fn("qualify.runWorktreeQua
     const fs = yield* FileSystem.FileSystem;
     let stage = "setup";
     return yield* Effect.gen(function* () {
-      const runDir = options?.workDir ?? (yield* makeIsolatedRunDir("t3-qualify-"));
+      const runDir = options?.workDir ?? (yield* makeIsolatedRunDir({ prefix: "t3-qualify-" }));
       return yield* runFixtureIn(
         yield* resolveTarget(target),
         yield* fs.realPath(runDir),

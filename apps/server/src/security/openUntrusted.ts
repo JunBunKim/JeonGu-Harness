@@ -1,3 +1,5 @@
+import * as NodeOS from "node:os";
+
 import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -34,6 +36,7 @@ import {
   verifyQualificationReceipt,
 } from "./qualify.ts";
 import { auditUntrustedRepo } from "./untrustedGitConfig.ts";
+import { isInside, validateUntrustedRepoPath } from "./untrustedPath.ts";
 
 /** What a browser needs to find the user's session and profile. Leaves out what names programs to run. */
 const DESKTOP_ENV_KEYS =
@@ -95,13 +98,23 @@ export const openUntrustedRepo = Effect.fn("openUntrusted.open")(function* (inpu
   const everyday = yield* ServerConfig.ServerConfig;
   const hostEnv = yield* HostProcess.Environment;
 
+  const repoRoot = yield* validateUntrustedRepoPath(input.rawRepoPath);
+  // Resolved first: macOS keeps its temporary folder behind a link, which the check would refuse.
+  const tempRoot = yield* validateUntrustedRepoPath(yield* fs.realPath(NodeOS.tmpdir()));
+  if (yield* isInside(repoRoot, tempRoot)) {
+    return yield* new SecurityCheckError({
+      detail: `The temporary folder ${tempRoot} is inside the repository, where the session's sign-ins would be kept. Point TEMP, TMP or TMPDIR somewhere else.`,
+    });
+  }
+
   let opened = false;
   let launcherStopping = false;
-  const runDir = yield* fs.realPath(
-    yield* makeIsolatedRunDir("t3-untrusted-", () => opened && !launcherStopping),
+  const runDir = yield* makeIsolatedRunDir(
+    { prefix: "t3-untrusted-", directory: tempRoot },
+    () => opened && !launcherStopping,
   );
   const audit = yield* auditUntrustedRepo({
-    rawRepoPath: input.rawRepoPath,
+    rawRepoPath: repoRoot,
     rawPath: hostEnv.PATH ?? hostEnv.Path ?? hostEnv.path ?? "",
     isolationDir: path.join(runDir, "audit"),
   });

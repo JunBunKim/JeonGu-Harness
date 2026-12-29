@@ -18,6 +18,7 @@ import {
   resolveCurrentQualificationTarget,
   runWorktreeQualificationFixture,
 } from "../security/qualify.ts";
+import { layerSystemTaskkill } from "../security/systemTaskkill.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { resolveCliAuthConfig } from "./config.ts";
 import { baseDirFlag } from "./serverFlags.ts";
@@ -27,7 +28,7 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const userError = (error: Error) =>
   new CliError.UserError({ cause: error, userMessage: error.message });
 
-/** This home's paths and policy, read without creating anything in it. */
+/** This home's paths and policy, read without creating anything in it, and how checks start programs. */
 const everydayServerLayer = (baseDir: Option.Option<string>) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -41,7 +42,7 @@ const everydayServerLayer = (baseDir: Option.Option<string>) =>
         ProcessRunner.layer,
       );
     }),
-  );
+  ).pipe(Layer.provideMerge(layerSystemTaskkill()));
 
 const qualifyCommand = Command.make("qualify", {
   baseDir: baseDirFlag,
@@ -142,7 +143,9 @@ const openCommand = Command.make("open", {
         ]),
       );
       return yield* openUntrustedRepo({ rawRepoPath: path, openBrowser: !noOpen }).pipe(
-        Effect.provide(Layer.merge(everydayServerLayer(baseDir), ExternalLauncher.layer)),
+        Effect.provide(
+          ExternalLauncher.layer.pipe(Layer.provideMerge(everydayServerLayer(baseDir))),
+        ),
         Effect.provideService(References.MinimumLogLevel, "Warn"),
         Effect.mapError(userError),
       );

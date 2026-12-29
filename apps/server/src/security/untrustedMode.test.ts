@@ -272,6 +272,16 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
         environment.Path ?? environment.PATH ?? "",
         yield* validateUntrustedRepoPath(repo),
       );
+      // A server looks on PATH for agents and Tailscale and starts what it finds, so it gets Git
+      // alone. Elsewhere than on Windows, Git shares its folder with every other program.
+      let gitFolder = path.dirname(git);
+      if (!(yield* HostProcess.isWindows)) {
+        gitFolder = path.join(root, "git-only");
+        yield* fs.makeDirectory(gitFolder);
+        yield* fs.writeFileString(path.join(gitFolder, "git"), `#!/bin/sh\nexec "${git}" "$@"\n`, {
+          mode: 0o755,
+        });
+      }
       const baseDir = path.join(root, "served");
       const port = yield* net.reserveLoopbackPort("127.0.0.1");
       const server = yield* spawner.spawn(
@@ -291,8 +301,7 @@ it.layer(NodeServices.layer)("enterUntrustedMode", (it) => {
             cwd: root,
             env: {
               SystemRoot,
-              // Git alone: a server looks for agents on PATH and starts the ones it finds.
-              PATH: path.dirname(git),
+              PATH: gitFolder,
               HOME: root,
               USERPROFILE: root,
               T3CODE_UNTRUSTED_STOP_ON_STDIN_EOF: "1",
