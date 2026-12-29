@@ -1,16 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { untrustedModeRepositoryName, untrustedModeSections } from "./untrustedMode.ts";
-
-it.each([
-  ["/home/me/acme-site", "acme-site"],
-  ["C:\\Users\\me\\acme-site", "acme-site"],
-  ["C:\\Users\\me/acme-site\\", "acme-site"],
-  ["/", "/"],
-  ["C:\\", "C:\\"],
-])("names the repository at %s", (repositoryPath, name) => {
-  expect(untrustedModeRepositoryName({ repositoryPath })).toBe(name);
-});
+import { untrustedModeSections } from "./untrustedMode.ts";
 
 it("lists only connected untrusted environments and names them when the scope is ambiguous", () => {
   const untrustedMode = { repositoryPath: "/repo", worktreeSubmodulesLocked: "none" } as const;

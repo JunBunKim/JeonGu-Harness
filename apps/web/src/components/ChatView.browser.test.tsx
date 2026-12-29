@@ -2225,3 +2225,35 @@ it.each([
   await expect.element(details.getByText(untrustedMode.repositoryPath)).toBeVisible();
   await expect.element(details.getByText("Locked off (none)")).toBeVisible();
 });
+
+it.each([
+  ["marks", "an untrusted", { repositoryPath: "/audited/acme", worktreeSubmodulesLocked: "none" }],
+  ["leaves unmarked", "a normal", undefined],
+] as const)("%s an embedded chat on %s server", async (_verb, _kind, untrustedMode) => {
+  await page.viewport(1400, 900);
+  const parent = threadWithHistory("parent-untrusted", 1);
+  const sideChat = { ...threadWithHistory("side-untrusted", 1), sideChatOf: parent.id };
+  using _environment = installFakeEnvironment(
+    [parent, sideChat],
+    untrustedMode ? { untrustedMode } : {},
+  );
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
+  act(() =>
+    useRightPanelStore
+      .getState()
+      .openThread(scopeThreadRef(ENVIRONMENT_ID, parent.id), sideChat.id),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${sideChat.id}.`)).toBeVisible();
+
+  const badge = page
+    .getByTestId("side-thread-pane")
+    .getByRole("button", { name: /^Untrusted session/ });
+  if (untrustedMode === undefined) {
+    await expect.element(badge).not.toBeInTheDocument();
+    return;
+  }
+  await badge.click();
+  const details = page.getByRole("dialog", { name: "Untrusted session" });
+  await expect.element(details.getByText(untrustedMode.repositoryPath)).toBeVisible();
+});

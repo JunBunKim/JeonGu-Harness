@@ -198,7 +198,11 @@ import {
 } from "./ThreadHostPressureIcon.tsx";
 import { PendingMergeBackRow } from "./ThreadHandoffRow.tsx";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
-import { UNTRUSTED_MODE_ACTION_ID, useUntrustedModeAction } from "./untrustedModeAction.ts";
+import {
+  UNTRUSTED_MODE_PILL_SPACE,
+  UntrustedModePill,
+  useConnectedUntrustedMode,
+} from "./UntrustedModePill.tsx";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
 import {
@@ -602,7 +606,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     shell.archivedAt === null &&
     threadCanChangeProject(shell);
   const hostPressure = useThreadHostPressureNote(environmentId, threadId);
-  const untrustedAction = useUntrustedModeAction(environmentId);
+  const untrustedMode = useConnectedUntrustedMode(environmentId);
 
   const { cwd } = useThreadWorkspace(threadRef);
   const activeInspectorMode: ThreadInspectorMode = (() => {
@@ -1145,7 +1149,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             systemImage: "arrow.up.left.and.arrow.down.right",
           },
         ]),
-    ...(untrustedAction === null ? [] : [untrustedAction.item]),
     ...(hostPressure === null
       ? []
       : [
@@ -1423,8 +1426,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                       inspectorPreview?.onBackToAgents?.();
                     } else if (id === "maximize") {
                       inspectorPreview?.onMaximize();
-                    } else if (id === UNTRUSTED_MODE_ACTION_ID) {
-                      untrustedAction?.show();
                     } else if (id === "host-pressure" && hostPressure !== null) {
                       showThreadHostPressureNote(hostPressure);
                     } else if (id === "devices") {
@@ -1462,6 +1463,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           openAgents={openAgents}
           contentSidesLeft={contentSides.left}
           contentSidesRight={contentSides.right}
+          contentTop={untrustedMode === null ? 8 : UNTRUSTED_MODE_PILL_SPACE}
         />
         {inspectorPreview === undefined && serverBrowserEnabled ? (
           <ThreadBrowserFloat
@@ -1471,6 +1473,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             onOpen={openBrowserPreview}
           />
         ) : null}
+        {untrustedMode === null ? null : (
+          <UntrustedModePill state={untrustedMode} left={contentSides.left} />
+        )}
         {isProviderSubagent && shell ? (
           <View
             layout={{
@@ -1557,6 +1562,7 @@ interface ThreadTimelinePaneProps {
   readonly openAgents: () => void;
   readonly contentSidesLeft: number;
   readonly contentSidesRight: number;
+  readonly contentTop: number;
 }
 
 /**
@@ -1581,6 +1587,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     openAgents,
     contentSidesLeft,
     contentSidesRight,
+    contentTop,
   } = props;
   const projection =
     useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef))?.projection ?? null;
@@ -2163,13 +2170,13 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         contentPadding={{
           left: contentSidesLeft,
           right: contentSidesRight,
-          top: 8,
+          top: contentTop,
           bottom: 12,
         }}
         layout={{ flex: 1 }}
       />
     ),
-    [rows, jumpAnchor, openAnchorKey, contentSidesLeft, contentSidesRight],
+    [rows, jumpAnchor, openAnchorKey, contentSidesLeft, contentSidesRight, contentTop],
   );
 
   const showEmptyPlaceholder =
