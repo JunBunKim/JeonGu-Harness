@@ -16150,16 +16150,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
-          const safety = evaluateClaudeSafetyFloor({
-            toolName,
-            toolInput,
-            userHome: hostHome,
-            ...(context.input.runtimePolicy.cwd === null
-              ? {}
-              : { cwd: context.input.runtimePolicy.cwd }),
-            rolePolicy: context.input.runtimePolicy.rolePolicy,
-            documentsWorkFolder: adapterOptions.documentsWorkFolder(),
-          });
+          const checkSafetyFloor = (input: Record<string, unknown>) =>
+            evaluateClaudeSafetyFloor({
+              toolName,
+              toolInput: input,
+              userHome: hostHome,
+              ...(context.input.runtimePolicy.cwd === null
+                ? {}
+                : { cwd: context.input.runtimePolicy.cwd }),
+              rolePolicy: context.input.runtimePolicy.rolePolicy,
+              documentsWorkFolder: adapterOptions.documentsWorkFolder(),
+            });
+          const safety = checkSafetyFloor(toolInput);
           if (safety !== null) {
             return {
               behavior: "deny",
@@ -16281,7 +16283,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
           if (!(yield* Deferred.isDone(decision))) yield* cancelWithdrawnRequest(artifacts);
 
-          return permissionResultFromDecision({
+          const permissionResult = permissionResultFromDecision({
             toolName,
             ...resolvedDecision,
             toolInput,
@@ -16291,6 +16293,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { suggestions: callbackOptions.suggestions }),
           });
+          if (permissionResult.behavior === "allow") {
+            const rechecked = checkSafetyFloor(permissionResult.updatedInput ?? toolInput);
+            if (rechecked !== null) {
+              return {
+                behavior: "deny",
+                message: rechecked.reason,
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
+          }
+          return permissionResult;
         });
 
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>

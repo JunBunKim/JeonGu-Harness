@@ -2316,6 +2316,48 @@ describe.concurrent("approvals, permissions, settings restrictions & plan mode",
         yield* expectWrite("deny", "live folder unconfirmed");
         yield* safetyFloor.setDocumentsWorkFolder("My Work");
         yield* expectWrite("ask", "live folder and mirror agree");
+
+        // Pending user approvals must revalidate the live Documents policy before returning allow.
+        yield* safetyFloor.setDocumentsWorkFolder("");
+        const approvalHarness = yield* makeClaudeHarness({
+          runtimePolicy: { runtimeMode: "approval-required" },
+          documentsWorkFolder: yield* makeDocumentsWorkFolderReader(stateDir),
+        });
+        yield* approvalHarness.startTurn("Write a note.");
+        const looseInput = { file_path: "C:\\Users\\tester\\Documents\\loose.md" };
+        const seen = new Set<string>();
+        const approveWhile = Effect.fnUntraced(function* (
+          id: string,
+          whilePending: Effect.Effect<void>,
+        ) {
+          const perm = yield* approvalHarness.claude
+            .requestToolPermission({ toolName: "Write", toolInput: looseInput, toolUseID: id })
+            .pipe(Effect.forkScoped);
+          const req = yield* approvalHarness.harness.awaitRequest((r) => !seen.has(r.id));
+          seen.add(req.id);
+          yield* whilePending;
+          yield* approvalHarness.runtime.respondToRuntimeRequest({
+            requestId: req.id,
+            decision: "accept",
+          });
+          return (yield* Fiber.join(perm))?.behavior;
+        });
+        assert.equal(yield* approveWhile("sf-pending-ok", Effect.void), "allow");
+        assert.equal(
+          yield* approveWhile(
+            "sf-pending-tightened",
+            safetyFloor.setDocumentsWorkFolder("My Work").pipe(Effect.asVoid, Effect.orDie),
+          ),
+          "deny",
+        );
+        yield* safetyFloor.setDocumentsWorkFolder("");
+        assert.equal(
+          yield* approveWhile(
+            "sf-pending-unconfirmed",
+            fs.writeFileString(mirror, '{"status":"unconfirmed"}').pipe(Effect.orDie),
+          ),
+          "deny",
+        );
       }).pipe(
         Effect.provideService(HostProcess.HomeDirectory, "C:\\Users\\tester"),
         Effect.provide(
