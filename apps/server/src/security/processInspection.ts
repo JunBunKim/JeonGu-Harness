@@ -14,6 +14,8 @@ import * as ProcessRunner from "../processRunner.ts";
 
 const COMMAND_TIMEOUT = Duration.seconds(5);
 const PROC_TCP_LISTEN = "0A";
+/** SYN_RECV, FIN_WAIT2, TIME_WAIT and NEW_SYN_RECV, which the kernel can print without a full socket. */
+const PROC_TCP_SHORT_STATES: ReadonlySet<string> = new Set(["03", "05", "06", "0C"]);
 const DEFAULT_FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
   "SSH_AUTH_SOCK",
   "GITHUB_TOKEN",
@@ -75,13 +77,30 @@ const decodeProcAddress = (hex: string): string => {
   return bytes.length === 4 ? bytes.join(".") : WindowsTcpListeners.formatIpv6Address(bytes);
 };
 
-/** A whole row as the kernel prints it, capturing the local address and port, state and inode. */
+/**
+ * A whole row as the kernel prints it, capturing the local address and port, state, inode, and the
+ * numbers only a full socket has. Every column is matched, since losing one shifts the rest.
+ */
 const procTcpRow = (addressDigits: number) => {
   const address = `[0-9A-F]{${addressDigits}}`;
-  return new RegExp(
-    `^\\s*\\d+:\\s+(${address}):([0-9A-F]{4})\\s+${address}:[0-9A-F]{4}\\s+(0[1-9A-D])` +
-      `(?:\\s+\\S+){5}\\s+(0|[1-9]\\d*)(?:\\s|$)`,
-  );
+  const count = "(?:0|[1-9]\\d*)";
+  const columns = [
+    "\\d+:",
+    `(${address}):([0-9A-F]{4})`,
+    `${address}:[0-9A-F]{4}`,
+    "(0[1-9A-D])",
+    "[0-9A-F]{8}:[0-9A-F]{8}", // tx_queue:rx_queue
+    "[0-9A-F]{2}:[0-9A-F]{8,}", // tr:tm->when
+    "[0-9A-F]{8}", // retrnsmt
+    count, // uid
+    count, // timeout
+    `(${count})`, // inode
+    count, // references
+    "[0-9a-f]{8}(?:[0-9a-f]{8})?", // kernel address
+  ];
+  // Retransmit timeout, ack timeout, ack state, congestion window and slow start threshold.
+  const socket = `((?:\\s+${count}){4}\\s+(?:-1|${count}))?`;
+  return new RegExp(`^\\s*${columns.join("\\s+")}${socket}\\s*$`);
 };
 
 const PROC_TCP_TABLES = [
@@ -110,8 +129,10 @@ const readLinuxListeners = Effect.fnUntraced(function* (pid: number) {
     // Every row ends its line, so text after the last line break is a row that was cut off.
     if (!/^\s*sl\s+local_address\s/.test(header) || lines.pop() !== "") return null;
     for (const line of lines) {
-      const [, address, hexPort, state, inode] = row.exec(line) ?? [];
-      if (address === undefined || hexPort === undefined || inode === undefined) return null;
+      const [, address, hexPort, state, inode, socket] = row.exec(line) ?? [];
+      if (address === undefined || hexPort === undefined) return null;
+      if (state === undefined || inode === undefined) return null;
+      if (socket === undefined && !PROC_TCP_SHORT_STATES.has(state)) return null;
       if (state !== PROC_TCP_LISTEN || !inodes.has(inode)) continue;
       const port = Number.parseInt(hexPort, 16);
       if (port === 0) return null;
@@ -339,47 +360,11 @@ const macTreeReader: ProcessTreeReader = {
       ),
     );
   }),
-  readNames: Effect.fnUntraced(function* (pids) {
-    const processRunner = yield* ProcessRunner.ProcessRunner;
-    const native = yield* MacProcessEnvironment.readMacProcessArguments(pids);
-    const names = new Map([...native].map(([pid, found]) => [pid, macNames(found)]));
-    const unread = pids.filter((pid) => !native.has(pid));
-    if (unread.length === 0) return names;
-    const readCommands = (flags: ReadonlyArray<string>) =>
-      processRunner
-        .run({
-          command: "ps",
-          args: [...flags, "-ww", "-o", "pid=,command=", "-p", unread.join(",")],
-          timeout: COMMAND_TIMEOUT,
-        })
-        .pipe(
-          Effect.map(
-            ({ stdout, code }) =>
-              new Map(
-                // A failed `ps` can still have printed some of the rows.
-                [...(code === 0 ? stdout : "").matchAll(/^\s*(\d+) (.*)$/gm)].map((row) => [
-                  Number(row[1]),
-                  row[2]!,
-                ]),
-              ),
-          ),
-        );
-    const commands = yield* readCommands([]);
-    // `-E` appends the environment to the same command line.
-    for (const [pid, line] of yield* readCommands(["-E"])) {
-      const command = commands.get(pid);
-      if (command === undefined || !line.startsWith(command)) continue;
-      const environment = line.slice(command.length);
-      // Arguments can change between the two calls, so what was added must also start with a
-      // variable and hold `PATH` to be an environment.
-      const complete =
-        /^\s+[A-Za-z_]\w*=/.test(environment) &&
-        variableNames(environment.split(/\s+/)).has("PATH");
-      // As in `macNames`, a renamed process can show variables among its arguments.
-      names.set(pid, environmentNames(variableNames(line.split(/\s+/)), complete));
-    }
-    return names;
-  }),
+  // `ps -E` is no substitute: it prints arguments and environment as one line, with no boundary.
+  readNames: (pids) =>
+    MacProcessEnvironment.readMacProcessArguments(pids).pipe(
+      Effect.map((native) => new Map([...native].map(([pid, found]) => [pid, macNames(found)]))),
+    ),
 };
 
 const NATIVE_READERS: Partial<Record<NodeJS.Platform, ProcessTreeReader>> = {

@@ -99,9 +99,11 @@ it.effect("requires a readable, loopback-only listener list that has the expecte
 );
 
 describe("queryPidTcpListeners", () => {
-  const row = (address: string, inode: number | string, state = "0A") =>
-    `   0: ${address} ${address.replace(/[^:]/g, "0")} ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1\n`;
-  const header = "  sl  local_address rem_address   st tx_queue rx_queue\n";
+  const socket = " 100 0 0 10 0";
+  const row = (address: string, inode: number | string, state = "0A", trailing = socket) =>
+    `   0: ${address} ${address.replace(/[^:]/g, "0")} ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1 ffff8cb0bc798000${trailing}\n`;
+  const header =
+    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
   const fds = { "0": "/dev/null", "3": "socket:[1]", "4": "socket:[2]", "5": "socket:[3]" };
   const tcp = header + row("0501A8C0:0050", 1) + row("00000000:0051", 2) + row("0100007F:0001", 99);
   const tcp6 =
@@ -141,7 +143,19 @@ describe("queryPidTcpListeners", () => {
           ),
         );
       const lan = "0501A8C0:0051";
-      expect(yield* queryLinux(row(lan, 0, "01"))).toBe("passed");
+      const whole = {
+        "another process's listener": row(lan, 99),
+        established: row(lan, 99, "01", " 27 4 31 10 -1"),
+        "closing, full": row(lan, 99, "05"),
+        // The kernel prints these without the five numbers only a full socket has.
+        "closing, timewait": `   2: ${lan} 05B2A8C0:01BB 05 00000000:00000000 03:000009F4 00000000     0        0 0 3 ffff8cb0ec394a00\n`,
+        timewait: row(lan, 0, "06", ""),
+        handshake: row(lan, 0, "03", "          "),
+        "new handshake": row(lan, 0, "0C", ""),
+      };
+      for (const [name, extra] of Object.entries(whole)) {
+        expect(yield* queryLinux(extra), name).toBe("passed");
+      }
       const malformed = {
         inode: row(lan, "?"),
         state: row(lan, 2, "??"),
@@ -151,7 +165,21 @@ describe("queryPidTcpListeners", () => {
         port: row("0501A8C0:51", 2),
         "remote address": row(lan, 2).replace("00000000:0000", "????????:0000"),
         slot: row(lan, 2).replace("0:", "?:"),
-        "cut inside the inode": row(lan, 25).slice(0, -4),
+        "cut inside the inode": row(lan, 25).replace(/5 1 ffff.*\n/, ""),
+        "listener without socket numbers": row(lan, 99, "0A", ""),
+        "connection without socket numbers": row(lan, 99, "01", ""),
+        "timewait with some socket numbers": row(lan, 0, "06", " 100 0 0 10"),
+        "extra column": row(lan, 99, "0A", `${socket} 0`),
+        "kernel address": row(lan, 99).replace("ffff8cb0bc798000", "ffff8cb0bc79"),
+        ...Object.fromEntries(
+          row(lan, 99)
+            .trim()
+            .split(/\s+/)
+            .map((_, index, columns) => [
+              `without column ${index} (${columns[index]})`,
+              `${columns.toSpliced(index, 1).join(" ")}\n`,
+            ]),
+        ),
       };
       for (const [name, extra] of Object.entries(malformed)) {
         expect.soft(yield* queryLinux(extra), name).toBe("listeners-unreadable");
@@ -362,21 +390,16 @@ describe("scanProcessTreeForbiddenEnv", () => {
     }),
   );
 
-  const scanMac = (options: {
-    readonly kernel?: string;
-    readonly ps?: readonly [string, string];
-    readonly exitCodes?: readonly [number, number];
-  }) =>
+  /** `kernel` is what the kernel returns for the process; null when it refuses. */
+  const scanMac = (options: { readonly kernel?: string | null }) =>
     reasonOf(ProcessInspection.scanProcessTreeForbiddenEnv({ rootPid: 7 })).pipe(
       Effect.provide(
         host("darwin", {
           run: ({ command, args }) => {
-            const start = args.at(-1)!.includes("lstart=") ? "Mon Dec 28 21:00:00 2026" : "";
-            if (command === "/bin/sh") {
-              return `50\n    7     1 S    ${start}\n   50     7 R+   ${start}\n   51     7 Z    ${start}\n`;
-            }
-            const call = args.includes("-E") ? 1 : 0;
-            return [`    7 ${options.ps?.[call]}\n`, options.exitCodes?.[call] ?? 0];
+            const start = "Mon Dec 28 21:00:00 2026";
+            // A usable answer from `ps`, which must never stand in for the kernel's.
+            if (command === "ps") return `    7 node${args.includes("-E") ? " PATH=/bin" : ""}\n`;
+            return `50\n    7     1 S    ${start}\n   50     7 R+   ${start}\n   51     7 Z    ${start}\n`;
           },
         }),
       ),
@@ -387,7 +410,8 @@ describe("scanProcessTreeForbiddenEnv", () => {
           : {
               DataType: FfiRs.DataType,
               load: (({ paramsValue: [, , output, size] }: { paramsValue: Array<Buffer> }) => {
-                size!.writeBigUInt64LE(BigInt(Buffer.from(options.kernel!).copy(output!)));
+                if (typeof options.kernel !== "string") return -1;
+                size!.writeBigUInt64LE(BigInt(Buffer.from(options.kernel).copy(output!)));
                 return 0;
               }) as unknown as typeof FfiRs.load,
             },
@@ -410,25 +434,13 @@ describe("scanProcessTreeForbiddenEnv", () => {
       expect(yield* scanMac({ kernel: `${start}node\0app.js\0MODE=dev\0` })).toBe(
         "environment-unreadable",
       );
-      expect(yield* scanMac({ ps: ["node app.js", "node app.js PATH=/bin"] })).toBe("passed");
-      expect(yield* scanMac({ ps: ["node app.js", "node app.js PATH=/bin GH_TOKEN=x"] })).toBe(
-        "forbidden-variable",
-      );
-      expect(yield* scanMac({ ps: ["node A=1", "node A=1"] })).toBe("environment-unreadable");
     }),
   );
 
-  it.effect("refuses a failed or ambiguous macOS ps fallback (fail closed)", () =>
+  it.effect("refuses a macOS process the kernel does not describe (strict framing)", () =>
     Effect.gen(function* () {
-      const ps = ["node app.js", "node app.js PATH=/bin"] as const;
-      expect(yield* scanMac({ ps, exitCodes: [0, 1] })).toBe("environment-unreadable");
-      expect(yield* scanMac({ ps, exitCodes: [1, 0] })).toBe("environment-unreadable");
-      // A renamed process can leave part of its environment where `ps` looks for arguments.
-      expect(yield* scanMac({ ps: ["t3 GH_TOKEN=secret", "t3 GH_TOKEN=secret PATH=/bin"] })).toBe(
-        "forbidden-variable",
-      );
-      expect(yield* scanMac({ ps: ["t3", "t3x PATH=/bin"] })).toBe("environment-unreadable");
-      expect(yield* scanMac({ ps: ["t3 one", "t3 two PATH=/bin"] })).toBe("environment-unreadable");
+      expect.soft(yield* scanMac({ kernel: null }), "refused").toBe("environment-unreadable");
+      expect.soft(yield* scanMac({}), "no native library").toBe("environment-unreadable");
     }),
   );
 
@@ -467,18 +479,8 @@ describe("scanProcessTreeForbiddenEnv", () => {
     }),
   );
 
-  it.effect("refuses arguments and cut environments offered as whole ones (strict framing)", () =>
+  it.effect("refuses a Linux environment that was cut short (strict framing)", () =>
     Effect.gen(function* () {
-      const real = "node server.js HOME=/Users/x PATH=/usr/bin";
-      expect(yield* scanMac({ ps: ["node server.js", real] })).toBe("passed");
-      // The process changed its arguments between the two `ps` calls.
-      for (const line of [
-        "node worker --job=1",
-        "node worker PATH=/bin",
-        "node --job=1 PATH=/bin",
-      ]) {
-        expect.soft(yield* scanMac({ ps: ["node", line] }), line).toBe("environment-unreadable");
-      }
       const scanLinux = (environ: string) =>
         reasonOf(ProcessInspection.scanProcessTreeForbiddenEnv({ rootPid: 1 })).pipe(
           Effect.provide(
