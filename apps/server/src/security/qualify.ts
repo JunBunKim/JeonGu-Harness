@@ -16,6 +16,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { waitForHttpReady } from "@t3tools/shared/httpReadiness";
 import * as NetService from "@t3tools/shared/Net";
+import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -281,7 +282,37 @@ export type QualificationTarget =
       readonly kind: "script-entry";
       readonly runtimePath: string;
       readonly entryPath: string;
+    }
+  | {
+      /** The single-file `t3`, which takes its commands directly. */
+      readonly kind: "standalone-binary";
+      readonly executablePath: string;
     };
+
+/** The build running this process. */
+export const resolveCurrentQualificationTarget = Effect.fn(
+  "qualify.resolveCurrentQualificationTarget",
+)(function* () {
+  const path = yield* Path.Path;
+  const { command, entrypoint } = yield* resolveSelfInvocation();
+  if (entrypoint === undefined) {
+    return { kind: "standalone-binary", executablePath: command } satisfies QualificationTarget;
+  }
+  const archive = `${path.sep}server.asar`;
+  const archiveAt = entrypoint.lastIndexOf(archive + path.sep);
+  if (archiveAt === -1) {
+    return {
+      kind: "script-entry",
+      runtimePath: command,
+      entryPath: entrypoint,
+    } satisfies QualificationTarget;
+  }
+  return {
+    kind: "packaged-asar",
+    executablePath: command,
+    asarPath: entrypoint.slice(0, archiveAt + archive.length),
+  } satisfies QualificationTarget;
+});
 
 /** Resolves paths here because the fixture runs in another folder, where a relative one names another file. */
 const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (target: QualificationTarget) {
@@ -296,6 +327,9 @@ const resolveTarget = Effect.fn("qualify.resolveTarget")(function* (target: Qual
     };
   }
   const executablePath = path.resolve(target.executablePath);
+  if (target.kind === "standalone-binary") {
+    return { executablePath, entryArgs: [], artifactPath: executablePath };
+  }
   const artifactPath = path.resolve(target.asarPath);
   const resources = (yield* HostProcess.Platform) === "darwin" ? "../Resources" : "resources";
   const realPath = (location: string) =>

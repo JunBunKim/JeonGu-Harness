@@ -17,6 +17,8 @@ import {
   qualifyBuild,
   QUALIFICATION_FIXTURE_DIGEST,
   readArtifactStamp,
+  resolveCurrentQualificationTarget,
+  runWorktreeQualificationFixture,
   verifyQualificationReceipt,
   type QualificationFixtureResult,
   type QualificationTarget,
@@ -199,6 +201,49 @@ it.layer(layer)("qualifyBuild", (it) => {
     }),
   );
 
+  it.effect("names the running build for each way JeonGu runs", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const current = (isExecutable: boolean, executablePath: string, entry: string) =>
+        resolveCurrentQualificationTarget().pipe(
+          Effect.provideService(HostProcess.IsExecutable, isExecutable),
+          Effect.provideService(HostProcess.ExecutablePath, executablePath),
+          Effect.provideService(HostProcess.Arguments, [executablePath, entry, "security"]),
+        );
+      // A standalone binary repeats itself at argv[1].
+      const standalone = path.resolve("runtime", "t3");
+      assert.deepStrictEqual(yield* current(true, standalone, standalone), {
+        kind: "standalone-binary",
+        executablePath: standalone,
+      });
+      const desktop = path.resolve("jeongu", "JeonGu");
+      const asarPath = path.resolve("jeongu", "resources", "server.asar");
+      const packagedEntry = path.join(asarPath, "apps", "server", "dist", "bin.mjs");
+      assert.deepStrictEqual(yield* current(false, desktop, packagedEntry), {
+        kind: "packaged-asar",
+        executablePath: desktop,
+        asarPath,
+      });
+      const entryPath = path.resolve("jeongu", "server.asar.unpacked", "bin.mjs");
+      assert.deepStrictEqual(yield* current(false, "node", entryPath), {
+        kind: "script-entry",
+        runtimePath: "node",
+        entryPath,
+      });
+    }),
+  );
+
+  it.effect("records a standalone binary as its own artifact", () =>
+    Effect.gen(function* () {
+      const build = yield* setup();
+      const { receipt } = yield* build.qualify({
+        target: { kind: "standalone-binary", executablePath: build.artifactPath },
+      });
+      assert.strictEqual(receipt.artifactPath, build.artifactPath);
+      assert.strictEqual(receipt.artifactSha256, build.sha256);
+    }),
+  );
+
   it.effect("verifies only the running build its receipt describes", () =>
     Effect.gen(function* () {
       const build = yield* setup();
@@ -263,4 +308,27 @@ it.effect("reads only the git commands started after the byte offset", () =>
       yield* Effect.flip(parse(`${skipped}{"event":"start"${argv}}\n`));
     }
   }),
+);
+
+it.live("starts a standalone binary with its command first", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-qualify-standalone-" });
+    // Node stands in for the binary: given `serve` first, it runs this file and records the rest.
+    yield* fs.writeFileString(
+      path.join(workDir, "serve"),
+      'require("node:fs").writeFileSync("args.json", JSON.stringify(process.argv.slice(2)));',
+    );
+    yield* Effect.flip(
+      runWorktreeQualificationFixture(
+        { kind: "standalone-binary", executablePath: process.execPath },
+        { workDir },
+      ),
+    );
+    const args = yield* fs
+      .readFileString(path.join(workDir, "args.json"))
+      .pipe(Effect.map((text) => JSON.parse(text) as ReadonlyArray<string>));
+    assert.deepStrictEqual(args.slice(0, 3), ["--host", "127.0.0.1", "--port"]);
+  }).pipe(Effect.provide(layer)),
 );

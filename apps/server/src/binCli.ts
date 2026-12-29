@@ -28,6 +28,7 @@ import type { installCommand } from "./cli/install.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
 import type { projectCommand } from "./cli/project.ts";
+import type { securityCommand } from "./cli/security.ts";
 import type { serveCommand, startCommand } from "./cli/serverCommand.ts";
 import { sharedServerCommandFlags } from "./cli/serverFlags.ts";
 import type { serviceCommand } from "./cli/service.ts";
@@ -150,6 +151,7 @@ type LoadedCliSubcommand =
   | typeof traceCommand
   | typeof doctorCommand
   | typeof policyCommand
+  | typeof securityCommand
   | typeof triageCommand
   | typeof connectCommand
   | typeof connectUnavailableCommand;
@@ -326,6 +328,11 @@ function makeSubcommandEntries(
       name: "policy",
       description: "Inspect the administrator's managed policy.",
       load: () => import("./cli/policy.ts").then((m) => m.policyCommand),
+    },
+    {
+      name: "security",
+      description: "Run the checks for using JeonGu with untrusted repositories.",
+      load: () => import("./cli/security.ts").then((m) => m.securityCommand),
     },
     {
       name: "triage",
