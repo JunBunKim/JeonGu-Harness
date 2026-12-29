@@ -36,6 +36,7 @@ import { WorkflowRolePolicyStore } from "../jeongu/workflowRolePolicy.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as DispatchPolicy from "../orchestration-v2/DispatchPolicy.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -673,6 +674,7 @@ const makeLinkedProbeServer = () => {
   ).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerPeerForwarding),
+    Layer.provide(DispatchPolicy.layerUncheckedForTest),
     Layer.provideMerge(layerThreads),
   );
 };
