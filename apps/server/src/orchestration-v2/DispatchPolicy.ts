@@ -26,7 +26,7 @@ import {
 } from "../provider/ClaudeModelCatalog.ts";
 import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 
-const DISPATCH_POLICY_FILE = "orchestration-policy.json";
+export const DISPATCH_POLICY_FILE = "orchestration-policy.json";
 
 const EFFORT_OPTION_IDS = ["effort", "reasoningEffort", "thought_level"] as const;
 const EffortName = Schema.Literals([

@@ -8,7 +8,12 @@ import {
 } from "@t3tools/contracts/environment";
 import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
-import type { ServerConfig as ServerConfigSnapshot } from "@t3tools/contracts/server";
+import {
+  isProviderAvailable,
+  type ServerConfig as ServerConfigSnapshot,
+  type ServerProvider,
+} from "@t3tools/contracts/server";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import { UsageDay, type UsageSummary } from "@t3tools/contracts/usage";
 import {
   collectHttpQuotaSources,
@@ -21,9 +26,11 @@ import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
@@ -37,6 +44,15 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import {
+  decodeDispatchPolicy,
+  DISPATCH_POLICY_FILE,
+  type DispatchPolicy,
+} from "../orchestration-v2/DispatchPolicy.ts";
+import {
+  computeAccountRouting,
+  computeReviewRouting,
+} from "../orchestration-v2/DispatchRouting.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { baseDirFlag, resolveCliAuthConfig, type CliAuthLocationFlags } from "./config.ts";
 
@@ -48,6 +64,7 @@ class UsageCommandError extends Schema.TaggedError<UsageCommandError>()("UsageCo
 }
 
 const encodeReport = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const isUsageCommandError = Schema.is(UsageCommandError);
 const CalendarDay = UsageDay.check(
   Schema.makeFilter(
@@ -64,7 +81,68 @@ const reportWindow = (window: ServerProviderUsageWindow) => ({
   remainingPercent: remainingPercent(window),
 });
 
-function limitsReport(snapshot: ServerConfigSnapshot, readAt: string) {
+type PolicyFile =
+  | { readonly status: "loaded"; readonly policy: DispatchPolicy }
+  | { readonly status: "absent"; readonly policy: undefined }
+  | { readonly status: "invalid"; readonly path: string };
+
+/** Reads the file alone. Only the server knows whether a missing one was ever configured. */
+const readPolicyFile = Effect.fn("cli.usage.readPolicyFile")(function* (stateDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = (yield* Path.Path).join(stateDir, DISPATCH_POLICY_FILE);
+  return yield* fs.readFileString(path).pipe(
+    Effect.map((text): PolicyFile => {
+      const policy = decodeDispatchPolicy(Option.getOrUndefined(decodeJson(text)));
+      return policy ? { status: "loaded", policy } : { status: "invalid", path };
+    }),
+    Effect.catchTags({
+      PlatformError: ({ reason }) =>
+        Effect.succeed<PolicyFile>(
+          reason._tag === "NotFound"
+            ? { status: "absent", policy: undefined }
+            : { status: "invalid", path },
+        ),
+    }),
+  );
+});
+
+function routingReport(snapshot: ServerConfigSnapshot, policyFile: PolicyFile, now: number) {
+  const input = {
+    providers: snapshot.providers,
+    sources: snapshot.usageLimitSources ?? [],
+    now,
+    // `enabled` alone also covers accounts that only some project turns on.
+    canDispatch: (provider: ServerProvider) =>
+      provider.enabled &&
+      resolveProjectProviderInstanceEnabled(snapshot.settings, null, provider.instanceId) &&
+      isProviderAvailable(provider) &&
+      provider.installed &&
+      provider.status !== "error" &&
+      provider.status !== "disabled" &&
+      provider.auth.status !== "unauthenticated",
+  };
+  const reviewsOf = (author: "claude" | "codex" | "gemini", policy: DispatchPolicy | undefined) =>
+    computeReviewRouting({ ...input, author, policy });
+  return {
+    dispatchPolicyStatus: policyFile.status,
+    accountRouting: computeAccountRouting(input),
+    ...(policyFile.status === "invalid"
+      ? {}
+      : {
+          reviewRouting: {
+            claude: reviewsOf("claude", policyFile.policy),
+            codex: reviewsOf("codex", policyFile.policy),
+            gemini: reviewsOf("gemini", policyFile.policy),
+          },
+        }),
+  };
+}
+
+function limitsReport(
+  snapshot: ServerConfigSnapshot,
+  policyFile: PolicyFile,
+  now: DateTime.DateTime,
+) {
   const presentations = new Map([
     [
       snapshot.environment.environmentId,
@@ -75,7 +153,7 @@ function limitsReport(snapshot: ServerConfigSnapshot, readAt: string) {
     ],
   ]);
   return {
-    readAt,
+    readAt: DateTime.formatIso(now),
     cached: true,
     accounts: collectLimitAccounts(presentations).map((account) => ({
       id: account.key,
@@ -106,7 +184,13 @@ function limitsReport(snapshot: ServerConfigSnapshot, readAt: string) {
         windows: account.windows.map(reportWindow),
       })),
     })),
-    notices: collectLimitNotices(presentations),
+    ...routingReport(snapshot, policyFile, DateTime.toEpochMillis(now)),
+    notices: [
+      ...collectLimitNotices(presentations),
+      ...(policyFile.status === "invalid"
+        ? [`Review routes are left out: the dispatch policy at ${policyFile.path} is not valid.`]
+        : []),
+    ],
   };
 }
 
@@ -238,7 +322,11 @@ const runUsage = Effect.fn("cli.usage")(
                   return yield* new UsageCommandError({
                     message: "The server did not return a limits snapshot.",
                   });
-                return limitsReport(snapshot, DateTime.formatIso(yield* DateTime.now));
+                return limitsReport(
+                  snapshot,
+                  yield* readPolicyFile(config.stateDir),
+                  yield* DateTime.now,
+                );
               }
               const summary = yield* client[WS_METHODS.serverGetUsageSummary]({
                 sinceDay,
@@ -286,7 +374,7 @@ export const usageCommand = Command.make("usage").pipe(
   Command.withSubcommands([
     Command.make("limits", { baseDir: baseDirFlag }).pipe(
       Command.withDescription(
-        "Read cached subscription limits, including their checked/reset times. Never consumes resets.",
+        "Read cached subscription limits, including their checked/reset times, and which accounts and reviewers they favor. Never consumes resets.",
       ),
       Command.withHandler((flags) => runUsage("limits", flags)),
     ),
