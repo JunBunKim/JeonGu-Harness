@@ -65,18 +65,21 @@ const reasonOf = <A, R>(effect: Effect.Effect<A, ProcessInspection.ProcessInspec
     Effect.catchTags({ ProcessInspectionError: ({ reason }) => Effect.succeed(reason) }),
   );
 
-it("accepts only loopback IP addresses", () => {
-  const loopback = ["127.0.0.1", "127.9.8.7", "::1", "[::1]", "0:0:0:0:0:0:0:1"];
+it("accepts only loopback IP addresses (strict framing)", () => {
+  const loopback = ["127.0.0.1", "127.9.8.7", "::1", "[::1]", "[::1%4]", "0:0:0:0:0:0:0:1"];
   const mapped = ["::ffff:127.0.0.1", "::ffff:7f00:1", "[::ffff:7f01:203]"];
   const reachable = ["0.0.0.0", "::", "[::]", "*", "192.168.1.5", "::ffff:0.0.0.0", "fe80::1"];
   // An ordinary address that only starts like the mapped form: 0:0:0:0:ffff:7f00:1:2.
   const lookalike = "::ffff:7f00:1:2";
   const malformed = ["", "localhost", "127.1", "127.0.0.1.evil.com", "::ffff:7f0:1", "[]", "::1]"];
+  const badZones = ["[::1%]", "::1%", "[::1%12%34]"];
   expect([...loopback, ...mapped].filter((a) => !ProcessInspection.isLoopbackAddress(a))).toEqual(
     [],
   );
   expect(
-    [...reachable, lookalike, ...malformed].filter(ProcessInspection.isLoopbackAddress),
+    [...reachable, lookalike, ...malformed, ...badZones].filter(
+      ProcessInspection.isLoopbackAddress,
+    ),
   ).toEqual([]);
 });
 
@@ -172,6 +175,9 @@ it.effect("refuses netstat rows it cannot read in full (strict framing)", () =>
       "TCP  192.168.1.5:81  0.0.0.0:0  LISTENING  9007199254740993",
       "TCP  192.168.1.5:81",
       "TCP  ???:81  1.1.1.1:443  ESTABLISHED  7",
+      "TCP  192.168.1.5:81  [::%]:443  LISTENING  7",
+      "TCP  [::1%]:81  [::]:0  LISTENING  7",
+      "TCP  [::1%12%34]:81  [::]:0  LISTENING  7",
     ];
     for (const row of malformed) {
       expect.soft(yield* reasonOf(query(`  ${row}\r\n`)), row).toBe("listeners-unreadable");

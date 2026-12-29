@@ -50,8 +50,10 @@ const LOCAL_ADDRESSES: ReadonlySet<string> = new Set(["0.0.0.0", "127.0.0.1", ":
 /** One spelling per IP address, so `[0:0::1]` and `::1%4` both read `::1`; null when invalid. */
 export const normalizeIpAddress = (text: string): string | null => {
   if (NodeNet.isIPv4(text)) return text;
-  const address = text.replace(/^\[(.*)\]$/, "$1").replace(/%.*$/, "");
-  return NodeNet.isIPv6(address) ? new URL(`http://[${address}]`).hostname.slice(1, -1) : null;
+  const scoped = text.startsWith("[") && text.endsWith("]") ? text.slice(1, -1) : text;
+  // Checked with its zone, which `URL` cannot take, so a malformed zone is not dropped unseen.
+  if (!NodeNet.isIPv6(scoped)) return null;
+  return new URL(`http://[${scoped.replace(/%.*$/, "")}]`).hostname.slice(1, -1);
 };
 
 export const formatIpv6Address = (bytes: Buffer): string =>
