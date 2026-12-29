@@ -12,7 +12,7 @@ const REFUSALS = {
   empty: "the path is empty",
   "control-character": "the path contains control characters",
   "unc-or-device": "UNC, network and device paths are not allowed",
-  "drive-relative": "the path is relative to a drive's current folder",
+  "drive-relative": "the path depends on the current drive or its current folder",
   "alternate-data-stream": "the path contains a colon or an alternate data stream",
   "trailing-dot-or-space": "a path segment ends with a dot or a space",
   "reserved-name": "the path uses a reserved Windows device name",
@@ -106,7 +106,8 @@ const lexicalRefusal = (path: string, windows: boolean): Refusal | null => {
   if (path.trim() === "") return "empty";
   if (/^\s*[\\/]{2}/u.test(path)) return "unc-or-device";
   const afterDrive = path.replace(/^[a-z]:/iu, "");
-  if (afterDrive !== path && !/^[\\/]/u.test(afterDrive)) return "drive-relative";
+  const rooted = /^[\\/]/u.test(afterDrive);
+  if (afterDrive === path ? windows && rooted : !rooted) return "drive-relative";
   if (afterDrive.includes(":")) return "alternate-data-stream";
   for (const segment of afterDrive.split(/[\\/]/u)) {
     if (segment === "." || segment === "..") continue;
@@ -137,7 +138,15 @@ const inspectLocalPath = Effect.fnUntraced(function* (raw: string, expected: "fo
   const windows = yield* HostProcess.isWindows;
   const probe = yield* WindowsPathProbe;
   const path = hostPath(windows);
-  const absolute = path.resolve(raw);
+  // Every folder the raw path visits is checked: collapsing `link/..` first would hide the link.
+  const unresolved = path.isAbsolute(raw) ? raw : `${path.resolve()}${path.sep}${raw}`;
+  let absolute = path.parse(unresolved).root;
+  const visited = [absolute];
+  for (const segment of unresolved.slice(absolute.length).split(windows ? /[\\/]/u : "/")) {
+    if (segment === "" || segment === ".") continue;
+    absolute = segment === ".." ? path.dirname(absolute) : path.join(absolute, segment);
+    visited.push(absolute);
+  }
   const localRefusal = (candidate: string): Refusal | null => {
     const refusal = lexicalRefusal(candidate, windows);
     if (refusal !== null || !windows) return refusal;
@@ -148,10 +157,7 @@ const inspectLocalPath = Effect.fnUntraced(function* (raw: string, expected: "fo
   const refusal = lexicalRefusal(raw, windows) ?? localRefusal(absolute);
   if (refusal !== null) return yield* refuse(refusal, raw);
 
-  const components = [absolute];
-  for (let parent = path.dirname(absolute); parent !== components[0]; parent = path.dirname(parent))
-    components.unshift(parent);
-  yield* Effect.forEach(components, refuseReparsePoint, { discard: true });
+  yield* Effect.forEach(visited, refuseReparsePoint, { discard: true });
   const info = yield* readDisk(raw, () => NodeFSP.lstat(absolute));
   const matches = expected === "folder" ? info.isDirectory() : info.isFile();
   if (!matches) return yield* refuse("wrong-type", raw);

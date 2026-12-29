@@ -50,6 +50,7 @@ describe("untrustedPath", () => {
         "//server/share": "unc-or-device",
         "\\\\?\\C:\\repo": "unc-or-device",
         "C:repo": "drive-relative",
+        "\\repo": "drive-relative",
         "C:\\repo:stream": "alternate-data-stream",
         "C:\\repo.\\src": "trailing-dot-or-space",
         "C:\\repo \\src": "trailing-dot-or-space",
@@ -86,9 +87,11 @@ describe("untrustedPath", () => {
         const onRemovable = validateUntrustedRepoPath(repo).pipe(Effect.provide(windowsWith(2)));
         expect(yield* onRemovable).toBe(repo);
       }
-      yield* link(NodePath.join(root, "real"), NodePath.join(root, "link"));
-      const throughLink = validateUntrustedRepoPath(NodePath.join(root, "link", "repo"));
-      expect(yield* refusalOf(throughLink)).toBe("reparse-point");
+      expect(yield* validateUntrustedRepoPath(`${repo}/..`)).toBe(NodePath.join(root, "real"));
+      const linked = NodePath.join(root, "link");
+      yield* link(NodePath.join(root, "real"), linked);
+      expect(yield* refusalOf(validateUntrustedRepoPath(`${linked}/repo`))).toBe("reparse-point");
+      expect(yield* refusalOf(validateUntrustedRepoPath(`${linked}/..`))).toBe("reparse-point");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -139,7 +142,7 @@ describe("untrustedPath", () => {
       yield* link(safe, linked);
       const repo = yield* validateUntrustedRepoPath(NodePath.join(root, "repo"));
 
-      const unsafe = ["", ".", "bin", linked, repo, inRepo, NodePath.join(root, "missing")];
+      const unsafe = ["", ".", "bin", linked, `${linked}/..`, repo, inRepo, `${root}/missing`];
       if (windowsHost) unsafe.push(inRepo.toUpperCase(), "\\Windows", "\\\\server\\share");
       const join = (entries: ReadonlyArray<string>) => entries.join(NodePath.delimiter);
       const path = join([...unsafe, sibling, safe]);
