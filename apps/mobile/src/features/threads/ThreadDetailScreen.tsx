@@ -266,6 +266,7 @@ import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
+import { UntrustedModePill, useConnectedUntrustedMode } from "./UntrustedModePill";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
@@ -659,6 +660,7 @@ function ThreadDetailBody(
   };
   const windowHeight = useWindowDimensions().height;
   const navigationHeaderHeight = useBarOverlap();
+  const untrusted = useConnectedUntrustedMode(props.environmentId) !== null;
   const [screenMetrics, setScreenMetrics] = useState<NativeLayoutMetrics | null>(null);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const nativeMetrics = usesNativeWorkspaceColumns ? columnMetrics : screenMetrics;
@@ -1829,6 +1831,7 @@ function ThreadDetailBody(
   };
 
   const feedProps = {
+    clearsUntrustedPill: untrusted,
     toolCallVisibility,
     windowsHost: props.serverConfig?.environment.platform.os === "windows",
     environmentId: props.environmentId,
@@ -1973,6 +1976,14 @@ function ThreadDetailBody(
           onOpen={openBrowserPreview}
         />
       ) : null}
+      {/* Drafts render here too, so this one pill covers every chat with a composer. */}
+      <View
+        pointerEvents="box-none"
+        className="absolute z-30"
+        style={{ top: navigationHeaderHeight + 8, left: controlInsets.left + 12 }}
+      >
+        <UntrustedModePill environmentId={props.environmentId} />
+      </View>
 
       {showContent ? (
         <KeyboardStickyView
